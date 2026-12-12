@@ -944,17 +944,17 @@ describe('TeammatesSection rows', () => {
     expect(screen.queryByText('ccAgent.sidebar.inbox.inbox 1')).toBeNull();
     expect(screen.getByText(preview)).toBeTruthy();
     const taskButton = { name: (name: string) => name.includes(task.title) };
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
-
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', taskButton)).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
     expect(screen.getByText(preview)).toBeTruthy();
 
     fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', taskButton)).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 

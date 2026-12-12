@@ -81,7 +81,7 @@
       "connect": "連百煉",
       "disconnect": "斷百煉之連",
       "cliMissing": "請先裝百煉官方命令列（bl），乃可連。",
-      "note": "示所登入百煉之餘量，不驗模型密鑰之所歸。閉應用則須再授權。",
+      "note": "示為此連線所授權之百煉餘量，不驗模型密鑰之所歸。閉應用須再授權。",
       "error": {
         "no-credentials": "請先連百煉帳戶，乃可觀其餘量。",
         "auth": "百煉官方命令列授權未成，請再連帳戶。",
@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未易：方整理今差事之上下文。請俟其畢而後再試",
     "SESSION_RUNNING": "今差事方行，請稍後再試。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "今 Pi 模型未啟圖片輸入。請易至支援圖片之模型；若為自訂模型，請於供方設定中啟“支援圖片輸入”，而後新開 Pi 差事。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "今模型未啟圖片輸入。請易至支援圖片之模型，或於模型設定中啟「支援圖片輸入」後重試。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 方於他差事中執行，此番來源之易未生效（此差事仍用原來源）。俟其畢而後再試。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目錄重載未經確認，已終此差事。請重啟差事而後再易模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目標模型或來源須異之遠端路由，請闔而重立遠端差事，乃生效。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID 鍵與 ⌃⌘Q 亦先啟隱私畫面；再按方鎖屏。",
           "change": "更易",
           "set": "設捷鍵",
-          "permissionMissing": "隱私畫面須輔助使用之權。",
+          "permissionMissing": "隱私畫面須輔助使用之權",
           "grant": "往授之",
-          "inactive": "啟「以隱私畫面代鎖屏」後方生效。"
+          "inactive": "啟「以隱私畫面代鎖屏」後方生效"
         }
       }
     },
@@ -4167,6 +4168,7 @@
     "providers": {
       "imagesOnly": "唯生圖",
       "tasksInUse": {
+        "nextTurnTarget": "次輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -7457,6 +7459,7 @@
         "description": "將 Slack、Telegram、飛書 / Lark 諸渠道接入同一 Cindy：訊皆派至此臺裝置，共用此間案之清單與差事；每案之模型與權限，諸渠道共用一份，名籍繫結依渠道各自隔離。",
         "slackDescription": "繫結 Slack workspace，於 Slack 中 @Cindy 派差事。",
         "slackDisabledHint": "開此開關即發起 Slack 授權，繫結畢即可於 Slack 中派活。",
+        "slackPluginHint": "若但欲於多機查閱、檢索或傳書 Slack 而不代掌 Bot 言談，可於「法器」裝獨立 Slack 法器。",
         "slackBoundHint": "繫結已畢。關此開關將解除繫結，重開須再授權。",
         "lifecycleAnnouncement": {
           "label": "上下線之告",
@@ -9145,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "啟隱私畫面",
-          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏。"
+          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -9680,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "啟同伴之談",
-        "description": "啟此同伴主談，置游標於書訊處。"
+        "description": "啟此同伴主談，置游標於書訊處"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可見差事",
@@ -10298,6 +10301,8 @@
         "libraryPersist": "可用持久作品庫(大量檔案與資料庫)",
         "libraryPersistDetail": "其將得一 Cindy 所管之獨立儲存區，用以存君之作品資料(如畫布、圖、資料庫)，不受一般法器資料配額所限。檔案與資料庫之操作全由主機代行，法器僅能用庫內相對路徑，不能觸君之他檔案。其亦可請 Cindy 於系統資料夾中顯示庫內檔案，或彈系統另存為視窗由君擇拷貝之處；罷之則不拷出任何檔案。其亦可將 PNG 點陣圖寫入系統剪貼簿；無確認框，將覆蓋當前剪貼簿內容。卸除法器不刪此等資料；刪除須於 Cindy 規制中另行確認。",
         "networkHost": "存取網路位址 {{host}}",
+        "downloadHost": "自 {{host}} 下載",
+        "downloadHostApproval": "下載之前將詢問",
         "networkHosts": "存取網路位址",
         "networkSecret": "須君提供憑證「{{name}}」",
         "networkSecretGhostInputDetail": "憑證由此法器自身之設定介面收集，錄入時經法器頁面；隨即一次交主機加密保管，存入後法器不能讀回，主機僅於請求其所宣告之網域時注入。",
@@ -10785,6 +10790,16 @@
         "incomplete": "尚有必填之項未填",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "法器「{{name}}」請君填寫"
+      },
+      "downloadConsent": {
+        "unavailable": "未能啟下載確認。請啟 Cindy 之窗而後重試。",
+        "title": "允此次下載乎？",
+        "host": "來處網域：{{host}}",
+        "filename": "檔案名：{{filename}}",
+        "size": "檔案大小：{{size}}",
+        "unknown": "未詳",
+        "pluginNote": "法器說明：{{note}}",
+        "download": "下載"
       },
       "confirm": {
         "dialogTitle": "法器「{{name}}」請君確認"
@@ -13197,6 +13212,7 @@
       "hintWork": "畢則 {{appName}} 自續此差事",
       "hintService": "常役長行，不自止",
       "hintEnded": "{{appName}} 已得此果",
+      "outputMissingRecord": "此令無可據以讀所出之錄。",
       "outputUnavailableTitle": "暫不可見所出"
     },
     "resourceUsage": {
@@ -14760,7 +14776,14 @@
           "topicPostPermissionManagers": "唯群長與管事",
           "topicPostPermissionAllHint": "合群皆可啟新題。",
           "topicPostPermissionManagersHint": "唯群長與管事可啟新題，餘者仍可於既成之題內答議。",
-          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。"
+          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。",
+          "leaveAndDissolveHint": "群中別無他人，退出即解散並自錄移出",
+          "transferLeaveTitle": "讓渡群主並退出",
+          "transferLeaveDescription": "擇一新群主執掌群議，定奪後即完成讓渡並退出，君之同伴亦隨之離席。",
+          "transferLeaveLabel": "將群主讓渡予",
+          "transferLeaveConfirm": "讓渡並退出",
+          "transferLeaveRowHint": "擇新群主一步讓渡並退出",
+          "hideQuiet": "僅自吾錄隱去"
         },
         "edit": {
           "bannerTitle": "改訂此言",
@@ -14785,7 +14808,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群議",
-        "dissolveNote": "解散之後不可復原。全體成員將不能遣訊，進行中之役將止，邀請皆失效。成員仍可覽原有權存取之舊訊。",
+        "dissolveNote": "解散之後不可復原。眾人皆不得再發訊，方興之事俱止，邀約盡廢，此群亦自君錄中移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。",
         "hide": "自我列表移除",
         "hiddenGroups": "已隱群聊",
         "hiddenGroupsEmpty": "並無已隱群聊",
@@ -14798,7 +14821,9 @@
         "unavailable": "當前伺服器或電腦尚不支此操作。",
         "dissolved": "群議已散，仍可覽有權存取之舊訊。",
         "failed": "操作未竟，請再試。",
-        "lastOwner": "請先轉讓群主或解散群議，再退出。"
+        "lastOwner": "請先轉讓群主或解散群議，再退出。",
+        "leaveAndDissolve": "退出並解散群議",
+        "leaveAndDissolveNote": "群中別無他人，退出即解散此群議並自君錄移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。"
       },
       "externalBadge": "外部",
       "links": {
@@ -16295,6 +16320,7 @@
           "awaitingPlan": "候審 · 待君確認其謀",
           "awaitingFallback": "候君確認",
           "cancelledBeforeRun": "差事已為用者喝止，此訊未行。",
+          "sessionBusyUndelivered": "此差事久忙他務，此訊未得達，請少頃再發。",
           "liveSessionDirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將該目錄增為一案，或於桌面端闔此差事後重發。",
           "interactionExpired": "差事已畢，此番交互已失效",
           "telegramOfficialBot": "Telegram 官方 bot"
@@ -17932,6 +17958,18 @@
       "switchToQueue": "默改排隊"
     },
     "pluginEngines": {
+      "byokManaged": "由 BYOK 供應商 {{name}} 管理",
+      "byokManagedInstallation": "隨企業設定安裝",
+      "byokPermissionsBlocked": "此法器另求權限，未可用。",
+      "byokEnterpriseManaged": "企業所管",
+      "byokBindingRequired": "此帳號暫無可用之 BYOK 綁定。可請企業管理員查驗供應商綁定及模型使用權限。",
+      "byokInstalling": "安裝中",
+      "byokInstallFailed": "安裝未成",
+      "byokUnsupported": "此機不支援",
+      "byokBindingUnconfirmed": "暫不能確認綁定，稍後再試。",
+      "byokConfirmationRequired": "須確認安裝",
+      "byokReviewInstall": "審閱並安裝",
+      "byokRetryInstall": "再試安裝",
       "group": "法器引擎",
       "genericName": "法器引擎",
       "defaultModel": "預設模型",
@@ -18544,6 +18582,8 @@
       "sharedTurnStopped": "此信未發：行 Agent 之機於發前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
+      "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
+      "chooseAnotherModel": "另擇模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
       "retryTitle": "再遣末一訊",
@@ -19172,6 +19212,10 @@
         "labelNeutral": "重連",
         "labelUsageReset": "耗用已復，已自續",
         "labelNetworkRecovered": "網路已復，已自續",
+        "labelStreamInterrupted": "答中途中斷，已自續",
+        "labelNoResponse": "久未得答，已自續",
+        "labelServerError": "服務暫誤，已自續",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中斷之由",
           "attempt": "此番再試 {{attempt}}/{{total}}",
@@ -19521,6 +19565,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "此機不能復差事舊態。請選他機或供方之模型，交接上下文以續行；舊訊皆存。",
       "REMOTE_AGENT_INVALID": "與行 Agent 之機通訊有謬。請再試；若屢現，請將兩機之 Cindy 皆更新至最新版。",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "法器引擎未能復前話。訊息猶存。可擇他引擎續之，或新建任務。",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "法器引擎久未應。請察網絡或 Proxy 之設，於此差事再試。",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "此法器引擎不能用差事所在之機之工具，暫不可自他機行此差事。請易他引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "此法器引擎唯行本機之差事，尚不可為他機所用。",
       "REMOTE_AGENT_RESUME_REJECTED": "運行模型之電腦無法續此差事。請由差事列表新建差事，複製所需內容以續。原差事及待發之訊皆保留。",
@@ -20471,7 +20516,6 @@
         "dirtyWorktreeWarning": "此差事有檔案改動尚未提交。封存時照例存之，日後可於差事中復原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合併衝突。封存時將留存該 worktree 目錄以待處治，亦可勾選下項棄去未提交之改動。",
         "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之衝突。封存時照例存其狀態，日後可於差事中復原。",
-        "timedOutWorktreeWarning": "未能及時核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "unknownWorktreeWarning": "無由核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "discardChanges": "棄未提交之改動",
         "discardWarning": "未提交之改動及新檔，將不可復原。",
@@ -21445,6 +21489,8 @@
       "tipProjectTotal": "在用 worktree {{size}}（{{count}} 處）",
       "tipReclaimable": "可清 {{size}}（{{count}} 處）",
       "tipDiskLow": "磁碟僅餘 {{free}}（{{percent}}%）",
+      "footerReclaimable": "可清 {{size}}",
+      "footerDiskLow": "磁碟僅餘 {{free}}",
       "riskLinkedTask": "繫於役「{{title}}」",
       "lockClickForceHint": "點之可強除",
       "forceConfirmTitle": "強除 · {{name}}",
@@ -24042,6 +24088,38 @@
       "retryFailed": "再試未置之員"
     },
     "teamView": {
+      "favorites": {
+        "title": "收藏",
+        "navigation": "收藏與通用範式",
+        "new": "新藏",
+        "empty": "尚無所藏。",
+        "unavailable": "此任事之機暫不可收藏。",
+        "customized": "已自定",
+        "save": "存為收藏",
+        "saved": "已藏",
+        "remove": "撤藏",
+        "removeNamed": "撤藏「{{name}}」",
+        "rename": "易名",
+        "renameNamed": "易「{{name}}」之名",
+        "name": "所藏之名",
+        "limit": "至多藏 50 項。先撤一項，乃可新藏。",
+        "invalid": "有規制須正。",
+        "writeFailed": "未能存所改。",
+        "fix": {
+          "executionDevice": "請察此成員所用之機。",
+          "companion": "請察所選同伴。",
+          "model": "請察模型與權限。",
+          "project": "請選擇可用之專案目錄。",
+          "directoryUnchecked": "此目錄尚未核驗。電腦連線後，請再用此收藏。",
+          "worktree": "請選擇可用之 worktree 分支。"
+        },
+        "blank": "空白編排",
+        "modified": "已改",
+        "saveChanges": "存所改",
+        "restore": "復收藏之舊",
+        "removeModifiedWarning": "此收藏尚有未存之改，除收藏則改亦失。",
+        "keepFavorite": "暫緩"
+      },
       "templates": "通用範式",
       "developmentReview": "營造與審閱",
       "developmentTest": "營造與試驗",
@@ -27295,6 +27373,8 @@
       "coveredByMerged": "已在智慧供方 {{name}} 中，僅計一次",
       "notConnected": "未連線",
       "remove": "逐出此路",
+      "allowCredits": "額盡則以 credits 續之",
+      "poolCreditsNote": "帳號組循組規使用 credits，此處不可另設",
       "useSource": "令此路用 {{name}}",
       "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
@@ -27373,6 +27453,8 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未啟用",
+        "creditsDisabledHint": "智能擇路不耗此 credits，可於路由中勾選啟用",
         "creditsUnlimited": "{{left}}% · credits 無限"
       },
       "recentTitle": "近日所擇",

@@ -151,6 +151,7 @@ export interface FinishSessionTerminalEventDeps {
     sessionId: string,
     policy: QuietTurnArchivePolicy,
     turnToken: string,
+    excludeRunId?: string,
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
@@ -473,7 +474,8 @@ export function finishSessionTerminalEvent(
             event.sessionTurnGeneration,
           );
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
-            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken);
+            const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
+            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken, excludeRunId);
           } else {
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(session.id);

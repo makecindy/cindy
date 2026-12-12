@@ -127,7 +127,7 @@ export function useTeammateRowRenderer({
     const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
-    const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? true) : true;
+    const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? false) : false;
     const status = mergeTeammateTaskStatus(baseStatus, summary);
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
@@ -175,7 +175,7 @@ export function useTeammateRowRenderer({
     const groupTaskKey = `group:${groupId}`;
     const groupSummary = groupTaskSummaries?.get(groupId);
     const hasGroupTasks = Boolean(groupSummary && groupSummary.sidebarTasks.length > 0 && onOpenTask);
-    const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? true;
+    const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? false;
     const groupTitle = resolveRemoteText(entry.row.item.display.title, i18n.language);
     const groupOnline = groups.isOnline(entry.row.host);
     const groupMainUnread = isRemoteResourceUnread(

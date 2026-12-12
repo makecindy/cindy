@@ -903,6 +903,7 @@
     "REMOTE_AGENT_RESUME_UNAVAILABLE": "Komputer ini tidak bisa melanjutkan status berjalan tugas sebelumnya. Pilih model dari komputer atau penyedia lain untuk melanjutkan lewat serah terima konteks; pesan asli tetap disimpan.",
     "REMOTE_AGENT_INVALID": "Terjadi kesalahan saat berkomunikasi dengan komputer yang menjalankan Agent. Coba lagi; jika terus terjadi, perbarui Cindy di kedua komputer ke versi terbaru.",
     "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "Mesin plugin tidak dapat memulihkan percakapan sebelumnya. Pesan kamu tetap tersimpan. Pilih mesin lain atau mulai tugas baru.",
+    "PLUGIN_ENGINE_RESUME_TIMEOUT": "Mesin plugin tidak merespons tepat waktu. Periksa pengaturan jaringan atau proksi, lalu coba lagi di tugas ini.",
     "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Mesin plugin ini tidak dapat memakai alat di komputer tempat tugas berada, jadi belum bisa menjalankan tugas ini dari komputer lain. Pilih mesin atau model lain.",
     "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
     "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",

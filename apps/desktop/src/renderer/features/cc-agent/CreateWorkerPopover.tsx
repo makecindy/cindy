@@ -134,7 +134,7 @@ import {
   type WorkerModelFieldProps,
   type WorkerFormFieldsProps,
 } from './WorkerFormFields';
-import { WorkerTeamView } from './WorkerTeamView';
+import { WorkerTeamView, type WorkerTeamViewProps } from './WorkerTeamView';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeamMemberFields';
 import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
@@ -147,6 +147,7 @@ import {
   type WorkerTeamLimits,
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
+import { clearWorkerTeamDraftMemory, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
 import {
   buildWorkerRequest,
   canCreateWorker,
@@ -229,6 +230,7 @@ export interface CreateWorkerPopoverProps {
     latestTopic?: string | null;
     initialDraft?: string;
   } | null;
+  favoritesContext?: WorkerTeamViewProps['favoritesContext'];
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
@@ -320,6 +322,7 @@ function CreateWorkerPopoverForm({
   excludeBotId,
   excludeBotIds,
   companionLaunchContext,
+  favoritesContext,
   controllerDevices,
   teamEnable,
   teamMember,
@@ -341,7 +344,6 @@ function CreateWorkerPopoverForm({
     else setSingleDraft(update);
   }, []);
   const [teamSelected, setTeamSelected] = useState(false);
-  const [teamDraft, setTeamDraft] = useState<WorkerTeamDraft>(EMPTY_TEAM);
   const [teamLimits, setTeamLimits] = useState<WorkerTeamLimits | null>(null);
   const [preparedMembers, setPreparedMembers] = useState<ReadonlyMap<string, PreparedTeamMember>>(() => new Map());
   const [showPermissionConflicts, setShowPermissionConflicts] = useState(false);
@@ -357,6 +359,26 @@ function CreateWorkerPopoverForm({
   };
   const visibleSingle = open && !showTeam && !teamMember;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
+  const newTaskTeam = !!teamEnable?.newTask;
+  const teamDraftScope = useMemo(() => teamAvailable && !newTaskTeam ? workerTeamDraftScope(owner, leadSessionId) : null,
+    [teamAvailable, newTaskTeam, owner, leadSessionId]);
+  const [teamMemory, updateTeamMemory] = useWorkerTeamDraftMemory(teamDraftScope);
+  const teamDraft = teamMemory.draft ?? EMPTY_TEAM;
+  const setTeamDraft = useCallback((action: SetStateAction<WorkerTeamDraft>) => {
+    updateTeamMemory((memory) => {
+      const previous = memory.draft ?? EMPTY_TEAM;
+      const next = typeof action === 'function' ? action(previous) : action;
+      if (previous === next) return memory;
+      if (teamDraftScope && !next.members.length && (previous.members.length || !next.pinnedDevices.length)) {
+        const { unsavedDraft, favoriteDrafts, selection } = memory;
+        if (!selection?.favoriteId) return { unsavedDraft, favoriteDrafts };
+        const remaining = new Map(favoriteDrafts);
+        remaining.delete(selection.favoriteId);
+        return { unsavedDraft, favoriteDrafts: remaining.size ? remaining : undefined };
+      }
+      return { ...memory, draft: next };
+    });
+  }, [teamDraftScope, updateTeamMemory]);
   const editingTeamMember = !!teamMember;
   const inactiveTeamMember = teamMember?.inactive === true;
   const readTeamBaseContext = useMemo(() => {
@@ -386,17 +408,26 @@ function CreateWorkerPopoverForm({
   }, []);
   const editDraft = teamEnable?.editDraft;
   useEffect(() => {
-    if (open && teamAvailable && editDraft) {
-      setTeamDraft(editDraft);
-      setTeamSelected(true);
+    if (open && teamAvailable) {
+      if (editDraft) setTeamDraft(editDraft);
+      if (newTaskTeam && !editDraft) return;
+      const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope);
+      setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.unsavedDraft?.length || restored?.favoriteDrafts?.size));
       setShowPermissionConflicts(false);
-    } else if (!open || !teamAvailable) {
+    } else {
       setTeamSelected(false);
-      setTeamDraft(EMPTY_TEAM);
+      if (!teamDraftScope) setTeamDraft(EMPTY_TEAM);
       setPreparedMembers(new Map());
       setShowPermissionConflicts(false);
     }
-  }, [editDraft, open, owner, teamAvailable]);
+  }, [editDraft, open, teamAvailable, newTaskTeam, owner, teamDraftScope, setTeamDraft]);
+  useEffect(() => {
+    if (!open || !teamDraftScope) return;
+    return () => {
+      const { draft, unsavedDraft, favoriteDrafts } = readWorkerTeamDraftMemory(teamDraftScope);
+      if (!draft?.members.length && !unsavedDraft?.length && !favoriteDrafts?.size) clearWorkerTeamDraftMemory(teamDraftScope);
+    };
+  }, [open, teamDraftScope]);
   useEffect(() => {
     if (!open || !showTeam) return;
     let current = true;
@@ -2371,18 +2402,20 @@ function CreateWorkerPopoverForm({
       </Dialog.Overlay>
       </Dialog.Portal>}
     </Dialog.Root>}
-    {open && teamEditorContext && teamEnable && (
+    {open && teamEnable && (newTaskTeam ? teamEditorContext : teamAvailable) && (
       <TeamEditorContext.Provider value={teamEditorContext}>
         <WorkerTeamView
-          open
+          open={showTeam}
           onClose={handleClose}
           lead={{ name: teamEnable.leadName, modelLabel: leadModel?.model }}
           draft={teamDraft}
+          draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
           devices={teamDevices}
           roles={listedRoles}
           companions={eligibleCompanions}
           limits={teamLimits}
+          favoritesContext={favoritesContext}
           restoreMember={restoreTeamMember}
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}

@@ -187,6 +187,7 @@ function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
     useLocalProviderGroupsState: () => ({ groups: {}, ready: true, failed: false, loading: false }),
     usePluginEngines: vi.fn(() => []),
     usePluginEnginesSettled: vi.fn(() => true),
+    useSharedTaskCatalogues: () => ({ taskShareProviderCatalogues: new Map(), taskEngineShareCatalogues: new Map() }),
     useProviderTasksInUse: () => ({
       rows: [],
       summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
