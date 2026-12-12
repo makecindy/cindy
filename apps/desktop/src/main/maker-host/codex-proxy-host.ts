@@ -18,6 +18,7 @@ import {
 import {
   isCindyAutoModelId,
   isCustomRoutedProvider,
+  isOpenAiSubscriptionProvider,
   availableModelInterfaces,
   copilotModelsUrl,
   modelWithInterface,
@@ -135,7 +136,12 @@ import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
 import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
-import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, readPoolExecutionRoute } from '../subscription-accounts/session.js';
+import {
+  getSessionSubscriptionAccount,
+  getSessionSubscriptionAccountSignal,
+  readPoolExecutionRoute,
+  readPoolSessionExecution,
+} from '../subscription-accounts/session.js';
 import { composeResponseObservers } from './claude-rate-limit-headers-observer.js';
 import { createProviderUpstreamErrorObserver, reportProviderUpstreamError } from './provider-upstream-error-observer.js';
 import { xaiServerSideTools } from './xai-server-side-tools.js';
@@ -1149,11 +1155,17 @@ function applyReasoningEffortOverride(
 }
 
 function codexRouteEfforts(providerId: string, modelId: string, sessionId?: string): readonly Effort[] {
-  const selected = sessionId && providerId === 'openai'
-    ? getSessionSubscriptionAccount(sessionId)?.readCodexModelEfforts?.(modelId)
-    : undefined;
-  return selected ?? getActiveCatalog().providers.find(provider => provider.id === providerId)
-    ?.models.codex?.find(candidate => candidate.id === modelId)?.efforts ?? [];
+  const provider = getActiveCatalog().providers.find(entry => entry.id === providerId);
+  if (sessionId && isOpenAiSubscriptionProvider(provider)) {
+    const selectedId = getSessionProvider(sessionId) ?? 'openai';
+    const execution = readPoolSessionExecution(sessionId);
+    const nativeAlias = execution?.providerId === selectedId && execution.connectionId === providerId && 'account' in execution;
+    if (providerId === selectedId || nativeAlias) {
+      const efforts = getSessionSubscriptionAccount(sessionId)?.readCodexModelEfforts?.(modelId);
+      if (efforts) return efforts;
+    }
+  }
+  return provider?.models.codex?.find(candidate => candidate.id === modelId)?.efforts ?? [];
 }
 
 function reconcileProviderReasoningEffort(
