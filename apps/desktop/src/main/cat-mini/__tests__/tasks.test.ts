@@ -10,6 +10,7 @@ setUpLocale(async () => {
 });
 import { describe, expect, it } from 'vitest';
 import { miniLocalSendFailure } from '../tasks';
+import { createIpcError } from '../../../shared/ipc-errors';
 import { miniSendErrorText } from '../../../renderer/cat-mini-text';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud';
 
@@ -35,10 +36,12 @@ describe('desktop cat send failures are explained', () => {
 
   it('unwraps Electron IPC errors for the floating notice and keeps the draft hint', () => {
     const ipc = new Error(
-      "Error invoking remote method 'cat-mini:action': Error: 伙伴所在的电脑已离线，连上后再发",
+      "Error invoking remote method 'cat-mini:action': Error: [DELIVERY_FAILED] 伙伴所在的电脑已离线，连上后再发",
     );
     expect(miniSendErrorText(ipc)).toBe('伙伴所在的电脑已离线，连上后再发（草稿已保留）');
     expect(miniSendErrorText(ipc, true)).toBe('伙伴所在的电脑已离线，连上后再发（可重发语音）');
+    expect(miniSendErrorText(createIpcError('INVALID_PARAMS', '消息内容无效'))).toBe('消息内容无效（草稿已保留）');
+    expect(miniSendErrorText(new Error('internal path'))).toBe('发送失败（草稿已保留）');
     expect(miniSendErrorText(undefined)).toBe('发送失败（草稿已保留）');
   });
 });

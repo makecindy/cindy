@@ -98,12 +98,13 @@ export type MiniDeliverFile = {
   id: string;
   name: string;
   path: string;
-  url: string;
+  url?: string;
   ext: string;
   size: number;
   mimeType: string;
 };
 export type MiniDeliverRequest = {
+  local?: boolean;
   owner: number;
   sessionId: string;
   deviceId: string | null;

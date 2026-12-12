@@ -1,6 +1,6 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Button } from '@/components/ui/button';
-import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceGetRequest } from '@cindy/device-link';
+import { resolveRemoteCompanion } from './resolveRemoteCompanion';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useParams, type NavigateProps } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -11,7 +11,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { Spinner } from '@/components/ui/spinner';
 import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
-import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
+import type { RemoteBot } from './remoteBotRoster';
 import { markRemoteBotRead, readRemoteBots, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
 import { CANONICAL_COMPANION_ROUTE_PARAM } from './botSessionOwners';
 import { companionCloudApi, useCompanionCloud } from './companionCloudStore';
@@ -107,24 +107,10 @@ function RemoteBotSessionGate() {
     setOriginalTask(false);
     if (!deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
     setValidatedSessionId(null);
-    const request: RemoteResourceGetRequest = {
-      client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
-      ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
-    };
     void (async () => {
-      const resource = await window.electronAPI.deviceLink.invoke(
-        deviceId,
-        REMOTE_RESOURCE_GET_CHANNEL,
-        [request],
-      );
+      const resolved = await resolveRemoteCompanion(deviceId, bot);
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
-      if (!resource) { setReady(null); throw new Error('Companion is not ready'); }
-      const [resolved] = parseRemoteBots(
-        { collectionId: 'teammates', items: [resource] },
-        deviceId,
-        bot.deviceName,
-      );
-      if (!resolved || resolved.id !== bot.id || !resolved.sessionId) { setReady(null); throw new Error('Companion is not ready'); }
+      if (!resolved?.sessionId) { setReady(null); throw new Error('Companion is not ready'); }
       const canonicalId = resolved.sessionId;
       if (requestedSessionId && canonicalId !== requestedSessionId) {
         setOriginalTask(true);

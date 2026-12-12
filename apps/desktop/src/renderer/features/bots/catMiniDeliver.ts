@@ -1,4 +1,5 @@
 import { t } from 'i18next';
+import { extractIpcError } from '../../../shared/ipcError';
 import type { MiniDeliverRequest, MiniDeliverResult } from '../../../shared/catMini';
 import type { AttachedFile } from '@/lib/fileTypes';
 
@@ -36,14 +37,14 @@ export async function deliverMiniMessage(
   if (!request || typeof request.sessionId !== 'string' || !request.sessionId)
     return fail(t('desktopCat.pick'));
   if (!deps.isOwnerCurrent(request.owner)) return fail(t('deviceLinkSendScope.invalid'));
-  if (!request.deviceId) return fail(t('desktopCat.unavailable'));
+  if (request.local ? request.deviceId !== null : !request.deviceId)
+    return fail(t('desktopCat.unavailable'));
   const text = typeof request.text === 'string' ? request.text.trim() : '';
   if (!text && !request.file) return fail(t('desktopCat.invalid'));
-  if (request.deviceId) {
-    if (deps.isDeviceDisconnected(request.deviceId)) return fail(t('desktopCat.offline'));
-    if (deps.routedDevice(request.sessionId) !== request.deviceId)
-      return fail(t('desktopCat.unavailable'));
-  }
+  if (request.deviceId && deps.isDeviceDisconnected(request.deviceId))
+    return fail(t('desktopCat.offline'));
+  const route = deps.routedDevice(request.sessionId);
+  if (route && route !== request.deviceId) return fail(t('desktopCat.unavailable'));
   let session: DeliverSession | null;
   try {
     session = await deps.readSession(request);
@@ -65,9 +66,8 @@ export async function deliverMiniMessage(
   try {
     if (!deps.isOwnerCurrent(request.owner)) return fail(t('deviceLinkSendScope.invalid'));
     if (
-      request.deviceId &&
-      (deps.routedDevice(request.sessionId) !== request.deviceId ||
-        deps.isDeviceDisconnected(request.deviceId))
+      deps.routedDevice(request.sessionId) !== (request.deviceId ?? undefined) ||
+      (request.deviceId && deps.isDeviceDisconnected(request.deviceId))
     )
       return fail(t('desktopCat.offline'));
     accepted = await deps.send(
@@ -80,9 +80,10 @@ export async function deliverMiniMessage(
       files,
     );
   } catch (error) {
+    const message = extractIpcError(error)?.message;
     return fail(
-      error instanceof Error && error.message && error.message.length <= 80
-        ? error.message
+      message && message.length <= 80
+        ? message
         : t('issueTracker.comments.composer.errorSendFailed'),
     );
   }

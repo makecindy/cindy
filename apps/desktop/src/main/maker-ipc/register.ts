@@ -26779,7 +26779,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   );
   const storeMiniVoice = async (voice: Uint8Array, assertCurrent: () => void) => {
-    if (sniffMediaMime(voice) !== 'audio/wav') throw Error(t('desktopCat.micFailed'));
+    if (sniffMediaMime(voice) !== 'audio/wav') throwIpcError('INVALID_PARAMS', t('desktopCat.micFailed'));
     const db = getCurrentDbClientSnapshot()!.client.drizzle;
     const media = await ingestMedia({ buffer: voice, mimeType: 'audio/wav', refs: [], assertStillValid: assertCurrent }, db);
     const path = resolveCindyMediaUrl(media.url).absPath;
@@ -26797,7 +26797,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         inheritTargetPlanMode: true });
       if (!result.ok) {
         log.warn('cat-mini: companion send rejected', { errorCode: result.errorCode, message: result.message });
-        throw Error(t(miniLocalSendFailure(result)));
+        throwIpcError('DELIVERY_FAILED', t(miniLocalSendFailure(result)));
       }
       return target;
     },

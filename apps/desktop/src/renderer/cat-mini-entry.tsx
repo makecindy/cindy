@@ -941,7 +941,7 @@ function Mini() {
       >
         <CindyCatSdfPet
           companionState={state}
-
+          paletteKey={JSON.stringify([view.dark, view.theme])}
           size={PET}
           interactive
           inputLocked={flying}

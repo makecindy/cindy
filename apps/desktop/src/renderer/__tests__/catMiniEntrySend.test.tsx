@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { MiniBridge, MiniOffset, MiniTask, MiniView } from '../../shared/catMini';
 
 vi.mock('../features/cc-agent/CindyCatSdfPet', () => ({
-  CindyCatSdfPet: () => <span data-testid="cat" />,
+  CindyCatSdfPet: ({ paletteKey }: { paletteKey: string }) => <span data-testid="cat" data-palette={paletteKey} />,
 }));
 vi.mock('../cat-mini-voice', () => ({ beginVoiceNote: vi.fn() }));
 
@@ -110,6 +110,21 @@ describe('desktop cat composer sends to the companion the player sees', () => {
     expect(document.documentElement.style.getPropertyValue('--text-primary')).not.toBe('');
   });
 
+  it('forwards a same-mode palette change to the mounted cat', async () => {
+    const cat = screen.getByTestId('cat');
+    const before = cat.dataset.palette;
+    const theme = { 'companion-black-cat-body': '#123456' };
+    await act(async () => {
+      for (const publish of viewListeners) publish({ ...view, theme });
+    });
+    expect(screen.getByTestId('cat')).toBe(cat);
+    expect(cat.dataset.palette).not.toBe(before);
+    expect(document.documentElement.style.getPropertyValue('--companion-black-cat-body')).toBe('#123456');
+    await act(async () => {
+      for (const publish of viewListeners) publish(view);
+    });
+  });
+
   it('sends to a companion living on another computer (send button)', async () => {
     send.mockClear();
     const field = await openComposer();
@@ -162,7 +177,7 @@ describe('desktop cat composer sends to the companion the player sees', () => {
     send.mockClear();
     send.mockRejectedValueOnce(
       new Error(
-        "Error invoking remote method 'cat-mini:action': Error: 伙伴所在的电脑已离线，连上后再发",
+        "Error invoking remote method 'cat-mini:action': Error: [DELIVERY_FAILED] 伙伴所在的电脑已离线，连上后再发",
       ),
     );
     const field = await openComposer();
@@ -271,6 +286,8 @@ describe('desktop cat composer sends to the companion the player sees', () => {
         l({ ...view, tasks: [...runningTasks, unreadWithSummary, unreadNoText] });
       }
     });
+
+    expect(document.querySelector('sup')?.textContent).toBe('9');
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /待办 9/, hidden: true }));

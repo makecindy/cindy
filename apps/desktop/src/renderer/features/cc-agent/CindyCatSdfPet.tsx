@@ -21,6 +21,7 @@ export interface CindyCatSdfPetProps {
   onWindowDrag?: (phase: 'start' | 'move' | 'end', screenX: number, screenY: number) => void;
   inputLocked?: boolean;
   overscan?: number;
+  paletteKey?: string;
 }
 
 export interface CindyCatDrive {
@@ -1085,6 +1086,7 @@ export function CindyCatSdfPet({
   interactive = false,
   priority = 'normal',
   still: stillProp = false,
+  paletteKey,
   className,
   testId,
   driveRef, onWindowDrag, inputLocked = false, overscan: overscanProp = 1,
@@ -1118,6 +1120,8 @@ export function CindyCatSdfPet({
   isDarkRef.current = isDark;
   const stillRef = useRef(still);
   stillRef.current = still;
+  const refreshPalette = useRef<(() => void) | null>(null);
+  useEffect(() => { refreshPalette.current?.(); }, [paletteKey]);
   const syncRunStateRef = useRef<(() => void) | null>(null);
 
   const eyeMorphAtRef = useRef(-9999);
@@ -2226,16 +2230,18 @@ export function CindyCatSdfPet({
       }
     };
 
-    const unsubscribeTheme = themeService.onDidChangeTheme(() => {
+    refreshPalette.current = () => {
       paletteDirty = true;
       syncRunState();
-    });
+    };
+    const unsubscribeTheme = themeService.onDidChangeTheme(refreshPalette.current);
     syncRunStateRef.current = syncRunState;
     document.addEventListener('visibilitychange', syncRunState);
     syncRunState();
 
     return () => {
       unsubscribeTheme();
+      refreshPalette.current = null;
       document.removeEventListener('visibilitychange', syncRunState);
       syncRunStateRef.current = null;
       resetDrag();
