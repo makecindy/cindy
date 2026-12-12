@@ -406,6 +406,11 @@ export class SharedTaskHost {
     this.assertCurrent();
     if (!identity) throw new Error('SharedTask is not hosted here');
     this.markClosed(sharedTaskId, identity.sessionId);
+    const entry = this.entries.get(sharedTaskId);
+    if (entry) {
+      entry.access.close();
+      if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });
+    }
     const persisted = this.options.journal.close(identity);
     this.closeWrites.set(sharedTaskId, persisted);
     this.options.revoke(sharedTaskId);

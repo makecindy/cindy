@@ -1150,4 +1150,21 @@ describe('task host sharedTask lifecycle', () => {
     await expect(host.close('sharedTask')).rejects.toThrow('SharedTask is not hosted here');
     expect(api.close).not.toHaveBeenCalled();
   });
+  it('revokes captured guest access when refresh accepts the share while unaccepted close is resolving identity', async () => {
+    let resolveList!: (items: SharedTaskDetail[]) => void;
+    api.list.mockImplementationOnce(() => new Promise<SharedTaskDetail[]>((resolve) => { resolveList = resolve; }));
+    const closing = host.close('sharedTask');
+    await vi.waitFor(() => expect(resolveList).toBeDefined());
+    await host.refresh('sharedTask');
+    const captured = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'));
+    expect(captured?.isCurrent()).toBe(true);
+    expect(captured?.authorize('input.send')).toBe(true);
+    resolveList([detail(1)]);
+    await closing;
+    expect(captured?.isCurrent()).toBe(false);
+    expect(captured?.authorize('input.send')).toBe(false);
+    expect(host.detail('sharedTask')?.status).toBe('closed');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
 });
