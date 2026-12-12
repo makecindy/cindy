@@ -40,7 +40,6 @@ interface MonitorState {
   byRequestId: Map<string, RequestRecord>;
   responses: Map<string, ResponseRecord>;
   inFlight: Set<string>;
-  inFlightOverflow: number;
   lastActivityAt: number;
   messageHandler: (...args: unknown[]) => void;
   detachHandler: (...args: unknown[]) => void;
@@ -243,7 +242,7 @@ export class RsbWebviewNetwork {
     for (;;) {
       this.assertActive(wc, state);
       const now = Date.now();
-      if (state.inFlight.size === 0 && state.inFlightOverflow === 0 && now - state.lastActivityAt >= idleMs) return;
+      if (state.inFlight.size === 0 && now - state.lastActivityAt >= idleMs) return;
       if (now >= deadline) throw new Error('network did not become idle before timeout');
       await new Promise((resolve) => setTimeout(resolve, 50));
       this.assertActive(wc, state);
@@ -271,7 +270,6 @@ export class RsbWebviewNetwork {
       byRequestId: new Map(),
       responses: new Map(),
       inFlight: new Set(),
-      inFlightOverflow: 0,
       lastActivityAt: Date.now(),
       messageHandler: () => {},
       detachHandler: () => {},
@@ -293,7 +291,6 @@ export class RsbWebviewNetwork {
       state.enabled = false;
       state.ownedAttachment = false;
       state.inFlight.clear();
-      state.inFlightOverflow = 0;
     };
     state.destroyedHandler = () => this.release(wc);
     electronDebugger.on('message', state.messageHandler);
@@ -330,7 +327,6 @@ export class RsbWebviewNetwork {
       };
       state.requests.push(record);
       state.byRequestId.set(requestId, record);
-      state.inFlight.delete(requestId);
       state.inFlight.add(requestId);
       state.lastActivityAt = Date.now();
       if (state.requests.length > MAX_REQUESTS) {
@@ -343,12 +339,6 @@ export class RsbWebviewNetwork {
             }
           }
         }
-      }
-      while (state.inFlight.size > MAX_REQUESTS) {
-        const oldest = state.inFlight.values().next().value;
-        if (oldest === undefined) break;
-        state.inFlight.delete(oldest);
-        state.inFlightOverflow += 1;
       }
       return;
     }
@@ -379,9 +369,7 @@ export class RsbWebviewNetwork {
     if (method === 'Network.loadingFinished') {
       const response = state.responses.get(requestId);
       if (response) response.finished = true;
-      if (!state.inFlight.delete(requestId) && state.inFlightOverflow > 0) {
-        state.inFlightOverflow -= 1;
-      }
+      state.inFlight.delete(requestId);
       state.lastActivityAt = Date.now();
       return;
     }
@@ -391,9 +379,7 @@ export class RsbWebviewNetwork {
         request.ok = false;
         request.failureText = text(params.errorText) || 'request failed';
       }
-      if (!state.inFlight.delete(requestId) && state.inFlightOverflow > 0) {
-        state.inFlightOverflow -= 1;
-      }
+      state.inFlight.delete(requestId);
       state.lastActivityAt = Date.now();
     }
   }

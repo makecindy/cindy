@@ -232,7 +232,7 @@ describe('RsbWebviewNetwork', () => {
     }
   });
 
-  it('bounds inFlight and responses maps to MAX_REQUESTS under high volume of unfinished requests and orphan responses', async () => {
+  it('bounds requests and responses maps to MAX_REQUESTS under high volume and clears inFlight on debugger detach', async () => {
     const harness = networkHarness();
     const network = new RsbWebviewNetwork({ warn: vi.fn() });
     await network.observe(harness.wc);
@@ -258,12 +258,12 @@ describe('RsbWebviewNetwork', () => {
     expect(state).toBeDefined();
     expect(state!.requests).toHaveLength(500);
     expect(state!.byRequestId.size).toBe(500);
-    expect(state!.inFlight.size).toBe(500);
-    expect(state!.inFlight.has('unfinished-0')).toBe(false);
-    expect(state!.inFlight.has('unfinished-1499')).toBe(true);
     expect(state!.responses.size).toBe(500);
     expect(state!.responses.has('orphan-0')).toBe(false);
     expect(state!.responses.has('orphan-999')).toBe(true);
+
+    harness.emit('detach');
+    expect(state!.inFlight.size).toBe(0);
     network.dispose();
   });
 
@@ -310,34 +310,7 @@ describe('RsbWebviewNetwork', () => {
     network.dispose();
   });
 
-  it('bounds inFlight to MAX_REQUESTS even across repeated readRequests({ clear: true }) cycles', async () => {
-    const harness = networkHarness();
-    const network = new RsbWebviewNetwork({ warn: vi.fn() });
-    await network.observe(harness.wc);
-
-    for (let round = 0; round < 4; round += 1) {
-      for (let i = 0; i < 200; i += 1) {
-        harness.emit('message', 'Network.requestWillBeSent', {
-          requestId: `round-${round}-req-${i}`,
-          type: 'Fetch',
-          request: { method: 'GET', url: `https://example.test/r/${round}/${i}` },
-        });
-      }
-      network.readRequests(harness.wc, { clear: true });
-    }
-
-    const states = (network as unknown as {
-      states: Map<unknown, { requests: unknown[]; inFlight: Set<string> }>;
-    }).states;
-    const state = states.get(harness.wc)!;
-    expect(state.requests).toHaveLength(0);
-    expect(state.inFlight.size).toBe(500);
-    expect(state.inFlight.has('round-0-req-0')).toBe(false);
-    expect(state.inFlight.has('round-3-req-199')).toBe(true);
-    network.dispose();
-  });
-
-  it('does not resolve waitForIdle early when a slow request ages out of the 500-item history ring or overflows inFlight', async () => {
+  it('tracks live requests exactly across history trimming, >500 bursts, redirects, and orphan completions', async () => {
     vi.useFakeTimers();
     try {
       const harness = networkHarness();
@@ -380,23 +353,29 @@ describe('RsbWebviewNetwork', () => {
           request: { method: 'GET', url: `https://example.test/burst/${i}` },
         });
       }
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: 'burst-0',
+        type: 'Fetch',
+        request: { method: 'GET', url: 'https://example.test/burst/0-redirected' },
+      });
+      harness.emit('message', 'Network.loadingFinished', { requestId: 'pre-observe-orphan' });
       for (let i = 1; i < 501; i += 1) {
         harness.emit('message', 'Network.loadingFinished', { requestId: `burst-${i}` });
       }
 
-      let overflowSettled = false;
-      const waitingOverflow = network
+      let burstSettled = false;
+      const waitingBurst = network
         .waitForIdle(harness.wc, { timeoutMs: 2_000, idleMs: 100 })
         .then(() => {
-          overflowSettled = true;
+          burstSettled = true;
         });
       await vi.advanceTimersByTimeAsync(500);
-      expect(overflowSettled).toBe(false);
+      expect(burstSettled).toBe(false);
 
       harness.emit('message', 'Network.loadingFinished', { requestId: 'burst-0' });
       await vi.advanceTimersByTimeAsync(200);
-      await waitingOverflow;
-      expect(overflowSettled).toBe(true);
+      await waitingBurst;
+      expect(burstSettled).toBe(true);
       network.dispose();
     } finally {
       vi.useRealTimers();
