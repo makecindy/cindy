@@ -15511,6 +15511,41 @@
           "always": "Sempre"
         }
       },
+      "plugin": {
+        "disabled": "Plugin desativado",
+        "uninstalled": "Plugin desinstalado",
+        "settings": "Configurações do plugin",
+        "find": "Encontrar plugin",
+        "removeDescription": "O plugin será desconectado de {{name}}. O histórico das conversas será mantido.",
+        "platforms": "Plataformas de plugins",
+        "privateChatConfigured": "Acesso à conversa privada ativado",
+        "privateChatUnconfigured": "Acesso à conversa privada desativado",
+        "bind": {
+          "action": "Conectar",
+          "title": "Conectar {{platform}} a {{name}}?",
+          "description": "Depois de conectado, o plugin pode encaminhar mensagens para {{name}} e responder na conversa original.",
+          "privateAccess": "Opcional. Informe apenas os dados da sua própria conversa privada. Assim, {{name}} pode usar a memória pessoal e os recursos deste dispositivo nessa conversa. As outras conversas privadas e em grupo continuam com acesso limitado.",
+          "senderLabel": "ID da sua conta",
+          "senderPlaceholder": "ID da conta nas configurações do plugin",
+          "routeLabel": "ID da conversa privada",
+          "routePlaceholder": "ID da conversa privada copiado das configurações do plugin",
+          "pairRequired": "Preencha os dois campos ou deixe ambos em branco.",
+          "invalid": "Confira o formato do ID da conta e do ID da conversa privada.",
+          "failed": "Não foi possível conectar {{platform}}.",
+          "unavailable": "Este plugin não está mais disponível para conexão.",
+          "openSettings": "Abrir configurações do plugin",
+          "candidatesLabel": "Escolha uma conversa direta para autorizar",
+          "noPrivateAccess": "Não autorizar conversa privada",
+          "manualToggle": "Inserir manualmente",
+          "hideManualToggle": "Ocultar campos manuais"
+        },
+        "edit": {
+          "title": "Editar conexão com {{platform}}",
+          "description": "Deixe os dois campos em branco para desativar o acesso à conversa privada.",
+          "action": "Salvar",
+          "failed": "Não foi possível salvar as configurações de {{platform}}."
+        }
+      },
       "lanes": {
         "title": "Tarefas do {{platform}}",
         "expand": "Expandir tarefas do {{platform}}",

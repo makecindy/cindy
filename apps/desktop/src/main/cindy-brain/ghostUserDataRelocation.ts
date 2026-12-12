@@ -13,6 +13,7 @@ const USER_DATA_PATHS = [
 ] as const;
 
 const USER_DATA_REFERENCES = [
+  'imBindings',
   'tasks',
   'secrets',
   'libraryBinding',

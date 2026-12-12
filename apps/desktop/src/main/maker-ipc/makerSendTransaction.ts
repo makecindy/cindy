@@ -1610,6 +1610,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
+      if (requestedSendOpts.toolsDisabled && sess.agentKind === 'acp'
+        && sess.capabilities?.turnPermissionPolicy?.supported.supported !== true) {
+        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', 'The ACP engine cannot enforce a tool-free turn.'));
+      }
       if (
         requestedSendOpts.ackInterruptedTurnOnDispatch !== undefined &&
         typeof requestedSendOpts.ackInterruptedTurnOnDispatch !== 'boolean'

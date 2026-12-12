@@ -15297,6 +15297,41 @@
           "always": "全回應"
         }
       },
+      "plugin": {
+        "disabled": "插件已停用",
+        "uninstalled": "插件已解除安裝",
+        "settings": "插件設定",
+        "find": "尋找插件",
+        "removeDescription": "這會中斷插件與 {{name}} 的連線。現有對話記錄會保留。",
+        "platforms": "插件平台",
+        "privateChatConfigured": "已開啟私聊授權",
+        "privateChatUnconfigured": "未開啟私聊授權",
+        "bind": {
+          "action": "連線",
+          "title": "將{{platform}}連線至 {{name}}？",
+          "description": "連線後，插件可將外部訊息轉給 {{name}}，並在原對話中回覆。",
+          "privateAccess": "選填。只填寫你自己的私聊，讓 {{name}} 在這段對話中使用個人記憶和這台裝置的功能。其他私聊與群組對話仍受限。",
+          "senderLabel": "你的帳號 ID",
+          "senderPlaceholder": "在插件設定頁查看的個人帳號 ID",
+          "routeLabel": "私聊對話識別碼",
+          "routePlaceholder": "從插件設定頁複製的私聊識別碼",
+          "pairRequired": "請同時填寫或清除這兩項。",
+          "invalid": "請檢查帳號 ID 和私聊對話識別碼的格式。",
+          "failed": "無法連線至{{platform}}。",
+          "unavailable": "此插件已無法連線。",
+          "openSettings": "開啟插件設定",
+          "candidatesLabel": "選擇要授權的私聊",
+          "noPrivateAccess": "暫不開啟私聊授權",
+          "manualToggle": "手動填寫",
+          "hideManualToggle": "收合手動填寫"
+        },
+        "edit": {
+          "title": "編輯 {{platform}} 連線",
+          "description": "將兩欄留空即可取消私聊授權。",
+          "action": "儲存",
+          "failed": "無法儲存 {{platform}} 的設定。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}任務",
         "expand": "展開{{platform}}任務",

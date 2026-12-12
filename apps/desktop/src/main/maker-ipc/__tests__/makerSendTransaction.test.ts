@@ -591,7 +591,8 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
   const readHint = vi.fn(async () => kind === 'acp-restricted' ? undefined : { agentKind: 'acp' as const, supportsRemote: false });
   if (kind.startsWith('acp')) Object.assign(session, { agentKind: 'acp',
-    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint });
+    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint,
+    capabilities: { turnPermissionPolicy: { supported: { supported: true } } } });
   let started = false;
   deps.getSession = vi.fn(() => started ? session : undefined);
   deps.bootstrapSession = vi.fn(async () => {
@@ -2186,6 +2187,21 @@ describe('maker SEND transaction', () => {
     expect(vi.mocked(session.send).mock.calls[0]?.[1]).toMatchObject({ toolsDisabled: true });
     await transaction.sendToAgentAccepted('session-1', 'Normal user request.');
     expect(vi.mocked(session.send).mock.calls[1]?.[1]?.toolsDisabled).toBeUndefined();
+  });
+
+  it.each(['live', 'cold'])('rejects a text-only dispatch on an ungated ACP engine (%s)', async startup => {
+    const { deps, session } = createDeps();
+    Object.assign(session, { agentKind: 'acp', capabilities: { turnPermissionPolicy: { supported: { supported: false } } } });
+    if (startup === 'cold') {
+      deps.getSession = vi.fn(() => undefined);
+      deps.bootstrapSession = vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }));
+    }
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'Guest input',
+      startup === 'cold' ? { agentKind: 'acp', model: 'fixture', workingDir: session.workDir } : undefined,
+      { toolsDisabled: true });
+    expect(result).toMatchObject({ accepted: false, outcome: { code: 'SEND_FAILED', message: expect.stringContaining('tool-free turn') } });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
   });
 
   it('does not preserve Desktop package authority across queued attachments', async () => {

@@ -15511,6 +15511,41 @@
           "always": "Siempre"
         }
       },
+      "plugin": {
+        "disabled": "Complemento desactivado",
+        "uninstalled": "Complemento desinstalado",
+        "settings": "Ajustes del complemento",
+        "find": "Buscar complemento",
+        "removeDescription": "Se desconectará el complemento de {{name}}. Se conservará el historial de conversaciones.",
+        "platforms": "Plataformas de complementos",
+        "privateChatConfigured": "Acceso al chat privado activado",
+        "privateChatUnconfigured": "Acceso al chat privado desactivado",
+        "bind": {
+          "action": "Conectar",
+          "title": "¿Conectar {{platform}} con {{name}}?",
+          "description": "Una vez conectado, el complemento puede reenviar mensajes a {{name}} y responder en la conversación original.",
+          "privateAccess": "Opcional. Introduce solo los datos de tu propio chat privado. Así {{name}} podrá usar su memoria personal y las funciones de este dispositivo en ese chat. Los demás chats privados y grupales seguirán teniendo acceso limitado.",
+          "senderLabel": "ID de tu cuenta",
+          "senderPlaceholder": "ID de tu cuenta en los ajustes del complemento",
+          "routeLabel": "ID del chat privado",
+          "routePlaceholder": "ID del chat privado copiado de los ajustes del complemento",
+          "pairRequired": "Completa ambos campos o deja ambos vacíos.",
+          "invalid": "Comprueba el formato del ID de la cuenta y del chat privado.",
+          "failed": "No se pudo conectar {{platform}}.",
+          "unavailable": "Este complemento ya no está disponible para conectarlo.",
+          "openSettings": "Abrir ajustes del complemento",
+          "candidatesLabel": "Elige un chat directo para autorizar",
+          "noPrivateAccess": "No autorizar un chat privado",
+          "manualToggle": "Introducir manualmente",
+          "hideManualToggle": "Ocultar campos manuales"
+        },
+        "edit": {
+          "title": "Editar la conexión con {{platform}}",
+          "description": "Deja ambos campos vacíos para desactivar el acceso al chat privado.",
+          "action": "Guardar",
+          "failed": "No se pudieron guardar los ajustes de {{platform}}."
+        }
+      },
       "lanes": {
         "title": "Tareas de {{platform}}",
         "expand": "Expandir tareas de {{platform}}",

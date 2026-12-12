@@ -106,7 +106,7 @@ export function createBotModelRouteApplier(deps: {
 export function createBotModelRouteReconciler(deps: {
   ownerEpoch(): string;
   withSessionLock?<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
-  read(sessionId: string, purpose: 'apply' | 'preview'): Promise<BotRouteState | null>;
+  read(sessionId: string, purpose: 'apply' | 'preview', options?: { ignorePluginImOverride: true }): Promise<BotRouteState | null>;
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
@@ -239,6 +239,44 @@ export function createBotModelRouteReconciler(deps: {
   };
   return Object.assign(reconcile, {
     invalidate,
+    async restorePluginImDefault<T>(sessionId: string, assertLaneCurrent: () => void, clearOverride: () => Promise<T>): Promise<T> {
+      const epoch = syncOwner();
+      const run = async () => {
+        const revision = revisions.get(sessionId) ?? 0;
+        const assertCurrent = () => {
+          assertLaneCurrent();
+          if (deps.ownerEpoch() !== epoch || (revisions.get(sessionId) ?? 0) !== revision) {
+            throw new ScheduledModelSelectionBusyError('Companion selection changed while restoring the IM lane model');
+          }
+        };
+        assertCurrent();
+        const state = await deps.read(sessionId, 'apply', { ignorePluginImOverride: true });
+        assertCurrent();
+        if (!state || state.isReadOnlyCopy?.()) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
+        let commitPick: (() => void) | undefined;
+        const route = await resolveConfiguredRoute(sessionId, state, '', undefined, commit => { commitPick = commit; });
+        assertCurrent();
+        if (state.isReadOnlyCopy?.()) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
+        if (!route || route.agentDeviceId) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_REQUIRES_LOCAL_MODEL');
+        try {
+          if (!sameRoute(route, state.current) || (state.next && !sameRoute(route, state.next))) {
+            await deps.apply(sessionId, route, state.current);
+            assertCurrent();
+          }
+          const updated = await clearOverride();
+          assertCurrent();
+          commitPick?.();
+          const key = configuredKey(state);
+          configured.set(sessionId, key);
+          await deps.applied?.set(sessionId, key).catch(() => {});
+          return updated;
+        } catch (error) {
+          if (deps.ownerEpoch() === epoch) invalidate(sessionId);
+          throw error;
+        }
+      };
+      return deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
+    },
     async acceptTaskChoice(sessionId: string): Promise<void> {
       const epoch = syncOwner();
       const state = await deps.read(sessionId, 'apply');

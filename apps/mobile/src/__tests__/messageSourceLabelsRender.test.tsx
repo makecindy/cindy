@@ -1003,21 +1003,23 @@ describe("IM source card", () => {
     expect(html).toContain("#general");
   });
 
-  it("keeps the plugin label on a relayed WeChat card and hides the plugin reference material", () => {
+  it("shows the plugin label, sender and chat on a generic relay card while hiding reference material", () => {
     const text = "发布时间定了吗？";
     const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
-      + "[渠道说明] 回复会发回微信群。\n[/Plugin-provided reference material]";
+      + "[渠道说明] 回复会发回原群。\n[/Plugin-provided reference material]";
     const html = render([
       msg("relay", { text: stored, images: [], files: [], pastedTextRanges: [{ start: text.length + 2, end: stored.length, display: "附带资料" }] }, {
-        sourcePlugin: { pluginId: "cindy-wechat-groups", name: "微信群里的 Cindy",
-          relay: { platform: "wechat", chatType: "group", chatName: "产品群", sender: { id: "wxid_a", name: "Chris", isOwner: false } } },
+        sourcePlugin: { pluginId: "acme-chat", name: "Acme Chat",
+          relay: { platform: "relay-provided-label", chatType: "group", chatName: "产品群", sender: { id: "sender-a", name: "Chris", isOwner: false } } },
       }),
     ]);
-    expect(html).toContain("Cindy · 来自 微信");
-    expect(html).toContain("由插件「微信群里的 Cindy」发送");
+    expect(html).toContain("Chris · Acme Chat");
+    expect(html).toContain("产品群");
+    expect(html).toContain("由插件「Acme Chat」发送");
     expect(html).toContain(text);
     expect(html).not.toContain("渠道说明");
     expect(html).not.toContain("附带资料");
+    expect(html).not.toContain("relay-provided-label");
     expect(html).toContain("message.agentBubble");
   });
 });

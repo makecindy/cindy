@@ -2977,6 +2977,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       payload: import('../shared/botImConnection').BotImConnectionAddInput,
     ): Promise<import('../shared/botImConnection').BotImConnectionAddResult> =>
       ipcRenderer.invoke('botImConnection:add', payload),
+    bindPlugin: (
+      payload: import('../shared/botImConnection').BotImPluginBindInput,
+    ): Promise<import('../shared/botImConnection').BotImConnectionListPayload> =>
+      ipcRenderer.invoke('botImConnection:add', payload),
     remove: (payload: {
       id: string;
     }): Promise<import('../shared/botImConnection').BotImConnectionRemoveResult> =>

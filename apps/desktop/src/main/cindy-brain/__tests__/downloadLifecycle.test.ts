@@ -153,7 +153,9 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
   const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }),
     invalidate: retirementStarted, revoke: async () => {} });
   const old = gate.begin('fixture');
+  const clearCandidates = vi.fn();
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    clearPluginImPairingCandidates: clearCandidates,
     pluginRetirement: gate,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
@@ -179,6 +181,7 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
   const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true }, withLedger);
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
   await retiring;
+  expect(clearCandidates).toHaveBeenCalledExactlyOnceWith('fixture');
   expect(events).toEqual([]);
   expect(old.current()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(true);
@@ -197,9 +200,11 @@ it('releases a timed-out uninstall and hands off only after the Node worker exit
   const noop = () => {};
   const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
   const onNodeStopSettledLate = vi.fn();
+  const clearCandidates = vi.fn();
   const remove = vi.fn();
   const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    clearPluginImPairingCandidates: clearCandidates,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     findGhostForInstanceId: () => ghost, captureManagedPluginOperation: noop,
     getBotAuthorizationService: () => null,
@@ -219,6 +224,7 @@ it('releases a timed-out uninstall and hands off only after the Node worker exit
     }),
   });
   await expect(uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true, onNodeStopSettledLate })).rejects.toThrow('Node stop timed out');
+  expect(clearCandidates).toHaveBeenCalledExactlyOnceWith('fixture');
   expect(remove).not.toHaveBeenCalled();
   expect(onNodeStopSettledLate).not.toHaveBeenCalled();
   exit();
@@ -272,6 +278,7 @@ it.each([
   const uninstallTasks = vi.fn(async (_id: string, run: () => Promise<void>) => run());
   const boot = () => {
     const desktop = createDesktopUninstall({
+      clearPluginImPairingCandidates: noop,
       GhostManager: class extends GhostManager {
         constructor(options: GhostManagerOptions) {
           super({ ...options, mutateSnapshot: ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });

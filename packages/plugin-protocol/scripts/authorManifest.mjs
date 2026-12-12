@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.10.0';
+const revision = 'v3.11.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -81,8 +81,8 @@ function shape(type, useName = true, publishedType) {
         return [property.name, {
           shape: shape(propertyType, true, previousType),
           optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
-          description: ts.displayPartsToString(property.getDocumentationComment(checker))
-            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : ''),
+          description: (ts.displayPartsToString(property.getDocumentationComment(checker))
+            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : '')).replaceAll('\r\n', '\n'),
         }];
       })),
       index: type.getStringIndexType() ? shape(type.getStringIndexType()) : undefined,
@@ -133,7 +133,7 @@ function declarationType(node, depth) {
     const key = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
     if (field.description) {
       const comment = field.description.replaceAll('*/', '* /').split('\n')
-        .map(line => line ? ` ${line}` : '').join(`\n${pad} *`);
+        .map(line => line.trimEnd()).map(line => line ? ` ${line}` : '').join(`\n${pad} *`);
       lines.push(`${pad}/**${comment} */`);
     }
     lines.push(`${pad}${key}${field.optional ? '?' : ''}: ${declarationType(field.shape, depth + 1)};`);
@@ -212,6 +212,10 @@ for (const name of ['GhostPanelDecl', 'GhostMainViewDecl', 'GhostTaskViewDecl'])
   Object.assign(schema.definitions[name].properties.html, path);
 }
 Object.assign(schema.definitions.GhostMainViewDecl.properties.navIcon, filename('[sS][vV][gG]'));
+schema.properties.imEntranceMetadata.additionalProperties = false;
+Object.assign(schema.properties.imEntranceMetadata.properties.name, nonblank(80), {
+  pattern: '^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$',
+});
 schema.definitions.GhostHarnessDecl.properties.byokModelRelay.additionalProperties = false;
 const locales = schema.definitions.GhostManifestLocales;
 locales.additionalProperties = false;
@@ -256,6 +260,7 @@ schema.allOf = [
   whenPresentRequire('githubRelease', 'settingsHtml'),
   whenPresentRequire('fileOpener', 'node'),
   whenPresentRequire('liveScreen', 'node'),
+  { if: has('imEntranceMetadata'), then: { ...has('imEntrance'), properties: { imEntrance: { const: true } } } },
   {
     if: {
       ...has('subscribe'),
@@ -279,7 +284,7 @@ if (write) mkdirSync(output, { recursive: true });
 for (const [file, content] of Object.entries(generated)) {
   const destination = new URL(file, output);
   if (write) writeFileSync(destination, content);
-  else if (readFileSync(destination, 'utf8') !== content) {
+  else if (readFileSync(destination, 'utf8').replaceAll('\r\n', '\n') !== content) {
     throw new Error(`Published author manifest contract differs from source: ${file}. Publish a new author revision for changes.`);
   }
 }

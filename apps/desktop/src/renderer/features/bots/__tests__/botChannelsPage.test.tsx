@@ -2,10 +2,12 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 
 import type {
   BotImConnectionListPayload,
   BotImConnectionView,
+  BotImPluginConnectionView,
 } from '../../../../shared/botImConnection';
 import type { BotProfile } from '../botStore';
 
@@ -121,13 +123,214 @@ beforeEach(() => {
   groupsApi = {};
   lanesApi = {};
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  __resetInstalledGhostsStoreForTest();
+});
+
+const pluginId = '_ns__local__acme-chat';
+const acmePlugin = {
+  instanceKey: pluginId,
+  enabled: true,
+  manifest: { id: 'acme-chat', name: 'Acme Adapter', imEntrance: true, imEntranceMetadata: { name: 'Acme Chat' }, agent: { tasks: true, targets: true } },
+};
+const pluginConnection: BotImPluginConnectionView = {
+  id: '111111111111', botId: mia.id, pluginId, name: 'Acme Chat', availability: 'enabled', status: { kind: 'connected' },
+};
+
+function installPluginRoster(ghosts: unknown[]) {
+  const listeners = new Set<(payload: { ghosts: unknown[] }) => void>();
+  Object.assign(window.electronAPI, {
+    ghosts: {
+      listSync: () => ({ ghosts }),
+      onChanged: (listener: (payload: { ghosts: unknown[] }) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+  });
+  return (next: unknown[]) => {
+    ghosts = next;
+    for (const listener of listeners) listener({ ghosts: next });
+  };
+}
 
 async function expandTaskList() {
   fireEvent.click(await screen.findByRole('button', { name: /^bots\.channels\.lanes\.expand:/ }));
 }
 
+async function choosePluginPlatform() {
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+  const picker = within(screen.getByRole('dialog'));
+  expect(picker.getByRole('heading', { name: 'bots.channels.plugin.platforms' })).toBeTruthy();
+  fireEvent.click(picker.getByRole('button', { name: 'Acme Chat' }));
+  return within(screen.getByRole('dialog'));
+}
+
 describe('BotChannelsPage', () => {
+  it('offers plugin platforms in Add platform and requires an explicit connection', async () => {
+    const api = installApi({ connections: [] });
+    const bindPlugin = vi.fn(async () => ({ connections: [], pluginConnections: [pluginConnection] }));
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([
+      acmePlugin,
+      { ...acmePlugin, instanceKey: 'disabled', enabled: false, manifest: { ...acmePlugin.manifest, name: 'Disabled' } },
+      { ...acmePlugin, instanceKey: 'unapproved', manifest: { ...acmePlugin.manifest, agent: { tasks: true } } },
+    ]);
+    render(<BotChannelsPage bot={mia} />);
+    expect(await screen.findByText('bots.channels.empty:{"name":"Mia"}')).toBeTruthy();
+    expect(screen.queryByText('Acme Chat')).toBeNull();
+    const dialog = await choosePluginPlatform();
+    expect(bindPlugin).not.toHaveBeenCalled();
+    const submit = dialog.getByRole('button', { name: 'bots.channels.plugin.bind.action' }) as HTMLButtonElement;
+    expect(dialog.getByText('bots.channels.plugin.bind.privateAccess:{"name":"Mia"}')).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText('bots.channels.plugin.bind.senderLabel'), { target: { value: 'sender-42' } });
+    expect(submit.disabled).toBe(true);
+    expect(dialog.getByRole('alert').textContent).toBe('bots.channels.plugin.bind.pairRequired');
+    fireEvent.change(dialog.getByLabelText('bots.channels.plugin.bind.routeLabel'), { target: { value: 'account:direct:42' } });
+    fireEvent.click(submit);
+    await screen.findByText('bots.channels.status.connected');
+    expect(bindPlugin).toHaveBeenCalledWith({
+      channel: 'plugin', botId: mia.id, pluginId, ownerSenderId: 'sender-42', ownerRouteKey: 'account:direct:42',
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'bots.channels.add.button' })));
+    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'Acme Chat' })).toBeNull();
+  });
+
+  it('offers one-click pairing candidates in the plugin bind dialog with collapsible manual fallback', async () => {
+    const api = installApi({
+      connections: [],
+      pluginPairingCandidates: {
+        [pluginId]: [
+          { label: 'Alice (10001)', senderId: '10001', routeKey: 'acme:dm:10001' },
+        ],
+      },
+    });
+    const bindPlugin = vi.fn(async () => ({
+      connections: [],
+      pluginConnections: [{ ...pluginConnection, ownerSenderId: '10001', ownerRouteKey: 'acme:dm:10001' }],
+    }));
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    await screen.findByText('bots.channels.empty:{"name":"Mia"}');
+    const dialog = await choosePluginPlatform();
+    expect(dialog.queryByLabelText('bots.channels.plugin.bind.senderLabel')).toBeNull();
+    fireEvent.click(dialog.getByRole('radio', { name: /Alice \(10001\)/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'bots.channels.plugin.bind.manualToggle' }));
+    expect(dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.senderLabel').value).toBe('10001');
+    expect(dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.routeLabel').value).toBe('acme:dm:10001');
+    fireEvent.click(dialog.getByRole('button', { name: 'bots.channels.plugin.bind.action' }));
+    await waitFor(() => expect(bindPlugin).toHaveBeenCalledWith({
+      channel: 'plugin',
+      botId: mia.id,
+      pluginId,
+      ownerSenderId: '10001',
+      ownerRouteKey: 'acme:dm:10001',
+    }));
+  });
+
+  it('prefills, saves and clears private chat access on the same connection', async () => {
+    const paired = { ...pluginConnection, ownerSenderId: 'my-account', ownerRouteKey: 'my-chat' };
+    const api = installApi({ connections: [], pluginConnections: [paired] });
+    const bindPlugin = vi.fn(async (input: { ownerSenderId?: string; ownerRouteKey?: string }) => ({
+      connections: [], pluginConnections: [{ ...pluginConnection, ownerSenderId: input.ownerSenderId, ownerRouteKey: input.ownerRouteKey }],
+    }));
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    await screen.findByText('bots.channels.plugin.privateChatConfigured');
+    const openEdit = () => {
+      fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.plugin\.edit\.title:/ }));
+      const dialog = within(screen.getByRole('dialog'));
+      return {
+        sender: dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.senderLabel'),
+        route: dialog.getByLabelText<HTMLInputElement>('bots.channels.plugin.bind.routeLabel'),
+        save: dialog.getByRole<HTMLButtonElement>('button', { name: 'bots.channels.plugin.edit.action' }),
+      };
+    };
+    let { sender, route, save } = openEdit();
+    expect(sender.value).toBe('my-account');
+    expect(route.value).toBe('my-chat');
+    fireEvent.change(sender, { target: { value: 'new-account' } });
+    fireEvent.change(route, { target: { value: 'new-chat' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const target = { channel: 'plugin', botId: mia.id, pluginId, connectionId: pluginConnection.id };
+    expect(bindPlugin).toHaveBeenLastCalledWith({ ...target, ownerSenderId: 'new-account', ownerRouteKey: 'new-chat' });
+
+    ({ sender, route, save } = openEdit());
+    expect(sender.value).toBe('new-account');
+    expect(route.value).toBe('new-chat');
+    fireEvent.change(sender, { target: { value: '' } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(route, { target: { value: '' } });
+    fireEvent.click(save);
+    await screen.findByText('bots.channels.plugin.privateChatUnconfigured');
+    expect(bindPlugin).toHaveBeenLastCalledWith(target);
+    expect(api.remove).not.toHaveBeenCalled();
+    expect(screen.getByText('bots.channels.status.connected')).toBeTruthy();
+  });
+
+  it('opens plugin settings from the connection dialog without saving', async () => {
+    const api = installApi({ connections: [] });
+    const bindPlugin = vi.fn();
+    Object.assign(api, { bindPlugin });
+    installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    const dialog = await choosePluginPlatform();
+    fireEvent.click(dialog.getByRole('button', { name: 'bots.channels.plugin.bind.openSettings' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/plugins?ghost=' + encodeURIComponent(pluginId));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(bindPlugin).not.toHaveBeenCalled();
+  });
+
+  it('keeps plugin lanes and recovery actions visible through disable, uninstall and re-enable', async () => {
+    const lane = { sessionId: 'plugin/session', kind: 'group', name: 'Design room', state: 'idle',
+      chatId: 'room', threadId: null, lastActivityAt: null, contextMessageCount: 0 };
+    const initial = { connectionId: pluginConnection.id, lanes: [lane] };
+    lanesApi = {
+      listLanes: vi.fn(async () => initial),
+      resetLane: vi.fn(async () => initial),
+      archiveLane: vi.fn(async () => ({ ...initial, lanes: [] })),
+    };
+    const api = installApi({ connections: [], pluginConnections: [pluginConnection] });
+    Object.assign(api, { bindPlugin: vi.fn() });
+    const publishRoster = installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    await expandTaskList();
+    fireEvent.click(await screen.findByRole('button', { name: /^Design room/ }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/cc-agent/plugin%2Fsession');
+    expect(lanesApi.listLanes).toHaveBeenCalledWith({ id: pluginConnection.id });
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.lanes\.resetAria:/ }));
+    await waitFor(() => expect(lanesApi.resetLane).toHaveBeenCalledWith({ id: pluginConnection.id, sessionId: lane.sessionId }));
+    await screen.findByRole('status');
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.lanes\.archiveAria:/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.sessionMenu.archived' }));
+    expect(lanesApi.archiveLane).toHaveBeenCalledWith({ id: pluginConnection.id, sessionId: lane.sessionId });
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Design room/ })).toBeNull());
+
+    function publish(availability: BotImPluginConnectionView['availability']) {
+      api.list.mockResolvedValue({ connections: [], pluginConnections: [{ ...pluginConnection, availability }] });
+      act(() => publishRoster(availability === 'uninstalled' ? [] : [{ ...acmePlugin, enabled: availability === 'enabled' }]));
+    }
+    publish('disabled');
+    expect(await screen.findByText('bots.channels.plugin.disabled')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.channels.plugin.settings' }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith(`/plugins?ghost=${encodeURIComponent(pluginId)}`);
+    publish('uninstalled');
+    expect(await screen.findByText('bots.channels.plugin.uninstalled')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.channels.plugin.find' }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/plugins');
+    publish('enabled');
+    expect(await screen.findByText('bots.channels.status.connected')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.channels\.removeAria:/ }));
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith({ id: pluginConnection.id }));
+    expect(await screen.findByText('bots.channels.empty:{"name":"Mia"}')).toBeTruthy();
+    expect(screen.queryByText('bots.channels.status.connected')).toBeNull();
+  });
+
   it('starts collapsed, expands and restores only this connection task list without changing sessions', async () => {
     lanesApi = {
       listLanes: vi.fn(async () => ({ connectionId: 'a1b2c3d4e5f6', lanes: [

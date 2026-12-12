@@ -15511,6 +15511,41 @@
           "always": "Toujours"
         }
       },
+      "plugin": {
+        "disabled": "Extension désactivée",
+        "uninstalled": "Extension désinstallée",
+        "settings": "Paramètres de l’extension",
+        "find": "Trouver l’extension",
+        "removeDescription": "Cela déconnectera l’extension de {{name}}. L’historique des conversations est conservé.",
+        "platforms": "Plateformes des extensions",
+        "privateChatConfigured": "Accès à la conversation privée activé",
+        "privateChatUnconfigured": "Accès à la conversation privée désactivé",
+        "bind": {
+          "action": "Connecter",
+          "title": "Connecter {{platform}} à {{name}} ?",
+          "description": "Une fois connectée, l’extension peut transmettre les messages à {{name}} et répondre dans la conversation d’origine.",
+          "privateAccess": "Facultatif. Renseignez uniquement votre propre conversation privée. {{name}} pourra y utiliser sa mémoire personnelle et les fonctions de cet appareil. Les autres conversations privées et les groupes garderont un accès limité.",
+          "senderLabel": "Identifiant de votre compte",
+          "senderPlaceholder": "Identifiant du compte dans les paramètres de l’extension",
+          "routeLabel": "Identifiant de la conversation privée",
+          "routePlaceholder": "Identifiant à copier depuis les paramètres de l’extension",
+          "pairRequired": "Renseignez les deux champs ou laissez-les vides.",
+          "invalid": "Vérifiez le format de l’identifiant du compte et de celui de la conversation privée.",
+          "failed": "Impossible de connecter {{platform}}.",
+          "unavailable": "Cette extension ne peut plus être connectée.",
+          "openSettings": "Ouvrir les paramètres de l’extension",
+          "candidatesLabel": "Choisir une discussion directe à autoriser",
+          "noPrivateAccess": "Ne pas autoriser de discussion privée",
+          "manualToggle": "Saisir manuellement",
+          "hideManualToggle": "Masquer les champs manuels"
+        },
+        "edit": {
+          "title": "Modifier la connexion à {{platform}}",
+          "description": "Laissez les deux champs vides pour désactiver cet accès.",
+          "action": "Enregistrer",
+          "failed": "Impossible d’enregistrer les paramètres de {{platform}}."
+        }
+      },
       "lanes": {
         "title": "Tâches {{platform}}",
         "expand": "Développer les tâches {{platform}}",

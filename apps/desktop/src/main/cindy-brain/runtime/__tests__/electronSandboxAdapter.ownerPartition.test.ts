@@ -15,7 +15,7 @@ const harness = vi.hoisted(() => {
     fetch: ReturnType<typeof vi.fn>;
   };
   const sessions = new Map<string, RegisteredSession>();
-  const contents = new Map<number, { session: object; isDestroyed(): boolean; executeJavaScript: ReturnType<typeof vi.fn> }>();
+  const contents = new Map<number, { session: object; isDestroyed(): boolean; send: ReturnType<typeof vi.fn>; executeJavaScript: ReturnType<typeof vi.fn> }>();
   return {
     activeOwner: {
       mode: 'cloud' as 'signed-out' | 'local' | 'cloud',
@@ -58,7 +58,7 @@ const harness = vi.hoisted(() => {
       harness.browserWindowOptions.push(options);
       const preferences = options.webPreferences as { partition: string };
       const contents = { id: nextWebContentsId++, session: harness.fromPartition(preferences.partition)!,
-        on: vi.fn(), isDestroyed: vi.fn(() => false), forcefullyCrashRenderer: vi.fn(),
+        on: vi.fn(), send: vi.fn(), isDestroyed: vi.fn(() => false), forcefullyCrashRenderer: vi.fn(),
         executeJavaScript: vi.fn(async () => []) };
       harness.contents.set(contents.id, contents);
       return {
@@ -120,6 +120,7 @@ import { handleGhostSecretsRequest } from '../ghostSecretsEndpoint.js';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../../ghostWebviewPartition.js';
 import {
   electronSandboxAdapter,
+  sendToCurrentGhostLogic,
   ghostIdForLogicWebContents,
   invokeGhostMobileRelay,
   fetchGhostMobilePage,
@@ -180,6 +181,21 @@ beforeEach(() => {
 });
 
 describe('electronSandboxAdapter owner partition', () => {
+  it('delivers binding invalidation only to the current owner and install instance', () => {
+    const installed = ghost('paired-plugin');
+    electronSandboxAdapter.create(installed);
+    harness.activeOwner.generation++;
+    const notice = { type: 'im-bindings-changed' };
+    expect(sendToCurrentGhostLogic(installed, notice)).toBe(false);
+    electronSandboxAdapter.create(ghost('neighbor'));
+    electronSandboxAdapter.create(installed);
+    expect(sendToCurrentGhostLogic(installed, notice)).toBe(true);
+    const [old, neighbor, current] = harness.contents.values();
+    expect(old.send).not.toHaveBeenCalled();
+    expect(neighbor.send).not.toHaveBeenCalled();
+    expect(current.send).toHaveBeenCalledExactlyOnceWith('ghost-pipe:message', notice);
+  });
+
   it.each([undefined, null, 'acme'])('uses the running receipt partition for mobile relay and fetch (%s)', async (namespace) => {
     const installed = { ...ghost('mobile-' + (namespace ?? 'root')),
       ...(namespace === undefined ? {} : { namespace }),

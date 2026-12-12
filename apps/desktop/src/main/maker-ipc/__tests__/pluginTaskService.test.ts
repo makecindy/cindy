@@ -12,6 +12,7 @@ import ts from 'typescript';
 import { createOrcaTeamService, type OrcaTeamServiceDeps } from '../orcaTeamService.js';
 import { pluginTaskRouteAttempts, resolveLightestPluginTaskFallback, pluginTaskSelectionIsOpen } from '../pluginTaskDefaultRoute.js';
 import { createSessionExecutionResolver } from '../sessionExecutionSelection.js';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { Session } from '@cindy/maker-core';
 import { handlePluginTaskRequest } from '../../cindy-brain/taskSlot.js';
 import { withParsedPluginMessageAttachments } from '../../cindy-media/pluginMessageAttachments.js';
@@ -938,6 +939,131 @@ function fixture(now = () => 1) {
   };
 }
 
+function companionImFixture(chatType: 'group' | 'direct', target: 'canonical' | 'channel') {
+  const f = fixture();
+  const binding = {
+    botId: 'bot', pluginId: 'p', id: 'binding', generation: 'initial',
+    ownerSenderId: 'paired-sender', ownerRouteKey: 'paired-route',
+  };
+  const ref = { botId: binding.botId, routeKey: binding.ownerRouteKey };
+  const lane = {
+    ...ref, binding, chatType, target, sessionId: 'companion-task', revision: 2,
+    isOwnerLane: chatType === 'direct',
+  };
+  let state: 'active' | 'unbound' | 'disabled' = 'active';
+  const assertImBinding = vi.fn((pluginId, botId, generation) => {
+    if (state !== 'active' || pluginId !== binding.pluginId || botId !== binding.botId
+      || (generation !== undefined && generation !== binding.generation))
+      throw new PluginTaskError('PERMISSION_DENIED', 'Binding unavailable');
+    return { ...binding };
+  });
+  const findImLane = vi.fn(async () => ({ ...lane, binding: { ...binding } }));
+  f.tasks.set(lane.sessionId, {
+    taskId: lane.sessionId, title: 'IM', resolvedConfig: f.route, revision: 42,
+    status: 'active', permissionMode: chatType === 'direct' ? 'bypassPermissions' : 'ask',
+  });
+  const service = createPluginTaskService({ ...f.deps, assertImBinding, findImLane });
+  const request = {
+    taskId: lane.sessionId, lane: ref, expectedRevision: lane.revision, requestKey: 'message', text: 'Hello',
+    relay: { platform: 'external', chatType, sender: { id: binding.ownerSenderId, name: 'Sender', isOwner: true } },
+  };
+  return { ...f, service, binding, lane, ref, request, findImLane, setState: (next: typeof state) => { state = next; } };
+}
+
+it('uses the companion lane receipt for dispatch, idempotency, history and cancel while reducing claimed group authority', async () => {
+  const f = companionImFixture('group', 'channel');
+  const run = await f.service.send('p', f.request);
+  expect(await f.service.send('p', f.request)).toEqual(run);
+  expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+  expect(f.deps.dispatch).toHaveBeenCalledWith('p', f.lane.sessionId, run.inputMessageId, 'Hello', [], undefined,
+    { ...f.request.relay, sender: { ...f.request.relay.sender, isOwner: false } }, [],
+    expect.objectContaining({ restricted: true, bindingId: f.binding.id }));
+  expect(run).not.toHaveProperty('imAdmission');
+  await expect(f.service.getRun('p', run.runId)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+  await expect(f.service.listRuns('p', f.lane.sessionId, undefined, undefined, f.ref)).resolves.toMatchObject({
+    items: [expect.objectContaining({ runId: run.runId })],
+  });
+  await expect(f.service.cancel('p', run.runId, f.ref)).resolves.toMatchObject({ status: 'cancelled' });
+  expect(f.deps.cancel).toHaveBeenCalledWith('p', f.lane.sessionId, [run.inputMessageId], undefined,
+    undefined, expect.any(Function));
+});
+
+it('accepts the next IM input against the same companion default after resetting and reconciling the model', async () => {
+  const f = companionImFixture('group', 'channel');
+  const defaultRoute = { harness: 'pi', providerId: 'companion-provider', model: 'companion-model', effort: 'low', fastMode: false } as const;
+  const task = f.tasks.get(f.lane.sessionId)!;
+  const overriddenRoute = { ...defaultRoute, model: f.route.model, providerId: f.route.providerId };
+  let override = true;
+  let current = { ...f.route, agentKind: 'pi' as const };
+  const apply = vi.fn<Parameters<typeof createBotModelRouteReconciler>[0]['apply']>(async (_id, route) => {
+    current = { ...current, model: route.model, providerId: route.providerId!, effort: route.effort! };
+    task.resolvedConfig = current;
+  });
+  const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'account',
+    read: async (_id, _purpose, options) => ({ chain: [override && !options?.ignorePluginImOverride ? overriddenRoute : defaultRoute],
+      current, hasRuntimeOverride: true, localOnly: true }), apply });
+  await reconcile.restorePluginImDefault(f.lane.sessionId, () => {}, async () => {
+    override = false;
+    f.lane.revision++;
+  });
+  const run = await f.service.send('p', { ...f.request, expectedRevision: f.lane.revision });
+  expect(run.acceptedConfig).toMatchObject({ model: defaultRoute.model, providerId: defaultRoute.providerId });
+  await reconcile(f.lane.sessionId);
+  await expect(f.service.readDispatchAdmission(f.lane.sessionId, run.inputMessageId, 'p')).resolves.toMatchObject({ restricted: true });
+  await f.service.accept(f.lane.sessionId, { clientId: run.inputMessageId }, f.execution);
+  expect(JSON.parse(f.rows.get(run.runId)!.payload)).toMatchObject({ status: 'running', acceptedConfig: run.acceptedConfig });
+  expect(apply).toHaveBeenCalledOnce();
+});
+
+it('requires paired direct sender and exact session before canonical dispatch', async () => {
+  const f = companionImFixture('direct', 'canonical');
+  const send = (sender: typeof f.request.relay.sender) =>
+    f.service.send('p', { ...f.request, relay: { ...f.request.relay, sender } });
+  await expect(send({ ...f.request.relay.sender, id: 'unpaired' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(send({ ...f.request.relay.sender, isOwner: false })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.send('p', { ...f.request, taskId: 'private-task' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.deps.dispatch).not.toHaveBeenCalled();
+  await expect(send(f.request.relay.sender)).resolves.toMatchObject({ taskId: f.lane.sessionId });
+  const group = companionImFixture('group', 'canonical');
+  await expect(group.service.send('p', group.request)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
+it.each(['unbound', 'disabled'] as const)('immediately denies %s connections and rejects previously queued dispatch', async state => {
+  const f = companionImFixture('group', 'channel');
+  const request = { ...f.request, followUps: true } as const;
+  const run = await f.service.send('p', request);
+  await f.service.noteOpenedTask(f.lane.sessionId, [run.inputMessageId], 'child');
+  const followUp = await f.service.openFollowUp('child', f.lane.sessionId);
+  expect(followUp).toBeDefined();
+  f.setState(state);
+  await expect(f.service.send('p', request)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.getRun('p', run.runId, f.ref)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.cancel('p', run.runId, f.ref)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.readDispatchAdmission(f.lane.sessionId, run.inputMessageId, 'p')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.accept(f.lane.sessionId, { clientId: run.inputMessageId }, f.execution))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.readDispatchAdmission(f.lane.sessionId, followUp!.clientId))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.openFollowUp('child', f.lane.sessionId))
+    .rejects.toThrow('IM follow-up authorization changed');
+  await expect(f.service.openFollowUp('child', f.lane.sessionId, 'remote-return'))
+    .rejects.toThrow('IM follow-up authorization changed');
+  expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+  expect(f.deps.cancel).not.toHaveBeenCalled();
+});
+
+it('rechecks the binding generation after lane resolution and rejects stale queue releases', async () => {
+  const f = companionImFixture('group', 'channel');
+  const run = await f.service.send('p', f.request);
+  f.findImLane.mockImplementationOnce(async () => {
+    const prior = { ...f.lane, binding: { ...f.binding } };
+    f.binding.generation = 'rebound';
+    return prior;
+  });
+  await expect(f.service.readDispatchAdmission(f.lane.sessionId, run.inputMessageId, 'p')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.readDispatchAdmission(f.lane.sessionId, run.inputMessageId, 'p')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
 const permissionCreatorSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
 const permissionCreatorStart = permissionCreatorSource.indexOf('      createSession: async (pluginId, taskId, title, route,');
 const permissionCreatorCode = ts.transpileModule('return (' + permissionCreatorSource.slice(
@@ -1563,7 +1689,7 @@ it.each(['completed','failed','cancelled','interrupted'] as const)('prefers a ne
 
 function productionCancelAdapter(deps: Record<string, unknown>): PluginTaskServiceDeps['cancel'] {
   const source=readFileSync(new URL('../register.ts',import.meta.url),'utf8');
-  const start=source.indexOf('      cancel: async (pluginId, taskId, inputClientIds, execution, mode) => {');
+  const start=source.indexOf('      cancel: async (pluginId, taskId, inputClientIds, execution, mode, assertLaneAllowed) => {');
   const block=source.slice(start+'      cancel: '.length,source.indexOf('\n      },',start)+8);
   const js=ts.transpileModule('return ('+block+');',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   return new Function(...Object.keys(deps),js)(...Object.values(deps));
@@ -2965,7 +3091,8 @@ it.each([
       expect(await store.read(task.taskId)).toBeNull();
       expect(readModelGroupSessionBinding(task.taskId)).toMatchObject({ selection: route, pickedKey: modelGroupCandidateKey(b) });
       const host = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-      const readStart = host.indexOf('      readSession: async taskId =>');
+      const readStart = host.indexOf('      readSession: async (taskId, imLane) =>');
+      if (readStart < 0) throw new Error('Missing production readSession adapter');
       const readProperty = host.slice(readStart, host.indexOf('      scheduleAutoTitle:', readStart)).trim().replace(/,$/, '');
       f.deps.readSession = compile('return ({' + readProperty + '}).readSession;', {
         assertCurrent: () => {}, snapshot: { client: db }, sessions: schema.sessions, eq,

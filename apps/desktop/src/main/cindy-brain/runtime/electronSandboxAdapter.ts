@@ -67,10 +67,19 @@ export function ghostIdForLogicWebContents(webContentsId: number): string | null
 }
 
 export function sendToGhostLogic(ghostId: string, payload: unknown): boolean {
+  return sendToGhostLogicSession(ghostId, payload);
+}
+
+export function sendToCurrentGhostLogic(ghost: InstalledGhost, payload: unknown): boolean {
+  const partition = ownerScopedGhostPartitionForInstalledGhost(ghost, getActiveAppSession());
+  return !!partition && sendToGhostLogicSession(installedGhostStoragePart(ghost), payload, session.fromPartition(partition));
+}
+
+function sendToGhostLogicSession(ghostId: string, payload: unknown, target?: Electron.Session): boolean {
   for (const [wcId, gid] of logicWebContentsToGhost) {
     if (gid !== ghostId) continue;
     const wc = webContents.fromId(wcId);
-    if (wc && !wc.isDestroyed()) {
+    if (wc && !wc.isDestroyed() && (!target || wc.session === target)) {
       wc.send('ghost-pipe:message', payload);
       return true;
     }

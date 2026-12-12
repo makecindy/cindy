@@ -78,13 +78,14 @@ vi.mock('../../../localDb/ipc/bots', () => ({
     return h.archived;
   }),
 }));
-vi.mock('../../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn(), isTrustedAppRendererWindow: () => true }));
 
 import {
   addBotImConnection,
   getBotIMessageConfig,
   updateBotIMessageConfig,
   buildBotImConnectionListPayload,
+  broadcastBotImConnectionsChanged,
   configureBotImConnectionRuntime,
   configureTeammateIMessageGroup,
   registerBotImConnectionIpc,
@@ -434,6 +435,18 @@ describe('bot im connection runtime', () => {
       }),
       listKnownGroups: async () => [{ chatId: '-1001', chatName: 'Dev Group' }],
     });
+  });
+
+  it('delivers unbound plugin pairing candidates through the trusted settings list and change payload', () => {
+    const candidates = { relay: [{ label: 'Contact', senderId: 'external', routeKey: 'private' }] };
+    configureBotImConnectionRuntime({ removeWechatCompanionBinding: h.drainWechat, create: vi.fn(),
+      settingsIdentity: vi.fn(), listKnownGroups: vi.fn(), pluginConnections: {
+        list: () => [], pairingCandidates: () => candidates, bind: vi.fn(), has: vi.fn(), unbind: vi.fn(),
+        unbindForBot: vi.fn(), lanes: vi.fn(), manageLane: vi.fn(),
+      } });
+    expect(buildBotImConnectionListPayload()).toMatchObject({ pluginConnections: [], pluginPairingCandidates: candidates, pluginGroupToolsSupported: false });
+    broadcastBotImConnectionsChanged();
+    expect(h.sent.at(-1)?.payload).toEqual(buildBotImConnectionListPayload());
   });
 
   it('skips failed and ownerless Feishu connections without changing the resolved recipient', async () => {

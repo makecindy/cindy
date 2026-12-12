@@ -513,6 +513,7 @@ export interface GhostManifest {
   settingsHeight?: number;
   showTaskPreferences?: boolean;
   imEntrance?: boolean;
+  imEntranceMetadata?: { name: string };
   githubRelease?: unknown;
   slots?: LegacyGhostSlot[];
   card?: GhostCardNeeds;
@@ -704,6 +705,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'settingsHeight',
   'showTaskPreferences',
   'imEntrance',
+  'imEntranceMetadata',
   'githubRelease',
   'slots',
   'card',
@@ -1290,6 +1292,18 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       return { ok: false, reason: 'imEntrance: true 需要同时声明 agent.tasks 与 agent.targets' };
     }
   }
+  const rawImEntranceMetadata = raw.imEntranceMetadata;
+  const imEntranceName = raw.imEntrance === true
+    && rawImEntranceMetadata && typeof rawImEntranceMetadata === 'object' && !Array.isArray(rawImEntranceMetadata)
+    && Object.keys(rawImEntranceMetadata).length === 1
+    && 'name' in rawImEntranceMetadata && typeof rawImEntranceMetadata.name === 'string'
+    && !/[\u0000-\u001f\u007f]/u.test(rawImEntranceMetadata.name)
+    ? rawImEntranceMetadata.name.trim() : '';
+  const imEntranceMetadata = imEntranceName && imEntranceName.length <= 80 ? { name: imEntranceName } : undefined;
+  if (rawImEntranceMetadata !== undefined && !imEntranceMetadata && !preserveHistoricalParameterSize) {
+    return { ok: false, reason: 'imEntranceMetadata 需要 imEntrance: true 和 1–80 字符的平台名称' };
+  }
+
   if (raw.settingsHeight !== undefined) {
     if (raw.settingsHtml === undefined) {
       return {
@@ -3502,6 +3516,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         : {}),
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
+      ...(imEntranceMetadata ? { imEntranceMetadata } : {}),
       ...(prepared.schemaVersion === 2 ? { slots } : {}),
       ...(card !== undefined
         || prepared.v3BaseCard

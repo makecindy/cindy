@@ -4477,14 +4477,14 @@ function MessageBubble({
     >
       {hookSource ? (
         <View style={styles.hookSourceHeader} testID="message.hookSource">
-          {hookSource.im === 'telegram'
+          {hookSource.im === 'telegram' && !hookSource.platformName
             ? (
             <Send color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
           ) : (
             <MessageSquare color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
           )}
           <Text numberOfLines={1} style={styles.hookSourceTitle}>
-            {imSourceHeaderTitle(hookSource.im)}
+            {imSourceHeaderTitle(hookSource.im, hookSource)}
           </Text>
           {hookSource.channelName ? (
             <Text numberOfLines={1} style={styles.hookSourceChannel}>
