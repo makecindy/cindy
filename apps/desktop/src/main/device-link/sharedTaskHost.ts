@@ -365,10 +365,60 @@ export class SharedTaskHost {
       }
     });
   }
+  private async resolveOwnedIdentity(sharedTaskId: string): Promise<SharedTaskIdentity | null> {
+    const created = this.created.get(sharedTaskId);
+    if (created && created.ownerAccountId === this.options.ownerAccountId && created.hostDeviceId === this.options.hostDeviceId) {
+      return created;
+    }
+    const journal = await this.options.journal.latest();
+    this.assertCurrent();
+    const recorded = journal.find((item) => item.sharedTaskId === sharedTaskId);
+    if (recorded?.snapshot
+      && recorded.snapshot.ownerAccountId === this.options.ownerAccountId
+      && recorded.snapshot.hostDeviceId === this.options.hostDeviceId) {
+      return recorded.snapshot;
+    }
+    const listed = (await this.options.api.list()).find((item) =>
+      item.sharedTaskId === sharedTaskId
+      && item.ownerAccountId === this.options.ownerAccountId
+      && item.hostDeviceId === this.options.hostDeviceId);
+    this.assertCurrent();
+    if (listed) {
+      return {
+        sharedTaskId: listed.sharedTaskId,
+        sessionId: listed.sessionId,
+        ownerAccountId: listed.ownerAccountId,
+        hostDeviceId: listed.hostDeviceId,
+      };
+    }
+    if (recorded && !recorded.snapshot) {
+      return {
+        sharedTaskId: recorded.sharedTaskId,
+        sessionId: recorded.sessionId,
+        ownerAccountId: this.options.ownerAccountId,
+        hostDeviceId: this.options.hostDeviceId,
+      };
+    }
+    return null;
+  }
+  private async closeUnaccepted(sharedTaskId: string): Promise<void> {
+    const identity = await this.resolveOwnedIdentity(sharedTaskId);
+    this.assertCurrent();
+    if (!identity) throw new Error('SharedTask is not hosted here');
+    this.markClosed(sharedTaskId, identity.sessionId);
+    const persisted = this.options.journal.close(identity);
+    this.closeWrites.set(sharedTaskId, persisted);
+    this.options.revoke(sharedTaskId);
+    this.options.changed(sharedTaskId);
+    await persisted;
+    this.assertCurrent();
+    await this.options.api.close(sharedTaskId);
+    this.settled.add(sharedTaskId);
+  }
   close(sharedTaskId: string): Promise<void> {
     this.assertCurrent();
     const entry = this.entries.get(sharedTaskId);
-    if (!entry) throw new Error('SharedTask is not hosted here');
+    if (!entry) return this.closeUnaccepted(sharedTaskId);
     this.markClosed(sharedTaskId, entry.identity.sessionId);
     entry.access.close();
     if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });

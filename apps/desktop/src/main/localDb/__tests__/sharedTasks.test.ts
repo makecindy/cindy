@@ -99,4 +99,32 @@ describe('sharedTask authority journal', () => {
     db.prepare("DELETE FROM sessions WHERE id = 'session'").run();
     expect(await journal.latest()).toEqual([]);
   });
+  it('upgrades an uncommitted prepare row on close and prioritizes terminal rows over later authority ids', async () => {
+    const writer = {
+      async exec(sql: string, params = []) { return db.prepare(sql).run(...params); },
+      async query<T>(sql: string, params: unknown[] = []) { return db.prepare(sql).all(...params) as T[]; },
+    };
+    await journal.recordAuthority(snapshot(1));
+    await prepareSharedTasksForSession(writer, 'session');
+    expect(await journal.latest()).toMatchObject([{ sharedTaskId: 'sharedTask', terminal: false, snapshot: { revision: 1 } }]);
+    await journal.recordAuthority(snapshot(2));
+    await journal.close(snapshot(2));
+    expect(await journal.latest()).toMatchObject([{ sharedTaskId: 'sharedTask', terminal: true }]);
+    expect(await journal.recordAuthority(snapshot(3))).toBe(false);
+  });
+  it('upgrades an uncommitted prepare row when closing all shares for a session', async () => {
+    const writer = {
+      async exec(sql: string, params = []) { return db.prepare(sql).run(...params); },
+      async query<T>(sql: string, params: unknown[] = []) { return db.prepare(sql).all(...params) as T[]; },
+    };
+    await journal.recordAuthority(snapshot(1));
+    await prepareSharedTasksForSession(writer, 'session');
+    expect(await closeSharedTasksInJournalForSession(writer, 'session')).toEqual(['sharedTask']);
+    expect(await journal.latest()).toMatchObject([{ sharedTaskId: 'sharedTask', terminal: true }]);
+  });
+  it('succeeds cleanly in journal.close when the owning session was already hard-deleted', async () => {
+    db.prepare("DELETE FROM sessions WHERE id = 'session'").run();
+    await expect(journal.close(snapshot(1))).resolves.toBeUndefined();
+    expect(await journal.latest()).toEqual([]);
+  });
 });
