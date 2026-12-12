@@ -159,6 +159,35 @@ describe('pi translator', () => {
     ]);
     disposePiTranslateContext(ctx);
   });
+  it('publishes an explicit clear for an empty TodoWrite list across turns', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const finish = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
+      const tool = { toolName: 'TodoWrite', toolCallId, args: { todos } };
+      send('tool_execution_start', tool);
+      send('tool_execution_end', { ...tool, result: {} });
+    };
+    const rows = () => events.filter(event => event.type === 'tool_use').map(event => event.data as {
+      toolUseId: string; input: { plan: Array<{ step: string; status: string }> };
+    });
+    send('agent_start');
+    finish('todo-1', [{ content: 'Only', status: 'completed' }]);
+    finish('todo-2', []);
+    expect(rows().at(-1)?.input).toEqual({ plan: [] });
+    send('agent_settled');
+    send('agent_start');
+    finish('todo-3', []);
+    expect(rows()).toHaveLength(3);
+    expect(rows().at(-1)?.input).toEqual({ plan: [] });
+    const history = rows().map((row, index) => ({
+      role: 'tool_use', clientId: 'row-' + index, toolName: 'update_plan',
+      toolInput: row.input, toolUseId: row.toolUseId,
+    }));
+    expect(getLatestMessageTodoState(history)).toMatchObject({ insertion: null, isResolved: true });
+    disposePiTranslateContext(ctx);
+  });
+
   it.each(['agent_settled', 'auto_retry_end'])('clears cancelled progress on %s without changing history on resume', terminal => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

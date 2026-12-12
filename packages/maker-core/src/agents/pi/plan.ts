@@ -57,6 +57,13 @@ export class PiPlan {
   }
 
 
+  clearExplicit(): AgentEvent | undefined {
+    if (this.current?.native) return undefined;
+    const previous = this.current;
+    this.current = undefined;
+    return this.snapshot([], previous?.id ?? randomUUID());
+  }
+
   clear(): AgentEvent | undefined {
     if (!this.current) return;
     const completed = this.current.plan.every(item => item.status === 'completed');

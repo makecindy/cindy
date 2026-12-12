@@ -1137,7 +1137,7 @@ function translatePiEventInternal(
         const plan = (event.result as { details?: { cindyPlan?: unknown } } | undefined)?.details?.cindyPlan;
         if (!isError && isPiPlan(plan)) {
           if (ctx.isStreaming && !isCurrentTurnHostAbortRequested(ctx) && !event.parentToolCallId) {
-            const snapshot = ctx.plan.update(plan);
+            const snapshot = plan.length ? ctx.plan.update(plan) : ctx.plan.clearExplicit();
             if (snapshot) queue.push(snapshot);
           }
           return;
@@ -1149,7 +1149,9 @@ function translatePiEventInternal(
         ctx.pendingTodoWrites.delete(toolUseId);
         if (!isError) {
           if (ctx.isStreaming && !isCurrentTurnHostAbortRequested(ctx)) {
-            const snapshot = ctx.plan.update(pending.plan);
+            const snapshot = pending.plan.length
+              ? ctx.plan.update(pending.plan)
+              : ctx.plan.clearExplicit();
             if (snapshot) queue.push(snapshot);
           }
           return;
