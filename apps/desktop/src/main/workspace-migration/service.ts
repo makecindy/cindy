@@ -5,6 +5,8 @@ import { lstatSync, readlinkSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
+import { profileRootForOwnerDirectory } from '../dataOwnerPath.js';
+import { captureProfileDirectory } from '../utils/profileDirectory.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import {
@@ -112,18 +114,46 @@ async function syncDirectory(dir: string): Promise<void> {
   }
 }
 
-const journalContext = new AsyncLocalStorage<{ ownerRoot: string; directory: MaintenanceDirectory }>();
+function captureWorkspaceProfile(ownerRoot: string) {
+  const profile = profileRootForOwnerDirectory(ownerRoot);
+  return profile === undefined ? undefined : captureProfileDirectory(profile);
+}
 
-async function withJournal<T>(ownerRoot: string, create: boolean, run: (directory: MaintenanceDirectory) => Promise<T>) {
+const journalContext = new AsyncLocalStorage<{
+  ownerRoot: string;
+  directory: MaintenanceDirectory;
+  assertCurrent: () => void;
+}>();
+
+async function withJournal<T>(ownerRoot: string, create: boolean,
+  run: (directory: MaintenanceDirectory, assertCurrent: () => void) => Promise<T>,
+) {
   const active = journalContext.getStore();
-  if (active?.ownerRoot === ownerRoot) return run(active.directory);
-  const directory = openMaintenanceDirectory(path.join(ownerRoot, 'workspace-migrations'), {
-    createTail: create ? Number.POSITIVE_INFINITY : undefined,
-  });
+  if (active?.ownerRoot === ownerRoot) {
+    active.assertCurrent();
+    return run(active.directory, active.assertCurrent);
+  }
+  const profile = captureWorkspaceProfile(ownerRoot);
+  const journal = path.join(ownerRoot, 'workspace-migrations');
+  const physicalJournal = profile ? path.join(profile.physical, path.relative(profile.logical, journal)) : journal;
+  const assertCurrent = () => {
+    if (profile && !profile.isCurrent()) throw new Error('Directory changed');
+  };
+  let directory: MaintenanceDirectory | undefined;
   try {
-    return await withMaintenanceAnchor(directory.path, path.join(ownerRoot, 'workspace-migrations'),
-      () => journalContext.run({ ownerRoot, directory }, () => run(directory)));
-  } finally { directory.close(); }
+    const opened = openMaintenanceDirectory(physicalJournal, {
+      createTail: create ? Number.POSITIVE_INFINITY : undefined,
+    });
+    directory = opened;
+    assertCurrent();
+    const result = await withMaintenanceAnchor(opened.path, physicalJournal,
+      () => journalContext.run({ ownerRoot, directory: opened, assertCurrent }, () => run(opened, assertCurrent)));
+    assertCurrent();
+    return result;
+  } catch (error) {
+    assertCurrent();
+    throw error;
+  } finally { directory?.close(); }
 }
 
 async function save(
@@ -133,7 +163,7 @@ async function save(
 ): Promise<void> {
   const { journal } = locations(ownerRoot, receipt.botId);
   assertCurrent?.();
-  return withJournal(ownerRoot, true, async directory => {
+  return withJournal(ownerRoot, true, async (directory, assertJournalCurrent) => {
     const destination = path.join(directory.path, path.basename(journal));
     const temporary = `${destination}.${randomUUID()}.tmp`;
     try {
@@ -146,6 +176,7 @@ async function save(
         await handle.close();
       }
       assertCurrent?.();
+      assertJournalCurrent();
       await fs.rename(temporary, destination);
       await syncDirectory(directory.path);
       startupWarnings.delete(journal);
@@ -157,11 +188,12 @@ async function save(
 
 async function locked<T>(ownerRoot: string, run: () => Promise<T>, beforeAttempt?: () => void): Promise<T> {
   beforeAttempt?.();
-  return withJournal(ownerRoot, true, directory => withCrossProcessLock(
+  return withJournal(ownerRoot, true, (directory, assertJournalCurrent) => withCrossProcessLock(
     path.join(directory.path, '.mutation.lock'),
-    { label: 'workspace-migration', beforeAttempt },
+    { label: 'workspace-migration', beforeAttempt: () => { assertJournalCurrent(); beforeAttempt?.(); } },
     async (status) => {
       if (!status.held) throw new Error('MIGRATION_BUSY');
+      assertJournalCurrent();
       return run();
     },
   ));
@@ -895,7 +927,9 @@ async function canStartWithPreviousLocation(ownerRoot: string, receipt: Receipt)
 }
 
 export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string): Promise<void> {
+  const profile = captureWorkspaceProfile(ownerRoot);
   await assertReceiptReady(ownerRoot, await read(ownerRoot, botId));
+  if (profile && !profile.isCurrent()) throw new Error('Directory changed');
 }
 
 async function assertReceiptReady(ownerRoot: string, receipt: Receipt | null): Promise<void> {
@@ -915,6 +949,7 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
   const stat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
   const message = 'Companion workspace is unavailable or changed; reconnect it and retry';
   try {
+    const profile = captureWorkspaceProfile(ownerRoot);
     const journalDir = stat(path.dirname(journal));
     if (journalDir && !journalDir.isDirectory()) throw new WorkspaceResourceError(message);
     const receipt = await read(ownerRoot, botId);
@@ -932,6 +967,7 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
     const logicalId = logical ? workspaceEntryIdentity(logical) : undefined;
     const assertCurrent = () => {
       try {
+        if (profile && !profile.isCurrent()) throw new WorkspaceResourceError(message);
         const current = stat(source);
         const target = redirect ? stat(directory) : current;
         if ((current && (redirect ? !current.isSymbolicLink() : !current.isDirectory())) ||

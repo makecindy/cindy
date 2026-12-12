@@ -7,6 +7,7 @@ import { captureWorkspaceResources } from '../workspace-migration/service.js';
 import type { createBotMemoryService } from './botMemoryService.js';
 import { botProfileDir } from './botProfileFolder.js';
 import { captureBotResourceRoot } from './botReadStateCore.js';
+import { profileRootForOwnerDirectory } from '../dataOwnerPath.js';
 
 type Memory = ReturnType<typeof createBotMemoryService>;
 type ResourceGuard = ReturnType<typeof captureBotResourceRoot>;
@@ -38,9 +39,8 @@ function within(root: string, target: string) {
 export function createBotMemoryCommands(memory: Memory, capture: (write: boolean) => BotMemoryAdmission, passive?: () => boolean) {
   async function run<T>(write: boolean, botId: string, filename: unknown, operation: (check: () => void, retained: () => void) => Promise<T>) {
     const scope = capture(write);
-    const parent = path.dirname(scope.userDataDir);
-    const anchor = path.basename(parent) === 'owners' ? path.dirname(parent) : scope.userDataDir;
-    const guard = captureBotResourceRoot(anchor);
+    const profileRoot = profileRootForOwnerDirectory(scope.userDataDir);
+    const guard = captureBotResourceRoot(profileRoot ?? scope.userDataDir, { allowProfileRedirect: profileRoot !== undefined });
     guard(scope.userDataDir);
     const workspace = await captureMovedWorkspace(scope.userDataDir, botId);
     const checkWrite = () => {

@@ -46,6 +46,46 @@ describe('composerDraftsCore', () => {
     });
   }
 
+  it('persists and reloads drafts through a relocated profile', async () => {
+    const physical = path.join(tmpDir, 'data-disk');
+    const profile = path.join(tmpDir, 'profile');
+    await fs.mkdir(physical);
+    await fs.symlink(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
+    const store = () => makeStore({
+      resolveProfileRoot: () => profile,
+      resolveFilePath: () => path.join(profile, 'owners', owner, 'composer-drafts.json'),
+    });
+    const local = { caller: 'local' } as const;
+    await store().mutate({ op: 'setText', sessionKey: 'one', text: 'first draft' }, local);
+    const restarted = store();
+    expect((await restarted.get('one')).draft?.text).toBe('first draft');
+    await restarted.mutate({ op: 'setText', sessionKey: 'one', text: 'updated draft' }, local);
+    expect((await store().get('one')).draft?.text).toBe('updated draft');
+  });
+
+  it('rejects a queued draft mutation when the profile link is retargeted', async () => {
+    const profile = path.join(tmpDir, 'profile');
+    const physical = path.join(tmpDir, 'data-disk');
+    const replacement = path.join(tmpDir, 'replacement');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    await fs.mkdir(physical);
+    await fs.mkdir(replacement);
+    await fs.symlink(physical, profile, linkType);
+    const store = makeStore({
+      resolveProfileRoot: () => profile,
+      resolveFilePath: () => path.join(profile, 'owners', owner, 'composer-drafts.json'),
+      withMediaLock: async work => {
+        await fs.unlink(profile);
+        await fs.symlink(replacement, profile, linkType);
+        return work(() => {});
+      },
+    });
+    await expect(store.mutate({ op: 'setText', sessionKey: 'one', text: 'queued' }, { caller: 'local' }))
+      .rejects.toThrow('Composer drafts directory changed');
+    expect(await fs.readdir(physical)).toEqual([]);
+    expect(await fs.readdir(replacement)).toEqual([]);
+  });
+
   it.each(['file', 'directory'] as const)('rejects a %s link into another owner before reading or publishing', async kind => {
     owner = 'owner-b';
     await makeStore().mutate({ op: 'setText', sessionKey: 'private', text: 'second account' }, { caller: 'local' });

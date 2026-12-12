@@ -1,26 +1,33 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { captureProfileDirectory } from '../utils/profileDirectory.js';
 import type { createBotReadStateStorage } from './botReadStateStorage.js';
 
-export function captureBotResourceRoot(root: string) {
+export function captureBotResourceRoot(root: string, { allowProfileRedirect = false } = {}) {
   if (!path.isAbsolute(root)) throwIpcError('PRECONDITION_FAILED', 'Invalid resource root');
-  const physical = realpathSync.native(root);
-  const initial = lstatSync(root, { bigint: true });
+  const profile = allowProfileRedirect ? captureProfileDirectory(root) : undefined;
+  const physical = profile?.physical ?? realpathSync.native(root);
+  const initial = profile ? undefined : lstatSync(root, { bigint: true });
+  const directoryRoot = profile?.physical ?? root;
   const directories = new Map<string, string>();
-  return (target: string, file = false, lockRecord = false) => {
+  const isCurrent = profile?.isCurrent ?? (() => {
     const current = lstatSync(root, { bigint: true });
+    return !!initial?.isDirectory() && current.isDirectory() && initial.dev === current.dev && initial.ino === current.ino
+      && realpathSync.native(root) === physical;
+  });
+  return (target: string, file = false, lockRecord = false) => {
     const relative = path.relative(root, target);
-    if (!initial.isDirectory() || !current.isDirectory() || initial.dev !== current.dev || initial.ino !== current.ino
-      || realpathSync.native(root) !== physical || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+    if (!isCurrent() || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
       throwIpcError('PRECONDITION_FAILED', 'Resource root changed');
-    let directory = root;
+    const physicalTarget = path.join(directoryRoot, relative);
+    let directory = directoryRoot;
     for (const part of relative.split(path.sep).filter(Boolean)) {
       directory = path.join(directory, part);
       const stat = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
       if (!stat && !directories.has(directory)) return;
-      if (file && directory === target && stat?.isFile() && (lockRecord || stat.nlink === 1n)) return;
-      if (!stat?.isDirectory() || (file && directory === target) || (directories.has(directory) && directories.get(directory) !== `${stat.dev}:${stat.ino}`))
+      if (file && directory === physicalTarget && stat?.isFile() && (lockRecord || stat.nlink === 1n)) return;
+      if (!stat?.isDirectory() || (file && directory === physicalTarget) || (directories.has(directory) && directories.get(directory) !== `${stat.dev}:${stat.ino}`))
         throwIpcError('PRECONDITION_FAILED', 'Unsafe resource path');
       directories.set(directory, `${stat.dev}:${stat.ino}`);
     }

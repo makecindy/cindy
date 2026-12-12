@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertWorkspaceMoveReady,
   cancelWorkspaceMove,
+  captureWorkspaceResources,
   previewWorkspaceMove,
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
@@ -66,6 +67,23 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 }
 
 describe('offline workspace relocation', () => {
+  it('admits companion workspace reads through a relocated profile', async () => {
+    const profile = path.dirname(path.dirname(owner));
+    const physical = path.join(temporary, 'relocated-profile');
+    await fs.rename(profile, physical);
+    await fs.symlink(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+    const captured = await captureWorkspaceResources(owner, bot);
+    expect(await fs.readFile(path.join(captured.directory, 'script.js'), 'utf8')).toBe('original-script');
+    captured.assertCurrent();
+    const journal = path.join(owner, 'workspace-migrations');
+    await fs.symlink(path.dirname(target), journal, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(assertWorkspaceMoveReady(owner, bot)).rejects.toThrow();
+    await fs.unlink(profile);
+    await fs.symlink(path.dirname(target), profile, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(captured.assertCurrent).toThrow('Companion workspace is unavailable or changed');
+  });
+
   it.each(['request', 'cancel', 'delete'])('rejects a retired %s while another migration still holds the lock', async kind => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

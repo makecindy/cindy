@@ -11,8 +11,12 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { createBotResourcesCollabBindings, type BotResourcesCollabPorts } from './bot-resources-collab-stage5.js';
 
-test('runs the seven sealed commands with the original account, window and database', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'host-bot-resources-'));
+test('runs the seven sealed commands with the original account, window and relocated profile', async () => {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'host-bot-resources-'));
+  const physical = path.join(temporary, 'data-disk');
+  const root = path.join(temporary, 'profile');
+  await fs.mkdir(physical);
+  await fs.symlink(physical, root, process.platform === 'win32' ? 'junction' : 'dir');
   const owner = { dataOwnerId: 'A', ownerGeneration: 1 };
   let window: ReturnType<BotResourcesCollabPorts['trustedWindow']> = null;
   const pushes: Array<Parameters<BotResourcesCollabPorts['publish']>[0]> = [];
@@ -69,7 +73,7 @@ test('runs the seven sealed commands with the original account, window and datab
     clearCurrentDbClient();
     manager.dispose();
     db.close();
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(temporary, { recursive: true, force: true });
   }
 });
 

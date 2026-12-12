@@ -16,6 +16,7 @@ import {
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { profileRootForOwnerDirectory } from '../dataOwnerPath.js';
 
 const MAX_RECORD_BYTES = 16 * 1024;
 const PAGE_BYTES = 256 * 1024;
@@ -170,10 +171,11 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     const { owner } = request;
     const partition = partitionFor(owner);
     if (assertCurrent && !assertPath) {
-      let anchor = path.dirname(partition.root);
-      if (path.basename(path.dirname(anchor)) === 'owners') anchor = path.dirname(path.dirname(anchor));
+      const ownerRoot = path.dirname(partition.root);
+      const profileRoot = profileRootForOwnerDirectory(ownerRoot);
+      let anchor = profileRoot ?? ownerRoot;
       while (!existsSync(anchor) && path.dirname(anchor) !== anchor) anchor = path.dirname(anchor);
-      assertPath = captureBotResourceRoot(anchor);
+      assertPath = captureBotResourceRoot(anchor, { allowProfileRedirect: anchor === profileRoot });
     }
     const checkPath = (name?: string) => {
       assertPath?.(partition.root);

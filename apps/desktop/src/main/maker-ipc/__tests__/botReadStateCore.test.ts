@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -24,6 +24,30 @@ function fixture(beforeWrite?: () => Promise<void>) {
   };
   return { run, state, push, directory };
 }
+it('saves and reloads acknowledgements through a relocated profile', async () => {
+  const profile = path.join(root, 'profile');
+  const physical = path.join(root, 'data-disk');
+  mkdirSync(path.join(physical, 'owners', 'A'), { recursive: true });
+  symlinkSync(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
+  const owner = { dataOwnerId: 'A', generation: 1 };
+  const storage = () => createBotReadStateStorage({
+    currentOwner: () => owner,
+    boundaryPending: () => false,
+    ownerRoot: () => path.join(profile, 'owners', 'A', 'bot-read-state'),
+  });
+  const run = (action: 'snapshot' | 'merge') => runBotReadState(storage(), {
+    action, owner, ...(action === 'merge' ? { positions: [{ identity: { kind: 'bot', id: '1' }, ackAt: 12 }] } : {}),
+  }, () => {}, () => {});
+  await run('merge');
+  expect((await run('snapshot')).positions).toEqual([{ identity: { kind: 'bot', id: '1' }, ackAt: 12 }]);
+
+  const ownerDirectory = path.join(physical, 'owners', 'A');
+  const movedOwner = path.join(root, 'moved-owner');
+  renameSync(ownerDirectory, movedOwner);
+  symlinkSync(movedOwner, ownerDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+  await expect(run('snapshot')).rejects.toThrow('Unsafe resource path');
+});
+
 it.each(['merge','snapshot'])('requires a trusted main or secondary window for %s', action => {
   const {run,state,push} = fixture(); state.trusted = false;
   expect(() => run(action)).toThrow('window');

@@ -33,7 +33,7 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
     const stamp = { ...ctx.owner };
     const owner = stamp.dataOwnerId;
     if (!owner) throwIpcError('OWNER_CHANGED', 'Active account required');
-    const checkPath = captureBotResourceRoot(ports.profileDir);
+    const checkPath = captureBotResourceRoot(ports.profileDir, { allowProfileRedirect: true });
     const database = getCurrentDbClientSnapshot();
     const userDataDir = ownerScopedPath(ports.profileDir, owner);
     const generation = ports.profileHoldGeneration();

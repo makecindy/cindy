@@ -17,7 +17,11 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-composer-drafts-'));
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-composer-drafts-'));
+const physical = path.join(temporary, 'data-disk');
+const profile = path.join(temporary, 'profile');
+fs.mkdirSync(physical);
+fs.symlinkSync(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
 configureUserDataDir(profile);
 configureAppDataDir(profile);
 configureHostOwner({ userDataDir: profile, ownerId: 'composer-drafts-host-test' });
@@ -37,10 +41,10 @@ const {
 
 const { hostBlobStore } = await import('../media-store.ts');
 
-test('Host composer drafts persist, broadcast changes, protect blob URLs, and clear on session delete', async (t) => {
+test('Host composer drafts persist through a relocated profile, protect blob URLs, and clear on session delete', async (t) => {
   t.after(() => {
     resetHostComposerDraftsCacheForTest();
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(temporary, { recursive: true, force: true });
   });
   const events = [];
   const off = subscribeHostComposerDraftChanges((event) => events.push(event));

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
+import { captureProfileDirectory } from '../utils/profileDirectory.js';
 import {
   COMPOSER_DRAFT_MAX_ATTACHMENTS,
   COMPOSER_DRAFT_MAX_ENTRIES,
@@ -278,7 +279,8 @@ function cloneRecord(record: ComposerDraftRecord): ComposerDraftRecord {
 
 interface DraftScope {
   scope: string;
-  profileRoot: string;
+  profile: ReturnType<typeof captureProfileDirectory>;
+  logicalPath: string;
   filePath: string;
   directoryIdentity: string;
   beforePublish?: () => void;
@@ -313,11 +315,16 @@ function isDirectoryMissing(identity: string): boolean {
   return (JSON.parse(identity) as string[])[0] !== '';
 }
 
-function assertOwnerPath(file: string, root: string): void {
+function relativeDraftPath(file: string, root: string): string {
   const relative = path.relative(root, file);
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throwIpcError('PRECONDITION_FAILED', 'Draft path is outside the profile');
   }
+  return relative;
+}
+
+function assertOwnerPath(file: string, root: string): void {
+  const relative = relativeDraftPath(file, root);
   let directory = root;
   try {
     for (const segment of ['', ...relative.split(path.sep).slice(0, -1)]) {
@@ -332,7 +339,8 @@ function assertOwnerPath(file: string, root: string): void {
 }
 
 function assertDirectoryCurrent(target: DraftScope): void {
-  assertOwnerPath(target.filePath, target.profileRoot);
+  if (!target.profile.isCurrent()) throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
+  assertOwnerPath(target.filePath, target.profile.physical);
   if (directoryIdentity(target.filePath) !== target.directoryIdentity) {
     throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
   }
@@ -528,10 +536,11 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   }
 
   function resolveDraftScope(scope: string): DraftScope {
-    const filePath = deps.resolveFilePath();
-    const profileRoot = path.resolve(deps.resolveProfileRoot());
-    assertOwnerPath(filePath, profileRoot);
-    return { scope, profileRoot, filePath, directoryIdentity: directoryIdentity(filePath) };
+    const logicalPath = deps.resolveFilePath();
+    const profile = captureProfileDirectory(deps.resolveProfileRoot());
+    const filePath = path.join(profile.physical, relativeDraftPath(logicalPath, profile.logical));
+    assertOwnerPath(filePath, profile.physical);
+    return { scope, profile, logicalPath, filePath, directoryIdentity: directoryIdentity(filePath) };
   }
 
   function isScopeCurrent(expected: DraftScope): boolean {
@@ -545,7 +554,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
   function assertBoundaryCurrent(target: DraftScope): void {
     target.checkAdmission?.();
-    if (deps.isBoundaryPending?.() || deps.resolveOwnerScope() !== target.scope || deps.resolveFilePath() !== target.filePath) {
+    if (deps.isBoundaryPending?.() || deps.resolveOwnerScope() !== target.scope || deps.resolveFilePath() !== target.logicalPath
+      || path.resolve(deps.resolveProfileRoot()) !== target.profile.logical) {
       throwIpcError('PRECONDITION_FAILED', 'Account boundary changed during draft operation');
     }
   }
@@ -582,11 +592,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     for (const segment of missing.split(path.sep)) {
       const next = path.join(dir, segment);
       assertBoundaryCurrent(target);
-      if (directoryIdentity(next) !== JSON.stringify(['', dir, ...chain])) {
+      if (!target.profile.isCurrent() || directoryIdentity(next) !== JSON.stringify(['', dir, ...chain])) {
         throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
       }
-      const root = fs.realpathSync.native(target.profileRoot);
-      const pinned = pinDirectory(root, dir);
+      const pinned = pinDirectory(target.profile.physical, dir);
       let stat: fs.BigIntStats;
       try {
         if (chain[0] !== `${pinned.stat.dev}:${pinned.stat.ino}`) throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
@@ -628,7 +637,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   async function publishDraftFile(target: DraftScope, read: DraftRead): Promise<void> {
     const state = adoptRead(target, read);
     if (isDirectoryMissing(target.directoryIdentity)) await createDraftDirectory(target, read);
-    const pinned = pinDirectory(target.profileRoot, path.dirname(target.filePath));
+    const pinned = pinDirectory(target.profile.physical, path.dirname(target.filePath));
     const destination = path.join(pinned.path, path.basename(target.filePath));
     const tmp = `${destination}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
     function verifyTemp(opened: fs.BigIntStats): void {
@@ -666,7 +675,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   }
 
   function cachedFor(target: DraftScope): (DraftScope & DraftRead) | null {
-    if (!cached || cached.scope !== target.scope || cached.filePath !== target.filePath) return null;
+    if (!cached || cached.scope !== target.scope || cached.logicalPath !== target.logicalPath) return null;
     try {
       assertDirectoryCurrent(cached);
     } catch (err) {
@@ -698,8 +707,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     }
     const read = await readDraftFile(target, now());
     const state = adoptRead(target, read);
-    const { scope, profileRoot, filePath, directoryIdentity } = target;
-    const entry = { scope, profileRoot, filePath, directoryIdentity, state, file: read.file };
+    const { scope, profile, logicalPath, filePath, directoryIdentity } = target;
+    const entry = { scope, profile, logicalPath, filePath, directoryIdentity, state, file: read.file };
     cached = entry;
     const { dirty, evictedAttachments } = read;
     if (dirty) {

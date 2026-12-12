@@ -23,7 +23,7 @@ export function createCollaborationSettingsCommands(
   const store = createCollaborationSettingsStore(() => file, log);
   return async (command: 'set' | 'reset', args: readonly unknown[], assertSender: () => void, assertWriteAllowed: () => void,
     assertDelivery: () => void = assertSender) => {
-    const pathGuard = captureBotResourceRoot(profile);
+    const pathGuard = captureBotResourceRoot(profile, { allowProfileRedirect: true });
     const checkPath = () => {
       pathGuard(file, true);
       pathGuard(file + '.lock', true, true);
