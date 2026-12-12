@@ -22,6 +22,7 @@ interface PendingRequest {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+const MAX_HEADER_BYTES = 16 * 1024;
 const HEADER_SEPARATOR = Buffer.from('\r\n\r\n', 'ascii');
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
 
@@ -41,22 +42,25 @@ function encodeMessage(payload: unknown): Buffer {
   return Buffer.concat([header, body]);
 }
 
-function findHeaderEnd(buffer: Buffer): number {
-  return buffer.indexOf(HEADER_SEPARATOR);
-}
-
 function parseContentLength(header: string): number {
+  let length = -1;
   for (const line of header.split('\r\n')) {
-    const match = /^Content-Length:\s*(\d+)\s*$/i.exec(line);
-    if (match) return Number(match[1]);
+    if (!/^Content-Length:/i.test(line)) continue;
+    const value = line.slice('Content-Length:'.length).trim();
+    if (length !== -1 || !/^\d+$/.test(value)) return -1;
+    length = Number(value);
   }
-  return -1;
+  return length;
 }
 
 export class LspJsonRpcClient {
   private child: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
-  private stdoutBuffer = Buffer.alloc(0);
+  private partialHeader: Buffer | null = null;
+  private headerBytes = 0;
+  private contentLength: number | null = null;
+  private partialBody: Buffer | null = null;
+  private bodyBytes = 0;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
   private readonly requestHandlers = new Map<string, JsonRpcRequestHandler>();
   private readonly notificationHandlers = new Map<string, JsonRpcNotificationHandler>();
@@ -173,6 +177,8 @@ export class LspJsonRpcClient {
   async close(reason = 'LspJsonRpcClient.close()'): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.partialHeader = null;
+    this.partialBody = null;
 
     const err = new Error(`LSP client closed: ${reason}`);
     for (const pending of this.pending.values()) {
@@ -217,32 +223,80 @@ export class LspJsonRpcClient {
     });
   }
 
+  private readHeader(chunk: Buffer, offset: number): { header: string; next: number } | null {
+    if (!this.partialHeader) {
+      const limit = offset + MAX_HEADER_BYTES;
+      const input = chunk.length > limit ? chunk.subarray(0, limit) : chunk;
+      const end = input.indexOf(HEADER_SEPARATOR, offset);
+      if (end >= 0) {
+        return { header: chunk.toString('latin1', offset, end), next: end + HEADER_SEPARATOR.length };
+      }
+      if (chunk.length >= limit) {
+        this.failTransport(new Error('LSP frame header exceeds max size'));
+        return null;
+      }
+      this.partialHeader = Buffer.allocUnsafe(MAX_HEADER_BYTES);
+      this.headerBytes = chunk.copy(this.partialHeader, 0, offset);
+      return null;
+    }
+
+    while (offset < chunk.length) {
+      const byte = chunk[offset++];
+      this.partialHeader[this.headerBytes++] = byte;
+      const end = this.headerBytes - HEADER_SEPARATOR.length;
+      if (end >= 0 && this.partialHeader.readUInt32BE(end) === HEADER_SEPARATOR.readUInt32BE(0)) {
+        const header = this.partialHeader.toString('latin1', 0, end);
+        this.partialHeader = null;
+        this.headerBytes = 0;
+        return { header, next: offset };
+      }
+      if (this.headerBytes === MAX_HEADER_BYTES) {
+        this.failTransport(new Error('LSP frame header exceeds max size'));
+        return null;
+      }
+    }
+    return null;
+  }
+
   private handleStdout(chunk: Buffer): void {
-    this.stdoutBuffer = Buffer.concat([this.stdoutBuffer, chunk]);
-    const maxBytes = this.opts.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
-
-    while (this.stdoutBuffer.length > 0) {
-      const headerEnd = findHeaderEnd(this.stdoutBuffer);
-      if (headerEnd < 0) return;
-
-      const header = this.stdoutBuffer.subarray(0, headerEnd).toString('ascii');
-      const contentLength = parseContentLength(header);
-      if (contentLength < 0) {
-        this.failTransport(new Error('LSP frame missing Content-Length header'));
-        return;
+    let offset = 0;
+    while (!this.closed && offset < chunk.length) {
+      if (this.contentLength === null) {
+        const parsed = this.readHeader(chunk, offset);
+        if (!parsed) return;
+        const length = parseContentLength(parsed.header);
+        const maxBytes = this.opts.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
+        if (!Number.isSafeInteger(length) || length < 0) {
+          this.failTransport(new Error('LSP frame missing or invalid Content-Length header'));
+          return;
+        }
+        if (length > maxBytes) {
+          this.failTransport(new Error(`LSP frame exceeds max size (${length} > ${maxBytes})`));
+          return;
+        }
+        this.contentLength = length;
+        offset = parsed.next;
       }
-      if (contentLength > maxBytes) {
-        this.failTransport(new Error(`LSP frame exceeds max size (${contentLength} > ${maxBytes})`));
-        return;
+
+      if (!this.partialBody && chunk.length - offset >= this.contentLength) {
+        const end = offset + this.contentLength;
+        this.contentLength = null;
+        this.handleMessage(chunk.toString('utf8', offset, end));
+        offset = end;
+        continue;
       }
+      if (offset === chunk.length) return;
+      this.partialBody ??= Buffer.allocUnsafe(this.contentLength);
+      const copied = chunk.copy(this.partialBody, this.bodyBytes, offset);
+      offset += copied;
+      this.bodyBytes += copied;
+      if (this.bodyBytes < this.contentLength) return;
 
-      const bodyStart = headerEnd + HEADER_SEPARATOR.length;
-      const frameEnd = bodyStart + contentLength;
-      if (this.stdoutBuffer.length < frameEnd) return;
-
-      const body = this.stdoutBuffer.subarray(bodyStart, frameEnd).toString('utf8');
-      this.stdoutBuffer = this.stdoutBuffer.subarray(frameEnd);
-      this.handleMessage(body);
+      const body = this.partialBody;
+      this.partialBody = null;
+      this.bodyBytes = 0;
+      this.contentLength = null;
+      this.handleMessage(body.toString('utf8'));
     }
   }
 
