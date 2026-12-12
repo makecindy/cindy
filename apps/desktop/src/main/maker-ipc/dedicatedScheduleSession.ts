@@ -296,9 +296,7 @@ export function createDedicatedScheduleSessionProvisioner(
         let checked = 0;
         for (const candidate of candidates) {
           if (checked >= MAX_CANDIDATE_REPO_CHECKS) break;
-          if (isSamePathOrUnder(candidate, resolvedWorkingDir) || isSamePathOrUnder(resolvedWorkingDir, candidate)) {
-            continue;
-          }
+          if (isSamePathOrUnder(candidate, resolvedWorkingDir) && isSamePathOrUnder(resolvedWorkingDir, candidate)) continue;
           checked += 1;
           const repos = await resolveGitHubRepos(candidate);
           await checkCurrent();

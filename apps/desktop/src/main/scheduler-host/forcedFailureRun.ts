@@ -11,7 +11,11 @@ export function buildForcedFailureRun(input: {
   const { scheduleId, runId, errorMsg, run, now } = input;
   if (run !== undefined && run.status !== 'running') {
     if (!input.autoPaused) return run;
-    return { ...run, resultText: [run.resultText?.trim(), errorMsg].filter(Boolean).join('\n\n') };
+    return {
+      ...run,
+      id: `${run.id}:auto-paused`,
+      resultText: [run.resultText?.trim(), errorMsg].filter(Boolean).join('\n\n'),
+    };
   }
   return {
     ...(run ?? { id: runId, scheduleId, firedAt: now }),

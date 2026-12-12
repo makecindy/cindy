@@ -52,6 +52,7 @@ describe('buildForcedFailureRun', () => {
     const out = buildForcedFailureRun({ ...BASE, errorMsg: 'Auto-paused after 2 runs', run: row, autoPaused: true });
 
     expect(out.status).toBe('success');
+    expect(out.id).toBe(`${row.id}:auto-paused`);
     expect(out.resultText).toBe('ok\n\nAuto-paused after 2 runs');
     expect(buildForcedFailureRun({ ...BASE, run: row })).toBe(row);
   });

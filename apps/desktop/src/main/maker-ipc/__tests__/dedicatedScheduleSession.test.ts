@@ -551,6 +551,42 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(row!.workingDir).toBe(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow'));
   });
 
+  it('redirects to a matching checkout nested inside the source checkout', async () => {
+    const clientRepo = path.join(tmpDir, 'cindy');
+    const nestedPlugins = path.join(clientRepo, 'plugins', 'official');
+    await seedSourceSession('src-nested', { projectDir: clientRepo, workingDir: clientRepo });
+    await seedSourceSession('nested-plugins', { projectDir: nestedPlugins, workingDir: nestedPlugins });
+    const createdBaseRepos: string[] = [];
+    const h = makeHarness({
+      resolveSessionProject: async ({ projectDir }) => ({
+        ok: true as const,
+        projectDir: projectDir ?? clientRepo,
+      }),
+      resolveGitHubRepos: async (dir) => {
+        if (dir === clientRepo) return new Set(['makecindy/cindy']);
+        if (dir === nestedPlugins) return new Set(['makecindy/cindy-official-plugins']);
+        return new Set();
+      },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-nested',
+      title: '#602 feat(slack)',
+      useWorktree: 'auto',
+      expectedRepo: 'makecindy/cindy-official-plugins',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdBaseRepos).toEqual([nestedPlugins]);
+  });
+
   it('falls back to a dialogue workspace with skipped-repo-mismatch when no local checkout matches expectedRepo', async () => {
     const clientRepo = path.join(tmpDir, 'cindy');
     await seedSourceSession('src-client-only', {
