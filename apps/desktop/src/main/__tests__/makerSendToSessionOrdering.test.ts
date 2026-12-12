@@ -924,7 +924,7 @@ describe('sendToSession ordering', () => {
     expect(source).not.toContain('clearWorkerPendingCaptureState');
     expect(terminalBlock).toContain('await orcaTeamServiceForEvents?.handleWorkerTerminalTurn({');
     expect(terminalBlock).toContain('sessionId: session.id,');
-    expect(terminalBlock).toContain("status: isTerminalTurnErrorEvent(event) ? 'error' : 'done',");
+    expect(terminalBlock).toContain('status: workerTerminalStatus,');
     expect(terminalBlock).toContain('finalText: workerTerminalFinalText,');
     expect(terminalBlock).not.toContain('getWorkerLink');
     expect(terminalBlock).not.toContain('listWorkersByLead');

@@ -1,7 +1,7 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { getDbClient } from './client/current.js';
-import { messages, sessions } from './schema.js';
+import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
 
@@ -67,12 +67,46 @@ export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages
   return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
 }
 
+function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
+  if (row.role === 'ask_user' || row.role === 'plan_review') {
+    const receipt = row.agentMeta?.autoReviewUserText;
+    if (
+      receipt &&
+      typeof receipt === 'object' &&
+      !Array.isArray(receipt) &&
+      typeof (receipt as Record<string, unknown>).text === 'string' &&
+      typeof (receipt as Record<string, unknown>).acceptedAt === 'number' &&
+      Number.isFinite((receipt as Record<string, unknown>).acceptedAt)
+    ) {
+      return (receipt as Record<string, unknown>).acceptedAt as number;
+    }
+  }
+  return row.createdAt;
+}
+
+async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | null> {
+  const db = getDbClient().drizzle;
+  try {
+    const [row] = await db
+      .select({ leadSessionId: orcaTeams.leadSessionId })
+      .from(orcaWorkers)
+      .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+      .where(and(eq(orcaWorkers.sessionId, sessionId), eq(orcaTeams.status, 'active')))
+      .limit(1);
+    return row?.leadSessionId && row.leadSessionId !== sessionId ? row.leadSessionId : null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return null;
+    throw error;
+  }
+}
+
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation }: {
-    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean;
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance }: {
+    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
   },
-) {
+): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   const db = getDbClient().drizzle;
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
@@ -208,6 +242,31 @@ async function readHistoryPage(
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
+  if (role === 'authorization' && !after && !before && allowOrcaLeadInheritance !== false) {
+    const leadSessionId = await readActiveOrcaLeadSessionId(sessionId);
+    if (leadSessionId) {
+      const leadPage = await readHistoryPage(leadSessionId, {
+        limit,
+        role: 'authorization',
+        detectTruncation,
+        allowOrcaLeadInheritance: false,
+      });
+      if (leadPage.messages.length > 0 || !leadPage.complete) {
+        const merged = [
+          ...leadPage.messages.map((row, index) => ({ row, sourceOrder: 0, index, at: authorizationAuthorityTime(row) })),
+          ...page.map((row, index) => ({ row, sourceOrder: 1, index, at: authorizationAuthorityTime(row) })),
+        ]
+          .sort((a, b) => a.at - b.at || a.sourceOrder - b.sourceOrder || a.index - b.index)
+          .map((entry) => entry.row);
+        const truncatedMerged = limit !== null && merged.length > limit;
+        const finalMessages = truncatedMerged ? merged.slice(-limit) : merged;
+        return {
+          messages: finalMessages,
+          complete: leadPage.complete && complete && !truncatedMerged,
+        };
+      }
+    }
+  }
   return {
     messages: page,
     complete,

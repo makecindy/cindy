@@ -1,4 +1,5 @@
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
+import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 
 export const TURN_IDLE_THROTTLE_RESTORE_GRACE_MS = 1_000;
 
@@ -253,4 +254,52 @@ export function isSessionTurnDispatchBoundaryBusy(
 
 export function isTerminalTurnErrorEvent(event: AgentEvent): boolean {
   return isTerminalAgentErrorEvent(event);
+}
+
+const NON_SUCCESS_CODEX_RAW_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
+
+export function resolveWorkerTerminalOutcome(event: AgentEvent): {
+  status: 'done' | 'error';
+  finalText: string;
+  diagnostic?: string;
+} {
+  const data = event.data as {
+    result?: unknown;
+    message?: unknown;
+    sdkError?: unknown;
+    reason?: unknown;
+    status?: unknown;
+    stopReason?: unknown;
+    cancelled?: unknown;
+    raw?: { status?: unknown };
+    error?: { message?: unknown };
+  } | null | undefined;
+  const rawStatus = data?.raw && typeof data.raw === 'object' ? data.raw.status : undefined;
+  const failed =
+    isTerminalTurnErrorEvent(event) ||
+    !isSuccessfulAssistantReplyDoneData(event.data) ||
+    (event.type === 'done' &&
+      event.source === 'codex' &&
+      (data?.cancelled === true ||
+        (typeof rawStatus === 'string' && NON_SUCCESS_CODEX_RAW_STATUSES.has(rawStatus))));
+  const finalText = typeof data?.result === 'string' && data.result.length > 0 ? data.result : '';
+  if (!failed) return { status: 'done', finalText };
+  const statusLabel =
+    typeof data?.stopReason === 'string' && data.stopReason.trim()
+      ? data.stopReason.trim()
+      : typeof data?.status === 'string' && data.status.trim()
+        ? data.status.trim()
+        : typeof rawStatus === 'string' && rawStatus.trim()
+          ? rawStatus.trim()
+          : data?.cancelled === true
+            ? 'cancelled'
+            : undefined;
+  const diagnostic = [
+    data?.message,
+    data?.sdkError,
+    data?.reason,
+    data?.error?.message,
+    statusLabel ? `Turn ended with status: ${statusLabel}` : undefined,
+  ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  return { status: 'error', finalText, diagnostic };
 }

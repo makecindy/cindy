@@ -8,7 +8,10 @@ import {
 import { rebaseRestoredWorkerTerminal, type OrcaTeamService, type WorkerTerminalTurnParams } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
 import type { OrcaSuppressedTerminal } from '../../../desktop/src/main/maker-ipc/autoResumeBookkeeping.js';
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
-import { SessionListActivityTracker } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.js';
+import {
+  resolveWorkerTerminalOutcome,
+  SessionListActivityTracker,
+} from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.js';
 
 export function createHostProductTurn(deps: {
   getBoundSession: (sessionId: string) => Session | undefined;
@@ -64,13 +67,12 @@ export function createHostProductTurn(deps: {
       const owner: OrcaTurnOwner = captureProductTurnFailureOwner(session, event, (event as AgentEvent & { agentMeta?: unknown }).agentMeta);
       const team = deps.getOrcaTeam?.();
       if (team && isKnownOrcaWorkerSession(session.id)) {
-        const body = event.data as { result?: unknown; message?: unknown; isError?: boolean } | undefined;
-        const failed = event.type === 'error' || (event.data as { is_error?: boolean })?.is_error === true;
+        const outcome = resolveWorkerTerminalOutcome(event);
         owner[workerTerminal] = { settled: false, terminal: {
           sessionId: session.id,
-          status: failed ? 'error' : 'done',
-          finalText: typeof body?.result === 'string' ? body.result : '',
-          diagnostic: typeof body?.message === 'string' ? body.message : undefined,
+          status: outcome.status,
+          finalText: outcome.finalText,
+          diagnostic: outcome.diagnostic,
           capture: team.captureWorkerTerminalTurn(session.id),
         } };
       }

@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { AgentEvent, Session } from '@cindy/maker-core';
+import {
+  clearOrcaManualInterruptTestingState,
+  markKnownOrcaWorkerSession,
+} from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
+import type { OrcaTeamService, WorkerTerminalTurnParams } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
+import { createHostProductTurn } from './product-turn.js';
+
+function fakeSession(id: string): Session {
+  return {
+    id,
+    instanceId: `${id}-inst`,
+    getTurnGeneration: () => 1,
+  } as unknown as Session;
+}
+
+test('createHostProductTurn classifies unsuccessful done events as error Worker terminals', async (t) => {
+  const sessionId = 'worker-cancelled-session';
+  markKnownOrcaWorkerSession(sessionId);
+  t.after(() => clearOrcaManualInterruptTestingState());
+
+  const settled: WorkerTerminalTurnParams[] = [];
+  const team = {
+    captureWorkerTerminalTurn: () => ({ owner: 'turn-1' }),
+    noteWorkerProductTerminal: () => {},
+    handleWorkerTerminalTurn: async (params: WorkerTerminalTurnParams) => {
+      settled.push(params);
+    },
+  } as unknown as OrcaTeamService;
+
+  const session = fakeSession(sessionId);
+  const productTurn = createHostProductTurn({
+    getBoundSession: () => session,
+    getOrcaTeam: () => team,
+    log: { warn() {} },
+  });
+
+  const cancelledEvent: AgentEvent = {
+    type: 'done',
+    data: { type: 'acp/prompt_end', status: 'cancelled', result: '', stopReason: 'cancelled' },
+  };
+  const cancelledOwner = productTurn.capture(session, cancelledEvent);
+  assert.deepEqual(productTurn.peekWorkerTerminal(cancelledOwner), {
+    status: 'error',
+    finalText: '',
+    diagnostic: 'Turn ended with status: cancelled',
+    capture: { owner: 'turn-1' },
+  });
+  productTurn.finish(cancelledOwner);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0]?.status, 'error');
+  assert.equal(settled[0]?.diagnostic, 'Turn ended with status: cancelled');
+
+  const completedEvent: AgentEvent = {
+    type: 'done',
+    data: { type: 'acp/prompt_end', status: 'completed', result: 'all good' },
+  };
+  const completedOwner = productTurn.capture(session, completedEvent);
+  assert.equal(productTurn.peekWorkerTerminal(completedOwner), null);
+  productTurn.finish(completedOwner);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled.length, 2);
+  assert.equal(settled[1]?.status, 'done');
+  assert.equal(settled[1]?.finalText, 'all good');
+  assert.equal(settled[1]?.diagnostic, undefined);
+});
