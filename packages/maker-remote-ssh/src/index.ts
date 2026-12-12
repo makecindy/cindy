@@ -20,6 +20,14 @@ export type {
 } from './RemoteHost.js';
 
 export {
+  SSH_AUTH_TIMEOUT_CODE,
+  SSH_CONNECT_TIMEOUT_CODE,
+  SSH_HANDSHAKE_TIMEOUT_CODE,
+  dialTimeoutError,
+} from './dialTimeout.js';
+export type { SshDialTimeoutCode } from './dialTimeout.js';
+
+export {
   installRemoteAgent,
   PINNED_CODEX_RELEASE_VERSION,
   PINNED_PI_VERSION,
