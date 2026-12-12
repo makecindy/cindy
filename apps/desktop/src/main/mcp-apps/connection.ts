@@ -46,6 +46,21 @@ export interface AppServerConfig {
   headers?: Record<string, string>;
 }
 
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (!value || typeof value !== 'object') return value;
+  const target = value as object;
+  if (seen.has(target) || Object.isFrozen(target)) return value;
+  seen.add(target);
+  if (Array.isArray(target)) {
+    for (const item of target) deepFreeze(item, seen);
+  } else {
+    for (const prop of Object.values(target as Record<string, unknown>)) {
+      deepFreeze(prop, seen);
+    }
+  }
+  return Object.freeze(value);
+}
+
 export class AppConnection {
   private createClient(): Client {
     const capabilities = this.config.plugin ? {} : this.peer?.capabilities() ?? {};
@@ -237,7 +252,8 @@ export class AppConnection {
             this.toolsVersion === version &&
             this.canCacheTools(client)
           ) {
-            this.cachedTools = { client, tools };
+            const frozenTools = tools.map((tool) => deepFreeze(tool));
+            this.cachedTools = { client, tools: Object.freeze(frozenTools) };
           }
           return tools;
         })

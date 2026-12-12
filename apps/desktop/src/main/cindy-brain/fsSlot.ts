@@ -192,7 +192,7 @@ async function dirUsage(root: string): Promise<{ files: number; bytes: number; t
   for (let index = 0; index < filePaths.length; index += DIR_USAGE_STAT_CONCURRENCY) {
     const batch = filePaths.slice(index, index + DIR_USAGE_STAT_CONCURRENCY);
     const sizes = await Promise.all(
-      batch.map((filePath) => fs.promises.stat(filePath).then((st) => st.size).catch(() => 0)),
+      batch.map((filePath) => fs.promises.lstat(filePath).then((st) => (st.isFile() ? st.size : 0)).catch(() => 0)),
     );
     for (const size of sizes) bytes += size;
   }

@@ -248,4 +248,43 @@ describe('MCP App tool list caching, coalescing and plugin connection reclamatio
     await conn.close();
     expect(sharedPluginConnectionCount(owner)).toBe(0);
   });
+
+  it('freezes cached tools and prevents an in-flight fetchTools from populating stale cache after list_changed arrives', async () => {
+    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'getServerCapabilities').mockReturnValue({ tools: { listChanged: true } });
+    const handlers = new Map<unknown, (message: unknown) => void>();
+    vi.spyOn(Client.prototype, 'setNotificationHandler').mockImplementation(function (this: Client, schema, handler) {
+      handlers.set(schema, handler as (message: unknown) => void);
+    });
+    let resolveStale!: (value: { tools: Array<{ name: string; inputSchema: { type: 'object'; properties: { a: { type: string } } } }> }) => void;
+    const listTools = vi.spyOn(Client.prototype, 'listTools')
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+      .mockResolvedValueOnce({
+        tools: [{ name: 'fresh_v2', inputSchema: { type: 'object', properties: { b: { type: 'string' } } } }],
+      });
+
+    const connection = new AppConnection(config);
+    try {
+      const pendingV1 = connection.tools();
+      await vi.waitFor(() => expect(listTools).toHaveBeenCalledTimes(1));
+
+      handlers.get(ToolListChangedNotificationSchema)?.({ method: 'notifications/tools/list_changed' });
+      resolveStale({
+        tools: [{ name: 'stale_v1', inputSchema: { type: 'object', properties: { a: { type: 'string' } } } }],
+      });
+      expect((await pendingV1).map((t) => t.name)).toEqual(['stale_v1']);
+
+      const v2 = await connection.tools();
+      expect(v2.map((t) => t.name)).toEqual(['fresh_v2']);
+      expect(listTools).toHaveBeenCalledTimes(2);
+      expect(Object.isFrozen(v2[0])).toBe(true);
+      expect(Object.isFrozen(v2[0].inputSchema)).toBe(true);
+      expect(() => {
+        (v2[0].inputSchema as Record<string, unknown>).type = 'array';
+      }).toThrow(TypeError);
+    } finally {
+      await connection.close();
+    }
+  });
 });

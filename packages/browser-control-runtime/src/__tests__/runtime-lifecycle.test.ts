@@ -11,6 +11,7 @@ vi.mock('../recipe-socket.js', () => ({
   openRecipeSocket: openSocketMock,
 }));
 
+import { setBrowserRuntimeConfig } from '../shim/runtime-config-snapshot.js';
 import { createBrowserControlRuntime } from '../runtime.js';
 
 function makeSocket() {
@@ -31,24 +32,34 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
   beforeEach(() => {
     dispatchMock.mockReset();
     openSocketMock.mockReset();
+    setBrowserRuntimeConfig({});
   });
 
-  it('reclaims recipe sessions on tab close, profile stop, global stop, and runtime dispose', async () => {
-    const tab1 = makeSocket();
-    const tab2 = makeSocket();
-    const tabOtherProfile = makeSocket();
+  it('handles close exact-priority, cross-profile isolation, case-insensitive unique prefix, ambiguous prefix, and act:close', async () => {
+    const defTab1 = makeSocket();
+    const defTab10 = makeSocket();
+    const defHex = makeSocket();
+    const workTab1 = makeSocket();
+    const defTab1Again = makeSocket();
+    const defHexAgain = makeSocket();
+    const ambigA = makeSocket();
+    const ambigB = makeSocket();
     openSocketMock
-      .mockResolvedValueOnce(tab1.socket)
-      .mockResolvedValueOnce(tab2.socket)
-      .mockResolvedValueOnce(tabOtherProfile.socket);
+      .mockResolvedValueOnce(defTab1.socket)
+      .mockResolvedValueOnce(defTab10.socket)
+      .mockResolvedValueOnce(defHex.socket)
+      .mockResolvedValueOnce(workTab1.socket)
+      .mockResolvedValueOnce(defTab1Again.socket)
+      .mockResolvedValueOnce(defHexAgain.socket)
+      .mockResolvedValueOnce(ambigA.socket)
+      .mockResolvedValueOnce(ambigB.socket);
 
-    dispatchMock.mockImplementation(async (req: { method: string; path: string; query?: Record<string, unknown> }) => {
+    dispatchMock.mockImplementation(async (req: { method: string; path: string; query?: Record<string, unknown>; body?: Record<string, unknown> }) => {
       if (req.method === 'GET' && req.path === '/tabs') {
-        const profile = req.query?.profile;
-        if (profile === 'work') {
+        if (req.query?.profile === 'work') {
           return {
             status: 200,
-            body: { tabs: [{ targetId: 'tab-w1', wsUrl: 'ws://127.0.0.1/w1' }] },
+            body: { tabs: [{ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/work-1' }] },
           };
         }
         return {
@@ -56,72 +67,141 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
           body: {
             tabs: [
               { targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/1' },
-              { targetId: 'tab-2', wsUrl: 'ws://127.0.0.1/2' },
+              { targetId: 'tab-10', wsUrl: 'ws://127.0.0.1/10' },
+              { targetId: 'ABCDEF0123', wsUrl: 'ws://127.0.0.1/hex' },
+              { targetId: 'AA111', wsUrl: 'ws://127.0.0.1/a1' },
+              { targetId: 'AA222', wsUrl: 'ws://127.0.0.1/a2' },
             ],
           },
+        };
+      }
+      if (req.method === 'POST' && req.path === '/act') {
+        const returnedTargetId = req.body?.targetId === 'tab-10' ? 'tab-1' : req.body?.targetId;
+        return { status: 200, body: { ok: true, targetId: returnedTargetId } };
+      }
+      return { status: 200, body: { ok: true } };
+    });
+
+    const rt = createBrowserControlRuntime({ config: { browser: { defaultProfile: 'Cindy' } } });
+    try {
+      const sDef1 = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      const sDef10 = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-10', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      const sHex = ((await rt.call({ action: 'recipeCommand', targetId: 'ABCDEF0123', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      const sWork1 = ((await rt.call({ action: 'recipeCommand', profile: 'work', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+
+      expect((await rt.call({ action: 'close', targetId: 'tab-1' })).ok).toBe(true);
+      expect(defTab1.dispose).toHaveBeenCalledOnce();
+      expect(defTab10.dispose).not.toHaveBeenCalled();
+      expect(defHex.dispose).not.toHaveBeenCalled();
+      expect(workTab1.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef1 } })).ok).toBe(false);
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-10', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef10 } })).ok).toBe(true);
+
+      const sDef1Again = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      expect((await rt.call({ action: 'close', profile: 'work', targetId: 'tab-1' })).ok).toBe(true);
+      expect(workTab1.dispose).toHaveBeenCalledOnce();
+      expect(defTab1Again.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', profile: 'work', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sWork1 } })).ok).toBe(false);
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef1Again } })).ok).toBe(true);
+
+      expect((await rt.call({ action: 'close', targetId: 'abcdef' })).ok).toBe(true);
+      expect(defHex.dispose).toHaveBeenCalledOnce();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'ABCDEF0123', recipeCommand: { method: 'DOM.getDocument', sessionId: sHex } })).ok).toBe(false);
+
+      expect((await rt.call({ action: 'act', targetId: 'tab-10', request: { kind: 'close' } })).ok).toBe(true);
+      expect(defTab10.dispose).toHaveBeenCalledOnce();
+      expect(defTab1Again.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-10', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef10 } })).ok).toBe(false);
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef1Again } })).ok).toBe(true);
+
+      const sHexAgain = ((await rt.call({ action: 'recipeCommand', targetId: 'ABCDEF0123', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      expect((await rt.call({ action: 'act', targetId: 'abcdef', request: { kind: 'close' } })).ok).toBe(true);
+      expect(defHexAgain.dispose).toHaveBeenCalledOnce();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'ABCDEF0123', recipeCommand: { method: 'DOM.getDocument', sessionId: sHexAgain } })).ok).toBe(false);
+
+      await rt.call({ action: 'recipeCommand', targetId: 'AA111', recipeCommand: { method: 'Cindy.begin' } });
+      await rt.call({ action: 'recipeCommand', targetId: 'AA222', recipeCommand: { method: 'Cindy.begin' } });
+      expect((await rt.call({ action: 'close', targetId: 'aa' })).ok).toBe(true);
+      expect(ambigA.dispose).not.toHaveBeenCalled();
+      expect(ambigB.dispose).not.toHaveBeenCalled();
+
+      rt.dispose?.();
+      expect(defTab1Again.dispose).toHaveBeenCalledOnce();
+      expect(ambigA.dispose).toHaveBeenCalledOnce();
+      expect(ambigB.dispose).toHaveBeenCalledOnce();
+    } finally {
+      rt.dispose?.();
+    }
+  });
+
+  it('isolates recipe sessions across named and default profiles on stop and reclaims remaining on dispose', async () => {
+    const implicitDefault = makeSocket();
+    const explicitDefault = makeSocket();
+    const workSock = makeSocket();
+    const personalSock = makeSocket();
+    const unnamedDefault = makeSocket();
+    const unnamedWork = makeSocket();
+    openSocketMock
+      .mockResolvedValueOnce(implicitDefault.socket)
+      .mockResolvedValueOnce(explicitDefault.socket)
+      .mockResolvedValueOnce(workSock.socket)
+      .mockResolvedValueOnce(personalSock.socket)
+      .mockResolvedValueOnce(unnamedDefault.socket)
+      .mockResolvedValueOnce(unnamedWork.socket);
+
+    dispatchMock.mockImplementation(async (req: { method: string; path: string; query?: Record<string, unknown> }) => {
+      if (req.method === 'GET' && req.path === '/tabs') {
+        const profile = String(req.query?.profile ?? 'Cindy');
+        return {
+          status: 200,
+          body: { tabs: [{ targetId: `tab-${profile}`, wsUrl: `ws://127.0.0.1/${profile}` }] },
+        };
+      }
+      if (req.method === 'POST' && req.path === '/stop') {
+        return {
+          status: 200,
+          body: { ok: true, stopped: true, profile: req.query?.profile ?? 'Cindy' },
         };
       }
       return { status: 200, body: { ok: true } };
     });
 
-    const rt = createBrowserControlRuntime();
+    const rt = createBrowserControlRuntime({ config: { browser: { defaultProfile: 'Cindy' } } });
     try {
-      const b1 = await rt.call({
-        action: 'recipeCommand',
-        targetId: 'tab-1',
-        recipeCommand: { method: 'Cindy.begin' },
-      });
-      const b2 = await rt.call({
-        action: 'recipeCommand',
-        targetId: 'tab-2',
-        recipeCommand: { method: 'Cindy.begin' },
-      });
-      const bw = await rt.call({
-        action: 'recipeCommand',
-        profile: 'work',
-        targetId: 'tab-w1',
-        recipeCommand: { method: 'Cindy.begin' },
-      });
-      expect(b1.ok && b2.ok && bw.ok).toBe(true);
-      const s1 = (b1.data as { sessionId: string }).sessionId;
-      const s2 = (b2.data as { sessionId: string }).sessionId;
-      const sw = (bw.data as { sessionId: string }).sessionId;
+      await rt.call({ action: 'recipeCommand', targetId: 'tab-Cindy', recipeCommand: { method: 'Cindy.begin' } });
+      await rt.call({ action: 'recipeCommand', profile: 'Cindy', targetId: 'tab-Cindy', recipeCommand: { method: 'Cindy.begin' } });
+      await rt.call({ action: 'recipeCommand', profile: 'work', targetId: 'tab-work', recipeCommand: { method: 'Cindy.begin' } });
+      await rt.call({ action: 'recipeCommand', profile: 'personal', targetId: 'tab-personal', recipeCommand: { method: 'Cindy.begin' } });
 
-      expect((await rt.call({ action: 'close', targetId: 'tab-1' })).ok).toBe(true);
-      expect(tab1.dispose).toHaveBeenCalledOnce();
-      expect(tab2.dispose).not.toHaveBeenCalled();
-      expect(tabOtherProfile.dispose).not.toHaveBeenCalled();
-      expect((await rt.call({
-        action: 'recipeCommand',
-        targetId: 'tab-1',
-        recipeCommand: { method: 'DOM.getDocument', sessionId: s1 },
-      })).ok).toBe(false);
-      expect((await rt.call({
-        action: 'recipeCommand',
-        targetId: 'tab-2',
-        recipeCommand: { method: 'DOM.getDocument', sessionId: s2 },
-      })).ok).toBe(true);
+      expect((await rt.call({ action: 'stop', profile: 'work' })).ok).toBe(true);
+      expect(workSock.dispose).toHaveBeenCalledOnce();
+      expect(implicitDefault.dispose).not.toHaveBeenCalled();
+      expect(explicitDefault.dispose).not.toHaveBeenCalled();
+      expect(personalSock.dispose).not.toHaveBeenCalled();
 
-      expect((await rt.call({ action: 'stop', profile: 'default' })).ok).toBe(true);
-      expect(tab2.dispose).toHaveBeenCalledOnce();
-      expect(tabOtherProfile.dispose).not.toHaveBeenCalled();
-      expect((await rt.call({
-        action: 'recipeCommand',
-        profile: 'work',
-        targetId: 'tab-w1',
-        recipeCommand: { method: 'DOM.getDocument', sessionId: sw },
-      })).ok).toBe(true);
+      expect((await rt.call({ action: 'stop' })).ok).toBe(true);
+      expect(implicitDefault.dispose).toHaveBeenCalledOnce();
+      expect(explicitDefault.dispose).toHaveBeenCalledOnce();
+      expect(personalSock.dispose).not.toHaveBeenCalled();
 
       rt.dispose?.();
-      expect(tabOtherProfile.dispose).toHaveBeenCalledOnce();
-      expect((await rt.call({
-        action: 'recipeCommand',
-        profile: 'work',
-        targetId: 'tab-w1',
-        recipeCommand: { method: 'DOM.getDocument', sessionId: sw },
-      })).ok).toBe(false);
+      expect(personalSock.dispose).toHaveBeenCalledOnce();
     } finally {
       rt.dispose?.();
     }
+
+    setBrowserRuntimeConfig({});
+    const rtNoConfig = createBrowserControlRuntime();
+    try {
+      await rtNoConfig.call({ action: 'recipeCommand', targetId: 'tab-Cindy', recipeCommand: { method: 'Cindy.begin' } });
+      await rtNoConfig.call({ action: 'recipeCommand', profile: 'work', targetId: 'tab-work', recipeCommand: { method: 'Cindy.begin' } });
+
+      expect((await rtNoConfig.call({ action: 'stop' })).ok).toBe(true);
+      expect(unnamedDefault.dispose).toHaveBeenCalledOnce();
+      expect(unnamedWork.dispose).not.toHaveBeenCalled();
+    } finally {
+      rtNoConfig.dispose?.();
+    }
+    expect(unnamedWork.dispose).toHaveBeenCalledOnce();
   });
 });

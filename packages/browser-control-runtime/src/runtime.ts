@@ -1,5 +1,5 @@
 import { dispatchBrowserControlRequest } from './_generated/extension/src/browser/local-dispatch.runtime.js';
-import { setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
+import { getRuntimeConfig, setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
 import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js';
 import type { OpenClawConfig } from './shim/config-contracts.js';
@@ -244,12 +244,85 @@ function parseRecipeScope(scope: string): [string, string] | null {
   return null;
 }
 
+function normalizeNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function extractBodyString(body: unknown, key: string): string | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  return normalizeNonEmptyString((body as Record<string, unknown>)[key]);
+}
+
+function isCloseActRequest(act: unknown): boolean {
+  if (!act || typeof act !== 'object') return false;
+  const record = act as { kind?: unknown; actions?: unknown };
+  if (record.kind === 'close') return true;
+  if (record.kind === 'batch' && Array.isArray(record.actions)) {
+    return record.actions.some((item) => isCloseActRequest(item));
+  }
+  return false;
+}
+
+function extractCloseActTargetId(act: unknown): string | undefined {
+  if (!act || typeof act !== 'object') return undefined;
+  const record = act as { kind?: unknown; targetId?: unknown; actions?: unknown };
+  if (record.kind === 'close') return normalizeNonEmptyString(record.targetId);
+  if (record.kind === 'batch' && Array.isArray(record.actions)) {
+    for (const item of record.actions) {
+      if (isCloseActRequest(item)) {
+        const nested = extractCloseActTargetId(item);
+        if (nested) return nested;
+      }
+    }
+  }
+  return undefined;
+}
+
+function recipeProfileMatches(
+  sessionProfile: string,
+  requestedProfile: string | undefined,
+  responseProfile: string | undefined,
+  defaultProfile: string | undefined,
+): boolean {
+  const reqProfile = normalizeNonEmptyString(requestedProfile);
+  const resProfile = normalizeNonEmptyString(responseProfile);
+  const defProfile = normalizeNonEmptyString(defaultProfile);
+  if (reqProfile !== undefined) {
+    if (sessionProfile === reqProfile) return true;
+    return sessionProfile === '' && defProfile !== undefined && reqProfile === defProfile;
+  }
+  if (sessionProfile === '') return true;
+  if (defProfile !== undefined && sessionProfile === defProfile) return true;
+  if (resProfile !== undefined && sessionProfile === resProfile) return true;
+  return false;
+}
+
+function resolveClosedSessionTargetIds(
+  targetIds: readonly string[],
+  needle: string,
+  exactOnly: boolean,
+): Set<string> {
+  const exact = targetIds.filter((id) => id === needle);
+  if (exact.length > 0) return new Set(exact);
+  const lower = needle.toLowerCase();
+  const exactInsensitive = targetIds.filter((id) => id.toLowerCase() === lower);
+  if (exactInsensitive.length > 0) return new Set(exactInsensitive);
+  if (exactOnly) return new Set();
+  const prefixMatches = targetIds.filter((id) => id.toLowerCase().startsWith(lower));
+  return prefixMatches.length === 1 ? new Set(prefixMatches) : new Set();
+}
+
 export function createBrowserControlRuntime(
   options: CreateBrowserControlRuntimeOptions = {},
 ): BrowserControlRuntime {
   if (options.config) setBrowserRuntimeConfig(options.config);
   if (options.logSink) setBrowserRuntimeLogSink(options.logSink);
   const recipeSessions = new RecipeBrowserSessions();
+  const resolveDefaultProfile = (): string | undefined =>
+    normalizeNonEmptyString(options.config?.browser?.defaultProfile)
+    ?? normalizeNonEmptyString(getRuntimeConfig()?.browser?.defaultProfile);
 
   return {
     dispose(): void {
@@ -309,27 +382,56 @@ export function createBrowserControlRuntime(
         });
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
-        if (ok && request.action === 'stop') {
-          if (request.profile) {
-            const stoppedProfile = request.profile;
-            recipeSessions.endMatching((scope) => {
-              const parsed = parseRecipeScope(scope);
-              return parsed !== null && (parsed[0] === '' || parsed[0] === stoppedProfile);
-            });
-          } else {
-            recipeSessions.dispose();
-          }
-        }
-        if (ok && request.action === 'close' && request.targetId) {
-          const closedProfile = request.profile ?? '';
-          const closedTargetId = request.targetId;
+        if (ok && request.action === 'stop' && recipeSessions.size > 0) {
+          const responseProfile = extractBodyString(res.body, 'profile');
+          const defaultProfile = resolveDefaultProfile();
           recipeSessions.endMatching((scope) => {
             const parsed = parseRecipeScope(scope);
-            if (!parsed) return false;
-            const [sessionProfile, sessionTargetId] = parsed;
-            if (closedProfile && sessionProfile && sessionProfile !== closedProfile) return false;
-            return sessionTargetId === closedTargetId || sessionTargetId.startsWith(closedTargetId);
+            return (
+              parsed !== null
+              && recipeProfileMatches(parsed[0], request.profile, responseProfile, defaultProfile)
+            );
           });
+        }
+        if (
+          ok
+          && recipeSessions.size > 0
+          && (request.action === 'close' || (request.action === 'act' && isCloseActRequest(request.request)))
+        ) {
+          const requestedTargetId =
+            request.action === 'close'
+              ? normalizeNonEmptyString(request.targetId)
+              : extractCloseActTargetId(request.request) ?? normalizeNonEmptyString(request.targetId);
+          const responseTargetId = extractBodyString(res.body, 'targetId');
+          const candidateTargetId = requestedTargetId ?? responseTargetId;
+          if (candidateTargetId) {
+            const responseProfile = extractBodyString(res.body, 'profile');
+            const defaultProfile = resolveDefaultProfile();
+            const matchingTargetIds = new Set<string>();
+            for (const scope of recipeSessions.scopes()) {
+              const parsed = parseRecipeScope(scope);
+              if (!parsed) continue;
+              const [sessionProfile, sessionTargetId] = parsed;
+              if (!recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)) continue;
+              matchingTargetIds.add(sessionTargetId);
+            }
+            const targetsToEnd = resolveClosedSessionTargetIds(
+              [...matchingTargetIds],
+              candidateTargetId,
+              requestedTargetId === undefined,
+            );
+            if (targetsToEnd.size > 0) {
+              recipeSessions.endMatching((scope) => {
+                const parsed = parseRecipeScope(scope);
+                if (!parsed) return false;
+                const [sessionProfile, sessionTargetId] = parsed;
+                return (
+                  recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)
+                  && targetsToEnd.has(sessionTargetId)
+                );
+              });
+            }
+          }
         }
         let body = res.body;
         if (ok && request.action === 'act' && request.request?.kind === 'scroll'

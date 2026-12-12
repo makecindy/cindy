@@ -1627,4 +1627,51 @@ describe('ExternalChromeBackend external link handoff', () => {
     expect(proxiedDispose).toHaveBeenCalledTimes(1);
     expect(handoff.dispose.mock.calls.length).toBeGreaterThan(disposeCountBeforeBackendDispose);
   });
+
+  it('skips linkHandoff.ensure on non-running status, quiesces on dispose(), and disposes previousRuntime when start fails', async () => {
+    const initialDispose = vi.fn();
+    const failedNextDispose = vi.fn();
+    const initialRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: true,
+        action: req.action,
+        status: 200,
+        data: { running: false },
+      })),
+      dispose: initialDispose,
+    };
+    const failedNextRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: req.action !== 'start',
+        action: req.action,
+        status: req.action === 'start' ? 500 : 200,
+        message: req.action === 'start' ? 'launch failed' : undefined,
+        data: { running: false },
+      })),
+      dispose: failedNextDispose,
+    };
+    const handoff = { ensure: vi.fn(), dispose: vi.fn() };
+    const backend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      createRuntime: (route) => (route.mode === 'proxied' ? failedNextRuntime : initialRuntime),
+      isBrowserGone: vi.fn(async () => true),
+      createLinkHandoff: () => handoff,
+    });
+
+    expect(handoff.ensure).toHaveBeenCalledTimes(1);
+    await backend.call({ action: 'status' });
+    expect(handoff.ensure).toHaveBeenCalledTimes(1);
+    expect(handoff.dispose).toHaveBeenCalledTimes(1);
+
+    const failedStart = await backend.call({ action: 'start', proxyServer: 'http://proxy-a.test:8080' });
+    expect(failedStart.ok).toBe(false);
+    expect(initialDispose.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(failedNextDispose).toHaveBeenCalled();
+
+    const ensureBeforeDispose = handoff.ensure.mock.calls.length;
+    await backend.dispose();
+    const afterDispose = await backend.call({ action: 'tabs' });
+    expect(afterDispose.ok).toBe(false);
+    expect(afterDispose.errorCode).toBe('BROWSER_RUNTIME_UNAVAILABLE');
+    expect(handoff.ensure).toHaveBeenCalledTimes(ensureBeforeDispose);
+  });
 });

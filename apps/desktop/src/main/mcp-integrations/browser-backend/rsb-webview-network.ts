@@ -102,6 +102,25 @@ function urlMatches(pattern: string, url: string): boolean {
   return new RegExp(`^${escaped}$`, 'i').test(url);
 }
 
+function evictOneResponse(state: MonitorState): boolean {
+  let finishedCandidate: string | undefined;
+  let oldestKey: string | undefined;
+  for (const [id, entry] of state.responses) {
+    if (oldestKey === undefined) oldestKey = id;
+    if (!state.byRequestId.has(id)) {
+      state.responses.delete(id);
+      return true;
+    }
+    if (finishedCandidate === undefined && entry.finished) {
+      finishedCandidate = id;
+    }
+  }
+  const victim = finishedCandidate ?? oldestKey;
+  if (victim === undefined) return false;
+  state.responses.delete(victim);
+  return true;
+}
+
 function debuggerFor(wc: WebContents): ElectronDebugger {
   const candidate = (wc as unknown as { debugger?: ElectronDebugger }).debugger;
   if (!candidate) throw new Error('webContents debugger is unavailable');
@@ -307,15 +326,23 @@ export class RsbWebviewNetwork {
       };
       state.requests.push(record);
       state.byRequestId.set(requestId, record);
+      state.inFlight.delete(requestId);
       state.inFlight.add(requestId);
       state.lastActivityAt = Date.now();
       if (state.requests.length > MAX_REQUESTS) {
         const removed = state.requests.splice(0, state.requests.length - MAX_REQUESTS);
         for (const item of removed) {
-          state.byRequestId.delete(item.id);
-          state.responses.delete(item.id);
-          state.inFlight.delete(item.id);
+          if (state.byRequestId.get(item.id) === item) {
+            state.byRequestId.delete(item.id);
+            state.responses.delete(item.id);
+            state.inFlight.delete(item.id);
+          }
         }
+      }
+      while (state.inFlight.size > MAX_REQUESTS) {
+        const oldest = state.inFlight.values().next().value;
+        if (oldest === undefined) break;
+        state.inFlight.delete(oldest);
       }
       return;
     }
@@ -338,9 +365,7 @@ export class RsbWebviewNetwork {
         finished: false,
       });
       while (state.responses.size > MAX_REQUESTS) {
-        const oldest = state.responses.keys().next().value;
-        if (oldest === undefined) break;
-        state.responses.delete(oldest);
+        if (!evictOneResponse(state)) break;
       }
       state.lastActivityAt = Date.now();
       return;

@@ -195,6 +195,10 @@ export class RecipeBrowserSessions {
     return this.sessions.size;
   }
 
+  scopes(): string[] {
+    return [...this.sessions.values()].map((session) => session.scope);
+  }
+
   endMatching(predicate: (scope: string) => boolean): number {
     let ended = 0;
     for (const [id, session] of [...this.sessions]) {

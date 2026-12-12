@@ -1788,4 +1788,85 @@ describe('automatic browser startup', () => {
       await b.dispose();
     }
   });
+
+  it('reclaims active recipe sessions on act:close, TAB_CLOSED error, tabs reconciliation, and non-parity missing tab', async () => {
+    const tabList: Tab[] = [
+      { id: 7, url: 'https://example.test/a', title: 'A', active: true },
+      { id: 8, url: 'https://example.test/b', title: 'B', active: false },
+      { id: 9, url: 'https://example.test/c', title: 'C', active: false },
+    ];
+    const fake = fakeControl({
+      version: '0.4.68',
+      tabs: { 'client-aaaaaaaa': tabList },
+    });
+    fake.responses.set('cdp', () => ({ ok: true }));
+    fake.responses.set('close', () => ({ ok: true }));
+    fake.responses.set('snapshot', () => ({ ok: false, error: 'TAB_CLOSED', message: 'tab closed' }));
+
+    const b = backend(fake.control);
+    const internals = b as unknown as {
+      recipePumps: Map<string, unknown>;
+      recipeSessions: { size: number };
+    };
+    try {
+      await call(b, { action: 'tabs' });
+      for (const targetId of ['t1', 't2', 't3']) {
+        expect((await call(b, {
+          action: 'recipeCommand',
+          targetId,
+          recipeCommand: { method: 'Cindy.begin' },
+        })).ok).toBe(true);
+      }
+      expect(internals.recipePumps.size).toBe(3);
+      expect(internals.recipeSessions.size).toBe(3);
+
+      expect((await call(b, { action: 'act', targetId: 't1', request: { kind: 'close' } })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(2);
+      expect(internals.recipeSessions.size).toBe(2);
+
+      expect((await call(b, { action: 'snapshot', targetId: 't2' })).ok).toBe(false);
+      expect(internals.recipePumps.size).toBe(1);
+      expect(internals.recipeSessions.size).toBe(1);
+
+      tabList.splice(0, tabList.length);
+      expect((await call(b, { action: 'tabs' })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(0);
+      expect(internals.recipeSessions.size).toBe(0);
+    } finally {
+      await b.dispose();
+    }
+
+    const legacyTabs: Tab[] = [
+      { id: 11, url: 'https://example.test/legacy', title: 'Legacy', active: true },
+    ];
+    const legacyFake = fakeControl({
+      version: '0.4.23',
+      tabs: { 'client-aaaaaaaa': legacyTabs },
+    });
+    const legacyBackend = backend(legacyFake.control);
+    const legacyInternals = legacyBackend as unknown as {
+      recipeSessions: {
+        begin(scope: string, transport: { send: () => Promise<unknown>; subscribe: () => () => void; dispose: () => void }): string;
+        size: number;
+      };
+    };
+    const legacyDispose = vi.fn();
+    try {
+      const legacyListed = await call(legacyBackend, { action: 'tabs' });
+      const canonicalTargetId = (legacyListed.data as { tabs: Array<{ targetId: string }> }).tabs[0].targetId;
+      legacyInternals.recipeSessions.begin(JSON.stringify(['', '', canonicalTargetId]), {
+        send: async () => ({}),
+        subscribe: () => () => {},
+        dispose: legacyDispose,
+      });
+      expect(legacyInternals.recipeSessions.size).toBe(1);
+
+      legacyTabs.splice(0, legacyTabs.length);
+      expect((await call(legacyBackend, { action: 'snapshot', targetId: canonicalTargetId })).ok).toBe(false);
+      expect(legacyInternals.recipeSessions.size).toBe(0);
+      expect(legacyDispose).toHaveBeenCalledOnce();
+    } finally {
+      await legacyBackend.dispose();
+    }
+  });
 });

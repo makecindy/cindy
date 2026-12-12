@@ -166,6 +166,21 @@ export function mergeSiteGuides(
 let cachedBuiltinRecipes: ReadonlyMap<string, Recipe> | null = null;
 let cachedBuiltinSiteGuides: ReadonlyMap<string, SiteGuide> | null = null;
 
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (!value || typeof value !== 'object') return value;
+  const target = value as object;
+  if (seen.has(target) || Object.isFrozen(target)) return value;
+  seen.add(target);
+  if (Array.isArray(target)) {
+    for (const item of target) deepFreeze(item, seen);
+  } else {
+    for (const prop of Object.values(target as Record<string, unknown>)) {
+      deepFreeze(prop, seen);
+    }
+  }
+  return Object.freeze(value);
+}
+
 function resolveBuiltinRecipes(): ReadonlyMap<string, Recipe> {
   if (cachedBuiltinRecipes) return cachedBuiltinRecipes;
   const mods = import.meta.glob(['./recipes/*/recipe.json', './cindy-recipes/*/*.recipe.json'], {
@@ -184,6 +199,9 @@ function resolveBuiltinRecipes(): ReadonlyMap<string, Recipe> {
         description: arg.help, choices: 'choices' in arg ? arg.choices as string[] : undefined,
       }])),
     });
+  }
+  for (const recipe of recipes.values()) {
+    deepFreeze(recipe);
   }
   cachedBuiltinRecipes = recipes;
   return recipes;
@@ -227,6 +245,9 @@ export function loadSiteGuides(): Map<string, SiteGuide> {
       guide.recipes = [...new Set([...(guide.recipes ?? []), recipe.id])];
       guides.set(host, guide);
     }
+  }
+  for (const guide of guides.values()) {
+    deepFreeze(guide);
   }
   cachedBuiltinSiteGuides = guides;
   return new Map(guides);

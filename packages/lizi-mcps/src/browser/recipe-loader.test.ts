@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   loadRecipes,
@@ -131,5 +131,23 @@ describe('memoized builtin loaders', () => {
     expect(secondGuides.size).toBe(initialGuideCount);
     expect(secondRecipes).not.toBe(firstRecipes);
     expect(secondGuides).not.toBe(firstGuides);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const thirdRecipes = loadRecipes();
+      const thirdGuides = loadSiteGuides();
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      const sampleRecipe = [...thirdRecipes.values()][0];
+      const sampleGuide = [...thirdGuides.values()].find((item) => Array.isArray(item.recipes) && item.recipes.length > 0);
+      expect(Object.isFrozen(sampleRecipe)).toBe(true);
+      expect(Object.isFrozen(sampleGuide)).toBe(true);
+      expect(Object.isFrozen(sampleGuide?.recipes)).toBe(true);
+      expect(() => {
+        (sampleGuide!.recipes as string[]).push('injected');
+      }).toThrow(TypeError);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

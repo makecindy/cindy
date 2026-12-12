@@ -266,4 +266,74 @@ describe('RsbWebviewNetwork', () => {
     expect(state!.responses.has('orphan-999')).toBe(true);
     network.dispose();
   });
+
+  it('preserves an in-flight tracked response when orphan responses overflow MAX_REQUESTS', async () => {
+    const harness = networkHarness();
+    const network = new RsbWebviewNetwork({ warn: vi.fn() });
+    await network.observe(harness.wc);
+
+    const pendingBody = network.readResponseBody(harness.wc, {
+      url: '/api/slow',
+      timeoutMs: 1_000,
+    });
+    await Promise.resolve();
+
+    harness.emit('message', 'Network.requestWillBeSent', {
+      requestId: 'slow-1',
+      type: 'XHR',
+      request: { method: 'GET', url: 'https://example.test/api/slow' },
+    });
+    harness.emit('message', 'Network.responseReceived', {
+      requestId: 'slow-1',
+      response: { url: 'https://example.test/api/slow', status: 200 },
+    });
+
+    for (let i = 0; i < 600; i += 1) {
+      harness.emit('message', 'Network.responseReceived', {
+        requestId: `orphan-burst-${i}`,
+        response: { url: `https://example.test/orphan/${i}`, status: 200 },
+      });
+    }
+
+    const states = (network as unknown as {
+      states: Map<unknown, { responses: Map<string, unknown> }>;
+    }).states;
+    const state = states.get(harness.wc)!;
+    expect(state.responses.size).toBe(500);
+    expect(state.responses.has('slow-1')).toBe(true);
+
+    harness.emit('message', 'Network.loadingFinished', { requestId: 'slow-1' });
+    await expect(pendingBody).resolves.toMatchObject({
+      url: 'https://example.test/api/slow',
+      body: '{"ok":true}',
+    });
+    network.dispose();
+  });
+
+  it('bounds inFlight to MAX_REQUESTS even across repeated readRequests({ clear: true }) cycles', async () => {
+    const harness = networkHarness();
+    const network = new RsbWebviewNetwork({ warn: vi.fn() });
+    await network.observe(harness.wc);
+
+    for (let round = 0; round < 4; round += 1) {
+      for (let i = 0; i < 200; i += 1) {
+        harness.emit('message', 'Network.requestWillBeSent', {
+          requestId: `round-${round}-req-${i}`,
+          type: 'Fetch',
+          request: { method: 'GET', url: `https://example.test/r/${round}/${i}` },
+        });
+      }
+      network.readRequests(harness.wc, { clear: true });
+    }
+
+    const states = (network as unknown as {
+      states: Map<unknown, { requests: unknown[]; inFlight: Set<string> }>;
+    }).states;
+    const state = states.get(harness.wc)!;
+    expect(state.requests).toHaveLength(0);
+    expect(state.inFlight.size).toBe(500);
+    expect(state.inFlight.has('round-0-req-0')).toBe(false);
+    expect(state.inFlight.has('round-3-req-199')).toBe(true);
+    network.dispose();
+  });
 });
