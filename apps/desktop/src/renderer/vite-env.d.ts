@@ -8383,7 +8383,7 @@ interface ElectronAPI {
       update: (id: string, patch: unknown) => Promise<unknown>;
       delete: (id: string) => Promise<void>;
       pause: (id: string) => Promise<unknown>;
-      resume: (id: string) => Promise<unknown>;
+      resume: (id: string, expected?: unknown) => Promise<unknown>;
       runNow: (id: string) => Promise<{ runId: string }>;
       /** Webhook 触发的接收地址与最近投递情况;未开启时返回 null。 */
       webhookReceiver: () => Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'>;

@@ -20520,6 +20520,7 @@
         "deleteScheduleWarning_other": "關聯的自動化{{names}}將被刪除，無法復原。",
         "deleteSchedulesAndArchive": "刪除並歸檔",
         "discardDeleteAndArchive": "捨棄、刪除並歸檔",
+        "checkSchedules": "歸檔未完成，請檢查關聯的自動化是否已暫停。",
         "deleteScheduleFailed_one": "任務已歸檔，但未能刪除關聯的自動化，請前往自動化頁面手動刪除。",
         "deleteScheduleFailed_other": "任務已歸檔，但未能刪除 {{count}} 個關聯的自動化，請前往自動化頁面手動刪除。"
       },

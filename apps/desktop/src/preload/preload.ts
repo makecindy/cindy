@@ -8891,7 +8891,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:schedule:update', id, patch),
       delete: (id: string): Promise<void> => ipcRenderer.invoke('maker:schedule:delete', id),
       pause: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:pause', id),
-      resume: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:resume', id),
+      resume: (id: string, expected?: unknown): Promise<unknown> => expected === undefined
+        ? ipcRenderer.invoke('maker:schedule:resume', id)
+        : ipcRenderer.invoke('maker:schedule:resume', id, expected),
       runNow: (id: string): Promise<{ runId: string }> =>
         ipcRenderer.invoke('maker:schedule:run-now', id),
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>

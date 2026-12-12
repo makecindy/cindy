@@ -20854,6 +20854,7 @@
         "deleteScheduleWarning_many": "As automações vinculadas {{names}} serão excluídas e não poderão ser restauradas.",
         "deleteSchedulesAndArchive": "Excluir e arquivar",
         "discardDeleteAndArchive": "Descartar, excluir e arquivar",
+        "checkSchedules": "Não foi possível concluir o arquivamento. Verifique se as automações vinculadas estão pausadas.",
         "deleteScheduleFailed_one": "Tarefa arquivada, mas não foi possível excluir a automação vinculada. Exclua-a em Automações.",
         "deleteScheduleFailed_other": "Tarefa arquivada, mas não foi possível excluir {{count}} automações vinculadas. Exclua-as em Automações.",
         "deleteScheduleFailed_many": "Tarefa arquivada, mas não foi possível excluir {{count}} automações vinculadas. Exclua-as em Automações."

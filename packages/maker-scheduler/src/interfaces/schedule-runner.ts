@@ -32,6 +32,7 @@ export interface FireContext {
   signal: AbortSignal;
   onSessionBound?: (sessionId: string) => Promise<void> | void;
   onTurnActive?: (sessionId: string) => void;
+  onTargetRestoredFromArchive?: (sessionId: string, archivedAt: number | null) => void;
   createChildRun?: (input: ChildRunInput) => Promise<string>;
   onPreRunHookCompleted?: (
     result: PreRunHookRunResult,

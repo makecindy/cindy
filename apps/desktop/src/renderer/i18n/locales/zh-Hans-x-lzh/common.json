@@ -20520,6 +20520,7 @@
         "deleteScheduleWarning_other": "所关联之自运{{names}}将被删除，不可复原。",
         "deleteSchedulesAndArchive": "删而归档",
         "discardDeleteAndArchive": "弃、删并归档",
+        "checkSchedules": "封存未成，请查所关联之自运是否已停。",
         "deleteScheduleFailed_one": "差事已封存，惟未能删除所关联之自运，请往自运页手动删除。",
         "deleteScheduleFailed_other": "差事已封存，惟未能删除 {{count}} 项所关联之自运，请往自运页手动删除。"
       },

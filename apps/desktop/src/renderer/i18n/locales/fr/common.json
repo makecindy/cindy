@@ -20854,6 +20854,7 @@
         "deleteScheduleWarning_many": "Les automatisations liées {{names}} seront supprimées et ne pourront pas être restaurées.",
         "deleteSchedulesAndArchive": "Supprimer et archiver",
         "discardDeleteAndArchive": "Ignorer, supprimer et archiver",
+        "checkSchedules": "L’archivage n’a pas abouti. Vérifiez si les automatisations associées sont en pause.",
         "deleteScheduleFailed_one": "Tâche archivée, mais impossible de supprimer l’automatisation liée. Supprimez-la dans Automatisations.",
         "deleteScheduleFailed_other": "Tâche archivée, mais impossible de supprimer {{count}} automatisations liées. Supprimez-les dans Automatisations.",
         "deleteScheduleFailed_many": "Tâche archivée, mais impossible de supprimer {{count}} automatisations liées. Supprimez-les dans Automatisations."

@@ -20520,6 +20520,7 @@
         "deleteScheduleWarning_other": "関連する自動化{{names}}は削除され、復元できなくなります。",
         "deleteSchedulesAndArchive": "削除してアーカイブ",
         "discardDeleteAndArchive": "破棄・削除してアーカイブ",
+        "checkSchedules": "アーカイブが完了しませんでした。関連する自動化が一時停止していないか確認してください。",
         "deleteScheduleFailed_one": "タスクはアーカイブされましたが、関連する自動化の削除に失敗しました。自動化画面から削除してください。",
         "deleteScheduleFailed_other": "タスクはアーカイブされましたが、{{count}} 件の関連する自動化の削除に失敗しました。自動化画面から削除してください。"
       },

@@ -7,12 +7,15 @@ sources:
   - "apps/desktop/src/renderer/components/chat/UnreadFailedScheduleBanner.tsx"
   - "packages/maker-shared/src/scheduleModel.ts"
   - "apps/desktop/src/renderer/features/scheduler/**"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionLifecycleActions.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
+  - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
 verified: 2026-12-12
-verifiedRevision: 1251d698c6ab86669e1e4a8364a798a33937d88f
+verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
@@ -30,6 +33,14 @@ When binding an ACP companion's main conversation, leave the model override empt
 Check the automation name and the script that ran. When available, Cindy shows the script filename, error code and number of consecutive failed checks. Normal skips do not count as failures. Records from older computers may only show a short message.
 
 Expand **Error Details** to see the original error. Select **Diagnose** to include the check information in a draft, then review it before sending. The task itself did not run.
+
+## Will an automation still run after I archive its task?
+
+Yes. Archiving hides the task. The linked automation restores it the next time it runs. If the run finishes quietly and you haven't interacted with the task, Cindy puts it back in the archive with its original archive time. To stop runs temporarily, pause the automation in Automations.
+
+When archiving a task on desktop, check the names before selecting **Delete linked automation** or **Delete linked automations**, if available. Once you confirm, Cindy pauses the selected automations and deletes them only after the task is archived. Deletion is permanent.
+
+If archiving doesn't complete, check the status in Automations and resume any automation you want to keep running. If the task was archived but deletion failed, check the names and delete the remaining automations manually.
 
 ## Check a manual Webhook address
 

@@ -20854,6 +20854,7 @@
         "deleteScheduleWarning_many": "As automatizações associadas {{names}} serão eliminadas e não poderão ser restauradas.",
         "deleteSchedulesAndArchive": "Eliminar e arquivar",
         "discardDeleteAndArchive": "Descartar, eliminar e arquivar",
+        "checkSchedules": "Não foi possível concluir o arquivo. Verifique se as automatizações associadas estão em pausa.",
         "deleteScheduleFailed_one": "Tarefa arquivada, mas não foi possível eliminar a automatização associada. Elimine-a em Automatizações.",
         "deleteScheduleFailed_other": "Tarefa arquivada, mas não foi possível eliminar {{count}} automatizações associadas. Elimine-as em Automatizações.",
         "deleteScheduleFailed_many": "Tarefa arquivada, mas não foi possível eliminar {{count}} automatizações associadas. Elimine-as em Automatizações."

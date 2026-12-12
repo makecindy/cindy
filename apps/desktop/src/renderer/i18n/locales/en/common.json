@@ -20629,6 +20629,7 @@
         "deleteScheduleWarning_other": "The linked automations {{names}} will be deleted and cannot be restored.",
         "deleteSchedulesAndArchive": "Delete and archive",
         "discardDeleteAndArchive": "Discard, delete, and archive",
+        "checkSchedules": "Archiving did not complete. Check whether the linked automations are paused.",
         "deleteScheduleFailed_one": "Session archived, but failed to delete the linked automation. Delete it in Automations.",
         "deleteScheduleFailed_other": "Session archived, but failed to delete {{count}} linked automations. Delete them in Automations."
       },

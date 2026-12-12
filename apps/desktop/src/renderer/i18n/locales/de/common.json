@@ -20631,6 +20631,7 @@
         "deleteScheduleWarning_other": "Die verknüpften Automatisierungen {{names}} werden gelöscht und können nicht wiederhergestellt werden.",
         "deleteSchedulesAndArchive": "Löschen und archivieren",
         "discardDeleteAndArchive": "Verwerfen, löschen und archivieren",
+        "checkSchedules": "Die Archivierung wurde nicht abgeschlossen. Prüfe, ob die verknüpften Automatisierungen pausiert sind.",
         "deleteScheduleFailed_one": "Aufgabe archiviert, aber die verknüpfte Automatisierung konnte nicht gelöscht werden. Bitte unter Automatisierungen löschen.",
         "deleteScheduleFailed_other": "Aufgabe archiviert, aber {{count}} verknüpfte Automatisierungen konnten nicht gelöscht werden. Bitte unter Automatisierungen löschen."
       },

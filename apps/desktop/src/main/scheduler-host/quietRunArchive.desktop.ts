@@ -45,8 +45,6 @@ const quietArchivePorts = {
 };
 
 export const {
-  targetStatus: readScheduledTargetStatus,
-  targetArchivedAt: readScheduledTargetArchivedAt,
   archiveIfUntouched: archiveQuietScheduledTarget,
   deleteUnusedIfUntouched: deleteUnusedScheduledTask,
 } = createQuietRunArchive(quietArchivePorts);

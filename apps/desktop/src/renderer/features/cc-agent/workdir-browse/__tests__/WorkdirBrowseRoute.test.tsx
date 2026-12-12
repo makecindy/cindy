@@ -8,6 +8,7 @@ import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/c
 import { resetDirtyWorktreePreflightCache } from '@/lib/worktreeRemovalWarning';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 
 const state = vi.hoisted(() => ({
   onClose: null as null | ((id: string, neighbor: string | null) => Promise<void>),
@@ -94,6 +95,27 @@ it.each(['unchanged', 'changed', 'returned'] as const)(
   },
 );
 describe('file-view session tab archive', () => {
+  it('stops a linked automation before closing its tab and deletes it only after archiving', async () => {
+    const linked = { id: 'daily', name: 'Daily', deviceId: null, targetSessionId: 'file-task', deletable: true };
+    const active = { ...linked, source: 'user', status: 'active', createdAt: 10, updatedAt: 10 };
+    const paused = { ...active, status: 'paused', updatedAt: 20 };
+    const schedule = {
+      get: vi.fn().mockResolvedValueOnce(active).mockResolvedValueOnce(paused),
+      pause: vi.fn().mockResolvedValue(paused),
+      delete: vi.fn().mockResolvedValue(undefined),
+    };
+    Object.assign(window.electronAPI, { maker: { schedule } });
+    vi.mocked(loadActiveBoundSchedules).mockResolvedValueOnce(new Map([['file-task', [linked]]]));
+    state.confirmWithCheckboxes.mockResolvedValueOnce({ ok: true, checkedIds: ['delete-schedules'] });
+    render(<WorkdirBrowseRoute />);
+    await act(async () => { await state.onClose!('file-task', 'neighbor'); });
+    expect(schedule.pause).toHaveBeenCalledWith('daily');
+    expect(state.setStatus).toHaveBeenCalledWith('file-task', 'archived');
+    expect(schedule.delete).toHaveBeenCalledWith('daily');
+    expect(schedule.pause.mock.invocationCallOrder[0]).toBeLessThan(state.setStatus.mock.invocationCallOrder[0]);
+    expect(state.setStatus.mock.invocationCallOrder[0]).toBeLessThan(schedule.delete.mock.invocationCallOrder[0]);
+  });
+
   it.each(['archived', 'active'] as const)('keeps %s Worker file navigation on the correct session', async status => {
     state.sessions = [{ ...state.sessions[0], orcaRole: 'worker', status } as Session];
     const getByWorkerSession = vi.fn(async () => ({ leadSessionId: 'old-lead' }));

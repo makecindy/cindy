@@ -20520,6 +20520,7 @@
         "deleteScheduleWarning_other": "关联的自动化{{names}}将被删除，无法恢复。",
         "deleteSchedulesAndArchive": "删除并归档",
         "discardDeleteAndArchive": "丢弃、删除并归档",
+        "checkSchedules": "归档未完成，请检查关联的自动化是否已暂停。",
         "deleteScheduleFailed_one": "任务已归档，但未能删除关联的自动化，请前往自动化页面手动删除。",
         "deleteScheduleFailed_other": "任务已归档，但未能删除 {{count}} 个关联的自动化，请前往自动化页面手动删除。"
       },
