@@ -62,6 +62,24 @@ afterEach(() => {
 });
 
 describe.each(['darwin', 'linux'] as const)('away mode switching on %s', (platform) => {
+  it('restores radio focus after a pending save for consecutive keyboard choices', async () => {
+    const api = installApi(platform);
+    await renderReady();
+    options()[0].focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(api.setKeepAwake).toHaveBeenCalledWith(true);
+    options()[1].blur();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => api.awakeGate.resolve());
+    expect(document.activeElement).toBe(options()[1]);
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(api.setAwayGuardEnabled).toHaveBeenCalledWith(true);
+    options()[2].blur();
+    await act(async () => api.privacyGate.resolve());
+    expect(document.activeElement).toBe(options()[2]);
+    expect(options()[2].getAttribute('aria-checked')).toBe('true');
+  });
+
   it('blocks conflicting clicks and arrow navigation until privacy enable finishes, then allows switching', async () => {
     const api = installApi(platform);
     await renderReady();
@@ -80,6 +98,19 @@ describe.each(['darwin', 'linux'] as const)('away mode switching on %s', (platfo
     expect(api.state().enabled).toBe(false);
     expect(api.keepAwake()).toBe(true);
     expect(api.setAwayGuardEnabled.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('does not take focus back after the user moves to another control during a save', async () => {
+    const api = installApi(platform);
+    render(<><AwayFromComputerSection /><button>Other control</button></>);
+    await waitFor(() => expect(options()).toHaveLength(3));
+    options()[0].focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    const other = screen.getByRole('button', { name: 'Other control' });
+    other.focus();
+    await act(async () => api.awakeGate.resolve());
+    expect(document.activeElement).toBe(other);
+    expect(options()[1].getAttribute('aria-checked')).toBe('true');
   });
 
   it('locks the whole transition while keep-awake saves before privacy is disabled', async () => {
