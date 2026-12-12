@@ -60,8 +60,6 @@ export const PORTS_ONLY_PI_READS = {
   onPiManagedPackageMutationSettled: undefined,
   preparePiExtraSpawnConfig: undefined,
   probeRemotePiProviderEndpoint: undefined,
-  // #4856: the Pi agent reads the active model catalog's image input, image capability and
-  // thinking tiers; Claude and Codex never consult the Pi catalog through deps.
   readModelCatalogImageCapability: undefined,
   readModelCatalogThinkingTiers: undefined,
   readModelImageInput: undefined,

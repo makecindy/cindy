@@ -4471,7 +4471,6 @@ describe('model catalog thinking handlers', () => {
       ['low', 'medium', 'high', 'xhigh', 'max'],
       'max',
     );
-    // 写盘不会自动生效：必须重读 override 注入活动目录并刷新/广播。
     expect(deps.syncLocalCatalogOverrides).toHaveBeenCalledTimes(1);
     expect(deps.broadcastChanged).toHaveBeenCalledTimes(1);
   });
@@ -4481,7 +4480,6 @@ describe('model catalog thinking handlers', () => {
     const deps = thinkingDeps();
     registerProviderHandlers(harness, deps);
 
-    // 目录漂移后指向已下架 id 的陈旧 override 必须能清掉，因此复位不做成员校验。
     await harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
       ...target,
       modelId: 'retired-model',
@@ -4495,8 +4493,6 @@ describe('model catalog thinking handlers', () => {
   });
 
   it('rejects enterprise-managed providers so the organization stays authoritative', async () => {
-    // 组织托管供应商的能力由管理员下发；override 是本机最高优先级，不加这道门就能让运行期
-    // 能力偏离企业配置。价格 override 已有同款拒绝，这里必须对齐。
     const harness = new IpcHarness();
     const deps = thinkingDeps({
       listProviders: async () => [catalogView('corp-gateway', { pi: ['corp-model'] })],
@@ -4521,7 +4517,6 @@ describe('model catalog thinking handlers', () => {
     const deps = thinkingDeps();
     registerProviderHandlers(harness, deps);
 
-    // 网关模型的能力由服务端目录控制。
     await expect(
       harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
         ...target,
@@ -4531,7 +4526,6 @@ describe('model catalog thinking handlers', () => {
       }),
     ).rejects.toThrow(/INVALID_PARAMS.*server-controlled/);
 
-    // 默认档不在声明的档位集合里 → 写下去只会被 sanitize 判整条无效，必须在边界就拒。
     await expect(
       harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
         ...target,
@@ -4540,7 +4534,6 @@ describe('model catalog thinking handlers', () => {
       }),
     ).rejects.toThrow(/INVALID_PARAMS.*must be one of the declared tiers/);
 
-    // 非法档位名 / 重复档位 / 空集合。
     await expect(
       harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, { ...target, value: ['turbo'] }),
     ).rejects.toThrow(/INVALID_PARAMS.*invalid thinking tier/);
@@ -4551,8 +4544,6 @@ describe('model catalog thinking handlers', () => {
   });
 
   it('accepts an empty tier array as the explicit "no thinking" state', async () => {
-    // 三态的第三态必须能存下来：底层 sanitize 支持 efforts: [] 配 defaultEffort: null，
-    // 把它当非法输入会让用户永远无法声明「该模型不支持思考」。
     const harness = new IpcHarness();
     const deps = thinkingDeps();
     registerProviderHandlers(harness, deps);
@@ -4594,7 +4585,6 @@ describe('model catalog thinking handlers', () => {
       ...target,
       relatedTargets: [{ providerId: 'opencode-go', agent: 'codex', modelId: 'gpt-5.6-sol' }],
     });
-    // 展示值取运行期真正消费 thinking 档位的那一侧（Pi），并把「一边声明、一边跟随」报成分叉。
     expect(view).toMatchObject({ value: ['low', 'high'], isCustomized: true, diverged: true });
   });
 });

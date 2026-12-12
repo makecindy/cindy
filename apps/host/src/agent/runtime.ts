@@ -809,7 +809,6 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         prepareCodexSkills: undefined,
         resolveSessionEnvironment: undefined,
         scanLocalCustomizations: undefined,
-        // Pi-only model-catalog reconciliation ports (see the Claude bag above): not bound on the Host.
         readModelImageInput: undefined,
         readModelCatalogImageCapability: undefined,
         readModelCatalogThinkingTiers: undefined,

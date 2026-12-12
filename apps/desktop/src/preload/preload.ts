@@ -7545,10 +7545,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       owner: import('../shared/modelContextLimit').ModelContextLimitOwner,
     ): Promise<import('../shared/modelContextLimit').ModelContextLimitView> =>
       ipcRenderer.invoke('maker:model-context-limit:set', target, limit, owner),
-    /**
-     * 单模型思考档位的本地目录 override(设置 → 模型 → 高级设置)。
-     * tiers=null 表示「跟随供应商」;写入后 main 会重注 active-catalog 并广播。
-     */
     getModelCatalogThinking: (
       target: import('../shared/modelCatalogThinking').ModelCatalogThinkingTarget,
     ): Promise<import('../shared/modelCatalogThinking').ModelCatalogThinkingView> =>

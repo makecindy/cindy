@@ -776,10 +776,6 @@ describe('retired tombstone 与 discovery 回补', () => {
 });
 
 describe('图片输入能力的本地声明(未声明 → 显式声明)', () => {
-  // 自定义连接（例如 opencode-go）的模型常常没有声明 supportsImageInput，
-  // 运行期 pi/index.ts 的 assertImageInputSupported 只认 `=== true`，于是带图消息在
-  // 客户端就被拒收。这里证明「写本机 patch」确实能把它变成显式声明 ——
-  // 用户无需改动连接配置（那样会让 preset 连接脱离官方目录）。
   const customModel = (id: string): CatalogModel =>
     ({ id, name: id, contextWindow: 200_000, efforts: [], defaultEffort: null }) as CatalogModel;
 
@@ -801,7 +797,6 @@ describe('图片输入能力的本地声明(未声明 → 显式声明)', () => 
       overrides,
     );
     expect(patched.supportsImageInput).toBe(true);
-    // 运行期门读的就是这个字段（`=== true` 才放行图片）。
     expect(patched.supportsImageInput === true).toBe(true);
 
     const denied = applyExistingModelLocalPatch(

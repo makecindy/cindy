@@ -6162,8 +6162,6 @@ export class PiAgent extends BaseAgent {
 
     const assertImageInputSupported = async (images: readonly PiPromptImage[]): Promise<void> => {
       if (images.length === 0) return;
-      // 目录未声明 input 时按**支持**图片处理（上游 #4854：未知能力默认放行，不再一律拒收），
-      // 与本文件其余判定口径一致；本机声明面（override）只用来把「确实不支持」的模型挡下来。
       const supportsNow = (): boolean => {
         if (mutablePiProviderId === PI_PROVIDER_ID) {
           return gatewayImageInputByModel.get(mutableModel) === true;
@@ -6175,17 +6173,9 @@ export class PiAgent extends BaseAgent {
           );
         return nativeModel !== undefined && (nativeModel.input ?? ['text', 'image']).includes('image');
       };
-      // 双向对账必须先于信任快照：声明可能从「支持」被改成「不支持」，此时旧快照仍是 true，
-      // 先查 supportsNow() 会直接把图片放给一个已声明不支持的模型。对账在判定之前跑
-      // (目录未声明 / 与快照一致时只花一次内存查找)。
-      // send / steer 不在会话串行链上，这里补链：switch_session / set_model 不得与在途控制
-      // RPC(心跳 setModel、compact)交错；switchModel 路径已在链内，故不在那边重复加锁。
-      // 无图消息在第一行 return，纯文本发送仍是零成本。
       await runExclusivePiRpc(() =>
         refreshImageCapabilityOnSwitch(mutableModel, mutablePiProviderId),
       );
-      // 宿主快照已对齐但子进程还没吃到新清单（回合在跑，重载被延后）：本次不得放行 —— 图片
-      // 会发给一个仍按旧清单判定的子进程。缓存已对齐，下一轮回合结束/下一次同步点自动生效。
       if (imageCapabilityReloadPending && supportsNow()) {
         throw new Error(
           '[PI_IMAGE_CAPABILITY_REFRESH_FAILED] 图片输入能力已更新，但子进程要等当前回合结束后才能加载新清单；' +
@@ -6217,7 +6207,6 @@ export class PiAgent extends BaseAgent {
     const restoreNativeCatalog = async (
       previousProviders: PiNativeProviderSpec[],
     ): Promise<void> => {
-      // 先写盘再改内存：写失败时磁盘仍是新目录，内存也保持新目录，避免分叉后再抛。
       const written = await this.writeModelsJson(
         configHome,
         previousProviders,
@@ -7061,8 +7050,6 @@ export class PiAgent extends BaseAgent {
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
       if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
-        // 同路由 no-op 不会失败(不发 set_model)，所以这里就是安全的落定点：否则
-        // 「声明完不动模型」永远对不上档位快照。
         if (pendingThinkingTiers) activeEffortSnapshot = pendingThinkingTiers.tiers;
         if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
           deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
@@ -7164,8 +7151,6 @@ export class PiAgent extends BaseAgent {
       mutableWireModel = wireModel;
       setPiTranslateModel(ctx, wireModel);
       mutablePiProviderId = provider;
-      // 成功落定：优先用本次对账读到的目录结论（用户在会话期间声明过），
-      // 否则用本次切模解析出的档位。失败路径走不到这里，快照保持旧模型的值。
       activeEffortSnapshot = pendingThinkingTiers
         ? pendingThinkingTiers.tiers
         : nextEffortSnapshot;
@@ -7175,10 +7160,6 @@ export class PiAgent extends BaseAgent {
         || (explicitThinking === undefined && thinkingExplicitlyOff);
       if (setOpts?.effort && keepThinkingOff) mutableEffort = setOpts.effort;
       const restoredEffort = setOpts?.effort ?? mutableEffort;
-      // 恢复门必须用**本次落定的** activeEffortSnapshot（含用户新声明），不能用启动时冻结的
-      // nextEffortSnapshot：目标模型启动时只有 low、用户随后声明了 max 并带 effort=max 切入时，
-      // 预检已放行、set_model 已成功，若这里仍按冻结快照判断就会静默不发 set_thinking_level，
-      // 实际跑在 Pi 自己的默认档上（切模请求本身没应用用户显式指定的档位）。
       if (
         !keepThinkingOff &&
         restoredEffort &&
@@ -7579,7 +7560,6 @@ export class PiAgent extends BaseAgent {
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
           rejectIfCancelled(sendOpts, 'send');
           await assertImageInputSupported(images);
-          // 对账可能 await 过(仅目录已声明的失败路径)，期间 signal 可能被撤：投递前再查一次。
           rejectIfCancelled(sendOpts, 'send');
           setAutoReviewIntent(appendAutoReviewUserIntent(priorAutoReviewIntent(), message.content, sendOpts), { authority: autoReviewContext() }, isAutoReviewNewUserInput(sendOpts));
           reviewIntentUpdated = true;
@@ -7900,7 +7880,6 @@ export class PiAgent extends BaseAgent {
         rejectIfCancelled(sendOpts, 'steer');
         rejectIfUnavailable();
         await assertImageInputSupported(images);
-        // 同上：对账 await 后重新确认未被取消。
         rejectIfCancelled(sendOpts, 'steer');
         setAutoReviewIntent(appendAutoReviewUserIntent(priorAutoReviewIntent(), message.content, sendOpts), undefined, isAutoReviewNewUserInput(sendOpts));
         if (sendOpts?.turnPermissionPolicy) {
@@ -8150,10 +8129,6 @@ export class PiAgent extends BaseAgent {
         if (reviewMode) return;
         assertStartupEffortAllowed(activeEffortSnapshot, effort);
         if (activeEffortSnapshot?.length === 0) {
-          // 防御：该模型在本次启动快照里没有任何思考档位（目录声明不支持思考）。
-          // 静默 return 会让调用方以为「已应用」；而模型实际仍可能推理，推理文本只能走
-          // content 通道、被当成普通正文渲染。留一行 warn，让这类目录错报能在日志里定位，
-          // 而不是只能翻库看消息构成。
           deps.logger.warn('pi set_thinking_level skipped: model declares no thinking tiers', {
             model: opts.model,
             providerId: opts.providerId ?? null,
@@ -8166,8 +8141,6 @@ export class PiAgent extends BaseAgent {
           level: effortToPiThinkingLevel(effort),
         }));
         if (!resp.success) throw new Error(`pi set_thinking_level failed: ${resp.error ?? 'unknown'}`);
-        // mutableEffort 只跟随已确认生效的档位。应用具体档位同时意味着思考开着：覆盖可能的
-        // 关闭记录，否则后续 reload 恢复会把刚应用的档位用 off 关掉。
         mutableEffort = effort;
         thinkingExplicitlyOff = false;
       },

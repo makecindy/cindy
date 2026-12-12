@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const modelAdvancedSettings = defineSettings({
   thinkingOverride: {
     id: 'settings.providers.models.advanced.thinkingOverride',

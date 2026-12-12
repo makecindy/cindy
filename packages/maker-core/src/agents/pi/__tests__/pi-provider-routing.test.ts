@@ -5605,9 +5605,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("queues a thinking-off issued while switching from a model without tiers", async () => {
-    // 2026-11-29 Greptile P1：空档位检查必须在 runExclusivePiRpc 内读取快照。
-    // 从无档位模型切到支持思考的模型时，旧快照为空会让关闭调用在队列外直接返回，
-    // 切模收尾仍按更早的 thinkingEnabled:true 重新开启——用户较新的关闭选择丢失。
     const denseMap = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" } as const;
     let releaseSwitch!: () => void;
     const switchGate = new Promise<void>((resolve) => { releaseSwitch = resolve; });
@@ -7119,10 +7116,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("picks up an image-capability declaration made after session start when the user switches models", async () => {
-    // 会话启动时目录未声明图片能力(快照 input=['text'])，带图消息被客户端门拒收；用户随后在
-    // 设置里声明(本机目录 override，只落在活动目录)。旧会话的快照与 models.json 都还是启动时
-    // 那份，所以要借切模这个同步点：同路由 setModel(心跳走的也是这条)先做能力对账，不一致就
-    // 热写 models.json 并 switch_session 让子进程 ModelConfig.load 重载。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7139,7 +7132,6 @@ describe("Pi provider-aware model routing", () => {
           env: {},
         }),
       ),
-      // 活动目录(含本机 override)的声明：未声明 undefined / 声明后 true。
       readModelImageInput: (providerId, modelId) =>
         providerId === "native-declared" && modelId === "local-model" && declared.image
           ? true
@@ -7184,7 +7176,6 @@ describe("Pi provider-aware model routing", () => {
       return block!.models.find((entry) => entry.id === "local-model")!.input;
     };
 
-    // 基线：声明前客户端门拒收，请求根本不出去，models.json 也没有 image。
     captured.requests.length = 0;
     await expect(handle.send(imageMessage)).rejects.toMatchObject({
       code: "PI_IMAGE_INPUT_UNSUPPORTED",
@@ -7192,16 +7183,13 @@ describe("Pi provider-aware model routing", () => {
     expect(captured.requests).toHaveLength(0);
     expect(readNativeInput()).toEqual(["text"]);
 
-    // 用户在设置里声明「支持图片输入」(目录变化，快照不变)。
     declared.image = true;
 
-    // 切模(目标 = 当前同路由，与心跳同路径)触发对账：热写 + 子进程重载。
     captured.requests.length = 0;
     await handle.setModel!("local-model", { providerId: "native-declared" });
     expect(readNativeInput()).toEqual(["text", "image"]);
     expect(captured.requests.map((request) => request.type)).toContain("switch_session");
 
-    // 同一条消息现在放行。
     captured.requests.length = 0;
     await handle.send(imageMessage);
     expect(captured.requests).toContainEqual(
@@ -7214,9 +7202,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("reapplies the session thinking level after an image capability reload reissues set_model", async () => {
-    // reload 的 switch_session/set_model 会把思考档位重置成模型默认（pi CLI 行为），而重载
-    // 路径不经过 switchModel 末尾的档位恢复 —— 发图触发的对账、同路由切模触发的对账早退后，
-    // 子进程实际跑在默认档而 UI 仍显示原档位。重载确认路由后必须把会话当前档位重发一遍。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7261,8 +7246,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.setModel!("model-b", { providerId: "native-reload-tier", effort: "max" });
     expect(captured.runtimeModel).toBe("model-b");
 
-    // 用户此刻声明图片能力，同路由 setModel 触发对账：switch_session 重建会话 + 重发
-    // set_model（档位被重置）→ 修复后必须跟着一条 set_thinking_level 把会话档位找回来。
     declared.image = true;
     captured.requests.length = 0;
     await handle.setModel!("model-b", { providerId: "native-reload-tier" });
@@ -7282,8 +7265,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("restores the confirmed thinking-off state after an image capability reload", async () => {
-    // 关闭开关只发 off、不更新 mutableEffort；reload 恢复若只看 mutableEffort，就会把用户
-    // 关掉的思考悄悄重开（等待时间与费用都涨）。恢复时优先还原已确认的关闭状态。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7319,7 +7300,6 @@ describe("Pi provider-aware model routing", () => {
       providerId: "native-off-restore",
       effort: "max",
     });
-    // 用户关掉思考；随后声明图片能力，直接发图触发对账重载。
     await handle.setThinkingEnabled!(false);
     declared.image = true;
     const imagePath = path.join(cwd, "off-restore.png");
@@ -7342,7 +7322,6 @@ describe("Pi provider-aware model routing", () => {
       ],
     });
 
-    // 重载发生了（switch_session），之后的恢复必须是 off（而不是 mutableEffort 的 max）。
     const requestTypes = captured.requests.map((request) => request.type);
     expect(requestTypes).toContain("switch_session");
     const restores = captured.requests.filter(
@@ -7353,8 +7332,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("restores the applied effort level, not the stale off state, when thinking was re-enabled via setEffort", async () => {
-    // 关闭思考后用 setEffort 应用新档位：应用档位本身就意味着思考开着，关闭记录必须被
-    // 覆盖。否则 reload 恢复会把刚应用的档位用 off 关掉，后续回答不再按用户选的档位跑。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7413,7 +7390,6 @@ describe("Pi provider-aware model routing", () => {
       ],
     });
 
-    // 重载后的恢复必须是刚应用的 max，而不是过期的关闭状态。
     expect(captured.requests.map((request) => request.type)).toContain("switch_session");
     expect(
       captured.requests.filter((request) => request.type === "set_thinking_level"),
@@ -7422,7 +7398,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("does not rewrite models.json or reload the runtime when the catalog already matches the snapshot", async () => {
-    // 心跳会反复以同路由下发 setModel；声明与会话快照一致时必须零 I/O —— 不热写、不 switch_session。
     const agent = new PiAgent({
       ...byomDeps(
         async () => ({
@@ -7459,9 +7434,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("refreshes on the first image send when a capability declaration appears after session start without a model switch", async () => {
-    // 声明可能发生在会话启动之后、且用户不切模直接发图：客户端门在拒收前就地补一次能力
-    // 对账(与切模路径同一函数、同一失败语义)，补上即放行；盘上 models.json 同步热写、
-    // 子进程 switch_session 重载。未声明时仍拒收(见另一用例的基线)，且对账零副作用。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7519,12 +7491,10 @@ describe("Pi provider-aware model routing", () => {
     };
     expect(readSendRefreshInput()).toEqual(["text"]);
 
-    // 会话启动后才声明；不切模，直接发图。
     declared.image = true;
     captured.requests.length = 0;
     await handle.send(imageMessage);
 
-    // 对账生效：盘上热写 + 子进程重载 + prompt 带图放行。
     expect(readSendRefreshInput()).toEqual(["text", "image"]);
     expect(captured.requests.map((request) => request.type)).toContain("switch_session");
     expect(captured.requests).toContainEqual(
@@ -7537,9 +7507,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("keeps the session route when a late capability declaration is reconciled on a same-route model switch", async () => {
-    // switch_session 按进程启动时的 --provider/--model 重建 AgentSession：对账里如果只
-    // switch_session 而不重放当前路由，会话内切过模的会话会被静默拽回启动路由 —— 同路由
-    // no-op 与发图都不会再打 set_model，提示词发给错误的模型且没有任何报错。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7573,13 +7540,10 @@ describe("Pi provider-aware model routing", () => {
     await handle.setModel!("model-b", { providerId: "native-route-keep" });
     expect(captured.runtimeModel).toBe("model-b");
 
-    // 会话里已切到 model-b；用户此刻声明图片能力，下一次心跳以同路由 setModel(model-b)
-    // 触发对账（与 no-op 分支同路径）。
     declared.image = true;
     captured.requests.length = 0;
     await handle.setModel!("model-b", { providerId: "native-route-keep" });
 
-    // 对账生效，且子进程仍在 model-b（而不是被 switch_session 拽回 model-a）。
     expect(captured.runtimeModel).toBe("model-b");
     const requestTypes = captured.requests.map((request) => request.type);
     expect(requestTypes).toContain("switch_session");
@@ -7590,10 +7554,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("realigns the thinking tier snapshot when the user declares tiers on the current model", async () => {
-    // 用户在设置里给**当前**模型声明思考档位后，活着的子进程仍是启动时的零档位快照：
-    // activeEffortSnapshot 是 startSession 一次性解析的，Pi 的 set_model 不重读 models.json。
-    // 切模（含同路由 no-op）是用户可见的自然同步点，必须在这里对齐，否则 thinking 通道
-    // 永远开不出来、推理继续漏进正文，只有重开会话才生效。
     const declared = { tiers: [] as string[] | undefined };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7604,7 +7564,6 @@ describe("Pi provider-aware model routing", () => {
               name: "Tier Realign",
               baseUrl: "http://tier-realign.test",
               api: "openai-completions",
-              // 目录声明支持思考但只给 high 一档：启动快照非空，便于观察对齐行为。
               models: [{ id: "model-a", input: ["text"], thinkingLevelMap: { high: "high" } }],
             },
           ],
@@ -7621,12 +7580,10 @@ describe("Pi provider-aware model routing", () => {
       providerId: "tier-realign",
     });
 
-    // 用户声明了更多档位 → 同路由 setModel(no-op) 必须把快照对齐过去。
     declared.tiers = ["low", "high", "max"];
     captured.requests.length = 0;
     await handle.setModel!("model-a", { providerId: "tier-realign" });
 
-    // 快照对齐后 setEffort 不再被「零档位快照」挡住：会真的发出 set_thinking_level。
     await handle.setEffort!("max");
     const requestTypes = captured.requests.map((request) => request.type);
     expect(requestTypes).toContain("set_thinking_level");
@@ -7634,9 +7591,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("preflights a freshly declared effort tier against the catalog, not the frozen startup snapshot", async () => {
-    // 用户在设置里给 model-b 声明了新档位 max，随即带 effort=max 切模。启动时冻结的
-    // nextEffortSnapshot 里没有 max，若预检用它就会在 RPC 发出前误判「不可用」→ 切模失败。
-    // 预检必须用对账读到的目录结论；活动快照仍只在切模成功后落定。
     const agent = new PiAgent({
       ...byomDeps(
         async () => ({
@@ -7655,7 +7609,6 @@ describe("Pi provider-aware model routing", () => {
           env: {},
         }),
       ),
-      // model-b 的目录最终档位含 max（用户刚声明的），而随包目录只给了 low。
       readModelCatalogThinkingTiers: (providerId, modelId) =>
         providerId === "tier-preflight" && modelId === "model-b"
           ? ["low", "medium", "high", "max"]
@@ -7668,21 +7621,16 @@ describe("Pi provider-aware model routing", () => {
       providerId: "tier-preflight",
     });
 
-    // 带新声明的 effort 切模：预检放行、set_model 发出、会话落到 model-b。
     const beforeSwitch = captured.requests.length;
     await handle.setModel!("model-b", { providerId: "tier-preflight", effort: "max" });
     expect(captured.runtimeModel).toBe("model-b");
 
-    // 切模请求本身就必须应用用户显式指定的档位：pi CLI 在 set_model 后会把思考档位重置
-    // 成新模型自己的默认，恢复门若仍按启动时冻结的快照（只有 low）判断，就会静默不发
-    // set_thinking_level，实际跑在默认档上。恢复门必须用落定后的活动快照（含新声明的 max）。
     expect(
       captured.requests.slice(beforeSwitch).filter(
         (request) => request.type === "set_thinking_level",
       ),
     ).toEqual([{ type: "set_thinking_level", level: "max" }]);
 
-    // 切模成功后活动快照已含新档位，随后 setEffort(max) 能真的下发。
     captured.requests.length = 0;
     await handle.setEffort!("max");
     expect(
@@ -7692,14 +7640,7 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("does not realign the thinking tier snapshot when the model switch fails", async () => {
-    // 对账发生在切模的最早入口（成员校验 / effort 校验 / set_model RPC 之前）。若在那里
-    // 就改写 activeEffortSnapshot，set_model 被拒后子进程仍停在旧模型，快照却已是失败
-    // 目标的档位 —— 随后的思考开关与 effort 校验会按错误模型执行。落定只允许在成功路径。
-    //
-    // 用 set_model RPC 失败（success:false）而不是「模型不在目录」：后者对账返回
-    // undefined、压根不进污染分支，测不到东西。
     const declared = { tiers: ["low", "medium", "high", "max"] as string[] | undefined };
-    // 只拦 set_model；get_state 等其余命令必须走默认桩，否则会话起不来。
     const defaultHandler = captured.requestHandler;
     captured.requestHandler = async (command) => {
       if (command.type === "set_model") return { success: false, error: "injected failure" };
@@ -7737,13 +7678,9 @@ describe("Pi provider-aware model routing", () => {
       providerId: "tier-rollback",
     });
 
-    // 切到 model-b（目录里有，声明了四档），但 set_model 失败 → 仍停在 model-a。
     await expect(handle.setModel!("model-b", { providerId: "tier-rollback" })).rejects.toThrow();
     expect(captured.runtimeModel).toBe("model-a");
 
-    // 快照必须仍是 model-a 的（只有 high）。若被 model-b 的四档污染，max 会被当合法档位
-    // 直接下发；快照仍是 model-a 时 assertStartupEffortAllowed 必须拒 —— 抛错即证据。
-    // （报错文案随上游演进，这里只断言「拒绝」这个事实，不锁死具体措辞。）
     captured.requests.length = 0;
     await expect(handle.setEffort!("max")).rejects.toThrow(/set_thinking_level refused/);
     expect(
@@ -7753,8 +7690,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("rejects images when the declaration flips to unsupported without a model switch", async () => {
-    // 反向对账：会话启动时快照是「支持图片」，用户后来把声明改成不支持且不切模 ——
-    // 先查快照就放行会把图片发给一个已声明不支持的模型。对账必须在信任快照之前跑。
     const declared = { image: true };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7806,12 +7741,10 @@ describe("Pi provider-aware model routing", () => {
       return block!.models.find((entry) => entry.id === "local-model")!.input;
     };
 
-    // 基线：声明支持时放行。
     captured.requests.length = 0;
     await handle.send(imageMessage);
     expect(captured.requests.map((request) => request.type)).toContain("prompt");
 
-    // 改成「不支持图片」，不切模直接发图：必须拒收，且盘上快照同步回纯文本。
     declared.image = false;
     captured.requests.length = 0;
     await expect(handle.send(imageMessage)).rejects.toMatchObject({
@@ -7823,12 +7756,7 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("restores image support when the user returns to following the catalog", async () => {
-    // 用户先显式声明「不支持」（会话快照被写成纯文本），随后改回「跟随供应商」：override 被删、
-    // 声明读回 undefined。此时目录未声明 = 默认支持（上游 #4854），旧会话必须恢复支持图片 ——
-    // 否则只能重开任务。关键在于区分「改回继承」与「目录自己标了 input:['text']」：两者在
-    // readModelImageInput 看来都是 undefined，只有活动目录的最终结论(readModelCatalogImageCapability)
-    // 能分辨，所以对账在目录未声明时必须查这个钩子。
-    const declared = { image: true as boolean | null };  // null = 改回跟随供应商（未声明）
+    const declared = { image: true as boolean | null };
     const agent = new PiAgent({
       ...byomDeps(
         async () => ({
@@ -7838,20 +7766,16 @@ describe("Pi provider-aware model routing", () => {
               name: "Native Restore",
               baseUrl: "http://restore.test",
               api: "openai-completions",
-              // 目录本身不标 input（未声明 = 支持），所以“恢复继承”应当回到支持。
               models: [{ id: "local-model", input: ["text", "image"] }],
             },
           ],
           env: {},
         }),
       ),
-      // 目录 spec 说支持（input 含 image），用户先显式声明不支持、随后改回继承。
-      // readModelImageInput 只回报“显式声明了什么”，两种状态在它看来都是 undefined。
       readModelImageInput: (providerId, modelId) =>
         providerId === "native-restore" && modelId === "local-model" && declared.image !== null
           ? declared.image
           : undefined,
-      // 活动目录的最终结论：未声明 → 默认支持。
       readModelCatalogImageCapability: (providerId, modelId) =>
         providerId === "native-restore" && modelId === "local-model" ? true : undefined,
     });
@@ -7888,7 +7812,6 @@ describe("Pi provider-aware model routing", () => {
       return block!.models.find((entry) => entry.id === "local-model")!.input;
     };
 
-    // 先显式声明「不支持」：目录 spec 说支持，但用户声明压过它 → 快照被写成纯文本，带图被拒收。
     declared.image = false;
     captured.requests.length = 0;
     await handle.setModel!("local-model", { providerId: "native-restore" });
@@ -7897,13 +7820,11 @@ describe("Pi provider-aware model routing", () => {
     });
     expect(readRestoreInput()).toEqual(["text"]);
 
-    // 用户改回「跟随供应商」：声明读回 undefined，目录未声明 = 默认支持。
     declared.image = null;
     captured.requests.length = 0;
     await handle.setModel!("local-model", { providerId: "native-restore" });
     expect(readRestoreInput()).toEqual(["text", "image"]);
 
-    // 旧会话恢复支持图片输入，无需重开任务。
     captured.requests.length = 0;
     await handle.send(imageMessage);
     expect(captured.requests).toContainEqual(
@@ -7916,10 +7837,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("skips the route replay when read-back already matches (spawn-only routes)", async () => {
-    // spawn 能靠 custom model id 跑在 Pi 自带目录没有的路由上，对这种路由重发 set_model 会
-    // 被 Pi 拒（见 switchModel 开头同路由 no-op 的说明）；而重放失败会 terminate 整个任务 ——
-    // 只改一个能力声明就杀掉正在跑的任务。switch_session 后先 get_state 读回，读回已经等于
-    // 当前路由时不得再发 set_model。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -7950,7 +7867,6 @@ describe("Pi provider-aware model routing", () => {
 
     declared.image = true;
     captured.requests.length = 0;
-    // 真机上的 spawn-only 路由：任何 set_model 都会被拒。
     captured.requestHandler = async (command) =>
       command.type === "set_model"
         ? { success: false, error: 'Model "local-model" not found for provider "xai"' }
@@ -7961,7 +7877,6 @@ describe("Pi provider-aware model routing", () => {
     expect(requestTypes).toContain("switch_session");
     expect(requestTypes).not.toContain("set_model");
     expect(captured.closes).toBe(0);
-    // 会话仍然可用：对账后路由没被拽走。
     expect(captured.runtimeModel).toBe("local-model");
     await handle.send({ type: "user", content: "still alive" });
     expect(captured.requests.map((request) => request.type)).toContain("prompt");
@@ -7969,9 +7884,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("terminates the session when the route cannot be replayed onto a different model", async () => {
-    // 会话内切过模：switch_session 会把子进程拽回启动路由，读回与当前路由不一致就必须重放。
-    // 重放被拒 = 子进程确实跑在错误的路由上，继续用会把提示词静默发给错误的模型 ——
-    // 保留 pending 重试也修不好，只能 fail-closed 终止（且不留下“已重载”的错误结论）。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -8026,8 +7938,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("replays the previous route but lands on the new model when switching models", async () => {
-    // 非 no-op 切模：对账在 set_model 之前跑，重放恢复的是**旧**路由，随后切模再指向目标 ——
-    // 最终必须落在目标模型上，不能因为对账的重放把切模吃掉。
     const declared = { image: false };
     const agent = new PiAgent({
       ...byomDeps(
@@ -8059,7 +7969,6 @@ describe("Pi provider-aware model routing", () => {
       providerId: "native-switch-route",
     });
 
-    // 目标模型 model-b 的声明与会话快照不一致 → 切模路径里先对账后切模。
     declared.image = true;
     captured.requests.length = 0;
     await handle.setModel!("model-b", { providerId: "native-switch-route" });

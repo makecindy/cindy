@@ -257,27 +257,12 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
   validateModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number): Promise<void>;
   writeModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number | null): void | Promise<void>;
-  /**
-   * 单模型图片输入能力的本地目录 override。value=null 删除 override(回到跟随目录)；
-   * isCustomized 让 UI 区分「跟随目录」与「显式声明了一个等于目录的值」。
-   * 可选 —— 未注入(单测最小桩)时对应 handler 报 INTERNAL 而不是静默成功。
-   */
-  /**
-   * 单模型思考档位的本地目录 override。tiers=null 删除 override(回到跟随目录)；
-   * isCustomized 让 UI 区分「跟随目录」与「显式声明了一个等于目录的值」。
-   * 可选 —— 未注入(单测最小桩)时对应 handler 报 INTERNAL 而不是静默成功。
-   */
   readModelCatalogThinking?(target: ModelPriceOverrideTarget): ModelCatalogThinkingView;
-  /**
-   * 写入该行**全部引擎**的 id(桥接两端 id 不同：运行期消费 thinking 档位的 pi 侧与主展示
-   * 引擎不同，只写一边会让声明对运行期完全无效)。单次调用内原子写所有 key。
-   */
   writeModelCatalogThinking?(
     targets: readonly ModelPriceOverrideTarget[],
     tiers: readonly Effort[] | null,
     defaultEffort?: Effort | null,
   ): void | Promise<void>;
-  /** 写入后把 override 文件重新注入 active-catalog(写盘不会自动生效)。 */
   syncLocalCatalogOverrides?(): void;
   readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean };
   writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
@@ -1605,14 +1590,6 @@ export function registerProviderHandlers(
     if (!options) throwIpcError('INVALID_PARAMS', 'invalid custom provider create options');
     return providerMutations.createCustomProvider(input as CustomProviderConfig, keys, options, assertActionCurrent);
   }
-  /**
-   * 多目标读回。展示值**只认运行期真正消费档位的那一侧（Pi）**：Pi 侧「跟随供应商」
-   * 就显示跟随，不能回落到别的引擎的声明上 —— 那会把 Codex 的值说成 Pi 的实际状态。
-   * 没有任何 Pi 侧目标时（该行没有 Pi 投影）才退回首个非空值。
-   *
-   * 档位数组按**内容**比较而非引用：每次读盘都会造新数组，引用比较会把「两侧声明
-   * 完全一致」永远误判成 diverged，进而让「重选当前项」触发无效落盘与整目录刷新。
-   */
   const readCatalogThinkingTargets = (targets: readonly ModelPriceOverrideTarget[]) => {
     const { read } = requireCatalogThinkingDeps();
     const views = targets.map((target) => read(target));
@@ -1623,7 +1600,6 @@ export function registerProviderHandlers(
     const value = primary.value ?? (piIndex >= 0 ? null : views.find((view) => view.value !== null)?.value ?? null);
     return {
       value,
-      // 默认档跟着展示值那一侧走：写入侧靠它避免猜「排序第一档」把厂商默认改掉。
       ...(value !== null ? { defaultEffort: primary.defaultEffort ?? null } : {}),
       isCustomized: views.some((view) => view.isCustomized),
       ...(views.some((view) => !sameTiers(view.value, primary.value) || view.isCustomized !== primary.isCustomized)
@@ -1631,7 +1607,6 @@ export function registerProviderHandlers(
         : {}),
     };
   };
-  /** 目录认可的思考档位全集；IPC 边界用它挡住非法档位，避免写出必然被 sanitize 丢弃的条目。 */
   const VALID_THINKING_TIERS = new Set<Effort>([
     'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
   ]);
@@ -1647,16 +1622,9 @@ export function registerProviderHandlers(
       write: deps.writeModelCatalogThinking,
     };
   };
-  /**
-   * 思考档位的合法档位集合与目录同源(Effort)。非法档位在 IPC 边界就拒 —— 写下去只会被
-   * sanitize 判成整条无效，用户界面表现为「保存了但没生效」，真正原因不落在任何界面上。
-   */
   const parseCatalogThinkingTiers = (input: unknown): Effort[] | null => {
     const value = (input as { value?: unknown }).value;
     if (value === null) return null;
-    // 空数组是三态里的「显式不支持思考」，不是非法输入：底层 sanitize 明确支持
-    // `efforts: []` 配 `defaultEffort: null`（localCatalogOverrides 的 additionModelFor
-    // 同款分支）。把它一并拒掉会让抽屉的第三态永远存不下来，用户只看到保存失败。
     if (!Array.isArray(value)) {
       throwIpcError('INVALID_PARAMS', 'thinking tiers must be an array or null');
     }
@@ -1680,14 +1648,12 @@ export function registerProviderHandlers(
     if (tiers === null || !tiers.includes(raw as Effort)) {
       throwIpcError('INVALID_PARAMS', 'default thinking tier must be one of the declared tiers');
     }
-    // unreachable：上面的 includes 已保证 tiers 非空时 defaultEffort 在集合内。
     return raw as Effort;
   };
 
   registry.handle(MAKER_INVOKE.MODEL_CATALOG_THINKING_GET, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     const targets = parseCatalogOverrideTargets(input);
-    // 读不做目录成员校验：目录漂移后 UI 仍要能显示并清掉指向已下架 id 的陈旧 override。
     return readCatalogThinkingTargets(targets);
   });
 
@@ -1700,22 +1666,15 @@ export function registerProviderHandlers(
       const tiers = parseCatalogThinkingTiers(input);
       const defaultEffort = parseCatalogThinkingDefault(input, tiers);
       const { write } = requireCatalogThinkingDeps();
-      // 网关模型的能力声明由服务端目录控制，不开放本机 override：按钮已 disable，但受信
-      // renderer 能绕过按钮直接调 preload，所以在这里再拒一次（与价格 override 同一道门）。
       if (target.providerId === 'xd') {
         throwIpcError('INVALID_PARAMS', 'Cindy AI Gateway model capabilities are server-controlled');
       }
-      // 组织托管供应商的能力由管理员下发：override 是本机最高优先级，不加这道门就能让运行期
-      // 能力偏离企业配置。与价格 override 同一位置、同一错误码（UI 侧也一并禁用控件）。
       if (deps.isOrganizationManagedProviderId(target.providerId)) {
         throwIpcError('PERMISSION_DENIED', 'Enterprise model capabilities are managed by your organization');
       }
       const ownerAtIngress = captureProviderOwnerSession();
       return withProviderConfigMutation(target.providerId, () =>
         enqueuePriceMutation(async () => {
-          // 目录成员校验必须在队列内：它带着 await，放在队列外会拿旧账号目录校验、再把结果
-          // 落到新账号的文件里（与价格/上下文上限这几个姊妹 handler 同一顺序）。
-          // value=null 是「恢复跟随目录」，不校验成员 —— 目录漂移后的陈旧 override 必须能清掉。
           if (tiers !== null) {
             for (const candidate of targets) await requirePriceTargetModel(candidate);
           }
@@ -1734,9 +1693,6 @@ export function registerProviderHandlers(
             });
             throwIpcError('INTERNAL', 'failed to persist model catalog thinking override');
           }
-          // 写盘不会自动生效：先重读 override 注入活动目录，再刷新目录并广播
-          // PROVIDER_CHANGED（不是 pricing 通道 —— 档位变了要让 renderer 重拉 provider
-          // 视图，抽屉据此把「跟随供应商」的括注刷新成新值）。
           deps.syncLocalCatalogOverrides?.();
           await refreshCatalogAfterCommit();
           deps.broadcastChanged();

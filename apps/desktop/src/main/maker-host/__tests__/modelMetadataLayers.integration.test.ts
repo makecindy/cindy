@@ -456,19 +456,11 @@ describe('metadata layers through the active catalog', () => {
     expect(getActiveCatalog().providers.find((p) => p.id === 'xd')?.models.codex).toHaveLength(1);
   });
   it('clears the main-side valid: none gate once the user declares the effort tiers', () => {
-    // issue #5762 的实报路径：自定义供应商手填模型 ID、不配任何推理选项。此时 efforts 只是
-    // 占位空表，任何显式档位都被 main 准入按 `effort "…" not supported … valid: none` 拒掉。
-    // 用户在本 PR 的「思考」档位多选里声明真实档位后，同一份目录投影出去的 efforts 必须
-    // 非空 —— store 侧（modelCatalogThinkingOverride）与准入侧（sendToSessionExecutionConfig）
-    // 各有一半测试，中间的 active-catalog → descriptor → effortMetaByModel 投影此前无人看守，
- // 任一侧回归都会让用户在真机上重新撞 valid: none 而单测全绿。
     const runtime = { baseUrl: 'https://relay.example/v1', models: [{ id: 'hand-filled', name: 'Hand filled' }] };
     setCustomProviders([
       buildUserProvider({ id: 'relay', name: 'Relay', runtimes: { pi: runtime } }),
     ]);
     const available = () => deriveAvailableModels(getActiveCatalog(), 'pi');
-    // 与 orcaProviderRoutingContext 同一构造：准入真正读的是 effortMetaByModel，
-    // 不是 availableModels 上的 efforts（见 sendToSessionExecutionConfig 的 routeEffortMeta）。
     const routing = (): OrcaWorkerProviderRoutingContext => ({
       availability: {
         'claude-code': [],
@@ -507,14 +499,12 @@ describe('metadata layers through the active catalog', () => {
         hasCindyAiApiKey: true,
       });
 
-    // 基线：占位空表 → 显式 high 被拒（本 issue 的报错原文）。
     const before = submit();
     expect(before).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(before.ok === false && before.message).toContain(
       'effort "high" not supported by model "hand-filled". valid: none',
     );
 
-    // 声明真实档位后，同一份投影出的 efforts 非空，显式档位原样放行。
     setLocalCatalogOverrides(
       sanitizeModelCatalogOverrides({
         version: 1,
