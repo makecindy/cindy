@@ -4445,6 +4445,51 @@ describe('Scheduler', () => {
     expect(h.runner.fire).toHaveBeenCalledOnce();
   });
 
+  it('replans a recurring schedule when the automatic fire fails to persist its run', async () => {
+    const sch = await h.scheduler.create({ ...baseInput });
+    vi.spyOn(h.storage, 'insertRun').mockRejectedValueOnce(new Error('busy'));
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(await h.storage.listRuns(sch.id)).toHaveLength(0);
+    const replanned = await h.storage.get(sch.id);
+    expect(replanned?.status).toBe('active');
+    expect(replanned?.nextFireAt).toBeGreaterThan(h.clock.now());
+    h.clock.setTo(replanned!.nextFireAt!);
+    await h.scheduler.tick();
+    expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(await h.storage.listRuns(sch.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+  });
+
+  it('returns a relayed manual run to no timer instead of arming its placeholder cron', async () => {
+    let defer = true;
+    const local = makeHarness({ runnerImpl: async () => (defer
+      ? { sessionId: 'busy', deferred: true, deferRetryMs: 2_000 }
+      : { sessionId: 'ran' }) });
+    try {
+      await local.scheduler.start();
+      const schedule = await local.scheduler.create({ ...baseInput, manual: true, recurring: true });
+      expect(schedule.nextFireAt).toBeUndefined();
+      expect(await local.scheduler.runNow(schedule.id)).toMatchObject({ deferred: true });
+      const retryAt = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(retryAt).toBe(local.clock.now() + 2_000);
+      const callsBeforeRelay = local.fireCalls.length;
+      defer = false;
+      local.clock.setTo(retryAt!);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(callsBeforeRelay + 1);
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+      const after = await local.scheduler.get(schedule.id);
+      expect(after?.status).toBe('active');
+      expect(after?.nextFireAt).toBeUndefined();
+      local.clock.setTo(retryAt! + 3 * 60_000);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(callsBeforeRelay + 1);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('gates webhook runs with the shared slots while manual runs bypass admission', async () => {
     const gated = makeHarness({ maxConcurrentRuns: 1 });
     const a = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
