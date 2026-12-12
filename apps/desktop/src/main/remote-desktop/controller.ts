@@ -534,9 +534,15 @@ export class RemoteDesktopController {
       if (this.viewerDisplay || this.originalResolution)
         void this.restoreStoppedDisplay().catch(() => {});
       this.viewerGeometryManaged = false;
-    } finally {
-      this.deps.changed();
+    } catch (cleanupError) {
+      try {
+        this.deps.changed();
+      } catch (notificationError) {
+        throw new AggregateError([cleanupError, notificationError], 'Remote desktop stop failed');
+      }
+      throw cleanupError;
     }
+    this.deps.changed();
     return restoring;
   }
   private resumeOverCover(peer: string): boolean {

@@ -133,6 +133,19 @@ it.each(['stopInput', 'stopVideo'] as const)(
   },
 );
 
+it('preserves both failures when cleanup and the retirement notification throw', async () => {
+  const h = harness();
+  const { lease } = await h.start();
+  const cleanupError = new Error('capture failed');
+  const notificationError = new Error('notification failed');
+  h.deps.stopVideo = () => { throw cleanupError; };
+  h.deps.changed = () => { throw notificationError; };
+  await expect(h.controller.request('phone', { op: 'stop', lease })).rejects.toMatchObject({
+    name: 'AggregateError',
+    errors: [cleanupError, notificationError],
+  });
+});
+
 it('publishes lease retirement before pending cleanup can overlap a new lease', async () => {
   const h = harness();
   const observed: (string | null)[] = [];
