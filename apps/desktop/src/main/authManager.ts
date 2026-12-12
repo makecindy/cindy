@@ -3140,6 +3140,9 @@ type ColdStartRetryState = {
   refreshToken: string;
   realm: AuthRegion;
   backoff: AuthRefreshBackoff;
+  pausedNetwork?: boolean;
+  networkFailures?: number;
+  replacementUncertain?: boolean;
   failure?: AuthRefreshResult;
 };
 let coldStartRetryState: ColdStartRetryState | null = null;
@@ -3173,7 +3176,8 @@ function nudgeColdStartNetworkRecovery(): boolean {
     accessToken !== null ||
     coldStartRecoveryStopped ||
     coldStartAuthInFlight === null ||
-    coldStartRetryState === null
+    coldStartRetryState === null ||
+    coldStartRetryState.pausedNetwork
   ) {
     return false;
   }
@@ -3212,6 +3216,7 @@ function waitForColdStartRetry(retry: ColdStartRetryState): Promise<void> {
       resolve();
     };
     const tick = () => {
+      if (retry.pausedNetwork) return;
       const remaining = retry.backoff.runtimeRemaining(0);
       if (remaining <= 0) finish();
       else {
@@ -3233,6 +3238,15 @@ function waitForColdStartRetry(retry: ColdStartRetryState): Promise<void> {
     coldStartRetryWait = wake;
     tick();
   });
+}
+
+function resumeColdStartNetworkRecovery(): void {
+  const retry = coldStartRetryState;
+  if (!retry?.pausedNetwork) return;
+  retry.pausedNetwork = false;
+  retry.networkFailures = 0;
+  retry.backoff.release(0);
+  coldStartRetryWait?.();
 }
 
 function stopColdStartRecovery(notify = true): void {
@@ -3297,6 +3311,19 @@ const unsavedSameAccountRotations = new Map<AuthRegion, {
   refreshToken: string;
   rejectedSavedToken?: string;
 }>();
+
+function isAuthNetworkOnline(): boolean {
+  return net.isOnline();
+}
+
+function canAutoRetryColdStartNetwork(retry: ColdStartRetryState, replacementRetries = 0): boolean {
+  if (replacementRetries > 0 || pendingResourcePassportRecoveries.size > 0) {
+    retry.replacementUncertain = true;
+  }
+  if (retry.replacementUncertain) return true;
+  retry.networkFailures = (retry.networkFailures ?? 0) + 1;
+  return retry.networkFailures < 3;
+}
 
 async function recoverActiveResourceSession(
   realm: AuthRegion,
@@ -5305,7 +5332,11 @@ async function runColdStartRefreshFlow(
         await loadClientEndpointsForRealm(storedRealm);
       } catch (error) {
         retry.failure = { ok: false, status: 0, data: {} };
-        retry.backoff.deferColdStartNetwork(0);
+        if (isAuthNetworkOnline() && canAutoRetryColdStartNetwork(retry)) {
+          retry.backoff.deferColdStartNetwork(0);
+        } else {
+          retry.pausedNetwork = true;
+        }
         if (epochChanged('after-realm-discovery')) return snapshotAuthState();
         log.warn('persisted auth realm manifest unavailable; keeping session for retry', error);
         continue;
@@ -5315,6 +5346,12 @@ async function runColdStartRefreshFlow(
         log.info('cold-start refresh waiting for the in-flight runtime refresh of the saved session');
         await refreshPromise.catch(() => false);
         if (epochChanged('after-runtime-refresh')) return snapshotAuthState();
+        continue;
+      }
+      if (!isAuthNetworkOnline()) {
+        retry.failure = { ok: false, status: 0, data: {} };
+        retry.pausedNetwork = true;
+        log.warn('cold-start refresh paused while offline; waiting for the user to retry');
         continue;
       }
       run = await runAuthRefreshWithReplacementRetry(storedToken, {
@@ -5334,15 +5371,22 @@ async function runColdStartRefreshFlow(
       if (transient) {
         retry.failure = run.result;
         if (run.result.status === 0 && !Number.isFinite(run.result.retryAt)) {
-          retry.backoff.deferColdStartNetwork(0);
+          if (isAuthNetworkOnline() && canAutoRetryColdStartNetwork(retry, run.replacementRetries)) {
+            retry.backoff.deferColdStartNetwork(0);
+          } else {
+            retry.pausedNetwork = true;
+          }
         } else {
+          retry.networkFailures = 0;
           retry.backoff.defer(0, run.result.retryAt);
         }
       }
       if (epochChanged('after-recovery-attempt')) return snapshotAuthState();
       if (!transient) break;
       log.warn(
-        `cold-start refresh failed status=${run.result.status} — keeping saved login and retrying in the background`,
+        retry.pausedNetwork
+          ? 'cold-start refresh paused — keeping saved login until the user retries'
+          : `cold-start refresh failed status=${run.result.status} — keeping saved login and retrying in the background`,
       );
     }
     const { result: refreshResult, attempts, failureAction, rejectedTokens, requestedToken } = run;
@@ -5919,13 +5963,15 @@ async function runLoginAction(
           hasPotentiallyPersistedAuthCredentials())
       ) {
         coldStartRecoveryStopped = false;
-        if (
+        if (coldStartRetryState?.pausedNetwork) {
+          resumeColdStartNetworkRecovery();
+        } else if (
           coldStartRetryState?.failure?.status === 0 &&
           !Number.isFinite(coldStartRetryState.failure.retryAt)
         ) {
           coldStartRetryState.backoff.release(0);
+          coldStartRetryWait?.();
         }
-        coldStartRetryWait?.();
         await initialize();
         if (coldStartRecoveryStopped) assertLoginFlowCurrent(actionLoginFlowEpoch);
         if (!accessToken && credentialStoreHealth.unavailable) return getLoginState();

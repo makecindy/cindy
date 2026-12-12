@@ -79,6 +79,9 @@ const names = new Set([
   'clearColdStartNetworkWatch',
   'ensureColdStartNetworkWatch',
   'nudgeColdStartNetworkRecovery',
+  'resumeColdStartNetworkRecovery',
+  'isAuthNetworkOnline',
+  'canAutoRetryColdStartNetwork',
   'startColdStartRecoveryTask',
   'waitForColdStartRetry',
   'stopColdStartRecovery',
@@ -326,7 +329,7 @@ function setup(random = 0) {
     AuthApiError,
     retryAfterDeadline,
     authServerUrl: () => 'https://auth.example.invalid',
-    net: { fetch: vi.fn() },
+    net: { fetch: vi.fn(), isOnline: vi.fn(() => true) },
     requestErrorMessage: String,
     ColdStartAuthFallbackRegistry,
     commitColdStartRefreshIfCurrent,
@@ -490,21 +493,47 @@ describe('saved login recovery after startup network failure', () => {
     await expect(h.getLoginState()).resolves.toEqual({ success: true, state: { step: 'identifier' } });
   });
 
-  it('keeps slowly retrying beyond three failures and restores the original account after the startup fallback', async () => {
+  it('pauses after three network failures and restores the original account on manual retry', async () => {
     const h = setup();
     const pending = h.start();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(h.deps.confirmCloudGuestWhenOnline).not.toHaveBeenCalled();
     await expect(pending).resolves.toMatchObject({ isAuthenticated: false });
     await vi.advanceTimersByTimeAsync(400_000);
-    expect(h.request.mock.calls.length).toBeGreaterThan(3);
+    expect(h.request).toHaveBeenCalledTimes(3);
     expect(h.clear).not.toHaveBeenCalled();
     expect(h.saved.session.refreshToken).toBe('test-refresh');
     h.request.mockResolvedValue(h.ok);
-    await vi.advanceTimersByTimeAsync(300_000);
+    await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
+    expect(h.request).toHaveBeenCalledTimes(4);
     expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
     expect(h.saved.session.refreshToken).toBe('test-rotated');
     expect(h.deps.notifyAuthListeners).toHaveBeenCalled();
+  });
+
+  it('keeps retrying after a replacement request loses its response', async () => {
+    const h = setup();
+    h.useProductionCandidates();
+    let replacementRequested = false;
+    h.request.mockImplementation(async (token: unknown) => {
+      if (token === 'test-refresh') {
+        h.saved.session.refreshToken = 'test-replacement';
+        h.vault.resources[ORIGINAL_KEY].refreshToken = 'test-replacement';
+        return { ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } } };
+      }
+      replacementRequested = true;
+      return { ok: false, status: 0, data: null };
+    });
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(replacementRequested).toBe(true);
+    expect(h.request.mock.calls.length).toBeGreaterThan(5);
+    expect(h.saved.session.refreshToken).toBe('test-replacement');
+
+    h.request.mockResolvedValue(h.ok);
+    await vi.advanceTimersByTimeAsync(300_000);
+    await startup;
+    expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
   });
 
   it('confirms registration only after restoring the stored enterprise realm', async () => {
@@ -518,7 +547,7 @@ describe('saved login recovery after startup network failure', () => {
     await startup;
     expect(h.deps.confirmCloudGuestWhenOnline).not.toHaveBeenCalled();
     h.request.mockResolvedValue({ ...h.ok, data: { ...h.ok.data, membership: { ...h.ok.data.membership, kind: 'org' } } });
-    await vi.advanceTimersByTimeAsync(120_000);
+    await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
     expect(h.deps.activateClientEndpointRealm).toHaveBeenCalledWith('cn');
     expect(h.deps.confirmCloudGuestWhenOnline).toHaveBeenCalledTimes(1);
     const [base, , transport] = h.deps.confirmCloudGuestWhenOnline.mock.calls[0];
@@ -565,15 +594,65 @@ describe('saved login recovery after startup network failure', () => {
     const h = setup();
     void h.start();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(h.request).toHaveBeenCalledTimes(4);
+    expect(h.request).toHaveBeenCalledTimes(3);
     await expect(h.getLoginState()).resolves.toMatchObject({ state: { step: 'identifier', canRetrySavedLogin: true } });
     h.loadProviders.mockClear();
     h.request.mockResolvedValue(h.ok);
     await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
-    expect(h.request).toHaveBeenCalledTimes(5);
+    expect(h.request).toHaveBeenCalledTimes(4);
     expect(h.loadProviders).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(h.request).toHaveBeenCalledTimes(5);
+    expect(h.request).toHaveBeenCalledTimes(4);
+  });
+
+  it('waits for a manual retry instead of retrying while the machine is offline', async () => {
+    const h = setup();
+    h.deps.net.isOnline.mockReturnValue(false);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({
+      isAuthenticated: false,
+      recoveringSession: true,
+    });
+    expect(h.request).not.toHaveBeenCalled();
+
+    h.triggerNetworkChange();
+    h.handleResume();
+    await h.getLoginState();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.request).not.toHaveBeenCalled();
+    expect(h.saved.session.refreshToken).toBe('test-refresh');
+
+    h.deps.net.isOnline.mockReturnValue(true);
+    h.request.mockResolvedValue(h.ok);
+    await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+  });
+
+  it('pauses after the connection drops mid-recovery and resumes only on manual retry', async () => {
+    const h = setup();
+    h.deps.net.isOnline.mockReturnValueOnce(true).mockReturnValue(false);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({
+      isAuthenticated: false,
+      recoveringSession: true,
+    });
+    expect(h.request).toHaveBeenCalledTimes(1);
+
+    h.triggerNetworkChange();
+    h.handleResume();
+    await h.getLoginState();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.saved.session.refreshToken).toBe('test-refresh');
+
+    h.deps.net.isOnline.mockReturnValue(true);
+    h.request.mockResolvedValue(h.ok);
+    await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
+    expect(h.request).toHaveBeenCalledTimes(2);
+    expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
   });
 
   it('preserves only the old saved account rotation after an owner change', async () => {
@@ -813,15 +892,17 @@ describe('saved login recovery after startup network failure', () => {
     },
   );
 
-  it('retries endpoint discovery without sending the credential to a fallback realm', async () => {
+  it('pauses endpoint discovery after three network failures and retries only on request', async () => {
     const h = setup();
     h.deps.loadClientEndpointsForRealm.mockRejectedValue(new Error('offline'));
     void h.start();
     await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.deps.loadClientEndpointsForRealm).toHaveBeenCalledTimes(3);
     expect(h.request).not.toHaveBeenCalled();
     h.deps.loadClientEndpointsForRealm.mockResolvedValue();
     h.request.mockResolvedValue(h.ok);
-    await vi.advanceTimersByTimeAsync(75_000);
+    await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
+    expect(h.deps.loadClientEndpointsForRealm).toHaveBeenCalledTimes(4);
     expect(h.state()).toMatchObject({ isAuthenticated: true });
   });
 
@@ -844,7 +925,7 @@ describe('saved login recovery after startup network failure', () => {
   });
 
   it.each(['network-change', 'system-resume', 'providers-reachable'] as const)(
-    'keeps recoveringSession on timeout and wakes pure-network wait on %s',
+    'keeps recoveringSession after three network failures and ignores %s',
     async (trigger) => {
       const h = setup(0.5);
       const startup = h.start();
@@ -855,7 +936,7 @@ describe('saved login recovery after startup network failure', () => {
       });
       expect(h.isNetworkWatchActive()).toBe(true);
       const attemptsBeforeTrigger = h.request.mock.calls.length;
-      expect(attemptsBeforeTrigger).toBe(4);
+      expect(attemptsBeforeTrigger).toBe(3);
       h.request.mockResolvedValue(h.ok);
 
       if (trigger === 'network-change') {
@@ -866,9 +947,9 @@ describe('saved login recovery after startup network failure', () => {
         await h.getLoginState();
       }
 
-      await vi.advanceTimersByTimeAsync(1_999);
+      await vi.advanceTimersByTimeAsync(180_000);
       expect(h.request).toHaveBeenCalledTimes(attemptsBeforeTrigger);
-      await vi.advanceTimersByTimeAsync(1);
+      await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
       expect(h.state()).toMatchObject({
         isAuthenticated: true,
         recoveringSession: false,
@@ -1022,8 +1103,9 @@ describe('saved login recovery after startup network failure', () => {
       status: 401,
       data: { error: { code: 'REFRESH_TOKEN_EXPIRED' } },
     });
-    expiredHarness.triggerNetworkChange();
-    await vi.advanceTimersByTimeAsync(2_000);
+    const expiredRetry = expiredHarness.reset();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expiredRetry;
     expect(expiredHarness.state()).toMatchObject({
       isAuthenticated: false,
       recoveringSession: false,
@@ -2240,7 +2322,9 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
       status: 401,
       data: { error: { code: 'INVALID_REFRESH_TOKEN' } },
     });
+    const retry = fresh.reset();
     await vi.advanceTimersByTimeAsync(51_750);
+    await retry;
     expect(fresh.saved.session?.refreshToken).toBe('test-rotated');
     expect(fresh.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
     expect(fresh.clear).not.toHaveBeenCalled();
