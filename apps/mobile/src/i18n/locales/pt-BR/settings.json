@@ -783,11 +783,11 @@
       "endpointChangeTitle": "Alterar URL do servidor?",
       "endpointChangeBody": "Atualizar a URL reconectará este servidor MCP ao novo endereço.",
       "removeTokenTitle": "Remover token Bearer?",
-      "removeTokenBody": "Remover o token Bearer salvo de \"{{name}}\"?",
+      "removeTokenBody": "Remover o token Bearer salvo de “{{name}}”?",
       "removeHeaderTitle": "Remover cabeçalho?",
-      "removeHeaderBody": "Remover o cabeçalho \"{{header}}\" de \"{{name}}\"?",
+      "removeHeaderBody": "Remover o cabeçalho “{{header}}” de “{{name}}”?",
       "deleteTitle": "Excluir servidor MCP?",
-      "deleteBody": "Excluir \"{{name}}\" deste computador?"
+      "deleteBody": "Excluir “{{name}}” deste computador?"
     },
     "feedback": {
       "added": "Servidor MCP adicionado.",

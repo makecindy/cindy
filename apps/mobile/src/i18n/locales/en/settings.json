@@ -783,11 +783,11 @@
       "endpointChangeTitle": "Change server URL?",
       "endpointChangeBody": "Updating the endpoint URL will reconnect this MCP server to the new address.",
       "removeTokenTitle": "Remove bearer token?",
-      "removeTokenBody": "Remove the saved bearer token from \"{{name}}\"?",
+      "removeTokenBody": "Remove the saved bearer token from “{{name}}”?",
       "removeHeaderTitle": "Remove header?",
-      "removeHeaderBody": "Remove header \"{{header}}\" from \"{{name}}\"?",
+      "removeHeaderBody": "Remove header “{{header}}” from “{{name}}”?",
       "deleteTitle": "Delete MCP server?",
-      "deleteBody": "Delete \"{{name}}\" from this computer?"
+      "deleteBody": "Delete “{{name}}” from this computer?"
     },
     "feedback": {
       "added": "MCP server added.",
@@ -804,8 +804,8 @@
       "updateRequired": "Update Cindy on this computer to manage MCP servers remotely.",
       "revoked": "Remote control is disabled or revoked on this computer.",
       "unavailable": "Could not load MCP servers from this computer.",
-      "changed": "MCP settings changed on this computer. List refreshed — please review and retry.",
-      "expired": "This view expired. List refreshed — please try again.",
+      "changed": "MCP settings changed on this computer. List refreshed — review and retry.",
+      "expired": "This view expired. List refreshed — try again.",
       "clearCredentialsFirst": "Remove the bearer token and custom headers before changing the server URL.",
       "invalidInput": "Invalid server configuration. Check the fields and try again.",
       "invalidUrl": "Enter a valid http:// or https:// URL without credentials or #hash.",
@@ -814,7 +814,7 @@
       "invalidHeaderName": "Enter a valid HTTP header name.",
       "headerValueRequired": "Enter a header value.",
       "unknownOutcome": "Connection interrupted before confirmation. List refreshed to show current state.",
-      "actionFailed": "Could not update MCP server. Please try again."
+      "actionFailed": "Could not update MCP server. Try again."
     }
   }
 }
