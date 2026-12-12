@@ -27,7 +27,7 @@ import { Mic } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, type MutableRefObject, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { motionDuration, motionEasing, radius, spacing } from '@/theme/tokens';
+import { motionDuration, motionEasing, radius, spacing, typeScale } from '@/theme/tokens';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useIosKeyboardFocusRecovery, type KeyboardEventSource } from '@/session/useIosKeyboardFocusRecovery';
 import { useVoicePillWidthStyle } from './voicePillWidthMotion';
@@ -213,7 +213,8 @@ export function MobileComposerInputRow({
   const cardLayout = cardActive === true;
   const geometricSingleLine = !cardLayout;
   const collapsedPlaceholder = geometricSingleLine && inputElement == null && value.length === 0 && !!placeholder;
-  const collapsedPreview = geometricSingleLine && inputElement == null && value.length > 0 && !!collapsedOverflowText;
+  const collapsedPreview = geometricSingleLine && value.length > 0 && !!collapsedOverflowText;
+  const previewOpensEditor = collapsedPreview && inputElement != null;
   const rowSurface = !collapsedPreview || nativeComposerFrameAvailable
     ? null
     : (StyleSheet.flatten(rowStyle)?.backgroundColor ?? styles.row.backgroundColor);
@@ -362,7 +363,7 @@ export function MobileComposerInputRow({
       {collapsedPreview ? <Text
         accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none"
         numberOfLines={1} ellipsizeMode="tail"
-        style={[styles.input, styles.inputGeometricSingleLine, inputStyle, StyleSheet.absoluteFill,
+        style={[styles.input, previewOpensEditor ? styles.richInputPreview : styles.inputGeometricSingleLine, inputStyle, StyleSheet.absoluteFill,
           rowSurface != null && { backgroundColor: rowSurface }]}
         testID={`${inputTestID}.collapsedPreview`}
       >{collapsedOverflowText}</Text> : null}
@@ -404,7 +405,11 @@ export function MobileComposerInputRow({
           ) : inputContent}
           {inputOverlay}
           {!cardLayout && (onCollapsedPress || collapsedPreview) ? (
-            <Pressable accessible={false} importantForAccessibility="no-hide-descendants" focusable={false}
+            <Pressable accessible={previewOpensEditor} focusable={previewOpensEditor}
+              accessibilityRole={previewOpensEditor ? 'button' : undefined}
+              accessibilityLabel={previewOpensEditor ? accessibilityLabel : undefined}
+              accessibilityValue={previewOpensEditor ? { text: value } : undefined}
+              importantForAccessibility={previewOpensEditor ? 'yes' : 'no-hide-descendants'}
               onPress={onCollapsedPress ?? focusInputKeepingSelection} style={StyleSheet.absoluteFill} testID={testID ? `${testID}.collapsedOpen` : undefined} />
           ) : null}
           {holdToTalk}
@@ -808,6 +813,7 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     textAlignVertical: 'top',
   },
   inputUnderPreview: { color: 'transparent' },
+  richInputPreview: { fontSize: typeScale.bodyLarge, lineHeight: COMPOSER_TEXT_LINE_HEIGHT, paddingHorizontal: 0 },
   inputGeometricSingleLine: {
     paddingBottom: COMPOSER_TEXT_GEOMETRIC_PADDING_BOTTOM,
     paddingTop: COMPOSER_TEXT_GEOMETRIC_PADDING_TOP,

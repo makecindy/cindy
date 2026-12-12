@@ -188,6 +188,7 @@
     "modelHiddenReselect": "{{model}} est désactivé. Choisissez un modèle activé avant d'envoyer.",
     "modelUnavailableReselect": "{{model}} n'est plus disponible sur cet ordinateur. Choisissez un autre modèle avant d'envoyer.",
     "cancel": "Annuler",
+    "stopRun": "Arrêter",
     "dismissRecommendation": "Fermer la recommandation",
     "delete": "Supprimer",
     "openContextPanel": "Ouvrir le panneau de contexte",

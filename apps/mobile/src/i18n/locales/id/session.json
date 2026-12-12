@@ -185,6 +185,7 @@
     "modelHiddenReselect": "{{model}} sudah dimatikan. Pilih model yang aktif sebelum mengirim.",
     "modelUnavailableReselect": "{{model}} tidak lagi tersedia di komputer ini. Pilih model lain sebelum mengirim.",
     "cancel": "Batal",
+    "stopRun": "Hentikan",
     "dismissRecommendation": "Tutup rekomendasi",
     "delete": "Hapus",
     "openContextPanel": "Buka panel konteks",

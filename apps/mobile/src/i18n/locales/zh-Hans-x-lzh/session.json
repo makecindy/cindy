@@ -185,6 +185,7 @@
     "modelHiddenReselect": "{{model}} 已阖，请择已启之模型再遣。",
     "modelUnavailableReselect": "{{model}} 于此机已不可用，请另择模型再遣。",
     "cancel": "罢",
+    "stopRun": "止",
     "dismissRecommendation": "阖推荐",
     "delete": "删",
     "openContextPanel": "启上下文面板",

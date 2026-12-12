@@ -281,6 +281,38 @@ it.each([
   }
 });
 
+it('opens a single-line preview without remounting the rich editor or changing its selection', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const open = vi.fn();
+  const draft = 'First line\nSecond line\nLast line';
+  const render = (cardActive: boolean) => act(() => root.render(<MobileComposerInputRow
+    accessibilityLabel="Message" inputTestID="input" placeholder="Message" placeholderTextColor="inherit"
+    value={draft} onChangeText={() => {}} inputElement={<textarea defaultValue={draft} />}
+    cardActive={cardActive} collapsedOverflowText={draft.replace(/\n/g, ' ')} onCollapsedPress={open} testID="composer"
+  />));
+  try {
+    render(true);
+    const editor = container.querySelector('textarea')!;
+    editor.setSelectionRange(2, 5);
+    render(false);
+    const preview = container.querySelector('[data-testid="input.collapsedPreview"]');
+    expect(preview?.textContent).toBe('First line Second line Last line');
+    expect(preview?.getAttribute('data-lines')).toBe('1');
+    const opener = container.querySelector<HTMLElement>('[data-testid="composer.collapsedOpen"]')!;
+    expect(opener.getAttribute('data-accessible')).toBe('true');
+    act(() => opener.click());
+    expect(open).toHaveBeenCalledTimes(1);
+    render(true);
+    expect(container.querySelector('[data-testid="input.collapsedPreview"]')).toBeNull();
+    expect(container.querySelector('textarea')).toBe(editor);
+    expect(editor.value).toBe(draft);
+    expect([editor.selectionStart, editor.selectionEnd]).toEqual([2, 5]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it.each(['ios', 'android'] as const)('opens and focuses on the first tap over a preview, keeping the selection (%s)', (os) => {
   platform.OS = os;
   const container = document.createElement('div');
