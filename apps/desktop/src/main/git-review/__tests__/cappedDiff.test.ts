@@ -6,6 +6,7 @@ import {
   CAPPED_DIFF_CHANGED_LINES_THRESHOLD,
   CAPPED_DIFF_FILE_COUNT_THRESHOLD,
   createDiffSummaryEntry,
+  parseNumstat,
   SINGLE_FILE_CHANGED_BYTES_THRESHOLD,
   SINGLE_FILE_CHANGED_LINES_THRESHOLD,
   SINGLE_FILE_MAX_LINE_BYTES_THRESHOLD,
@@ -91,5 +92,14 @@ describe('git-review cappedDiff thresholds', () => {
       changedBytes: 1,
       maxLineBytes: SINGLE_FILE_MAX_LINE_BYTES_THRESHOLD + 1,
     })).toBe('max-line-bytes');
+  });
+
+  it('accumulates duplicate path entries emitted for typechanges in parseNumstat', () => {
+    const parsed = parseNumstat(['0\t16000\tlink-or-file', '1\t0\tlink-or-file', ''].join('\0'));
+    expect(parsed.get('link-or-file')).toEqual({
+      additions: 1,
+      deletions: 16000,
+      isBinary: false,
+    });
   });
 });

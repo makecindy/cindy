@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { withWorktreeGitAdmission, gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { gitPathOutput } from '../worktree/gitPathOutput';
 import { buildCommitMessage, type SnapshotMeta } from './snapshotTrailers';
 import { getHead } from './gitSnapshotService';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
@@ -27,6 +28,7 @@ export interface CodexFileRewindLockedRollbackHooks<T> {
 
 const defaultDeps: CodexFileRewindExecutorDeps = { gitExec, getHead, createRollbackId: randomUUID };
 const BLOCKED_GIT_STATE_MARKERS = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'] as const;
+const GITFILE_MAX_BYTES = 64 * 1024;
 
 export async function executeCodexFileRewindPlan(plan: CodexRewindPlan, deps: Partial<CodexFileRewindExecutorDeps> = {}): Promise<CodexFileRewindExecutionResult | null> {
   if (plan.mode !== 'file-rewind') return null;
@@ -174,24 +176,84 @@ async function ensureCleanWorktree(repoRoot: string, deps: CodexFileRewindExecut
   throw new CodexFileRewindExecutionError('REWIND_GIT_FAILED', 'Codex 文件 rewind 需要干净的 Git 工作区，请先提交、stash 或撤销当前改动');
 }
 
-async function ensureNoActiveGitOperation(repoRoot: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
-  for (const marker of BLOCKED_GIT_STATE_MARKERS) {
-    const markerPath = await resolveGitInternalPath(repoRoot, marker, deps);
-    if (markerPath && (await pathExists(markerPath))) {
-      throw new CodexFileRewindExecutionError('REWIND_GIT_FAILED', 'Codex 文件 rewind 需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作');
-    }
+function hasGitDirEnvOverride(): boolean {
+  return Object.keys(process.env).some(
+    (key) => /^(?:GIT_DIR|GIT_COMMON_DIR)$/i.test(key) && Boolean(process.env[key]?.trim()),
+  );
+}
+
+async function resolveDirectGitDir(repoRoot: string): Promise<string | null> {
+  if (hasGitDirEnvOverride()) return null;
+  const dotGitPath = path.join(repoRoot, '.git');
+  try {
+    const stat = await fs.stat(dotGitPath);
+    if (stat.isDirectory()) return path.resolve(dotGitPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > GITFILE_MAX_BYTES) return null;
+    const raw = await fs.readFile(dotGitPath, 'utf8');
+    const match = /^gitdir: ([^\r\n\0]+)\r?\n?$/u.exec(raw);
+    if (!match) return null;
+    const target = match[1];
+    if (!target || target.startsWith(' ') || target.endsWith(' ')) return null;
+    const resolved = path.isAbsolute(target) ? path.resolve(target) : path.resolve(repoRoot, target);
+    const targetStat = await fs.stat(resolved);
+    return targetStat.isDirectory() ? resolved : null;
+  } catch {
+    return null;
   }
 }
 
-async function resolveGitInternalPath(repoRoot: string, marker: string, deps: CodexFileRewindExecutorDeps): Promise<string | null> {
-  const { stdout } = await deps.gitExec(['rev-parse', '--git-path', marker], repoRoot);
-  const gitPath = stdout.trim();
+export async function findBlockedGitOperationMarker(
+  repoRoot: string,
+  runGitExec: CodexFileRewindExecutorDeps['gitExec'] = gitExec,
+): Promise<string | null> {
+  if (runGitExec === gitExec) {
+    const directGitDir = await resolveDirectGitDir(repoRoot);
+    if (directGitDir) {
+      const checks = await Promise.all(
+        BLOCKED_GIT_STATE_MARKERS.map((marker) => pathExists(path.join(directGitDir, marker))),
+      );
+      const hitIndex = checks.findIndex(Boolean);
+      return hitIndex >= 0 ? BLOCKED_GIT_STATE_MARKERS[hitIndex] : null;
+    }
+  }
+  const { stdout } = await runGitExec(
+    ['rev-parse', ...BLOCKED_GIT_STATE_MARKERS.flatMap((marker) => ['--git-path', marker])],
+    repoRoot,
+  );
+  const paths = gitPathOutput(stdout).split(process.platform === 'win32' ? /\r?\n/ : /\n/);
+  const usable = stdout.endsWith('\n')
+    && paths.length === BLOCKED_GIT_STATE_MARKERS.length
+    && paths.every((value, index) => value.length > 0 && !value.includes('\0') && path.basename(value) === BLOCKED_GIT_STATE_MARKERS[index]);
+  if (usable) {
+    const resolvedPaths = paths.map((value) => (path.isAbsolute(value) ? path.resolve(value) : path.resolve(repoRoot, value)));
+    const checks = await Promise.all(resolvedPaths.map((markerPath) => pathExists(markerPath)));
+    const hitIndex = checks.findIndex(Boolean);
+    return hitIndex >= 0 ? BLOCKED_GIT_STATE_MARKERS[hitIndex] : null;
+  }
+  for (const marker of BLOCKED_GIT_STATE_MARKERS) {
+    const markerPath = await resolveGitInternalPath(repoRoot, marker, runGitExec);
+    if (markerPath && (await pathExists(markerPath))) {
+      return marker;
+    }
+  }
+  return null;
+}
+
+async function ensureNoActiveGitOperation(repoRoot: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
+  if (await findBlockedGitOperationMarker(repoRoot, deps.gitExec)) {
+    throw new CodexFileRewindExecutionError('REWIND_GIT_FAILED', 'Codex 文件 rewind 需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作');
+  }
+}
+
+async function resolveGitInternalPath(repoRoot: string, marker: string, runGitExec: CodexFileRewindExecutorDeps['gitExec']): Promise<string | null> {
+  const { stdout } = await runGitExec(['rev-parse', '--git-path', marker], repoRoot);
+  const gitPath = gitPathOutput(stdout).trim();
   if (!gitPath) return null;
-  return path.isAbsolute(gitPath) ? gitPath : path.resolve(repoRoot, gitPath);
+  return path.isAbsolute(gitPath) ? path.resolve(gitPath) : path.resolve(repoRoot, gitPath);
 }
 
 async function pathExists(filePath: string): Promise<boolean> {
-  return fs.lstat(filePath).then(
+  return fs.access(filePath).then(
     () => true,
     () => false,
   );
