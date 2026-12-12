@@ -167,8 +167,14 @@ test('a profile replaced after the directory is pinned clears only the pinned or
   const f = fixture(t);
   const moved = profile + '.moved';
   const fresh = JSON.stringify({ other: { secret: 'fresh' } });
+  let renameRefused = false;
   f.state.onAllowed = () => {
-    if (fs.existsSync(moved) || !temporaryGrants().length) return;
+    if (renameRefused || fs.existsSync(moved) || !temporaryGrants().length) return;
+    if (process.platform === 'win32') {
+      assert.throws(() => fs.renameSync(profile, moved), { code: /^(EBUSY|EPERM|EACCES)$/ });
+      renameRefused = true;
+      return;
+    }
     fs.renameSync(profile, moved);
     fs.mkdirSync(profile, { mode: 0o700 });
     fs.writeFileSync(grantsFile, fresh);
@@ -179,10 +185,17 @@ test('a profile replaced after the directory is pinned clears only the pinned or
     fs.renameSync(moved, profile);
   });
   await f.request(false);
-  assert.equal(fs.existsSync(moved), true);
-  assert.equal(fs.readFileSync(grantsFile, 'utf8'), fresh);
-  assert.equal(fs.readFileSync(path.join(moved, 'product-token-grants-v1.json'), 'utf8'), '{}');
-  assert.deepEqual(fs.readdirSync(moved).filter(name => name.endsWith('.tmp')), []);
+  if (process.platform === 'win32') {
+    assert.equal(renameRefused, true);
+    assert.equal(fs.existsSync(moved), false);
+    assert.equal(fs.readFileSync(grantsFile, 'utf8'), '{}');
+    assert.deepEqual(temporaryGrants(), []);
+  } else {
+    assert.equal(fs.existsSync(moved), true);
+    assert.equal(fs.readFileSync(grantsFile, 'utf8'), fresh);
+    assert.equal(fs.readFileSync(path.join(moved, 'product-token-grants-v1.json'), 'utf8'), '{}');
+    assert.deepEqual(fs.readdirSync(moved).filter(name => name.endsWith('.tmp')), []);
+  }
   assert.deepEqual(counts(f.account.db), { window: 0, firstDay: 0 });
 });
 
