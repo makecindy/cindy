@@ -6,7 +6,7 @@ import { createLogger } from '../logger.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 import * as WorktreeManager from '../worktree/WorktreeManager.js';
-import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, qualifyLocalWorkerBranch, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project.js';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, qualifyLocalWorkerBranch, qualifyWorkerRemoteSource, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project.js';
 
 const log = createLogger('orca-worker-project');
 const stripEol = (value: string) => value.replace(/[\r\n]+$/, '');
@@ -101,10 +101,6 @@ function validateWorktreeSource(sourceBranch: string | undefined): void {
   if (!checkWorktreeSourceRef(sourceBranch).ok) {
     throw new Error('Worktree source_branch must be a valid branch or commit');
   }
-}
-
-function qualifyWorkerRemoteSource(source: string): string {
-  return source.startsWith('origin/') ? `refs/remotes/${source}` : source;
 }
 
 export async function resolveWorkerWorktreeSourceSelection(

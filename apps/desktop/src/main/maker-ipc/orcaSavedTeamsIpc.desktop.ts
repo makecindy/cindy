@@ -7,9 +7,15 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createOrcaSavedTeamsIpc } from './orcaSavedTeamsIpcCore.js';
 import { createOrcaSavedTeamsJsonService } from './orcaSavedTeamsJsonCore.js';
 
+let embeddedToolsService: ReturnType<typeof createOrcaSavedTeamsJsonService> | undefined;
+
+export const getDesktopOrcaSavedTeamsService = () => embeddedToolsService?.();
+export const supportsDesktopOrcaSavedTeamsTools = () => embeddedToolsService !== undefined;
+
 export function registerOrcaSavedTeamsIpc(ipcMain: IpcMain, options: {
   profileDir: string;
   canImport: boolean;
+  enableTools?: boolean;
   getMainWindow(): BrowserWindow | null;
   notify(channel: string, revision: number, owner: ReturnType<typeof getActiveDataOwnerPushStamp>): void;
 }): void {
@@ -21,6 +27,7 @@ export function registerOrcaSavedTeamsIpc(ipcMain: IpcMain, options: {
     profileDir: options.profileDir, owner, canImport: options.canImport,
     onChange: (revision, stamp) => options.notify(ORCA_SAVED_TEAMS_CHANGED, revision, stamp),
   });
+  embeddedToolsService = options.enableTools ? service : undefined;
   const ipc = createOrcaSavedTeamsIpc({ owner, service, allowImport: options.canImport });
   const isMainWindow = (event: IpcMainInvokeEvent) => {
     const main = options.getMainWindow();

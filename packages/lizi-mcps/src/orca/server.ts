@@ -41,10 +41,13 @@ import { resolveLiziMcpSessionContext } from '../session-context.js';
 import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
 import type { SendToWorkerDeps } from '../xdt-helper/send_to_worker.js';
 import type { OrcaRosterReceipt } from './rosterReceipt.js';
+import { registerSavedTeamsTools, type SavedTeamsToolPort } from './savedTeams.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   authorizeCall?: ToolCallAuthorizer;
+  savedTeams?: SavedTeamsToolPort;
+  isSavedTeamsSupported?(): boolean;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   logger?: import('../types.js').LiziMcpLogger;
   startTeam: (params: {
@@ -273,6 +276,7 @@ export interface OrcaWorkerDiagnosticOutput extends OrcaWorkerDiagnosticStatus {
 
 export interface OrcaMcpSessionCtx {
   agentKind: ControlWorkerAgent;
+  sessionInstanceId?: string;
   workingDir: string;
   getSessionContext?: () => import('../types.js').LiziMcpSessionContext | undefined;
   sessionId?: string;
@@ -296,18 +300,18 @@ class DirectToolSink extends XdtHelperToolRegistry {
       name: string,
       description: string,
       paramsSchema: z.ZodRawShape,
-      cb: XdtHelperToolHandler,
+      cb: (args: Record<string, unknown>, extra?: { signal: AbortSignal }) => ReturnType<XdtHelperToolHandler>,
     ) => void;
     directTool(
       def.name,
       def.description,
       def.inputShape,
-      ((args: Record<string, unknown>) => {
+      (args, extra) => {
         const invoke = () => withToolCallAuthority(this.authorize,
           { sessionId: this.sessionId(), server: 'cindy_orca', tool: def.name, args },
-          () => (def.handler as unknown as XdtHelperToolHandler)(args));
+          () => (def.handler as unknown as XdtHelperToolHandler)(args, extra?.signal));
         return this.withInputAttempt ? this.withInputAttempt(invoke) : invoke();
-      }) as XdtHelperToolHandler,
+      },
     );
   }
 }
@@ -538,6 +542,9 @@ export function createOrcaMcpServer(
     listAvailableModels: deps.listAvailableModels,
   });
   registerOrcaDiagnosticTools(sink, deps, getSessionContext);
+  if (deps.savedTeams && deps.isSavedTeamsSupported?.() !== false) {
+    registerSavedTeamsTools(sink, deps.savedTeams, getSessionContext);
+  }
 
   return server;
 }

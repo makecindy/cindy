@@ -38,6 +38,10 @@ export function resolveSourceElectronBinary() {
   }
 }
 
+export function hostSavedTeamsToolsEnabled(layout, teamMode) {
+  return !layout.packaged && teamMode === '1';
+}
+
 export function hostRuntimeLayout() {
   if (release && (release.platform !== process.platform || release.arch !== process.arch
       || release.modules !== process.versions.modules)) {
