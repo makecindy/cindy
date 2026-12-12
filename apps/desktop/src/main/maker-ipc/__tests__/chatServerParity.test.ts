@@ -1,23 +1,53 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ shareFetch: vi.fn<typeof fetch>(), upload: vi.fn(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[] }));
+const fixture = vi.hoisted(() => ({ shareFetch: vi.fn<typeof fetch>(), upload: vi.fn(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[], useRealJournal: false, useRealWorkspaces: false, realFsPrefix: '' }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ ownerGeneration: 1, user: { id: 'account' }, mode: 'cloud' }), getActiveAuthRealm: () => 'cn', getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getBuildClientEndpoint: () => 'https://share.example.test', getClientEndpoint: () => 'https://chat.cindy.app' }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: fixture.upload, download: fixture.download }) }));
-vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => ({ projectDir: '/group/project', plans: {} }), save: vi.fn() }) }));
+vi.mock('../chatServerWorkspaces.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../chatServerWorkspaces.js')>();
+  return {
+    ...actual,
+    chatServerWorkspaces: (endpoint: string, actorId: string, current: () => boolean) => fixture.useRealWorkspaces
+      ? actual.chatServerWorkspaces(endpoint, actorId, current)
+      : { read: () => ({ projectDir: '/group/project', plans: {} }), save: vi.fn() },
+  };
+});
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
-vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
+vi.mock('../chatSendJournal.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../chatSendJournal.js')>();
+  return {
+    chatSendJournal: (endpoint: string, current: () => boolean) => fixture.useRealJournal
+      ? actual.chatSendJournal(endpoint, current)
+      : { read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() },
+  };
+});
 vi.mock('electron', () => ({ net: { fetch: fixture.shareFetch }, app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
+  const isReal = (target: unknown) => Boolean(fixture.realFsPrefix && String(target).startsWith(fixture.realFsPrefix));
   return {
     ...actual,
     default: {
       ...actual,
-      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
-      existsSync: () => false,
+      readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
+        if (isReal(args[0])) return actual.readFileSync(...args);
+        throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' });
+      }) as typeof actual.readFileSync,
+      existsSync: ((...args: Parameters<typeof actual.existsSync>) => (
+        isReal(args[0]) ? actual.existsSync(...args) : false
+      )) as typeof actual.existsSync,
     },
-    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}'
+    existsSync: ((...args: Parameters<typeof actual.existsSync>) => (
+      isReal(args[0]) ? actual.existsSync(...args) : fixture.exists(...args)
+    )) as typeof actual.existsSync,
+    readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => (
+      isReal(args[0]) ? actual.readFileSync(...args) : (fixture.config || '{"baseUrl":"https://example.com","token":"test"}')
+    )) as typeof actual.readFileSync,
   };
 });
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
@@ -62,7 +92,11 @@ vi.mock('ws', async () => {
     close() { this.emit('close'); }
   } };
 });
+import { ownerScopedUserDataPath } from '../../appSessionState.js';
 import { refresh as mockAuthRefresh } from '../../authManager.js';
+import { configureOwnerContext } from '../../ownerContext.js';
+import { configureUserDataDir } from '../../userDataPath.js';
+import { chatSendJournal } from '../chatSendJournal.js';
 import { withChatRoomAuthority, withChatServer } from '../chatServer.js';
 import { createHostGroupEntry } from '../../../../../host/src/agent/group-entry.js';
 import { BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
@@ -158,6 +192,265 @@ describe('server group feature parity', () => {
     expect(result.ok).toBe(true);
     expect(vi.mocked(mockAuthRefresh)).toHaveBeenCalledTimes(1);
     expect(snapshotAttempts).toBe(2);
+  });
+  it('keeps the shared socket subscription and group attention untouched when a read-only authority reads an inactive room', async () => {
+    const attention = vi.fn();
+    service.dispose();
+    deps = {
+      ...deps,
+      onChatGroupAttention: attention,
+    } as unknown as BotGroupChatServiceDeps;
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    const otherId = '30000000-0000-4000-8000-000000000008';
+    const messageId = '50000000-0000-4000-8000-000000000008';
+    let archived = false;
+    fixture.handle.mockImplementation((path: string) => {
+      if (path.endsWith('/snapshot')) {
+        return {
+          body: {
+            room: { ...room(roomId), archived },
+            members: [
+              { id: selfId, kind: 'human', name: 'Me', state: 'joined' },
+              { id: otherId, kind: 'human', name: 'Peer', state: 'joined' },
+            ],
+            messages: [{
+              id: messageId, seq: '1', authorId: otherId, author: { kind: 'human', name: 'Peer' },
+              createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null,
+              content: [{ type: 'text', text: 'unread' }],
+            }],
+            reads: [{ thread_key: 'main', read_seq: '0' }],
+            cursor: '1',
+          },
+        };
+      }
+      return response(path);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const ws = fixture.sockets.at(-1)! as unknown as { readyState: number; emit: (e: string, ...a: unknown[]) => void; send: ReturnType<typeof vi.fn> };
+    ws.readyState = 1;
+    ws.emit('open');
+    ws.emit('message', JSON.stringify({ type: 'ready', heartbeatSeconds: 30 }));
+    await vi.advanceTimersByTimeAsync(0);
+    const initialFrames = ws.send.mock.calls.map(([frame]) => JSON.parse(String(frame)) as { type?: string; scope?: string });
+    expect(initialFrames.some(frame => frame.type === 'subscribe' && frame.scope === `conversation:${roomId}`)).toBe(true);
+    expect(attention).toHaveBeenCalledWith(roomId, expect.objectContaining({ messageId }), expect.any(Function));
+
+    const readOnly = { assertReadable() {}, assertWritable() { throw new Error('write held'); } };
+    attention.mockClear();
+    ws.send.mockClear();
+    expect((await withChatRoomAuthority(readOnly, roomId, () => service.getGroup(roomId))).ok).toBe(true);
+    expect(attention).not.toHaveBeenCalled();
+
+    archived = true;
+    const inactiveRead = await withChatRoomAuthority(readOnly, roomId, () => service.getGroup(roomId));
+    expect(inactiveRead.ok).toBe(true);
+    expect(attention).not.toHaveBeenCalled();
+    const sent = ws.send.mock.calls.map(([frame]) => JSON.parse(String(frame)) as { type?: string; scope?: string });
+    expect(sent.some(frame => frame.type === 'unsubscribe' && frame.scope === `conversation:${roomId}`)).toBe(false);
+  });
+  it('preserves pending on-disk send journal intents on read-only permission denial and cleans them only when writable', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-chat-journal-guard-'));
+    fixture.realFsPrefix = root;
+    fixture.useRealJournal = true;
+    configureUserDataDir(root);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'parity-journal-owner', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => root,
+    });
+    try {
+      service.dispose();
+      service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      const journal = chatSendJournal<{ text: string }>('http://127.0.0.1:3018', () => true);
+      journal.save('pending-key', 'pending-sig', { text: 'keep-me' }, roomId);
+      expect(journal.read('pending-key', 'pending-sig')).toMatchObject({ intent: { text: 'keep-me' }, roomId });
+
+      let status = 403;
+      fixture.handle.mockImplementation((route: string) => {
+        if (route.endsWith('/snapshot')) return { status, body: { error: { code: status === 403 ? 'FORBIDDEN' : 'CONVERSATION_NOT_FOUND' } } };
+        return response(route);
+      });
+      const readOnly = { assertReadable() {}, assertWritable() { throw new Error('write held'); } };
+
+      const denied = await withChatRoomAuthority(readOnly, roomId, () => service.getGroup(roomId));
+      expect(denied).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+      expect(journal.read('pending-key', 'pending-sig')).toMatchObject({ intent: { text: 'keep-me' }, roomId });
+
+      status = 404;
+      const missing = await withChatRoomAuthority(readOnly, roomId, () => service.getGroup(roomId));
+      expect(missing).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+      expect(journal.read('pending-key', 'pending-sig')).toMatchObject({ intent: { text: 'keep-me' }, roomId });
+
+      status = 403;
+      const writableDenied = await service.getGroup(roomId);
+      expect(writableDenied).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+      expect(journal.read('pending-key', 'pending-sig')).toBeNull();
+    } finally {
+      fixture.useRealJournal = false;
+      fixture.realFsPrefix = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('preserves pending on-disk send journal intents during read-only listGroups detachment and cleans them when writable', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-chat-list-cleanup-'));
+    fixture.realFsPrefix = root;
+    fixture.useRealJournal = true;
+    configureUserDataDir(root);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'parity-list-owner', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => root,
+    });
+    try {
+      service.dispose();
+      service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      const journal = chatSendJournal<{ text: string }>('http://127.0.0.1:3018', () => true);
+      let listedRooms: Array<Record<string, unknown>> = [];
+      fixture.handle.mockImplementation((route: string) => {
+        if (route === '/conversations' || route.startsWith('/conversations?')) return { body: listedRooms };
+        return response(route);
+      });
+      const readOnly = { assertReadable() {}, assertWritable() { throw new Error('write held'); } };
+
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      journal.save('list-left-key', 'list-left-sig', { text: 'pending-left' }, roomId);
+      expect(journal.read('list-left-key', 'list-left-sig')).toMatchObject({ intent: { text: 'pending-left' }, roomId });
+
+      listedRooms = [];
+      const readOnlyLeft = await withChatRoomAuthority(readOnly, undefined, () => service.listGroups());
+      expect(readOnlyLeft).toMatchObject({ ok: true, groups: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(journal.read('list-left-key', 'list-left-sig')).toMatchObject({ intent: { text: 'pending-left' }, roomId });
+
+      const writableLeft = await service.listGroups();
+      expect(writableLeft).toMatchObject({ ok: true, groups: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(journal.read('list-left-key', 'list-left-sig')).toBeNull();
+
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      journal.save('list-dissolved-key', 'list-dissolved-sig', { text: 'pending-dissolved' }, roomId);
+      expect(journal.read('list-dissolved-key', 'list-dissolved-sig')).toMatchObject({ intent: { text: 'pending-dissolved' }, roomId });
+
+      listedRooms = [{ ...room(roomId), dissolved_at: '2026-10-03T00:01:00Z' }];
+      const readOnlyDissolved = await withChatRoomAuthority(readOnly, undefined, () => service.listGroups());
+      expect(readOnlyDissolved.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(journal.read('list-dissolved-key', 'list-dissolved-sig')).toMatchObject({ intent: { text: 'pending-dissolved' }, roomId });
+
+      const writableDissolved = await service.listGroups();
+      expect(writableDissolved.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(journal.read('list-dissolved-key', 'list-dissolved-sig')).toBeNull();
+    } finally {
+      fixture.useRealJournal = false;
+      fixture.realFsPrefix = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('reads workspace backup settings without renaming .bak on read-only getGroup and listGroups, and restores only when writable', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-chat-workspace-bak-'));
+    fixture.realFsPrefix = root;
+    fixture.useRealWorkspaces = true;
+    configureUserDataDir(root);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'parity-workspace-bak-owner', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => root,
+    });
+    try {
+      service.dispose();
+      service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      const settingsDir = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`http://127.0.0.1:3018\n${selfId}`).digest('hex'));
+      mkdirSync(settingsDir, { recursive: true });
+      const primaryFile = path.join(settingsDir, `${roomId}.json`);
+      const backupFile = `${primaryFile}.bak`;
+      writeFileSync(backupFile, JSON.stringify({ projectDir: '/bak/project', plans: {} }));
+      fixture.handle.mockImplementation((route: string) => {
+        if (route === '/conversations' || route.startsWith('/conversations?')) return { body: [room(roomId)] };
+        return response(route);
+      });
+      const readOnly = { assertReadable() {}, assertWritable() { throw new Error('write held'); } };
+
+      const readOnlyGroup = await withChatRoomAuthority(readOnly, roomId, () => service.getGroup(roomId));
+      expect(readOnlyGroup.ok).toBe(true);
+      if (!readOnlyGroup.ok) return;
+      expect(readOnlyGroup.group.projectDir).toBe('/bak/project');
+      expect(existsSync(primaryFile)).toBe(false);
+      expect(existsSync(backupFile)).toBe(true);
+
+      const readOnlyList = await withChatRoomAuthority(readOnly, undefined, () => service.listGroups());
+      expect(readOnlyList.ok).toBe(true);
+      if (!readOnlyList.ok) return;
+      expect(readOnlyList.groups).toHaveLength(1);
+      expect(existsSync(primaryFile)).toBe(false);
+      expect(existsSync(backupFile)).toBe(true);
+
+      const writableGroup = await service.getGroup(roomId);
+      expect(writableGroup.ok).toBe(true);
+      expect(existsSync(primaryFile)).toBe(true);
+      expect(existsSync(backupFile)).toBe(false);
+    } finally {
+      fixture.useRealWorkspaces = false;
+      fixture.realFsPrefix = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('bypasses the writable history store on a read-only cold read of an inactive room', async () => {
+    const readCalls = vi.fn();
+    const writeCalls = vi.fn();
+    const messageId = '50000000-0000-4000-8000-000000000011';
+    const otherId = '30000000-0000-4000-8000-000000000011';
+    service.dispose();
+    deps = {
+      ...deps,
+      chatHistoryStore: (_endpoint: string, _human: string, _reader: string, storeCurrent: () => boolean) => ({
+        async read(targetRoom: string) {
+          if (!storeCurrent()) throw new Error('OWNER_CHANGED');
+          readCalls(targetRoom);
+          return null;
+        },
+        async write(targetRoom: string) {
+          if (!storeCurrent()) throw new Error('OWNER_CHANGED');
+          writeCalls(targetRoom);
+        },
+      }),
+    } as unknown as BotGroupChatServiceDeps;
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    const archivedMessage = {
+      id: messageId, seq: '1', authorId: otherId, author: { kind: 'human', name: 'Peer' },
+      createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null,
+      content: [{ type: 'text', text: 'archived history' }],
+    };
+    fixture.handle.mockImplementation((route: string) => {
+      if (route.endsWith('/snapshot')) {
+        return {
+          body: {
+            room: { ...room(roomId), archived: true },
+            members: [
+              { id: selfId, kind: 'human', name: 'Me', state: 'joined' },
+              { id: otherId, kind: 'human', name: 'Peer', state: 'joined' },
+            ],
+            messages: [archivedMessage],
+            reads: [{ thread_key: 'main', read_seq: '1' }],
+            cursor: '1',
+          },
+        };
+      }
+      if (route.includes('/messages?')) return { body: [archivedMessage] };
+      return response(route);
+    });
+
+    const readOnly = { assertReadable() {}, assertWritable() { throw new Error('write held'); } };
+    const coldRead = await withChatRoomAuthority(readOnly, roomId, () => service.getGroup(roomId));
+    expect(coldRead.ok).toBe(true);
+    if (!coldRead.ok) return;
+    expect(coldRead.group.archived).toBe(true);
+    expect(coldRead.group.messages).toHaveLength(1);
+    expect(readCalls).not.toHaveBeenCalled();
+    expect(writeCalls).not.toHaveBeenCalled();
+
+    const writableRead = await service.getGroup(roomId);
+    expect(writableRead.ok).toBe(true);
+    expect(readCalls).toHaveBeenCalledWith(roomId);
+    expect(writeCalls).toHaveBeenCalledWith(roomId);
   });
   it('republishes group attention and onChanged when a revoked optimistic read is dropped', async () => {
     const attention = vi.fn();
