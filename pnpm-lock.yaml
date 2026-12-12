@@ -729,6 +729,9 @@ importers:
       koffi:
         specifier: 3.5.0
         version: 3.5.0
+      sherpa-onnx-win-arm64:
+        specifier: 1.13.8
+        version: 1.13.8
 
   apps/host:
     dependencies:
@@ -11404,6 +11407,11 @@ packages:
 
   sherpa-onnx-node@1.13.8:
     resolution: {integrity: sha512-MsDMBdhLFTZ1GwvcGSSQhnS7g/EA8OMH6IYysCVUOM7j8Icty9KRc0E6YT1A5fWBsZwRfKOeh88QC95aRvS8ag==}
+
+  sherpa-onnx-win-arm64@1.13.8:
+    resolution: {integrity: sha512-IfdKVT7tT5xAnlBqNkc70amt+bbn2Wkg0v3hwzKZIIyzlsWIUT0U1eQ+90pE8U4CR0SxVAN1kCmv7dmmQ4o0Qg==}
+    cpu: [arm64]
+    os: [win32]
 
   sherpa-onnx-win-ia32@1.13.8:
     resolution: {integrity: sha512-H0Ojln9hfvM+pxWqW0cnjB/XK8/JPq4/k0IWu2JpY5Z458M3zv+XC3Hu+wmot3AoH/K1Bgt23n/tTKtPV9x8qg==}
@@ -23730,6 +23738,9 @@ snapshots:
       sherpa-onnx-linux-x64: 1.13.8
       sherpa-onnx-win-ia32: 1.13.8
       sherpa-onnx-win-x64: 1.13.8
+
+  sherpa-onnx-win-arm64@1.13.8:
+    optional: true
 
   sherpa-onnx-win-ia32@1.13.8:
     optional: true

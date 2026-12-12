@@ -276,6 +276,7 @@ export interface Session {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   status: SessionStatus;

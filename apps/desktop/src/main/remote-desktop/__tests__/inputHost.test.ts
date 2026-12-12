@@ -64,7 +64,8 @@ it('shares a macOS lock probe and invalidates reads across screen and power even
     vi.unstubAllGlobals();
   }
 });
-vi.mock('../windowsHost', () => ({
+vi.mock('../windowsHost', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../windowsHost')>()),
   openWindowsDesktopConnection: vi.fn(),
   readWindowsDesktopSupport: async () => 'ready',
 }));

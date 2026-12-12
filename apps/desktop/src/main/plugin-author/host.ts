@@ -14,12 +14,16 @@ export function pluginAuthorOrganizationScope(): { id: string; lease: string } |
   return { id: user.orgId, lease: JSON.stringify([activeOwnerScopeKey(), getActiveAuthRealm(), user.id, user.orgId]) };
 }
 
+export function pluginAuthorOwnerKey(): string | null {
+  return pluginAuthorOrganizationScope()?.lease ?? null;
+}
+
 export function createPluginAuthorApi(): PluginAuthorApi {
   return new PluginAuthorApi({
     fetch: serverApiFetch,
     pluginBaseUrl: () => getClientEndpoint('pluginApiBaseUrl'),
     authBaseUrl: () => getClientEndpoint('authApiBaseUrl'),
     clientVersion: () => app.getVersion(),
-    ownerKey: () => pluginAuthorOrganizationScope()?.lease ?? null,
+    ownerKey: pluginAuthorOwnerKey,
   });
 }
