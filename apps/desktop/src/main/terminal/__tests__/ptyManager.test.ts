@@ -326,7 +326,7 @@ describe('PtyManager host process lifecycle', () => {
 });
 
 describe('HostTerminalService caller ownership', () => {
-  const terminalCwd = realpathSync(tmpdir());
+  const terminalCwd = realpathSync.native(tmpdir());
   function scope(key: string, current: () => boolean = () => true): HostTerminalScope {
     return { key, revision: 'r1', pluginId: key, defaultCwd: terminalCwd, environment: { PATH: '/usr/bin' },
       assertCurrent: () => { if (!current()) throw new Error('TERMINAL_SCOPE_CHANGED'); } };
@@ -669,7 +669,7 @@ describe('PtyManager.spawn env scrubbing', () => {
 
   it('父进程的 terminal app / shell integration 标记必须被剥掉', () => {
     for (const k of STRIPPED_KEYS) process.env[k] = `mock-${k}`;
-    process.env.PATH = '/usr/bin:/bin';
+    vi.stubEnv('PATH', '/usr/bin:/bin');
 
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
@@ -689,7 +689,7 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('其它无关 env(PATH / HOME / 用户自定义)透传', () => {
-    process.env.PATH = '/usr/bin:/bin:/custom';
+    vi.stubEnv('PATH', '/usr/bin:/bin:/custom');
     process.env.HOME = '/Users/test';
     process.env.MY_CUSTOM_VAR = 'value';
     const mgr = makeManager();
@@ -1211,6 +1211,50 @@ describe('terminal resources after shell exit', () => {
     }
   });
 
+  it.each([false, true])('drains final output after natural ConPTY exit within a fixed deadline (continuous output: %s)', async (continuousOutput) => {
+    vi.useFakeTimers();
+    try {
+      const agent = {
+        _useConpty: true,
+        _useConptyDll: true,
+        exitCode: undefined as number | undefined,
+        _$onProcessExit(code: number) {
+          this.exitCode = code;
+        },
+        outSocket: {
+          destroy: vi.fn(() => pty.__triggerExit({ exitCode: agent.exitCode! })),
+          listenerCount: (event: string) => event === 'close' ? 1 : 0,
+          on: vi.fn(),
+        },
+      };
+      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), { _agent: agent });
+      const emitData = vi.fn();
+      const emitExit = vi.fn();
+      const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData, emitExit } });
+      const owner = makeFakeWebContents();
+      manager.create({ id: 'drain', owner, cwd: tmpdir() });
+
+      agent._$onProcessExit(7);
+      const outputCount = continuousOutput ? 3 : 1;
+      for (let index = 0; index < outputCount; index++) {
+        await vi.advanceTimersByTimeAsync(750);
+        pty.__triggerData('final output');
+      }
+      await vi.advanceTimersByTimeAsync(continuousOutput ? 749 : 999);
+      expect(emitExit).not.toHaveBeenCalled();
+      expect(emitData).toHaveBeenCalledTimes(outputCount);
+      expect(emitData).toHaveBeenLastCalledWith(owner, { id: 'drain', chunk: 'final output' });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(emitExit).toHaveBeenCalledExactlyOnceWith(owner, { id: 'drain', exit: { code: 7, signal: null } });
+      expect(agent.outSocket.destroy).toHaveBeenCalledTimes(1);
+      expect(pty.kill).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.skipIf(process.platform !== 'win32')('lets Node exit naturally after cmd closes, early stop, or dispose', () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
     for (const args of [[], ['--dispose'], ['--early-dispose'], ['--early-stop'], ['--ready-dispose']]) {
@@ -1221,6 +1265,15 @@ describe('terminal resources after shell exit', () => {
       expect(result.status, result.stderr).toBe(0);
     }
   }, 55_000);
+
+  it.skipIf(process.platform !== 'win32')('reports PowerShell exit with a same-console background child and lets the terminal restart', () => {
+    const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
+    const result = spawnSync(process.execPath, ['--import', 'tsx', fixture, '--background-child'], {
+      encoding: 'utf8', timeout: 20_000, windowsHide: true,
+    });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  }, 22_000);
 });
 
 describe('PtyManager.disposeOwner (webContents destroyed)', () => {
