@@ -10207,6 +10207,8 @@
         "hostTools_usageDetail": "可查現用 Cindy 帳號於此機所接 Claude/Codex 之帳號標識、方案、配額時段及更新時間，亦可查此機及同帳號已授權他機所記每日、型號用量、估算費用、機組配置與狀態，及可見成員、設備之標識、名稱與頭像。不得取訂閱登入郵址、帳號目錄、內部指紋、憑證或檔案，亦不得改帳號或設定。亦可查有權存取之任務額度，含同帳號已授權他機及准予閱額度之分享供應商。",
         "hostTools_github": "GitHub PR 與差事關聯",
         "hostTools_githubDetail": "可於本機及同一 Cindy 帳號下已連線之他機，讀取 GitHub PR 的狀態、變更及詳情，並查找或管理差事的 PR 關聯。",
+        "hostTools_groups": "群議",
+        "hostTools_groupsDetail": "可覽今用 Cindy 帳號已入諸群之名錄、成員、訊息與話題，並以君之帳號傳言、續議及增刪表情回應。不得假託同伴之名發言。",
         "hostTools_settings": "應用設定",
         "hostTools_settingsDetail": "得循 Cindy 之器閱改應用設定；不返金鑰，祕文仍由君親填。",
         "hostTools_scheduler": "自動化治辦",

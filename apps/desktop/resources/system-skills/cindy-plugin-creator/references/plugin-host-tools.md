@@ -57,6 +57,7 @@
 | `docs` | `cindy_docs` | 插件私有目录内的文档生成、转换与读取 |
 | `discovery` | `cindy_helper` | 查询执行宿主提供的服务与本插件声明 |
 | `github` | `cindy_helper` | 读取 GitHub PR，并查询或管理本机和同账号电脑的任务关联 |
+| `groups` | `cindy_helper` | 读取当前账号已加入群聊与消息，并以当前用户身份发言、回复话题及表情回应 |
 
 各组在安装、更新确认和详情页展示。安装或更新确认是整体决定：接受即授予该版本 manifest 声明的全部已知能力，拒绝则不安装或不更新。已启用且整体安装批准有效的插件可直接调用已声明组，不另存分组批准，也没有补批入口。旧 receipt 中的分项批准字段读取时忽略，不迁移或清理数据。未知组按 Manifest v3 原样保存，当前宿主不支持。
 
@@ -238,6 +239,27 @@ const result = await cindy.host.call('cindy_helper', 'find_pr_sessions', {
 目标电脑只支持原方法时，反查和插件写入的调用端会收到 `GITHUB_READ_UNSUPPORTED`，目标不会执行写入。
 旧执行宿主和当前 Node Host 未提供这组工具时，按执行宿主不支持处理。
 离线或不可用的电脑须按失败处理，只有成功回包中的空列表表示没有关联。
+
+## 读取与参与群聊
+
+在 manifest 中声明 `agent.hostTools: ["groups"]`。整包安装或更新批准且启用后，Desktop 逻辑页、无头 Node Host 与随包 Node 工作进程均可调用
+`list_groups`、`get_group`、`search_group_messages`、`read_group_messages`、`list_group_threads`、`send_group_message`、`reply_group_thread` 和 `set_group_reaction`。
+
+```js
+const groups = await cindy.host.call('cindy_helper', 'list_groups', {});
+const messages = await cindy.host.call('cindy_helper', 'read_group_messages', {
+  group_id: selectedGroupId,
+  limit: 30,
+});
+const sent = await cindy.host.call('cindy_helper', 'send_group_message', {
+  group_id: selectedGroupId,
+  text: '同步本周进展',
+});
+```
+
+- **显式目标与账号范围**：插件没有当前任务上下文，除 `list_groups` 与跨群检索 `search_group_messages`（省略 `group_id` 时检索当前账号已加入的全部未归档群）外，其余工具必须显式传入 `group_id`（UUID 或精确群名）；省略或传 `"current"` 返回 `GROUP_REQUIRED`。所有读写均限定于当前登录账号已加入的群聊，未登录或云端群聊未就绪时返回 `CHAT_UNAVAILABLE`。
+- **身份边界与安全守门**：插件没有伙伴身份，`send_group_message` 与 `reply_group_thread` 传入 `as_teammate: true` 时立即返回 `TEAMMATE_IDENTITY_UNAVAILABLE` 并拒绝发送；合法写入均以当前登录人类用户身份执行。共享访客回合触发的调用、停用插件、撤销安装批准或账号切换均立即返回 `PERMISSION_DENIED` 且不执行写入。
+- **能力探测**：调用前可通过 `cindy.host.capabilities()` 检查 `hostTools` 中 `group: "groups"` 的 `available` 状态；未接通群聊服务或旧宿主不支持时按不可用降级。
 
 ## 服务依赖与生命周期
 

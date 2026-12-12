@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
+import { handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { ModelPriceOverridesSnapshot } from '../../usage/modelPriceOverrideStore.js';
 
@@ -18,6 +18,8 @@ afterAll(() => {
   for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
 });
 import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, runPluginHostToolCall, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
+import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
+import { createChatServerAgentTools } from '../../maker-ipc/chatServerAgentTools.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
@@ -255,6 +257,195 @@ it('admits GitHub through the current whole-install approval and denies missing 
   f.ghost.enabled = false;
   expect(code(await request())).toBe('PERMISSION_DENIED');
   expect(call).toHaveBeenCalledTimes(1);
+});
+
+it('admits groups through installation approval, enforces explicit targets, blocks as_teammate, shared guests and mid-flight revocation', async () => {
+  const f = fixture();
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const MSG_ID = '30000000-0000-4000-8000-000000000001';
+  const posted: Array<{ roomId: string; body: Record<string, unknown>; actorId?: string }> = [];
+  const pendingCalls = new Map<string, string>();
+  const guestSessions = new Set<string>();
+  let disableDuringRead = false;
+  let disableBeforeWrite = false;
+  const room = {
+    id: ROOM_ID,
+    name: 'Tavern',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-11T00:00:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const sampleMessage = {
+    id: MSG_ID,
+    seq: '10',
+    threadRootId: null,
+    replyCount: 0,
+    authorId: SELF_ID,
+    author: { name: 'Owner', kind: 'human' },
+    deleted: false,
+    content: [{ type: 'text', text: 'Welcome to Tavern' }],
+    createdAt: '2026-12-11T00:00:00Z',
+  };
+  const service = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({
+      independentReplies: true,
+      supportsMemberMentionAll: true,
+      supportsMentionAudiences: true,
+      supportsPersonalMentionHistory: true,
+    }),
+    api: (async (route: string) => {
+      if (disableDuringRead) f.ghost.enabled = false;
+      if (route.startsWith('/conversations?')) return [room];
+      if (route.includes('/messages/search?')) return { hits: [{ conversationId: ROOM_ID, conversationName: room.name, message: sampleMessage, context: [] }], nextCursor: null };
+      if (route.includes('/threads?')) return { threads: [{ replyCount: 1, lastReplySeq: '11', lastReplyAt: '2026-12-11T00:01:00Z', root: sampleMessage, latestReply: sampleMessage }], nextBefore: null };
+      if (route.includes('/messages?')) return [sampleMessage];
+      if (route.endsWith(`/messages/${MSG_ID}`)) return sampleMessage;
+      if (route.endsWith('/reactions')) {
+        posted.push({ roomId: ROOM_ID, body: { reaction: true } });
+        return { ok: true };
+      }
+      return [];
+    }) as never,
+    postMessage: async (roomId, body, actorId, guard) => {
+      if (disableBeforeWrite) f.ghost.enabled = false;
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push({ roomId, body, actorId });
+      return { id: '30000000-0000-4000-8000-000000000099', seq: '12' } as never;
+    },
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [sampleMessage] } as never),
+    quoteSnapshot: async () => ({
+      messageId: MSG_ID,
+      authorName: 'Owner',
+      authorKind: 'user',
+      excerpt: 'Welcome',
+      attachmentCount: 0,
+      attachmentName: null,
+      sequence: 10,
+    }),
+    projection: {
+      memberName: m => m.displayName || m.name,
+      shownMessages: msgs => msgs,
+      isAssistant: m => m.kind === 'assistant',
+    },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => service,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      return isPluginHostToolSharedGuestCaller(
+        plugin.caller.pluginId,
+        plugin.callId,
+        {
+          pendingCallSessionIdFor: (id, cid) => (id === 'dashboard' ? (pendingCalls.get(cid) ?? null) : null),
+          pendingCallSessionIdsFor: (id) => (id === 'dashboard' ? [...pendingCalls.values()] : []),
+        },
+        sessionId => guestSessions.has(sessionId),
+      );
+    },
+  });
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer({ groupChat, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const invoke = (tool: string, args: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    handlePluginHostToolRequest('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool, args, ...extra,
+    }, () => true, ports);
+  const approval = f.ghost.approval;
+
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools!.push('groups');
+  f.ghost.approval = { state: 'invalid' };
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+
+  f.ghost.approval = approval;
+  expect(payload(await invoke('list_groups', {}))).toMatchObject({ ok: true, self_actor_id: SELF_ID, total: 1 });
+  expect(payload(await invoke('get_group', {}))).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
+  expect(payload(await invoke('get_group', { group_id: ROOM_ID }))).toMatchObject({ ok: true, group_id: ROOM_ID, name: 'Tavern' });
+  expect(payload(await invoke('search_group_messages', { query: 'Welcome' }))).toMatchObject({ ok: true, server_search: true });
+  expect(payload(await invoke('read_group_messages', { group_id: ROOM_ID }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(payload(await invoke('list_group_threads', { group_id: ROOM_ID }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+
+  expect(payload(await invoke('send_group_message', { group_id: ROOM_ID, text: 'spoof', as_teammate: true }))).toMatchObject({
+    ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+  });
+  expect(payload(await invoke('reply_group_thread', { group_id: ROOM_ID, target_message_id: MSG_ID, text: 'spoof', as_teammate: true }))).toMatchObject({
+    ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+  });
+  expect(posted).toHaveLength(0);
+
+  expect(payload(await invoke('send_group_message', { group_id: ROOM_ID, text: 'hello' }))).toMatchObject({
+    ok: true, group_id: ROOM_ID, author_actor_id: SELF_ID,
+  });
+  expect(payload(await invoke('reply_group_thread', { group_id: ROOM_ID, target_message_id: MSG_ID, text: 'thread reply' }))).toMatchObject({
+    ok: true, group_id: ROOM_ID, thread_root_id: MSG_ID, author_actor_id: SELF_ID,
+  });
+  expect(payload(await invoke('set_group_reaction', { group_id: ROOM_ID, message_id: MSG_ID, emoji: '👍', present: true }))).toMatchObject({
+    ok: true, group_id: ROOM_ID, emoji: '👍', present: true, actor_id: SELF_ID,
+  });
+  expect(posted).toHaveLength(3);
+  expect(posted[0]!.actorId).toBeUndefined();
+
+  expect(code(await invoke('list_groups', {}, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'forged callId' }, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
+
+  pendingCalls.set('guest-call-1', 'guest-session');
+  guestSessions.add('guest-session');
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('list_groups', {}, { callId: 'guest-call-1' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('list_groups', {}, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'guest write' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'guest spoof' }, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
+
+  pendingCalls.set('owner-call-1', 'owner-session');
+  expect(payload(await invoke('list_groups', {}, { callId: 'owner-call-1' }))).toMatchObject({ ok: true, total: 1 });
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  pendingCalls.clear();
+  guestSessions.clear();
+  expect(posted).toHaveLength(3);
+
+  expect(isPluginHostToolSharedGuestCaller('dashboard', 'not-pending', null, () => false)).toBe(true);
+  expect(isPluginHostToolSharedGuestCaller('dashboard', undefined, null, () => true)).toBe(false);
+
+  disableDuringRead = true;
+  const lateRead = await invoke('list_groups', {});
+  expect(code(lateRead)).toBe('PERMISSION_DENIED');
+  expect(JSON.stringify(lateRead)).not.toContain('Tavern');
+  disableDuringRead = false;
+  f.ghost.enabled = true;
+
+  disableBeforeWrite = true;
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'revoked write' }))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(3);
+  disableBeforeWrite = false;
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+
+  f.ghost.enabled = true;
+  f.changeOwner();
+  expect(payload(await invoke('list_groups', {}))).toMatchObject({ ok: true, total: 1 });
 });
 
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {

@@ -10,7 +10,7 @@ import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcp
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
@@ -20,6 +20,7 @@ import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integr
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { isSessionProjectMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.js';
 import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
@@ -258,9 +259,22 @@ export function createHostToolService(options: Options) {
       ...(options.groupChat
         ? {
             groupChat: createGroupChatToolCallbacks(
-              'getService' in options.groupChat
-                ? { ...options.groupChat, withAccountDataAccess }
-                : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess },
+              (() => {
+                const isSharedGuestCaller = (callerSessionId: string | undefined): boolean => {
+                  if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
+                  const plugin = getPluginHostToolCaller();
+                  if (!plugin) return false;
+                  return isPluginHostToolSharedGuestCaller(
+                    plugin.caller.pluginId,
+                    plugin.callId,
+                    options.getPluginPendingCallLookup?.(),
+                    isSharedGuestTurnActive,
+                  );
+                };
+                return 'getService' in options.groupChat
+                  ? { ...options.groupChat, withAccountDataAccess, isSharedGuestCaller }
+                  : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess, isSharedGuestCaller };
+              })(),
             ),
           }
         : {}),

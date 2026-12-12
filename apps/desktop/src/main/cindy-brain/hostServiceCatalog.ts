@@ -13,7 +13,7 @@ const SERVERS: Record<GhostHostToolGroup, string> = {
   history: 'cindy_helper', control: 'cindy_helper', handoff: 'cindy_helper', settings: 'cindy_helper',
   scheduler: 'cindy_scheduler', terminal: 'cindy_helper', files: 'cindy_helper', storage: 'cindy_helper',
   browser: 'cindy_browser', computer: 'cindy_computer', ssh: 'cindy_ssh', docs: 'cindy_docs', discovery: 'cindy_helper', usage: 'cindy_helper',
-  github: 'cindy_helper',
+  github: 'cindy_helper', groups: 'cindy_helper',
 };
 
 export class HostServiceCatalog {

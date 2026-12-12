@@ -114,6 +114,7 @@ export function registerGroupChatTools(
   getSessionContext: () => XdtHelperMcpSessionCtx,
 ): void {
   const caller = () => getSessionContext().sessionId;
+  const isPlugin = () => getSessionContext().hostCaller?.kind === 'plugin';
 
   registry.register({
     name: 'list_groups',
@@ -277,8 +278,11 @@ export function registerGroupChatTools(
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份发送（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份发送）。'),
       idempotency_key: idempotencyKey,
     },
-    handler: async (args) =>
-      toResult(await callbacks.sendMessage({
+    handler: async (args) => {
+      if (isPlugin() && args.as_teammate === true) {
+        return errorPayload('TEAMMATE_IDENTITY_UNAVAILABLE', '插件没有伙伴身份，不能使用 as_teammate=true 以伙伴身份发送群消息。');
+      }
+      return toResult(await callbacks.sendMessage({
         callerSessionId: caller(),
         ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
         text: args.text,
@@ -287,7 +291,8 @@ export function registerGroupChatTools(
         ...(args.mention_all !== undefined ? { mentionAll: args.mention_all } : {}),
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
-      })),
+      }));
+    },
   });
 
   registry.register({
@@ -306,8 +311,11 @@ export function registerGroupChatTools(
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
     },
-    handler: async (args) =>
-      toResult(await callbacks.replyThread({
+    handler: async (args) => {
+      if (isPlugin() && args.as_teammate === true) {
+        return errorPayload('TEAMMATE_IDENTITY_UNAVAILABLE', '插件没有伙伴身份，不能使用 as_teammate=true 以伙伴身份回复群话题。');
+      }
+      return toResult(await callbacks.replyThread({
         callerSessionId: caller(),
         ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
         targetMessageId: args.target_message_id,
@@ -316,7 +324,8 @@ export function registerGroupChatTools(
         ...(args.also_share_to_main !== undefined ? { alsoShareToMain: args.also_share_to_main } : {}),
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
-      })),
+      }));
+    },
   });
 
   registry.register({

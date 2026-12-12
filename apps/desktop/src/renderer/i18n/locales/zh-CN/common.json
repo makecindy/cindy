@@ -10221,6 +10221,8 @@
         "hostTools_usageDetail": "读取当前 Cindy 账号在本机已连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及本机或同账号已授权其他电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置。还可读取有权访问的任务的配额，包括同账号已授权电脑及允许查看配额的分享供应商。",
         "hostTools_github": "GitHub PR 与任务关联",
         "hostTools_githubDetail": "在本机或同一 Cindy 账号下已连接的其他电脑上，读取 GitHub PR 的状态、变化和详情，并查找或管理任务的 PR 关联。",
+        "hostTools_groups": "群聊",
+        "hostTools_groupsDetail": "读取当前 Cindy 账号已加入群聊的列表、成员、消息和话题，并以你的账号身份发送消息、回复话题及添加或移除表情回应。不能冒充伙伴身份发言。",
         "hostTools_settings": "应用设置",
         "hostTools_settingsDetail": "通过 Cindy 的设置工具读取和修改应用配置；不返回密钥，不代替你完成保密输入。",
         "hostTools_scheduler": "自动化管理",

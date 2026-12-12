@@ -10268,6 +10268,8 @@
         "hostTools_usageDetail": "Membaca identitas akun, paket, jendela kuota, dan waktu pembaruan langganan Claude dan Codex yang terhubung ke akun Cindy-mu di komputer ini. Tidak bisa membaca email, kredensial, berkas, atau data komputer lain, dan tidak bisa mengubah akun",
         "hostTools_github": "PR GitHub dan kaitan dengan Tugas",
         "hostTools_githubDetail": "Di komputer ini atau komputer lain yang terhubung ke akun Cindy yang sama, baca status, perubahan, dan detail pull request GitHub, serta temukan atau kelola tautan antara pull request dan Tugas.",
+        "hostTools_groups": "Obrolan grup",
+        "hostTools_groupsDetail": "Membaca daftar obrolan grup yang diikuti akun Cindy Anda, anggota, pesan, dan thread, serta mengirim pesan, membalas di thread, dan menambah atau menghapus reaksi atas nama akun Anda. Tidak dapat mengirim pesan atas nama Rekan.",
         "hostTools_settings": "Pengaturan aplikasi",
         "hostTools_settingsDetail": "Memakai alat pengaturan Cindy untuk membaca dan mengubah konfigurasi aplikasi; kunci tidak dikembalikan dan masukan rahasia tetap kamu yang mengisi.",
         "hostTools_scheduler": "Manajemen otomatisasi",

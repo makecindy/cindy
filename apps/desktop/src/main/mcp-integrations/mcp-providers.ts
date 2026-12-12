@@ -35,7 +35,8 @@ import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageSer
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallLookup, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
+import { isPluginHostToolSharedGuestCaller } from '../cindy-brain/hostToolSlot.js';
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 import { isOfficialSlackPluginActiveForWorkdir } from '../cindy-brain/ghostTrustedPublicSlackTarget.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
@@ -1406,6 +1407,17 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+        isSharedGuestCaller: callerSessionId => {
+          if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
+          const plugin = getPluginHostToolCaller();
+          if (!plugin) return false;
+          return isPluginHostToolSharedGuestCaller(
+            plugin.caller.pluginId,
+            plugin.callId,
+            getPendingGhostCallLookup(),
+            isSharedGuestTurnActive,
+          );
+        },
       }),
       authorizeSkillLearning: async (request, context) => {
         if (!isCindyLearnSkillEnabled()) {

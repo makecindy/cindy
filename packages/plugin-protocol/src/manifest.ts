@@ -156,7 +156,7 @@ export interface GhostCardNeeds {
   externalLinks?: boolean;
 }
 
-export const GHOST_HOST_TOOL_GROUPS = ['history', 'control', 'handoff', 'settings', 'scheduler', 'terminal', 'files', 'storage', 'browser', 'computer', 'ssh', 'docs', 'discovery', 'usage', 'github'] as const;
+export const GHOST_HOST_TOOL_GROUPS = ['history', 'control', 'handoff', 'settings', 'scheduler', 'terminal', 'files', 'storage', 'browser', 'computer', 'ssh', 'docs', 'discovery', 'usage', 'github', 'groups'] as const;
 export type GhostHostToolGroup = (typeof GHOST_HOST_TOOL_GROUPS)[number];
 
 export function declaredGhostHostToolGroups(manifest: { agent?: { hostTools?: unknown } }): GhostHostToolGroup[] {

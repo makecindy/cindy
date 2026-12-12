@@ -20,9 +20,23 @@ export interface GroupChatToolCallbackDeps {
   ): Promise<T>;
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
+  isSharedGuestCaller?(callerSessionId: string | undefined): boolean;
+}
+
+class SharedGuestGroupAccessDeniedError extends Error {
+  constructor() {
+    super('共享访客无权访问宿主账号的群聊。');
+  }
 }
 
 function mapAccessError(error: unknown): GroupToolOutcome {
+  if (error instanceof SharedGuestGroupAccessDeniedError) {
+    return {
+      ok: false,
+      errorCode: 'PERMISSION_DENIED',
+      message: error.message,
+    };
+  }
   if (error instanceof GroupToolDenial) {
     return {
       ok: false,
@@ -144,7 +158,14 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
     includeCallerBotId = false,
   ): Promise<GroupToolOutcome> {
     try {
+      const assertNotSharedGuest = () => {
+        if (deps.isSharedGuestCaller?.(callerSessionId)) {
+          throw new SharedGuestGroupAccessDeniedError();
+        }
+      };
+      assertNotSharedGuest();
       return await deps.withAccountDataAccess(callerSessionId, async assertAccountCurrent => {
+        assertNotSharedGuest();
         if (isWrite) await assertTaskActionCurrent();
         const service = deps.getService();
         if (!service) {
@@ -156,14 +177,17 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         const caller = await resolveCallerAccess(callerSessionId, service, includeCallerBotId);
         const beforeWrite = async () => {
+          assertNotSharedGuest();
           await assertTaskActionCurrent();
           caller.assertGrantsCurrent();
           await assertAccountCurrent();
         };
+        assertNotSharedGuest();
         caller.assertGrantsCurrent();
         await assertAccountCurrent();
         const outcome = await run(service, caller.defaultGroupId, beforeWrite, caller.callerBotId);
         if (!isWrite) {
+          assertNotSharedGuest();
           caller.assertGrantsCurrent();
           await assertAccountCurrent();
         }
@@ -200,7 +224,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
 
     sendMessage: ({ callerSessionId, asTeammate, ...rest }) =>
       execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
-        if (asTeammate && !callerBotId) {
+        if (asTeammate && (!callerSessionId || !callerBotId)) {
           return Promise.resolve({
             ok: false,
             errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
@@ -217,7 +241,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
 
     replyThread: ({ callerSessionId, asTeammate, ...rest }) =>
       execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
-        if (asTeammate && !callerBotId) {
+        if (asTeammate && (!callerSessionId || !callerBotId)) {
           return Promise.resolve({
             ok: false,
             errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
