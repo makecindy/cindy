@@ -48,6 +48,7 @@ export interface ModelGroupCandidateFacts {
   providerType?: string | null;
   payAsYouGo?: boolean;
   credits?: true;
+  soleSubscriptionAccount?: true;
   running?: number;
   effort?: string;
   fastMode?: true | 'ultrafast';
@@ -56,6 +57,7 @@ export interface ModelGroupCandidateFacts {
 export interface ModelGroupPick {
   index: number | null;
   trace: ModelGroupTraceEntry[];
+  creditsExcludedIndices?: number[];
   image?: 'applied' | 'fallback';
   weightStep?: RouteWeightStep;
 }
@@ -112,6 +114,7 @@ const AUTO_KEEP_QUOTA_GAP = 0.25;
 const KEEP_HEADROOM_GAP = 20;
 
 interface AutoRowInput {
+  preservesContext: boolean;
   candidate: ModelGroupRoute['candidates'][number];
   index: number;
   key: string;
@@ -158,7 +161,10 @@ function pickWithinTier<T extends AutoRowInput>(
     const byUrgency = [...band].sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency! || a.row.index - b.row.index)[0];
     if (options.keepKey) {
       const kept = band.find((item) => item.row === keep);
-      return { picked: (kept ?? byUrgency).row, why: 'expiring' };
+      const nearby = band
+        .filter(item => item.row.preservesContext && item.row.running <= byUrgency.row.running)
+        .sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency!)[0];
+      return { picked: (kept ?? nearby ?? byUrgency).row, why: 'expiring' };
     }
     const minRunning = Math.min(...band.map((item) => item.row.running));
     const idleBand = band.filter((item) => item.row.running === minRunning);
@@ -200,7 +206,10 @@ function pickWithinTier<T extends AutoRowInput>(
   if (options.keepKey) {
     const best = scored.reduce((top, item) => item.quotaScore > top.quotaScore ? item : top);
     const kept = scored.find((item) => item.row === keep);
-    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : best;
+    const nearby = scored.filter(item => item.row.preservesContext && item.row.running <= best.row.running
+      && best.quotaScore - item.quotaScore <= AUTO_SOFT_ROTATE_GAP)
+      .sort((a, b) => b.quotaScore - a.quotaScore)[0];
+    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : nearby ?? best;
     return { picked: winner.row, why: winner.effectiveUrgency === null ? 'autoBalance' : 'expiring' };
   }
 
@@ -311,6 +320,7 @@ export function pickModelGroupCandidate(
     now: number;
     lastPickedKey?: string | null;
     lastPickedRowKey?: string | null;
+    preservesContext?: (candidate: ModelGroupRoute['candidates'][number]) => boolean;
     needsImage?: boolean;
     weightCounters?: ReadonlyMap<string, number>;
     usageProfile?: AutoUsageProfileSnapshot | null;
@@ -337,6 +347,7 @@ export function pickModelGroupCandidate(
     const outerTier = (candidate.via ?? candidate).tier ?? DEFAULT_MODEL_GROUP_TIER;
     return {
       candidate, index, key: modelGroupCandidateKey(candidate),
+      preservesContext: options.preservesContext?.(candidate) ?? false,
       noVision: anyVision && fact?.acceptsImage !== true,
       usable: !candidate.off && fact?.available === true && !(anyVision && fact?.acceptsImage !== true),
       limited: fact?.inner ? fact.inner.limited : state?.limited ?? false,
@@ -349,7 +360,8 @@ export function pickModelGroupCandidate(
       group: candidate.via?.key ?? null,
       innerHeadroom: innerUsesHeadroom ? remaining : null,
       payAsYouGo,
-      credits: fact?.credits === true,
+      credits: fact?.credits === true && candidate.allowCredits === true,
+      creditsExcluded: fact?.credits === true && candidate.allowCredits !== true,
       innerTier,
       outerTier,
       tier: outerTier,
@@ -452,16 +464,22 @@ export function pickModelGroupCandidate(
   let picked: Row | null = null;
   let why: ModelGroupTraceWhy = 'only';
   let weightStep: RouteWeightStep | undefined;
+  let creditsExcludedIndices: number[] | undefined;
   const credited = ready.length === 0 ? usable.filter((row) => row.limited && row.credits) : [];
   if (ready.length > 0) {
     ({ picked, why, weightStep } = pickAmong(ready));
   } else if (credited.length > 0) {
     ({ picked, weightStep } = pickAmong(credited));
     why = 'creditsFallback';
-  } else if (usable.length > 0) {
-    picked = usable.reduce((best, row) =>
-      (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
-    why = usable.length === 1 ? 'only' : 'soonest';
+  } else {
+    const recovering = usable.filter((row) => !row.creditsExcluded);
+    if (recovering.length > 0) {
+      picked = recovering.reduce((best, row) =>
+        (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
+      why = usable.length === 1 ? 'only' : 'soonest';
+    } else if (usable.length > 0) {
+      creditsExcludedIndices = usable.map((row) => row.index);
+    }
   }
 
   if (picked?.group && why === 'only' && (groupSize.get(picked.group) ?? 0) > 1) why = innerWhy.get(picked.group) ?? why;
@@ -530,6 +548,7 @@ export function pickModelGroupCandidate(
   return {
     index: picked?.index ?? null,
     trace,
+    ...(creditsExcludedIndices ? { creditsExcludedIndices } : {}),
     ...(options.needsImage ? { image: anyVision ? 'applied' as const : 'fallback' as const } : {}),
     ...(weightStep ? { weightStep } : {}),
   };

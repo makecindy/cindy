@@ -871,6 +871,89 @@ describe('createChannelModelGroupOverloadFallback', () => {
     }
   });
 
+  it('switches to a different model immediately on provider safety refusal when Smart Routing auto-switch is enabled', () => {
+    const refusal = {
+      reason: 'provider-safety-refusal',
+      message: 'This content was flagged for possible cybersecurity risk.',
+    };
+    expect(isPreDispatchFallbackCandidateError(refusal)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      allowBotFallback: false,
+      excludeCurrentModel: true,
+      fallbackReason: 'provider_safety_refusal',
+      forceContinuation: false,
+    });
+  });
+
+  it.each([false, true])('rebuilds Antigravity after a stale model catalog once without switching sources (model group: %s)', (modelGroupAutoSwitch) => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const staleCatalog = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(staleCatalog).errorStatus).toBeUndefined();
+    expect(requiresAcpTransientRuntimeRebuild(staleCatalog)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...staleCatalog, providerId: 'acp-plugin:grok-acp:grok' })).toBe(false);
+
+    const baseInput = {
+      errorData: staleCatalog,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch,
+      botFallback: true,
+      random: () => 0.5,
+    };
+
+    const unbind = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(staleCatalog)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasOutput: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 1,
+        hasRecoverableSessionContext: true,
+        maxSameSourceAttempts: 4,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: false,
+      })).toEqual({ action: 'stop' });
+    } finally {
+      unbind();
+    }
+  });
+
   it('retries upstream-server-error on the same source twice before switching model group in IM channels', () => {
     const errorData = {
       reason: 'upstream-server-error',

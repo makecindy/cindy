@@ -9,6 +9,7 @@ const REPO_ROOT = fileURLToPath(new URL('../../../../../../', import.meta.url));
 
 const REGISTRY: Record<string, string> = {
   'maker-ipc/orcaWorkerCreationService.ts': '创建闸：上限判定与容量快照的唯一落点',
+  'maker-ipc/collaborationSettingsCore.ts': '持锁写入协作设置时校验软硬上限的取值与大小关系',
   'maker-ipc/register.ts': '接线中心：把设置值投影给界面（key 白名单与两条大小关系校验，逐行白名单见下）',
   'maker-host/collaboration-settings-store.ts': '桌面设置检查器校验协作字段类型',
   'maker-host/collaborationSettingsCore.ts': '按共同的默认值和上下界读取已保存的协作设置',

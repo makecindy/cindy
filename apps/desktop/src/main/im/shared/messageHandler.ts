@@ -410,19 +410,33 @@ export function createMessageHandler(
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
-      const channelToolScope: ChannelToolScope | undefined =
-        adapter.channelToolScopeFor?.(event) ??
-        (isLaneTurnScopeChannel(channel) && turnRunner.companionBotIdFor?.(event.contextId)
+      const isCompanionTurn = Boolean(turnRunner.companionBotIdFor?.(event.contextId));
+      const fallbackRequesterIsOwner = turnPermissionPolicy?.autoReviewContext
+        ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
+        : event.speaker?.isOwner === true;
+      const fallbackChatId = event.chatId?.trim() || event.senderId?.trim() || '';
+      const channelToolScope: ChannelToolScope | undefined = adapter.channelToolScopeFor
+        ? adapter.channelToolScopeFor(event)
+        : isLaneTurnScopeChannel(channel) && fallbackChatId
           ? {
               channel,
               botId: event.contextId,
               laneUserId: event.senderId,
-              chatId: event.chatId?.trim() || event.senderId,
+              chatId: fallbackChatId,
               chatKind: channelNoteSource?.chatKind ?? (event.speaker ? 'group' : 'direct'),
-              requesterIsOwner,
-              companion: true,
+              requesterIsOwner: fallbackRequesterIsOwner,
+              companion: isCompanionTurn,
+              assertCurrent: () => {
+                event.assertCurrent?.();
+                if (event.delivery?.isCancelled?.() === true) {
+                  throw new Error('IM_INPUT_CANCELLED');
+                }
+                if (Boolean(turnRunner.companionBotIdFor?.(event.contextId)) !== isCompanionTurn) {
+                  throw new Error('IM_SCOPE_COMPANION_CHANGED');
+                }
+              },
             }
-          : undefined);
+          : undefined;
       const fallbackReplyPrefix = !adapter.prepareAgentTurnText && event.replyContext
         ? buildImReplyContextBlock(event.replyContext, event.text)
         : '';

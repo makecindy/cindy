@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/2908dccf059b1a0ac7166bcdec576a9bc9282cfd5c0aaab11dc9750d70e27cfc",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/4afc4b56165c001d681807db2f5f895f9076a95d1ae2f7b19b658f30df8c46eb",
   "creationInfo": {
-    "created": "2026-12-11T01:05:57Z",
+    "created": "2026-12-11T22:37:00Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -223,8 +223,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-c1ceca2f2838f34b",
-      "versionInfo": "1.9.0",
+      "SPDXID": "SPDXRef-Package-9d266d022875106a",
+      "versionInfo": "1.9.1",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -1883,6 +1883,40 @@
       ]
     },
     {
+      "name": "@koromix/koffi-darwin-arm64",
+      "SPDXID": "SPDXRef-Package-17708ba50e489872",
+      "versionInfo": "3.5.0",
+      "downloadLocation": "https://github.com/Koromix/koffi",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40koromix/koffi-darwin-arm64@3.5.0"
+        }
+      ]
+    },
+    {
+      "name": "@koromix/koffi-darwin-x64",
+      "SPDXID": "SPDXRef-Package-410b22a7d296edff",
+      "versionInfo": "3.5.0",
+      "downloadLocation": "https://github.com/Koromix/koffi",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40koromix/koffi-darwin-x64@3.5.0"
+        }
+      ]
+    },
+    {
       "name": "@larksuiteoapi/node-sdk",
       "SPDXID": "SPDXRef-Package-7e3fcafc5e51c0ff",
       "versionInfo": "1.71.1",
@@ -2343,8 +2377,8 @@
     },
     {
       "name": "@napi-rs/canvas",
-      "SPDXID": "SPDXRef-Package-dee8902d5acaddd6",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-d65a8e6230b2cbe6",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2354,14 +2388,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas@1.2.1"
         }
       ]
     },
     {
       "name": "@napi-rs/canvas-darwin-arm64",
-      "SPDXID": "SPDXRef-Package-fa2bcd8090d745ab",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-87642e84e7788d2e",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2371,14 +2405,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-arm64@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-arm64@1.2.1"
         }
       ]
     },
     {
       "name": "@napi-rs/canvas-darwin-x64",
-      "SPDXID": "SPDXRef-Package-39978a015654477b",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-e595cef74253cc5b",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2388,7 +2422,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-x64@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-x64@1.2.1"
         }
       ]
     },
@@ -10281,6 +10315,23 @@
       ]
     },
     {
+      "name": "koffi",
+      "SPDXID": "SPDXRef-Package-5af1470f83fc2805",
+      "versionInfo": "3.5.0",
+      "downloadLocation": "https://github.com/Koromix/koffi",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/koffi@3.5.0"
+        }
+      ]
+    },
+    {
       "name": "layout-base",
       "SPDXID": "SPDXRef-Package-effcbf26318db2fd",
       "versionInfo": "1.0.2",
@@ -12934,8 +12985,8 @@
     },
     {
       "name": "pdfjs-dist",
-      "SPDXID": "SPDXRef-Package-055ffab7d4480e98",
-      "versionInfo": "5.7.284",
+      "SPDXID": "SPDXRef-Package-140a0785e9e4d248",
+      "versionInfo": "6.5.438",
       "downloadLocation": "https://github.com/mozilla/pdf.js",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -12945,7 +12996,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/pdfjs-dist@5.7.284"
+          "referenceLocator": "pkg:npm/pdfjs-dist@6.5.438"
         }
       ]
     },
@@ -15194,6 +15245,40 @@
       ]
     },
     {
+      "name": "tldts",
+      "SPDXID": "SPDXRef-Package-7e33590445e3b581",
+      "versionInfo": "6.1.86",
+      "downloadLocation": "https://github.com/remusao/tldts",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/tldts@6.1.86"
+        }
+      ]
+    },
+    {
+      "name": "tldts-core",
+      "SPDXID": "SPDXRef-Package-6d2598709888bd72",
+      "versionInfo": "6.1.86",
+      "downloadLocation": "https://github.com/remusao/tldts",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/tldts-core@6.1.86"
+        }
+      ]
+    },
+    {
       "name": "tmp",
       "SPDXID": "SPDXRef-Package-b335f2d01d3ed9cf",
       "versionInfo": "0.2.7",
@@ -16476,7 +16561,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c1ceca2f2838f34b"
+      "relatedSpdxElement": "SPDXRef-Package-9d266d022875106a"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -16981,6 +17066,16 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-17708ba50e489872"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-410b22a7d296edff"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-7e3fcafc5e51c0ff"
     },
     {
@@ -17116,17 +17211,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-dee8902d5acaddd6"
+      "relatedSpdxElement": "SPDXRef-Package-d65a8e6230b2cbe6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fa2bcd8090d745ab"
+      "relatedSpdxElement": "SPDXRef-Package-87642e84e7788d2e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-39978a015654477b"
+      "relatedSpdxElement": "SPDXRef-Package-e595cef74253cc5b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19451,6 +19546,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5af1470f83fc2805"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-effcbf26318db2fd"
     },
     {
@@ -20231,7 +20331,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-055ffab7d4480e98"
+      "relatedSpdxElement": "SPDXRef-Package-140a0785e9e4d248"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20892,6 +20992,16 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-77af2120b7718f8b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-7e33590445e3b581"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-6d2598709888bd72"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

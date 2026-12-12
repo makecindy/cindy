@@ -48,6 +48,9 @@ function harness(
     deviceId:'device',deviceIdRef:{current:'device'},sessionAgentKind:'codex',sessionAgentSwitchSupported:true,
     writeSessionAgentSwitchIntent,
     setModelSheetAgentKind, setComposerModel,sessionId:'session',
+    noteSafetyRefusalModelSwitched: vi.fn(),
+    safetySwitchInFlightCountRef: { current: 0 },
+    setSafetySwitchSettledSeq: vi.fn(),
     runControlAction:async(action:()=>Promise<boolean>,patch:any)=>{const ok=await action();if(ok)state.intent=patch.agentSwitchIntent;return ok;},
     ...overrides,
   };

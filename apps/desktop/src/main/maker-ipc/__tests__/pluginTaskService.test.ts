@@ -2916,6 +2916,7 @@ it.each([
     const route = { type: 'route' as const, id: 'new-route' };
     await store.write(task.taskId, { kind: 'route', selection: { type: 'route', id: 'old-route' }, options: {} });
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => { throw new Error('No route runtime needed for binding'); },
       routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
       isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
@@ -2944,6 +2945,7 @@ it.each([
         t: (key: string) => key, modelGroupsTaskDeviceId: undefined, hasPendingAgentSendDispatch: () => false,
         beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
         resolveModelGroup: async () => result, setDetachedBindingKey: () => {},
+        noteSafetyRefusalModelSwitched: vi.fn(),
         toast: { success: () => {}, warning: () => {} }, pluginEngineSwitchSelectRef: { current: writeModel },
         isPluginEngineEffort: () => true, uiLocale: 'en', modelGroupSwitchLocationName: (id: string) => id,
         modelGroupSwitchFailedText: () => 'failed', modelGroupSwitchUnavailableText: () => 'unavailable',
