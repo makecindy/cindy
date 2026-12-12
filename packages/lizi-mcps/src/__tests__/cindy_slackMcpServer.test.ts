@@ -464,7 +464,7 @@ describe('Slack personal file delivery', () => {
     const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
     setSessionPathAuthorizer(async () => {
       renameSync(approved, path.join(outside, 'approved-old'));
-      symlinkSync(other, approved);
+      symlinkSync(other, approved, process.platform === 'win32' ? 'junction' : 'dir');
       return { allowed: true, isCurrent: () => true };
     });
     const upstream: string[] = [];
