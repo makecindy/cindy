@@ -53,11 +53,23 @@ export function createSwipeRowRegistry(): SwipeRowRegistry {
 }
 
 export interface LatestWriteGuard {
-  begin(key: string, fields: readonly string[], observeFields?: readonly string[]): { isLatest(): boolean };
+  begin(
+    key: string,
+    fields: readonly string[],
+    observeFields?: readonly string[],
+  ): { isLatest(): boolean; markSettled(): void };
+  advanceSnapshotFences(key: string, fields: readonly string[]): void;
+  captureSnapshot(key: string, fields: readonly string[]): { staleFields(): string[] };
 }
 
 export function createLatestWriteGuard(): LatestWriteGuard {
   const seqs = new Map<string, number>();
+  const snapshotFences = new Map<string, number>();
+  const bumpSnapshotFences = (slots: readonly string[]) => {
+    for (const slot of slots) {
+      snapshotFences.set(slot, (snapshotFences.get(slot) ?? 0) + 1);
+    }
+  };
   return {
     begin(key, fields, observeFields = []) {
       const mine = fields.map((field) => {
@@ -66,12 +78,34 @@ export function createLatestWriteGuard(): LatestWriteGuard {
         seqs.set(slot, seq);
         return [slot, seq] as const;
       });
+      const mineSlots = mine.map(([slot]) => slot);
+      bumpSnapshotFences(mineSlots);
       const observed = observeFields.map((field) => {
         const slot = `${key} ${field}`;
         return [slot, seqs.get(slot)] as const;
       });
+      let settled = false;
       return {
         isLatest: () => [...mine, ...observed].every(([slot, seq]) => seqs.get(slot) === seq),
+        markSettled: () => {
+          if (settled) return;
+          settled = true;
+          bumpSnapshotFences(mineSlots);
+        },
+      };
+    },
+    advanceSnapshotFences(key, fields) {
+      bumpSnapshotFences(fields.map((field) => `${key} ${field}`));
+    },
+    captureSnapshot(key, fields) {
+      const captured = fields.map((field) => {
+        const slot = `${key} ${field}`;
+        return [field, slot, snapshotFences.get(slot)] as const;
+      });
+      return {
+        staleFields: () => captured
+          .filter(([, slot, seq]) => snapshotFences.get(slot) !== seq)
+          .map(([field]) => field),
       };
     },
   };

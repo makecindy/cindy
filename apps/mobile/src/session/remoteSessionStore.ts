@@ -3865,17 +3865,26 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  upsertDeviceSession(deviceId: string, deviceName: string, rawSession: RemoteSession): void {
+  upsertDeviceSession(
+    deviceId: string,
+    deviceName: string,
+    rawSession: RemoteSession,
+    options?: { preserveFields?: readonly string[] },
+  ): void {
     const shard = shards.get(deviceId);
     const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, shard?.deviceName);
     let stamped = stamp(rawSession, deviceId, resolvedDeviceName);
     const existing = shard?.sessions.find((s) => s.id === rawSession.id);
     const pendingFields = sessionPendingWrites.pendingFields(rawSession.id);
-    if (pendingFields.length > 0) {
+    const preserveFields = options?.preserveFields ?? [];
+    if (pendingFields.length > 0 || preserveFields.length > 0) {
       if (!existing) {
         if (pendingFields.includes('status')) return;
       } else {
         const overlay: Record<string, unknown> = {};
+        for (const field of preserveFields) {
+          overlay[field] = (existing as unknown as Record<string, unknown>)[field];
+        }
         for (const field of pendingFields) {
           const localValue = (existing as unknown as Record<string, unknown>)[field];
           overlay[field] = localValue;
@@ -4855,6 +4864,10 @@ export const remoteSessionStore = {
     return readDeviceSessionListMutationEpoch(deviceId);
   },
 
+  noteLocalSessionMutation(deviceId: string): void {
+    bumpDeviceSessionListMutationEpoch(deviceId);
+  },
+
   isDeviceSessionListMutationEpochCurrent(deviceId: string, epoch: number): boolean {
     return readDeviceSessionListMutationEpoch(deviceId) === epoch;
   },
@@ -5169,16 +5182,17 @@ export const remoteSessionStore = {
         if (!localRow || sessionPatchAffectsListMembership(patch)) {
           bumpDeviceSessionListMembershipEpoch(deviceId);
         }
+        const expandedPatch = Object.prototype.hasOwnProperty.call(patch, 'agentSwitchIntent')
+          ? { ...patch, ...sessionAgentSwitchIntentPatch(patch.agentSwitchIntent) }
+          : patch;
         const filtered = sessionPendingWrites.filterPatch(
           sessionId,
-          patch,
+          expandedPatch,
           localRow as unknown as Record<string, unknown> | undefined,
         );
         if (Object.keys(filtered).length > 0) {
-          const split = Object.prototype.hasOwnProperty.call(filtered, 'agentSwitchIntent')
-            ? { ...filtered, ...sessionAgentSwitchIntentPatch(filtered.agentSwitchIntent) }
-            : filtered;
-          this.applySessionPatch(deviceId, sessionId, split as Partial<RemoteSession>);
+          sessionMetaWriteGuard.advanceSnapshotFences(sessionId, Object.keys(filtered));
+          this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
         }
       }
       return;
