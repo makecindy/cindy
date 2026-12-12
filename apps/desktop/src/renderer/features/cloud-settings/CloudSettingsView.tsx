@@ -200,7 +200,7 @@ export function CloudSettingsPanel({
   const [loadedTab, setLoadedTab] = useState<string>();
   const imDisplays = useCloudImDisplays(
     deviceId,
-    online && !trial && tab === 'im-bot' && loadedTab === tab && !loading,
+    online && !trial && tab === 'im-bot' && loadedTab === tab,
     states,
   );
   const [result, setResult] = useState<string>();
@@ -832,6 +832,7 @@ export function CloudSettingsPanel({
                           >
                             <NativeCloudSections
                               tab={group}
+                              active={tab === group}
                               deviceId={deviceId}
                               name={name}
                               states={statesOf(group)}

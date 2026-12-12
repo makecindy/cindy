@@ -749,15 +749,17 @@ import {
   AT_RESOURCE_QUERY_DEBOUNCE_MS,
   buildComposerPaletteCacheKey,
   readAtResourceScanCache,
-  readSlashCommandCache,
+  readSlashCommandCacheEntry,
   writeAtResourceScanCache,
   writeSlashCommandCache,
 } from '@/session/composerPaletteCache';
 import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
+  fetchAgentCapabilities,
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
+  isAgentCapabilitiesFresh,
   isAgentCapabilitiesGenerationCurrent,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
@@ -1974,7 +1976,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setCodexResetBusy(false);
     setCodexResetRetryKey(null);
   }, [sessionId]);
-  const [hostCapabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(null);
+  const initialCapabilityAgentKind = currentSession ? agentKindForSession(currentSession) : null;
+  const [hostCapabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(() => (
+    deviceId && initialCapabilityAgentKind
+      ? getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, initialCapabilityAgentKind))
+      : null
+  ));
   const pluginEngineTask = isPluginEngineSessionKind(currentSession?.agentKind);
   const pluginEngineSwitchIntent = currentSession?.pluginEngineSwitchIntent ?? null;
   const currentPluginEngineIsRemote = !!currentSession?.agentDeviceId && currentSession.agentDeviceId !== deviceId;
@@ -3751,15 +3758,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (cachedCapabilities) {
       setCapabilities(cachedCapabilities);
       setCapabilitiesLoading(false);
+      if (capabilitiesRefreshNonce === 0 && isAgentCapabilitiesFresh(capabilitiesCacheKey)) {
+        setCapabilitiesError(null);
+        return () => {
+          cancelled = true;
+          unsubscribe();
+        };
+      }
     } else {
       setCapabilities(null);
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void withTransientRemoteRetry(async () => {
+    void fetchAgentCapabilities(deviceId, currentAgentKind, () => withTransientRemoteRetry(async () => {
       await openLink(deviceId);
       return maker.getCapabilities(currentAgentKind);
-    })
+    }))
       .then((result) => {
         if (capabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
@@ -3838,15 +3852,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (cached) {
       setAlternateCapabilities(cached);
       setAlternateCapabilitiesLoading(false);
+      if (capabilitiesRefreshNonce === 0 && isAgentCapabilitiesFresh(cacheKey)) {
+        setAlternateCapabilitiesError(null);
+        return () => {
+          cancelled = true;
+          unsubscribe();
+        };
+      }
     } else {
       setAlternateCapabilities(null);
       setAlternateCapabilitiesLoading(true);
     }
     setAlternateCapabilitiesError(null);
-    void withTransientRemoteRetry(async () => {
+    void fetchAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, () => withTransientRemoteRetry(async () => {
       await openLink(modelCapabilitiesDeviceId);
       return loadComposerAgentCapabilities(targetAgentKind);
-    })
+    }))
       .then((result) => {
         if (alternateCapabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
@@ -3910,7 +3931,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return () => {
       cancelled = true;
     };
-  }, [connectionEpoch, creationBlocksReads, deviceId, lastSyncedAt, maker, openLink, sessionAgentSwitchSupported, sessionId]);
+  }, [connectionEpoch, creationBlocksReads, deviceId, maker, openLink, sessionAgentSwitchSupported, sessionId]);
 
   const syncSession = useCallback(async (syncRun: RemoteSyncRun) => {
     const snapshotStartedAt = Date.now();
@@ -12735,8 +12756,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 catalogDeviceLabel: controlledComputerName || null,
                 agents: forkPickerAgents,
                 loadCapabilities: async (agent) => {
-                  const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
+                  const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agent) : null;
+                  const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
+                  if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
+                  const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
+                  const raw = deviceId
+                    ? await fetchAgentCapabilities(deviceId, agent, async () => {
+                        await openLink(deviceId);
+                        return maker.getCapabilities(agent);
+                      })
+                    : await maker.getCapabilities(agent);
+                  const result = normalizeMobileAgentCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
+                  if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
                   return result;
                 },
                 onSelect: async (config, source) => {
@@ -12875,8 +12907,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               catalogDeviceLabel: controlledComputerName || null,
               agents: forkPickerAgents,
               loadCapabilities: async agent => {
-                const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
+                const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agent) : null;
+                const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
+                if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
+                const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
+                const raw = deviceId
+                  ? await fetchAgentCapabilities(deviceId, agent, async () => {
+                      await openLink(deviceId);
+                      return maker.getCapabilities(agent);
+                    })
+                  : await maker.getCapabilities(agent);
+                const result = normalizeMobileAgentCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
+                if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
                 return result;
               },
               onSelect: async (config, source) => forkRecovery.pick({
@@ -12918,8 +12961,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               agents: sessionPickerAgents,
               loadCapabilities: async (agent) => {
                 const targetDeviceId = modelCapabilitiesDeviceId;
+                const cacheKey = targetDeviceId ? buildAgentCapabilitiesCacheKey(targetDeviceId, agent) : null;
+                const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
+                if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
                 const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-                const raw = await loadComposerAgentCapabilities(agent);
+                const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
+                  await openLink(targetDeviceId);
+                  return loadComposerAgentCapabilities(agent);
+                });
                 const result = normalizeMobileAgentCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
                 commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
@@ -13002,6 +13051,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               scope: JSON.stringify([auth.user?.id, collabWorkerDeviceId, 'orca-worker']),
               agents: collab.workerForm.pickerAgents,
               loadCapabilities: async (agent) => {
+                const targetDeviceId = collabWorkerDeviceId;
+                if (targetDeviceId) {
+                  const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
+                  const cached = getCachedAgentCapabilities(cacheKey);
+                  if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
+                  const generation = getAgentCapabilitiesGeneration(targetDeviceId);
+                  const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
+                    await openLink(targetDeviceId);
+                    return collab.workerForm.maker.getCapabilities(agent);
+                  });
+                  const result = normalizeMobileAgentCapabilities(raw);
+                  if (!result) throw new Error('Capabilities unavailable');
+                  commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
+                  return result;
+                }
                 const result = normalizeMobileAgentCapabilities(await collab.workerForm.maker.getCapabilities(agent));
                 if (!result) throw new Error('Capabilities unavailable');
                 return result;
@@ -14590,7 +14654,14 @@ function SessionComposerPalette({
     [atResources, canUseComposer, composerTrigger],
   );
 
+  const slashSessionId = currentSession?.id ?? null;
+  const slashSessionAgentKind = currentSession?.agentKind ?? null;
+  const slashSessionAgentDeviceId = currentSession?.agentDeviceId ?? null;
+  const slashSessionWorkingDir = currentSession?.workingDir ?? '';
+  const currentSessionForSlashRef = useRef(currentSession);
+  currentSessionForSlashRef.current = currentSession;
   useEffect(() => {
+    const currentSession = currentSessionForSlashRef.current;
     if (!canUseRemoteSessionControls || composerTrigger.kind !== 'slash' || !currentSession || !deviceId) {
       slashLoadSeqRef.current += 1;
       setSlashCommands([]);
@@ -14609,10 +14680,15 @@ function SessionComposerPalette({
       currentSession.workingDir ?? '',
       currentSession.id,
     );
-    const cachedCommands = readSlashCommandCache(paletteCacheKey);
+    const cachedEntry = readSlashCommandCacheEntry(paletteCacheKey);
+    const cachedCommands = cachedEntry?.commands ?? null;
     if (cachedCommands) {
       setSlashCommands([...cachedCommands]);
       setSlashPaletteLoading(false);
+      if (cachedEntry?.fresh) {
+        setSlashPaletteError(null);
+        return;
+      }
     } else {
       setSlashPaletteLoading(true);
     }
@@ -14658,7 +14734,7 @@ function SessionComposerPalette({
             : null;
         if (!partialError) {
           setSlashCommands(merged);
-          writeSlashCommandCache(paletteCacheKey, merged.filter((c) => c.kind !== 'desktop'));
+          writeSlashCommandCache(paletteCacheKey, merged);
           setSlashPaletteError(null);
         } else if (!cachedCommands) {
           setSlashCommands(merged);
@@ -14676,7 +14752,7 @@ function SessionComposerPalette({
         if (slashLoadSeqRef.current === seq) setSlashPaletteLoading(false);
       });
     return () => { slashLoadSeqRef.current += 1; };
-  }, [canUseRemoteSessionControls, composerTrigger.kind, currentSession, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
+  }, [canUseRemoteSessionControls, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionAgentDeviceId, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
 
   useEffect(() => {
     if (!canUseRemoteSessionControls || composerTrigger.kind !== 'at' || !currentSession?.workingDir || !deviceId) {

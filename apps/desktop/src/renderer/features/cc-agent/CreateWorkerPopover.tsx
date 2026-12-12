@@ -561,7 +561,7 @@ function CreateWorkerPopoverForm({
   const executionDirectoryPathAllowed = !executionRunsHere || !isSidebarWindow();
   const remoteDirMode = executionDirectoryPathAllowed ? requestedRemoteDirMode : 'dialogue';
   const workerHostDeviceId = executionRunsHere ? undefined : (executionDeviceId ?? leadDeviceId);
-  const deviceId = agentDeviceId ?? workerHostDeviceId ?? undefined;
+  const deviceId = open || animateDismissal ? (agentDeviceId ?? workerHostDeviceId ?? undefined) : undefined;
   const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);
   const executionDevice = executionDevices.find((d) => d.deviceId === executionDeviceId) ?? null;
   const canReadExecutionDevice = (id: string) =>
@@ -707,7 +707,7 @@ function CreateWorkerPopoverForm({
   useAgentDeviceModelMemoryVersion();
   const activeCapabilitiesState = agent === 'codex' ? codexCaps : agent === 'pi' ? piCaps : ccCaps;
   const activeCaps = activeCapabilitiesState.capabilities;
-  const hostCaps = useAgentCapabilities(leadDeviceId ? 'claude-code' : null, leadDeviceId);
+  const hostCaps = useAgentCapabilities(open && leadDeviceId ? 'claude-code' : null, leadDeviceId);
   const newLocalTeam = Boolean(teamEnable && !leadSessionId && !leadDeviceId && !sshRemote && !isSidebarWindow());
   const newLocalTeamCapabilities = useCachedLocalWorkerHostCapabilities(open && showTeam && newLocalTeam);
   const linkedDevices = useDeviceLinkDeviceList();

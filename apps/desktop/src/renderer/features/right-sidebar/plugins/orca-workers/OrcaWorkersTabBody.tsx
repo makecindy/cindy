@@ -75,7 +75,7 @@ export function OrcaWorkersTabBody({
   const closeDecision = getOrcaWorkersCloseDecision({ isLoading, leadSession });
   const { sessionId, tabId, deviceLinkDeviceId } = ctx;
   useEffect(() => {
-    if (isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
+    if (!active || !shellVisible || isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
     const owner = getDataOwnerGeneration();
     let cancelled = false;
     void withOrcaTabLifecycle(sessionId, 'reconcile', async () => {
@@ -89,7 +89,7 @@ export function OrcaWorkersTabBody({
       }
     }).catch(err => log.warn('reconcile restored collaboration tab failed', err));
     return () => { cancelled = true; };
-  }, [closeDecision, deviceLinkDeviceId, isLoading, sessionId, tabId]);
+  }, [active, closeDecision, deviceLinkDeviceId, isLoading, sessionId, shellVisible, tabId]);
   const { requestStop } = useStopOrcaCollabWithoutNavigation({
     leadSessionId: ctx.sessionId,
   });

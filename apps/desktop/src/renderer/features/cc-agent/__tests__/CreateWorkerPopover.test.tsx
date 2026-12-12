@@ -6215,4 +6215,44 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
       );
     });
   });
+
+  it('defers remote provider, capability, and plugin engine reads while closed until opened', () => {
+    mocks.deviceProviderReads.length = 0;
+    mocks.capabilityReads.length = 0;
+    mocks.pluginEngineCalls.length = 0;
+
+    const view = render(
+      <Tooltip.Provider>
+        <CreateWorkerPopover
+          open={false}
+          deviceId="remote-studio"
+          leadSessionId="remote-lead"
+          pluginEnginesEnabled
+          onClose={vi.fn()}
+          onCreate={vi.fn()}
+        />
+      </Tooltip.Provider>,
+    );
+
+    expect(mocks.deviceProviderReads.every((id) => id === undefined)).toBe(true);
+    expect(mocks.capabilityReads.every((entry) => entry.deviceId === undefined)).toBe(true);
+    expect(mocks.pluginEngineCalls.every((entry) => entry.enabled === false)).toBe(true);
+
+    view.rerender(
+      <Tooltip.Provider>
+        <CreateWorkerPopover
+          open
+          deviceId="remote-studio"
+          leadSessionId="remote-lead"
+          pluginEnginesEnabled
+          onClose={vi.fn()}
+          onCreate={vi.fn()}
+        />
+      </Tooltip.Provider>,
+    );
+
+    expect(mocks.deviceProviderReads).toContain('remote-studio');
+    expect(mocks.capabilityReads.some((entry) => entry.deviceId === 'remote-studio')).toBe(true);
+    expect(mocks.pluginEngineCalls.some((entry) => entry.enabled && entry.hostDeviceId === 'remote-studio')).toBe(true);
+  });
 });

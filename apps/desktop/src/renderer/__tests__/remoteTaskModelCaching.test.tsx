@@ -103,6 +103,15 @@ import {
   previewRemoteCreation,
 } from '@/features/cc-agent/remoteSessionHandoff';
 import { buildDeviceLinkCreateArgs } from '@/features/cc-agent/deviceLinkCreateArgs';
+import { useControlledShareIds } from '@/features/provider-share/useControlledShareIds';
+import {
+  resetRemoteClaudeSessionRouteCacheForTest,
+  useRemoteClaudeSessionRoute,
+} from '@/hooks/useRemoteClaudeSessionRoute';
+import {
+  PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+  type ProviderShareReceived,
+} from '@cindy/device-link';
 
 function makeProvider(id: string, name: string, modelId: string, modelName: string): ProviderView {
   return {
@@ -199,6 +208,7 @@ beforeEach(() => {
   evictAllRemoteCapabilities();
   __resetAvailableAgentsCacheForTest();
   resetPluginEnginesStoreForTests();
+  resetRemoteClaudeSessionRouteCacheForTest();
   setModelDisplayNameCacheOwner(`remote-task-caching-owner-${ownerCounter}`);
   vi.stubGlobal(
     'ResizeObserver',
@@ -762,5 +772,215 @@ describe('remote task model caching and loading avoidance', () => {
       remoteProjectsStore.getDeviceSessions('dev-studio').find((row) => row.id === 'remote-sess-binding')
         ?.modelGroupBinding,
     ).toEqual(expectedBinding);
+  });
+
+  it('skips remote provider and capability RPCs while closed on an active static fallback label', () => {
+    const invoke = vi.fn(async () => []);
+    installElectronApi({ invoke });
+
+    const view = render(
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        deviceId="dev-studio"
+        vendorKey="cc"
+        currentProviderId={null}
+        modelId=""
+        effort=""
+        fallbackOption={{ active: true, label: '跟随会话模型', onSelect: vi.fn() }}
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button').textContent).toContain('跟随会话模型');
+    expect(invoke).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('deduplicates concurrent useControlledShareIds callers, avoids controlEnabled wedge, and clears on empty received', async () => {
+    let resolveShareList!: (value: unknown) => void;
+    let onControlTarget: ((event: { deviceId: string; enabled: boolean }) => void) | null = null;
+    const invoke = vi.fn(
+      (_deviceId: string, channel: string) => {
+        if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL) {
+          return new Promise((resolve) => {
+            resolveShareList = resolve;
+          });
+        }
+        return Promise.resolve([]);
+      },
+    );
+    installElectronApi({
+      invoke,
+      onControlTargetChanged: (cb: (event: { deviceId: string; enabled: boolean }) => void) => {
+        onControlTarget = cb;
+        return () => {
+          onControlTarget = null;
+        };
+      },
+      onPeerLinkReset: () => () => {},
+      onPeerLinkReopened: () => () => {},
+    });
+    const received: ProviderShareReceived[] = [
+      {
+        shareId: 's1',
+        memberId: 'm1',
+        providerId: 'xd',
+        providerLabel: 'Cindy AI',
+        hostDeviceId: 'host-1',
+        deviceName: 'Mac Studio',
+        owner: { displayName: 'Dash', avatarUrl: null, region: 'global' },
+        status: 'active',
+        hostOnline: true,
+        hostCapable: true,
+      },
+    ];
+
+    const secondReceived = [...received];
+    const thirdReceived = [...received];
+    const first = renderHook(
+      ({ list }: { list: ProviderShareReceived[] }) => useControlledShareIds('dev-studio', list),
+      { initialProps: { list: received } },
+    );
+    const second = renderHook(() => useControlledShareIds('dev-studio', secondReceived));
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL),
+    ).toHaveLength(1);
+
+    await act(async () => {
+      resolveShareList({
+        shares: [{ shareId: 's1', status: 'active', agentDeviceId: 'share:s1' }],
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(first.result.current.has('share:s1')).toBe(true));
+    expect(second.result.current.has('share:s1')).toBe(true);
+
+    const third = renderHook(() => useControlledShareIds('dev-studio', thirdReceived));
+    expect(third.result.current.has('share:s1')).toBe(true);
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL),
+    ).toHaveLength(1);
+    third.unmount();
+
+    act(() => {
+      onControlTarget?.({ deviceId: 'dev-studio', enabled: false });
+    });
+    expect(first.result.current.size).toBe(0);
+    first.unmount();
+    second.unmount();
+
+    invoke.mockImplementation((_deviceId: string, channel: string) => {
+      if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL) {
+        return Promise.resolve({
+          shares: [{ shareId: 's1', status: 'active', agentDeviceId: 'share:s1' }],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    const remount = renderHook(
+      ({ list }: { list: ProviderShareReceived[] }) => useControlledShareIds('dev-studio', list),
+      { initialProps: { list: received } },
+    );
+    await waitFor(() => expect(remount.result.current.has('share:s1')).toBe(true));
+    let resolveRefresh!: (value: unknown) => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+    remount.rerender({ list: [{ ...received[0]!, deviceName: 'Mac Studio Renamed' }] });
+    expect(remount.result.current.has('share:s1')).toBe(true);
+    await act(async () => {
+      resolveRefresh({ shares: [{ shareId: 's1', status: 'active', agentDeviceId: 'share:s1' }] });
+      await Promise.resolve();
+    });
+    expect(remount.result.current.has('share:s1')).toBe(true);
+    remount.rerender({ list: [] });
+    await waitFor(() => expect(remount.result.current.size).toBe(0));
+    remount.unmount();
+  });
+
+  it('projects cached remote Claude session routes synchronously, prevents pre-reset races, and isolates owner switches', async () => {
+    let resolveFirst!: (value: string) => void;
+    let resolveSecond!: (value: string) => void;
+    let onPeerReset: ((event: { deviceId: string }) => void) | null = null;
+    let routeReads = 0;
+    const invoke = vi.fn((_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:claude-session-route:get' && args[0] === 'sess-a') {
+        routeReads += 1;
+        if (routeReads === 1) {
+          return new Promise<string>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise<string>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return Promise.resolve('gateway');
+    });
+    installElectronApi({
+      invoke,
+      onPeerLinkReset: (cb: (event: { deviceId: string }) => void) => {
+        onPeerReset = cb;
+        return () => {
+          onPeerReset = null;
+        };
+      },
+      onPeerLinkReopened: () => () => {},
+    });
+
+    const first = renderHook(() => useRemoteClaudeSessionRoute('dev-studio', 'sess-a'));
+    const second = renderHook(() => useRemoteClaudeSessionRoute('dev-studio', 'sess-a'));
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get'),
+    ).toHaveLength(1);
+
+    act(() => {
+      onPeerReset?.({ deviceId: 'dev-studio' });
+    });
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get'),
+    ).toHaveLength(2);
+
+    await act(async () => {
+      resolveFirst('gateway');
+      await Promise.resolve();
+    });
+    expect(first.result.current).toBeNull();
+
+    await act(async () => {
+      resolveSecond('subscription');
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(first.result.current).toBe('subscription'));
+    expect(second.result.current).toBe('subscription');
+
+    const frames: Array<{ sessionId: string | undefined; route: string | null }> = [];
+    function RouteProbe({ sessionId }: { sessionId: string | undefined }) {
+      const route = useRemoteClaudeSessionRoute('dev-studio', sessionId);
+      frames.push({ sessionId, route });
+      return null;
+    }
+
+    const view = render(<RouteProbe sessionId={undefined} />);
+    frames.length = 0;
+    view.rerender(<RouteProbe sessionId="sess-a" />);
+    expect(frames[0]).toEqual({ sessionId: 'sess-a', route: 'subscription' });
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get'),
+    ).toHaveLength(2);
+
+    const previousOwner = getDataOwnerGeneration();
+    invoke.mockImplementation(() => new Promise(() => {}));
+    act(() => {
+      setDataOwnerGeneration(`route-owner-switch-${ownerCounter}`);
+    });
+    await waitFor(() => expect(first.result.current).toBeNull());
+    act(() => {
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation + 10);
+    });
+
+    first.unmount();
+    second.unmount();
+    view.unmount();
   });
 });

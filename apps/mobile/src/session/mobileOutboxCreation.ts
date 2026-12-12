@@ -178,10 +178,30 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
       if (resolvedResult?.outcome === 'routed') {
+        const resolvedAgentDeviceId = effectiveDraft.pluginEngine
+          ? (effectiveDraft.pluginEngine.agentDeviceId ?? effectiveDraft.agentDeviceId ?? null)
+          : (effectiveDraft.agentDeviceId ?? null);
         sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          agentKind: effectiveDraft.pluginEngine
+            ? 'acp'
+            : effectiveDraft.agentKind === 'claude-code' ? 'cc' : effectiveDraft.agentKind,
           model: effectiveDraft.pluginEngine?.model ?? effectiveDraft.model,
           providerId: effectiveDraft.pluginEngine?.providerId ?? effectiveDraft.providerId ?? undefined,
           ...(effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
+          ...(resolvedAgentDeviceId ? { agentDeviceId: resolvedAgentDeviceId } : {}),
+          modelGroupBinding: {
+            selection: { type: 'route', id: modelRoute.routeId },
+            routeName: resolvedResult.groupName,
+            ...(modelRoute.isSourceRoute ? { isSourceRoute: true as const } : {}),
+            autoSwitch: false,
+            ...(modelRoute.taskEffort
+              ? { taskEffort: true as const, taskEffortLevel: modelRoute.taskEffort }
+              : {}),
+          },
+        });
+      } else {
+        sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          modelGroupBinding: null,
         });
       }
     }

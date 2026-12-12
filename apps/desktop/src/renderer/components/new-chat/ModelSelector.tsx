@@ -4277,10 +4277,12 @@ export function ModelSelector({
 
   const agentKind = vendorKeyToAgentKind(agentIdentity?.vendorKey ?? vendorKey);
   const closedRemoteTrigger = !!deviceId && !open && !keepOpenForAgentSwitch;
+  const closedRemoteFallbackTrigger = closedRemoteTrigger && !!fallbackOption?.active && !modelId;
   const closedRemotePluginTrigger =
     closedRemoteTrigger &&
     (!!pluginEnginePending || !!pluginEngineSession || (!actualRoute && !!pluginEngines?.active)) &&
     !modelGroups?.managedMeta?.pendingSwitch;
+  const closedRemoteSkipCapabilities = closedRemotePluginTrigger || closedRemoteFallbackTrigger;
   const activeTriggerPluginProviderId =
     pluginEnginePending?.providerId ??
     pluginEngineSession?.providerId ??
@@ -4288,19 +4290,19 @@ export function ModelSelector({
   const closedRemotePluginNeedsHostProviders =
     !!pluginEngineHostProviderIdFromProviderId(activeTriggerPluginProviderId);
   const cc = useAgentCapabilities(
-    !closedRemoteTrigger || (!closedRemotePluginTrigger && (!agentKind || agentKind === 'claude-code'))
+    !closedRemoteTrigger || (!closedRemoteSkipCapabilities && (!agentKind || agentKind === 'claude-code'))
       ? 'claude-code'
       : null,
     deviceId,
   );
   const codex = useAgentCapabilities(
-    !closedRemoteTrigger || (!closedRemotePluginTrigger && (!agentKind || agentKind === 'codex'))
+    !closedRemoteTrigger || (!closedRemoteSkipCapabilities && (!agentKind || agentKind === 'codex'))
       ? 'codex'
       : null,
     deviceId,
   );
   const pi = useAgentCapabilities(
-    !closedRemoteTrigger || (!closedRemotePluginTrigger && (!agentKind || agentKind === 'pi'))
+    !closedRemoteTrigger || (!closedRemoteSkipCapabilities && (!agentKind || agentKind === 'pi'))
       ? 'pi'
       : null,
     deviceId,
@@ -4310,7 +4312,9 @@ export function ModelSelector({
   const { accountTier: modelAccessAccountTier } = useModelAccessStatus();
   const localProviders = useProviders();
   const remoteProviders = useDeviceProviders(
-    closedRemotePluginTrigger && !closedRemotePluginNeedsHostProviders ? undefined : deviceId,
+    (closedRemotePluginTrigger && !closedRemotePluginNeedsHostProviders) || closedRemoteFallbackTrigger
+      ? undefined
+      : deviceId,
   );
   const sshCodexProviders = sshCodex?.providers;
   const sshCatalogProviders = useMemo(
@@ -4327,7 +4331,7 @@ export function ModelSelector({
   const sshCodexCurrent = sshCodex !== undefined && agentKind === 'codex';
   const unifiedPanel = useUnifiedPanel && (remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const remoteModelListStatus = resolveRemoteModelListStatus({
-    deviceId: closedRemotePluginTrigger ? undefined : deviceId,
+    deviceId: closedRemoteSkipCapabilities ? undefined : deviceId,
     agentKind,
     cc,
     codex,

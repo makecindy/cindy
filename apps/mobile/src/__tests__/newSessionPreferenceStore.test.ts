@@ -489,4 +489,35 @@ describe('newSessionPreferenceStore', () => {
       'mac-c': { id: 'route-ok', name: 'Valid Route' },
     });
   });
+
+  it('hydrates peekNewSessionPreferences synchronously after read or save and clears on owner change or reset', async () => {
+    const {
+      clearNewSessionPreferences,
+      peekNewSessionPreferences,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    expect(peekNewSessionPreferences()).toBeNull();
+    await saveNewSessionPreferences({
+      device: { deviceId: 'mac-sync', name: 'Mac Sync' },
+      agentKind: 'codex',
+      workingDirForDevice: { deviceId: 'mac-sync', workingDir: '/account-a/repo' },
+    });
+    expect(peekNewSessionPreferences()).toMatchObject({
+      device: { deviceId: 'mac-sync', name: 'Mac Sync' },
+      agentKind: 'codex',
+      workingDirByDevice: { 'mac-sync': '/account-a/repo' },
+    });
+
+    setMobileAuthOwner('account-b');
+    expect(peekNewSessionPreferences()).toBeNull();
+    await readNewSessionPreferences();
+    expect(peekNewSessionPreferences()).toMatchObject({
+      workingDirByDevice: {},
+    });
+
+    await clearNewSessionPreferences();
+    expect(peekNewSessionPreferences()).toBeNull();
+  });
 });

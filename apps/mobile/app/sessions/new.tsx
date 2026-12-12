@@ -230,7 +230,7 @@ import {
   AT_RESOURCE_QUERY_DEBOUNCE_MS,
   buildComposerPaletteCacheKey,
   readAtResourceScanCache,
-  readSlashCommandCache,
+  readSlashCommandCacheEntry,
   writeAtResourceScanCache,
   writeSlashCommandCache,
 } from '@/session/composerPaletteCache';
@@ -238,8 +238,10 @@ import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
   evictAgentCapabilitiesForDevice,
+  fetchAgentCapabilities,
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
+  isAgentCapabilitiesFresh,
   isAgentCapabilitiesGenerationCurrent,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
@@ -364,6 +366,7 @@ import {
 import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
 import {
   applyNewSessionModelPreferencePatch,
+  peekNewSessionPreferences,
   saveNewSessionPreferences,
   type NewSessionPreferencePatch,
 } from '@/session/newSessionPreferenceStore';
@@ -547,7 +550,7 @@ import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitc
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import { draftModelMemoryFor, hydrateDraftModelMemory } from '@/session/draftModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
-import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDisplayNameCache';
+import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { restoredRemoteAgentUnusable as restoredRemoteAgentUnusableCheck } from '@/session/remoteAgentCatalogs';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -557,6 +560,14 @@ const COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD = 34;
 const COMPOSER_RESIZE_CHROME_HEIGHT = 34;
 const COMPOSER_CARD_CHROME_HEIGHT = 78;
 const NEW_SESSION_SCREEN_TOP_PADDING = Platform.OS === 'android' ? 0 : spacing.xl;
+const cachedAvailableAgentKindsByDevice = new Map<string, ReadonlySet<NewSessionAgentKind>>();
+subscribeMobileAuthOwner(() => {
+  cachedAvailableAgentKindsByDevice.clear();
+});
+
+function availableAgentsCacheKey(deviceId: string): string {
+  return `${getMobileAuthOwner().accountKey}\u0000${getSelfHostedRelayRouteGeneration()}\u0000${deviceId}`;
+}
 
 function targetAgentHasFast(deviceId: string, agentKind: NewSessionAgentKind): boolean {
   return (
@@ -720,12 +731,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       selectedDeviceId,
     ],
   );
-  const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+  const initialNewSessionPreferences = useRef<NewSessionStoredPreferences | null | undefined>(undefined);
+  if (initialNewSessionPreferences.current === undefined) {
+    initialNewSessionPreferences.current = peekNewSessionPreferences();
+  }
+  const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(
+    () => initialNewSessionPreferences.current ?? null,
+  );
   const newSessionPreferencesRef = useRef(newSessionPreferences);
   newSessionPreferencesRef.current = newSessionPreferences;
   const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
-  const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
+  const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(
+    () => initialNewSessionPreferences.current !== null,
+  );
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const defaultDeviceScopeKey = [
     auth.deviceId ?? '',
@@ -842,7 +861,33 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [createStartedAt, setCreateStartedAt] = useState<number | null>(null);
 
   const [error, setError] = useState<NewSessionError | null>(() => newSessionErrorFromRoute(params));
-  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(null);
+  const [capabilitiesState, setCapabilitiesState] = useState<{
+    key: string;
+    value: MobileAgentCapabilities | null;
+  }>(() => {
+    const key = selectedDeviceId ? buildAgentCapabilitiesCacheKey(selectedDeviceId, draft.agentKind) : '';
+    return {
+      key,
+      value: key ? getCachedAgentCapabilities(key) : null,
+    };
+  });
+  const activeCapabilitiesKey = selectedDeviceId
+    ? buildAgentCapabilitiesCacheKey(selectedDeviceId, draft.agentKind)
+    : '';
+  const capabilities = capabilitiesState.key === activeCapabilitiesKey
+    ? capabilitiesState.value
+    : (activeCapabilitiesKey ? getCachedAgentCapabilities(activeCapabilitiesKey) : null);
+  const setCapabilities = useCallback(
+    (next: MobileAgentCapabilities | null, keyOverride?: string) => {
+      setCapabilitiesState({
+        key: keyOverride ?? (selectedDeviceIdRef.current ? buildAgentCapabilitiesCacheKey(selectedDeviceIdRef.current, draftAgentKindRef.current) : ''),
+        value: next,
+      });
+    },
+    [],
+  );
+  const draftAgentKindRef = useRef(draft.agentKind);
+  draftAgentKindRef.current = draft.agentKind;
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(false);
   const [, setCapabilitiesError] = useState<string | null>(null);
   const [browseOpen, setBrowseOpen] = useState(false);
@@ -1107,13 +1152,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [permissionSheetOpen, setPermissionSheetOpen] = useState(false);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [availableAgentKinds, setAvailableAgentKinds] =
-    useState<ReadonlySet<NewSessionAgentKind> | null>(null);
+    useState<ReadonlySet<NewSessionAgentKind> | null>(() => (
+      selectedDeviceId ? (cachedAvailableAgentKindsByDevice.get(availableAgentsCacheKey(selectedDeviceId)) ?? null) : null
+    ));
   const [availableAgentRefreshNonce, setAvailableAgentRefreshNonce] = useState(0);
   const [availableAgentRosterRefreshNonce, setAvailableAgentRosterRefreshNonce] = useState(0);
   const rosterRecoveryIdentityRef = useRef<{
     deviceId: string;
     connectionEpoch: number;
-    presenceVersion: number;
+    presenceEpoch: number;
   } | null>(null);
   const [worktreeProbe, setWorktreeProbe] = useState<NewSessionWorktreeProbeSnapshot | null>(null);
   const [worktreeDetectRetryNonce, setWorktreeDetectRetryNonce] = useState(0);
@@ -1433,15 +1480,44 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const closeModelSheet = useCallback(() => setModelSheetOpen(false), []);
   const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
+    const targetDeviceId = selectedDeviceIdRef.current;
+    if (targetDeviceId) {
+      const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
+      const cached = getCachedAgentCapabilities(cacheKey);
+      if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
+      const generation = getAgentCapabilitiesGeneration(targetDeviceId);
+      const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
+        await openLink(targetDeviceId);
+        return maker.getCapabilities(agent);
+      });
+      const result = normalizeMobileAgentCapabilities(raw);
+      if (!result) throw new Error('Capabilities unavailable');
+      commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
+      return result;
+    }
     const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
     if (!result) throw new Error('Capabilities unavailable');
     return result;
-  }, [maker]);
+  }, [maker, openLink]);
   const loadCollabCapabilities = useCallback(async (agent: AgentKind) => {
+    if (collabWorkerDeviceId) {
+      const cacheKey = buildAgentCapabilitiesCacheKey(collabWorkerDeviceId, agent);
+      const cached = getCachedAgentCapabilities(cacheKey);
+      if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
+      const generation = getAgentCapabilitiesGeneration(collabWorkerDeviceId);
+      const raw = await fetchAgentCapabilities(collabWorkerDeviceId, agent, async () => {
+        await openLink(collabWorkerDeviceId);
+        return collabForm.maker.getCapabilities(agent);
+      });
+      const result = normalizeMobileAgentCapabilities(raw);
+      if (!result) throw new Error('Capabilities unavailable');
+      commitAgentCapabilities(collabWorkerDeviceId, agent, generation, result, raw);
+      return result;
+    }
     const result = normalizeMobileAgentCapabilities(await collabForm.maker.getCapabilities(agent));
     if (!result) throw new Error('Capabilities unavailable');
     return result;
-  }, [collabForm.maker]);
+  }, [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
   useEffect(() => {
     void hydrateDraftModelMemory();
@@ -2479,7 +2555,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     setDevicePickerOpen(false);
     setError(null);
-    setCapabilities(null);
+    const nextCapKey = option.deviceId ? buildAgentCapabilitiesCacheKey(option.deviceId, draft.agentKind) : '';
+    setCapabilities(nextCapKey ? getCachedAgentCapabilities(nextCapKey) : null, nextCapKey);
     setBrowseOpen(false);
     setShowHiddenDirectories(false);
     setBrowsePath('');
@@ -2533,7 +2610,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   useEffect(() => {
     if (!selectedDeviceId) {
       capabilitiesSeqRef.current += 1;
-      setCapabilities(null);
+      setCapabilities(null, '');
       setCapabilitiesLoading(false);
       setCapabilitiesError(null);
       return;
@@ -2545,7 +2622,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const generation = getAgentCapabilitiesGeneration(selectedDeviceId);
     const applyCapabilities = (next: MobileAgentCapabilities | null): void => {
       if (cancelled) return;
-      setCapabilities(next);
+      setCapabilities(next, capabilitiesCacheKey);
       setCapabilitiesLoading(false);
       if (!next) return;
       setCapabilitiesError(null);
@@ -2558,22 +2635,29 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const unsubscribe = subscribeAgentCapabilities(selectedDeviceId, agentKind, applyCapabilities);
     const cachedCapabilities = getCachedAgentCapabilities(capabilitiesCacheKey);
     if (cachedCapabilities) {
-      setCapabilities(cachedCapabilities);
+      setCapabilities(cachedCapabilities, capabilitiesCacheKey);
       setCapabilitiesLoading(false);
       setDraft((current) => current.agentKind === agentKind
         ? reconcileRuntimeDraftWithCapabilities(current, cachedCapabilities, {
           preserveUnknownModel: explicitProviderModelSelectionRef.current === current.model,
         })
         : current);
+      if (availableAgentRefreshNonce === 0 && isAgentCapabilitiesFresh(capabilitiesCacheKey)) {
+        setCapabilitiesError(null);
+        return () => {
+          cancelled = true;
+          unsubscribe();
+        };
+      }
     } else {
-      setCapabilities(null);
+      setCapabilities(null, capabilitiesCacheKey);
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void withTransientRemoteRetry(async () => {
+    void fetchAgentCapabilities(selectedDeviceId, agentKind, () => withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.getCapabilities(agentKind);
-    })
+    }))
       .then((result) => {
         if (capabilitiesSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
@@ -2586,7 +2670,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           setCapabilitiesError(t('session.common.capabilitiesUnsupported'));
           return;
         }
-        setCapabilities(normalized);
+        setCapabilities(normalized, capabilitiesCacheKey);
         setCapabilitiesError(normalized ? null : t('session.common.capabilitiesUnsupported'));
       })
       .catch((err) => {
@@ -2596,7 +2680,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           setCapabilitiesError(formatRemoteError(err));
           return;
         }
-        setCapabilities(null);
+        setCapabilities(null, capabilitiesCacheKey);
         setCapabilitiesError(formatRemoteError(err));
       })
       .finally(() => {
@@ -2609,7 +2693,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       cancelled = true;
       unsubscribe();
     };
-  }, [availableAgentRefreshNonce, selectedDeviceId, draft.agentKind, maker, openLink]);
+  }, [availableAgentRefreshNonce, selectedDeviceId, draft.agentKind, maker, openLink, setCapabilities]);
 
   useEffect(() => {
     restoreNewSessionFastPreference({
@@ -2627,21 +2711,29 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setAvailableAgentKinds(null);
       return;
     }
+    const cacheKey = availableAgentsCacheKey(selectedDeviceId);
+    const cached = cachedAvailableAgentKindsByDevice.get(cacheKey);
+    setAvailableAgentKinds(cached ?? null);
+    const owner = getMobileAuthOwner();
+    const relayGeneration = getSelfHostedRelayRouteGeneration();
     let cancelled = false;
-    setAvailableAgentKinds(null);
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.listAvailableAgents();
     })
       .then((agents) => {
-        if (cancelled) return;
-        setAvailableAgentKinds(
-          new Set(
-            (Array.isArray(agents) ? agents : []).filter(
-              (a): a is NewSessionAgentKind => a === 'claude-code' || a === 'codex' || a === 'pi',
-            ),
+        if (
+          cancelled
+          || !isMobileAuthOwnerCurrent(owner)
+          || getSelfHostedRelayRouteGeneration() !== relayGeneration
+        ) return;
+        const parsed = new Set(
+          (Array.isArray(agents) ? agents : []).filter(
+            (a): a is NewSessionAgentKind => a === 'claude-code' || a === 'codex' || a === 'pi',
           ),
         );
+        cachedAvailableAgentKindsByDevice.set(cacheKey, parsed);
+        setAvailableAgentKinds(parsed);
       })
       .catch(() => {
       });
@@ -2656,30 +2748,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       return;
     }
     const previous = rosterRecoveryIdentityRef.current;
-    rosterRecoveryIdentityRef.current = { deviceId: selectedDeviceId, connectionEpoch, presenceVersion };
+    rosterRecoveryIdentityRef.current = {
+      deviceId: selectedDeviceId,
+      connectionEpoch,
+      presenceEpoch: worktreePresenceEpoch,
+    };
     if (!previous || previous.deviceId !== selectedDeviceId) return;
     if (
       previous.connectionEpoch === connectionEpoch
-      && previous.presenceVersion === presenceVersion
+      && previous.presenceEpoch === worktreePresenceEpoch
     ) return;
+    cachedAvailableAgentKindsByDevice.delete(availableAgentsCacheKey(selectedDeviceId));
     setAvailableAgentRefreshNonce((value) => value + 1);
     setAvailableAgentRosterRefreshNonce((value) => value + 1);
-  }, [connectionEpoch, presenceVersion, selectedDeviceId]);
+  }, [connectionEpoch, worktreePresenceEpoch, selectedDeviceId]);
 
   useEffect(() => {
     if (!selectedDeviceId) return;
-    let cancelled = false;
-    void withTransientRemoteRetry(async () => {
-      await openLink(selectedDeviceId);
-      if (cancelled) return;
-      await subscribe(`new-session:${selectedDeviceId}`, selectedDeviceId, ['sessions']);
-    }).catch(() => {
-    });
     return () => {
-      cancelled = true;
       void unsubscribe(`new-session:${selectedDeviceId}`, selectedDeviceId, ['sessions']).catch(() => undefined);
     };
-  }, [openLink, selectedDeviceId, subscribe, unsubscribe]);
+  }, [selectedDeviceId, unsubscribe]);
 
   useEffect(() => {
     if (!selectedDeviceId) return;
@@ -2693,12 +2782,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     return () => {
       cancelled = true;
     };
-  }, [connectionEpoch, openLink, presenceVersion, selectedDeviceId, subscribe]);
+  }, [connectionEpoch, openLink, selectedDeviceId, subscribe, worktreePresenceEpoch]);
 
   useEffect(() => {
     if (!selectedDeviceId) return;
     return onAgentsChanged((deviceId) => {
       if (deviceId !== selectedDeviceId) return;
+      cachedAvailableAgentKindsByDevice.delete(availableAgentsCacheKey(deviceId));
       evictAgentCapabilitiesForDevice(deviceId);
       setAvailableAgentRefreshNonce((value) => value + 1);
       setAvailableAgentRosterRefreshNonce((value) => value + 1);
@@ -2724,10 +2814,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       pluginSlashRemote ? 'acp:remote' : agentKind,
       workingDir,
     );
-    const cachedCommands = readSlashCommandCache(paletteCacheKey);
+    const cachedEntry = readSlashCommandCacheEntry(paletteCacheKey);
+    const cachedCommands = cachedEntry?.commands ?? null;
     if (cachedCommands) {
       setSlashCommands([...cachedCommands]);
       setSlashPaletteLoading(false);
+      if (cachedEntry?.fresh) {
+        setSlashPaletteError(null);
+        return;
+      }
     } else {
       setSlashPaletteLoading(true);
     }
@@ -3681,6 +3776,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       !selectedDeviceId
       || deviceLinkStatus !== 'online'
       || worktreeEligibility.status !== 'eligible'
+      || (!branchSelectsWorktreeSource && !worktreeBranchSheetOpen)
     ) return;
     const target = {
       deviceId: selectedDeviceId,
@@ -3809,6 +3905,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     maker,
     openLink,
     worktreeEligibility,
+    branchSelectsWorktreeSource,
+    worktreeBranchSheetOpen,
     worktreeBranchPreferenceKey,
     worktreeBranchPreferenceSyncKey,
   ]);
@@ -5556,11 +5654,58 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           } : undefined,
         );
         if (!savedRecord || !isCurrentOwner() || !ensureDeviceAlive()) return;
+        if (!effectiveDraft.pluginEngine && effectiveDraft.model.trim()) {
+          const targetDeviceId = effectiveDraft.agentDeviceId ?? deviceAtCreate;
+          const handoffDisplayName = effectiveDraft.agentDeviceId ? remoteAgentModelName : catalogModelName;
+          if (handoffDisplayName) {
+            recordModelDisplayName(
+              {
+                deviceId: targetDeviceId,
+                providerId: effectiveDraft.providerId ?? null,
+                agentKind: effectiveDraft.agentKind,
+                modelId: effectiveDraft.model,
+              },
+              handoffDisplayName,
+            );
+            if (!effectiveDraft.providerId && !effectiveDraft.agentDeviceId && activeSourceProvider?.id) {
+              recordModelDisplayName(
+                {
+                  deviceId: targetDeviceId,
+                  providerId: activeSourceProvider.id,
+                  agentKind: effectiveDraft.agentKind,
+                  modelId: effectiveDraft.model,
+                },
+                handoffDisplayName,
+              );
+            }
+          }
+        }
         const optimisticSession = {
           ...sessionFromCreateResult({ sessionId: fastSessionId }, {
             ...effectiveDraft,
             attachments: outboxItemAttachments(savedRecord.item),
           }),
+          ...(modelRouteIntent
+            ? {
+                modelGroupBinding: {
+                  selection: { type: 'route' as const, id: modelRouteIntent.routeId },
+                  routeName: modelRouteIntent.isSourceRoute
+                    ? (activeDraftSourceRoute?.name ?? modelRouteIntent.routeId)
+                    : (effectiveModelGroupName ?? modelRouteIntent.routeId),
+                  ...(modelRouteIntent.isSourceRoute
+                    ? { isSourceRoute: true as const }
+                    : { pendingSwitch: true as const }),
+                  autoSwitch: false,
+                  ...(modelRouteIntent.taskEffort
+                    ? {
+                        taskEffort: true as const,
+                        taskEffortLevel: modelRouteIntent.taskEffort,
+                        ...(!modelRouteIntent.isSourceRoute ? { deferredEffort: modelRouteIntent.taskEffort } : {}),
+                      }
+                    : {}),
+                },
+              }
+            : {}),
           ...(worktreeCreationIntent ? { projectDir: worktreeCreationIntent.workingDir } : {}),
           pendingLocalCreation: true,
           creationPreviewOnly: true,
