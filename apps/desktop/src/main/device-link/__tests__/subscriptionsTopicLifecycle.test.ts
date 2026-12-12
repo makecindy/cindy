@@ -121,4 +121,30 @@ describe('subscriptions topic lifecycle listeners', () => {
     expect(() => subscriptions.clearController('c1')).not.toThrow();
     expect(subscriptions.getControllerIds()).toEqual([]);
   });
+
+  it('expires remembered offline controllers after TTL and preserves re-subscribed ones', () => {
+    vi.useFakeTimers();
+    const expired: string[][] = [];
+    const off = subscriptions.onRememberedControllersExpired((ids) => expired.push([...ids]));
+    try {
+      subscriptions.subscribe('c-idle', ['session:s1'], 'Idle', ['cap-a']);
+      subscriptions.subscribe('c-rejoin', ['session:s2'], 'Rejoin', ['cap-a']);
+      subscriptions.clearController('c-idle');
+      subscriptions.clearController('c-rejoin');
+      expect(subscriptions.hasRememberedTopics()).toBe(true);
+
+      vi.advanceTimersByTime(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS - 1_000);
+      subscriptions.subscribe('c-rejoin', ['session:s2'], 'Rejoin');
+      vi.advanceTimersByTime(1_005);
+
+      expect(expired).toEqual([['c-idle']]);
+      expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual([]);
+      expect(subscriptions.controllerSupports('c-idle', 'cap-a')).toBe(false);
+      expect(subscriptions.getKnownControllersForTopic('session:s2')).toEqual(['c-rejoin']);
+      expect(subscriptions.hasRememberedTopics()).toBe(true);
+    } finally {
+      off();
+      vi.useRealTimers();
+    }
+  });
 });

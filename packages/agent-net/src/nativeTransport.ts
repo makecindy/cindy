@@ -1003,6 +1003,7 @@ class NativeChannel implements PeerChannel {
   private earlyBodies: Array<[number, Uint8Array | null]> = [];
   private bodiesDeclared = false;
   private readonly drainHandlers: Array<() => void> = [];
+  private readonly sessionDrainHandlers: Array<() => void> = [];
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
   private readonly streamResetHandlers: Array<(surviving: PeerChannelResetItem[]) => void> = [];
   private peerDataResetState: 'unknown' | 'supported' | 'legacy' = 'unknown';
@@ -1251,7 +1252,7 @@ class NativeChannel implements PeerChannel {
     return {
       write: (lane, bytes) => { if (!this.events.closed) { lanes[lane].push(bytes); this.owner.wake(); } },
       get bufferedAmount() {
-        return lanes.control.queued + lanes.control.core + lanes.normal.queued + lanes.normal.core + lanes.background.queued + channel.bodiesBuffered();
+        return channel.sessionBufferedAmount();
       },
       onData: (handler) => {
         this.sessionHandler = handler;
@@ -1263,8 +1264,20 @@ class NativeChannel implements PeerChannel {
         this.bodyHandler = handler;
         for (const [key, bytes] of this.earlyBodies.splice(0)) handler(key, bytes);
       },
-      onDrain: (handler) => this.onDrain(handler),
+      onDrain: (handler) => { this.sessionDrainHandlers.push(handler); },
     };
+  }
+  private sessionBufferedAmount(): number {
+    if (!this.lanes) return this.bodiesBuffered();
+    return this.lanes.control.queued + this.lanes.control.core
+      + this.lanes.normal.queued + this.lanes.normal.core
+      + this.lanes.background.queued + this.bodiesBuffered();
+  }
+  private notifySessionDrain(before: number): void {
+    if (this.disposed || !this.owner.enhanced || !this.sessionDrainHandlers.length) return;
+    if (this.sessionBufferedAmount() < before) {
+      for (const handler of this.sessionDrainHandlers) handler();
+    }
   }
   private bodiesBuffered(): number {
     let total = 0;
@@ -1323,12 +1336,14 @@ class NativeChannel implements PeerChannel {
     this.scrubPendingGuarded();
     if (this.peerDrainDeadline && now() >= this.peerDrainDeadline) { this.peerDrainDeadline = 0; this.close(); }
     const before = this.bufferedAmount;
+    const beforeSession = this.sessionBufferedAmount();
     for (const outgoing of this.order()) { if (this.disposed) return; if (outgoing.items.length) await this.flushStream(outgoing); }
-    await this.drained(before);
+    await this.drained(before, beforeSession);
   }
-  private async drained(before: number): Promise<void> {
+  private async drained(before: number, beforeSession: number): Promise<void> {
     if (this.disposed) return;
     if (this.owner.enhanced && this.bufferedAmount < before) for (const handler of this.drainHandlers) handler();
+    this.notifySessionDrain(beforeSession);
     for (const body of [...this.bodies]) {
       if (!body.closing || body.ended || body.items.length || this.disposed) continue;
       body.ended = true;
@@ -1349,6 +1364,7 @@ class NativeChannel implements PeerChannel {
     }
   }
   private plannedFrom = 0;
+  private plannedSessionFrom = 0;
   private resolveGuardedItems(outgoing: Outgoing): boolean {
     if (
       (outgoing === this.data || outgoing === this.guardedData)
@@ -1453,6 +1469,7 @@ class NativeChannel implements PeerChannel {
     if (this.disposed) return [];
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return []; }
     this.plannedFrom = this.bufferedAmount;
+    this.plannedSessionFrom = this.sessionBufferedAmount();
     const writes: PlannedWrite[] = [];
     for (const outgoing of this.order()) {
       while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
@@ -1485,7 +1502,7 @@ class NativeChannel implements PeerChannel {
   async afterWrites(): Promise<void> {
     if (this.disposed) return;
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
-    await this.drained(this.plannedFrom);
+    await this.drained(this.plannedFrom, this.plannedSessionFrom);
   }
   private async open(outgoing: Outgoing): Promise<boolean> {
     if (!(outgoing instanceof Body)) {
@@ -1538,11 +1555,13 @@ class NativeChannel implements PeerChannel {
         for (const handler of this.pathHandlers) handler(current);
       }
     }
+    const beforeSession = this.sessionBufferedAmount();
     const core = Array.isArray(state.buffered) ? new Map(state.buffered.map(([stream, bytes]) => [stream, bytes])) : null;
     for (const outgoing of [this.data, this.guardedData, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) {
       outgoing.core = outgoing.stream === null || !core ? 0 : core.get(outgoing.stream) ?? 0;
     }
     if (this.bodies.some(body => body.ended && body.core === 0)) this.bodies = this.bodies.filter(body => !body.ended || body.core > 0);
+    this.notifySessionDrain(beforeSession);
     if (this.disposed) return;
     if (this.peerDrainDeadline && now() >= this.peerDrainDeadline) { this.peerDrainDeadline = 0; this.close(); }
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
@@ -1782,6 +1801,7 @@ class NativeChannel implements PeerChannel {
     }
     for (const outgoing of [this.data, this.guardedData, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) { outgoing.items = []; outgoing.queued = 0; }
     this.bodies = [];
+    this.sessionDrainHandlers.length = 0;
     this.streams.clear(); this.earlySession = []; this.earlyBodies = []; this.events.close(); this.owner.detach(this.id);
   }
 }

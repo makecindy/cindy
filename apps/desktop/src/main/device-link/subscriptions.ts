@@ -23,6 +23,93 @@ const registry = new Map<string, ControllerEntry>();
 const knownControllerIds = new Set<string>();
 const rememberedTopicsByController = new Map<string, Set<StoredTopic>>();
 const rememberedCapabilitiesByController = new Map<string, Set<string>>();
+const disconnectedAtByController = new Map<string, number>();
+const rememberedExpiredListeners = new Set<(deviceIds: readonly string[]) => void>();
+export const REMEMBERED_OFFLINE_CONTROLLER_TTL_MS = 5 * 60 * 1000;
+const MAX_REMEMBERED_OFFLINE_CONTROLLERS = 64;
+let rememberedOfflineSweepTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearRememberedOfflineSweepTimer(): void {
+  if (rememberedOfflineSweepTimer !== null) {
+    clearTimeout(rememberedOfflineSweepTimer);
+    rememberedOfflineSweepTimer = null;
+  }
+}
+
+function notifyRememberedExpired(deviceIds: readonly string[]): void {
+  if (deviceIds.length === 0) return;
+  for (const listener of rememberedExpiredListeners) {
+    try {
+      listener(deviceIds);
+    } catch {
+    }
+  }
+}
+
+function scheduleRememberedOfflineSweep(): void {
+  clearRememberedOfflineSweepTimer();
+  const oldest = disconnectedAtByController.values().next().value as number | undefined;
+  if (oldest === undefined) return;
+  const delayMs = Math.max(1, oldest + REMEMBERED_OFFLINE_CONTROLLER_TTL_MS - Date.now() + 1);
+  rememberedOfflineSweepTimer = setTimeout(() => {
+    rememberedOfflineSweepTimer = null;
+    pruneExpiredRememberedControllers();
+  }, delayMs);
+  (rememberedOfflineSweepTimer as { unref?: () => void }).unref?.();
+}
+
+export function onRememberedControllersExpired(
+  listener: (deviceIds: readonly string[]) => void,
+): () => void {
+  rememberedExpiredListeners.add(listener);
+  return () => {
+    rememberedExpiredListeners.delete(listener);
+  };
+}
+
+export function pruneExpiredRememberedControllers(now = Date.now()): string[] {
+  const cutoff = now - REMEMBERED_OFFLINE_CONTROLLER_TTL_MS;
+  const expired: string[] = [];
+  for (const [deviceId, disconnectedAt] of disconnectedAtByController) {
+    if (disconnectedAt > cutoff) break;
+    expired.push(deviceId);
+  }
+  for (const deviceId of expired) {
+    disconnectedAtByController.delete(deviceId);
+    foldedAcrossLink.delete(deviceId);
+    knownControllerIds.delete(deviceId);
+    rememberedTopicsByController.delete(deviceId);
+    rememberedCapabilitiesByController.delete(deviceId);
+  }
+  scheduleRememberedOfflineSweep();
+  notifyRememberedExpired(expired);
+  return expired;
+}
+
+function markControllerOfflineRemembered(deviceId: string): void {
+  if (
+    !knownControllerIds.has(deviceId)
+    && !rememberedTopicsByController.has(deviceId)
+    && !rememberedCapabilitiesByController.has(deviceId)
+  ) {
+    return;
+  }
+  disconnectedAtByController.delete(deviceId);
+  disconnectedAtByController.set(deviceId, Date.now());
+  const evicted: string[] = [];
+  while (disconnectedAtByController.size > MAX_REMEMBERED_OFFLINE_CONTROLLERS) {
+    const oldestId = disconnectedAtByController.keys().next().value as string | undefined;
+    if (!oldestId) break;
+    disconnectedAtByController.delete(oldestId);
+    foldedAcrossLink.delete(oldestId);
+    knownControllerIds.delete(oldestId);
+    rememberedTopicsByController.delete(oldestId);
+    rememberedCapabilitiesByController.delete(oldestId);
+    evicted.push(oldestId);
+  }
+  scheduleRememberedOfflineSweep();
+  notifyRememberedExpired(evicted);
+}
 interface HistoryViewRecord {
   ready: boolean;
   liveKeys: readonly string[];
@@ -183,6 +270,7 @@ export function subscribe(
   capabilities?: readonly string[],
 ): void {
   if (topics.length === 0) return;
+  if (disconnectedAtByController.delete(deviceId)) scheduleRememberedOfflineSweep();
   knownControllerIds.add(deviceId);
   const e = getOrCreate(deviceId, name);
   if (capabilities) {
@@ -241,6 +329,8 @@ export function unsubscribe(deviceId: string, topics: readonly string[]): void {
     if (remembered.size === 0) {
       rememberedTopicsByController.delete(deviceId);
       knownControllerIds.delete(deviceId);
+      rememberedCapabilitiesByController.delete(deviceId);
+      if (disconnectedAtByController.delete(deviceId)) scheduleRememberedOfflineSweep();
     }
   }
   if (e?.topics.size === 0) registry.delete(deviceId);
@@ -253,12 +343,14 @@ export function clearController(deviceId: string): boolean {
   if (!e) return false;
   const held = [...e.topics];
   registry.delete(deviceId);
+  markControllerOfflineRemembered(deviceId);
   notifyReleased(held.filter((t) => t !== LEGACY_TOPIC && !topicStillHeld(t)));
   return true;
 }
 
 export function forgetKnownController(deviceId: string): void {
   clearController(deviceId);
+  if (disconnectedAtByController.delete(deviceId)) scheduleRememberedOfflineSweep();
   foldedAcrossLink.delete(deviceId);
   knownControllerIds.delete(deviceId);
   rememberedTopicsByController.delete(deviceId);
@@ -266,6 +358,8 @@ export function forgetKnownController(deviceId: string): void {
 }
 
 export function clearAll(): void {
+  clearRememberedOfflineSweepTimer();
+  disconnectedAtByController.clear();
   historyViewsByController.clear();
   foldedAcrossLink.clear();
   const held = new Set<StoredTopic>();
@@ -347,6 +441,8 @@ export function getUpdateRelaunchControllers(): ActiveController[] {
 
 export const __testing = {
   reset(): void {
+    clearRememberedOfflineSweepTimer();
+    disconnectedAtByController.clear();
     historyViewsByController.clear();
     foldedAcrossLink.clear();
     registry.clear();

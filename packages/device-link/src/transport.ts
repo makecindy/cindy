@@ -149,46 +149,74 @@ export interface ParsedTransportPayload {
 }
 
 export function byteLength(text: string): number {
+  const buf = (globalThis as { Buffer?: { byteLength?(value: string, encoding?: string): number } }).Buffer;
+  if (buf && typeof buf.byteLength === 'function') {
+    return buf.byteLength(text, 'utf8');
+  }
   let bytes = 0;
   for (let index = 0; index < text.length; index += 1) {
-    const codePoint = text.codePointAt(index)!;
-    if (codePoint > 0xffff) index += 1;
-    bytes += codePoint <= 0x7f
-      ? 1
-      : codePoint <= 0x7ff
-        ? 2
-        : codePoint <= 0xffff
-          ? 3
-          : 4;
+    const code = text.charCodeAt(index);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1;
+        bytes += 4;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
   }
   return bytes;
 }
 
-function splitUtf8(text: string, maxBytes: number): string[] {
+function splitUtf8(text: string, maxBytes: number, knownTotalBytes?: number): string[] {
   if (maxBytes <= 0) throw new Error('maxBytes must be positive');
+  if (text.length === 0) return [''];
+  if (
+    (knownTotalBytes !== undefined && knownTotalBytes <= maxBytes)
+    || text.length * 3 <= maxBytes
+  ) {
+    return [text];
+  }
   const chunks: string[] = [];
   let chunkStart = 0;
   let offset = 0;
   let chunkBytes = 0;
-  for (const char of text) {
-    const codePoint = char.codePointAt(0)!;
-    const charBytes = codePoint <= 0x7f
-      ? 1
-      : codePoint <= 0x7ff
-        ? 2
-        : codePoint <= 0xffff
-          ? 3
-          : 4;
+  while (offset < text.length) {
+    const code = text.charCodeAt(offset);
+    let step = 1;
+    let charBytes: number;
+    if (code <= 0x7f) {
+      charBytes = 1;
+    } else if (code <= 0x7ff) {
+      charBytes = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && offset + 1 < text.length) {
+      const next = text.charCodeAt(offset + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+        charBytes = 4;
+      } else {
+        charBytes = 3;
+      }
+    } else {
+      charBytes = 3;
+    }
     if (offset > chunkStart && chunkBytes + charBytes > maxBytes) {
       chunks.push(text.slice(chunkStart, offset));
       chunkStart = offset;
       chunkBytes = 0;
     }
     if (charBytes > maxBytes) throw new Error('transport chunk size is smaller than one code point');
-    offset += char.length;
+    offset += step;
     chunkBytes += charBytes;
   }
-  if (offset > chunkStart || text.length === 0) chunks.push(text.slice(chunkStart, offset));
+  if (offset > chunkStart) chunks.push(text.slice(chunkStart, offset));
   return chunks;
 }
 
@@ -204,13 +232,12 @@ export function isTransportSkipPayload(payload: unknown): payload is TransportSk
   return isRecord(payload) && payload[TRANSPORT_SKIP_MARKER] === true;
 }
 
-export function encodeReliableFrames(
-  env: Envelope,
-  streamId: string,
-  seq: number,
-  baseSeq = 1,
-  deadlineMs?: number,
-): Envelope[] {
+export interface PreparedReliablePayload {
+  totalBytes: number;
+  chunks: readonly string[];
+}
+
+function assertStreamMeta(streamId: string, seq: number, baseSeq: number): void {
   if (
     !streamId
     || !Number.isSafeInteger(seq)
@@ -221,6 +248,31 @@ export function encodeReliableFrames(
   ) {
     throw new Error('invalid transport stream metadata');
   }
+}
+
+export function prepareReliablePayload(payload: unknown): PreparedReliablePayload {
+  const json = JSON.stringify(payload);
+  if (typeof json !== 'string') throw new Error('transport payload is not JSON serializable');
+  const totalBytes = byteLength(json);
+  if (totalBytes > MAX_TRANSPORT_MESSAGE_BYTES) {
+    throw new Error(`transport payload exceeds ${MAX_TRANSPORT_MESSAGE_BYTES} bytes`);
+  }
+  const chunks = splitUtf8(json, MAX_TRANSPORT_CHUNK_BYTES, totalBytes);
+  if (chunks.length > MAX_TRANSPORT_SEGMENTS) {
+    throw new Error(`transport payload exceeds ${MAX_TRANSPORT_SEGMENTS} segments`);
+  }
+  return { totalBytes, chunks };
+}
+
+export function buildReliableFrames(
+  env: Envelope,
+  prepared: PreparedReliablePayload,
+  streamId: string,
+  seq: number,
+  baseSeq = 1,
+  deadlineMs?: number,
+): Envelope[] {
+  assertStreamMeta(streamId, seq, baseSeq);
   const validDeadlineMs =
     typeof deadlineMs === 'number'
     && Number.isSafeInteger(deadlineMs)
@@ -228,16 +280,7 @@ export function encodeReliableFrames(
     && deadlineMs <= MAX_TRANSPORT_READ_DEADLINE_MS
       ? deadlineMs
       : undefined;
-  const json = JSON.stringify(env.payload);
-  if (typeof json !== 'string') throw new Error('transport payload is not JSON serializable');
-  const totalBytes = byteLength(json);
-  if (totalBytes > MAX_TRANSPORT_MESSAGE_BYTES) {
-    throw new Error(`transport payload exceeds ${MAX_TRANSPORT_MESSAGE_BYTES} bytes`);
-  }
-  const chunks = splitUtf8(json, MAX_TRANSPORT_CHUNK_BYTES);
-  if (chunks.length > MAX_TRANSPORT_SEGMENTS) {
-    throw new Error(`transport payload exceeds ${MAX_TRANSPORT_SEGMENTS} segments`);
-  }
+  const { chunks, totalBytes } = prepared;
   return chunks.map((data, index) => {
     const meta: ReliableTransportMeta = {
       version: TRANSPORT_VERSION,
@@ -257,6 +300,17 @@ export function encodeReliableFrames(
       } satisfies ReliableTransportPayload,
     };
   });
+}
+
+export function encodeReliableFrames(
+  env: Envelope,
+  streamId: string,
+  seq: number,
+  baseSeq = 1,
+  deadlineMs?: number,
+): Envelope[] {
+  assertStreamMeta(streamId, seq, baseSeq);
+  return buildReliableFrames(env, prepareReliablePayload(env.payload), streamId, seq, baseSeq, deadlineMs);
 }
 
 export function parseTransportPayload(payload: unknown): ParsedTransportPayload | null {

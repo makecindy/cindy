@@ -154,6 +154,9 @@ export class RemoteDaemonEdgeManager {
   private activeIssue: string | null = null;
   private legacyIssue: string | null = null;
   private relayFrameAuthTimer: ReturnType<typeof setInterval> | null = null;
+  private configInFlight = false;
+  private readonly configWaiters: Array<() => void> = [];
+  private configGeneration = 0;
   private revokedControllersSnapshot: string[];
   private remoteControlEnabledSnapshot: boolean;
   private remoteDesktopEnabledSnapshot: boolean;
@@ -186,9 +189,11 @@ export class RemoteDaemonEdgeManager {
 
   async startFromEnvOrStore(): Promise<boolean> {
     if (this.disposed || !this.daemon.hasAuthorizationSettings()) return false;
+    const startGeneration = this.configGeneration;
     if (this.credentialStore) {
       try {
         const stored = await this.credentialStore.read();
+        if (this.disposed || this.configGeneration !== startGeneration) return false;
         if (stored) {
           await this.applyConfig(stored);
           return true;
@@ -196,6 +201,7 @@ export class RemoteDaemonEdgeManager {
       } catch {
       }
     }
+    if (this.disposed || this.configGeneration !== startGeneration) return false;
 
     const envWsUrl = process.env.CINDY_REMOTE_DAEMON_EDGE_WS_URL?.trim();
     const envToken = process.env.CINDY_REMOTE_DAEMON_EDGE_TOKEN?.trim();
@@ -314,19 +320,69 @@ export class RemoteDaemonEdgeManager {
     throw new Error('INVALID_EDGE_CONFIG: unsupported mode');
   }
 
-  async applyConfig(raw: RemoteDaemonEdgeConfig): Promise<void> {
-    if (this.disposed) return;
-    if (!this.daemon.hasAuthorizationSettings()) throw new Error('DAEMON_AUTHORIZATION_REQUIRED');
+  private withConfigLock<T>(op: () => Promise<T>): Promise<T> {
+    if (!this.configInFlight && this.configWaiters.length === 0) {
+      return this.runUnderConfigLock(op);
+    }
+    return new Promise<void>((resolve) => this.configWaiters.push(resolve)).then(() =>
+      this.runUnderConfigLock(op),
+    );
+  }
+
+  private runUnderConfigLock<T>(op: () => Promise<T>): Promise<T> {
+    this.configInFlight = true;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const next = this.configWaiters.shift();
+      if (next) next();
+      else this.configInFlight = false;
+    };
+    try {
+      const result = op();
+      result.then(release, release);
+      return result;
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
+  applyConfig(raw: RemoteDaemonEdgeConfig): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (!this.daemon.hasAuthorizationSettings()) {
+      return Promise.reject(new Error('DAEMON_AUTHORIZATION_REQUIRED'));
+    }
     let next: RemoteDaemonEdgeConfig;
     try {
       next = this.validateConfig(raw);
     } catch (error) {
-      if (raw?.mode === 'agent-net' && !raw.fallbackWsUrl && this.activeConfig &&
-          (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)) {
-        await this.revoke('disabled');
+      if (raw?.mode === 'agent-net' && !raw.fallbackWsUrl) {
+        return this.withConfigLock(async () => {
+          if (
+            !this.disposed &&
+            this.activeConfig &&
+            (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)
+          ) {
+            this.configGeneration += 1;
+            await this.revokeLocked('disabled');
+          }
+          throw error;
+        });
       }
-      throw error;
+      return Promise.reject(error);
     }
+
+    const generation = ++this.configGeneration;
+    return this.withConfigLock(() => this.applyValidatedConfigLocked(next, generation));
+  }
+
+  private async applyValidatedConfigLocked(
+    next: RemoteDaemonEdgeConfig,
+    generation: number,
+  ): Promise<void> {
+    if (this.disposed || generation !== this.configGeneration) return;
 
     if (
       this.activeEdge &&
@@ -379,6 +435,9 @@ export class RemoteDaemonEdgeManager {
           await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
         }
         await replacement;
+        if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+          return;
+        }
       }
       if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {
         this.legacyIssue = null;
@@ -403,6 +462,8 @@ export class RemoteDaemonEdgeManager {
       }
     }
 
+    if (this.disposed || generation !== this.configGeneration) return;
+
     this.stopCurrentEdge();
     this.activeConfig = next;
     this.activeIssue = null;
@@ -410,7 +471,7 @@ export class RemoteDaemonEdgeManager {
     this.daemon.setEdgeAuthMode(next.mode);
     this.daemon.setEdgeIssue(null);
 
-    const edge = this.createEdge(next);
+    const edge = this.createEdge(next, generation);
     this.activeEdge = edge;
     edge.start();
   }
@@ -420,8 +481,12 @@ export class RemoteDaemonEdgeManager {
       config.rootPublicKey, undefined, { fetch: this.fetchImpl });
   }
 
-  private createEdge(config: RemoteDaemonEdgeConfig): DeviceLinkEdge {
+  private createEdge(config: RemoteDaemonEdgeConfig, generation: number): DeviceLinkEdge {
+    let createdEdge: DeviceLinkEdge | null = null;
+    const isCurrentEdge = () =>
+      !this.disposed && this.configGeneration === generation && this.activeEdge === createdEdge;
     const onConnectionIssue = (issue: { kind: string; detail?: string } | null) => {
+      if (!isCurrentEdge()) return;
       this.activeIssue = issue?.kind ?? null;
       this.daemon.setEdgeIssue(this.activeIssue);
       if (issue?.kind === 'device-removed') {
@@ -430,7 +495,7 @@ export class RemoteDaemonEdgeManager {
     };
 
     if (config.mode === 'delegated-relay') {
-      return new DeviceLinkEdge({
+      createdEdge = new DeviceLinkEdge({
         daemon: this.daemon,
         initialConnectionEpoch: this.connectionEpochFloor,
         deviceName: config.deviceName,
@@ -446,16 +511,20 @@ export class RemoteDaemonEdgeManager {
         createWebSocket: this.createWebSocket,
         onConnectionIssue,
       });
+      return createdEdge;
     }
 
     if (config.mode === 'self-hosted-relay') {
-      const frameAuth = this.createSelfHostedFrameAuth(config);
-      return new DeviceLinkEdge({
+      const frameAuth = this.createSelfHostedFrameAuth(
+        config,
+        () => !this.disposed && this.configGeneration === generation,
+      );
+      createdEdge = new DeviceLinkEdge({
         daemon: this.daemon,
         initialConnectionEpoch: this.connectionEpochFloor,
         deviceName: config.deviceName,
         authorizationScheme: 'CindyRelay',
-        ...(frameAuth ? { frameAuth: () => frameAuth } : {}),
+        ...(frameAuth ? { frameAuth: () => (isCurrentEdge() ? frameAuth : null) } : {}),
         getWsUrl: () =>
           this.activeConfig?.mode === 'self-hosted-relay' ? this.activeConfig.wsUrl : config.wsUrl,
         getToken: async () => {
@@ -466,6 +535,7 @@ export class RemoteDaemonEdgeManager {
         createWebSocket: this.createWebSocket,
         onConnectionIssue,
       });
+      return createdEdge;
     }
 
     const signedFallback = config.fallbackAuthorizationScheme === 'CindyRelay';
@@ -479,6 +549,7 @@ export class RemoteDaemonEdgeManager {
     let frameAuth: DeviceLinkFrameAuth | null = null;
 
     const onLegacyConnectionIssue = (issue: { kind: string; detail?: string } | null) => {
+      if (!isCurrentEdge()) return;
       this.legacyIssue = issue?.kind ?? null;
       if (issue?.kind === 'device-removed') {
         void this.revoke('device-removed');
@@ -490,7 +561,14 @@ export class RemoteDaemonEdgeManager {
       initialConnectionEpoch: this.connectionEpochFloor,
       deviceName: config.deviceName,
       authorizationScheme: config.fallbackAuthorizationScheme ?? 'Bearer',
-      ...(fallbackIdentity ? { frameAuth: () => frameAuth ??= this.createSelfHostedFrameAuth(fallbackIdentity) } : {}),
+      ...(fallbackIdentity
+        ? {
+            frameAuth: () => {
+              if (!isCurrentEdge()) return null;
+              return (frameAuth ??= this.createSelfHostedFrameAuth(fallbackIdentity, isCurrentEdge));
+            },
+          }
+        : {}),
       getWsUrl: () => config.fallbackWsUrl ?? config.relayUrl.replace(/^http/i, 'ws'),
       getToken: async () => {
         const cur = this.activeConfig;
@@ -547,14 +625,20 @@ export class RemoteDaemonEdgeManager {
       onConnectionIssue,
       onLegacyConnectionIssue,
     });
+    createdEdge = edge;
     return edge;
   }
 
   private createSelfHostedFrameAuth(
     config: Pick<Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }>,
       'relayId' | 'deviceId' | 'ownerPublicKey' | 'signingSeed' | 'baseUrl' | 'credential'>,
+    isCurrent: () => boolean,
   ): DeviceLinkFrameAuth | null {
     if (!config.signingSeed || !config.ownerPublicKey) return null;
+    if (this.relayFrameAuthTimer) {
+      clearInterval(this.relayFrameAuthTimer);
+      this.relayFrameAuthTimer = null;
+    }
     let lastRefreshAt = 0;
     let refreshing: Promise<void> | null = null;
     const authenticator = new RelayFrameAuthenticator({
@@ -568,6 +652,7 @@ export class RemoteDaemonEdgeManager {
       },
     });
     const refresh = async (): Promise<void> => {
+      if (!isCurrent()) return;
       lastRefreshAt = this.now();
       try {
         const certs = await fetchRelayCertificates(
@@ -576,21 +661,28 @@ export class RemoteDaemonEdgeManager {
           config.credential,
           AbortSignal.timeout(10_000),
         );
+        if (!isCurrent()) return;
         authenticator.setCertificates(certs);
       } catch {
       }
     };
     const scheduleRefresh = (minIntervalMs: number) => {
-      if (refreshing || this.now() - lastRefreshAt < minIntervalMs) return;
+      if (!isCurrent() || refreshing || this.now() - lastRefreshAt < minIntervalMs) return;
       refreshing = refresh().finally(() => {
         refreshing = null;
       });
     };
     scheduleRefresh(0);
-    this.relayFrameAuthTimer = setInterval(() => {
+    const timer = setInterval(() => {
+      if (!isCurrent()) {
+        clearInterval(timer);
+        if (this.relayFrameAuthTimer === timer) this.relayFrameAuthTimer = null;
+        return;
+      }
       scheduleRefresh(0);
     }, RELAY_CERT_REFRESH_INTERVAL_MS);
-    this.relayFrameAuthTimer.unref?.();
+    timer.unref?.();
+    this.relayFrameAuthTimer = timer;
 
     return {
       peerChallenge: {
@@ -608,7 +700,13 @@ export class RemoteDaemonEdgeManager {
     };
   }
 
-  async revoke(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
+  revoke(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
+    this.configGeneration += 1;
+    return this.withConfigLock(() => this.revokeLocked(reason));
+  }
+
+  private async revokeLocked(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
+    if (this.disposed) return;
     this.stopCurrentEdge();
     this.activeConfig = null;
     this.activeIssue = reason === 'device-removed' ? 'device-removed' : null;
@@ -682,6 +780,7 @@ export class RemoteDaemonEdgeManager {
 
   dispose(): void {
     this.disposed = true;
+    this.configGeneration += 1;
     this.stopCurrentEdge();
     this.activeConfig = null;
   }

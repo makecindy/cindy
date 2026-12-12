@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { deflateRawSync, gzipSync, gunzipSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, gunzip, gunzipSync, gzipSync, inflateRawSync } from 'node:zlib';
 
 export interface CompressionStats {
   originalBytes: number;
@@ -27,6 +27,30 @@ export function gunzipBase64TextBounded(base64: string, maxChars: number): strin
   const text = gunzipSync(Buffer.from(base64, 'base64'), { maxOutputLength: maxChars * 3 }).toString('utf8');
   if (text.length > maxChars) throw new RangeError('decompressed text exceeds limit');
   return text;
+}
+
+export function gunzipBase64TextBoundedAsync(base64: string, maxChars: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let compressed: Buffer;
+    try {
+      compressed = Buffer.from(base64, 'base64');
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    gunzip(compressed, { maxOutputLength: maxChars * 3 }, (error, output) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      const text = output.toString('utf8');
+      if (text.length > maxChars) {
+        reject(new RangeError('decompressed text exceeds limit'));
+        return;
+      }
+      resolve(text);
+    });
+  });
 }
 
 export function deflateRawBase64Sync(text: string, level: number, dictionary: string) {

@@ -698,4 +698,86 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(hbPayload.ok).toBe(true);
     expect(hbPayload.result.controlling).toBe(true);
   });
+
+  it('serializes concurrent applyConfig, revoke, dispose, and startup store reads without reviving stale edges', async () => {
+    relay = await createTestRelay();
+    const daemonRoot = path.join(tmpRoot, 'daemon-serial');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+
+    let stored: Awaited<ReturnType<RevocableEdgeCredentialStore['read']>> = null;
+    const gates: { read: (() => void) | null; firstWrite: (() => void) | null } = {
+      read: null,
+      firstWrite: null,
+    };
+    let writeCount = 0;
+    const store: RevocableEdgeCredentialStore = {
+      async read() {
+        await new Promise<void>((resolve) => { gates.read = resolve; });
+        return stored;
+      },
+      async write(cfg) {
+        writeCount += 1;
+        if (writeCount === 1) {
+          await new Promise<void>((resolve) => { gates.firstWrite = resolve; });
+        }
+        stored = cfg;
+      },
+      async clear() {
+        stored = null;
+      },
+    };
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const mkSelfHosted = (
+      credential: string,
+    ): Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }> => ({
+      mode: 'self-hosted-relay',
+      deviceName: 'Serial-Host',
+      relayId: 'relay-serial',
+      baseUrl: relay!.httpBase,
+      wsUrl: relay!.url,
+      deviceId: 'daemon-serial-1',
+      ownerPublicKey: '',
+      credential,
+    });
+    stored = mkSelfHosted('stale-store-cred');
+
+    const startupPromise = edgeManager.startFromEnvOrStore();
+    const firstApply = edgeManager.applyConfig(mkSelfHosted('cred-1'));
+    const secondApply = edgeManager.applyConfig(mkSelfHosted('cred-2'));
+    gates.read?.();
+    gates.firstWrite?.();
+    await Promise.all([startupPromise, firstApply, secondApply]);
+
+    expect(stored).toMatchObject({ credential: 'cred-2' });
+    expect(edgeManager.authMode).toBe('self-hosted-relay');
+
+    writeCount = 0;
+    const racingApply = edgeManager.applyConfig(mkSelfHosted('cred-3'));
+    const revokePromise = edgeManager.revoke('logout');
+    gates.firstWrite?.();
+    await Promise.all([racingApply, revokePromise]);
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+    expect(stored).toBeNull();
+
+    writeCount = 0;
+    const disposeRace = edgeManager.applyConfig(mkSelfHosted('cred-4'));
+    edgeManager.dispose();
+    gates.firstWrite?.();
+    await disposeRace;
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+  });
 });

@@ -17884,4 +17884,71 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  it('serializes multi-chunk reliable messages in a single prepare pass and decodes once on receive', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const host = makeRelayClient(relay, 'host-sp');
+    const phone = makeRelayClient(relay, 'phone-sp');
+    const received: unknown[] = [];
+
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        });
+      }
+    });
+    phone.onFrame((env) => {
+      if (env.kind === 'push') received.push(env.payload);
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const opened = phone.openLink('host-sp', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await opened;
+
+      const bigPayload = { text: '可靠传输中文测试-'.repeat(16_000) };
+      const expectedChunks = Math.ceil(Buffer.byteLength(JSON.stringify({ channel: 'maker:event', payload: bigPayload }), 'utf8') / MAX_TRANSPORT_CHUNK_BYTES);
+      expect(expectedChunks).toBeGreaterThan(2);
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        host.sendPush('phone-sp', 'maker:event', bigPayload);
+        await pump();
+        expect(received).toHaveLength(1);
+        expect((received[0] as { payload: typeof bigPayload }).payload).toEqual(bigPayload);
+        const innerPayloadStringifies = stringifySpy.mock.calls.filter(
+          ([arg]) => arg && typeof arg === 'object' && (arg as { payload?: unknown }).payload === bigPayload,
+        );
+        expect(innerPayloadStringifies).toHaveLength(1);
+        const innerPayloadParses = parseSpy.mock.calls.filter(
+          ([arg]) => typeof arg === 'string' && arg.startsWith('{"channel":"maker:event"'),
+        );
+        expect(innerPayloadParses).toHaveLength(1);
+        const largeStringifies = stringifySpy.mock.results.filter(
+          (res) => res.type === 'return' && typeof res.value === 'string' && res.value.length > 2_000,
+        );
+        expect(largeStringifies.length).toBeLessThanOrEqual(expectedChunks * 2 + 1);
+      } finally {
+        stringifySpy.mockRestore();
+        parseSpy.mockRestore();
+      }
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -659,3 +659,48 @@ it('self-heals skewed deadlines in one RTT without running expired invokes and p
     vi.useRealTimers();
   }
 });
+
+it('round-trips large multibyte inline and body payloads and base64-encodes non-zero byteOffset subarrays', () => {
+  const bodies = new Map<number, Uint8Array[]>();
+  const wire: Record<SessionLane, Uint8Array[]> = { control: [], normal: [], background: [] };
+  const delivered: unknown[] = [];
+  const sender = new SessionLanes({
+    write: (lane, bytes) => wire[lane].push(bytes),
+    openBody: (_lane, key) => {
+      const chunks: Uint8Array[] = [];
+      bodies.set(key, chunks);
+      return {
+        write(chunk) { chunks.push(chunk.slice()); },
+        finish() {},
+        abandon() { bodies.delete(key); },
+      };
+    },
+    deliver() {},
+    onError(error) { throw error; },
+  });
+  const receiver = new SessionLanes({
+    write() {},
+    deliver: (message) => { delivered.push(message); },
+    onError(error) { throw error; },
+  });
+
+  const inlinePayload = { text: 'inline-你好-😀-'.repeat(40) };
+  const bodyPayload = { text: 'body-中文内容-🎉-'.repeat(5_000) };
+  sender.send('normal', 'push', inlinePayload);
+  sender.send('normal', 'result', bodyPayload, { id: 'call-body-1' });
+
+  expect(bodies.size).toBe(1);
+  for (const [key, chunks] of bodies) {
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+    receiver.receiveBody(key, new Uint8Array(merged));
+    receiver.receiveBody(key, null);
+  }
+  const laneBytes = Buffer.concat(wire.normal.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+  receiver.receive('normal', new Uint8Array(laneBytes));
+  expect(delivered).toEqual([inlinePayload, bodyPayload]);
+
+  const backing = new Uint8Array([0, 1, 2, 0x61, 0x62, 0x63, 0x64, 9, 9]);
+  const slice = backing.subarray(3, 7);
+  expect(slice.byteOffset).toBe(3);
+  expect(base64Codec({ Buffer }).base64Of(slice)).toBe(Buffer.from('abcd').toString('base64'));
+});

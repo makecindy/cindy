@@ -596,4 +596,77 @@ rl.on('line', (line) => {
     expect(JSON.parse(lines[0])).toEqual({ argv: ['--x11', '1920', '0', '1920', '1080'] });
     expect(JSON.parse(lines[1])).toEqual([{ kind: 'move', x: 0.25, y: 0.75 }]);
   });
+
+  it('skips Linux capture under sink backpressure, wakes on video drain, and avoids hidden polling', async () => {
+    vi.useFakeTimers();
+    const session = new LinuxCaptureSession({ env: { DISPLAY: ':99' } });
+    const display = {
+      id: 'x11-1',
+      name: 'Display 1',
+      width: 1280,
+      height: 720,
+      scale: 1,
+      isPrimary: true,
+      sessionKind: 'x11' as const,
+      captureOutput: 'DP-1',
+      x: 0,
+      y: 0,
+    };
+    const frames = [FAKE_JPEG_1, FAKE_JPEG_2];
+    let readCount = 0;
+    const readSpy = vi.spyOn(session, 'readFrame').mockImplementation(async () => {
+      const idx = Math.min(readCount, frames.length - 1);
+      readCount += 1;
+      return frames[idx]!;
+    });
+    let canAccept = false;
+    const drainBox: { listener: (() => void) | null } = { listener: null };
+    const pushed: string[] = [];
+    try {
+      session.startPump(
+        'lease-bp',
+        display,
+        {
+          pushJpegFrame: (_lease, jpeg) => {
+            pushed.push(jpeg);
+            return true;
+          },
+          pushH264Frame: () => {},
+          updateCursor: () => true,
+          canAcceptVideoUpdate: () => canAccept,
+          onVideoDrain: (listener) => {
+            drainBox.listener = listener;
+            return () => {
+              if (drainBox.listener === listener) drainBox.listener = null;
+            };
+          },
+        },
+        { fps: 30, quality: 'hd', audio: false },
+      );
+
+      await vi.advanceTimersByTimeAsync(90);
+      expect(readCount).toBe(0);
+      expect(pushed).toEqual([]);
+
+      canAccept = true;
+      drainBox.listener?.();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(readCount).toBe(1);
+      expect(pushed).toEqual([FAKE_JPEG_1]);
+
+      session.setHidden('lease-bp', true);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(readCount).toBe(1);
+
+      session.setHidden('lease-bp', false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(readCount).toBe(2);
+      expect(pushed).toEqual([FAKE_JPEG_1, FAKE_JPEG_2]);
+    } finally {
+      readSpy.mockRestore();
+      session.stop('lease-bp');
+      vi.useRealTimers();
+    }
+  });
 });
