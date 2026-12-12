@@ -3602,7 +3602,15 @@ export function createTurnRunner(
         }
         return;
       }
-      if (turn.terminalFinalizationStarted || turn.overloadRetryPending || turn.overloadRetryTimer !== null) {
+      if (turn.terminalFinalizationStarted) {
+        if (event.turnOrigin?.kind === 'scheduler' && !state.suppressChannelOutput && (
+          state.scheduledTranspond !== null || ownsChannelOutput(state) || state.attached
+        )) {
+          transpondScheduledEvent(state, event);
+        }
+        return;
+      }
+      if (turn.overloadRetryPending || turn.overloadRetryTimer !== null) {
         return;
       }
       switch (event.type) {

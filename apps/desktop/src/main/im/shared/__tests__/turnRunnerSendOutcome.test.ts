@@ -8863,6 +8863,77 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
+    it('forwards scheduled results while a completed turn drains its interaction snapshot', async () => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const desktopDecision = deferred<InteractionDecision>();
+      installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
+      const conversion = deferred<string>();
+      const source = 'Preview: ![preview](/Users/alice/private/preview.png)';
+      const managed = 'Preview: ![preview](xdt-image://preview.png)';
+      const materialize = vi.fn(async () => conversion.promise);
+      const previousPorts = readImRuntimePorts();
+      const restore = bindImRuntimeFixture({
+        ...previousPorts,
+        materializeTaskImageText: materialize,
+      });
+      const interactionStream = makeStreamHandle('interaction-snapshot');
+      const scheduledStream = makeStreamHandle('scheduled-follow-up');
+      const dmIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn()
+          .mockResolvedValueOnce(interactionStream)
+          .mockResolvedValueOnce(scheduledStream),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'scheduled-drain-permission' })),
+      };
+      const localRunner = createTurnRunner({
+        ...fakeAdapter,
+        channel: 'telegram',
+        im: dmIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+      }, fakeRepo, fakeCards);
+      mocks.buildPermissionCard.mockReturnValue({
+        title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }],
+      });
+      try {
+        const dispatched = await localRunner.dispatchAgentTurn({
+          botContextId: 'tg-bot', userId: '111', userMessageId: '111:19', text: 'preview',
+          attachments: [], queueMode: 'external', beforeProviderStart: async () => undefined,
+        });
+        if (dispatched.kind !== 'accepted') throw new Error('expected accepted dispatch');
+        expect(h.acquireTurnLease).not.toHaveBeenCalled();
+        h.emit({ type: 'text', data: { text: source, isFinal: true } });
+        await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledOnce());
+        const permission = h.dispatchInteraction({
+          kind: 'permission', requestId: 'scheduled-during-image-drain', toolName: 'Read', input: { path: 'report.txt' },
+        });
+        await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
+        desktopDecision.resolve({ kind: 'permission', behavior: 'allow' });
+        await expect(permission).resolves.toMatchObject({ behavior: 'allow' });
+
+        const terminalDelivery = h.emitAsync({ type: 'done', data: {} });
+        h.emit({ type: 'text', data: { text: 'late previous-turn text', isFinal: true } });
+        const schedulerOrigin = { kind: 'scheduler' as const, scheduleId: 'daily', scheduleName: 'daily follow-up', runId: 'run-1' };
+        h.emit({ type: 'text', turnOrigin: schedulerOrigin, data: { text: 'scheduled result', isFinal: true } });
+        h.emit({ type: 'done', turnOrigin: schedulerOrigin, data: {} });
+
+        await waitForAssertion(() => expect(scheduledStream.finalize).toHaveBeenCalledWith(
+          expect.stringContaining('scheduled result'),
+        ));
+        expect(String(scheduledStream.finalize.mock.calls.at(-1)?.[0] ?? '')).not.toContain('late previous-turn text');
+        expect(interactionStream.finalize).not.toHaveBeenCalled();
+
+        conversion.resolve(managed);
+        await terminalDelivery;
+        await expect(dispatched.terminal).resolves.toMatchObject({ kind: 'done' });
+        expect(interactionStream.finalize).toHaveBeenCalledOnce();
+      } finally {
+        conversion.resolve(managed);
+        await localRunner.disposeAllSessions();
+        restore();
+        bindImRuntimeFixture(previousPorts);
+      }
+    });
+
     it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed', 'continued-done-disposed', 'continued-error-disposed', 'continued-done-runtime-close', 'continued-error-runtime-close', 'continued-done-explicit-close', 'continued-error-explicit-close'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
