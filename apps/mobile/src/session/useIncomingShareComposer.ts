@@ -78,17 +78,17 @@ export function useIncomingShareComposer(options: {
   }, [handoff, targetDeviceId, targetSessionId, hasUnsentWork]);
   const resumeHomeMove = options.sessionTarget?.resumeHomeMove;
   const draftSource = options.sessionTarget?.draftSource;
+  const resumeHomeMoveIfIdle = useCallback(() => {
+    const { sessionTarget, shareRouteHandoff } = latest.current;
+    if (sessionTarget?.resumeHomeMove && shareRouteHandoff?.composer?.hasUnsentWork === hasUnsentWork
+      && !hasUnsentWork()) sessionTarget.resumeHomeMove();
+  }, [hasUnsentWork]);
   const busy = !!resumeHomeMove && hasUnsentWork();
   useLayoutEffect(() => {
     if (!resumeHomeMove) return;
-    if (!busy) {
-      resumeHomeMove();
-      return;
-    }
-    return draftSource?.subscribe(() => {
-      if (!hasUnsentWork()) resumeHomeMove();
-    });
-  }, [busy, draftSource, hasUnsentWork, resumeHomeMove]);
+    if (!busy) return resumeHomeMoveIfIdle();
+    return draftSource?.subscribe(resumeHomeMoveIfIdle);
+  }, [busy, draftSource, resumeHomeMoveIfIdle, resumeHomeMove]);
 
   useEffect(() => {
     const previous = pendingBatch.current;
@@ -149,4 +149,6 @@ export function useIncomingShareComposer(options: {
     if (selection.rejectedUris.length) void deleteIncomingSharedFiles(selection.rejectedUris).catch(() => undefined);
     target.onError(selection.rejectedUris.length ? translate('composer.upload.noFileRead') : null);
   }, [auth, batch, destinationKey, focused, options.ready, options.attachmentsSupported, options.attachmentCount, pendingCount, selectedDeviceId, selectDevice]);
+
+  return resumeHomeMoveIfIdle;
 }

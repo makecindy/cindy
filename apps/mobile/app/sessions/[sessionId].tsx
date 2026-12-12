@@ -751,6 +751,7 @@ import {
   type MobileVoiceState,
 } from '@/session/mobileVoiceInput';
 import {
+  isMobileVoiceBusyState,
   resolveComposerVoiceHoldActive,
   shouldArmComposerVoiceHold,
 } from '@/session/composerVoiceHold';
@@ -1629,8 +1630,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     queueEditing: queueEditing !== null || messageEditing !== null,
     hasAttachments: attachments.length > 0 || pendingUploads.length > 0 || pastePlaceholderCount > 0,
     hasTerminalError: remoteSessionRunStatus.hasTerminalError === true,
-    voiceIsBusy: voiceStartPending || voiceState === 'listening'
-      || voiceState === 'submitting' || voiceState === 'refining',
+    voiceIsBusy: voiceStartPending || isMobileVoiceBusyState(voiceState),
   });
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const failedVoiceRetry = useMobileFailedVoiceRetry(`${deviceId ?? ''}:${sessionId}`);
@@ -3407,14 +3407,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return resource === task ? [task] : [task, resource];
   }, [deviceId, sessionId, isCompanionSubpage, params.resourceCollectionId, params.resourceKind, params.resourceId]);
 
-  useIncomingShareComposer({
+  const holdToTalkActiveRef = useRef(false);
+  const resumeHomeMoveIfIdle = useIncomingShareComposer({
     destination: incomingShareDestinations,
     canonicalRedirect: canonicalShareRedirect,
     shareRouteHandoff,
     sessionTarget: {
       deviceId, sessionId, resumeHomeMove, draftSource: composerDraftSource,
       hasPendingAction: () => attachmentsRef.current.length > 0 || sendInFlightRef.current || sending
-        || !!queueEditingRef.current || !!messageEditingRef.current,
+        || !!queueEditingRef.current || !!messageEditingRef.current
+        || voiceStartPending || voicePermissionRequestInFlightRef.current || voiceStartupInFlightRef.current
+        || (voiceRecordingActiveRef.current && voiceStateTransitionRef.current !== 'error')
+        || voiceStopInFlightRef.current || isMobileVoiceBusyState(voiceStateTransitionRef.current)
+        || failedVoiceRetry.hasRetainedAudio() || holdToTalkActiveRef.current,
     },
     ready: composerDraftHydrated && canUseComposer && companionEntry.ready
       && !queueEditing && !messageEditing && !queueEditingRef.current && !messageEditingRef.current,
@@ -3459,6 +3464,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerDraft(next);
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
+  const handleHoldToTalkActiveChange = useCallback((active: boolean) => {
+    holdToTalkActiveRef.current = active;
+    if (!active) resumeHomeMoveIfIdle();
+  }, [resumeHomeMoveIfIdle]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
     setTypedComposerDraft(action.text);
     voiceDictationMarks.mark(voiceDictationScope());
@@ -5777,10 +5786,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceStopAfterStartRef.current = false;
       setVoiceState('error');
       setVoiceError(formatRemoteError(err));
+    } finally {
+      resumeHomeMoveIfIdle();
     }
-  }, [clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, openLink, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, openLink, resumeHomeMoveIfIdle, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const cancelVoiceForAppBackground = useCallback(() => {
+    const retrying = !!voiceRetryAbortRef.current;
     voiceRetryRunSeqRef.current += 1;
     voiceRetryAbortRef.current?.abort();
     voiceRetryAbortRef.current = null;
@@ -5791,6 +5803,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       hasController: Boolean(controller),
     });
     if (!ownsActiveRun) {
+      if (retrying) {
+        setVoiceState('idle');
+        setVoiceCaretPlacementPending(false);
+      }
       discardPendingPrewarm();
       return;
     }
@@ -5902,8 +5918,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setVoiceError(formatRemoteError(err));
     } finally {
       voiceStopInFlightRef.current = false;
+      resumeHomeMoveIfIdle();
     }
-  }, [attachments.length, t, voiceState]);
+  }, [attachments.length, resumeHomeMoveIfIdle, t, voiceState]);
 
   const retryFailedVoiceRecording = useCallback(async () => {
     if (
@@ -6011,8 +6028,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (voiceRetryAbortRef.current === retryAbort) voiceRetryAbortRef.current = null;
       voiceStopInFlightRef.current = false;
+      resumeHomeMoveIfIdle();
     }
-  }, [auth, clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, renderItems, setVoiceState, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [auth, clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, renderItems, resumeHomeMoveIfIdle, setVoiceState, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const openVoiceSettings = useCallback(() => {
     void Linking.openSettings().catch((err) => {
@@ -13670,6 +13688,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
                 onHoldToTalkAction={handleHoldToTalkAction}
+                onHoldToTalkActiveChange={handleHoldToTalkActiveChange}
                   />
                 </>
                         ) : null}
@@ -14563,6 +14582,7 @@ interface SessionComposerInputProps {
   composerPullThrough: ComposerPullThroughBridge;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
   onHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
+  onHoldToTalkActiveChange: (active: boolean) => void;
 }
 
 function SessionComposerInput({
@@ -14572,7 +14592,7 @@ function SessionComposerInput({
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction, onHoldToTalkActiveChange,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
@@ -14669,6 +14689,7 @@ function SessionComposerInput({
       sending,
     }),
     onAction: onHoldToTalkAction,
+    onHoldActiveChange: onHoldToTalkActiveChange,
     testID: 'session.holdToTalk',
   });
   const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending

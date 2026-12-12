@@ -894,23 +894,24 @@ describe('side chat task lifecycle', () => {
     const draftSource = createComposerDraftSource(textComposerDocument(''));
     const resource = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
     const disposed = vi.fn();
-    const work = { pending: 0, attached: 0, sending: false };
+    const work = { pending: 0, attached: 0, sending: false, recording: false };
     const enqueueUploads = vi.fn(() => { work.pending = 1; });
     state.source = 'bot';
     state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
     let refresh!: () => void;
+    let settled!: () => void;
     function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
       const [, update] = React.useReducer(n => n + 1, 0);
       refresh = update;
       const deviceId = chrome.resolvedDeviceId;
       const sessionId = chrome.resolvedSessionId ?? state.route.sessionId;
       React.useEffect(() => () => disposed(deviceId, sessionId), [deviceId, sessionId]);
-      useIncomingShareComposer({
+      settled = useIncomingShareComposer({
         destination: incomingShareDestination(deviceId, sessionId, resource),
         shareRouteHandoff: chrome.shareRouteHandoff,
         sessionTarget: {
           deviceId, sessionId, draftSource, resumeHomeMove: chrome.resumeHomeMove,
-          hasPendingAction: () => work.attached > 0 || work.sending,
+          hasPendingAction: () => work.attached > 0 || work.sending || work.recording,
         },
         ready: true, attachmentCount: work.attached, getPendingUploadCount: () => work.pending,
         appendText: text => draftSource.setDocument(textComposerDocument(text)),
@@ -922,8 +923,36 @@ describe('side chat task lifecycle', () => {
       state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
       act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
     };
-    return { draftSource, resource, disposed, work, enqueueUploads, open, updateComposer: () => refresh() };
+    return { draftSource, resource, disposed, work, enqueueUploads, open, updateComposer: () => refresh(), settle: () => settled() };
   }
+
+  it.each(['cancel', 'transcript'])('defers a move before the first voice draft and rechecks after %s', result => {
+    vi.useFakeTimers();
+    try {
+      const { open, disposed, work, draftSource, settle } = companionComposer();
+      open('a', 'old');
+      work.recording = true;
+      open('b');
+      expect(state.resolverCalls).toEqual([]);
+      open('c', 'final');
+      expect(disposed).not.toHaveBeenCalled();
+      if (result === 'transcript') draftSource.setDocument(textComposerDocument('recognized'));
+      work.recording = false;
+      act(() => settle());
+      if (result === 'transcript') {
+        expect(disposed).not.toHaveBeenCalled();
+        act(() => {
+          draftSource.setDocument(textComposerDocument(''));
+          vi.advanceTimersToNextFrame();
+        });
+      }
+      expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+    } finally {
+      act(() => root.render(null));
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['typed', 'quote', 'text', 'url', 'mixed'])('waits for the live %s draft before switching home', kind => {
     vi.useFakeTimers();
