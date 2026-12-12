@@ -1,4 +1,5 @@
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
+import type { ResidentLeaseStore } from './resident-lease-store.js';
 import { readGithub } from '../git-context/githubReadRuntime';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -13,6 +14,7 @@ import type { GhostToolCallResult } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { validateFsRelPath } from '../cindy-brain/fsSlot.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy';
+import { type ResidentStateStoreShape } from './resident-state-store.js';
 import { isManagedScheduledTarget } from './restore-target';
 import { runProviderSharingRequest, type ProviderSharingPorts } from '../mcp-integrations/providerSharingTools.js';
 import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrations/providerReadTools.js';
@@ -32,6 +34,9 @@ export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   sessionDispatchAvailable?: () => boolean;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
+  residentStateStore?: ResidentStateStoreShape | (() => ResidentStateStoreShape | undefined);
+  residentLeaseStore?: ResidentLeaseStore | (() => ResidentLeaseStore | undefined);
+  notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void | Promise<void>;
   settings?: {
     captureScope(): () => void;
     deviceId(): string;
@@ -53,6 +58,22 @@ function fail(code: string, message: string): never {
   const error = new Error(message) as BrokerError;
   error.code = code;
   throw error;
+}
+
+const resolvedResidentStores = new WeakMap<
+  object,
+  ResidentStateStoreShape | null
+>;
+
+function resolveResidentStateStore(
+  runtime: Pick<SchedulerScriptRuntime, 'residentStateStore'>,
+): ResidentStateStoreShape | undefined {
+  const cached = resolvedResidentStores.get(runtime);
+  if (cached !== undefined) return cached ?? undefined;
+  const raw = runtime.residentStateStore;
+  const store = typeof raw === 'function' ? raw() : raw;
+  resolvedResidentStores.set(runtime, store ?? null);
+  return store ?? undefined;
 }
 
 function requireCapability(
@@ -120,7 +141,7 @@ async function callGhostForScript(
     });
   } finally {
     bucket.delete(callId);
-    if (bucket.size === 0) active.delete(runId);
+    if (bucket.size === 0 && active.get(runId) === bucket) active.delete(runId);
     cardService.finalizeCall(callId);
   }
 }
@@ -194,10 +215,14 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'feishu.recent_chats', capability: 'feishu.read', params: '{count?≤50}', description: '按活跃时间倒序列最近飞书会话' },
   { method: 'feishu.recent_messages', capability: 'feishu.read', params: '{chat_id, count?≤50, start_time?}', description: '拉指定飞书会话最近消息(新→旧,start_time 增量)' },
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
+  { method: 'state.get', capability: 'state.get', params: '{key}', description: '读本自动化自己状态文件里的一个键（文件缺失或键不存在返回 null）；与其他自动化完全隔离' },
+  { method: 'state.set', capability: 'state.set', params: '{key,value}', description: '合并写入本自动化状态文件的一个键；原子写入，整个文件上限 256 KB，超限整体拒绝且原状态不变' },
+  { method: 'notify', capability: 'notify', params: '{title,body}', description: '经桌面通知通道发一条用户通知，标题里标明自动化名称；每个执行体每小时最多 10 条，超出拒绝' },
 ];
 
 export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
   private readonly activeScriptCallIds = new Map<string, Set<string>>();
+  private readonly notifyTimestamps = new Map<string, number[]>();
 
   constructor(private readonly deps: {
     projectForNewTask?: ScheduleProjectLookup;
@@ -237,20 +262,30 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     };
   }
 
+  private async assertResidentGeneration(scheduleId: string, generation: number): Promise<void> {
+    const raw = this.runtime.residentLeaseStore;
+    const store = typeof raw === 'function' ? raw() : raw;
+    const lease = await store?.read(scheduleId);
+    if (!lease || lease.generation !== generation) {
+      fail('STALE_GENERATION', `resident generation ${generation} cannot be verified as current`);
+    }
+  }
+
   finalizeActiveCalls(runId: string): void {
     const bucket = this.activeScriptCallIds.get(runId);
     if (!bucket || bucket.size === 0) return;
     const cardService = this.runtime.getGhostCardService();
     for (const callId of bucket) cardService.finalizeCall(callId);
-    this.activeScriptCallIds.delete(runId);
+    if (this.activeScriptCallIds.get(runId) === bucket) this.activeScriptCallIds.delete(runId);
   }
 
   async call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string },
+    context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown> {
     const params = request.params;
+    if (context.generation !== undefined) await this.assertResidentGeneration(context.schedule.id, context.generation);
     const runId = context.runId ?? '';
     switch (request.method) {
       case 'host.capabilities':
@@ -261,7 +296,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             ...entry,
             available: entry.capability === null || (granted.has(entry.capability)
               && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
-              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)),
+              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)
+              && (!entry.capability.startsWith('state.') || !!resolveResidentStateStore(this.runtime))
+              && (entry.capability !== 'notify' || !!this.runtime.notifyUser)),
           })),
         };
       case 'settings.list_provider_share_members':
@@ -513,6 +550,43 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           target_last_user_send_at: result.targetLastUserSendAt,
           worktree_path: result.worktreePath,
         };
+      }
+      case 'state.get': {
+        requireCapability(granted, 'state.get');
+        const store = resolveResidentStateStore(this.runtime);
+        if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
+        const key = requireString(params, 'key');
+        const state = store.read(context.schedule.id);
+        const found = Object.prototype.hasOwnProperty.call(state, key);
+        return { key, found, value: found ? (state[key] ?? null) : null };
+      }
+      case 'notify': {
+        requireCapability(granted, 'notify');
+        const notifyUser = this.runtime.notifyUser;
+        if (!notifyUser) fail('UNSUPPORTED_CAPABILITY', 'Notifications are unavailable on this host');
+        const title = requireString(params, 'title').trim();
+        const body = requireString(params, 'body');
+        if (!title) fail('INVALID_ARGS', 'title must not be empty');
+        const bucket = `${context.schedule.id}:${context.generation !== undefined ? `g${context.generation}` : context.runId ?? 'shared'}`;
+        const now = Date.now();
+        const recent = (this.notifyTimestamps.get(bucket) ?? []).filter((at) => now - at < 3_600_000);
+        if (recent.length >= 10) {
+          this.notifyTimestamps.set(bucket, recent);
+          fail('RATE_LIMITED', 'notify limit exceeded: at most 10 notifications per executor per hour');
+        }
+        recent.push(now);
+        this.notifyTimestamps.set(bucket, recent);
+        await notifyUser({ schedule: context.schedule, title, body });
+        return { delivered: true, remaining: 10 - recent.length };
+      }
+      case 'state.set': {
+        requireCapability(granted, 'state.set');
+        const store = resolveResidentStateStore(this.runtime);
+        if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
+        const key = requireString(params, 'key');
+        if (!('value' in params)) fail('INVALID_ARGS', 'value is required');
+        store.set(context.schedule.id, key, params.value);
+        return { key, written: true };
       }
       default:
         fail('METHOD_NOT_FOUND', `script capability method not available: ${request.method}`);

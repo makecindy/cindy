@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { observeProcess, ownProcess } from '../proc-util';
+import { spawnWindowsJobProcess } from '../windows-background-process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Schedule, ScheduleRun, ScheduleStorage } from '@cindy/maker-scheduler';
@@ -87,13 +91,62 @@ async function fixture() {
     return JSON.parse((result.content as { text: string }[])[0].text);
   };
   const close = async () => { await client.close(); await server.close(); await host.resetScheduler(); };
-  return { ...memory, groups, row, fire, applyModel, call, close };
+  return { ...memory, groups, row, fire, applyModel, call, close, scheduler };
 }
 
 const base = { name: 'Fixture automation', prompt: 'Fixture only', cronExpr: '0 9 * * *', timezone: 'UTC',
   manual: true, recurring: true, agentKind: 'codex', bindToCurrentSession: true };
 
 describe('Desktop target admission through scheduler MCP', () => {
+  it.skipIf(process.platform !== 'win32').each(['pause', 'delete'] as const)('%s reclaims a descendant after its root and fire have exited', async action => {
+    const h = await fixture();
+    let pid = 0;
+    try {
+      const created = await h.call('schedule_create', base);
+      const id = created.data.id as string;
+      h.fire.mockImplementationOnce(async () => {
+        const code = "const p=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true});console.log(p.pid);p.unref()";
+        const job = spawnWindowsJobProcess({ file: process.execPath, args: ['-e', code], env: process.env });
+        const owner = ownProcess(job);
+        job.child.stderr!.resume();
+        const [data] = await once(job.child.stdout!, 'data');
+        pid = Number(String(data).trim());
+        await owner.physicalCompletion;
+        return { sessionId: 'companion' };
+      });
+      await h.scheduler.runNow(id);
+      expect(pid).toBeGreaterThan(0);
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      await h.scheduler[action](id);
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+      await h.close();
+    }
+  }, 15000);
+
+  it.each(['pause', 'delete'] as const)('%s reclaims a real process after fire has returned', async action => {
+    const h = await fixture();
+    try {
+      const created = await h.call('schedule_create', base);
+      const id = created.data.id as string;
+      let owner!: ReturnType<typeof observeProcess>;
+      let child!: ReturnType<typeof spawn>;
+      h.fire.mockImplementationOnce(async () => {
+        child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+          detached: process.platform !== 'win32', stdio: 'ignore', windowsHide: true,
+        });
+        owner = observeProcess(child, 1000);
+        await once(child, 'spawn');
+        return { sessionId: 'companion' };
+      });
+      await h.scheduler.runNow(id);
+      expect(child.exitCode).toBeNull();
+      await h.scheduler[action](id);
+      expect((await owner.physicalCompletion).kind).toBe('exit');
+    } finally { await h.close(); }
+  }, 15000);
+
   it('ignores inactive grouped fallbacks until the group is removed', async () => {
     const h = await fixture();
     try {

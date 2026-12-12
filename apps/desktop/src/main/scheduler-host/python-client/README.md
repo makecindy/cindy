@@ -11,7 +11,8 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 |---|---|
 | `protocol.py` | 协议层(JSONL 双工；含 stdout fd 接管与 UTF-8 兜底)，**不用改** |
 | `maker_client.py` | 能力封装(`jira_*` / `feishu_*` / `sessions_dispatch` / 通用 `call_rpc`)，**不用改** |
-| `demo.py` | 最小可执行接入脚本，拷走后修改业务逻辑 |
+| `demo.py` | 最小可执行接入脚本（一次性模式），拷走后修改业务逻辑 |
+| `demo_resident.py` | 常驻模式模板（`run_events` + 状态读写），拷走后修改业务逻辑（在仓库源码 `python-client/` 目录内，不随安装包分发） |
 
 > 下游项目(如 proj-workflow 的 auto-jira-dispatch)按拷贝分发这两个客户端文件；
 > 协议或能力面变更时以本目录为准同步。
@@ -33,7 +34,9 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 | `jira.read` | `jira_issue_get(key, fields?, out_file?)` / `jira_issues_search_jql(jql, fields?, max_results?, next_page_token?, out_file?)` | 读 Jira(走已连接的 Atlassian 账号;**需要 XD Atlassian 意识装入且唤醒**);`out_file` = 大结果整包落盘到任务工作目录的相对路径,返回 `saved_to` 后从自己 cwd 读回 |
 | `jira.comment` | `jira_issue_add_comment(key, body_text=…, body_adf=…)` | 写 Jira 评论(同上);`body_text` 纯文本与 `body_adf`(ADF 文档对象,支持真实 @mention)恰好二选一 |
 | `feishu.read` | `feishu_recent_chats(count≤50)` / `feishu_recent_messages(chat_id, count≤50, start_time?)` | 按活跃倒序列最近会话;拉指定会话最近消息(新→旧,含 sender_name,`start_time` 做增量游标)。走应用内飞书登录态,token 不下发脚本 |
-| `sessions.dispatch` | `sessions_dispatch(message, title?, target_session_id?, silent?)` | 创建或唤醒 Cindy 会话并投递消息;新会话配置继承任务本身(agent/model/目录),脚本无法伪造;`silent=True` 时本轮静默(正常完成不通知、不进收件箱「待处理」) |
+| `sessions.dispatch` | `sessions_dispatch(message, title?, target_session_id?, silent?)` | 创建或唤醒 Cindy 会话并投递消息；新会话配置继承任务本身（agent/model/目录），脚本无法伪造；`silent=True` 时本轮静默（正常完成不通知、不进收件箱「待处理」） |
+| `state.get` | `state_read(key)` | 读本自动化自己状态文件里的一个键：返回 `{"found": bool, "value": …}`，键不存在或文件未创建时 `found=false`、`value=null`。与其他自动化完全隔离 |
+| `state.set` | `state_write(key, value)` | 合并写入本自动化状态文件的一个键并原子落盘；整个文件上限 256 KB，超限整体拒绝（`STATE_TOO_LARGE`）且原状态不变 |
 
 ## 必须遵守的约定
 
@@ -51,8 +54,38 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
   (如 `out_file="reports/jira.json"`,返回 `saved_to` 相对路径,脚本从自己
   cwd 读回);`jira_issue_get` 同样支持。落盘路径由宿主校验,必须是工作目录内
   的相对路径。
-- 环境变量经过白名单过滤(PATH/HOME 等基础项保留,凭证类一律不透传);任务可配
-  整轮超时,超时杀整棵进程树。
+- 环境变量经过白名单过滤（PATH/HOME 等基础项保留，凭证类一律不透传）；任务可配
+  整轮超时，超时杀整棵进程树。
+
+## 常驻模式（自动化持续运行）
+
+一次性脚本「触发 → 跑完 → 退出」；常驻模式下宿主在 `start` 帧里声明
+`lifecycle=resident`，进程保持存活，由宿主按触发条件推送事件。参考
+`demo_resident.py`：
+
+```python
+import maker_client
+
+def handle(event):
+    # event 由宿主派发，形如 {"seq", "runId", "trigger", "firedAt", "metadata"}
+    # （trigger 取值与 metadata 字段由宿主事件派发面定稿，示例仅为示意）
+    prev = maker_client.state_read("cursor")   # 本自动化私有状态
+    maker_client.state_write("cursor", {"last_seq": event["seq"]})
+    return "处理了事件 %s" % event["seq"]       # 作为 event_result 的 summary
+
+maker_client.run_events(handle)
+```
+
+- `run_events(handle)` 接管进程主循环：自动回 `ready` 帧、按宿主建议节奏
+  （`heartbeatIntervalMs`，建议值低于 1 秒不采纳、回退缺省 30 秒）自动发
+  `heartbeat`、把每个 `event` 交给 handler，并以 `event_result` 应答；收到 `stop` 帧或输入结束
+  即收尾回 `complete` 并退出。事件逐个顺序派发（单工作线程）：handler 未返回前不会派发下一个事件。
+  handler 返回字符串作 summary（≤8KB），返回 `None` 同样成功，返回 `dict` 可含 `summary`/`quiet` 字段，
+  抛异常按 `ok=false` 结构化上报；宿主对某事件发 `cancel` 时该事件的结果
+  作废并回 `CANCELLED`。
+- handler 里可以照常 `call_rpc` / `jira_*` / `state_*`（在飞 call 上限 16、
+  单帧 256KB 等约束不变）；`emit_complete` 在常驻模式下不可用。
+- 心跳只是存活信号，不携带业务数据；宿主消失（stdin 断开）时客户端立即退出。
 
 ## 模式示例:bot 入口(扫"任意人发给我的新消息"→ 关键指令驱动)
 
@@ -93,6 +126,27 @@ stdin/stdout 各一路 JSONL,每行一帧。新脚本的出站帧使用
 {"protocol":"cindy-script/1","type":"complete","resultText":"处理了 3 条","primarySessionId":null}
 ```
 
+常驻模式追加以下帧（一次性脚本忽略即可，host 在一次性模式下不发送也不接受）。协议按加法演进：新帧只增不改，旧一次性脚本与旧客户端拷贝行为不变；持续运行需新版客户端（旧拷贝无 `run_events`）。
+
+```jsonc
+// host → script
+{"protocol":"cindy-script/1","type":"start","context":{…},"lifecycle":"resident","heartbeatIntervalMs":30000}
+{"protocol":"cindy-script/1","type":"event","seq":3,"trigger":"schedule","runId":"…","firedAt":1710000000000}
+{"protocol":"cindy-script/1","type":"cancel","seq":3,"reason":"superseded"}
+{"protocol":"cindy-script/1","type":"stop","reason":"schedule-paused"}
+
+// script → host
+{"protocol":"cindy-script/1","type":"ready","lifecycle":"resident","heartbeatIntervalMs":30000}
+{"protocol":"cindy-script/1","type":"heartbeat","memoryBytes":52428800}
+{"protocol":"cindy-script/1","type":"event_result","seq":3,"ok":true,"summary":"处理了 1 条"}
+{"protocol":"cindy-script/1","type":"event_result","seq":4,"ok":false,"error":{"code":"CANCELLED","message":"…"},"quiet":true}
+```
+
 约束:单帧 ≤256KB;并发 in-flight call ≤16(超发返回 `TOO_MANY_REQUESTS`);
 `complete` 只能发一次;stdout 出现任何非协议内容整轮判协议违规。编码恒为 UTF-8
-(两端均是;`protocol.py` 已处理 Windows 下的 locale 默认编码问题)。
+（两端均是;`protocol.py` 已处理 Windows 下的 locale 默认编码问题)。常驻模式
+下宿主在 ready 前收到 `complete`/host call 会直接杀进程（脚本过旧或非常驻
+脚本——不会重试），收到重复 ready、无主 event_result 等会话级违规则丢弃该帧
+并记日志;ready 后的非法字段（如 `event_result`
+缺 `seq`/`ok`、`heartbeat.memoryBytes` 非数）都会被 host
+拒绝:会话级违规丢弃该帧并记日志,致命违规杀进程。

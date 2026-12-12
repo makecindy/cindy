@@ -69,6 +69,11 @@ vi.mock('../../maker-ipc/register.js', () => ({
   onSilentStopSettled: vi.fn(() => () => {}),
 }));
 
+vi.mock('../billingHolds.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../billingHolds.js')>(),
+  scheduledBillingHold: vi.fn(() => null),
+}));
+
 vi.mock('../workdir-resolver', () => ({
   resolveWorkingDir: mocks.resolveWorkingDir,
 }));
@@ -1007,6 +1012,9 @@ describe('MakerScheduleRunner model selection', () => {
         return scheduleToCamel(row);
       },
     } as unknown as ScheduleStorage });
+    const updateFromCurrent = scheduler.updateFromCurrent.bind(scheduler);
+    vi.spyOn(scheduler, 'updateFromCurrent').mockImplementation((id, buildPatch, expected) =>
+      updateFromCurrent(id, buildPatch, expected));
     harness.runner.attachScheduler(scheduler);
     harness.createSession.mockImplementationOnce(async () => {
       await scheduler.update(previous.id, {
@@ -1404,6 +1412,9 @@ describe('MakerScheduleRunner model selection', () => {
         get: async () => scheduleToCamel(row),
         update: updateRow,
       } as unknown as ScheduleStorage });
+      const updateFromCurrent = scheduler.updateFromCurrent.bind(scheduler);
+      vi.spyOn(scheduler, 'updateFromCurrent').mockImplementation((id, buildPatch, expected) =>
+        updateFromCurrent(id, buildPatch, expected));
       harness.runner.attachScheduler(scheduler);
       const saved = structuredClone(schedule);
       const opts = await fireToCompletion(harness, h, schedule);

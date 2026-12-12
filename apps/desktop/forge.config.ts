@@ -588,6 +588,11 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
     'resources/THIRD-PARTY-RESTRICTED.txt',
   ];
   if (REMOTE_DAEMON_RESOURCE) base.push(REMOTE_DAEMON_RESOURCE);
+  if (targetPlatform === 'win32') base.push('resources/windows-process-job');
+  if (targetPlatform === 'linux' || targetPlatform === 'darwin') {
+    base.push('resources/posix-process-group');
+    base.push('resources/posix-scope-launcher');
+  }
 
   const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform);
   if (windowsUpdaterRuntimeResource) {
@@ -1820,6 +1825,31 @@ const config: ForgeConfig = {
         buildWindowsDirectoryPin(path.join(__dirname, 'resources/tools/windows-directory-pin/directory_pin.node'), arch);
       }
       buildWindowsTaskbarAddon(platform, arch);
+      if (platform === 'win32') {
+        const result = spawnSync(process.execPath, [
+          path.join(__dirname, 'native/windows-process-job/build.mjs'), arch,
+          path.join(__dirname, 'resources/windows-process-job/cindy-windows-process-job.node'),
+        ], { stdio: 'inherit', windowsHide: true });
+        if (process.platform !== 'win32' || result.error || result.status !== 0) {
+          throw new Error('[forge] Windows process job addon build failed');
+        }
+      }
+      if (platform === 'linux' || platform === 'darwin') {
+        const result = spawnSync(process.execPath, [
+          path.join(__dirname, 'native/posix-process-group/build.mjs'), platform, arch,
+          path.join(__dirname, 'resources/posix-process-group', `${platform}-${arch}`, 'cindy-posix-process-group.node'),
+        ], { stdio: 'inherit' });
+        if (result.error || result.status !== 0) {
+          throw new Error('[forge] POSIX process group addon build failed');
+        }
+      }
+      if (platform === 'linux' || platform === 'darwin') {
+        const result = spawnSync(process.execPath, [
+          path.join(__dirname, 'native/posix-scope-launcher/build.mjs'), platform, arch,
+          path.join(__dirname, 'resources/posix-scope-launcher', `${platform}-${arch}`, 'cindy-posix-scope-launcher'),
+        ], { stdio: 'inherit' });
+        if (result.error || result.status !== 0) throw new Error('[forge] POSIX scope launcher build failed');
+      }
       stageAgentNetNative(platform, arch);
       if (platform === 'darwin') {
         const desktopBlurBuild = spawnSync(

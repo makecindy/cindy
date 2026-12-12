@@ -14,6 +14,7 @@ import type { Maker } from '@cindy/maker-core';
 
 import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
 import { pinHookDirectory } from '../hookScriptFiles';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../pre-run-hook';
 
 import {
   buildHookCommand,
@@ -29,6 +30,9 @@ import {
   stabilizeManagedSkillLinks,
   type PluginSkillProjectionRemapTarget,
 } from '../hook-script-generator';
+
+configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
+configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
 
 const fakeMaker = {} as Maker;
 const utilitySuccess = (text: string) => ({

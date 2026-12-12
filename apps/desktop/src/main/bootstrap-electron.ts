@@ -3212,7 +3212,8 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     try {
       await resetScheduler();
     } catch (err) {
-      authBoundaryLog.error(`resetScheduler on ${reason} failed (non-fatal):`, err);
+      blockingFailures.push(err);
+      authBoundaryLog.error(`resetScheduler on ${reason} failed:`, err);
     }
     try {
       const { stopGlobalMemoryTidy } = await import('./maker-ipc/globalMemoryTidyRuntime.js');

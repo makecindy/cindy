@@ -194,7 +194,10 @@ jobs:
         if: needs.changes.outputs.db_validate == 'true'
         env:
           XDT_MIGRATION_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'origin/main' }}
-        run: pnpm --filter desktop db:validate
+        run: |
+          git lfs pull --include="apps/desktop/native/sqlite-vec/linux-x64/vec0.so" --exclude=""
+          pnpm --filter desktop db:validate
+          pnpm --filter desktop exec node --import tsx --test scripts/migration-schema.test.mts
 
       - name: Run scheduler architecture guard
         run: pnpm ci:scheduler-guard
@@ -524,6 +527,9 @@ jobs:
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
 
+      - name: Build POSIX scope launcher
+        run: node apps/desktop/native/posix-scope-launcher/build.mjs
+
       - name: Run Desktop unit test shard
         # package script 会传递 npm_execpath，让子进程复用当前 pnpm 入口。
         # XDT_VITEST_FILE_TIMINGS 让 Desktop 额外写出每个测试文件的耗时，供按耗时分片。
@@ -626,6 +632,9 @@ jobs:
           )
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
+
+      - name: Build POSIX scope launcher
+        run: node apps/desktop/native/posix-scope-launcher/build.mjs
 
       - name: Run targeted Desktop unit tests
         run: pnpm run test:desktop:ci -- --mode targeted
@@ -816,6 +825,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
+      - name: Build Windows process job addon for Host tests
+        if: runner.os == 'Windows'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          node apps/desktop/native/windows-process-job/build.mjs x64
+      - name: Build POSIX scope launcher for Host tests
+        if: runner.os != 'Windows'
+        run: node apps/desktop/native/posix-scope-launcher/build.mjs
       - name: Run Host regressions
         run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4
       # Split acceptance work between shards. Each step still runs once on every
@@ -1073,6 +1092,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install:ripgrep
 
+      - name: Build Windows process job addon
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          node apps/desktop/native/windows-process-job/build.mjs x64
+
       - name: Run Desktop unit tests
         # 通过 package script 传递
         # npm_execpath，避免 Windows 子进程退回 PATH 上的 pnpm.cmd。
@@ -1155,6 +1181,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install:ripgrep
+
+      - name: Build Windows process job addon
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          node apps/desktop/native/windows-process-job/build.mjs x64
 
       - name: Run targeted Desktop unit tests
         run: pnpm run test:desktop:ci -- --mode targeted

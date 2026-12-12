@@ -7,6 +7,7 @@ import { WechatIlinkError } from '@cindy/wechat-ilink';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
@@ -57,8 +58,12 @@ const mockState = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: {
     getPath: () => mockState.userDataDir,
+    getAppPath: () => fileURLToPath(new URL('../../../../', import.meta.url)),
   },
 }));
+
+vi.mock('../../lifecycle.js', () => ({ onQuit: vi.fn() }));
+vi.mock('original-fs', async () => ({ ...(await import('node:fs')) }));
 
 vi.mock('../../logger.js', () => ({
   createLogger: () => mockState.logger,
@@ -74,6 +79,8 @@ vi.mock('../../maker-ipc/register.js', () => ({
   isActiveInputAccountScoped: () => mockState.invitationOwner,
   confirmTaskAction: vi.fn(async () => true),
   captureTaskActionPermissionRequest: vi.fn(async () => null),
+  awaitSchedulerQueueSnapshotPersistence: vi.fn(async () => {}),
+  enqueueSchedulerPrompt: vi.fn(async () => ({ clientId: 'background-report' })),
 }));
 
 vi.mock('../../task-migration/moveFence.js', async (importOriginal) => ({
@@ -179,7 +186,7 @@ import {
 import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
 import { getDeviceId } from '../../authManager.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
-import { createDesktopMcpProviders } from '../mcp-providers.js';
+import { createDesktopMcpProviders, resetBackgroundCommandService } from '../mcp-providers.js';
 import type { RemoteSessionHandoffResult } from '../sessionHandoffRemote.js';
 import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
@@ -219,6 +226,52 @@ it.each(['darwin', 'win32', 'linux'])('advertises input handoff only from a capa
     await client.close();
   }
 });
+
+it('runs background commands only from the current local task through Desktop providers', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-background-provider-'));
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  const { createXdtHelperMcpServer } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');
+  const client = new Client({ name: 'background-provider', version: '1' });
+  let server: McpServer | undefined;
+  try {
+    commitVolatileAppSession('local');
+    setCurrentDbClient(db, 'local');
+    let current = false;
+    createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn(),
+      isCurrentLocalSessionInstance: (id, instance) => current && id === 'task' && instance === 'instance',
+    });
+    const deps = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+    server = createXdtHelperMcpServer({ backgroundCommands: deps.backgroundCommands }, {
+      agentKind: 'pi', workingDir: root, sessionId: 'task',
+      getSessionContext: () => ({ agentKind: 'pi', workingDir: root, sessionId: 'task', sessionInstanceId: 'instance' }),
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    const call = () => client.callTool({ name: 'call_tool', arguments: { name: 'run_command_background',
+      args: { command: 'echo background-provider-ok' } } });
+    expect(JSON.stringify(await call())).toContain('STALE_CALLER');
+    current = true;
+    expect(JSON.stringify(await call())).toContain('background-provider-ok');
+    const { enqueueSchedulerPrompt } = await import('../../maker-ipc/register.js');
+    const started = await client.callTool({ name: 'call_tool', arguments: { name: 'run_command_background',
+      args: { command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => console.log('background-report-ok'), 4100)"` } } });
+    expect(JSON.stringify(started)).toContain('run_id');
+    await vi.waitFor(() => expect(enqueueSchedulerPrompt).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'task', text: expect.stringContaining('background-report-ok'),
+    })), { timeout: 8_000 });
+  } finally {
+    await client.close();
+    await server?.close();
+    resetBackgroundCommandService();
+    clearCurrentDbClient(db);
+    commitVolatileAppSession('signed-out');
+    await db.dispose();
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);
 
 it('records the same safe iLink rejection reason in the text result and log', async () => {
   mockState.wechat.sendText.mockRejectedValueOnce(

@@ -1,9 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
-import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
-import { capAppend as capAppendBase, killProcessTree } from './proc-util';
-import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
+import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen, type SchedulerProcessHandle } from './proc-util';
+import { requirePosixLauncher, requireWindowsJobAddon } from './process-scope-paths.js';
+import { spawnWindowsJobProcess } from './windows-background-process.js';
+import { spawnPosixScopedProcess } from './posix-scoped-process.js';
+import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -11,10 +14,12 @@ import { createSleepTimeoutGate } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
 
-let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> => {
+export { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './process-scope-paths.js';
+
+let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> | SchedulerProcessHandle => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
-  return spawn(process.execPath, [script], { cwd, stdio: ['pipe', 'pipe', 'pipe'],
-    env, windowsHide: true, detached: process.platform !== 'win32' });
+  if (process.platform === 'win32') return spawnWindowsJobProcess({ file: process.execPath, args: [script], cwd, env: env ?? process.env, addon: requireWindowsJobAddon() });
+  return spawnPosixScopedProcess({ file: process.execPath, args: [script], cwd, env, launcher: requirePosixLauncher() });
 };
 export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript): void {
   spawnNodeScript = spawner;
@@ -23,18 +28,7 @@ export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript
 const OUTPUT_CAP = 8 * 1024;
 const preRunHookTimeoutGate = createSleepTimeoutGate('scheduler-pre-run-hook');
 
-export interface PreRunHookStdinPayload {
-  event: 'schedule-pre-run';
-  scheduleId: string;
-  scheduleName: string;
-  runId: string;
-  firedAt: number;
-  workingDir?: string;
-  lastFinishedAt?: number;
-  webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
-  trigger?: { kind: 'watch'; source: string; detail?: string; reason?: 'reconcile' };
-  webhookHealthy?: boolean;
-}
+export type { PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 
 export interface PreRunHookInput {
   assertCurrent?: () => void;
@@ -261,6 +255,7 @@ export function findShellSyntaxError(
   options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string | undefined> {
   if (process.platform === 'win32' || options.signal?.aborted) return Promise.resolve(undefined);
+  assertSchedulerProcessScopeOpen();
   const cached = shellSyntaxCache.get(command);
   if (cached !== undefined) {
     rememberSyntaxVerdict(command, cached);
@@ -268,13 +263,14 @@ export function findShellSyntaxError(
   }
   return new Promise((resolve) => {
     try {
-      execFile(
+      const execOptions = {
+        timeout: Math.min(SYNTAX_CHECK_TIMEOUT_MS, options.timeoutMs ?? SYNTAX_CHECK_TIMEOUT_MS),
+        signal: options.signal,
+      };
+      const child = execFile(
         POSIX_SHELL,
         ['-n', '-c', command],
-        {
-          timeout: Math.min(SYNTAX_CHECK_TIMEOUT_MS, options.timeoutMs ?? SYNTAX_CHECK_TIMEOUT_MS),
-          signal: options.signal,
-        },
+        execOptions,
         (err, _stdout, stderr) => {
           if (!err) {
             rememberSyntaxVerdict(command, null);
@@ -290,6 +286,13 @@ export function findShellSyntaxError(
           resolve(error);
         },
       );
+      if (child) {
+        const owner = ownProcess(child);
+        const onAbort = (): void => { void owner.terminate(1_000); };
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+        void owner.ownershipReleased.then(() => options.signal?.removeEventListener('abort', onAbort));
+        if (options.signal?.aborted) onAbort();
+      }
     } catch {
       resolve(undefined);
     }
@@ -355,7 +358,8 @@ export async function formatSpawnCwdError(
 ): Promise<string> {
   const rawMessage = err instanceof Error ? err.message : String(err);
   const code = (err as NodeJS.ErrnoException | null)?.code;
-  if ((code !== 'ENOENT' && code !== 'ENOTDIR') || !cwd?.trim()) return rawMessage;
+  const windowsJobSpawnError = process.platform === 'win32' && rawMessage.startsWith('CreateProcessW (job list):');
+  if ((code !== 'ENOENT' && code !== 'ENOTDIR' && !windowsJobSpawnError) || !cwd?.trim()) return rawMessage;
   const cwdError = await probeSpawnWorkingDir(cwd, options);
   return cwdError ?? rawMessage;
 }
@@ -401,6 +405,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         timeoutMs,
       });
   if (input.signal?.aborted) return abortedResult();
+  input.assertCurrent?.();
+  assertSchedulerProcessScopeOpen();
   const remainingTimeoutMs = currentRemainingMs();
   if (remainingTimeoutMs !== undefined && remainingTimeoutMs <= 0) {
     return {
@@ -441,7 +447,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let settled = false;
-    let child: ReturnType<typeof spawn>;
+    let killTree: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unsubscribeAwake: (() => void) | undefined;
     const cancelTimeout = (): void => {
@@ -451,7 +457,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       unsubscribeAwake = undefined;
     };
 
-    const settle = (partial: { exitCode: number | null; spawnError?: string }): void => {
+    const settle = (partial: { exitCode: number | null; spawnError?: string; cleanupError?: string }): void => {
       if (settled) return;
       settled = true;
       cancelTimeout();
@@ -461,7 +467,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         ? 'aborted'
         : timedOut
           ? 'timed_out'
-          : partial.spawnError
+          : partial.spawnError || partial.cleanupError
             ? 'failed'
             : exitCode === 0
               ? 'passed'
@@ -488,17 +494,13 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         aborted,
         spawnError: partial.spawnError,
         error:
-          partial.spawnError ??
+          partial.spawnError ?? partial.cleanupError ??
           (timedOut
             ? `pre-run hook timed out after ${timeoutMs ?? 0}ms`
             : !aborted && exitCode === null
               ? 'pre-run hook exited without a valid result'
               : undefined),
       });
-    };
-
-    const armForceSettle = (): void => {
-      setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
     };
 
     const armTimeout = (delayMs: number): void => {
@@ -518,7 +520,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       timedOut = true;
-      if (child) killProcessTree(child.pid, child, armForceSettle);
+      if (killTree) killTree();
       else settle({ exitCode: null });
     };
     if (remainingTimeoutMs !== undefined) armTimeout(remainingTimeoutMs);
@@ -526,7 +528,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     const onAbort = (): void => {
       aborted = true;
       cancelTimeout();
-      if (child) killProcessTree(child.pid, child, armForceSettle);
+      if (killTree) killTree();
       else settle({ exitCode: null });
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -537,6 +539,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let spawnErrorPending = false;
     const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
+      let spawned: ReturnType<typeof spawn> | SchedulerProcessHandle;
       try {
         input.assertCurrent?.();
       } catch (error) {
@@ -547,20 +550,17 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       try {
+        assertSchedulerProcessScopeOpen();
         if (legacy && !resolvedEnv.executable) throw new Error('xdt-node requires a Node executable on PATH');
         const nodeScriptEnv = webhookHealthy
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
           : input.env;
-        child = nodeScript
+        spawned = nodeScript
           ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript), effectiveCwd, nodeScriptEnv)
-          : spawn(resolved, {
-              shell: true,
-              cwd: effectiveCwd,
-              windowsHide: true,
-              stdio: ['pipe', 'pipe', 'pipe'],
-              env: resolvedEnv.env,
-              detached: process.platform !== 'win32',
-            });
+          : process.platform === 'win32'
+            ? spawnWindowsJobProcess({ file: process.env.ComSpec || process.env.COMSPEC || path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe'), shellCommand: resolved, cwd: effectiveCwd, env: resolvedEnv.env, addon: requireWindowsJobAddon() })
+            : spawnPosixScopedProcess({ file: POSIX_SHELL, args: ['-c', resolved], cwd: effectiveCwd,
+              env: resolvedEnv.env, launcher: requirePosixLauncher() });
       } catch (err) {
         spawnErrorPending = true;
         void formatSpawnCwdError(err, effectiveCwd, {
@@ -570,6 +570,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
 
+      const child = 'child' in spawned ? spawned.child : spawned;
       child.stdout?.on('data', (chunk: Buffer) => {
         const text = chunk.toString('utf8');
         if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
@@ -580,30 +581,53 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
         stderr = capAppendBase(stderr, text, OUTPUT_CAP);
       });
-      child.on('error', (err) => {
-        spawnErrorPending = true;
-        void formatSpawnCwdError(err, effectiveCwd, {
-          timeoutMs: currentRemainingMs(),
-          signal: input.signal,
-        }).then((spawnError) => settle({ exitCode: null, spawnError }));
+      const scoped = 'child' in spawned || !(nodeScript && process.versions.electron);
+      const owner = ownProcess(spawned, { scoped });
+      const managedScope = scoped && ('child' in spawned || (process.platform !== 'win32' && child.pid !== undefined));
+      const scopeCleanup = owner.physicalCompletion.then(async result => {
+        if (result.kind !== 'exit' || !managedScope) return true;
+        owner.checkScopeRelease();
+        if (!owner.treeConfirmed) await owner.terminate(1_000);
+        return (await owner.waitForRelease(1_000)) === true;
       });
-      if (nodeScript && process.versions.electron && remainingTimeoutMs !== undefined) {
-        child.once('exit', (code) => {
-          if (code !== null) cancelTimeout();
-        });
-      }
-      child.on('close', (code) => {
-        if (spawnErrorPending) return;
-        if (nodeScript && code === null && !aborted && !timedOut && explicitCwd) {
-          void probeSpawnWorkingDir(explicitCwd, {
-            timeoutMs: currentRemainingMs(),
-            signal: input.signal,
-          }).then((spawnError) =>
-            settle({ exitCode: code, ...(spawnError ? { spawnError } : {}) }),
-          );
+      killTree = () => {
+        owner.boundCompletion(1_000, () => {});
+        void owner.terminate(1_000);
+        setTimeout(() => { if (!settled) { owner.cleanupStreams(); settle({ exitCode: null }); } }, 1_000).unref?.();
+      };
+      void owner.physicalCompletion.then(async result => {
+        if (settled) return;
+        if (result.kind === 'spawn-failure') {
+          spawnErrorPending = true;
+          const spawnError = await formatSpawnCwdError(result.error, effectiveCwd, {
+            timeoutMs: currentRemainingMs(), signal: input.signal,
+          });
+          settle({ exitCode: null, spawnError });
           return;
         }
-        settle({ exitCode: code });
+        if (nodeScript && process.versions.electron && result.code !== null) cancelTimeout();
+        if (!await owner.drain(1_000)) {
+          const released = await scopeCleanup;
+          settle({ exitCode: null, ...(!released ? { cleanupError: 'pre-run hook process scope release was not confirmed' } : {}) });
+        }
+      });
+      void owner.completion.then(async result => {
+        if (spawnErrorPending || result.kind === 'error') return;
+        if (result.kind === 'kill-timeout') owner.cleanupStreams();
+        const released = await scopeCleanup;
+        if (settled) return;
+        if (!released && !aborted && !timedOut) {
+          settle({ exitCode: null, cleanupError: 'pre-run hook process scope release was not confirmed' });
+          return;
+        }
+        if (nodeScript && result.code === null && !aborted && !timedOut && explicitCwd) {
+          const spawnError = await probeSpawnWorkingDir(explicitCwd, {
+            timeoutMs: currentRemainingMs(), signal: input.signal,
+          });
+          settle({ exitCode: null, ...(spawnError ? { spawnError } : {}) });
+          return;
+        }
+        settle({ exitCode: result.code });
       });
 
       try {

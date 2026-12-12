@@ -212,6 +212,10 @@ try {
   if (process.platform === 'win32') {
     const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
     if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);
+    execFileSync(process.execPath, [
+      path.join(desktop, 'native/windows-process-job/build.mjs'), process.arch,
+      path.join(resources, 'windows-process-job', 'cindy-windows-process-job.node'),
+    ], { stdio: 'inherit', windowsHide: true });
     const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
     const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
     buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
@@ -222,6 +226,12 @@ try {
       '-C', 'opt-level=s', '-C', 'panic=abort', '--target', target,
       '-o', path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
     ], { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
+  }
+  if (process.platform === 'linux' || process.platform === 'darwin') {
+    execFileSync(process.execPath, [
+      path.join(desktop, 'native/posix-scope-launcher/build.mjs'), process.platform, process.arch,
+      path.join(resources, 'posix-scope-launcher', platformKey, 'cindy-posix-scope-launcher'),
+    ], { stdio: 'inherit' });
   }
   const browserExecutable = chromium.executablePath();
   const browserRoot = process.platform === 'darwin'
