@@ -74,7 +74,8 @@ export type DraftSyncTarget =
   | { kind: 'remote'; deviceId: string; sessionKey: string };
 
 export interface DraftSyncAdapter {
-  confirmLocalAttachment?: (file: AttachedFile) => void;
+  getPendingLocalSpill?: (localKey: string, id: string) => { url?: string; confirm: () => void } | undefined;
+  observeLocalImage?: (localKey: string, incoming: AttachedFile) => (() => void) | undefined;
   getActiveOwnerId: () => string | null;
   getOwnerPrefix: () => string;
   getDraftSnapshot: (localKey: string) => {
@@ -310,7 +311,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     richKey: string;
     retained?: { richKey: string; edit: number };
   }>();
-  const localSnapshotIdsByKey = new Map<string, Set<string>>();
+  const observedLocalSpills = new Map<string, Map<string, () => void>>();
   const syncedAttachmentIdsByKey = new Map<string, Map<string, string>>();
   const pendingRemoteClearsByKey = new Map<string, PendingRemoteClearEntry>();
   const dirtyRemoteTextByKey = new Map<string, DirtyRemoteTextEntry>();
@@ -660,15 +661,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       : record.attachments;
     const attachments = filtered.map((att) => toAttachedFile(att, remoteDeviceId));
     if (!remoteDeviceId) {
-      const previousIds = localSnapshotIdsByKey.get(key);
-      const snapshotIds = new Set(record.attachments.map((item) => item.id));
-      if (snapshotIds.size) localSnapshotIdsByKey.set(key, snapshotIds);
-      else localSnapshotIdsByKey.delete(key);
-      if (op === 'removeAttachment' && previousIds) {
-        for (const file of adapter.getDraftSnapshot(localKey).attachments) {
-          if (previousIds.has(file.id) && !snapshotIds.has(file.id)) adapter.confirmLocalAttachment?.(file);
-        }
+      const previous = observedLocalSpills.get(key);
+      const observed = new Map<string, () => void>();
+      for (const file of attachments) {
+        previous?.delete(file.id);
+        const confirm = adapter.observeLocalImage?.(localKey, file);
+        if (confirm) observed.set(file.id, confirm);
       }
+      if (op === 'removeAttachment') previous?.forEach(confirm => confirm());
+      if (observed.size) observedLocalSpills.set(key, observed);
+      else observedLocalSpills.delete(key);
     }
     const targetKind: DraftSyncTarget['kind'] = remoteDeviceId ? 'remote' : 'local';
     syncedAttachmentIdsByKey.set(
@@ -766,7 +768,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     bumpClearEpoch(key);
     if (remoteDeviceId) rememberSyncedText(revKey, revision, '', 'null');
     else syncedTextByHostKey.delete(revKey);
-    localSnapshotIdsByKey.delete(key);
+    observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     dirtyRemoteTextByKey.delete(key);
     imeDeferredTextKeys.delete(key);
@@ -852,7 +854,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       edit: localEdits.get(key) ?? 0,
     });
     queuedLocalTextByKey.delete(key);
-    localSnapshotIdsByKey.delete(key);
+    observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
   }
 
@@ -1731,6 +1733,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (cancelledOnStart.size === 0) cancelledAddIdsByKey.delete(key);
       }
       const baseRevision = lastRevisionByKey.get(revKey);
+      const spill = target.kind === 'local' ? adapter.getPendingLocalSpill?.(localKey, file.id) : undefined;
       const flight = invokeMutate(target, {
         op: 'addAttachment',
         sessionKey: target.sessionKey,
@@ -1754,9 +1757,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             return;
           }
           if (!res?.applied) return;
-          if (target.kind === 'local' && file.url && isDraftSnapshotCurrent(revKey, res.revision)) {
-            const confirmed = res.draft?.attachments.find((item) => item.id === file.id) ?? res.attachment;
-            if (confirmed?.id === file.id && confirmed.mediaUrl === file.url) adapter.confirmLocalAttachment?.(file);
+          if (target.kind === 'local') {
+            const current = adapter.getDraftSnapshot(localKey).attachments.find(item => item.id === file.id);
+            if (!current || attachmentSignature(current, 'local') !== upload.signature || !isDraftSnapshotCurrent(revKey, res.revision)) return;
+            const confirmed = res.draft
+              ? res.draft.sessionKey === target.sessionKey && res.draft.revision === res.revision && res.draft.attachments.find(item => item.id === file.id)
+              : res.attachment;
+            if (spill?.url && confirmed && confirmed.id === file.id && confirmed.mediaUrl === file.url && file.url === spill.url) spill.confirm();
           }
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
           map.set(file.id, upload.signature);
@@ -1820,7 +1827,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const clearedAt = Date.now();
     bumpClearEpoch(key);
     syncedTextByHostKey.delete(revKey);
-    localSnapshotIdsByKey.delete(key);
+    observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     dirtyRemoteTextByKey.delete(key);
     queuedLocalTextByKey.delete(key);
@@ -2317,7 +2324,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     localProjectionConnection = undefined;
     lastRevisionByKey.clear();
     syncedTextByHostKey.clear();
-    localSnapshotIdsByKey.clear();
+    observedLocalSpills.clear();
     syncedAttachmentIdsByKey.clear();
     pendingRemoteClearsByKey.clear();
     dirtyRemoteTextByKey.clear();

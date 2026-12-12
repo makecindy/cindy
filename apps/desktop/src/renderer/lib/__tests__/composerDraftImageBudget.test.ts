@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '../composerDraftStore';
+import { cancelPendingDraftAttachments, trackPendingDraftAttachment, clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '../composerDraftStore';
 import { buildUserMessageAttachmentPayload } from '../messageAttachmentPayload';
 import type { AttachedFile } from '../fileTypes';
 
@@ -51,6 +51,30 @@ it('spills the least recently accessed inactive image without changing text or s
     clearDraft('budget-second');
     expect(getDraft('budget-second')).toBeUndefined();
   } finally { release(); }
+});
+
+it.each(['release', 'cancel'])('rechecks the budget on last %s after plugin registration during a disk write', async action => {
+  const key = 'budget-first';
+  let finish!: (cached: { url: string }) => void;
+  const cache = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue({ url });
+  installCache(cache);
+  const file = saveImage(key, inline.repeat(3));
+  await Promise.resolve();
+  const first = trackPendingDraftAttachment(key);
+  const last = trackPendingDraftAttachment(key);
+  try {
+    finish({ url });
+    await turn();
+    expect(getDraft(key)?.attachments[0] === file).toBe(true);
+    first.release();
+    await turn();
+    expect(cache).toHaveBeenCalledTimes(1);
+    if (action === 'cancel') cancelPendingDraftAttachments(key);
+    else last.release();
+    await turn();
+    expect(cache).toHaveBeenCalledTimes(2);
+    expect(getDraft(key)?.attachments[0]?.url).toBe(url);
+  } finally { first.release(); last.release(); }
 });
 
 it('skips a permanently failing oldest image and continues the same drain', async () => {

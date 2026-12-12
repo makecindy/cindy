@@ -184,6 +184,42 @@ describe('useAttachments inline rejections', () => {
     clearDraft('plugin-move-remove-A');
     clearDraft('plugin-move-remove-B');
   });
+  it.each(['complete', 'fail'])('protects the inactive inline input until the plugin settles: %s', async outcome => {
+    enableAttachmentProvider(['.png']);
+    const pending = deferred<unknown>();
+    plugins.call.mockReturnValue(pending.promise);
+    const cache = vi.fn(async () => ({ url: 'cindy-media://blobs/budget.png' }));
+    Object.assign(window.electronAPI, { cacheImageFromBuffer: cache });
+    const source = 'plugin-budget-source';
+    const { result, rerender, unmount } = renderHook(({ key }) => useAttachments(undefined, key), { initialProps: { key: source } });
+    const blob = Object.assign(new Blob(['abc'], { type: 'image/png' }), { arrayBuffer: async () => new ArrayBuffer(3) });
+    try {
+      await act(async () => result.current.addClipboardImage(blob));
+      expect(plugins.call).toHaveBeenCalledOnce();
+      const input = getDraft(source)!.attachments[0]!;
+      act(() => rerender({ key: 'plugin-budget-away' }));
+      saveDraft('plugin-budget-pressure', { text: null, attachments: [{ ...input, id: 'pressure', base64: 'YWFh'.repeat(2 * 1024 * 1024) }] });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (outcome === 'fail') {
+        expect(cache).not.toHaveBeenCalled();
+        await act(async () => pending.resolve(Promise.reject(new Error('plugin failed'))));
+        await vi.waitFor(() => expect(cache).toHaveBeenCalledOnce());
+        expect(getDraft(source)?.attachments[0]?.url).toBe('cindy-media://blobs/budget.png');
+        return;
+      }
+      await act(async () => pending.resolve({ handled: true, text: 'Parsed once', files: [
+        { name: 'result.txt', path: '/cache/result.txt.bin', size: 1, mimeType: 'text/plain' },
+      ] }));
+      expect(getDraft(source)?.attachments.map(file => file.name)).toEqual(['result.txt']);
+      expect(cleanupStaged).not.toHaveBeenCalledWith(['/cache/result.txt.bin']);
+      expect(JSON.stringify(getDraft(source)?.text).match(/Parsed once/g)).toHaveLength(1);
+      expect(result.current.attachments).toEqual([]);
+    } finally {
+      unmount();
+      clearDraft(source);
+      clearDraft('plugin-budget-pressure');
+    }
+  });
   it('reads selected File bytes only for a matching provider and reuses clipboard bytes', async () => {
     const files = fileListOf([{ name: 'input.pdf', size: 5 }]);
     const read = vi.spyOn(files[0]!, 'arrayBuffer');
@@ -246,7 +282,7 @@ describe('useAttachments inline rejections', () => {
     expect(cleanupStaged).not.toHaveBeenCalledWith(['/cache/output.txt.bin']);
     act(() => discardDraft(key));
   });
-  it.each(['remove', 'revoke', 'disable', 'update'] as const)('discards late output and releases staged files after %s', async kind => {
+  it.each(['remove', 'replace', 'revoke', 'disable', 'update'] as const)('discards late output and releases staged files after %s', async kind => {
     enableAttachmentProvider();
     const pending = deferred<unknown>();
     plugins.call.mockImplementation((_session, input) => input.op === 'plugin-action' ? pending.promise : Promise.resolve({}));
@@ -254,6 +290,7 @@ describe('useAttachments inline rejections', () => {
     const { result } = renderHook(() => useAttachments(undefined, key));
     await act(async () => { await result.current.addFiles(fileListOf([{ name: 'input.pdf', size: 5 }])); });
     if (kind === 'remove') act(() => result.current.removeFile(result.current.attachments[0].id));
+    else if (kind === 'replace') act(() => result.current.updateFile(result.current.attachments[0]!.id, { path: '/replaced/input.pdf' }));
     else {
       plugins.ghosts = structuredClone(plugins.ghosts);
       if (kind === 'revoke') plugins.ghosts[0].approval = { state: 'invalid' };

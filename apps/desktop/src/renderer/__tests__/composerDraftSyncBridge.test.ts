@@ -37,6 +37,7 @@ import {
   waitForComposerDraftHydration,
   flushComposerDraftPersistence,
   mergeIncomingAttachments,
+  moveDraftToSession,
   registerDraftFlush,
   resetComposerDraftSyncForTest,
   saveDraft,
@@ -2226,7 +2227,7 @@ describe('composerDraftSyncBridge', () => {
     const second = { ...first, id: 'second', name: 'second.png', stagedPath: '/staged/second.png', mediaUrl: secondUrl };
     const text = plainTextToComposerDocument('caption');
     type HostImage = typeof first & { mediaUrl?: string };
-    const push = (revision: number, attachments: HostImage[], op: 'addAttachment' | 'removeAttachment' = 'addAttachment') =>
+    const push = (revision: number, attachments: HostImage[], op: 'addAttachment' | 'removeAttachment' | 'setText' = 'addAttachment') =>
       localPushCb?.({ sessionKey, op, revision, updatedAt: 1000, draft: { sessionKey, revision, text: 'caption', updatedAt: 1000, attachments } });
 
     async function spillFirst() {
@@ -2249,6 +2250,140 @@ describe('composerDraftSyncBridge', () => {
       clearDraft(sessionKey);
       setComposerDraftOwner(null);
       resetComposerDraftSyncForTest();
+    });
+
+    function holdImageAdds() {
+      const flights = new Map<string, () => void>();
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) {
+          await new Promise<void>(resolve => { flights.set(mutation.sessionKey, resolve); });
+          return { applied: true, revision: 9, draft: null, attachment: { ...first, id: mutation.attachment.id, mediaUrl: firstUrl } };
+        }
+        return { applied: true, revision: 1, draft: null };
+      });
+      return async (key: string) => {
+        expect(flights.has(key)).toBe(true);
+        flights.get(key)!();
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      };
+    }
+
+    it.each(['cleared', 'partially retained', 'destination ID collision'])('binds a moved spill to its destination when the source is %s', async disposition => {
+      const destination = 'moved-pending';
+      const finish = holdImageAdds();
+      await spillFirst();
+      const image = getDraft(sessionKey)!.attachments[0]!;
+      const strokes = [{ points: [{ x: 2, y: 1 }] }];
+      const remoteOnly = { ...image, id: 'stranded', url: undefined, remoteTargetDeviceId: 'remote', remoteStagedPath: image.path };
+      saveDraft(sessionKey, { text, attachments: [{ ...image, annotationStrokes: strokes }, ...(disposition === 'partially retained' ? [remoteOnly] : [])] });
+      const existing = { ...first, id: disposition === 'destination ID collision' ? first.id : 'document', name: 'note.pdf', mimeType: 'application/pdf', ext: '.pdf', category: 'pdf' as const };
+      const host = (revision: number, op: 'setText' | 'removeAttachment') => localPushCb?.({ sessionKey: destination, revision, op, updatedAt: 1000,
+        draft: { sessionKey: destination, revision, text: 'destination', updatedAt: 1000, attachments: [existing] } });
+      host(2, 'setText');
+      expect(moveDraftToSession(sessionKey, destination, text)).toBe(true);
+      const movedId = getDraft(destination)!.attachments[1]!.id;
+      expect(movedId).not.toBe(existing.id);
+      const checkDestination = () => {
+        const files = getDraft(destination)!.attachments;
+        expect(files.map(file => file.id)).toEqual([existing.id, movedId]);
+        expect(files[1]).toMatchObject({ url: firstUrl, annotationStrokes: strokes });
+        expect(buildUserMessageAttachmentPayload(files).imageAttachments).toEqual([expect.objectContaining({ url: firstUrl })]);
+      };
+      host(5, 'setText');
+      checkDestination();
+      expect(getDraft(sessionKey)?.attachments.map(file => file.id) ?? []).toEqual(disposition === 'partially retained' ? ['stranded'] : []);
+      await finish(sessionKey);
+      push(10, [], 'removeAttachment');
+      host(6, 'setText');
+      checkDestination();
+      await finish(destination);
+      host(10, 'removeAttachment');
+      expect(getDraft(destination)?.attachments.map(file => file.id)).toEqual([existing.id]);
+      clearDraft(destination);
+    });
+
+    it.each(['observed image', 'neighbor', 'same-ID replacement'])('honors a pre-spill path observation only for its own image: %s', async removal => {
+      const finish = holdImageAdds();
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      const unmount = registerDraftFlush(sessionKey, () => {});
+      Object.assign(window.electronAPI!, { cacheImageFromBuffer: async () => ({ url: firstUrl }) });
+      const inline = { ...first, path: first.stagedPath, base64: 'YWFh'.repeat(3 * 1024 * 1024) };
+      saveDraft(sessionKey, { text, attachments: [inline] });
+      push(2, removal === 'observed image' ? [first] : [first, second], 'setText');
+      expect(getDraft(sessionKey)?.attachments[0]?.base64 === inline.base64).toBe(true);
+      if (removal === 'same-ID replacement') saveDraft(sessionKey, { text, attachments: [{ ...inline, base64: 'YmJi'.repeat(3 * 1024 * 1024) }, getDraft(sessionKey)!.attachments[1]!] });
+      unmount();
+      await vi.waitFor(() => expect(getDraft(sessionKey)?.attachments[0]?.url).toBe(firstUrl));
+      push(6, removal === 'observed image' ? [] : removal === 'neighbor' ? [first] : [second], 'removeAttachment');
+      const check = () => {
+        if (removal !== 'observed image') return expectImageUrls(removal === 'neighbor' ? [firstUrl] : [firstUrl, secondUrl]);
+        const files = getDraft(sessionKey)!.attachments;
+        expect(files).toEqual([]);
+        expect(buildUserMessageAttachmentPayload(files).imageAttachments ?? []).toEqual([]);
+      };
+      check();
+      await finish(sessionKey);
+      check();
+    });
+
+    it('keeps editable strokes through a missing-image text snapshot until the exact spill is acknowledged', async () => {
+      let finish!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) {
+          await new Promise<void>((resolve) => { finish = resolve; });
+          return { applied: true, revision: 6, draft: null, attachment: { ...first, mediaUrl: firstUrl } };
+        }
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      const strokes = [{ points: [{ x: 1, y: 2 }] }];
+      const draft = getDraft(sessionKey)!;
+      saveDraft(sessionKey, { ...draft, attachments: draft.attachments.map(file => file.id === first.id
+        ? { ...file, annotationSourceUrl: firstUrl, annotationStrokes: strokes } : file) });
+      try {
+        push(4, [second], 'setText');
+        expectImageUrls([firstUrl, secondUrl]);
+        push(5, [{ ...first, mediaUrl: secondUrl }, second], 'setText');
+        expectImageUrls([firstUrl, secondUrl]);
+        expect(getDraft(sessionKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+      } finally { finish(); }
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      push(7, [second], 'removeAttachment');
+      expectImageUrls([secondUrl]);
+    });
+
+    it.each(['clear', 'owner', 'replace'])('ignores the old spill acknowledgment after %s', async action => {
+      let finish!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) {
+          await new Promise<void>(resolve => { finish = resolve; });
+          return { applied: true, revision: 6, draft: null, attachment: { ...first, mediaUrl: firstUrl } };
+        }
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      if (action === 'clear') clearDraft(sessionKey);
+      else {
+        if (action === 'owner') {
+          setComposerDraftOwner('other-owner');
+          await waitForComposerDraftHydration();
+        }
+        Object.assign(window.electronAPI!, { cacheImageFromBuffer: async () => ({ url: secondUrl }) });
+        saveDraft(sessionKey, { text, attachments: [{ ...first, path: first.stagedPath, base64: 'YmJi'.repeat(3 * 1024 * 1024) }] });
+        await vi.waitFor(() => expect(getDraft(sessionKey)?.attachments[0]?.url).toBe(secondUrl));
+      }
+      finish();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (action === 'clear') expect(getDraft(sessionKey)).toBeUndefined();
+      else {
+        push(7, [], 'setText');
+        expectImageUrls([secondUrl]);
+      }
+      if (action === 'owner') {
+        clearDraft(sessionKey);
+        setComposerDraftOwner(ownerId);
+      }
     });
 
     it('keeps an unconfirmed spill when a late path acknowledgment precedes removal of its confirmed neighbor', async () => {

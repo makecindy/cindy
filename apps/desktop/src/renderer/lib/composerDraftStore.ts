@@ -208,16 +208,41 @@ interface RemoteOptimisticRecoveryState {
 }
 
 const drafts = new Map<string, ComposerDraft>();
-const unconfirmedSpills = new WeakSet<AttachedFile>();
+interface DraftImageGeneration {
+  url?: string;
+  confirm: () => void;
+}
+const draftImageGenerations = new Map<string, Map<string, DraftImageGeneration>>();
+function startImageGeneration(key: string, id: string, url?: string): DraftImageGeneration {
+  const entries = draftImageGenerations.get(key) ?? new Map<string, DraftImageGeneration>();
+  const spill = { url, confirm: () => {
+    if (draftImageGenerations.get(key)?.get(id) !== spill) return;
+    entries.delete(id);
+    if (!entries.size) draftImageGenerations.delete(key);
+  } };
+  entries.set(id, spill);
+  draftImageGenerations.set(key, entries);
+  return spill;
+}
+
+function sameStagedImage(left: AttachedFile, right: AttachedFile): boolean {
+  return left.category === 'image' && right.category === 'image' && !left.remoteTargetDeviceId && !right.remoteTargetDeviceId
+    && Boolean(left.path) && left.path === right.path && left.ext === right.ext && left.mimeType === right.mimeType && left.size === right.size;
+}
 const imageBudget = createDraftImageBudget({
-  sessionId: (key) => key.startsWith(ownerPrefix()) && !listeners.has(key) && !draftFlushers.has(key)
-    ? key.slice(ownerPrefix().length) : undefined,
+  sessionId: (key) => {
+    const prefix = ownerPrefix();
+    if (!key.startsWith(prefix) || listeners.has(key) || draftFlushers.has(key)) return undefined;
+    const sessionId = key.slice(prefix.length);
+    return hasPendingDraftAttachments(sessionId) ? undefined : sessionId;
+  },
   attachments: (key) => drafts.get(key)?.attachments ?? [],
   replace: (key, file, url) => {
     const draft = drafts.get(key)!;
     const { base64: _payload, ...metadata } = file;
     const spilled = { ...metadata, url };
-    unconfirmedSpills.add(spilled);
+    const generation = draftImageGenerations.get(key)?.get(file.id) ?? startImageGeneration(key, file.id);
+    generation.url = url;
     const attachments = draft.attachments.map((item) => item === file ? spilled : item);
     drafts.set(key, { ...draft, attachments });
     imageBudget.update(key, attachments, false);
@@ -227,12 +252,22 @@ const imageBudget = createDraftImageBudget({
 });
 
 function storeDraft(key: string, draft: ComposerDraft): void {
+  for (const [id, spill] of draftImageGenerations.get(key) ?? []) {
+    const next = draft.attachments.find(file => file.id === id);
+    if (next?.category === 'image') {
+      if (spill.url && next.url === spill.url) continue;
+      const prev = drafts.get(key)?.attachments.find(file => file.id === id);
+      if (!spill.url && !next.url && prev?.base64 && next.base64 === prev.base64 && sameStagedImage(prev, next)) continue;
+    }
+    spill.confirm();
+  }
   drafts.set(key, draft);
   imageBudget.update(key, draft.attachments);
   imageBudget.request();
 }
 
 function deleteStoredDraft(key: string): void {
+  draftImageGenerations.delete(key);
   drafts.delete(key);
   imageBudget.update(key, []);
 }
@@ -290,19 +325,18 @@ export function mergeIncomingAttachments(
   existing: readonly AttachedFile[],
   incoming: readonly AttachedFile[],
   targetDeviceId?: string,
+  spills?: ReadonlyMap<string, DraftImageGeneration>,
 ): AttachedFile[] {
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
     const prev = existingById.get(item.id);
     if (!prev || prev.category !== 'image' || item.category !== 'image') return item;
-    if (!targetDeviceId && unconfirmedSpills.has(prev)) {
-      if (!item.url) return prev;
-      unconfirmedSpills.delete(prev);
+    const spill = spills?.get(prev.id);
+    if (spill?.url && prev.url === spill.url) {
+      if (item.url !== spill.url) return prev;
+      spill.confirm();
     }
-    const keepLocalInlineImage = !targetDeviceId && !prev.remoteTargetDeviceId && !item.remoteTargetDeviceId
-      && prev.base64 && !prev.url && !item.base64 && !item.url
-      && item.path && prev.path === item.path
-      && prev.ext === item.ext && prev.mimeType === item.mimeType && prev.size === item.size;
+    const keepLocalInlineImage = !targetDeviceId && prev.base64 && !prev.url && !item.base64 && !item.url && sameStagedImage(prev, item);
     const merged = keepLocalInlineImage ? { ...item, base64: prev.base64 } : item;
     const sameUnderlying =
       (Boolean(prev.remoteMediaUrl) && prev.remoteMediaUrl === item.remoteMediaUrl) ||
@@ -341,7 +375,7 @@ export function mergeIncomingAttachments(
       nextIncoming = item.id;
       continue;
     }
-    if (!targetDeviceId && unconfirmedSpills.has(item)) {
+    if (spills?.get(item.id)?.url) {
       if (nextIncoming !== undefined) {
         const group = beforeIncoming.get(nextIncoming) ?? [];
         group.push(item);
@@ -362,7 +396,14 @@ export function mergeIncomingAttachments(
 }
 
 const syncBridge = createComposerDraftSyncBridge({
-  confirmLocalAttachment: (file) => { unconfirmedSpills.delete(file); },
+  getPendingLocalSpill: (localKey, id) => draftImageGenerations.get(draftKey(localKey))?.get(id),
+  observeLocalImage: (localKey, incoming) => {
+    const key = draftKey(localKey);
+    const current = drafts.get(key)?.attachments.find(file => file.id === incoming.id);
+    if (!current || incoming.url || !sameStagedImage(current, incoming)) return undefined;
+    const spill = draftImageGenerations.get(key)?.get(current.id);
+    return (spill ?? (!current.url && current.base64 ? startImageGeneration(key, current.id) : undefined))?.confirm;
+  },
   getActiveOwnerId: () => activeDataOwnerId,
   getOwnerPrefix: ownerPrefix,
   getDraftSnapshot: (localKey) => {
@@ -414,6 +455,7 @@ const syncBridge = createComposerDraftSyncBridge({
               existingAttachments,
               update.attachments,
               update.targetDeviceId,
+              update.targetDeviceId ? undefined : draftImageGenerations.get(key),
             )
           : update.attachments
         : existingAttachments;
@@ -1005,7 +1047,9 @@ export function trackPendingDraftAttachment(sessionId: string) {
   pendingDraftAttachments.add(pending);
   return {
     destination: () => pendingDraftAttachments.has(pending) ? pending.sessionId : undefined,
-    release: () => { pendingDraftAttachments.delete(pending); },
+    release: () => {
+      if (pendingDraftAttachments.delete(pending) && !hasPendingDraftAttachments(pending.sessionId)) imageBudget.request();
+    },
   };
 }
 
@@ -1017,9 +1061,11 @@ export function hasPendingDraftAttachments(sessionId: string): boolean {
 }
 
 export function cancelPendingDraftAttachments(sessionId: string): void {
+  let released = false;
   for (const pending of pendingDraftAttachments) {
-    if (pending.sessionId === sessionId) pendingDraftAttachments.delete(pending);
+    if (pending.sessionId === sessionId) released = pendingDraftAttachments.delete(pending);
   }
+  if (released) imageBudget.request();
 }
 
 export function moveDraftToSession(
@@ -1030,8 +1076,11 @@ export function moveDraftToSession(
   const fromKey = draftKey(fromSessionId);
   const toKey = draftKey(toSessionId);
   if (fromKey === toKey || remoteOptimisticRecoveries.has(fromKey)) return false;
-  for (const pending of pendingDraftAttachments) {
-    if (pending.sessionId === fromSessionId) pending.sessionId = toSessionId;
+  if (hasPendingDraftAttachments(fromSessionId)) {
+    for (const pending of pendingDraftAttachments) {
+      if (pending.sessionId === fromSessionId) pending.sessionId = toSessionId;
+    }
+    imageBudget.request();
   }
   const source = drafts.get(fromKey);
   const movedBlocks = normalizedDraftBlocks(liveText);
@@ -1055,7 +1104,14 @@ export function moveDraftToSession(
       text: blocks.length > 0 ? { type: 'doc', content: blocks } : null,
       attachments: [
         ...(target?.attachments ?? []),
-        ...movedAttachments.map(withoutRemoteMaterialization),
+        ...movedAttachments.map(file => {
+          const moved = withoutRemoteMaterialization(file);
+          const spill = draftImageGenerations.get(fromKey)?.get(file.id);
+          if (!spill?.url || moved.url !== spill.url) return moved;
+          const id = target?.attachments.some(item => item.id === moved.id) ? crypto.randomUUID() : moved.id;
+          startImageGeneration(toKey, id, moved.url);
+          return id === moved.id ? moved : { ...moved, id };
+        }),
       ],
       browserComments: [...(target?.browserComments ?? []), ...movedComments],
       ...(intent ? { builtInSkillIntent: intent } : {}),
