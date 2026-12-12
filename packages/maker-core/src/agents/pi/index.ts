@@ -1503,6 +1503,12 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
   return { text: textParts.join(' ').trim(), images };
 }
 
+export const PI_PROTECTED_RUNTIME_PROMPT = [
+  '<cindy-protected-runtime-directory>',
+  'Cindy keeps a per-session runtime directory that holds read-only copies of the instructions and skills shown you, including the AGENTS.md rendered as project instructions. Do not create or modify files there; write working files in the task working directory or a system temporary directory.',
+  '</cindy-protected-runtime-directory>',
+].join('\n');
+
 export function piExtraDirsPrompt(
   readOnlyDirs: readonly string[],
   writableDirs: readonly string[],
@@ -3487,6 +3493,7 @@ export class PiAgent extends BaseAgent {
       ['memoryIndex', makerMemoryIndex.trim()],
       ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
       ['user', reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt?.trim()],
+      ['directories', PI_PROTECTED_RUNTIME_PROMPT],
       ['directories', piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)],
     ];
     const promptSources: PiPromptSource[] = promptSourceEntries.flatMap(([source, text]) =>

@@ -1761,6 +1761,32 @@ describe('cindy-bridge extension source', () => {
     expect(decode('auto-review-deny:' + 'x'.repeat(500))).toBe('Cindy Auto-review denied this tool call: ' + 'x'.repeat(240));
   });
 
+  it('adds the protected-runtime guidance only to control-plane write denials', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const fragment = source.slice(source.indexOf('const PERMISSION_ALLOW'), source.indexOf('const READONLY_BUILTINS'));
+    const loaded = runInNewContext(
+      ts.transpile(fragment + '\n({ permissionDenialReason, withProtectedRuntimeGuidance });', { target: ts.ScriptTarget.ES2022 }),
+    ) as {
+      permissionDenialReason: (value?: string) => string;
+      withProtectedRuntimeGuidance: (reason: string, protectedRuntimeWrite: boolean) => string;
+    };
+    const ordinary = loaded.permissionDenialReason('user-deny:Do not publish.');
+    expect(ordinary).toBe('User denied this tool call via Cindy: Do not publish.');
+    expect(loaded.withProtectedRuntimeGuidance(ordinary, false)).toBe(ordinary);
+    const controlPlane = loaded.withProtectedRuntimeGuidance(ordinary, true);
+    expect(controlPlane.startsWith(ordinary)).toBe(true);
+    expect(controlPlane).toContain('task working directory or a system temporary directory');
+    const timeout = loaded.withProtectedRuntimeGuidance(loaded.permissionDenialReason('system-deny:timeout'), true);
+    expect(timeout).toContain('the user did not reject it');
+    expect(timeout).toContain('task working directory or a system temporary directory');
+  });
+
+  it('threads the control-plane write flag into the denial reason', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    expect(source).toContain('withProtectedRuntimeGuidance(permissionDenialReason(decision), controlPlaneWrite)');
+    expect(source).toContain("if (permission.mode === 'bypassPermissions' && !controlPlaneWrite) return;");
+  });
+
   it('normalizes bash timeout at the execute boundary without a host-side timer', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain(

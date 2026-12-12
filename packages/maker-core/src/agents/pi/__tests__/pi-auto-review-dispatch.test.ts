@@ -205,6 +205,7 @@ import {
 import {
   constrainPiDestructivePathResolution,
   PiAgent,
+  PI_PROTECTED_RUNTIME_PROMPT,
 } from '../index.js';
 import { Session } from '../../../session.js';
 import type { AgentDeps, AgentSessionHandle } from '../../base-agent.js';
@@ -650,7 +651,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await start();
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
-    expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
+    expect(readAppendedSystemPrompt()).toBe(['You are Cindy.', PI_PROTECTED_RUNTIME_PROMPT].join('\n\n'));
     expect(captured.args).not.toContain('--tools');
     expect(captured.env.PI_OFFLINE).toBe('1');
     expect(captured.env.PI_CACHE_RETENTION).toBe('long');
