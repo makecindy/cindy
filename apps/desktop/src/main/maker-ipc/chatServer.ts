@@ -213,6 +213,10 @@ function checkRoomAccess(write: boolean, room?: string) {
   if (write) operation.authority.assertWritable(room ?? operation.room);
 }
 
+function canWriteRoom(room?: string): boolean {
+  try { checkRoomAccess(true, room); return true; } catch { return false; }
+}
+
 export function withChatServer(local: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
   const endpoint = () => {
     const file = path.join(app.getPath('userData'), 'chat-server-dev.json');
@@ -271,7 +275,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   };
   const cacheCurrent = () => {
     if (!current()) return false;
-    try { checkRoomAccess(true); return true; } catch { return false; }
+    return canWriteRoom();
   };
   const displayHistory = chatLocalHistory(config.baseUrl, cacheCurrent, groupId => deps.onChanged?.({ groupId, change: 'messages' }, scope));
   const threadIndexCache = createChatThreadIndexCache(config.baseUrl, () => selfId, cacheCurrent);
@@ -361,19 +365,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const key = JSON.stringify([item.roomId, item.threadRootId]);
       const entry = readAuthorities.get(key);
       return roomOperation.run(entry?.operation, async (): Promise<ChatOptimisticReadSendResult> => {
-        try { checkRoomAccess(true, item.roomId); } catch { return { status: 'drop' }; }
+        try { checkRoomAccess(true, item.roomId); } catch { droppedRooms.add(item.roomId); return { status: 'drop' }; }
         return send(item);
       }).then(result => {
         if (result.status !== 'retry' && readAuthorities.get(key) === entry) readAuthorities.delete(key);
         return result;
       });
     }, { roomId }).finally(() => {
-      if (!current()) return;
-      for (const droppedRoomId of droppedRooms) {
-        const cached = cachedRoomSnapshot(droppedRoomId);
-        if (cached) publishGroupAttention(cached);
-        changed(droppedRoomId, true);
-      }
+      if (!ownerCurrent() || droppedRooms.size === 0) return;
+      roomOperation.run(undefined, () => {
+        for (const droppedRoomId of droppedRooms) {
+          const cached = cachedRoomSnapshot(droppedRoomId);
+          if (cached) publishGroupAttention(cached);
+          changed(droppedRoomId, true);
+        }
+      });
     });
 
     async function send(item: Parameters<Parameters<typeof optimisticReads.flush>[0]>[0]): Promise<ChatOptimisticReadSendResult> {
@@ -408,7 +414,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           threadRootId: item.threadRootId,
           ...chatErrorDiagnostic(error),
         });
-        const decision = classifyOptimisticReadError(item.roomId, error);
+        const decision = canWriteRoom(item.roomId) ? classifyOptimisticReadError(item.roomId, error) : { status: 'drop' as const };
         if (decision.status === 'drop') droppedRooms.add(item.roomId);
         return decision;
       }
@@ -852,7 +858,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     authRefreshRetryAt = Date.now() + CHAT_AUTH_RETRY_MS;
     const release = workGate.hold();
     const attempt = { background, promise: Promise.resolve().then(() => {
-      checkRoomAccess(true);
+      checkRoomAccess(false);
       if (!current()) throw new Error('OWNER_CHANGED');
       return refresh();
     }) };
@@ -904,7 +910,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ...(actorId ? { 'X-Chat-Actor': actorId } : {}),
     };
     const room = /^\/conversations\/([^/?]+)/.exec(route)?.[1];
-    checkRoomAccess(method !== 'GET', room);
+    const write = method !== 'GET';
+    checkRoomAccess(write, room);
     const body = data === undefined ? undefined : JSON.stringify(data);
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
       if (!current()) throw new Error('OWNER_CHANGED');
@@ -922,7 +929,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       const code = typeof value?.error?.code === 'string' ? value.error.code : 'REQUEST_FAILED';
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
-        checkRoomAccess(true, room);
+        checkRoomAccess(write, room);
         if (await refreshRejectedToken(token, !!gate) && current()) {
           return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard);
         }
@@ -957,7 +964,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ?? api<Message[]>(`/conversations/${roomId}/messages?threadRootId=${rootId}&limit=${limit}${before ? `&before=${before}` : ''}`),
     summaryThreadPage: (roomId, rootId, limit) => api<Message[]>(`/conversations/${roomId}/messages?threadRootId=${rootId}&limit=${limit}`),
     message: async (roomId, messageId) => await readMessage(roomId, messageId) ?? null,
-    filled: roomId => changed(roomId),
+    filled: roomId => { if (canWriteRoom(roomId)) changed(roomId); },
   });
   const mentionThreadMessages = new Map<string, Map<string, Message>>();
   const backfilledThreadMessages = new Map<string, Map<string, Message>>();
@@ -1432,7 +1439,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     await register(mode).then(() => triggerClaim(undefined, 'reconnect')).catch(error => deps.log?.warn('Companion home refresh failed', chatErrorDiagnostic(error)));
   }
   function subscribe(roomId: string, cursor = '0') {
-    checkRoomAccess(true, roomId);
+    checkRoomAccess(false, roomId);
+    if (!canWriteRoom(roomId)) return;
     noteRoomTouched(roomId);
     const fresh = !rooms.has(roomId); advanceRoom(roomId, cursor);
     if (fresh && connected && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'subscribe', scope: `conversation:${roomId}`, after: cursor }));
@@ -1761,12 +1769,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const read = generation(roomId);
     const connection = snapshotConnection;
     const value = await readChatSnapshot(api, roomId);
-    checkRoomAccess(true, roomId);
-    optimisticReads.reconcileReads(roomId, value.reads);
-    if (value.room.dissolved_at) retirePlanning(roomId);
-    if (current() && snapshotConnection === connection && generation(roomId) === read) {
-      snapshots.set(roomId, { value, generation: read, at: Date.now() });
-      publishGroupAttention(value);
+    checkRoomAccess(false, roomId);
+    if (canWriteRoom(roomId)) {
+      optimisticReads.reconcileReads(roomId, value.reads);
+      if (value.room.dissolved_at) retirePlanning(roomId);
+      if (current() && snapshotConnection === connection && generation(roomId) === read) {
+        snapshots.set(roomId, { value, generation: read, at: Date.now() });
+        publishGroupAttention(value);
+      }
     }
     return value;
   }
@@ -3366,9 +3376,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const members = await api<Member[]>(`/conversations/${room}/members`);
       const nameOf = (actorId: string) => { const member = members.find(m => m.id === actorId); return member ? memberName(member, members) : null; };
       const value = projectMessageReaders(reply, members, nameOf);
-      checkRoomAccess(true, room);
-      if (epoch === messageReadersEpoch) messageReaders.set(key, { at: Date.now(), value });
-      while (messageReaders.size > MESSAGE_READERS_CACHE_LIMIT) messageReaders.delete(messageReaders.keys().next().value!);
+      checkRoomAccess(false, room);
+      if (canWriteRoom(room)) {
+        if (epoch === messageReadersEpoch) messageReaders.set(key, { at: Date.now(), value });
+        while (messageReaders.size > MESSAGE_READERS_CACHE_LIMIT) messageReaders.delete(messageReaders.keys().next().value!);
+      }
       return { readers: value };
     }),
     createInvite: input => result(async () => {

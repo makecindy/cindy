@@ -144,6 +144,82 @@ describe('server group feature parity', () => {
     expect(await joining).toMatchObject({ ok: false });
     expect(fixture.handle.mock.calls.filter(([path]) => path === route)).toHaveLength(1);
   });
+  it('allows read-only room authority to refresh an expired token and return a snapshot', async () => {
+    let snapshotAttempts = 0;
+    fixture.handle.mockImplementation((path: string) => {
+      if (path.endsWith('/snapshot')) {
+        snapshotAttempts++;
+        if (snapshotAttempts === 1) return { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+      }
+      return response(path);
+    });
+    const readOnly = { assertReadable() {}, assertWritable() { throw new Error('write held'); } };
+    const result = await withChatRoomAuthority(readOnly, roomId, () => service.getGroup(roomId));
+    expect(result.ok).toBe(true);
+    expect(vi.mocked(mockAuthRefresh)).toHaveBeenCalledTimes(1);
+    expect(snapshotAttempts).toBe(2);
+  });
+  it('republishes group attention and onChanged when a revoked optimistic read is dropped', async () => {
+    const attention = vi.fn();
+    const onChanged = vi.fn();
+    service.dispose();
+    deps = {
+      ...deps,
+      onChatGroupAttention: attention,
+      onChanged,
+    } as unknown as BotGroupChatServiceDeps;
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    const otherId = '30000000-0000-4000-8000-000000000009';
+    const messageId = '50000000-0000-4000-8000-000000000009';
+    let readPosts = 0;
+    fixture.handle.mockImplementation((path: string, method?: string) => {
+      if (path.endsWith('/snapshot')) {
+        return {
+          body: {
+            room: room(roomId),
+            members: [
+              { id: selfId, kind: 'human', name: 'Me', state: 'joined' },
+              { id: otherId, kind: 'human', name: 'Peer', state: 'joined' },
+            ],
+            messages: [{
+              id: messageId, seq: '2', authorId: otherId, author: { kind: 'human', name: 'Peer' },
+              createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null,
+              content: [{ type: 'text', text: 'unread message' }],
+            }],
+            reads: [{ thread_key: 'main', read_seq: '0' }],
+            cursor: '2',
+          },
+        };
+      }
+      if (path.endsWith('/read') && method === 'POST') {
+        readPosts++;
+        return { status: 503, body: { error: { code: 'TEMPORARILY_UNAVAILABLE' } } };
+      }
+      return response(path);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    expect(attention).toHaveBeenCalledWith(roomId, expect.objectContaining({ messageId }), expect.any(Function));
+
+    let writable = true;
+    const authority = { assertReadable() {}, assertWritable() { if (!writable) throw new Error('grant retired'); } };
+    const marked = await withChatRoomAuthority(authority, roomId, () => service.chatServer!.manage!({
+      groupId: roomId,
+      action: { type: 'read', messageId, readSeq: '2' },
+    }));
+    expect(marked.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readPosts).toBe(1);
+    expect(attention).toHaveBeenLastCalledWith(roomId, null, expect.any(Function));
+
+    writable = false;
+    attention.mockClear();
+    onChanged.mockClear();
+    await service.listGroups();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readPosts).toBe(1);
+    expect(attention).toHaveBeenCalledWith(roomId, expect.objectContaining({ messageId }), expect.any(Function));
+    expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
+  });
   it('retains remote waiting and stopping executions in the group projection', async () => {
     fixture.handle.mockImplementation((route: string) => route.endsWith('/executions') ? { body: [
       { ...execution, status: 'needs_input' },

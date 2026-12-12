@@ -97,10 +97,15 @@ export class CloudLoginWindow {
     }
   }
 
+  nextGeneration(): number {
+    return ++this.generation;
+  }
+
   present(opener: WebContents, target: NonNullable<CloudLoginWindowState['target']>, generation: number, check: () => void): WebContents {
     check();
     const owner = this.deps.ownerKey();
     if (!owner) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+    if (generation < this.generation) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
     this.binding = { owner, target, opener, check };
     this.generation = generation;
     if (!this.controller.open(opener) || !this.win) {

@@ -184,6 +184,7 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
         check();
         return rows.map(({ deviceId, name, ordinal, loginRequired }) => ({ deviceId, name, ordinal, loginRequired: !!loginRequired }));
       },
+      nextGeneration: () => manager.nextGeneration(),
       show(target, generation) {
         const opener = opening.getStore()!;
         const sender = manager.present(opener.sender, target, generation, opener.assertCurrent);
