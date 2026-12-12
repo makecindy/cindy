@@ -19,12 +19,16 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
     if (!original()) throw createIpcError('PERMISSION_DENIED', 'Startup progress requires the main window');
     if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))) throw createIpcError('INVALID_PARAMS', 'Invalid subscription');
     if (stop) {
-      if (active && active.id === id) active.abort.abort();
+      if (active && active.id === id) {
+        active.abort.abort();
+        openingDeadlines.delete(frame!);
+      }
       return;
     }
     const abort = new AbortController();
     const attachment = config.attachmentSignal?.();
-    const deadline = openingDeadlines.get(frame!) ?? performance.now() + 5000;
+    let deadline = openingDeadlines.get(frame!) ?? performance.now() + 5000;
+    let openingResolved = deadline === Number.POSITIVE_INFINITY;
     openingDeadlines.set(frame!, deadline);
     if (id !== undefined) {
       active?.abort.abort();
@@ -32,20 +36,34 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
     }
     const revoke = () => abort.abort();
     const navigate = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
-      if (details.isMainFrame && !details.isSameDocument) revoke();
+      if (details.isMainFrame && !details.isSameDocument) {
+        openingDeadlines.delete(frame!);
+        revoke();
+      }
     };
     const invalidate = () => {
       if (abort.signal.aborted) return;
+      openingDeadlines.delete(frame!);
+      stopOpening();
       revoke();
       if (id && original()) frame!.send(changed, { progress: null, done: false, unavailable: true, seq: Number.MAX_SAFE_INTEGER }, id);
     };
     let openingTimer: ReturnType<typeof setTimeout> | undefined;
     let openingAttachment: AbortSignal | undefined;
-    const stopOpening = () => {
+    const clearOpeningTimer = () => {
       clearTimeout(openingTimer);
       openingTimer = undefined;
+    };
+    const stopOpening = () => {
+      clearOpeningTimer();
       openingAttachment?.removeEventListener('abort', invalidate);
       openingAttachment = undefined;
+    };
+    const markOpeningResolved = () => {
+      openingResolved = true;
+      deadline = Number.POSITIVE_INFINITY;
+      openingDeadlines.set(frame!, deadline);
+      clearOpeningTimer();
     };
     let bound: [MigrationScope, string] | undefined;
     const valid: MigrationScopeCheck = (scope, instanceId) => {
@@ -53,17 +71,24 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
       const status = current(scope, instanceId);
       if (typeof status === 'boolean') {
         stopOpening();
-        if (!status) invalidate();
-        return original() && status;
+        if (!status) { invalidate(); return false; }
+        if (!original()) return false;
+        markOpeningResolved();
+        return true;
       }
       const remaining = deadline - performance.now();
-      if (remaining <= 0 || status.aborted || status !== attachment || status !== config.attachmentSignal?.()) { invalidate(); return false; }
-      if (!openingTimer) {
+      if ((!openingResolved && remaining <= 0) || status.aborted || status !== attachment || status !== config.attachmentSignal?.()) {
+        invalidate();
+        return false;
+      }
+      if (!openingResolved && !openingTimer) {
         openingAttachment = status;
         openingAttachment?.addEventListener('abort', invalidate, { once: true });
         openingTimer = setTimeout(invalidate, Math.ceil(remaining));
       }
-      return original();
+      if (!original()) return false;
+      markOpeningResolved();
+      return true;
     };
     const unsubscribe = delegatedHostAuth.subscribe(() => {
       if (!delegatedHostAuth.state || (bound && !valid(...bound))) invalidate();
@@ -76,10 +101,19 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
       if (id === undefined) return await readHostMigration(config, abort.signal, valid).then(snapshot => {
         if (bound && !valid(...bound)) invalidate();
         abort.signal.throwIfAborted();
+        if (snapshot) markOpeningResolved();
+        else openingDeadlines.delete(frame!);
         return snapshot;
       });
       await observeHostMigration(config, abort.signal, valid, packet => {
-        if (!abort.signal.aborted && original()) frame!.send(changed, packet, id);
+        if (!abort.signal.aborted && original()) {
+          if (packet.progress) markOpeningResolved();
+          else if (packet.done || packet.unavailable) {
+            stopOpening();
+            openingDeadlines.delete(frame!);
+          }
+          frame!.send(changed, packet, id);
+        }
       });
     } finally {
       stopOpening();

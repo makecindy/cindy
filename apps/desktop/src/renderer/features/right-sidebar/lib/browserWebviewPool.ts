@@ -64,6 +64,7 @@ export class BrowserCapacityProtectedError extends Error {
 
 class BrowserWebviewPoolImpl {
   private entries = new Map<string, PoolEntry>();
+  private lifecycleCleanups = new Map<string, () => void>();
   private accessCounter = 0;
   private container: HTMLDivElement | null = null;
   private pinned = new Set<string>();
@@ -219,7 +220,7 @@ class BrowserWebviewPoolImpl {
       presentationKey: '',
     };
     this.applyParkedPresentation(entry);
-    this.observeGuestLifecycle(entry);
+    this.lifecycleCleanups.set(tabId, this.observeGuestLifecycle(entry));
     container.appendChild(wrapper);
     this.entries.set(tabId, entry);
     this.fireEntryCreated(tabId);
@@ -282,6 +283,12 @@ class BrowserWebviewPoolImpl {
   release(tabId: string, reason: BrowserReleaseReason = 'explicit-close'): void {
     const e = this.entries.get(tabId);
     if (!e) return;
+    const cleanup = this.lifecycleCleanups.get(tabId);
+    if (cleanup) {
+      cleanup();
+      this.lifecycleCleanups.delete(tabId);
+    }
+    e.activeOwner = null;
     this.setRetained(tabId, false);
     if (this.foreground === tabId) this.foreground = null;
     e.wrapper.remove();
@@ -340,7 +347,7 @@ class BrowserWebviewPoolImpl {
     };
   }
 
-  private observeGuestLifecycle(entry: PoolEntry): void {
+  private observeGuestLifecycle(entry: PoolEntry): () => void {
     const onRenderProcessGone = (event: Electron.RenderProcessGoneEvent) => {
       if (this.entries.get(entry.tabId) !== entry) return;
       this.setRetained(entry.tabId, false);
@@ -367,6 +374,13 @@ class BrowserWebviewPoolImpl {
     entry.webview.addEventListener('responsive', onResponsive);
     entry.webview.addEventListener('did-start-loading', onStartLoading);
     entry.webview.addEventListener('close', onGuestClose);
+    return () => {
+      entry.webview.removeEventListener('render-process-gone', onRenderProcessGone);
+      entry.webview.removeEventListener('unresponsive', onUnresponsive);
+      entry.webview.removeEventListener('responsive', onResponsive);
+      entry.webview.removeEventListener('did-start-loading', onStartLoading);
+      entry.webview.removeEventListener('close', onGuestClose);
+    };
   }
 
   private evictLRU(): void {

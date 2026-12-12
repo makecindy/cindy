@@ -39,6 +39,9 @@ export interface PluginMarketInstallationRecord {
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
   defaultInstall?: boolean;
+  byokManaged?: true;
+  byokBindingId?: string;
+  byokBindingProviderIds?: string[];
   organizationAdopted?: true;
   installed: boolean;
   updatedAt: string;
@@ -277,6 +280,9 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'legacy-adopted' ||
       record.source === 'git-market' ||
       record.source === 'local-market') &&
+    (record.byokManaged === undefined || record.byokManaged === true) &&
+    (record.byokBindingProviderIds === undefined || (Array.isArray(record.byokBindingProviderIds) && record.byokBindingProviderIds.every(id => typeof id === 'string' && /^byok-[a-z0-9][a-z0-9-]{0,185}$/.test(id)))) &&
+    (record.byokBindingId === undefined || (typeof record.byokBindingId === 'string' && /^c[a-z0-9]{24}$/.test(record.byokBindingId))) &&
     (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
     (record.organizationAdopted === undefined || record.organizationAdopted === true) &&
     typeof record.installed === 'boolean' &&

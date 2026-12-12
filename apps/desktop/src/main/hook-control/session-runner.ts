@@ -1907,6 +1907,12 @@ export function createMakerHookSessionRunner(
               || (ownerHookSource === 'slack' && !/^(?:(?:team-)?slack:)?dm:/.test(req.origin.externalKey)) ? 'group' : 'direct',
             requesterIsOwner: true,
             companion: Boolean(req.companionBotId),
+            assertCurrent: () => {
+              assertAccount?.();
+              if (req.isCancelRequested?.() || req.cancelSignal?.aborted === true) {
+                throw new Error('HOOK_TURN_CANCELLED');
+              }
+            },
             ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),
           };
           releaseXCompanionScope = beginChannelToolScope({
@@ -2228,8 +2234,9 @@ export function createMakerHookSessionRunner(
           if (recovery.action === 'stop') {
             return await failTerminally();
           }
-          forceContinuation = forceContinuation || recovery.forceContinuation;
-          const useContinuationPrompt = hadAnyOutput || forceContinuation;
+          const isSafetyModelSwitch = recovery.action === 'switch-model-group' && recovery.excludeCurrentModel === true;
+          forceContinuation = isSafetyModelSwitch ? false : (forceContinuation || recovery.forceContinuation);
+          const useContinuationPrompt = !isSafetyModelSwitch && (hadAnyOutput || forceContinuation);
           releaseAttemptResources();
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
@@ -2250,9 +2257,14 @@ export function createMakerHookSessionRunner(
                   hasImages,
                   ...(!useContinuationPrompt && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
                   ...(recovery.accountUnavailable ? { accountUnavailable: true } : {}),
+                  ...(recovery.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
                   ...(recovery.locationUnavailable ? { locationUnavailable: true } : {}),
                   ...(recovery.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-                  ...(recovery.cause !== 'overload' ? { fallbackReason: recovery.cause } : {}),
+                  ...(recovery.fallbackReason
+                    ? { fallbackReason: recovery.fallbackReason }
+                    : recovery.cause !== 'overload'
+                      ? { fallbackReason: recovery.cause }
+                      : {}),
                   ...(recovery.allowBotFallback ? { allowBotFallback: true } : {}),
                   isCurrent: () =>
                     !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,

@@ -1,4 +1,10 @@
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import {
+  cleanupLegacyDevShortcutOnce,
+  createAppDisplayVersionCache,
+  readGitTextAsyncDefault,
+  type AppDisplayVersionInfo,
+} from './startupHotpathCore.js';
 import { PLUGIN_RETIREMENT_TIMEOUT_MS } from './cindy-brain/pluginRetirement.js';
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { deliverCloudDirectoryRead, isCloudDirectoryRead } from './cloud-settings-client/directoryDelivery.js';
@@ -267,9 +273,9 @@ async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   return { piSessionFailures };
 }
 
-function readGitText(args: string[]): string | null {
+function readGitText(args: readonly string[]): string | null {
   try {
-    const value = execFileSync('git', args, {
+    const value = execFileSync('git', [...args], {
       cwd: app.getAppPath(),
       windowsHide: true,
       encoding: 'utf8',
@@ -281,29 +287,15 @@ function readGitText(args: string[]): string | null {
   }
 }
 
-interface AppDisplayVersionInfo {
-  display: string;
-  detail: string;
-}
+const appDisplayVersionCache = createAppDisplayVersionCache({
+  isPackaged: () => app.isPackaged,
+  getVersion: () => app.getVersion(),
+  readGitTextSync: (args) => readGitText(args),
+  readGitTextAsync: (args) => readGitTextAsyncDefault(app.getAppPath(), args),
+});
 
 function getAppDisplayVersionInfo(): AppDisplayVersionInfo {
-  const version = app.getVersion();
-  if (app.isPackaged) {
-    return {
-      display: version,
-      detail: version,
-    };
-  }
-
-  const branch = readGitText(['branch', '--show-current']);
-  const sha = readGitText(['rev-parse', '--short=7', 'HEAD']);
-  const current = branch && sha ? `${branch}@${sha}` : sha;
-  const display = current ? `${version} · ${current}` : version;
-
-  return {
-    display,
-    detail: display,
-  };
+  return appDisplayVersionCache.get();
 }
 
 import {
@@ -1425,6 +1417,7 @@ import {
 } from './appearance-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
+import { registerOrcaSavedTeamsIpc } from './maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
 import {
   initModelAccess,
@@ -1588,9 +1581,10 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
+import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
+import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
@@ -2169,6 +2163,8 @@ function installHostClientMode(): boolean {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);
     }
   };
+  const applySessionPreference = createSessionPreferenceWindow(ipcMain, () => mainWindowRef, () =>
+    isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp());
   const imTaskDefaults = createWindowImTaskDefaults(() =>
     authManager.getAuthState().ownerBoundaryPending ? null : readImOwner());
   registerWindowImTaskDefaults(ipcMain, () => mainWindowRef, imTaskDefaults.receive);
@@ -2182,7 +2178,7 @@ function installHostClientMode(): boolean {
       if (platformOwner === owner) return;
       await platformClient?.close(); platformClient = null; platformOwner = null;
       if (owner && owner === activeOwnerScopeKey() && authManager.getAuthState().isAuthenticated) {
-        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef, imTaskDefaults); platformOwner = owner;
+        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef, imTaskDefaults, applySessionPreference); platformOwner = owner;
       }
     });
     return platformTransition;
@@ -2211,12 +2207,21 @@ function installHostClientMode(): boolean {
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      if (shouldResetMigrationAttachment({ status: 'connected', pinnedInstanceId: delegation.instanceId,
+        currentInstanceId: connectedInstance, nextInstanceId: instanceId })) {
+        migrationAttachment.abort();
+        migrationAttachment = new AbortController();
+      }
+      const attachment = migrationAttachment.signal;
       confirmedMigrationClient = () => signal.aborted ? undefined : eventClient;
       if (confirmedMigrationClient()?.instanceId) migrationConfirmations.emit('confirmed');
       ipcProxy.invalidate();
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
-      const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
-      if (!signal.aborted) {
+      const hostAuth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
+      if (!signal.aborted && !attachment.aborted && attachment === migrationAttachment.signal
+        && confirmedMigrationClient?.() === eventClient) {
+        const auth = bindDelegatedMigrationAttachmentAuth(hostAuth, eventClient,
+          () => confirmedMigrationClient?.(), attachment);
         connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
@@ -2234,8 +2239,10 @@ function installHostClientMode(): boolean {
     onConnectionState: (state) => {
       if (state.status !== 'connected') {
         confirmedMigrationClient = undefined;
-        migrationAttachment.abort();
-        migrationAttachment = new AbortController();
+        if (shouldResetMigrationAttachment({ status: 'disconnected', pinnedInstanceId: delegation.instanceId })) {
+          migrationAttachment.abort();
+          migrationAttachment = new AbortController();
+        }
       }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
@@ -2331,7 +2338,8 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
-      if (channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
+      if (channel === 'maker:remote-ssh:status-changed' || channel === 'maker:remote-ssh:cc-mgr-upgrade-available'
+        || channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
         if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
           && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
@@ -7739,6 +7747,16 @@ const registerIpcHandlers = () => {
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
       });
+      registerOrcaSavedTeamsIpc(ipcMain, {
+        profileDir: app.getPath('userData'),
+        canImport: !app.isPackaged && Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL),
+        getMainWindow: () => mainWindowRef,
+        notify: (channel, revision, owner) => {
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(window)) window.webContents.send(channel, revision, owner);
+          }
+        },
+      });
       registerMakerTitleIpc({ isSessionTurnPendingCompletion });
       registerWorkingStatusIpc();
       setAuxiliaryModelHealthBroadcaster((channel, payload) => {
@@ -10104,10 +10122,7 @@ const registerIpcHandlers = () => {
       params: { url: string },
     ): Promise<{ base64: string; mimeType: string }> => {
       assertTrustedAppRendererEvent(event);
-      return readCachedImage(params, {
-        readBlob: cindyMediaBlobStore.readFile,
-        readLegacy: imageCacheStore.readAsBase64,
-      });
+      return readCachedImage(params, app.getPath('userData'));
     },
   );
 
@@ -10215,54 +10230,15 @@ async function runSmokeTest(
 const WINDOWS_APP_USER_MODEL_ID = CURRENT_APP_ID;
 
 function cleanupLegacyDevShortcut(): Promise<void> {
-  if (process.platform !== 'win32') return Promise.resolve();
-  const appData = process.env.APPDATA;
-  if (!appData) return Promise.resolve();
-  const startMenuDir = path.join(appData, 'Microsoft\\Windows\\Start Menu\\Programs');
-
-  const knownLnk = path.join(startMenuDir, 'XdtMakerDev.lnk');
-  try {
-    if (fs.existsSync(knownLnk)) {
-      fs.unlinkSync(knownLnk);
-      console.log('[AUMID] cleaned up legacy dev shortcut: %s', knownLnk);
-    }
-  } catch (err) {
-    console.warn('[AUMID] failed to remove legacy dev shortcut: %s', err);
-  }
-
-  const psRoot = startMenuDir.replace(/'/g, "''");
-  const ps =
-    `$sh = New-Object -ComObject WScript.Shell; ` +
-    `$root = '${psRoot}'; ` +
-    `if (Test-Path $root) { ` +
-    `Get-ChildItem -Path $root -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { ` +
-    `try { ` +
-    `$lnk = $sh.CreateShortcut($_.FullName); ` +
-    `if ($lnk.TargetPath -match '(?i)node_modules\\\\electron\\\\dist\\\\electron\\.exe$' -and -not $lnk.Arguments) { ` +
-    `Remove-Item -LiteralPath $_.FullName -Force; ` +
-    `Write-Output ('removed: ' + $_.FullName) ` +
-    `} ` +
-    `} catch {} ` +
-    `} ` +
-    `}`;
-
-  return new Promise((resolve) => {
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', ps],
-      { timeout: 8000, windowsHide: true },
-      (err, stdout) => {
-        if (err) {
-          console.warn('[AUMID] dev shortcut scan failed: %s', err.message);
-        } else if (stdout.trim()) {
-          for (const line of stdout.trim().split(/\r?\n/)) {
-            console.log('[AUMID] %s', line);
-          }
-        }
-        resolve();
-      },
-    );
-  });
+  const aumidLog = createLogger('aumid');
+  return cleanupLegacyDevShortcutOnce({
+    platform: process.platform,
+    appData: process.env.APPDATA,
+    userDataDir: app.getPath('userData'),
+    isPackaged: app.isPackaged,
+    onInfo: (message) => aumidLog.info(message),
+    onWarn: (message) => aumidLog.warn(message),
+  }).then(() => undefined);
 }
 
 app.on('ready', async () => {
@@ -10275,6 +10251,8 @@ app.on('ready', async () => {
     await runSmokeTest(smoke.userId, smoke.pluginStorage, smoke.resultFile);
     return;
   }
+
+  void appDisplayVersionCache.prewarm();
 
   const sleepAwareLog = createLogger('sleep-aware');
   const sleepAwareMode = resolveSleepAwareMode(process.platform, process.env.XDT_SLEEP_AWARE_MODE);
@@ -10905,7 +10883,7 @@ app.on('ready', async () => {
   initCrashDiagnosisService();
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {
-    await warmStaleProcessProvenance();
+    void warmStaleProcessProvenance().catch(() => {});
   }
   startupWindowCreationAllowed = true;
   createWindow();

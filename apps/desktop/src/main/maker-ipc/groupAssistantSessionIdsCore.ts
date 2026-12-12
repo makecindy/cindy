@@ -31,7 +31,7 @@ interface IndexedGroupAssistantSnapshot {
   openersByRoom: Map<string, Array<[string, ChatPrivateTaskReturnRecord]>>;
 }
 
-function assistantKeyRoomId(key: string): string {
+export function assistantKeyRoomId(key: string): string {
   const threadSep = key.indexOf(':thread:');
   return threadSep === -1 ? key : key.slice(0, threadSep);
 }

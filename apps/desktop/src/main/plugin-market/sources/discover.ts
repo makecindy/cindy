@@ -71,6 +71,8 @@ export interface DiscoveredMarketPlugin {
   manifest: GhostManifest;
 }
 
+export const discoveredPackageReads = new WeakMap<DiscoveredMarketPlugin, MarketDiscoveryReads>();
+
 export interface DiscoveredMarketplace {
   name: string;
   displayName: string | null;
@@ -178,9 +180,16 @@ function skippedBy(
   return kind === 'invalid' ? { kind: 'invalid', ...info } : { kind: 'unreadable', ...info };
 }
 
+export interface MarketDiscoveryReads {
+  directory(path: string): void;
+  file(path: string): fs.BigIntStats;
+  read(path: string, limit: number): Promise<{ bytes: Buffer; stat: fs.BigIntStats }>;
+}
+
 async function resolvePluginDir(
   marketRoot: string,
   relPath: string,
+  reads?: MarketDiscoveryReads,
 ): Promise<PluginDirResolution> {
   const trimmed = relPath.trim();
   if (!trimmed || path.isAbsolute(trimmed) || /^[A-Za-z]:/.test(trimmed)) {
@@ -195,6 +204,7 @@ async function resolvePluginDir(
   let realRoot: string;
   let realDir: string;
   try {
+    reads?.directory(dir);
     [realRoot, realDir] = await Promise.all([
       fs.promises.realpath(marketRoot),
       fs.promises.realpath(dir),
@@ -215,7 +225,7 @@ async function resolvePluginDir(
 
   let raw: unknown;
   try {
-    raw = await readBoundedJsonFile(
+    raw = reads ? JSON.parse((await reads.read(path.join(dir, 'ghost.json'), GHOST_MANIFEST_MAX_BYTES)).bytes.toString('utf8')) : await readBoundedJsonFile(
       path.join(realDir, 'ghost.json'),
       GHOST_MANIFEST_MAX_BYTES,
       realRoot,
@@ -235,13 +245,13 @@ async function resolvePluginDir(
     plugin: {
       ghostId: validated.manifest.id,
       version: validated.manifest.version,
-      dir: realDir,
+      dir: reads ? dir : realDir,
       manifest: validated.manifest,
     },
   };
 }
 
-export async function discoverMarketplace(marketRoot: string): Promise<DiscoverResult> {
+export async function discoverMarketplace(marketRoot: string, reads?: MarketDiscoveryReads): Promise<DiscoverResult> {
   let manifestPath: string | null = null;
   for (const relPath of MARKETPLACE_MANIFEST_PATHS) {
     const candidate = path.join(marketRoot, ...relPath.split('/'));
@@ -255,6 +265,7 @@ export async function discoverMarketplace(marketRoot: string): Promise<DiscoverR
   let realManifestPath: string;
   let realMarketRoot: string;
   try {
+    reads?.file(manifestPath);
     const [realRoot, realManifest] = await Promise.all([
       fs.promises.realpath(marketRoot),
       fs.promises.realpath(manifestPath),
@@ -275,7 +286,7 @@ export async function discoverMarketplace(marketRoot: string): Promise<DiscoverR
 
   let raw: RawMarketplaceManifest;
   try {
-    const parsed = await readBoundedManifest(realManifestPath, realMarketRoot);
+    const parsed = reads ? JSON.parse((await reads.read(manifestPath, MARKETPLACE_MANIFEST_MAX_BYTES)).bytes.toString('utf8')) : await readBoundedManifest(realManifestPath, realMarketRoot);
     if (parsed === null) {
       return {
         ok: false,
@@ -345,7 +356,7 @@ export async function discoverMarketplace(marketRoot: string): Promise<DiscoverR
       noteSkip(index, null, { reason: 'source-unsupported' });
       continue;
     }
-    const resolved = await resolvePluginDir(marketRoot, relPath);
+    const resolved = await resolvePluginDir(marketRoot, relPath, reads);
     if (resolved.kind === 'unreadable') {
       unreadableCount += 1;
       noteSkip(index, relPath, resolved);
@@ -362,6 +373,7 @@ export async function discoverMarketplace(marketRoot: string): Promise<DiscoverR
       continue;
     }
     seenGhostIds.add(resolved.plugin.ghostId);
+    if (reads) discoveredPackageReads.set(resolved.plugin, reads);
     plugins.push(resolved.plugin);
   }
   if (skippedCount > 0 || unreadableCount > 0) {

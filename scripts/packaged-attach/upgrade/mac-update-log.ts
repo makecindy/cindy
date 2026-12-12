@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
@@ -8,14 +9,14 @@ import { until } from '../run-dir.mts';
 
 type FilePosition = { dev: bigint; ino: bigint; size: bigint };
 
-async function openLog(file: string) {
+export async function openLog(file: string) {
   try { return await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 
-async function readRange(file: FileHandle, start: number, length: number) {
+export async function readRange(file: FileHandle, start: number, length: number) {
   const bytes = Buffer.alloc(length);
   let read = 0;
   while (read < length) {
@@ -26,7 +27,13 @@ async function readRange(file: FileHandle, start: number, length: number) {
   return bytes;
 }
 
-async function position(file: string) {
+export async function prefixDigest(file: FileHandle, size: number) {
+  const digest = createHash('sha256');
+  for (let at = 0; at < size; at += 262144) digest.update(await readRange(file, at, Math.min(262144, size - at)));
+  return digest.digest('hex');
+}
+
+export async function position(file: string) {
   const log = await openLog(file);
   if (!log) return;
   try {
@@ -34,8 +41,7 @@ async function position(file: string) {
     assert.ok(stat.isFile(), 'regular update log required');
     const size = Number(stat.size);
     assert.ok(Number.isSafeInteger(size));
-    const boundarySize = Math.min(4096, size);
-    return { dev: stat.dev, ino: stat.ino, size: stat.size, boundary: await readRange(log, size - boundarySize, boundarySize) };
+    return { dev: stat.dev, ino: stat.ino, size: stat.size, boundary: await prefixDigest(log, size) };
   } finally { await log.close(); }
 }
 
@@ -63,10 +69,10 @@ export async function observeMacUpdate(file: string, old: { pid: number; started
       assert.ok(stat.size <= BigInt(Number.MAX_SAFE_INTEGER));
       const length = Number(stat.size - offset);
       assert.ok(length <= 1024 * 1024, 'update log exceeded observation budget');
-      const boundary = before?.boundary ?? Buffer.alloc(0);
-      const bytes = await readRange(log, Number(offset) - boundary.length, boundary.length + length);
-      assert.ok(boundary.equals(bytes.subarray(0, boundary.length)), 'update log boundary changed');
-      const lines = bytes.toString('utf8', boundary.length).split('\n').slice(0, -1).flatMap(line => {
+      if (!length) return [];
+      const bytes = await readRange(log, Number(offset), length);
+      if (before) assert.equal(await prefixDigest(log, Number(offset)), before.boundary, 'update log boundary changed');
+      const lines = bytes.toString('utf8').split('\n').slice(0, -1).flatMap(line => {
         const match = /^\[[^\]\r\n]+\] (.+)$/.exec(line);
         return match ? [match[1]] : [];
       });

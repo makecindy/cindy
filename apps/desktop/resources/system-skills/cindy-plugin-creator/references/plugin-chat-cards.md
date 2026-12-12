@@ -92,14 +92,18 @@ cindy.onHostMessage(async function (msg) {
   所以仍要给旧卡一段指向新位置的简短文字（如「最新状态在下方」）。
   表单动作活动归原 callId，完成后原地更新；不用额外画空的 spawnCallId 卡片。
 - **卡片内打开已有任务**：声明 `card.externalLinks` 后可写
-  `<a href="cindy://session/<任务ID>">打开原任务</a>`。仅接受 1–128 位字母、数字、
-  下划线或连字符组成的任务 ID，不接受 query、hash、路径穿越或其它 Cindy 命令。
+  `<a href="cindy://session/<任务ID>">打开原任务</a>`，或跨电脑时写
+  `<a href="cindy://session/<任务ID>?device=<设备ID>">打开原任务</a>`。任务 ID 与可选的 `device`
+  参数仅接受 1–128 位字母、数字、下划线或连字符（`device` 不接受保留值 `local`），不接受其它
+  query、hash、路径穿越或其它 Cindy 命令。
   宿主将它变成任务导航，鼠标点击、Enter 和空格均可打开；不会交给插件或 Agent，
-  也不会用系统浏览器打开。手机版沿当前任务的原有任务链接导航入口处理。
+  也不会用系统浏览器打开。跨电脑打开远端卡片时，未带 `device` 的任务链接会自动回退到该卡片所属电脑；
+  手机版沿当前任务的原有任务链接导航入口处理。
   旧版本会保留文字但不能点击。需要兼容旧客户端时，使用带降级动作的按钮：
-  `<button data-ghost-action="open-task" data-ghost-session-link="cindy://session/<任务ID>">打开原任务</button>`。
-  新版 Desktop 和声明 `plugin-card-session-links` 的手机走原生导航，不派发插件动作；
-  旧 Desktop 会忽略新属性，旧手机由宿主投影为原来的 `open-task` 动作。
+  `<button data-ghost-action="open-task" data-ghost-session-link="cindy://session/<任务ID>">打开原任务</button>`
+  （跨电脑时附带 `?device=<设备ID>`）。
+  新版 Desktop 和声明 `plugin-card-session-links`（跨电脑链接还需 `plugin-card-remote-session-links`）的手机走原生导航，不派发插件动作；
+  旧 Desktop 会忽略不认识的属性，旧手机由宿主投影为原来的 `open-task` 动作。
   插件收到降级动作后，可通过已有的用户点击 Agent 入口仅请求显示正文 Markdown 任务链接；
   不要将导航理解为开始任务或跟进。旧端因此会多一步点击，但入口保持可用。
   新属性仅用于合法动作的 button，不与 prompt、submit 或模型选择器混用；

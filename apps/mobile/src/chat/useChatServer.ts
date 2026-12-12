@@ -1357,10 +1357,26 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         if (valid()) { accessGeneration.current++; page.current = null; setState({ identity, value: { kind: 'missing' }, online: true, verified: false, loadingOlder: false });
           await forgetRemoteResource(api.userId, groupId); await forgetChatMessages(groupId); }
       } else if (action === 'leave') {
-        try { await api.client.leave(groupId, operationId); } catch (error) { if (valid()) reload(); throw error; }
+        const transferToActorId = typeof input?.transferToActorId === 'string' && input.transferToActorId ? input.transferToActorId : undefined;
+        try { await api.client.leave(groupId, operationId, transferToActorId); } catch (error) { if (valid()) reload(); throw error; }
         if (valid()) loseAccess();
       } else {
-        try { await api.client.dissolve(groupId, input?.expectedRevision, operationId); } finally { if (valid()) reload(); }
+        try {
+          await api.client.dissolve(groupId, input?.expectedRevision, operationId);
+        } catch (error) {
+          if (valid()) reload();
+          throw error;
+        }
+        api.optimisticReads.forgetRoom(groupId);
+        forgetChatServerMediaRoom(groupId);
+        void hideCachedChatRooms(api.userId, api.realm, [groupId]);
+        if (valid()) {
+          accessGeneration.current++;
+          page.current = null;
+          setState({ identity, value: { kind: 'missing' }, online: true, verified: false, loadingOlder: false });
+          await forgetRemoteResource(api.userId, groupId);
+          await forgetChatMessages(groupId);
+        }
       }
       return { effects: [] };
     }

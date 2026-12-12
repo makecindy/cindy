@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test, { type TestContext } from 'node:test';
+import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
+import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
+import { createOwnerBoundaryStop, runOwnerBoundary } from '../agent/owner-boundary.ts';
+import { finishHostShutdown } from '../finish-host-shutdown.ts';
+import { createHostLocalMode, readHostStartupMode } from './local-mode.ts';
+
+const noop = () => {};
+type Mode = 'signed-out' | 'local' | 'cloud';
+async function fixture(t: TestContext) {
+  const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-local-mode-')));
+  let authorized = true;
+  const occupancy = await acquireHostAdmission(profile, { verifyRetirement: async () => {}, fenceDatabases: async () => {},
+    assertWritable: () => { if (!authorized) throw Error('Lease revoked'); } }, true);
+  const lease = occupancy.admission!;
+  const session = path.join(profile, 'app-session.json');
+  const intent = path.join(profile, '.host-local-mode-transition.json');
+  fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', extra: 'preserve me' }));
+  const rows = (id: string) => {
+    const db = new DatabaseSync(ownerDatabasePath(profile, id), { readOnly: true });
+    try { return db.prepare('SELECT value FROM history ORDER BY rowid').all().map(row => row.value); } finally { db.close(); }
+  };
+  for (const id of ['local-v1', 'A', 'B']) {
+    const db = new DatabaseSync(ownerDatabasePath(profile, id));
+    try { db.exec('CREATE TABLE history(value TEXT)'); db.prepare('INSERT INTO history VALUES (?)').run(id); }
+    finally { db.close(); }
+  }
+  let active = { mode: 'local' as Mode, owner: 'local-v1' as string | null, generation: 1, dbEpoch: 1 };
+  let connection: DatabaseSync | null = new DatabaseSync(ownerDatabasePath(profile, 'local-v1'));
+  let frozen = false;
+  const boundary = createOwnerBoundaryStop({ beginStop: noop });
+  let fault = '';
+  let drain = async () => {};
+  const prepared: string[] = [];
+  const retired: string[] = [];
+  const make = () => createHostLocalMode({
+    profile, admission: () => lease, snapshot: () => active, boundary,
+    async beginHostOwnerHandoff() {
+      if (fault === 'handoff') throw Error('handoff unavailable');
+      assert.equal(frozen, false); frozen = true; return () => { frozen = false; };
+    },
+    async drain(check) { await drain(); check(); },
+    async closeRuntime(check) {
+      check();
+      if (fault === 'pending') throw Error('crash before closing');
+      connection?.close(); connection = null;
+    },
+    async prepare(target, physical, check) {
+      check();
+      assert.equal(connection, null);
+      if (target.owner) connection = new DatabaseSync(ownerDatabasePath(physical, target.owner), { readOnly: false });
+      prepared.push(target.mode);
+    },
+    verifyCloudOwner(owner) { assert.ok(['A', 'B'].includes(owner)); },
+    async retireCloudSession(owner, check) { check(); retired.push(owner); },
+    confirmNewLocalProfile: () => false,
+    publish(target) {
+      if (fault === 'committed') throw Error('crash before notifying');
+      active = { ...target, generation: active.generation + 1, dbEpoch: active.dbEpoch + 1 };
+    },
+    state: () => active,
+  });
+  const capturedWrite = () => {
+    const stamp = active.generation;
+    return (value: string) => {
+      if (frozen || stamp !== active.generation || !connection) throw Error('Retired');
+      connection.prepare('INSERT INTO history VALUES (?)').run(value);
+    };
+  };
+  t.after(() => { connection?.close(); occupancy.release(); fs.rmSync(profile, { recursive: true, force: true }); });
+  function login(owner: string) {
+    return runOwnerBoundary(boundary, {
+      dispose: async () => { connection?.close(); connection = null; },
+      afterDispose: async () => {
+        connection = new DatabaseSync(ownerDatabasePath(profile, owner));
+        fs.writeFileSync(session, JSON.stringify({ activeMode: 'cloud' }));
+        active = { mode: 'cloud', owner, generation: active.generation + 1, dbEpoch: active.dbEpoch + 1 };
+      },
+    });
+  }
+  return { core: make(), login, retired, lease, session, intent, profile, rows, prepared, capturedWrite, boundary,
+    setDrain: (next: typeof drain) => { drain = next; }, revoke: () => { authorized = false; },
+    setFault: (next: string) => { fault = next; }, frozen: () => frozen,
+    closeDatabase() { connection?.close(); connection = null; },
+    restart() {
+      connection?.close(); connection = null; frozen = false; fault = '';
+      active = { mode: 'signed-out', owner: null, generation: 0, dbEpoch: 0 };
+      return make();
+    } };
+}
+
+test('drains the final offline write before changing owner and preserves separate account histories', async t => {
+  const f = await fixture(t);
+  const write = f.capturedWrite();
+  assert.equal((await f.core.enterLocal(noop)).generation, 1);
+  const started = Promise.withResolvers<void>();
+  const lastWrite = Promise.withResolvers<void>();
+  f.setDrain(async () => {
+    started.resolve();
+    await lastWrite.promise;
+    const db = new DatabaseSync(ownerDatabasePath(f.profile, 'local-v1'));
+    try { db.prepare('INSERT INTO history VALUES (?)').run('last admitted'); } finally { db.close(); }
+  });
+  const exit = f.core.exitLocal(noop);
+  await Promise.race([started.promise, exit.then(() => { throw Error('published before drain'); })]);
+  try {
+    assert.throws(() => write('late'));
+    assert.deepEqual(f.prepared, []);
+    assert.equal(JSON.parse(fs.readFileSync(f.session, 'utf8')).activeMode, 'local');
+  } finally { lastWrite.resolve(); }
+  const cloudOrder: string[] = [];
+  const cloud = runOwnerBoundary(f.boundary, { dispose: async () => { cloudOrder.push(...f.prepared); } });
+  assert.equal((await exit).mode, 'signed-out');
+  await cloud;
+  assert.deepEqual(cloudOrder, ['signed-out']);
+  await assert.rejects(f.core.exitLocal(noop), { code: 'PRECONDITION_FAILED' });
+  f.setDrain(async () => {});
+  assert.equal((await f.core.enterLocal(noop)).owner, 'local-v1');
+  assert.throws(() => write('stale same-owner write'));
+  assert.deepEqual(f.rows('local-v1'), ['local-v1', 'last admitted']);
+  assert.deepEqual([f.rows('A'), f.rows('B')], [['A'], ['B']]);
+  assert.equal(JSON.parse(fs.readFileSync(f.session, 'utf8')).extra, 'preserve me');
+});
+
+test('explicit local entry retires only the outgoing account across A, B and A again', async t => {
+  const f = await fixture(t);
+  await f.core.exitLocal(noop);
+  await f.login('A');
+  const fromFirstA = f.capturedWrite();
+  fromFirstA('only A');
+  await f.core.enterLocal(noop);
+  await f.core.exitLocal(noop);
+  await f.login('B');
+  f.capturedWrite()('only B');
+  await f.core.enterLocal(noop);
+  await f.core.exitLocal(noop);
+  await f.login('A');
+  assert.throws(() => fromFirstA('late A'));
+  assert.deepEqual(f.rows('local-v1'), ['local-v1']);
+  assert.deepEqual([f.rows('A'), f.rows('B')], [['A', 'only A'], ['B', 'only B']]);
+  assert.deepEqual(f.retired, ['A', 'B']);
+});
+
+test('revocation at drain rejects exit before any change to the session or databases', async t => {
+  const f = await fixture(t);
+  const before = fs.readFileSync(f.session);
+  f.setDrain(async () => { f.revoke(); });
+  await assert.rejects(f.core.exitLocal(noop), /Lease revoked/);
+  assert.deepEqual(fs.readFileSync(f.session), before);
+  assert.equal(fs.existsSync(f.intent), false);
+  assert.deepEqual(f.prepared, []);
+  assert.deepEqual([f.rows('local-v1'), f.rows('A'), f.rows('B')], [['local-v1'], ['A'], ['B']]);
+});
+
+for (const at of ['pending', 'committed']) {
+  test('recovers a single writer after a crash at ' + at, async t => {
+    const f = await fixture(t);
+    f.setFault(at);
+    await assert.rejects(f.core.exitLocal(noop), /crash/);
+    assert.equal(f.frozen(), true);
+    assert.throws(() => readHostStartupMode(f.profile, f.lease));
+    const recovered = f.restart();
+    const target = at === 'pending' ? 'local' : 'signed-out';
+    assert.equal((await recovered.recover()).mode, target);
+    assert.equal((await recovered.recover()).mode, target);
+    assert.equal(f.frozen(), false);
+    assert.equal(fs.existsSync(f.intent), false);
+    assert.deepEqual(f.rows('local-v1'), ['local-v1']);
+    assert.equal(readHostStartupMode(f.profile, f.lease), target);
+  });
+}
+
+test('retains ambiguous intent and withholds write admission until the original mode is restored', async t => {
+  const f = await fixture(t);
+  f.setFault('pending');
+  await assert.rejects(f.core.exitLocal(noop), /crash/);
+  const recovered = f.restart();
+  const previous = fs.readFileSync(f.session);
+  fs.writeFileSync(f.session, '{"activeMode":"cloud"}');
+  await assert.rejects(recovered.recover(), { code: 'PRECONDITION_FAILED' });
+  assert.ok(f.frozen());
+  await assert.rejects(f.login('B'), { code: 'PRECONDITION_FAILED' });
+  assert.ok(fs.existsSync(f.intent));
+  assert.deepEqual(f.prepared, []);
+  fs.writeFileSync(f.session, previous);
+  assert.equal((await recovered.recover()).mode, 'local');
+});
+
+test('a recovery that fails before reading the journal keeps account and local switches closed until recovery settles', async t => {
+  const f = await fixture(t);
+  f.setFault('pending');
+  await assert.rejects(f.core.exitLocal(noop), /crash/);
+  const recovered = f.restart();
+  f.setFault('handoff');
+  await assert.rejects(recovered.recover(), /handoff unavailable/);
+  assert.equal(f.frozen(), false);
+  await assert.rejects(f.login('B'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(recovered.enterLocal(noop), { code: 'PRECONDITION_FAILED' });
+  assert.ok(fs.existsSync(f.intent));
+  assert.deepEqual(f.prepared, []);
+  f.setFault('');
+  assert.equal((await recovered.recover()).mode, 'local');
+  assert.equal(f.frozen(), false);
+  assert.equal(fs.existsSync(f.intent), false);
+  assert.equal((await f.login('B')).errors.length, 0);
+});
+
+test('rejects redirected metadata, local DB and a changed physical profile at drain', async t => {
+  const f = await fixture(t);
+  f.closeDatabase();
+  const localDb = ownerDatabasePath(f.profile, 'local-v1');
+  const otherDb = ownerDatabasePath(f.profile, 'A');
+  for (const file of [localDb, f.session]) {
+    fs.renameSync(file, file + '.saved');
+    try {
+      fs.symlinkSync(otherDb, file);
+      assert.throws(() => readHostStartupMode(f.profile, f.lease));
+    } finally { fs.rmSync(file, { force: true }); fs.renameSync(file + '.saved', file); }
+  }
+  const saved = f.profile + '-saved';
+  f.setDrain(async () => { fs.renameSync(f.profile, saved); fs.mkdirSync(f.profile); });
+  try {
+    await assert.rejects(f.core.exitLocal(noop));
+    if (fs.existsSync(saved)) assert.deepEqual(fs.readdirSync(f.profile), []);
+  } finally {
+    if (fs.existsSync(saved)) { fs.rmdirSync(f.profile); fs.renameSync(saved, f.profile); }
+  }
+  assert.deepEqual(f.rows('A'), ['A']);
+});
+
+test('account switch can await nested invalidation and finish shutdown without admitting a local switch', async t => {
+  const f = await fixture(t);
+  const order: string[] = [];
+  const finishSwitch = Promise.withResolvers<void>();
+  const outer = runOwnerBoundary(f.boundary, {
+    async beforeDispose() {
+      const inner = await runOwnerBoundary(f.boundary, { dispose: async () => { order.push('invalidate'); } });
+      assert.deepEqual(inner.errors, []);
+      await finishSwitch.promise;
+    },
+    dispose: async () => { order.push('switch'); },
+  });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(order, ['invalidate']);
+    await assert.rejects(f.core.exitLocal(noop), { code: 'PRECONDITION_FAILED' });
+    assert.deepEqual(f.prepared, []);
+  } finally { finishSwitch.resolve(); }
+  assert.deepEqual((await outer).errors, []);
+  await finishHostShutdown(f.boundary, { stopAccepting: handoff => handoff, closeAllConnections: noop }, {
+    handoff: async () => {}, prepare: async () => {}, dispose: async () => { order.push('shutdown'); },
+    stopProxy: async () => {}, closeResources: noop, releaseService: noop,
+  });
+  assert.deepEqual(order, ['invalidate', 'switch', 'shutdown']);
+});
+
+test('overlapping local enter and exit prepare only a single writer and reject the stale generation', async t => {
+  const f = await fixture(t);
+  const draining = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  f.setDrain(async () => { draining.resolve(); await resume.promise; });
+  const exit = f.core.exitLocal(noop);
+  await draining.promise;
+  const late = assert.rejects(f.core.enterLocal(noop), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(f.prepared, []);
+  resume.resolve();
+  assert.equal((await exit).mode, 'signed-out');
+  await late;
+  assert.deepEqual(f.prepared, ['signed-out']);
+  await f.core.enterLocal(noop);
+  assert.deepEqual(f.prepared, ['signed-out', 'local']);
+});
+
+test('recovery rejects a cloud account id in the local source of a pending intent', async t => {
+  const f = await fixture(t);
+  f.setFault('pending');
+  await assert.rejects(f.core.exitLocal(noop), /crash/);
+  const intent = JSON.parse(fs.readFileSync(f.intent, 'utf8'));
+  intent.from.owner = 'A';
+  fs.writeFileSync(f.intent, JSON.stringify(intent));
+  const recovered = f.restart();
+  await assert.rejects(recovered.recover(), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(f.prepared, []);
+  assert.deepEqual(f.rows('A'), ['A']);
+  assert.deepEqual(f.rows('local-v1'), ['local-v1']);
+  assert.ok(f.frozen());
+});

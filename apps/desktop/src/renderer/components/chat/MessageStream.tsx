@@ -338,6 +338,7 @@ import {
 import {
   collectGhostCardGalleryImages,
   createGhostCardSpawnIndex,
+  type GhostCardSpawnIndex,
 } from '@/cindy-brain/ghostCardGallery';
 import { ChatImageView, opensModelViewer } from './ChatImageView';
 import {
@@ -1179,11 +1180,18 @@ export function collectSessionImageSrcs(
   mediaOrigin?: RemoteMediaOrigin,
   ghostCards?: GhostCardSnapshot,
   isSessionStreaming = false,
+  precomputedGhostCardSpawnIndex?: GhostCardSpawnIndex,
 ): GalleryImage[] {
   const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void =>
     void out.push({ src: rewriteToRemoteMediaOrigin(url, mediaOrigin), ...meta });
   const out: GalleryImage[] = [];
-  const ghostCardSpawnIndex = ghostCards ? createGhostCardSpawnIndex(ghostCards) : undefined;
+  let ghostCardSpawnIndex = precomputedGhostCardSpawnIndex;
+  const ensureGhostCardSpawnIndex = (): GhostCardSpawnIndex => {
+    if (!ghostCardSpawnIndex) {
+      ghostCardSpawnIndex = createGhostCardSpawnIndex(ghostCards!);
+    }
+    return ghostCardSpawnIndex;
+  };
   for (const item of items) {
     if (item.type === 'fork_origin') {
       continue;
@@ -1197,7 +1205,7 @@ export function collectSessionImageSrcs(
           item.callId,
           ghostCards,
           !item.settled && isSessionStreaming,
-          ghostCardSpawnIndex!,
+          ensureGhostCardSpawnIndex(),
         )) {
           push(image.src, { galleryId: image.galleryId });
         }
@@ -1248,7 +1256,7 @@ export function collectSessionImageSrcs(
           msg.clientId,
           ghostCards,
           false,
-          ghostCardSpawnIndex!,
+          ensureGhostCardSpawnIndex(),
         )) {
           push(image.src, { galleryId: image.galleryId });
         }
@@ -2833,6 +2841,63 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
 
 const NOOP_HISTORY_VIEW_SUBSCRIBE = () => () => undefined;
 const NOOP_HISTORY_VIEW_SNAPSHOT = () => null;
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_BOT_TIME_GROUPS: ReadonlyMap<string, number> = new Map();
+const EMPTY_CHAT_MESSAGES: ChatMessage[] = [];
+const EMPTY_PENDING_MESSAGES: readonly ChatMessage[] = [];
+const EMPTY_GALLERY_IMAGES: GalleryImage[] = [];
+const EMPTY_ATTACHMENT_COLLECTION: AttachmentCollectionItem[] = [];
+const EMPTY_ASK_USER_CONTEXT_MESSAGES: ReturnType<typeof toAskQuestionContextMessages> = [];
+const EMPTY_ASK_USER_SOURCE_TARGETS: ReadonlyMap<string, AskQuestionContextTarget | null> = new Map();
+
+function sameMediaSourceItem(a: RenderItem, b: RenderItem): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  if (a.type === 'message' && b.type === 'message') return a.message === b.message;
+  if (a.type === 'tool_media' && b.type === 'tool_media') return a.items === b.items;
+  if (a.type === 'ghost_card' && b.type === 'ghost_card') {
+    return a.callId === b.callId && a.settled === b.settled && a.media === b.media;
+  }
+  return false;
+}
+
+function sameGalleryImage(
+  a: GalleryImage,
+  b: GalleryImage,
+  sameAddressContext: boolean,
+): boolean {
+  return (
+    a.src === b.src &&
+    a.resolveActionSource === b.resolveActionSource &&
+    a.galleryId === b.galleryId &&
+    a.annotationSourceUrl === b.annotationSourceUrl &&
+    a.annotationStrokes === b.annotationStrokes &&
+    a.scope === b.scope &&
+    a.target === b.target &&
+    a.name === b.name &&
+    a.occurrence?.section === b.occurrence?.section &&
+    a.occurrence?.index === b.occurrence?.index &&
+    (a.workspace === b.workspace ||
+      (a.workspace != null &&
+        b.workspace != null &&
+        a.workspace.path === b.workspace.path &&
+        a.workspace.workingDir === b.workspace.workingDir &&
+        (sameAddressContext || a.workspace.address === b.workspace.address)))
+  );
+}
+
+function sameGalleryImages(
+  a: readonly GalleryImage[] | null,
+  b: readonly GalleryImage[] | null,
+  sameAddressContext: boolean,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!sameGalleryImage(a[i]!, b[i]!, sameAddressContext)) return false;
+  }
+  return true;
+}
 
 export function MessageStream({
   header,
@@ -3087,20 +3152,8 @@ export function MessageStream({
   }, [messages, remoteCardDeviceId, sessionId]);
 
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
+  const { enabled: navRailEnabled } = useMessageNavRailPreference();
 
-  const visibleMessages = useMemo(() => selectVisibleMessages(displayMessages), [displayMessages]);
-  const askUserFollowUpIndex = useMemo(
-    () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
-    [displayMessages, pendingQueueClientIds],
-  );
-  const hasAskUserContext = useMemo(
-    () => displayMessages.some((message) => message.role === 'ask_user'),
-    [displayMessages],
-  );
-  const askUserContextMessages = useMemo(
-    () => hasAskUserContext ? toAskQuestionContextMessages(displayMessages) : [],
-    [displayMessages, hasAskUserContext],
-  );
   const metadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);
   const metadataMessages = metadataProjection(displayMessages);
   const rawMetadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);
@@ -3109,6 +3162,40 @@ export function MessageStream({
     () => selectVisibleMessages(metadataMessages),
     [metadataMessages],
   );
+  const visibleMessages = useMemo(
+    () => (navRailEnabled ? selectVisibleMessages(displayMessages) : EMPTY_CHAT_MESSAGES),
+    [displayMessages, navRailEnabled],
+  );
+  const askUserFollowUpIndex = useMemo(
+    () => buildAskUserFollowUpIndex(metadataMessages, pendingQueueClientIds),
+    [metadataMessages, pendingQueueClientIds],
+  );
+  const hasAskUserContext = useMemo(
+    () => metadataMessages.some((message) => message.role === 'ask_user'),
+    [metadataMessages],
+  );
+  const askUserContextMessages = useMemo(
+    () => (hasAskUserContext ? toAskQuestionContextMessages(metadataMessages) : EMPTY_ASK_USER_CONTEXT_MESSAGES),
+    [metadataMessages, hasAskUserContext],
+  );
+  const askUserSourceTargets = useMemo(() => {
+    if (!hasAskUserContext) return EMPTY_ASK_USER_SOURCE_TARGETS;
+    const targets = new Map<string, AskQuestionContextTarget | null>();
+    for (const msg of metadataMessages) {
+      if (msg.role !== 'ask_user') continue;
+      targets.set(
+        msg.clientId,
+        findAskQuestionContextTarget(askUserContextMessages, {
+          messageClientId: msg.clientId,
+          persistId: msg.id,
+          requestId: msg.askUserRequestId,
+          questions: msg.askUserQuestions,
+          isPending: false,
+        }),
+      );
+    }
+    return targets;
+  }, [hasAskUserContext, metadataMessages, askUserContextMessages]);
   const streamProjection = useMemo(createStreamingMessageProjection, [sessionId]);
   const historyProjection = useMemo(createStreamingMessageProjection, [sessionId]);
   const workGroupProjection = useMemo(createStreamingWorkGroupProjection, [sessionId]);
@@ -3250,7 +3337,7 @@ export function MessageStream({
           ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
           : grouped,
       ),
-      pendingMessages ?? [],
+      pendingMessages ?? EMPTY_PENDING_MESSAGES,
       messages,
     );
   }, [
@@ -3267,13 +3354,13 @@ export function MessageStream({
   ]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const botContinuationKeys = useMemo(
-    () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
-    [allRenderItems, simplifiedBotConversation],
+    () => (simplifiedBotConversation ? botTurnContinuations(renderMetadataItems) : EMPTY_STRING_SET),
+    [renderMetadataItems, simplifiedBotConversation],
   );
   const botMessageTimeGroups = useMemo(() => {
-    if (!simplifiedBotConversation) return new Map<string, number>();
+    if (!simplifiedBotConversation) return EMPTY_BOT_TIME_GROUPS;
     return collectBotMessageTimeGroups(
-      allRenderItems.flatMap((item) => {
+      renderMetadataItems.flatMap((item) => {
         if (
           item.type !== 'message' ||
           (item.message.role !== 'user' && item.message.role !== 'assistant')
@@ -3283,11 +3370,11 @@ export function MessageStream({
         return [{ clientId: item.message.clientId, createdAt: item.message.createdAt }];
       }),
     );
-  }, [allRenderItems, simplifiedBotConversation]);
+  }, [renderMetadataItems, simplifiedBotConversation]);
   const botUnreadBoundaryClientId = useMemo(() => {
     if (!simplifiedBotConversation) return null;
     return findFirstUnreadBotReplyClientId(
-      allRenderItems.flatMap((item) =>
+      renderMetadataItems.flatMap((item) =>
         item.type === 'message'
           ? [
               {
@@ -3302,21 +3389,21 @@ export function MessageStream({
       ),
       botUnreadBoundaryAt,
     );
-  }, [allRenderItems, botUnreadBoundaryAt, simplifiedBotConversation]);
+  }, [renderMetadataItems, botUnreadBoundaryAt, simplifiedBotConversation]);
   const latestInlinePlan = useMemo(() => {
-    for (let index = allRenderItems.length - 1; index >= 0; index -= 1) {
-      const item = allRenderItems[index];
+    for (let index = renderMetadataItems.length - 1; index >= 0; index -= 1) {
+      const item = renderMetadataItems[index];
       if (item.type === 'agent_plan') return item;
     }
     return null;
-  }, [allRenderItems]);
+  }, [renderMetadataItems]);
   const latestInlinePlanKey = latestInlinePlan?.key ?? null;
   const latestInlinePlanBelongsToActiveTurn = useMemo(
     () =>
       latestInlinePlan
-        ? planSessionBelongsToLatestUserTurn(displayMessages, latestInlinePlan.sourceClientIds)
+        ? planSessionBelongsToLatestUserTurn(metadataMessages, latestInlinePlan.sourceClientIds)
         : false,
-    [latestInlinePlan, displayMessages],
+    [latestInlinePlan, metadataMessages],
   );
 
   const { items: visibleRenderItems, startIdx: visibleStartIdx } = useMemo(() => {
@@ -3350,14 +3437,21 @@ export function MessageStream({
     defaultWindowItems,
     anchoredForwardItems,
   ]);
+  const visibleMetadataItems = visibleMetadataProjection(visibleRenderItems);
 
   const botTimeGroupsByRow = useMemo(
-    () => botTimeGroupRows(visibleRenderItems, botMessageTimeGroups, botContinuationKeys),
-    [visibleRenderItems, botMessageTimeGroups, botContinuationKeys],
+    () =>
+      simplifiedBotConversation
+        ? botTimeGroupRows(visibleMetadataItems, botMessageTimeGroups, botContinuationKeys)
+        : EMPTY_BOT_TIME_GROUPS,
+    [simplifiedBotConversation, visibleMetadataItems, botMessageTimeGroups, botContinuationKeys],
   );
   const botUnreadBoundaryKey = useMemo(
-    () => botUnreadBoundaryItemKey(visibleRenderItems, botUnreadBoundaryClientId, botContinuationKeys),
-    [visibleRenderItems, botUnreadBoundaryClientId, botContinuationKeys],
+    () =>
+      simplifiedBotConversation
+        ? botUnreadBoundaryItemKey(visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys)
+        : null,
+    [simplifiedBotConversation, visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
   );
 
   const floorViewId = useMemo(() => `floor-${++floorViewSeq}`, []);
@@ -3367,10 +3461,9 @@ export function MessageStream({
   }, [scrollKey, floorViewId]);
   useEffect(() => {
     if (!scrollKey) return;
-    const floor = renderWindowFloorClientId(visibleRenderItems);
+    const floor = renderWindowFloorClientId(visibleMetadataItems);
     if (floor) updateRenderWindowFloor(scrollKey, floor, floorViewId);
-  }, [scrollKey, visibleRenderItems, floorViewId]);
-  const visibleMetadataItems = visibleMetadataProjection(visibleRenderItems);
+  }, [scrollKey, visibleMetadataItems, floorViewId]);
 
   const visibleRenderItemsRef = useRef(visibleRenderItems);
   visibleRenderItemsRef.current = visibleRenderItems;
@@ -3378,8 +3471,8 @@ export function MessageStream({
   const pendingFocusRequestKey = lastAppliedFocusRef.current !== focusRequestKey ? focusRequestKey : null;
   const focusAnchorClientId = pendingFocusRequestKey ? focusMessageClientId : highlightMessageClientId;
   const focusedRenderItemKey = useMemo(() => focusAnchorClientId
-    ? renderItemKeyForClientId(allRenderItems, focusAnchorClientId)
-    : null, [allRenderItems, focusAnchorClientId]);
+    ? renderItemKeyForClientId(renderMetadataItems, focusAnchorClientId)
+    : null, [renderMetadataItems, focusAnchorClientId]);
   const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
   const viewportEntries = useMemo(() => {
     const next = visibleMetadataItems.map((item) => ({
@@ -3931,24 +4024,70 @@ export function MessageStream({
     () => toRemoteMediaOrigin(sessionFileValue.origin, sessionFileValue.workingDir),
     [sessionFileValue],
   );
-  const messageImageCollections = useMemo(
-    () =>
-      new Map(
-        renderMetadataItems.map((item) => [
-          item.key,
-          collectSessionImageSrcs(
-            [item],
-        galleryMediaOrigin,
-        ghostCardSnapshot,
-        isSessionStreaming,
-          ),
-        ]),
-      ),
-    [renderMetadataItems, galleryMediaOrigin, ghostCardSnapshot, isSessionStreaming],
+  const ghostCardSpawnIndex = useMemo(
+    () => createGhostCardSpawnIndex(ghostCardSnapshot),
+    [ghostCardSnapshot],
   );
+  const messageImageCacheRef = useRef<{
+    mediaOrigin: RemoteMediaOrigin | undefined;
+    ghostCards: GhostCardSnapshot;
+    isSessionStreaming: boolean;
+    entries: Map<string, { item: RenderItem; images: GalleryImage[] }>;
+  } | null>(null);
+  const messageImageCollections = useMemo(() => {
+    const prevCache = messageImageCacheRef.current;
+    const sameOrigin = prevCache?.mediaOrigin === galleryMediaOrigin;
+    const sameGhostCards = prevCache?.ghostCards === ghostCardSnapshot;
+    const sameStreaming = prevCache?.isSessionStreaming === isSessionStreaming;
+    const nextCacheEntries = new Map<string, { item: RenderItem; images: GalleryImage[] }>();
+    const map = new Map<string, GalleryImage[]>();
+    for (const item of renderMetadataItems) {
+      const prevEntry = sameOrigin ? prevCache?.entries.get(item.key) : undefined;
+      const itemUsesGhostCards =
+        item.type === 'ghost_card' || (item.type === 'message' && item.message.role === 'assistant');
+      const itemUsesStreaming = item.type === 'ghost_card';
+      let images: GalleryImage[];
+      if (
+        prevEntry &&
+        sameMediaSourceItem(prevEntry.item, item) &&
+        (!itemUsesGhostCards || sameGhostCards) &&
+        (!itemUsesStreaming || sameStreaming)
+      ) {
+        images = prevEntry.images;
+      } else {
+        const computed = collectSessionImageSrcs(
+          [item],
+          galleryMediaOrigin,
+          ghostCardSnapshot,
+          isSessionStreaming,
+          ghostCardSpawnIndex,
+        );
+        images = computed.length > 0 ? computed : EMPTY_GALLERY_IMAGES;
+      }
+      nextCacheEntries.set(item.key, { item, images });
+      map.set(item.key, images);
+    }
+    messageImageCacheRef.current = {
+      mediaOrigin: galleryMediaOrigin,
+      ghostCards: ghostCardSnapshot,
+      isSessionStreaming,
+      entries: nextCacheEntries,
+    };
+    return map;
+  }, [renderMetadataItems, galleryMediaOrigin, ghostCardSnapshot, ghostCardSpawnIndex, isSessionStreaming]);
 
+  const prevSessionImageGalleryRef = useRef<{
+    gallery: GalleryImage[];
+    mediaOrigin: RemoteMediaOrigin | undefined;
+    workingDir: string;
+    localConfirmed: boolean;
+    sessionId: string | undefined;
+  } | null>(null);
   const sessionImageGallery = useMemo(() => {
-    if (simplifiedBotConversation) return null;
+    if (simplifiedBotConversation) {
+      prevSessionImageGalleryRef.current = null;
+      return null;
+    }
     const localConfirmed = sessionFileValue.localConfirmed === true;
     const replyOptions: ReplyGalleryOptions = {
       cache: replyGalleryTargetCache,
@@ -3959,14 +4098,38 @@ export function MessageStream({
       resolveInWorkspace: Boolean(sessionId) && localConfirmed,
     };
     const rows = new Set<RenderItem | WorkGroupChildItem>(renderMetadataItems);
-    return collectTaskImageGallery(
+    const next = collectTaskImageGallery(
       renderMetadataItems,
       (node) =>
         (rows.has(node) ? messageImageCollections.get(node.key) : undefined) ??
-        collectSessionImageSrcs([node as RenderItem], galleryMediaOrigin, ghostCardSnapshot, isSessionStreaming),
+        collectSessionImageSrcs(
+          [node as RenderItem],
+          galleryMediaOrigin,
+          ghostCardSnapshot,
+          isSessionStreaming,
+          ghostCardSpawnIndex,
+        ),
       replyOptions,
       ghostCardSnapshot,
     );
+    const prev = prevSessionImageGalleryRef.current;
+    const sameAddressContext =
+      prev != null &&
+      prev.mediaOrigin === galleryMediaOrigin &&
+      prev.workingDir === workingDir &&
+      prev.localConfirmed === localConfirmed &&
+      prev.sessionId === sessionId;
+    if (sameAddressContext && sameGalleryImages(prev.gallery, next, true)) {
+      return prev.gallery;
+    }
+    prevSessionImageGalleryRef.current = {
+      gallery: next,
+      mediaOrigin: galleryMediaOrigin,
+      workingDir,
+      localConfirmed,
+      sessionId,
+    };
+    return next;
   }, [
     renderMetadataItems,
     messageImageCollections,
@@ -3976,43 +4139,68 @@ export function MessageStream({
     workingDir,
     sessionId,
     ghostCardSnapshot,
+    ghostCardSpawnIndex,
     simplifiedBotConversation,
     replyGalleryTargetCache,
   ]);
 
-  const messageAttachmentCollections = useMemo(
-    () =>
-      new Map(
-        renderMetadataItems.map((item) => {
-          const entries: AttachmentCollectionItem[] = (
-            messageImageCollections.get(item.key) ?? []
-          ).map((image, index) => galleryImagePreviewItem(image, `${item.key}:image:${index}`));
-          if (item.type === 'message' && item.message.role === 'user') {
-            for (const [index, file] of (item.message.files ?? []).entries())
-              entries.push({
-                id: `${item.key}:file:${index}`,
-                name: file.name,
-                source: file.path,
-                kind: attachmentPreviewKind(file.name),
+  const messageAttachmentCacheRef = useRef<{
+    mediaOrigin: RemoteMediaOrigin | undefined;
+    entries: Map<
+      string,
+      { item: RenderItem; images: readonly GalleryImage[]; attachments: AttachmentCollectionItem[] }
+    >;
+  } | null>(null);
+  const messageAttachmentCollections = useMemo(() => {
+    const prevCache = messageAttachmentCacheRef.current;
+    const sameOrigin = prevCache?.mediaOrigin === galleryMediaOrigin;
+    const nextCacheEntries = new Map<
+      string,
+      { item: RenderItem; images: readonly GalleryImage[]; attachments: AttachmentCollectionItem[] }
+    >();
+    const map = new Map<string, AttachmentCollectionItem[]>();
+    for (const item of renderMetadataItems) {
+      const images = messageImageCollections.get(item.key) ?? EMPTY_GALLERY_IMAGES;
+      const prevEntry = sameOrigin ? prevCache?.entries.get(item.key) : undefined;
+      let entries: AttachmentCollectionItem[];
+      if (prevEntry && sameMediaSourceItem(prevEntry.item, item) && prevEntry.images === images) {
+        entries = prevEntry.attachments;
+      } else {
+        const built: AttachmentCollectionItem[] = images.map((image, index) =>
+          galleryImagePreviewItem(image, `${item.key}:image:${index}`),
+        );
+        if (item.type === 'message' && item.message.role === 'user') {
+          for (const [index, file] of (item.message.files ?? []).entries())
+            built.push({
+              id: `${item.key}:file:${index}`,
+              name: file.name,
+              source: file.path,
+              kind: attachmentPreviewKind(file.name),
+            });
+        }
+        if (item.type === 'tool_media') {
+          for (const [index, media] of item.items.entries()) {
+            if ((media.kind === 'video' || media.kind === 'audio') && media.url)
+              built.push({
+                id: `${item.key}:media:${index}`,
+                name: previewSourceName(media.url, media.kind),
+                source: rewriteToRemoteMediaOrigin(media.url, galleryMediaOrigin),
+                kind: media.kind,
+                media: true,
               });
           }
-          if (item.type === 'tool_media') {
-            for (const [index, media] of item.items.entries()) {
-              if ((media.kind === 'video' || media.kind === 'audio') && media.url)
-                entries.push({
-                  id: `${item.key}:media:${index}`,
-                  name: previewSourceName(media.url, media.kind),
-                  source: rewriteToRemoteMediaOrigin(media.url, galleryMediaOrigin),
-                  kind: media.kind,
-                  media: true,
-                });
-            }
-          }
-          return [item.key, entries] as const;
-        }),
-      ),
-    [renderMetadataItems, messageImageCollections, galleryMediaOrigin],
-  );
+        }
+        entries = built.length > 0 ? built : EMPTY_ATTACHMENT_COLLECTION;
+      }
+      nextCacheEntries.set(item.key, { item, images, attachments: entries });
+      map.set(item.key, entries);
+    }
+    messageAttachmentCacheRef.current = {
+      mediaOrigin: galleryMediaOrigin,
+      entries: nextCacheEntries,
+    };
+    return map;
+  }, [renderMetadataItems, messageImageCollections, galleryMediaOrigin]);
 
   const expandWindow = useCallback(() => {
     if (allRenderItems.length === 0) return;
@@ -5901,7 +6089,6 @@ export function MessageStream({
 
   const prevUserMsgVisible = prevUserMsgId !== null;
 
-  const { enabled: navRailEnabled } = useMessageNavRailPreference();
   const navRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
@@ -6497,13 +6684,7 @@ export function MessageStream({
                         }
                         askUserSourceTarget={
                           msg.role === 'ask_user'
-                            ? findAskQuestionContextTarget(askUserContextMessages, {
-                                messageClientId: msg.clientId,
-                                persistId: msg.id,
-                                requestId: msg.askUserRequestId,
-                                questions: msg.askUserQuestions,
-                                isPending: false,
-                              })
+                            ? askUserSourceTargets.get(msg.clientId) ?? null
                             : null
                         }
                         reopenAskFollowUp={msg.role === 'ask_user' && msg.clientId === reopenAskClientId}

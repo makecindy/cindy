@@ -11,7 +11,7 @@ import type { GroupTaskReturnTarget } from './groupTaskReturn.js';
 
 export interface GroupTaskCardsDeps {
   current: () => boolean;
-  store: () => ReturnType<typeof chatServerTaskCards>;
+  store: () => Omit<ReturnType<typeof chatServerTaskCards>, 'removeRoom'> & { removeRoom?: (roomId: string) => void };
   deviceId: () => string | null | undefined;
   post: (roomId: string, actorId: string, body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string }) =>
     Promise<{ id?: string; revision?: number } | undefined>;

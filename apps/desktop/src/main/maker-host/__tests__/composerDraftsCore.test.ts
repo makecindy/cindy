@@ -10,6 +10,7 @@ import {
   buildAttachmentOssRef,
   type ComposerDraftChangedEvent,
 } from '@cindy/device-link';
+import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
 import { createComposerDraftStore } from '../composerDraftsCore.js';
 
 const BLOB_A = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -37,12 +38,74 @@ describe('composerDraftsCore', () => {
   function makeStore(overrides?: Partial<Parameters<typeof createComposerDraftStore>[0]>) {
     return createComposerDraftStore({
       resolveOwnerScope: () => owner,
+      resolveProfileRoot: () => tmpDir,
       resolveFilePath: () => path.join(tmpDir, owner, 'composer-drafts.json'),
       now: () => clock,
       onChanged: (event) => events.push(event),
       ...overrides,
     });
   }
+
+  it.each(['file', 'directory'] as const)('rejects a %s link into another owner before reading or publishing', async kind => {
+    owner = 'owner-b';
+    await makeStore().mutate({ op: 'setText', sessionKey: 'private', text: 'second account' }, { caller: 'local' });
+    const destination = path.join(tmpDir, owner);
+    const filename = 'composer-drafts.json';
+    const before = await fs.readFile(path.join(destination, filename));
+    owner = 'owner-a';
+    const directory = path.join(tmpDir, owner);
+    if (kind === 'file') await fs.symlink(path.join(destination, filename), path.join(directory, filename));
+    else {
+      await fs.rmdir(directory);
+      await fs.symlink(destination, directory, 'junction');
+    }
+    const store = makeStore();
+    await expect(store.listSnapshot()).rejects.toThrow();
+    await expect(store.mutate({ op: 'setText', sessionKey: 'private', text: 'changed' }, { caller: 'local' })).rejects.toThrow();
+    expect(await fs.readFile(path.join(destination, filename))).toEqual(before);
+  });
+
+  it('keeps temporary draft files in the pinned owner directory during creation', async () => {
+    const dir = path.join(tmpDir, owner);
+    const moved = path.join(tmpDir, 'original');
+    const replacement = path.join(tmpDir, 'owner-b');
+    const store = makeStore();
+    await store.list();
+    const open = fs.open.bind(fs);
+    const spy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      await fs.rename(dir, moved);
+      await fs.symlink(replacement, dir, 'junction');
+      return open(...args);
+    });
+    try {
+      await expect(store.mutate({ op: 'setText', sessionKey: 'one', text: 'updated' }, { caller: 'local' })).rejects.toThrow();
+      expect(await fs.readdir(replacement)).toEqual([]);
+      const original = await fs.stat(moved).then(() => moved, () => dir);
+      expect(await fs.readdir(original)).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('publishes only in the pinned directory if its name changes before rename', async () => {
+    const dir = path.join(tmpDir, owner);
+    const moved = path.join(tmpDir, 'original');
+    const replacement = path.join(tmpDir, 'owner-b');
+    const identity = await fs.stat(dir, { bigint: true });
+    const rename = fs.rename.bind(fs);
+    const publish = pinnedDirectory.replacePinnedSibling;
+    const spy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce(async (src, dest, ...rest) => {
+      await rename(dir, moved);
+      await fs.symlink(replacement, dir, 'junction');
+      const parent = await fs.stat(path.dirname(String(dest)), { bigint: true });
+      expect([parent.dev, parent.ino]).toEqual([identity.dev, identity.ino]);
+      return publish(src, dest, ...rest);
+    });
+    try {
+      await expect(makeStore().mutate({ op: 'setText', sessionKey: 'one', text: 'updated' }, { caller: 'local' })).rejects.toThrow();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await fs.readdir(replacement)).toEqual([]);
+      if (process.platform !== 'win32') expect(await fs.readdir(moved)).toEqual(['composer-drafts.json']);
+    } finally { spy.mockRestore(); }
+  });
 
   it('preserves the cold file on a read failure and retries before the next edit', async () => {
     const writer = makeStore();
@@ -358,14 +421,16 @@ describe('composerDraftsCore', () => {
       }
       return created;
     });
+    const windowsDeniesRename = process.platform === 'win32' && change === 'its parent is replaced';
     try {
       await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, { caller: 'local' }))
-        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        .rejects.toMatchObject({ code: windowsDeniesRename ? expect.stringMatching(/^(EBUSY|EPERM|EACCES)$/) : 'PRECONDITION_FAILED' });
     } finally {
       mkdir.mockRestore();
     }
     expect(await fs.readdir(path.join(ancestor, 'nested'))).toEqual([]);
-    if (change === 'its parent is replaced') expect(await fs.readdir(path.join(moved, 'nested'))).toEqual([]);
+    if (windowsDeniesRename) await expect(fs.stat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
+    else if (change === 'its parent is replaced') expect(await fs.readdir(path.join(moved, 'nested'))).toEqual([]);
   });
 
   it('refuses the first write when an ancestor is replaced while creating the owner directory', async () => {
@@ -386,7 +451,8 @@ describe('composerDraftsCore', () => {
     });
     try {
       await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, local))
-        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        .rejects.toMatchObject({ code: process.platform === 'win32' ? expect.stringMatching(/^(EBUSY|EPERM|EACCES)$/) : 'PRECONDITION_FAILED' });
+      if (process.platform === 'win32') await expect(fs.stat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       mkdir.mockRestore();
     }
@@ -487,6 +553,86 @@ describe('composerDraftsCore', () => {
     expect(loaded.draft?.text).toBe('hello from desktop');
     expect(loaded.draft?.attachments).toHaveLength(1);
     expect(restarted.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+  });
+
+  it('withholds media protection when the drafts file cannot be verified instead of reporting no references', async () => {
+    expect(makeStore().getAllProtectedMediaUrlsSync()).toEqual([]);
+    const store = makeStore();
+    await store.mutate({
+      op: 'addAttachment',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      attachment: { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image', mediaUrl: BLOB_A },
+    }, { caller: 'remote', sourceDeviceId: 'iphone-1' });
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    await fs.link(file, path.join(tmpDir, 'linked-drafts.json'));
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+    expect(() => store.getAllProtectedMediaUrlsSync()).toThrow();
+    await fs.unlink(path.join(tmpDir, 'linked-drafts.json'));
+    expect(makeStore().getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    await fs.writeFile(file, '{');
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+  });
+
+  it.each(['untraversable', 'linked'] as const)('fails the protection scan when the drafts directory is %s', async kind => {
+    const attachment = { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image' as const, mediaUrl: BLOB_A };
+    await makeStore().mutate({ op: 'addAttachment', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, attachment }, { caller: 'local' });
+    if (kind === 'untraversable') {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      await fs.chmod(tmpDir, 0o000);
+      try {
+        expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+      } finally { await fs.chmod(tmpDir, 0o700); }
+      return;
+    }
+    const directory = path.join(tmpDir, owner);
+    const moved = path.join(tmpDir, 'moved-owner');
+    await fs.rename(directory, moved);
+    await fs.symlink(moved, directory, 'junction');
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+  });
+
+  it('keeps media protection unavailable without a resolvable owner boundary', () => {
+    expect(makeStore({ isBoundaryPending: () => true }).getAllProtectedMediaUrlsSync()).toEqual([]);
+    expect(makeStore({ resolveOwnerScope: () => { throw new Error('no owner'); } }).getAllProtectedMediaUrlsSync()).toEqual([]);
+    const resolveFilePath = vi.fn(() => { throw new Error('draft path unavailable'); });
+    expect(makeStore({ hasDataOwner: () => false, resolveFilePath }).getAllProtectedMediaUrlsSync()).toEqual([]);
+    expect(resolveFilePath).not.toHaveBeenCalled();
+    expect(() => makeStore({ resolveFilePath }).getAllProtectedMediaUrlsSync()).toThrow('draft path unavailable');
+  });
+
+  it.each([{ isBoundaryPending: () => true }, { hasDataOwner: () => false }])('rejects an unavailable owner in a required protection scan (%#)', overrides => {
+    const store = makeStore(overrides);
+    expect(() => store.getAllProtectedMediaUrlsSync({ requireOwner: true })).toThrow('Draft media protection requires an active account');
+  });
+
+  it('reads the current drafts file for media protection after an in-place update', async () => {
+    const store = makeStore();
+    await store.mutate({ op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'text only' }, { caller: 'local' });
+    expect(store.getAllProtectedMediaUrlsSync()).toEqual([]);
+    owner = 'owner-b';
+    const attachment = { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image' as const, mediaUrl: BLOB_A };
+    await makeStore().mutate({ op: 'addAttachment', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, attachment }, { caller: 'local' });
+    const withAttachment = await fs.readFile(path.join(tmpDir, owner, 'composer-drafts.json'));
+    owner = 'owner-a';
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    const before = await fs.stat(file, { bigint: true });
+    await fs.writeFile(file, withAttachment);
+    const after = await fs.stat(file, { bigint: true });
+    expect([after.dev, after.ino]).toEqual([before.dev, before.ino]);
+    expect(store.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    expect(makeStore().getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    await fs.writeFile(file, '{');
+    expect(() => store.getAllProtectedMediaUrlsSync()).toThrow(SyntaxError);
+  });
+
+  it('fails the protection scan when a live draft record is malformed instead of dropping its attachments', async () => {
+    const attachment = { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image' as const, mediaUrl: BLOB_A };
+    await makeStore().mutate({ op: 'addAttachment', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, attachment }, { caller: 'local' });
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    const persisted = JSON.parse(await fs.readFile(file, 'utf8'));
+    persisted.drafts[COMPOSER_DRAFT_NEW_SESSION_KEY].revision = 'invalid';
+    await fs.writeFile(file, JSON.stringify(persisted));
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
   });
 
   it('clears stale richDoc when mobile updates plain text and keeps richDoc on same text', async () => {
@@ -1206,7 +1352,7 @@ describe('composerDraftsCore', () => {
         if (att.stagedPath) cleaned.push(att.stagedPath);
       },
     });
-    const realRename = fs.rename.bind(fs);
+    const publish = pinnedDirectory.replacePinnedSibling;
     let releaseRenameStarted!: () => void;
     const renameStarted = new Promise<void>((resolve) => {
       releaseRenameStarted = resolve;
@@ -1215,10 +1361,10 @@ describe('composerDraftsCore', () => {
     const renameGate = new Promise<void>((resolve) => {
       allowRenameFinish = resolve;
     });
-    const renameSpy = vi.spyOn(fs, 'rename').mockImplementationOnce(async (oldPath, newPath) => {
+    const renameSpy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce(async (...args) => {
       releaseRenameStarted();
       await renameGate;
-      return realRename(oldPath, newPath);
+      return publish(...args);
     });
 
     try {

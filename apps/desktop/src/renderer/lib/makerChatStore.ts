@@ -2376,6 +2376,7 @@ export interface SessionChatState {
   fastMode: boolean | 'ultrafast';
   planModeEnabled: boolean;
   planModeRev: number;
+  contextReadingRevision?: number;
   lastStopWasSideTask: boolean;
   lastStopWasPrivateReply?: boolean;
   lastStopWasIm?: boolean;
@@ -2405,6 +2406,7 @@ export type SessionChatLightState = Pick<
   | 'recoverableError'
   | 'errorRetryText'
   | 'errorCanContinue'
+  | 'errorInstanceId'
   | 'errorPersistId'
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
@@ -2680,6 +2682,27 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   lastAgentMeta: null,
 }) as SessionChatState;
 
+export type SessionLiveTelemetry = Pick<
+  AgentStatus,
+  | 'tokenUsage'
+  | 'costUsd'
+  | 'outputTokens'
+  | 'generationDurationMs'
+  | 'generationActive'
+  | 'generationReliable'
+  | 'tokenSpeed'
+>;
+
+export const EMPTY_LIVE_TELEMETRY: SessionLiveTelemetry = Object.freeze({
+  tokenUsage: 0,
+  costUsd: 0,
+  outputTokens: undefined,
+  generationDurationMs: undefined,
+  generationActive: undefined,
+  generationReliable: undefined,
+  tokenSpeed: undefined,
+});
+
 export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
@@ -2717,7 +2740,9 @@ const sessionIncarnations = new Map<string, number>();
 const listeners = new Map<string, Set<() => void>>();
 type MessageRemovalListener = (clientIds: Iterable<string>) => void;
 const messageRemovalListeners = new Map<string, Set<MessageRemovalListener>>();
-const lightSnapshotCache = new Map<string, SessionChatLightState>();
+const lightSnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionChatLightState }>();
+const shellLightSnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionChatLightState }>();
+const liveTelemetrySnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionLiveTelemetry }>();
 
 const localSentUserMessageIds = new Map<string, Set<string>>();
 const LOCAL_SENT_IDS_CAP = 200;
@@ -2776,9 +2801,34 @@ const pendingDeferredStateNotifications = new Set<string>();
 const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
 
+function agentStatusGlobalFieldsEqual(prev: AgentStatus, next: AgentStatus): boolean {
+  return (
+    prev === next ||
+    (prev.isRunning === next.isRunning &&
+      prev.startedAt === next.startedAt &&
+      prev.lastStartedAt === next.lastStartedAt &&
+      prev.sideTaskRunning === next.sideTaskRunning)
+  );
+}
+
+function agentStatusShellFieldsEqual(prev: AgentStatus, next: AgentStatus): boolean {
+  return (
+    prev === next ||
+    (prev.status === next.status &&
+      prev.contextTokens === next.contextTokens &&
+      prev.contextWindow === next.contextWindow &&
+      prev.contextWindowFromRuntime === next.contextWindowFromRuntime &&
+      prev.isRunning === next.isRunning &&
+      prev.manualCompact === next.manualCompact &&
+      prev.startedAt === next.startedAt &&
+      prev.lastStartedAt === next.lastStartedAt &&
+      prev.sideTaskRunning === next.sideTaskRunning)
+  );
+}
+
 function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
   return (
-    prev.agentStatus !== next.agentStatus ||
+    !agentStatusGlobalFieldsEqual(prev.agentStatus, next.agentStatus) ||
     prev.isStreaming !== next.isStreaming ||
     prev.error !== next.error ||
     prev.recoverableError !== next.recoverableError ||
@@ -3151,6 +3201,8 @@ function _purgeSession(
   markStatusSnapshotDirty();
   listeners.delete(sessionId);
   lightSnapshotCache.delete(sessionId);
+  shellLightSnapshotCache.delete(sessionId);
+  liveTelemetrySnapshotCache.delete(sessionId);
   titleUpdateCallbacks.delete(sessionId);
   _historyFetchInFlight.delete(sessionId);
   _historyFetchToken.delete(sessionId);
@@ -6874,6 +6926,7 @@ function applyBackgroundStatus(
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
+  let contextReadingRevision = state.contextReadingRevision;
   if (
     typeof data.contextWindow === 'number' &&
     data.contextWindow > 0 &&
@@ -6883,9 +6936,20 @@ function applyBackgroundStatus(
     contextTokens = data.contextTokens;
     contextWindow = data.contextWindow;
     contextWindowFromRuntime = true;
+    contextReadingRevision = (contextReadingRevision ?? 0) + 1;
+  }
+  if (
+    status === state.agentStatus.status &&
+    contextTokens === state.agentStatus.contextTokens &&
+    contextWindow === state.agentStatus.contextWindow &&
+    contextWindowFromRuntime === state.agentStatus.contextWindowFromRuntime &&
+    contextReadingRevision === state.contextReadingRevision
+  ) {
+    return state;
   }
   return {
     ...state,
+    contextReadingRevision,
     agentStatus: {
       ...state.agentStatus,
       status,
@@ -6964,6 +7028,7 @@ function handleStatusUpdate(
 
   return {
     ...state,
+    contextReadingRevision: hasContextSnapshot ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -9646,6 +9711,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
       && queueHead?.clientId === state.inputRecovery.clientId
       && !queueHead.origin && !queueHead.originalSyntheticTrigger && !queueHead.sourcePlugin,
     errorCanContinue: state.errorCanContinue,
+    errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
@@ -9693,10 +9759,12 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
   };
 }
 
-function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): boolean {
+function lightStateEqualsExceptAgentStatus(
+  a: SessionChatLightState,
+  b: SessionChatLightState,
+): boolean {
   return (
     a.agentSwitchIntent === b.agentSwitchIntent &&
-    a.agentStatus === b.agentStatus &&
     a.isStreaming === b.isStreaming &&
     a.error === b.error &&
     a.usageLimitRecovery === b.usageLimitRecovery &&
@@ -9711,6 +9779,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.inputNotDispatched === b.inputNotDispatched &&
     a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
+    a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
@@ -9757,11 +9826,78 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
   );
 }
 
+function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): boolean {
+  return a.agentStatus === b.agentStatus && lightStateEqualsExceptAgentStatus(a, b);
+}
+
+function shellLightStateEquals(a: SessionChatLightState, b: SessionChatLightState): boolean {
+  return (
+    agentStatusShellFieldsEqual(a.agentStatus, b.agentStatus) &&
+    lightStateEqualsExceptAgentStatus(a, b)
+  );
+}
+
+function selectLiveTelemetry(state: SessionChatState): SessionLiveTelemetry {
+  const { agentStatus } = state;
+  return {
+    tokenUsage: agentStatus.tokenUsage,
+    costUsd: agentStatus.costUsd,
+    outputTokens: agentStatus.outputTokens,
+    generationDurationMs: agentStatus.generationDurationMs,
+    generationActive: agentStatus.generationActive,
+    generationReliable: agentStatus.generationReliable,
+    tokenSpeed: agentStatus.tokenSpeed,
+  };
+}
+
+function liveTelemetryEquals(a: SessionLiveTelemetry, b: SessionLiveTelemetry): boolean {
+  return (
+    a.tokenUsage === b.tokenUsage &&
+    a.costUsd === b.costUsd &&
+    a.outputTokens === b.outputTokens &&
+    a.generationDurationMs === b.generationDurationMs &&
+    a.generationActive === b.generationActive &&
+    a.generationReliable === b.generationReliable &&
+    a.tokenSpeed === b.tokenSpeed
+  );
+}
+
 function getLightSnapshot(sessionId: string): SessionChatLightState {
-  const next = selectLightState(getOrCreateState(sessionId));
+  const state = getOrCreateState(sessionId);
   const cached = lightSnapshotCache.get(sessionId);
-  if (cached && lightStateEquals(cached, next)) return cached;
-  lightSnapshotCache.set(sessionId, next);
+  if (cached && cached.source === state) return cached.snapshot;
+  const next = selectLightState(state);
+  if (cached && lightStateEquals(cached.snapshot, next)) {
+    cached.source = state;
+    return cached.snapshot;
+  }
+  lightSnapshotCache.set(sessionId, { source: state, snapshot: next });
+  return next;
+}
+
+function getShellLightSnapshot(sessionId: string): SessionChatLightState {
+  const state = getOrCreateState(sessionId);
+  const cached = shellLightSnapshotCache.get(sessionId);
+  if (cached && cached.source === state) return cached.snapshot;
+  const next = selectLightState(state);
+  if (cached && shellLightStateEquals(cached.snapshot, next)) {
+    cached.source = state;
+    return cached.snapshot;
+  }
+  shellLightSnapshotCache.set(sessionId, { source: state, snapshot: next });
+  return next;
+}
+
+function getLiveTelemetrySnapshot(sessionId: string): SessionLiveTelemetry {
+  const state = getOrCreateState(sessionId);
+  const cached = liveTelemetrySnapshotCache.get(sessionId);
+  if (cached && cached.source === state) return cached.snapshot;
+  const next = selectLiveTelemetry(state);
+  if (cached && liveTelemetryEquals(cached.snapshot, next)) {
+    cached.source = state;
+    return cached.snapshot;
+  }
+  liveTelemetrySnapshotCache.set(sessionId, { source: state, snapshot: next });
   return next;
 }
 
@@ -9769,6 +9905,26 @@ function subscribeLight(sessionId: string, cb: () => void): () => void {
   let prev = getLightSnapshot(sessionId);
   return subscribe(sessionId, () => {
     const next = getLightSnapshot(sessionId);
+    if (next === prev) return;
+    prev = next;
+    cb();
+  });
+}
+
+function subscribeShellLight(sessionId: string, cb: () => void): () => void {
+  let prev = getShellLightSnapshot(sessionId);
+  return subscribe(sessionId, () => {
+    const next = getShellLightSnapshot(sessionId);
+    if (next === prev) return;
+    prev = next;
+    cb();
+  });
+}
+
+function subscribeLiveTelemetry(sessionId: string, cb: () => void): () => void {
+  let prev = getLiveTelemetrySnapshot(sessionId);
+  return subscribe(sessionId, () => {
+    const next = getLiveTelemetrySnapshot(sessionId);
     if (next === prev) return;
     prev = next;
     cb();
@@ -11975,6 +12131,7 @@ function ensureInitialMessages(sessionId: string): void {
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
   const planModeRevAtFetchStart = state.planModeRev;
+  const contextReadingAtFetchStart = state.contextReadingRevision;
 
   _historyFetchInFlight.add(sessionId);
   emitStateNotifications(sessionId);
@@ -12029,8 +12186,11 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            contextTokens: session.contextTokens || s.agentStatus.contextTokens,
-            contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            ...((!isPluginEngineKind(session.agentKind) || s.contextReadingRevision === contextReadingAtFetchStart) && {
+              contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0
+                ? session.contextTokens : session.contextTokens || s.agentStatus.contextTokens,
+              contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            }),
           };
         }
         return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;
@@ -17566,12 +17726,16 @@ export const makerChatStore = {
   subscribe,
   subscribeToMessageRemovals,
   subscribeLight,
+  subscribeShellLight,
+  subscribeLiveTelemetry,
   getSnapshot,
   hasClearedHistory: (sessionId: string) => rendererClearBoundaryBySession.has(sessionId),
   acknowledgeSharedTaskRecovery(sessionId: string, episode: string) {
     setState(sessionId, state => ({ ...state, sharedTaskRecoveryAcknowledged: episode }));
   },
   getLightSnapshot,
+  getShellLightSnapshot,
+  getLiveTelemetrySnapshot,
   hasPausedQueue,
   hasQueuedInput,
   hasPendingIssueConfirm: (sessionId: string): boolean =>
@@ -17811,6 +17975,9 @@ export const makerChatStore = {
     }
     setState(sessionId, (s) => handleStatusUpdate(s, update));
     scheduleWakeBridgeReconciliation(sessionId);
+  },
+  __applyBackgroundStatusForTest: (sessionId: string, data: Record<string, unknown>): void => {
+    setState(sessionId, (s) => applyBackgroundStatus(s, data));
   },
   __applyInputProjectionForTest: (projection: AgentInputProjection): void => {
     applyInputProjection(projection);
@@ -18486,6 +18653,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
           ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
             ? { handoffCoverage: c.handoffCoverage } : {}),
+          ...(typeof c.handoffWorkLedgerCount === 'number' && Number.isSafeInteger(c.handoffWorkLedgerCount)
+            && c.handoffWorkLedgerCount > 0 ? { handoffWorkLedgerCount: c.handoffWorkLedgerCount } : {}),
           resumed: c.resumed === true,
           ...(c.nativeHistory === 'restored' || c.nativeHistory === 'fallback'
             ? { nativeHistory: c.nativeHistory } : {}),

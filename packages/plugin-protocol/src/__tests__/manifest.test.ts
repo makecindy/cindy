@@ -1020,6 +1020,24 @@ describe('Ghost manifest contract', () => {
     ]) {
       expect(validateGhostManifest(manifestWith(bad)).ok, JSON.stringify(bad)).toBe(false);
     }
+    const userScope = validateGhostManifest(
+      manifestWith({ ...base, scopeDelimiter: ',', scopeParam: 'user_scope' }),
+    );
+    expect(userScope.ok).toBe(true);
+    if (userScope.ok) {
+      expect(userScope.manifest.network?.secrets?.[0]?.oauth?.scopeParam).toBe('user_scope');
+    }
+    const defaultScope = validateGhostManifest(
+      manifestWith({ ...base, scopeParam: 'scope', extraAuthorizeParams: { user_scope: 'custom' } }),
+    );
+    expect(defaultScope.ok).toBe(true);
+    for (const bad of [
+      { ...base, scopeParam: 'bot_scope' },
+      { ...base, scopeParam: '' },
+      { ...base, scopeParam: 'user_scope', extraAuthorizeParams: { user_scope: 'search:read' } },
+    ]) {
+      expect(validateGhostManifest(manifestWith(bad)).ok, JSON.stringify(bad)).toBe(false);
+    }
   });
 
   it('accepts and normalizes Plugin locale resource declarations', () => {

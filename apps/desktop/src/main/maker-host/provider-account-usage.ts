@@ -1,6 +1,7 @@
+import { runPartitionQuotaAction, type PartitionQuotaAdapter } from '../maker-ipc/providerCredentialCommandsCore.js';
 import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
 import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBailianQuotaInvalidation, type BailianPersonalUsageAdapter } from './provider-account-usageCore.js';
-import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
 import { randomUUID } from 'node:crypto';
@@ -149,14 +150,9 @@ type BailianUsageAdapter = {
   disconnect(owner: string): Promise<ProviderAccountUsageResult>;
 };
 let bailianUsageAdapter: BailianPersonalUsageAdapter | undefined;
-type QianfanUsageAdapter = {
-  read(owner: string, providerId: string, force: boolean): Promise<ProviderAccountUsageResult>;
-  connect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
-  disconnect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
-};
-let qianfanUsageAdapter: QianfanUsageAdapter | undefined;
+let qianfanUsageAdapter: PartitionQuotaAdapter | undefined;
 
-export function setQianfanPersonalUsageAdapter(adapter: QianfanUsageAdapter | undefined): void {
+export function setQianfanPersonalUsageAdapter(adapter: PartitionQuotaAdapter | undefined): void {
   qianfanUsageAdapter = adapter;
 }
 
@@ -177,11 +173,8 @@ export async function readQianfanPersonalUsage(request: ProviderAccountUsageRequ
   if (!owner.dataOwnerId || !isQianfanPersonalProvider(provider, agent) || !qianfanUsageAdapter) return { status: 'unsupported' };
   const signature = JSON.stringify(provider);
   const adapter = qianfanUsageAdapter;
-  const result = action ? await adapter[action](scope, providerId) : await adapter.read(scope, providerId, request.forceRefresh === true);
-  if (scope !== JSON.stringify(ownerStampReader()) || signature !== JSON.stringify(providerReader(providerId))) {
-    return { status: 'unsupported' };
-  }
-  return { ...result, dashboardUrl: QIANFAN_PERSONAL_DASHBOARD };
+  return runPartitionQuotaAction(adapter, request, action, scope,
+    () => adapter === qianfanUsageAdapter && scope === JSON.stringify(ownerStampReader()) && signature === JSON.stringify(providerReader(providerId)));
 }
 type BailianCodingAdapter = BailianUsageAdapter & { clear(): Promise<boolean> };
 let bailianCodingAdapter: BailianCodingAdapter | undefined;
@@ -845,6 +838,7 @@ export async function readProviderAccountUsage(
   const ownerCurrent = () => JSON.stringify(ownerStampReader()) === JSON.stringify(ownerStamp)
     && JSON.stringify(providerReader(request.providerId)) === config;
   if (hasKimiRoute && provider?.auth.method === 'oauth') {
+    if (!allowLocalOnly) return { status: 'unsupported' };
     try { await prepareOAuth(request.providerId); }
     catch {
       kimiIdentities.delete(scope);

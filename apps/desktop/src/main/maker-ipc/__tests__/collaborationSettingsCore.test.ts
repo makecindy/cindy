@@ -1,0 +1,92 @@
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { withCrossProcessLock } from '../../device-link/crossProcessLock.js';
+import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
+import { createCollaborationSettingsCommands } from '../collaborationSettingsCore.js';
+
+let root: string;
+let profile: string;
+let file: string;
+let commands: ReturnType<typeof createCollaborationSettingsCommands>;
+const allow = () => {};
+const args = (key: string, value: unknown) => [{ key, value }];
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'collaboration-commands-'));
+  profile = path.join(root, 'profile');
+  await fs.mkdir(profile);
+  file = path.join(profile, 'collaboration-settings.json');
+  commands = createCollaborationSettingsCommands(profile, { info() {}, warn() {} });
+});
+afterEach(() => fs.rm(root, { recursive: true, force: true }));
+
+it('rejects untrusted senders for set and reset without changing bytes', async () => {
+  await commands('set', args('workerIdleReleaseMinutes', 7), allow, allow);
+  const initial = await fs.readFile(file);
+  for (const command of ['set','reset'] as const) {
+    await expect(commands(command, command === 'set' ? args('workerIdleReleaseMinutes', 9) : [],
+      () => { throw new Error('untrusted sender'); }, allow)).rejects.toThrow('untrusted sender');
+    expect(await fs.readFile(file)).toEqual(initial);
+  }
+});
+
+it('validates keys, integer bounds and the locked soft and hard limits', async () => {
+  await commands('set', args('workerHardLimit', 15), allow, allow);
+  const before = await fs.readFile(file);
+  for (const input of [args('random', 1), args('workerHardLimit', 0), args('workerIdleReleaseMinutes', 121),
+    args('workerSoftLimit', 16), args('workerSoftLimit', 1.5), args('workerHardLimit', '20'),
+    [{ key: 'workerSoftLimit', value: 1, owner: 'B' }]]) {
+    await expect(commands('set', input, allow, allow)).rejects.toThrow('INVALID_PARAMS');
+    expect(await fs.readFile(file)).toEqual(before);
+  }
+});
+
+it.each(['set','reset'] as const)('rechecks original admission after the real settings lock for %s', async command => {
+  await commands('set', args('workerIdleReleaseMinutes', 7), allow, allow);
+  const before = await fs.readFile(file);
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const held = withCrossProcessLock(file + '.lock', { label: 'collaboration-test' }, async status => {
+    expect(status.held).toBe(true);
+    entered.resolve();
+    await resume.promise;
+  });
+  await entered.promise;
+  let owner = 'A';
+  const mutation = commands(command, command === 'set' ? args('workerIdleReleaseMinutes', 8) : [], allow,
+    () => { if (owner !== 'A') throw new Error('account changed'); });
+  const rejected = expect(mutation).rejects.toThrow('account changed');
+  owner = 'B'; resume.resolve();
+  await Promise.all([held, rejected]);
+  expect(await fs.readFile(file)).toEqual(before);
+});
+
+it('serializes independent edits, preserves the read projection and resets once', async () => {
+  await Promise.all([commands('set',args('workerIdleReleaseMinutes', 11),allow,allow),
+    commands('set',args('workerHardLimit', 17),allow,allow)]);
+  expect(await readHostCollaborationSettings(profile)).toMatchObject({ workerIdleReleaseMinutes: 11, workerHardLimit: 17 });
+  const result = await commands('reset', [], allow, allow);
+  expect(result).toEqual(await readHostCollaborationSettings(profile));
+  expect(result.isCustomized).toBe(false);
+});
+
+it('rejects a linked target without touching its destination', async () => {
+  const sentinel = path.join(root,'sentinel');
+  await fs.writeFile(sentinel,'untouched'); await fs.symlink(sentinel,file);
+  await expect(commands('set',args('workerSoftLimit',1),allow,allow)).rejects.toThrow();
+  await expect(commands('reset',[],allow,allow)).rejects.toThrow();
+  expect(await fs.readFile(sentinel,'utf8')).toBe('untouched');
+});
+
+it('delivers both committed settings receipts when the write grant ends at publication', async () => {
+  const saved = await commands('set', args('workerIdleReleaseMinutes', 7), allow, () => {
+    if (existsSync(file)) throw new Error('hold after set');
+  });
+  expect(saved.workerIdleReleaseMinutes).toBe(7);
+  const reset = await commands('reset', [], allow, () => {
+    if (!existsSync(file)) throw new Error('hold after reset');
+  });
+  expect(reset.isCustomized).toBe(false);
+  expect(reset).toEqual(await readHostCollaborationSettings(profile));
+});

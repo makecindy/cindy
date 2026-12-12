@@ -77,9 +77,7 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   return { runtime, actors, calls, local, state, files, refresh, publish, onShadowChanged, host, log };
 }
 
-it.each([
-  ['loop', 'empty'], ['loop', 'stale'], ['merge', 'empty'], ['merge', 'stale'],
-] as const)('keeps restored cloud memory when an older %s upload with %s local data resumes after a failed manual takeover', async (upload, localData) => {
+it.each(['empty', 'stale'])('keeps restored memory when an upload with %s local data resumes after a failed manual takeover', async localData => {
   const key = 'companion.memory.v1:user_restored.md';
   const memory = { filename: 'user_restored.md', content: 'cloud memory' };
   let cloudMemory: unknown = memory;
@@ -109,9 +107,8 @@ it.each([
     if (method === 'PATCH') return {};
     throw new Error(`unexpected ${method} ${route}`);
   } });
-  if (upload === 'merge') t.actors.push({ id: 'actor-keep', kind: 'bot', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'desk' });
   vi.spyOn(t.local.host, 'ensureCanonicalSession').mockRejectedValue(new Error('SESSION_MODEL_UNAVAILABLE'));
-  const syncing = upload === 'merge' ? t.runtime.mergeCindy('cindy-default', ['bot_mia']) : t.runtime.syncNow();
+  const syncing = t.runtime.syncNow();
   await seeding.promise;
   t.actors[0]!.homeDeviceId = 'laptop';
   t.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
@@ -2036,126 +2033,39 @@ describe('installation guard', () => {
     await vi.waitFor(() => expect(t.state.isDemoted('bot_mia')).toBe(false));
     expect(t.runtime.isShadowed('bot_mia')).toBe(false);
   });
+
+  it('treats a disk-cloned installationId whose cloud record belongs to another deviceId as handed and updates deviceId', async () => {
+    const t = guarded({ installationId: 'install-a', deviceId: 'old-mac' });
+    t.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.waitFor(() => expect(t.runtime.installConfirmed('bot_mia')).toBe(true));
+    await vi.waitFor(() => expect(t.local.host.updateProfile).toHaveBeenCalledOnce());
+    expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string; value?: unknown }).key === 'companion.install.v1'
+      && JSON.stringify((call.data as { value: unknown }).value) === JSON.stringify({ installationId: 'install-a', deviceId: 'desk' }))).toBe(true);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+  });
 });
 
-describe('merging copies of Cindy', () => {
-  function mergeSetup(options: { sourceHome: string; flush?: ReturnType<typeof vi.fn>; turnActive?: () => boolean;
-    canonicalSession?: CompanionCloudHost['canonicalSession']; paused?: (botId: string) => boolean }) {
-    const order: string[] = [];
-    const flush = options.flush ?? vi.fn(async () => { order.push('flush'); return { ok: true as const }; });
-    const homeLink = { version: vi.fn(async () => 2), targets: vi.fn(async () => []), handOver: vi.fn(async () => ({ ok: true as const })), flush };
-    const t = setup({ home: 'desk', homeLink, ...(options.turnActive ? { turnActive: options.turnActive } : {}),
-      ...(options.canonicalSession ? { canonicalSession: options.canonicalSession } : {}),
-      ...(options.paused ? { paused: options.paused } : {}), handler: (route, method) => {
-      if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 }] : { revision: 1 };
-      if (route === '/conversations') return { id: ROOM };
-      if (route.includes('/messages?')) return [];
-      if (route.endsWith('/import')) return {};
-      if (method === 'PATCH') { order.push(`patch ${route}`); return {}; }
-      throw new Error(`unexpected ${method} ${route}`);
-    } });
+describe('flushing copies of Cindy', () => {
+  function flushSetup(options: { sourceHome: string; turnActive?: () => boolean }) {
+    const t = setup({ home: 'desk', turnActive: options.turnActive });
     t.actors.splice(0, t.actors.length,
       { id: 'actor-keep', kind: 'bot', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'desk' },
       { id: 'actor-from', kind: 'bot', externalId: 'bot_lap', name: 'Cindy', avatar: null, homeDeviceId: options.sourceHome });
-    return { ...t, order, flush };
+    return t;
   }
-
-  it('has the other copy\'s computer send what it has not sent yet before reading it, and retires it last', async () => {
-    const t = mergeSetup({ sourceHome: 'laptop' });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: true, merged: 1 });
-    expect(t.flush).toHaveBeenCalledWith('laptop', 'bot_lap');
-    expect(t.order).toEqual(['flush', 'flush', 'patch /actors/actor-from']);
-  });
-
-  it('merges an absent, demoted source homed here after proving there is no local data', async () => {
-    const t = mergeSetup({ sourceHome: 'desk' });
-    t.state.update('bot_lap', 'actor-from', entry => { entry.demoted = true; });
-    const probe = vi.fn(async () => false);
-    Object.assign(t.host, { hasLocalData: probe });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: true, merged: 1 });
-    expect(probe).toHaveBeenCalledTimes(2);
-    expect(t.order).toEqual(['patch /actors/actor-from']);
-    expect(t.local.host.createProfile).not.toHaveBeenCalled();
-  });
-
-  it('does not treat a previously synced local copy as a never-restored cloud copy', async () => {
-    const t = mergeSetup({ sourceHome: 'desk' });
-    t.state.update('bot_lap', 'actor-from', entry => { entry.demoted = true; entry.prefsSeeded = true; });
-    Object.assign(t.host, { hasLocalData: async () => false });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'FAILED' });
-    expect(t.order).toEqual([]);
-  });
-
-  it.each(['present', 'unreadable', 'unsupported', 'appeared-before-retire'])('preserves the source when local data is %s', async mode => {
-    const t = mergeSetup({ sourceHome: 'desk' });
-    t.state.update('bot_lap', 'actor-from', entry => { entry.demoted = true; });
-    let reads = 0;
-    if (mode !== 'unsupported') Object.assign(t.host, { hasLocalData: async () => {
-      if (mode === 'unreadable') throw new Error('EACCES');
-      return mode === 'present' || ++reads > 1;
-    } });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'FAILED' });
-    expect(t.order).toEqual([]);
-    expect(t.actors.find(actor => actor.id === 'actor-from')?.disabled).not.toBe(true);
-  });
-
-  it('does not merge while the other copy is still replying, and leaves it active', async () => {
-    const flush = vi.fn(async () => ({ ok: false as const, code: 'BUSY' }));
-    const t = mergeSetup({ sourceHome: 'laptop', flush });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'BUSY' });
-    expect(t.order).toEqual([]);
-  });
-
-  it('sends a copy homed here itself, and waits while it is busy', async () => {
-    let busy = true;
-    const t = mergeSetup({ sourceHome: 'desk', turnActive: () => busy });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'BUSY' });
-    busy = false;
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: true, merged: 1 });
-    expect(t.flush).not.toHaveBeenCalled();
-  });
-
-  it('leaves the copies active when the kept Cindy has no task here to take the conversation', async () => {
-    const t = mergeSetup({ sourceHome: 'laptop', canonicalSession: async () => null });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: false });
-    expect(t.order).toEqual(['flush']);
-  });
-
-  it('re-checks every copy right before retiring it, and stops when one got busy meanwhile', async () => {
-    let calls = 0;
-    const flush = vi.fn(async () => (++calls === 1 ? { ok: true as const } : { ok: false as const, code: 'BUSY' }));
-    const t = mergeSetup({ sourceHome: 'laptop', flush });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'BUSY' });
-    expect(flush).toHaveBeenCalledTimes(2);
-    expect(t.order.filter(step => step.startsWith('patch'))).toEqual([]);
-  });
 
   it('does not count a copy as sent when a turn started during its flush', async () => {
     let checks = 0;
-    const t = mergeSetup({ sourceHome: 'desk', turnActive: () => ++checks > 1 });
+    const t = flushSetup({ sourceHome: 'desk', turnActive: () => ++checks > 1 });
     expect(await t.runtime.flushHere('bot_lap')).toEqual({ ok: false, code: 'BUSY' });
   });
 
-  it('stops the merge when a copy\'s main task cannot be told, instead of counting its history as sent', async () => {
-    const t = mergeSetup({ sourceHome: 'desk', canonicalSession: async (botId) => {
-      if (botId === 'bot_lap') throw new Error('COMPANION_TASK_CONFLICT');
-      return 'session-1';
-    } });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: false });
-    expect(t.order.filter(step => step.startsWith('patch'))).toEqual([]);
-  });
-
-  it('asks to resume a paused copy, kept or merged, instead of failing part way', async () => {
-    const source = mergeSetup({ sourceHome: 'desk', paused: (botId) => botId === 'bot_lap' });
-    expect(await source.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'PAUSED' });
-    runtime?.dispose();
-    const kept = mergeSetup({ sourceHome: 'laptop', paused: (botId) => botId === 'cindy-default' });
-    expect(await kept.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'PAUSED' });
-    expect(kept.flush).not.toHaveBeenCalled();
-  });
-
   it('answers a flush request only as the copy\'s home', async () => {
-    const t = mergeSetup({ sourceHome: 'laptop' });
+    const t = flushSetup({ sourceHome: 'laptop' });
+    expect(t.runtime).not.toHaveProperty('mergeCindy');
+    expect(t.runtime).not.toHaveProperty('mergeCindyHere');
     expect(await t.runtime.flushHere('bot_lap')).toEqual({ ok: false, code: 'HOME_CONFLICT' });
     expect(await t.runtime.flushHere('cindy-default')).toEqual({ ok: true });
   });

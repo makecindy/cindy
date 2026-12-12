@@ -1033,7 +1033,8 @@ const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<void>>();
 const deviceInvalidationGen = new Map<string, number>();
 const deviceLoadedGen = new Map<string, number>();
-const rereadAfterInFlight = new Set<string>();
+const rereadAfterInFlight = new Map<string, PluginEngineReader | undefined>();
+const lastAppliedReconnectEpoch = new Map<string, number>();
 const controlledCache = new Map<string, CacheEntry>();
 const controlledInFlight = new Map<string, Promise<void>>();
 const controlledLastReadAt = new Map<string, number>();
@@ -1715,6 +1716,7 @@ export function clearPluginEngineCache(): void {
   deviceInvalidationGen.clear();
   deviceLoadedGen.clear();
   rereadAfterInFlight.clear();
+  lastAppliedReconnectEpoch.clear();
   controlledInFlight.clear();
   controlledLastReadAt.clear();
   controlledSourceInvalidationGen.clear();
@@ -1743,7 +1745,9 @@ export function clearPluginEngineCache(): void {
 export function invalidatePluginEnginesCache(deviceId: string): void {
   if (!deviceId) return;
   deviceInvalidationGen.set(deviceId, (deviceInvalidationGen.get(deviceId) ?? 0) + 1);
-  if (inFlight.has(deviceId)) rereadAfterInFlight.add(deviceId);
+  if (inFlight.has(deviceId) && !rereadAfterInFlight.has(deviceId)) {
+    rereadAfterInFlight.set(deviceId, undefined);
+  }
   let pendingHosts = pendingAffectedHostsBySource.get(deviceId);
   if (!pendingHosts) {
     pendingHosts = new Set<string>();
@@ -1872,20 +1876,20 @@ export function loadPluginEngines(
       if (inFlight.get(deviceId) === run) {
         inFlight.delete(deviceId);
         const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
-        if (
-          rereadAfterInFlight.delete(deviceId)
-          && isMobileAuthOwnerCurrent(owner)
-          && checkActive()
-        ) {
-          scheduleTrailingRead(`device:${deviceId}`, () => {
-            if (
-              isMobileAuthOwnerCurrent(owner)
-              && checkActive()
-              && isPluginEngineCacheStale(deviceId)
-            ) {
-              void loadPluginEngines(deviceId, reader, options);
-            }
-          });
+        if (rereadAfterInFlight.has(deviceId)) {
+          const trailingReader = rereadAfterInFlight.get(deviceId) ?? reader;
+          rereadAfterInFlight.delete(deviceId);
+          if (isMobileAuthOwnerCurrent(owner) && checkActive()) {
+            scheduleTrailingRead(`device:${deviceId}`, () => {
+              if (
+                isMobileAuthOwnerCurrent(owner)
+                && checkActive()
+                && isPluginEngineCacheStale(deviceId)
+              ) {
+                void loadPluginEngines(deviceId, trailingReader, options);
+              }
+            });
+          }
         }
       }
     });
@@ -1966,20 +1970,39 @@ export function usePluginEngines(
   deviceId: string | null | undefined,
   enabled: boolean,
   pushRefreshActive: boolean,
+  connectionEpoch?: number,
 ): { engines: readonly MobilePluginEngine[]; refresh(): void } {
   useSyncExternalStore(subscribe, getVersion, getVersion);
   const currentInvalidationVersion = usePluginEngineInvalidationVersion(deviceId);
   const appForeground = useMobileAppForeground();
   const active = enabled && !!deviceId && !!reader;
   const visible = active && pushRefreshActive && appForeground;
+  const lastFetchedConnectionRef = useRef<{ deviceId: string; epoch: number | undefined } | null>(null);
   useEffect(() => {
     if (!visible) return;
     return retainActivePluginEngineReader(deviceId!);
   }, [visible, deviceId]);
   useEffect(() => {
-    if (!visible || (cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!))) return;
+    if (!visible) return;
+    const prev = lastFetchedConnectionRef.current;
+    const reconnected =
+      prev !== null
+      && prev.deviceId === deviceId
+      && prev.epoch !== undefined
+      && connectionEpoch !== undefined
+      && prev.epoch !== connectionEpoch;
+    lastFetchedConnectionRef.current = { deviceId: deviceId!, epoch: connectionEpoch };
+    if (reconnected && connectionEpoch !== undefined && lastAppliedReconnectEpoch.get(deviceId!) !== connectionEpoch) {
+      lastAppliedReconnectEpoch.set(deviceId!, connectionEpoch);
+      deviceInvalidationGen.set(deviceId!, (deviceInvalidationGen.get(deviceId!) ?? 0) + 1);
+      if (inFlight.has(deviceId!)) {
+        rereadAfterInFlight.set(deviceId!, reader!);
+        return;
+      }
+    }
+    if (!reconnected && cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!)) return;
     void loadPluginEngines(deviceId!, reader!, { isActive: () => hasActiveDeviceReader(deviceId!) });
-  }, [visible, deviceId, reader, currentInvalidationVersion]);
+  }, [visible, deviceId, reader, currentInvalidationVersion, connectionEpoch]);
   const refresh = useCallback(() => {
     if (visible) {
       refreshPluginEnginesForPicker(deviceId!, reader!, Date.now(), {

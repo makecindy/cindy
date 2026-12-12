@@ -80,6 +80,22 @@ const loginFixturesStub = path.join(
   workspaceRoot,
   'packages/auth-client/fixtures/loginScenarios.production-stub.ts',
 );
+const visualMockModuleSpecifier = '@/debug/visualMock';
+const visualMockSourcePath = path.join(__dirname, 'src/debug/visualMock.ts');
+const visualMockStub = path.join(__dirname, 'src/debug/visualMock.production-stub.ts');
+
+function isVisualMockBuildEnabled() {
+  return /^(?:1|true|yes)$/i.test(
+    (process.env.EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK || '').trim(),
+  );
+}
+
+function shouldStubVisualMock(context) {
+  return (
+    (process.env.NODE_ENV === 'production' || context.dev === false) &&
+    !isVisualMockBuildEnabled()
+  );
+}
 
 const devEndpointManifest = path.join(workspaceRoot, 'config/endpoint.dev.json');
 
@@ -95,6 +111,13 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     return { type: 'sourceFile', filePath: loginFixturesStub };
   }
 
+  if (
+    shouldStubVisualMock(context) &&
+    (moduleName === visualMockModuleSpecifier || moduleName === `${visualMockModuleSpecifier}.ts`)
+  ) {
+    return { type: 'sourceFile', filePath: visualMockStub };
+  }
+
   if (moduleName === rnDevToolsSettingsManager) {
     const nativePlatform = platform === 'android' ? 'android' : 'ios';
     return context.resolveRequest(context, `${moduleName}.${nativePlatform}.js`, platform);
@@ -107,10 +130,17 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     }
   }
 
-  if (defaultResolveRequest) {
-    return defaultResolveRequest(context, moduleName, platform);
+  const resolved = defaultResolveRequest
+    ? defaultResolveRequest(context, moduleName, platform)
+    : context.resolveRequest(context, moduleName, platform);
+  if (
+    shouldStubVisualMock(context) &&
+    resolved?.type === 'sourceFile' &&
+    path.resolve(resolved.filePath) === visualMockSourcePath
+  ) {
+    return { type: 'sourceFile', filePath: visualMockStub };
   }
-  return context.resolveRequest(context, moduleName, platform);
+  return resolved;
 };
 
 module.exports = config;

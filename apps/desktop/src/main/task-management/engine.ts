@@ -219,7 +219,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
         });
       return flight;
     },
-    async undo(batchId: string) {
+    async undo(batchId: string, assertOperation?: () => void) {
+      assertOperation?.();
       const scope = ports.scope();
       pruneBatches(scope);
       const target = batches.get(batchId);
@@ -231,6 +232,7 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
           const row = await ports.read(id);
           if (!row || row.status !== 'archived' || row.updatedAt !== stamp) return;
           await ports.restore(id, () => {
+            assertOperation?.();
             if (ports.scope() !== scope) throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
           });
           target.entries.delete(id);

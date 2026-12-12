@@ -15,11 +15,12 @@ import { acquireApprovalLockSync } from '../../../desktop/src/main/cindy-brain/g
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { chromium } from 'playwright-core';
 
-import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { trackPluginEngineSession } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
+import type { User } from '../../../desktop/src/shared/authUser.ts';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostPhysicalRelId, installedGhostStoragePart, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { LEGACY_SIMULATOR_ID, SIMULATOR_ID } from '../../../desktop/src/shared/simulatorIdentityMigration.ts';
@@ -173,7 +174,7 @@ function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promi
 }
 
 async function fixture(t: TestContext, extra: Record<string, unknown> = {},
-  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest'], failNodeStartup = false, installOrigin?: 'agent-forge', cloudOwner?: string) {
+  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest'], failNodeStartup = false, installOrigin?: 'agent-forge', cloudOwner?: string, user?: User) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -201,7 +202,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   const runtimeFor = (manager: ReturnType<typeof createHostGhostManager>) => createHostPluginRuntime({
     profileDir: profile, ownerId, manager, assets: failNodeStartup ? { ...assets, nodeWorker: failedWorker } : assets, log: silentLog as never,
     credentials: { read: () => null, write: () => {}, remove: () => true },
-    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getUser: () => user ?? null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: () => {}, hostToolRequest,
@@ -1310,15 +1311,16 @@ test('stage5 restores a removed bundled plugin from the trusted seed and preserv
   assert.deepEqual(f.current().approval, prior);
 });
 
-async function sourceUpdateFixture(t: TestContext) {
+async function sourceUpdateFixture(t: TestContext, user?: User) {
   const cleanup = lifoCleanup(t);
-  const f = await fixture(cleanup, {}, undefined, false, 'agent-forge');
+  const f = await fixture(cleanup, {}, undefined, false, 'agent-forge', user?.id, user);
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
-  const opened = await openOwnerDatabase({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID,
+  const ownerId = user?.id ?? LOCAL_DATA_OWNER_ID;
+  const opened = await openOwnerDatabase({ userDataDir: f.profile, ownerId,
     isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
-  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  setCurrentDbClient(db, ownerId);
   cleanup.after(() => { clearCurrentDbClient(db); opened.db.close(); });
   const lease = { active: true };
   const domain = createHostPluginLifecycle({ runtime: f.runtime, seedRoots: () => [], provisionIdentity: () => null, packaged: true,
@@ -1486,4 +1488,112 @@ test('stage5 installs a reviewed server release and a pinned Git package without
   const row = ledger.installationForPlugin({ ghostId: gitId, namespace: null });
   assert.equal(row?.source, 'git-market');
   assert.equal(row?.sourceIdBinding?.approval, ghostInstallApprovalToken(result.ghost.approval));
+});
+
+async function enterpriseMarketFixture(t: TestContext, bridge = false) {
+  const orgId = 'org-fixture', namespace = 'fixture-acme';
+  const user: User = { id: 'fixture-enterprise-member', name: 'Fixture', avatar: null, email: null,
+    defaultModel: '', defaultEffort: '', membershipKind: 'org', membershipRole: 'member', orgId,
+    orgName: 'Fixture', orgSlug: namespace, orgLogoUrl: null, passportId: 'fixture-passport' };
+  const { f, domain } = await sourceUpdateFixture(t, user);
+  const id = 'c' + 'a'.repeat(24), ghostId = 'enterprise-fixture';
+  const target = { ghostId, namespace };
+  const ledger = new PluginMarketLedger(f.runtime.root('plugin-market', 'ledger.v1.json'));
+  const management = { byokManaged: true as const, byokBindingId: 'c' + 'd'.repeat(24), byokBindingProviderIds: ['byok-fixture'] };
+  type Prompt = Parameters<typeof domain.installMarket>[2];
+  const install = async (version: string, releaseDigit: string, existing?: InstalledGhost, options?: {
+    hosts?: string[];
+    prompt?: Prompt;
+  }) => {
+    const releaseId = 'c' + releaseDigit.repeat(24);
+    const extra = { id: ghostId, ...(bridge ? {
+      confirm: true, network: { hosts: options?.hosts ?? ['downloads.factory.ai'] },
+      node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['bridge.cjs'] },
+      harnesses: [{ id: 'bridge', name: 'Bridge', protocol: 'acp', entry: 'bridge.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
+    } : {}) };
+    const file = bridge ? await writeTestCindyPackage(path.join(f.profile, 'bridge-' + version + '.cindy'),
+      manifest(version, extra), { 'main.js': '', 'worker.cjs': worker(version), 'bridge.cjs': '' })
+      : await f.writePackage(version, extra);
+    const bytes = await fs.readFile(file);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const detail = { id, ghostId, scope: 'organization', namespace, organizationId: orgId, defaultInstall: false,
+      currentRelease: { id: releaseId, sha256, sizeBytes: bytes.length, version, manifest: manifest(version, extra) } };
+    const access = {
+      api: { resolve: async () => ({ results: [{ status: 'available', key: 'selected', plugin: detail }] }),
+        detail: async () => detail, download: async () => ({ url: 'https://objects.invalid/byok-fixture',
+          expiresAt: new Date(Date.now() + 60000).toISOString(), pluginId: id, ghostId, releaseId, namespace, sizeBytes: bytes.length, sha256 }) },
+      endpoint: () => 'https://market.invalid',
+      fetch: async () => new Response(new Uint8Array(bytes), { headers: { 'content-length': String(bytes.length) } }),
+    } as unknown as Parameters<typeof domain.installMarket>[3];
+    const { ghost } = await domain.installMarket(id, { expectedReleaseId: releaseId, allowSourceReplacement: false,
+      expectedInstalledApproval: existing && ghostInstallApprovalToken(existing.approval) },
+    options?.prompt ?? Object.assign(async () => true, { uiCapabilityApproval: true }), access);
+    return ghost;
+  };
+  const ghost = await install('1.0.0', 'b');
+  const ordinary = ledger.installationForPlugin(target);
+  assert.ok(ordinary?.installed);
+  return { id, domain, ghost, install, ledger, target, ordinary, management, manager: f.manager };
+}
+
+for (const route of ['local', 'market'] as const) {
+  test('stage5 ' + route + ' member uninstall preserves a BYOK-managed installation', bounded, async t => {
+    const { id, domain, ghost, ledger, target, ordinary, management } = await enterpriseMarketFixture(t);
+    ledger.upsertInstallation({ ...ordinary, ...management });
+    const physicalId = installedGhostPhysicalRelId(ghost);
+    const confirmed = { owner: getActiveDataOwnerPushStamp(), physicalId,
+      approval: ghostInstallApprovalToken(ghost.approval), version: ghost.manifest.version };
+    const uninstall = () => route === 'market' ? domain.uninstallMarket(id, confirmed) : domain.uninstall(physicalId, confirmed);
+    await assert.rejects(uninstall(), /PERMISSION_DENIED.*enterprise BYOK supplier/);
+    assert.deepEqual(ledger.installationForPlugin(target), { ...ordinary, ...management });
+    assert.ok((await fs.stat(ghost.dir)).isDirectory());
+
+    ledger.upsertInstallation(ordinary);
+    assert.deepEqual(await uninstall(), { ok: true });
+    assert.equal(ledger.installationForPlugin(target)?.installed, false);
+    await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+  });
+}
+
+test('stage5 market update retains BYOK management without marking ordinary installs', bounded, async t => {
+  const { ghost, install, ledger, target, management } = await enterpriseMarketFixture(t);
+  const ordinaryUpdate = await install('1.1.0', 'c', ghost);
+  const prior = ledger.installationForPlugin(target);
+  assert.ok(prior?.installed);
+  assert.equal(prior.version, '1.1.0');
+  assert.equal(prior.byokManaged, undefined);
+  ledger.upsertInstallation({ ...prior, ...management });
+  const updated = await install('1.2.0', 'e', ordinaryUpdate);
+  assert.equal(updated.manifest.version, '1.2.0');
+  const row = ledger.installationForPlugin(target);
+  assert.equal(row?.version, '1.2.0');
+  assert.deepEqual([row?.byokManaged, row?.byokBindingId, row?.byokBindingProviderIds],
+    [management.byokManaged, management.byokBindingId, management.byokBindingProviderIds]);
+});
+
+test('stage5 BYOK market update skips an empty review and still reviews new download hosts', bounded, async t => {
+  const { domain, ghost, install, ledger, target, ordinary, management, manager } = await enterpriseMarketFixture(t, true);
+  ledger.upsertInstallation({ ...ordinary, ...management });
+  const physicalId = installedGhostPhysicalRelId(ghost);
+  const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(ghost));
+  assert.ok(receipt?.manifest.network);
+  const { network, ...approvedManifest } = receipt.manifest;
+  const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+  await store.write({ ...receipt, manifest: approvedManifest, declaredDownloadHosts: network.hosts }, { relId: physicalId });
+
+  const prompt = t.mock.fn(async (_request: Parameters<Parameters<typeof domain.installMarket>[2]>[0]) => true);
+  const unchanged = await install('1.1.0', 'c', ghost, { prompt });
+  assert.equal(unchanged.manifest.version, '1.1.0');
+  assert.equal(unchanged.manifest.network, undefined);
+  assert.deepEqual(unchanged.deferredDownloadHosts, ['downloads.factory.ai']);
+  assert.equal(prompt.mock.callCount(), 0);
+
+  const changed = await install('1.2.0', 'e', unchanged, { prompt, hosts: ['downloads.factory.ai', 'factory.ai'] });
+  assert.equal(prompt.mock.callCount(), 1);
+  const facts = prompt.mock.calls[0]?.arguments[0]?.facts;
+  assert.ok(facts?.kind === 'update');
+  assert.deepEqual(facts.added.map(item => [item.key, item.detailKey]), [['network:download:factory.ai', 'downloadHostApproval']]);
+  assert.equal(changed.manifest.network, undefined);
+  assert.deepEqual(changed.deferredDownloadHosts, ['downloads.factory.ai', 'factory.ai']);
 });

@@ -1898,6 +1898,10 @@ for (const mode of ['local','cloud'] as const) {
         } finally { rename.mock.restore(); }
         return;
       }
+      if (process.platform !== 'win32') {
+        const pinnedTmp = await fs.promises.open(tmp);
+        t.after(() => pinnedTmp.close());
+      }
       const oldTmp = identify(tmp);
       const oldStream = identify(stream);
       const child = spawn(process.execPath,['-e',

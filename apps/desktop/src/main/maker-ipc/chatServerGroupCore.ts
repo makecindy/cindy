@@ -65,8 +65,8 @@ export const readChatMe = (request: ChatRequest) => request<ChatMe>('/me');
 export const readChatActors = (request: ChatRequest) => request<Actor[]>('/actors');
 export const groupAssistantId = (me: ChatMe) => me.capabilities?.groupAssistant === 1 && chatId.safeParse(me.groupAssistantActorId).success
   ? me.groupAssistantActorId! : null;
-export const readChatRooms = (request: ChatRequest, after?: string) =>
-  request<Room[]>(`/conversations?limit=100${after ? `&after=${after}` : ''}`);
+export const readChatRooms = (request: ChatRequest, after?: string, includeHidden = false) =>
+  request<Room[]>(`/conversations?limit=100${includeHidden ? '&includeHidden=true' : ''}${after ? `&after=${after}` : ''}`);
 export const readChatSnapshot = (request: ChatRequest, roomId: string) => request<Snapshot>(`/conversations/${roomId}/snapshot`);
 export const readChatMessages = (request: ChatRequest, roomId: string, query: URLSearchParams) =>
   request<Message[]>(`/conversations/${roomId}/messages?${query}`);
@@ -150,6 +150,8 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsGroupThreadIndex: caps?.groupThreadIndex === 1,
     supportsTopicMode: caps?.groupTopicMode === 1,
     supportsMessageDelete: caps?.groupMessageDelete === 1,
+    supportsOwnerTransferLeave: caps?.groupOwnerTransferLeave === 1,
+    supportsDissolveHide: caps?.groupDissolveHide === 1,
   };
 }
 
@@ -166,6 +168,8 @@ export function chatGroupPublicAddress(room: Room, supported: boolean): string |
 interface GroupCapabilities {
   supportsListRemoval: boolean;
   supportsDissolve: boolean;
+  supportsOwnerTransferLeave?: boolean;
+  supportsDissolveHide?: boolean;
   supportsMemberAvatar: boolean;
   supportsGroupAvatar?: boolean;
   supportsMessageReaders: boolean;
@@ -476,7 +480,8 @@ export const groupActionInput = z.discriminatedUnion('type', [
   ]) }).strict(),
   actorAction.extend({ type: z.literal('nickname'), nickname: z.string().trim().max(BOT_GROUP_NAME_MAX_CHARS).nullable() }).strict(),
   actorAction.extend({ type: z.literal('member'), action: z.enum(['invite', 'leave', 'remove', 'ban', 'unban', 'role']),
-    role: z.enum(['admin', 'member']).optional() }).strict(),
+    role: z.enum(['admin', 'member']).optional(),
+    transferToActorId: chatId.optional() }).strict(),
   actorAction.extend({ type: z.literal('transfer') }).strict(),
   actorAction.extend({ type: z.literal('botAccess'), access: z.enum(['none', 'chat', 'tools']),
     expectedRevision: z.number().int().positive() }).strict(),
@@ -489,9 +494,9 @@ export const groupActionInput = z.discriminatedUnion('type', [
 type GroupAction = Exclude<z.infer<typeof groupActionInput>,
   { type: 'assistantDevice' | 'cancelAssistantDeviceWait' | 'avatar' | 'groupAvatar' | 'hide' | 'retryAttachment' }>;
 type GroupUpdate = z.infer<typeof groupUpdateInput>;
-type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsNotificationSettings' |
-  'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' | 'groupAssistant' |
-  'supportsTopicMode' | 'supportsMessageDelete'>;
+type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsOwnerTransferLeave' | 'supportsDissolveHide' |
+  'supportsNotificationSettings' | 'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' |
+  'groupAssistant' | 'supportsTopicMode' | 'supportsMessageDelete'>;
 
 function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'chatMode' | 'topicPostPermission'>,
   capabilities: ManageCapabilities): void {
@@ -580,7 +585,7 @@ export function createChatGroupManagement(ports: {
         await request(`/conversations/${room}/members`, 'POST', { operationId: randomUUID(), actorId: self, action: 'leave' });
       }
     },
-    async manage(room: string, action: GroupAction): Promise<void> {
+    async manage(room: string, action: GroupAction): Promise<unknown> {
       const route = `/conversations/${room}`;
       const capabilities = ports.capabilities();
       if (action.type === 'read') {
@@ -619,9 +624,16 @@ export function createChatGroupManagement(ports: {
         const self = ports.selfId();
         const owner = s.members.find(m => m.state === 'joined' && m.role === 'owner' && (m.id === self || m.ownerActorId === self));
         if (!owner) throw new Error('OWNER_REQUIRED');
-        z.object({ revision: z.number().int().positive(), dissolvedAt: z.string().refine(value => Number.isFinite(Date.parse(value))), dissolvedBy: chatId })
-          .parse(await request(`${route}/dissolve`, 'POST', { operationId: randomUUID(), expectedRevision: action.expectedRevision }, owner.id));
-        return;
+        return z.object({
+          revision: z.number().int().positive(),
+          dissolvedAt: z.string().refine(value => Number.isFinite(Date.parse(value))),
+          dissolvedBy: chatId,
+          listState: z.unknown().optional(),
+        }).parse(await request(`${route}/dissolve`, 'POST', {
+          operationId: randomUUID(),
+          expectedRevision: action.expectedRevision,
+          ...(capabilities.supportsDissolveHide ? { hideFromList: true } : {}),
+        }, owner.id));
       }
       if (action.type === 'deleteMessage') {
         if (!capabilities.supportsMessageDelete) throw new Error('CHAT_UNAVAILABLE');
@@ -649,6 +661,38 @@ export function createChatGroupManagement(ports: {
         checkSettings(action, capabilities);
         if (action.assistant !== undefined && !capabilities.groupAssistant) throw new Error('CHAT_UNAVAILABLE');
       }
+      if (action.type === 'member' && action.action === 'leave' && action.transferToActorId) {
+        const self = ports.selfId();
+        if (action.actorId !== self) throw new Error('ACTOR_NOT_OWNED');
+        const s = await ports.snapshot(room);
+        const selfMember = s.members.find(member => member.state === 'joined' && member.id === self);
+        const selfIsOwner = s.members.some(member => member.state === 'joined' && member.role === 'owner' && (member.id === self || member.ownerActorId === self));
+        const hasOtherOwner = s.members.some(member => member.state === 'joined' && member.role === 'owner' && member.id !== self && member.ownerActorId !== self);
+        if (selfIsOwner && !hasOtherOwner) {
+          const recipient = s.members.find(member => member.id === action.transferToActorId && member.state === 'joined');
+          if (!recipient) throw new Error('MEMBER_NOT_FOUND');
+          if (recipient.kind !== 'human') throw new Error('HUMAN_OWNER_REQUIRED');
+          if (capabilities.supportsOwnerTransferLeave && selfMember?.role === 'owner') {
+            await request(`${route}/members`, 'POST', {
+              operationId: randomUUID(),
+              actorId: action.actorId,
+              action: 'leave',
+              transferOwnerTo: action.transferToActorId,
+            });
+            return;
+          }
+          await request(`${route}/transfer`, 'POST', { operationId: randomUUID(), actorId: action.transferToActorId }, manager(s));
+        }
+        const leaveOpId = randomUUID();
+        try {
+          await request(`${route}/members`, 'POST', { operationId: leaveOpId, actorId: action.actorId, action: 'leave' });
+        } catch (error) {
+          const status = (error as { status?: number } | null)?.status;
+          if (typeof status === 'number' && status >= 400 && status < 500) throw error;
+          await request(`${route}/members`, 'POST', { operationId: leaveOpId, actorId: action.actorId, action: 'leave' });
+        }
+        return;
+      }
       const { type, ...payload } = action;
       const patch = type === 'update' || type === 'archive';
       const suffix = patch ? '' : type === 'member' ? '/members' : type === 'botAccess' ? '/bot-access' : `/${type}`;
@@ -662,8 +706,10 @@ export function createChatGroupManagement(ports: {
       const ownCompanion = action.type === 'member' && action.action === 'remove'
         ? chatGroupOwnCompanionRemoval(s.members, ports.selfId(), action.actorId, ports.assistantActorId()) : undefined;
       const actorId = ownCompanion?.id ?? (asManager ? manager(s) : undefined);
-      await request(`${route}${suffix}`, patch ? 'PATCH' : 'POST', {
-        operationId: randomUUID(), ...payload, ...(ownCompanion ? { action: 'leave' } : {}),
+      return await request(`${route}${suffix}`, patch ? 'PATCH' : 'POST', {
+        operationId: randomUUID(),
+        ...payload,
+        ...(ownCompanion ? { action: 'leave' } : {}),
       }, actorId);
     },
   };

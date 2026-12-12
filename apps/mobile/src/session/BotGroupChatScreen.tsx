@@ -138,8 +138,16 @@ import { buildMermaidPayload, type MessagePayload } from './messagePayload';
 import { RichContentContext } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
 import { BotGroupMentionIdentity } from './BotGroupMentionIdentity';
-import { LEGACY_BOT_GROUP_ALL_BOTS_LABELS, botGroupMentionDisplayName, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
-import { i18n as appI18n, SUPPORTED_LOCALES } from '@/i18n';
+import {
+  KNOWN_BOT_GROUP_ALL_BOTS_LABELS,
+  KNOWN_BOT_GROUP_ALL_LABELS,
+  LEGACY_BOT_GROUP_ALL_BOTS_LABELS,
+  botGroupMentionDisplayName,
+  type BotGroupMentionContext,
+  type BotGroupMentionPoint,
+} from './botGroupMentions';
+import { i18n as appI18n } from '@/i18n';
+import { DEFAULT_LOCALE, isSupportedLocale, requiredLocalesFor } from '@/i18n/locale';
 import { BotGroupQuote } from './BotGroupQuote';
 import {
   BOT_GROUP_COMPACT_HIT_SLOP,
@@ -454,6 +462,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   useEffect(() => { if (diagramInvalid) closeDiagram(); }, [diagramInvalid, closeDiagram]);
   const richContent = useMemo(() => Platform.OS === 'android' ? new RichContentRuntime() : null, [viewportOwner]);
   useEffect(() => () => richContent?.clear(), [richContent]);
+  useEffect(() => {
+    if (!focused || !foreground) richContent?.clearPending();
+  }, [focused, foreground, richContent]);
   useEffect(closeDiagram, [focused, foreground, viewportOwner, closeDiagram]);
   const [awayFromBottom, setAwayFromBottom] = useState<{ owner: string; value: boolean } | null>(null);
   const isAwayFromBottom = awayFromBottom?.owner === viewportOwner && awayFromBottom.value;
@@ -855,7 +866,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const actFromSettings: typeof chat.act = async (action, input) => {
     const captured = currentHideScope;
     const receipt = await chat.act(action, input);
-    if (action === 'hide' || action === 'leave') leaveCurrentChat(captured);
+    if (action === 'hide' || action === 'leave' || action === 'dissolve') leaveCurrentChat(captured);
     return receipt;
   };
   const removeFromList = async () => {
@@ -1789,7 +1800,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
       onLayout={event => { scroll?.props.onLayout?.(event); updateGeometry(); }}
       onContentSizeChange={(width, height) => { scroll?.props.onContentSizeChange?.(width, height); updateGeometry(); }}
       alignItemsAtEnd={scroll?.alignItemsAtEnd} maintainScrollAtEnd={false}
-      estimatedItemSize={180} drawDistance={500} recycleItems={false} />
+      estimatedItemSize={180} drawDistance={Platform.OS === 'android' ? 360 : 500} recycleItems={false} />
   </GroupCellLayout.Provider>;
 }
 
@@ -1898,10 +1909,23 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   }), [t]);
   const allLabel = t('groupChat.mention.all');
   const allBotsLabel = t('groupChat.mention.allBots');
-  const broadcastLabels = useMemo(() => ({
-    all: [allLabel, ...SUPPORTED_LOCALES.map(lng => appI18n.t('groupChat.mention.all', { lng }))],
-    bots: [...LEGACY_BOT_GROUP_ALL_BOTS_LABELS, allBotsLabel, ...SUPPORTED_LOCALES.map(lng => appI18n.t('groupChat.mention.allBots', { lng }))],
-  }), [allLabel, allBotsLabel]);
+  const activeLocale = appI18n.resolvedLanguage || appI18n.language;
+  const broadcastLabels = useMemo(() => {
+    const locales = requiredLocalesFor(isSupportedLocale(activeLocale) ? activeLocale : DEFAULT_LOCALE);
+    return {
+      all: [
+        allLabel,
+        ...locales.map(lng => appI18n.t('groupChat.mention.all', { lng })),
+        ...KNOWN_BOT_GROUP_ALL_LABELS,
+      ],
+      bots: [
+        ...LEGACY_BOT_GROUP_ALL_BOTS_LABELS,
+        allBotsLabel,
+        ...locales.map(lng => appI18n.t('groupChat.mention.allBots', { lng })),
+        ...KNOWN_BOT_GROUP_ALL_BOTS_LABELS,
+      ],
+    };
+  }, [allLabel, allBotsLabel, activeLocale]);
   const mentionLabels = useMemo(() => [...broadcastLabels.all, ...broadcastLabels.bots, ...group.members.flatMap(member =>
     [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])], [broadcastLabels, group.members]);
   const [mentioned, setMentioned] = useState<{ groupId: string; botId: string; anchor: BotGroupMentionPoint } | null>(null);

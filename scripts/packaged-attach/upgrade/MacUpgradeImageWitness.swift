@@ -21,7 +21,7 @@ final class MacUpgradeImageWitness {
     private let bootDeviceCount: Int
     private let diskHash: String
     private let signingKey: Curve25519.Signing.PrivateKey
-    private var answered = Set<String>()
+    private(set) var answered = Set<String>()
 
     static func clone(_ original: URL, to destination: URL, sha256: String) throws -> String {
         guard original.isFileURL, original.standardizedFileURL == original.resolvingSymlinksInPath(),

@@ -157,7 +157,7 @@ vi.mock('react-native', () => {
       return el('div', null, children);
     },
     Modal: ({ visible, children }: any) => (visible ? el('div', { 'data-testid': 'modal' }, children) : null),
-    Pressable: ({ children, onPress, onLongPress, disabled, testID, accessibilityLabel, accessibilityRole, accessibilityHint,
+    Pressable: ({ children, onPress, onLongPress, disabled, testID, accessibilityLabel, accessibilityRole, accessibilityHint, accessibilityState,
       accessibilityActions, onAccessibilityAction, onAccessibilityTap, style, hitSlop }: any) => {
       const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
       const flatStyle = Object.assign({}, ...[resolvedStyle].flat(Infinity).filter(Boolean));
@@ -169,6 +169,7 @@ vi.mock('react-native', () => {
         'data-hitslop': hitSlop !== undefined ? JSON.stringify(hitSlop) : undefined,
         'aria-label': accessibilityLabel,
         'aria-description': accessibilityHint,
+        'aria-checked': accessibilityState?.checked !== undefined ? String(accessibilityState.checked) : undefined,
         role: accessibilityRole,
         disabled: onPress ? disabled : undefined,
         onClick: onPress,
@@ -263,6 +264,7 @@ vi.mock('@/device-link/remoteResourceCache', () => ({
   markRemoteResourceRead: h.markRead,
   peekRemoteResourceReadAt: () => undefined,
   readRemoteResourceReadAt: h.localReadAt,
+  hideCachedChatRooms: vi.fn(async () => undefined),
 }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
@@ -2830,25 +2832,23 @@ describe('group settings', () => {
   });
 
   it('resets lifecycle busy on reopen and keeps an old reply out of a new request', async () => {
-    const data = group({ serverBacked: true, supportsDissolve: true, revision: 1,
-      members: [{ botId: 'mimi', actorId: 'mimi', name: 'Mimi', avatar: '', avatarColor: '', status: 'active', isOwned: true, role: 'owner' }] });
+    const data = group({ serverBacked: true, supportsDissolve: true, supportsGroupLeave: true, revision: 1,
+      members: [{ botId: 'mimi', actorId: 'mimi', actorKind: 'human', name: 'Mimi', avatar: '', avatarColor: '', status: 'active', isSelf: true, isOwned: true, role: 'owner' }] });
     let finishOld!: () => void, finishNew!: () => void;
     h.chat.act.mockImplementationOnce(() => new Promise(resolve => { finishOld = () => resolve({ effects: [] }); }))
       .mockImplementationOnce(() => new Promise(resolve => { finishNew = () => resolve({ effects: [] }); }));
     await openSettings(data);
-    await click('botGroup.settings.manage');
-    await click('botGroup.settings.dissolve');
-    expect(byId('botGroup.settings.dissolve')?.disabled).toBe(true);
+    await click('botGroup.settings.leaveAndDissolve');
+    expect(byId('botGroup.settings.leaveAndDissolve')?.disabled).toBe(true);
     await act(async () => h.closeSettings!());
     await click('botGroup.settingsButton');
-    await click('botGroup.settings.manage');
-    expect(byId('botGroup.settings.dissolve')?.disabled).toBe(false);
-    await click('botGroup.settings.dissolve');
+    expect(byId('botGroup.settings.leaveAndDissolve')?.disabled).toBe(false);
+    await click('botGroup.settings.leaveAndDissolve');
     expect(h.chat.act).toHaveBeenCalledTimes(2);
     await act(async () => { finishOld(); });
-    expect(byId('botGroup.settings.dissolve')?.disabled).toBe(true);
+    expect(byId('botGroup.settings.leaveAndDissolve')?.disabled).toBe(true);
     await act(async () => { finishNew(); });
-    expect(byId('botGroup.settings.dissolve')?.disabled).toBe(false);
+    expect(byId('botGroup.settings.leaveAndDissolve')?.disabled).toBe(false);
   });
 
   it('does not navigate from an old hide acknowledgement after leaving the screen', async () => {
@@ -3035,12 +3035,12 @@ describe('group settings', () => {
     expect(node.textContent).toContain('groupChat.errors.memberLimit');
   });
 
-  it('keeps two members at least', async () => {
+  it('keeps one member at least', async () => {
     const data = group();
-    data.members = data.members.slice(0, 2);
+    data.members = data.members.slice(0, 1);
     await openSettings(data);
-    await click('botGroup.settings.member.abu');
-    expect(byId('botGroup.settings.memberMenu.abu.option.remove:abu')?.disabled).toBe(true);
+    await click('botGroup.settings.member.mimi');
+    expect(byId('botGroup.settings.memberMenu.mimi.option.remove:mimi')?.disabled).toBe(true);
   });
 
   it.each(['member', 'admin'] as const)('uses explicit leave for a server %s without granting archive or compatibility delete', async (role) => {
@@ -3101,7 +3101,7 @@ describe('group settings', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('update', { expectedRevision: 5, name: '新名字' });
   });
 
-  it('keeps explicit leave disabled when the computer is offline', async () => {
+  it('keeps explicit leave disabled when the computer is offline for non-cloud-id host fixtures', async () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsGroupLeave: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', isSelf: true, isOwned: true, role: 'member' };
     h.chat.online = false;
@@ -3112,18 +3112,76 @@ describe('group settings', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  it.each(['admin', 'owner'] as const)('lets a direct %s archive and only the owner dissolve', async role => {
-    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsDissolve: true, revision: 5 });
-    data.members[0] = { ...data.members[0], isOwned: true, role };
+  it('keeps cloud group leave and dissolve enabled directly via cloud even when the host computer is offline', async () => {
+    const data = group({
+      id: '11111111-1111-4111-8111-111111111111',
+      serverBacked: true, supportsSettingsManagement: true, supportsDissolve: true, supportsGroupLeave: true, revision: 5,
+      members: [
+        { botId: 'me', actorId: 'me', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true, isOwned: true, role: 'owner' },
+        { botId: 'mimi', actorId: 'bot-1', actorKind: 'bot', name: 'Mimi', avatar: '', avatarColor: '', status: 'active', isOwned: true, role: 'member' },
+      ],
+    });
+    h.chat.online = false;
+    h.chat.server = false;
+    h.management = { group: data, editable: true, ready: true, loading: false, reason: null, act: vi.fn(async () => ({})), refresh: vi.fn() };
+    await openSettings(data);
+    expect(byId('botGroup.settings.leaveAndDissolve')?.disabled).toBe(false);
+    expect(byId('botGroup.settings.manage')).not.toBeNull();
+  });
+
+  it.each(['admin', 'owner'] as const)('lets a direct %s archive in manage and only the owner dissolve from main settings', async role => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsDissolve: true, supportsGroupLeave: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'self-human', actorKind: 'human', isSelf: true, isOwned: true, role };
+    data.members[1] = { ...data.members[1], actorId: 'other-human', actorKind: 'human', isSelf: false, role: role === 'owner' ? 'admin' : 'owner' };
     h.chat.server = true;
     h.management = { group: data, editable: true, ready: true, loading: false, reason: null, act: vi.fn(async () => ({})), refresh: vi.fn() };
     await openSettings(data);
-    await click('botGroup.settings.manage');
     expect(byId('botGroup.settings.dissolve') !== null).toBe(role === 'owner');
+    await click('botGroup.settings.manage');
+    expect(byId('botGroup.settings.dissolve')).toBeNull();
     await click('botGroup.settings.archive');
     expect(h.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ destructive: true, confirmLabel: 'groupChat.groupSettings.archive' }));
     expect(h.management.act).toHaveBeenCalledExactlyOnceWith('archive', { archived: true });
     expect(h.chat.act).not.toHaveBeenCalled();
+  });
+
+  it('lets an owner with other human members transfer ownership and leave in one step', async () => {
+    const data = group({
+      serverBacked: true, supportsSettingsManagement: true, supportsDissolve: true, supportsGroupLeave: true, revision: 5,
+      members: [
+        { botId: 'me', actorId: 'me', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true, isOwned: true, role: 'owner' },
+        { botId: 'member-1', actorId: 'member-1', actorKind: 'human', name: 'Early Member', avatar: '', avatarColor: '', status: 'active', role: 'member' },
+        { botId: 'admin-1', actorId: 'admin-1', actorKind: 'human', name: 'Admin Person', avatar: '', avatarColor: '', status: 'active', role: 'admin' },
+      ],
+    });
+    h.chat.server = true;
+    h.management = { group: data, editable: true, ready: true, loading: false, reason: null, act: vi.fn(async () => ({})), refresh: vi.fn() };
+    await openSettings(data);
+    expect(byId('botGroup.settings.leave')?.disabled).toBe(false);
+    await click('botGroup.settings.leave');
+    expect(byId('botGroup.settings.transferCandidate.admin-1')?.getAttribute('aria-checked')).toBe('true');
+    await click('botGroup.settings.transferLeaveConfirm');
+    expect(h.chat.act).toHaveBeenCalledWith('leave', { transferToActorId: 'admin-1' });
+    expect(h.leave).toHaveBeenCalledOnce();
+  });
+
+  it('lets a sole human owner with own companions leave and dissolve directly from main settings', async () => {
+    const data = group({
+      serverBacked: true, supportsSettingsManagement: true, supportsDissolve: true, supportsGroupLeave: true, revision: 9,
+      members: [
+        { botId: 'me', actorId: 'me', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true, isOwned: true, role: 'owner' },
+        { botId: 'mimi', actorId: 'bot-1', actorKind: 'bot', name: 'Mimi', avatar: '', avatarColor: '', status: 'active', isOwned: true, role: 'member' },
+      ],
+    });
+    h.chat.server = true;
+    h.management = { group: data, editable: true, ready: true, loading: false, reason: null, act: vi.fn(async () => ({})), refresh: vi.fn() };
+    await openSettings(data);
+    expect(byId('botGroup.settings.leave')).toBeNull();
+    expect(byId('botGroup.settings.dissolve')).toBeNull();
+    expect(byId('botGroup.settings.leaveAndDissolve')?.disabled).toBe(false);
+    await click('botGroup.settings.leaveAndDissolve');
+    expect(h.chat.act).toHaveBeenCalledWith('dissolve', { expectedRevision: 9 });
+    expect(h.leave).toHaveBeenCalledOnce();
   });
 
   it('searches the host roster when adding a server group member', async () => {
@@ -3727,7 +3785,7 @@ describe('mobile group threads', () => {
   });
 
   it('localizes the unresolved source retry and reloads the group', async () => {
-    const { i18n, SUPPORTED_LOCALES } = await import('@/i18n');
+    const { ensureLocaleResources, i18n, SUPPORTED_LOCALES } = await import('@/i18n');
     h.chat.server = true;
     await render(threadGroup({ messages: [message('posted-loading', 2, { threadShare: {
       messageId: 'source', threadRootId: rootId, status: 'loading', authorKind: 'user', authorBotId: null,
@@ -3736,6 +3794,7 @@ describe('mobile group threads', () => {
     const retry = byId('botGroup.thread.share')!.querySelector('button')!;
     expect(retry).not.toBeNull();
     for (const lng of SUPPORTED_LOCALES) {
+      ensureLocaleResources(lng);
       expect(i18n.getResource(lng, 'common', retry.textContent!)).toBeTruthy();
       expect(i18n.getFixedT(lng)(retry.textContent!)).not.toBe(retry.textContent);
     }
