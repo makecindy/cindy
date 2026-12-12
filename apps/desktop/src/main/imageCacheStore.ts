@@ -309,6 +309,15 @@ async function writeBufferStable(params: {
   return { url: buildUrl(sessionId, filename), filename };
 }
 
+function isReservedImageUrl(url: string): boolean {
+  if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) return false;
+  try {
+    return Object.hasOwn(RESERVED_HOSTS, decodeURIComponent(new URL(url).hostname));
+  } catch {
+    return false;
+  }
+}
+
 function toSessionImageCacheKey(url: string): string | null {
   const parsed = parseSessionImageUrl(url);
   return parsed ? keyFor(parsed.sessionId, parsed.filename) : null;
@@ -633,5 +642,5 @@ async function removeSession(sessionId: string): Promise<void> {
   }
 }
 
-return { getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
+return { getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, isReservedImageUrl, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
 }

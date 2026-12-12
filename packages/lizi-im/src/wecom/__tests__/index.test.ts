@@ -51,9 +51,23 @@ class FakeClient {
     return this;
   }
 
+  once(event: string, handler: Handler) {
+    const wrapped: Handler = payload => {
+      this.off(event, wrapped);
+      handler(payload);
+    };
+    return this.on(event, wrapped);
+  }
+
+  off(event: string, handler: Handler) {
+    this.handlers.set(event, (this.handlers.get(event) ?? []).filter(entry => entry !== handler));
+    return this;
+  }
+
   connect() {
     if (this.connectError) throw this.connectError;
     this.isConnected = true;
+    this.emit("connected");
     this.emit("authenticated");
     return this;
   }
@@ -99,6 +113,158 @@ function createHost() {
   };
   return { host, secrets, broadcasts, ipcHandlers };
 }
+
+it("restores the prior leased connection when saving new credentials fails, then clears status on revocation", async () => {
+  const { host, secrets } = createHost();
+  const write = host.secrets.write;
+  host.secrets.write = (name, value) => value !== "secret-2" && write(name, value);
+  const clients: FakeClient[] = [];
+  const previous = new AbortController();
+  const candidate = new AbortController();
+  const clientFactory = vi.fn(() => {
+    const client = new FakeClient();
+    clients.push(client);
+    return client as never;
+  });
+  const im = new WecomIM(host, {
+    clientFactory,
+    captureOwnership(botId) {
+      const { signal } = botId === "bot-1" ? previous : candidate;
+      return { signal, assertCurrent: () => signal.throwIfAborted() };
+    },
+  });
+  try {
+    await im.init();
+    const failed = await im.setConfig({ botId: "bot-2", secret: "secret-2" });
+    expect(failed).toMatchObject({
+      status: { kind: "connected", appId: "bot-1" },
+      saveErrorStatus: { kind: "error" },
+      botId: "bot-1",
+    });
+    expect(secrets.get("wecom-bot-secret")).toBe("secret-1");
+    expect(clientFactory).toHaveBeenCalledTimes(3);
+    expect(clients.map(client => client.isConnected)).toEqual([false, false, true]);
+    candidate.abort();
+    expect(im.getStatus()).toEqual({ kind: "connected", appId: "bot-1" });
+    previous.abort();
+    expect(im.getStatus()).toEqual({ kind: "idle" });
+    expect(clients.map(client => client.isConnected)).toEqual([false, false, false]);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it.each([
+  ["error", "WECOM_CONNECTION_FAILED"],
+  ["connected", "WECOM_CONNECTION_REPLACED"],
+])("closes a failed WeCom candidate that emits %s before throwing", async (event, failure) => {
+  const { host, secrets } = createHost();
+  const clients: FakeClient[] = [];
+  const lease = new AbortController();
+  const im = new WecomIM(host, {
+    clientFactory({ botId }) {
+      const client = new FakeClient();
+      clients.push(client);
+      if (botId === "bot-2") {
+        vi.spyOn(client, "connect").mockImplementation(() => {
+          const error = new Error("startup failed");
+          client.isConnected = true;
+          client.emit(event, error);
+          throw error;
+        });
+      }
+      return client as never;
+    },
+    captureOwnership: () => ({ signal: lease.signal, assertCurrent: () => lease.signal.throwIfAborted() }),
+  });
+  try {
+    await im.init();
+    await expect(im.setConfig({ botId: "bot-2", secret: "secret-2" })).rejects.toThrow(failure);
+    expect(clients.map(client => client.isConnected)).toEqual([false, false, true]);
+    expect(im.getStatus()).toEqual({ kind: "connected", appId: "bot-1" });
+    expect(secrets.get("wecom-bot-id")).toBe("bot-1");
+    expect(secrets.get("wecom-bot-secret")).toBe("secret-1");
+  } finally {
+    await im.dispose();
+  }
+});
+
+it.each(["opening", "saving", "stale without abort", "both leases revoked", "account changed", "replaced"])(
+  "rolls back a WeCom replacement interrupted while %s",
+  async (phase) => {
+    const { host, secrets } = createHost();
+    const previous = new AbortController();
+    const candidate = new AbortController();
+    const replacement = new AbortController();
+    const revoked = new Error("candidate revoked");
+    const clients: FakeClient[] = [];
+    let account = "original";
+    let stale = false;
+    host.accountScope = {
+      capture: () => account,
+      isCurrent: token => token === account,
+      run: (_token, operation) => operation(),
+    };
+    const write = host.secrets.write;
+    host.secrets.write = (name, value) => {
+      if (value === "bot-2" && phase === "stale without abort") {
+        stale = true;
+        return write(name, value);
+      }
+      if (value !== "secret-2") return write(name, value);
+      if (phase === "account changed") {
+        account = "replacement";
+        secrets.set("wecom-bot-id", "other-bot");
+        secrets.set("wecom-bot-secret", "other-secret");
+      }
+      if (phase === "both leases revoked") previous.abort();
+      candidate.abort(revoked);
+      return false;
+    };
+    const im = new WecomIM(host, {
+      clientFactory: ({ botId }) => {
+        const client = new FakeClient();
+        if (botId === "bot-2" && (phase === "opening" || phase === "replaced")) {
+          client.connect = () => {
+            client.isConnected = true;
+            if (phase === "opening") candidate.abort(revoked);
+            return client;
+          };
+        }
+        clients.push(client);
+        return client as never;
+      },
+      captureOwnership(botId) {
+        const { signal } = botId === "bot-1" ? previous : botId === "bot-2" ? candidate : replacement;
+        return { signal, assertCurrent: () => {
+          if (botId === "bot-2" && stale) throw revoked;
+          signal.throwIfAborted();
+        } };
+      },
+    });
+    try {
+      await im.init();
+      const saving = im.setConfig({ botId: "bot-2", secret: "secret-2" });
+      const rejected = expect(saving).rejects.toThrow(
+        phase === "opening" || phase === "replaced" ? "WECOM_OWNERSHIP_CHANGED" : revoked.message,
+      );
+      if (phase === "replaced") {
+        await im.setConfig({ botId: "bot-3", secret: "secret-3" });
+        candidate.abort(revoked);
+      }
+      await rejected;
+      const restorePrevious = phase !== "both leases revoked" && phase !== "account changed";
+      expect(clients.map(client => client.isConnected)).toEqual(restorePrevious ? [false, false, true] : [false, false]);
+      const expectedBot = phase === "replaced" ? "bot-3" : "bot-1";
+      expect(im.getStatus()).toEqual(restorePrevious ? { kind: "connected", appId: expectedBot } : { kind: "idle" });
+      expect(secrets.get("wecom-bot-id")).toBe(phase === "account changed" ? "other-bot" : expectedBot);
+      const expectedSecret = phase === "replaced" ? "secret-3" : "secret-1";
+      expect(secrets.get("wecom-bot-secret")).toBe(phase === "account changed" ? "other-secret" : expectedSecret);
+    } finally {
+      await im.dispose();
+    }
+  },
+);
 
 function message(args: {
   id: string;
@@ -722,6 +888,40 @@ describe("WecomIM routing and ownership", () => {
       kind: "error",
       reason: "invalid credentials",
     });
+  });
+
+  it.each(["init", "reconnect"] as const)("returns to idle when %s throws after its lease becomes stale without aborting", async (operation) => {
+    const { host, ipcHandlers } = createHost();
+    const lease = new AbortController();
+    const client = new FakeClient();
+    const disconnect = vi.spyOn(client, "disconnect");
+    let stale = false;
+    vi.spyOn(client, "connect").mockImplementation(() => {
+      client.isConnected = true;
+      stale = true;
+      throw new Error("startup failed");
+    });
+    const im = new WecomIM(host, {
+      clientFactory: () => client as never,
+      captureOwnership: () => ({
+        signal: lease.signal,
+        assertCurrent: () => { if (stale) throw new Error("lease is stale"); },
+      }),
+    });
+
+    if (operation === "init") {
+      await im.init();
+    } else {
+      im.registerIpc();
+      const reconnect = ipcHandlers.get("wecomBot:reconnect");
+      if (!reconnect) throw new Error("reconnect IPC handler not registered");
+      await reconnect(undefined);
+    }
+
+    expect(lease.signal.aborted).toBe(false);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(client.isConnected).toBe(false);
+    expect(im.getStatus()).toEqual({ kind: "idle" });
   });
 
   it("preserves the concrete authentication failure after retries are exhausted", async () => {

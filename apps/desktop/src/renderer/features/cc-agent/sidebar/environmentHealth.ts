@@ -1,5 +1,6 @@
 import {
   activeScheduleFailures,
+  readPrecheckContext,
   classifyScheduleFailureReason,
   formatSubscriptionResetTime,
   isScheduleFailureSupersededBySession,
@@ -393,6 +394,7 @@ export function buildEnvironmentHealthAlerts(
         errorMsg: run.errorMsg,
         missingPlugin: run.missingPlugin,
         prCheckDiagnosis: run.prCheckDiagnosis,
+        precheckContext: readPrecheckContext(run.precheckContext),
         reasonCategory: reason.category,
         ...(reason.resetAtMs !== undefined ? { resetAtMs: reason.resetAtMs } : {}),
       };

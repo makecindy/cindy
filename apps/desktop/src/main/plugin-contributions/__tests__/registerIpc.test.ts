@@ -12,6 +12,10 @@ const harness = vi.hoisted(() => ({
   releases: vi.fn(),
   failure: vi.fn(),
 }));
+vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => 'synthetic:1',
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (name: string, handler: (event: unknown, raw?: unknown) => Promise<unknown>) =>
@@ -63,13 +67,16 @@ describe('personal contribution IPC', () => {
   });
   it('passes only the exact instance identifier and a Host-owned manual source', async () => {
     harness.prepare.mockResolvedValue({ preparedId: 'prepared' });
+    const frame = { parent: null };
+    const sender = { mainFrame: frame, isDestroyed: () => false, on: vi.fn() };
+    const event = { sender, senderFrame: frame };
     await expect(
       harness.handlers.get('plugin-contributions:prepare')!(
-        {},
+        event,
         { instanceId: 'physical-instance' },
       ),
     ).resolves.toEqual({ preparedId: 'prepared' });
-    expect(harness.prepare).toHaveBeenCalledWith('physical-instance', 'manual', undefined);
+    expect(harness.prepare).toHaveBeenCalledWith('physical-instance', 'manual', undefined, { assertCurrent: expect.any(Function) });
     await expect(
       harness.handlers.get('plugin-contributions:prepare')!(
         {},

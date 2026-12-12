@@ -32,7 +32,6 @@ export interface ImOutboundBridge {
     threadId?: string | null;
     limit?: number;
   }): Promise<OfficialLocalGroupMessage[]>;
-  findSessionExternalKeys(sessionId: string): string[];
 }
 
 export type { OfficialImProvider, OfficialImProviderAvailability };

@@ -1442,6 +1442,103 @@ describe('a task running on a plugin engine', () => {
   });
 
   it.each([
+    {
+      configurationEnabled: 'harness' as const,
+      purpose: 'route-source' as const,
+      showsEffort: false,
+    },
+    {
+      configurationEnabled: false as const,
+      purpose: 'model-only' as const,
+      showsEffort: false,
+    },
+    {
+      configurationEnabled: true as const,
+      purpose: 'chat' as const,
+      showsEffort: true,
+    },
+  ])('gates plugin engine default effort on trigger and official panel when configurationEnabled=$configurationEnabled', async ({
+    configurationEnabled,
+    purpose,
+    showsEffort,
+  }) => {
+    const neon = engine('_root__cindy-antigravity-acp:agy', 'Antigravity', {
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      ],
+    });
+    const mergedRouteId = 'src:google-gemini:gemini-4-neon';
+    const mergedConfig = {
+      routes: [{
+        id: mergedRouteId,
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring' as const,
+        effort: 'xhigh',
+        parent: { id: 'google-gemini', name: 'Google Gemini', model: 'gemini-4-neon' },
+        candidates: [{ agentKind: 'acp' as const, providerId: neon.providerId, model: 'gemini-4-neon' }],
+      }],
+      sourceRoutes: [{
+        id: 'google-gemini',
+        name: 'Google Gemini',
+        strategy: 'expiring' as const,
+        sources: [{ agentKind: 'acp' as const, providerId: neon.providerId }],
+      }],
+    };
+    render(
+      React.createElement(ModelSelector, {
+        purpose,
+        modelId: '',
+        effort: '',
+        onModelChange: () => false,
+        onEffortChange: () => undefined,
+        configurationEnabled,
+        unifiedSelectionPolicy: 'official',
+        triggerVariant: 'field',
+        remoteAgent: undefined,
+        pluginEngines: {
+          engines: [neon],
+          active: { providerId: neon.providerId, modelId: 'gemini-4-neon' },
+          onSelect: vi.fn(),
+        },
+        modelGroups: {
+          config: mergedConfig,
+          active: { type: 'route', id: mergedRouteId },
+          onSelect: () => undefined,
+          onPickMerged: vi.fn(),
+          listMembers: true,
+        },
+      }),
+    );
+
+    const trigger = screen.getByRole('button', { name: /Gemini 4 Neon/ });
+    if (showsEffort) {
+      expect(trigger.querySelector('[data-plugin-engine-trigger-effort]')?.textContent).toBe('High');
+      expect(trigger.getAttribute('title')).toContain('high');
+    } else {
+      expect(trigger.querySelector('[data-plugin-engine-trigger-effort]')).toBeNull();
+      expect(trigger.textContent).toBe('Gemini 4 Neon');
+      expect(trigger.getAttribute('title')).not.toContain('high');
+      expect(trigger.getAttribute('aria-label')).not.toContain('high');
+    }
+
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    showAllModels();
+    const rows = within(await screen.findByRole('listbox', { name: 'Models' })).getAllByRole('option', { name: /Gemini 4 Neon/ });
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    for (const row of rows) {
+      if (showsEffort) {
+        expect(levelOf(row)).toBe('high');
+        expect(row.querySelector('[data-row-customize]')).not.toBeNull();
+      } else {
+        expect(levelOf(row)).toBeNull();
+        expect(row.querySelector('[data-row-customize]')).toBeNull();
+      }
+    }
+  });
+
+  it.each([
     ['acp', 'acp'],
     ['cc', 'cc'],
     ['codex', 'codex'],

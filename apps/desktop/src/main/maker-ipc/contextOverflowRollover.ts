@@ -21,6 +21,7 @@ import {
 import {
   assessModelSwitchContext,
   MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
+  modelSwitchPreservesContextWindow,
   shouldHandoffAfterContextAssessment,
 } from '../../shared/modelSwitchAssessment.js';
 import {
@@ -932,6 +933,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     let rehydratedColdPi = false;
     if (sessionRow.agentKind === 'pi' && !live) {
       if (sessionRow.remoteHostId) {
+        if (persistedContextTokens === 0 &&
+            !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
+          return 'unknown-context';
+        }
         const requiresRemoteRebuild = shouldHandoffAfterContextAssessment(
           assessModelSwitchContext({
             contextTokens: persistedContextTokens,
@@ -992,6 +997,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
+    if (contextTokens === 0 && !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
+      return 'unknown-context';
+    }
     const targetPressureRequiresRebuild =
       target.recheckTargetPressure === true &&
       shouldHandoffAfterContextAssessment(

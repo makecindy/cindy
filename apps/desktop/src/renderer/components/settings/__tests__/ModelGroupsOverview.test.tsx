@@ -447,7 +447,9 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
         .find((cell) => cell.getAttribute('data-model-group-node') === id);
 
       await waitFor(() => expect(routeButton()?.querySelector('[data-model-group-node-left]')?.textContent).toBe('90%'));
-      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('0%');
+      expect(accountButton(`account:${AGY}\u0000sub1`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('84%');
+      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('96%');
+      expect(accountButton(`account:${AGY}\u0000claude-only`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('0%');
 
       fireEvent.mouseEnter(routeButton()!);
       expect(accountButton(`account:${AGY}\u0000sub1`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('84%');

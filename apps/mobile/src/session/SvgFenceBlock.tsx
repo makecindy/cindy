@@ -137,6 +137,7 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
   const [backdrop, setBackdrop] = useState<SvgOriginalBackdrop>('light');
   const [size, setSize] = useState<SvgOriginalSize>('fit');
   const [copied, setCopied] = useState(false);
+  const [recoveryCount, setRecoveryCount] = useState(0);
   const info = useMemo(() => svgSourceInfo(text), [text]);
   const html = useMemo(
     () =>
@@ -186,10 +187,13 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
     <Modal visible animationType="fade" presentationStyle="fullScreen" onRequestClose={onClose} statusBarTranslucent>
       <View style={[styles.viewer, { backgroundColor: colors.surface }]} testID="message.svgOriginalViewer">
         <WebView
-          key={`${backdrop}:${size}`}
+          key={`${backdrop}:${size}:${recoveryCount}`}
           source={{ html }}
           originWhitelist={['about:*']}
           onShouldStartLoadWithRequest={(request) => request.url === 'about:blank'}
+          onRenderProcessGone={() => {
+            setRecoveryCount((value) => (value < 1 ? value + 1 : value));
+          }}
           javaScriptEnabled={false}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

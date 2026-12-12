@@ -14,6 +14,7 @@ import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { onPatch as onSessionPatch } from '@/lib/sessionsBus';
 import type { UsagePluginEngine } from '../../shared/usagePluginEngine';
+import { startVisibleInterval } from './useWindowVisible';
 
 export interface UsageHistoryModel extends UsagePluginEngine {
   modelLabel?: string;
@@ -651,10 +652,10 @@ export function useUsageHistory(opts?: {
         if (isDataOwnerPushCurrent(stamp)) onTaskMetaPatch(sessionId, patch);
       },
     );
-    const peerTimer =
+    const stopPeerPolling =
       request.device === 'local'
         ? null
-        : setInterval(() => void load(scopedKey), PEER_REFRESH_INTERVAL_MS);
+        : startVisibleInterval(() => void load(scopedKey), PEER_REFRESH_INTERVAL_MS);
 
     return () => {
       activeScope.listeners.delete(setScopedHistory);
@@ -667,7 +668,7 @@ export function useUsageHistory(opts?: {
       offSpend();
       offTokens();
       offPricing();
-      if (peerTimer) clearInterval(peerTimer);
+      stopPeerPolling?.();
     };
   }, [paused, scopedKey, generation]);
 

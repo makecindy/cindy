@@ -3900,6 +3900,24 @@ describe('OrcaTeamService superseded worker failure notices', () => {
     expect(getWorker().status).toBe('done');
   });
 
+  it('preserves error status during archiveWorker only when preserveErrorStatus is set', async () => {
+    const { deps, service, setWorker, getWorker } = createDeps();
+    setWorker(createWorker({ status: 'error' }));
+
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('error');
+    expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
+
+    setWorker(createWorker({ status: 'idle' }));
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('done');
+    expect(deps.updateWorkerStatus).toHaveBeenCalledWith('worker-1', 'done');
+  });
+
   it('hands the stale failure notice back in the receipt when the lead re-dispatches an errored worker', async () => {
     const queue = leadQueue([leadQueueItem('stale-failure', 'worker-session-1', failureText)]);
     const { service, setWorker } = createDeps({

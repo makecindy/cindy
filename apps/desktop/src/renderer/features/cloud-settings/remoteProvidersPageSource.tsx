@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { storedCustomProviderId, type ProviderView } from '@cindy/model-providers';
@@ -30,7 +31,10 @@ import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { RUN_LOCATION_LOCAL } from '@/lib/providerRunLocation';
 import type { CodexLoginOutcome } from '@/hooks/useCodexAuth';
 import type { ByokStatus, ModelAccessStatus } from '../../../shared/modelAccess';
-import { MODEL_GROUPS_DEFAULTS } from '../../../shared/modelGroups';
+import {
+  MODEL_GROUPS_DEFAULTS,
+  type ModelGroupResolveRequest,
+} from '../../../shared/modelGroups';
 import type { ManagementItem, ManagementResult } from '../../../shared/settingsManagement';
 import type { CustomProviderUpdateResult } from '../../../shared/customProviderUpdate';
 import {
@@ -44,6 +48,8 @@ import { isForeground } from './foreground';
 import { CloudLoginPrompt, type useCloudProviderSetup } from './cloudProviderSetup';
 import { CloudXdQuota } from './CloudXdQuota';
 import type { useCloudAuthorization } from './useCloudAuthorization';
+import type { RemoteModelGroupsStore } from './remoteModelGroupsStore';
+import { onSubscriptionAccountsChangedOnDevice, readSubscriptionPoolOnDevice, resolveOnDevice } from './remoteDeviceCalls';
 
 type Catalog = ReturnType<typeof useCloudProviderCatalog>;
 type Auth = ReturnType<typeof useCloudAuthorization>;
@@ -89,10 +95,12 @@ const FEATURE_OPS: Partial<Record<ProvidersPageFeature, readonly CloudProviderSe
 export function remoteProvidersPageCan(
   supportedOps: readonly string[],
   shareActions: readonly string[] = [],
+  smartRouting = false,
 ) {
   const supported = new Set(supportedOps);
   return (feature: ProvidersPageFeature): boolean => {
     if (feature === 'shareJoin') return shareActions.includes('join');
+    if (feature === 'smartRouting') return smartRouting;
     const ops = FEATURE_OPS[feature];
     return ops !== undefined && ops.every((op) => supported.has(op));
   };
@@ -144,6 +152,7 @@ export interface RemoteProvidersData {
   setXdStatus: (status: ModelAccessStatus) => void;
   loginFor: string | null;
   setLoginFor: (providerId: string | null) => void;
+  modelGroups: RemoteModelGroupsStore;
 }
 
 const RemoteProvidersContext = createContext<RemoteProvidersData | null>(null);
@@ -231,6 +240,36 @@ const NO_MODEL_GROUPS: Result<'useModelGroups'> = {
   loaded: true,
   loadFailed: false,
 };
+
+export function useRemoteModelGroups(enabled = true, options: { includeHidden?: boolean } = {}): Result<'useModelGroups'> {
+  const { modelGroups } = useRemote();
+  const snapshot = useSyncExternalStore(modelGroups.subscribe, modelGroups.snapshot, modelGroups.snapshot);
+  if (!enabled) return NO_MODEL_GROUPS;
+  return {
+    config: options.includeHidden ? snapshot.config : snapshot.visible,
+    loaded: snapshot.status !== 'loading',
+    loadFailed: snapshot.status === 'unavailable' || snapshot.status === 'unreadable',
+  };
+}
+
+export function useRemoteReceivedShares(): ReceivedSnapshot {
+  return useRemote().shares;
+}
+
+export function useRemoteProvidersDeviceId(): string {
+  return useRemote().deviceId;
+}
+
+function deviceSubscriptionAccounts(deviceId: string): ProvidersPageApi['subscriptionAccounts'] {
+  return refusing<ProvidersPageApi['subscriptionAccounts']>({
+    command: async (request: { action: string; providerId?: string }) => {
+      if (request.action !== 'read' || !request.providerId) return unsupported();
+      return readSubscriptionPoolOnDevice(deviceId, request.providerId);
+    },
+    onChanged: (listener: (event: { providerId: string }) => void) =>
+      onSubscriptionAccountsChangedOnDevice(deviceId, listener) ?? noop,
+  });
+}
 const NOTHING_RESHARED: Result<'useProviderSharePendingReshares'> = [];
 const NO_ENGINES: Result<'usePluginEngines'> = [];
 const NO_REMOTE_ENGINES: Result<'useOwnRemotePluginEngines'> = [];
@@ -376,7 +415,7 @@ function useRemoteSubscriptionCard(provider: ProviderView | undefined) {
   return useDeviceProviderSubscriptionCard(provider, deviceId);
 }
 
-function useRemoteProviderRows(): Result<'useProviders'> {
+export function useRemoteProviderRows(): Result<'useProviders'> {
   const { catalog } = useRemote();
   const { status, providers, providerOrder, ownerGeneration, reload } = catalog;
   return useMemo(
@@ -430,7 +469,7 @@ const remoteHooks: ProvidersPageHooks = {
   useCodexAuth: useRemoteCodexAuth,
   useApiKey: useRemoteApiKey,
   useModelAccessStatus: () => useRemote().xdStatus,
-  useModelGroups: () => NO_MODEL_GROUPS,
+  useModelGroups: useRemoteModelGroups,
   useProviderBorrow: useNoBorrow,
   useLocalProviderGroupsState: () => NO_GROUPS,
   usePluginEngines: () => NO_ENGINES,
@@ -668,8 +707,10 @@ function remoteApi(latest: { current: RemoteProvidersData }): ProvidersPageSourc
       retry: () => xd('retry'),
       rotate: () => xd('rotate'),
     }),
-    modelGroups: refusing(),
-    subscriptionAccounts: refusing(),
+    modelGroups: refusing<ProvidersPageApi['modelGroups']>({
+      resolve: (request: ModelGroupResolveRequest) => resolveOnDevice(latest.current.deviceId, request),
+    }),
+    subscriptionAccounts: deviceSubscriptionAccounts(latest.current.deviceId),
     providerGroup: refusing(),
     builtinApiKeyStore: async (providerId: string, apiKey: string) => {
       await setupOf(latest.current).builtinApiKeyStore(providerId, apiKey);
@@ -807,6 +848,8 @@ export function useRemoteProvidersPageSource({
   catalog,
   auth,
   setup,
+  modelGroups,
+  smartRouting,
 }: {
   deviceId: string;
   deviceName: string;
@@ -815,6 +858,8 @@ export function useRemoteProvidersPageSource({
   catalog: Catalog;
   auth: Auth;
   setup: Setup;
+  modelGroups: RemoteModelGroupsStore;
+  smartRouting: boolean;
 }) {
   const { shares, reload: reloadShares } = useRemoteShares(catalog, deviceId);
   const [xdStatus, setXdStatus] = useRemoteXdStatus(catalog, deviceId);
@@ -833,8 +878,9 @@ export function useRemoteProvidersPageSource({
       setXdStatus,
       loginFor,
       setLoginFor,
+      modelGroups,
     }),
-    [deviceId, online, active, catalog, shares, reloadShares, auth, setup, xdStatus, setXdStatus, loginFor],
+    [deviceId, online, active, catalog, shares, reloadShares, auth, setup, xdStatus, setXdStatus, loginFor, modelGroups],
   );
   const latest = useRef(data);
   latest.current = data;
@@ -848,10 +894,11 @@ export function useRemoteProvidersPageSource({
       can: remoteProvidersPageCan(
         supportedKey ? supportedKey.split(',') : [],
         shareKey ? shareKey.split(',') : [],
+        smartRouting,
       ),
       DeviceCredit: RemoteDeviceCredit,
     }),
-    [deviceId, deviceName, supportedKey, shareKey],
+    [deviceId, deviceName, supportedKey, shareKey, smartRouting],
   );
   const modelSettings = useMemo(
     () => remoteModelSettings(catalog.source, supportedKey.split(',')),

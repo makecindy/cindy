@@ -326,6 +326,37 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
     expect(await store.list()).toHaveLength(1);
   });
 
+  it('keeps media referenced by a malformed live draft while protection is incomplete', async () => {
+    const { createComposerDraftStore } = await import('../../maker-host/composerDraftsCore.js');
+    const referenced = await seedBlob('malformed-draft', { aged: true });
+    const draftsFile = path.join(tmpUserData, 'owners', 'draft-owner', 'composer-drafts.json');
+    fs.mkdirSync(path.dirname(draftsFile), { recursive: true });
+    const store = createComposerDraftStore({
+      resolveOwnerScope: () => 'draft-owner',
+      resolveProfileRoot: () => tmpUserData,
+      resolveFilePath: () => draftsFile,
+    });
+    await store.mutate({
+      op: 'addAttachment', sessionKey: 'draft-session',
+      attachment: { id: 'att', name: 'photo.png', mimeType: 'image/png', size: referenced.bytes, ext: referenced.ext, category: 'image', mediaUrl: referenced.url },
+    }, { caller: 'local' });
+    const persisted = JSON.parse(fs.readFileSync(draftsFile, 'utf8'));
+    persisted.drafts['draft-session'].revision = 'invalid';
+    fs.writeFileSync(draftsFile, JSON.stringify(persisted));
+
+    try {
+      const result = await makeHandlers({ getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync() }).cleanup({
+        draftUrls: [], zeroRefHashes: [referenced.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+      });
+
+      expect(result.protectionComplete).toBe(false);
+      expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(referenced.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(path.dirname(draftsFile), { recursive: true, force: true });
+    }
+  });
+
   it('零引用/缓存逐出/死目录/tmp 一次执行,汇总释放量', async () => {
     const doomed = await seedBlob('clean-doomed', { aged: true });
     const cacheBlob = await seedBlob('clean-cache', { isCache: true });

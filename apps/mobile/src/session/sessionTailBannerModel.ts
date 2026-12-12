@@ -1,4 +1,5 @@
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { readModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   APP_EXIT_INTERRUPTED_REASON,
@@ -73,8 +74,9 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
   const tail = findErrorTailMessage(input.messages);
   if (tail && !input.hiddenErrorClientIds.has(tail.clientId)) {
     const errorProviderId = tail.providerId ?? input.session?.providerId ?? null;
+    const isSafetyRefusal = isProviderSafetyRefusalError(tail.text, tail.reason ?? undefined);
     const nonRetryableGuidance = describeNonRetryableAgentError(tail.text, tail.reason);
-    const retryable = nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text);
+    const retryable = !isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text);
     const agentErrorGuidance = localizeAgentError(
       tail.reason,
       tail.toolLoop,

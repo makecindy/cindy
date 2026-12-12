@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { emitPatch } from '@/lib/sessionsBus';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 import { useUsageHistory } from '../useUsageHistory';
 
@@ -73,6 +74,64 @@ describe('useUsageHistory peer refresh', () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(callsFor('all')).toBe(2);
+  });
+
+  it('pauses peer polling while hidden and catches up only when the interval elapsed', async () => {
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    let emitHidden: ((hidden: boolean) => void) | undefined;
+    Object.assign(window.electronAPI, {
+      onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+        emitHidden = cb;
+        return () => {
+          emitHidden = undefined;
+        };
+      },
+    });
+    const disposeGate = installHiddenAnimationGate();
+    try {
+      const view = renderHook(() => useUsageHistory({ userId: 'peer-refresh-hidden', device: 'all' }));
+      await act(async () => {});
+      expect(callsFor('all')).toBe(1);
+
+      await act(async () => {
+        setVisibility('hidden');
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(callsFor('all')).toBe(1);
+
+      await act(async () => {
+        setVisibility('visible');
+      });
+      expect(callsFor('all')).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40_000);
+      });
+      expect(callsFor('all')).toBe(2);
+
+      await act(async () => {
+        emitHidden?.(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(callsFor('all')).toBe(2);
+
+      await act(async () => {
+        emitHidden?.(false);
+      });
+      expect(callsFor('all')).toBe(3);
+
+      view.unmount();
+    } finally {
+      disposeGate();
+      setVisibility('visible');
+    }
   });
 
   it('does not poll the local-only scope', async () => {
