@@ -1042,7 +1042,7 @@ import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
 import { hasCodexOAuthLoginReadOnly } from '../maker-host/codex-oauth-readiness.js';
 import { getEffectiveAuxiliaryModelLabel } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { isKnownEmbeddingModel } from '@cindy/embedding-client';
-import { resolveOneshotCatalogModel } from '../utility-model/textOneshotPinOptions.js';
+import { resolveOneshotCatalogModel, resolveOneshotSessionRoute } from '../utility-model/textOneshotPinOptions.js';
 import { hasOneshotProviderCredential } from '../utility-model/oneshotProviderUsability.js';
 import { readGhostCindyInflightLimit, relocateGhostCindyPrefs } from './cindyPrefsStore.js';
 import { createGhostComposerListHandler, withGhostComposerHostRead, type GhostComposerHostRead } from './ghostComposerIpc.js';
@@ -6823,6 +6823,19 @@ export function getGhostCindySlot(): GhostCindySlot {
           hasOneshotProviderCredential,
         ),
       getPendingCallSignal: (ghostId, callId) => getGhostPipeDispatcher().getPendingCallSignal(ghostId, callId),
+      getPendingCallSessionId: (ghostId, callId) =>
+        getGhostPipeDispatcher().pendingCallSessionIdFor(ghostId, callId),
+      resolveIdleSurfaceSessionId: () => getFocusedGhostSessionId(),
+      resolveSessionOneshotModel: async (sessionId) => {
+        const row = await getSessionRowSnapshot(sessionId);
+        if (!row || row.agentDeviceId || row.remoteHostId) return null;
+        return resolveOneshotSessionRoute(
+          getActiveCatalog(),
+          readModelDisableOverrides(),
+          { providerId: row.providerId, agentKind: row.agentKind, model: row.model },
+          hasOneshotProviderCredential,
+        );
+      },
       holdPipeCall: (ghostId, callId, budgetMs) =>
         getGhostPipeDispatcher().holdCall(ghostId, callId, budgetMs),
       releasePipeCall: (ghostId, callId) => getGhostPipeDispatcher().releaseCall(ghostId, callId),

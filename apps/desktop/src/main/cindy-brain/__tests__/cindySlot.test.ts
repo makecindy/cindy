@@ -1973,6 +1973,260 @@ describe('快问快答(oneshot_text)', () => {
     expect(model).toHaveBeenCalledOnce();
   });
 
+  it('useSessionModel 校验非法参数，且用户在插件详情页显式选模时绝不被静默覆盖', async () => {
+    const model = vi.fn(async () => ({ ok: true as const, text: '用户钉档生效', model: 'openai/gpt-5.5' }));
+    const resolveSessionOneshotModel = vi.fn(async () => ({
+      providerId: 'xd',
+      agentKind: 'claude-code' as const,
+      model: 'claude-opus-4-6',
+    }));
+    const ghost = fakeGhost({ model: { text: ['oneshot'] } });
+    ghost.manifest.taskView = { html: 'task.html', title: '润色' };
+    const { slot } = withText({
+      getGhost: () => ghost,
+      oneshotText: model,
+      getOneshotModelSelection: () => ({ providerId: 'openai', agentKind: 'codex', model: 'gpt-5.5' }),
+      resolveIdleSurfaceSessionId: () => 'sess-idle-1',
+      resolveSessionOneshotModel,
+    });
+
+    expect(
+      await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: 'yes' }),
+    ).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+
+    const res = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true });
+    expect(res).toEqual({
+      ok: true,
+      text: '用户钉档生效',
+      model: 'openai/gpt-5.5',
+      usedSessionModel: false,
+    });
+    expect(resolveSessionOneshotModel).not.toHaveBeenCalled();
+    expect(model).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: { kind: 'catalog', providerId: 'openai', agentKind: 'codex', model: 'gpt-5.5' },
+      }),
+    );
+  });
+
+  it('useSessionModel 在主对话空闲的侧边栏/任务页直接触发时绑定宿主核实会话，并在不可路由时明确区分回落', async () => {
+    const model = vi.fn(async ({ route }: { route?: { providerId?: string; model?: string } }) => ({
+      ok: true as const,
+      text: route ? '跟随任务模型润色' : '回落辅助链润色',
+      model: route ? `${route.providerId}/${route.model}` : 'xd/mini',
+    }));
+    let focusedSession: string | null = 'sess-idle-xd';
+    const resolveSessionOneshotModel = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'sess-idle-xd') {
+        return { providerId: 'xd', agentKind: 'claude-code' as const, model: 'claude-opus-4-6' };
+      }
+      return null;
+    });
+    const taskViewGhost = fakeGhost({ model: { text: ['oneshot'] } });
+    taskViewGhost.manifest.taskView = { html: 'task.html', title: '编辑模式' };
+    const { slot } = withText({
+      getGhost: () => taskViewGhost,
+      oneshotText: model,
+      resolveIdleSurfaceSessionId: () => focusedSession,
+      resolveSessionOneshotModel,
+    });
+
+    const followed = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true });
+    expect(followed).toEqual({
+      ok: true,
+      text: '跟随任务模型润色',
+      model: 'xd/claude-opus-4-6',
+      usedSessionModel: true,
+    });
+    expect(resolveSessionOneshotModel).toHaveBeenCalledWith('sess-idle-xd');
+    expect(model).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        route: { kind: 'catalog', providerId: 'xd', agentKind: 'claude-code', model: 'claude-opus-4-6' },
+      }),
+    );
+
+    focusedSession = 'sess-idle-anthropic-cli';
+    const fallback = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true });
+    expect(fallback).toEqual({
+      ok: true,
+      text: '回落辅助链润色',
+      model: 'xd/mini',
+      usedSessionModel: false,
+    });
+    expect(resolveSessionOneshotModel).toHaveBeenCalledWith('sess-idle-anthropic-cli');
+    expect(model).toHaveBeenLastCalledWith(expect.objectContaining({ route: undefined }));
+
+    taskViewGhost.manifest.cindy = { text: ['oneshot'], oneshotModel: 'gpt-5.5' };
+    const resolveOneshotModel = vi.fn(() => ({ providerId: 'openai', agentKind: 'codex' as const, model: 'gpt-5.5' }));
+    const { slot: slotWithDeclared } = withText({
+      getGhost: () => taskViewGhost,
+      oneshotText: model,
+      resolveOneshotModel,
+      resolveIdleSurfaceSessionId: () => 'sess-idle-anthropic-cli',
+      resolveSessionOneshotModel,
+    });
+    const fallbackToDeclared = await slotWithDeclared.handleModelRequest('art', { ...ONESHOT, useSessionModel: true });
+    expect(fallbackToDeclared).toEqual({
+      ok: true,
+      text: '跟随任务模型润色',
+      model: 'openai/gpt-5.5',
+      usedSessionModel: false,
+    });
+    expect(resolveOneshotModel).toHaveBeenCalledWith('gpt-5.5');
+    taskViewGhost.manifest.cindy = { text: ['oneshot'] };
+
+    resolveSessionOneshotModel.mockClear();
+    const legacy = await slot.handleModelRequest('art', ONESHOT);
+    expect(legacy).toEqual({ ok: true, text: '回落辅助链润色', model: 'xd/mini' });
+    expect('usedSessionModel' in legacy).toBe(false);
+    expect(resolveSessionOneshotModel).not.toHaveBeenCalled();
+  });
+
+  it('useSessionModel 对传 callId 的调用严格按宿主核实调用会话绑定，且无 UI 面的后台插件无 callId 时不可借用焦点任务', async () => {
+    const model = vi.fn(async () => ({ ok: true as const, text: 'ok', model: 'openai/gpt-5.5' }));
+    const ghost = fakeGhost({ model: { text: ['oneshot'] } });
+    const dispatcher = new GhostPipeDispatcher({
+      getGhost: () => ghost,
+      runtimeStateOf: () => 'running',
+      spawn: async () => ({ ok: true }),
+      sendToGhost: () => true,
+    });
+    const resolveSessionOneshotModel = vi.fn(async (sessionId: string) =>
+      sessionId === 'sess-call-9'
+        ? { providerId: 'openai', agentKind: 'codex' as const, model: 'gpt-5.5' }
+        : null,
+    );
+    const resolveIdleSurfaceSessionId = vi.fn(() => 'sess-focused-other');
+    const { slot } = withText({
+      getGhost: () => ghost,
+      oneshotText: model,
+      getPendingCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
+      getPendingCallSessionId: (id, callId) => dispatcher.pendingCallSessionIdFor(id, callId),
+      resolveIdleSurfaceSessionId,
+      resolveSessionOneshotModel,
+    });
+
+    const pendingCall = dispatcher.callGhostTool({
+      ghostId: 'art',
+      tool: 'gen_image',
+      args: {},
+      callId: 'call-9',
+      sessionId: 'sess-call-9',
+    });
+    const byCall = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true, callId: 'call-9' });
+    expect(byCall).toMatchObject({ ok: true, usedSessionModel: true });
+    expect(resolveSessionOneshotModel).toHaveBeenCalledWith('sess-call-9');
+    expect(resolveIdleSurfaceSessionId).not.toHaveBeenCalled();
+    dispatcher.handleToolResult('art', { type: 'tool-result', callId: 'call-9', ok: true, result: {} });
+    await pendingCall;
+
+    resolveSessionOneshotModel.mockClear();
+    const mcpAppCall = dispatcher.callGhostTool({
+      ghostId: 'art',
+      tool: 'gen_image',
+      args: {},
+      callId: 'call-mcp-app',
+    });
+    const bySource = await slot.handleModelRequest(
+      'art',
+      { ...ONESHOT, useSessionModel: true, callId: 'call-mcp-app' },
+      'sess-call-9',
+    );
+    expect(bySource).toMatchObject({ ok: true, usedSessionModel: true });
+    expect(resolveSessionOneshotModel).toHaveBeenCalledWith('sess-call-9');
+    dispatcher.handleToolResult('art', { type: 'tool-result', callId: 'call-mcp-app', ok: true, result: {} });
+    await mcpAppCall;
+
+    resolveSessionOneshotModel.mockClear();
+    const globalCall = dispatcher.callGhostTool({
+      ghostId: 'art',
+      tool: 'gen_image',
+      args: {},
+      callId: 'call-global',
+    });
+    const byGlobal = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true, callId: 'call-global' });
+    expect(byGlobal).toMatchObject({ ok: true, usedSessionModel: false });
+    expect(resolveSessionOneshotModel).not.toHaveBeenCalled();
+    expect(resolveIdleSurfaceSessionId).not.toHaveBeenCalled();
+    dispatcher.handleToolResult('art', { type: 'tool-result', callId: 'call-global', ok: true, result: {} });
+    await globalCall;
+
+    const headless = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true });
+    expect(headless).toMatchObject({ ok: true, usedSessionModel: false });
+    expect(resolveIdleSurfaceSessionId).not.toHaveBeenCalled();
+    expect(resolveSessionOneshotModel).not.toHaveBeenCalled();
+  });
+
+  it('侧边栏无 callId 请求始终跟随当前聚焦任务，不被同一插件在其它任务的后台在途调用覆盖', async () => {
+    const model = vi.fn(async ({ route }: { route?: { providerId?: string; model?: string } }) => ({
+      ok: true as const,
+      text: 'ok',
+      model: route ? `${route.providerId}/${route.model}` : 'xd/mini',
+    }));
+    const taskViewGhost = fakeGhost({ model: { text: ['oneshot'] } });
+    taskViewGhost.manifest.taskView = { html: 'task.html', title: '编辑模式' };
+    const dispatcher = new GhostPipeDispatcher({
+      getGhost: () => taskViewGhost,
+      runtimeStateOf: () => 'running',
+      spawn: async () => ({ ok: true }),
+      sendToGhost: () => true,
+    });
+    let focusedSession: string | null = 'sess-A';
+    const resolveSessionOneshotModel = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'sess-A') return { providerId: 'xd', agentKind: 'claude-code' as const, model: 'claude-opus-4-6' };
+      if (sessionId === 'sess-B') return { providerId: 'openai', agentKind: 'codex' as const, model: 'gpt-5.5' };
+      return null;
+    });
+    const { slot } = withText({
+      getGhost: () => taskViewGhost,
+      oneshotText: model,
+      getPendingCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
+      getPendingCallSessionId: (id, callId) => dispatcher.pendingCallSessionIdFor(id, callId),
+      resolveIdleSurfaceSessionId: () => focusedSession,
+      resolveSessionOneshotModel,
+    });
+
+    const bgCallB = dispatcher.callGhostTool({
+      ghostId: 'art',
+      tool: 'gen_image',
+      args: {},
+      callId: 'bg-call-B',
+      sessionId: 'sess-B',
+    });
+
+    const fromSidebarA = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true });
+    expect(fromSidebarA).toEqual({
+      ok: true,
+      text: 'ok',
+      model: 'xd/claude-opus-4-6',
+      usedSessionModel: true,
+    });
+    expect(resolveSessionOneshotModel).toHaveBeenLastCalledWith('sess-A');
+
+    resolveSessionOneshotModel.mockClear();
+    focusedSession = null;
+    const withoutFocus = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true });
+    expect(withoutFocus).toEqual({
+      ok: true,
+      text: 'ok',
+      model: 'xd/mini',
+      usedSessionModel: false,
+    });
+    expect(resolveSessionOneshotModel).not.toHaveBeenCalled();
+
+    const fromCallB = await slot.handleModelRequest('art', { ...ONESHOT, useSessionModel: true, callId: 'bg-call-B' });
+    expect(fromCallB).toEqual({
+      ok: true,
+      text: 'ok',
+      model: 'openai/gpt-5.5',
+      usedSessionModel: true,
+    });
+    expect(resolveSessionOneshotModel).toHaveBeenLastCalledWith('sess-B');
+
+    dispatcher.handleToolResult('art', { type: 'tool-result', callId: 'bg-call-B', ok: true, result: {} });
+    await bgCallB;
+  });
+
   it('未声明 text.oneshot → PERMISSION_DENIED,不触发链路', async () => {
     const oneshotText = vi.fn();
     const { slot } = makeSlot({ oneshotText });
