@@ -233,4 +233,47 @@ describe('useBrowserWebviewSlotSync', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('skips slot geometry measurement on sibling scrolls while still syncing ancestor and document scrolls', () => {
+    const entry = browserWebviewPool.acquire('tab-scroll-filter');
+    let currentTop = 90;
+    let rectCalls = 0;
+
+    const view = render(
+      <SlotHarness
+        tabId="tab-scroll-filter"
+        wrapper={entry.wrapper}
+        visible
+        slotRect={makeRect(420, currentTop, 560, 620)}
+      />,
+    );
+    const slot = view.getByTestId('slot');
+    const clipParent = view.getByTestId('clip-parent');
+    vi.spyOn(slot, 'getBoundingClientRect').mockImplementation(() => {
+      rectCalls += 1;
+      return makeRect(420, currentTop, 560, 620);
+    });
+
+    const siblingScrollContainer = document.createElement('div');
+    document.body.appendChild(siblingScrollContainer);
+    try {
+      rectCalls = 0;
+      for (let i = 0; i < 50; i += 1) {
+        siblingScrollContainer.dispatchEvent(new Event('scroll', { bubbles: false }));
+      }
+      expect(rectCalls).toBe(0);
+
+      currentTop = 140;
+      clipParent.dispatchEvent(new Event('scroll', { bubbles: false }));
+      expect(rectCalls).toBe(1);
+      expect(entry.wrapper.style.top).toBe('140px');
+
+      currentTop = 180;
+      document.dispatchEvent(new Event('scroll', { bubbles: false }));
+      expect(rectCalls).toBe(2);
+      expect(entry.wrapper.style.top).toBe('180px');
+    } finally {
+      siblingScrollContainer.remove();
+    }
+  });
 });
