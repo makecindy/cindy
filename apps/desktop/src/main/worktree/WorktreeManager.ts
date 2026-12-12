@@ -461,6 +461,19 @@ export async function revParseCommit(repoDir: string, ref: string): Promise<stri
   }
 }
 
+async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
+    throwIfCreateAborted(signal);
+    return true;
+  } catch (error) {
+    throwIfCreateAborted(signal);
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted
+      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return false;
+    throw error;
+  }
+}
+
 interface WorktreeNameReadSources {
   exec: typeof gitExec;
   entries: readonly WorktreeMeta[];
@@ -1194,6 +1207,10 @@ export interface CreateWorktreeOptions {
   onProgress?: (progress: MultiboxProgressUpdate) => void;
 }
 
+export function createWorktreeForHandoff(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
+  return createWorktree(req, { ...options, awaitFullCheckout: true });
+}
+
 export async function createWorktree(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
   options?.assertWriteAllowed?.();
   const owner = store.captureOwnerStamp();
@@ -1369,11 +1386,8 @@ async function createWorktreeInner(
       }
     }
 
-    let sourceBranch = req.sourceBranch;
-    if (options?.refreshDefaultSource && sourceBranch?.startsWith('origin/')) {
-      const localRef = `refs/heads/${sourceBranch}`;
-      if (await revParseCommit(baseRepo, localRef)) sourceBranch = localRef;
-    }
+    const sourceBranch = req.sourceBranch;
+    const resolveOriginAlias = options?.refreshDefaultSource && sourceBranch.startsWith('origin/');
 
     if (recoveryKey) {
       const existing = readAfterWait(req.sessionId, options ?? {});
@@ -1382,7 +1396,8 @@ async function createWorktreeInner(
         const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
         const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
         const sameBranch = sameKey
-          && (existing.sourceBranch === sourceBranch || existing.sourceBranch === req.sourceBranch);
+          && (existing.sourceBranch === sourceBranch
+            || (resolveOriginAlias && existing.sourceBranch === `refs/heads/${sourceBranch}`));
         const sameSparseProfile = (existing.sparseProfile ?? undefined) === (sparseProfileId ?? undefined);
         if (sameKey && sameRepo && sameBranch && sameSparseProfile && !existing.quarantinePath && (await pathExists(existing.path))) {
           if (options?.awaitFullCheckout) {
@@ -1412,11 +1427,14 @@ async function createWorktreeInner(
       }
     }
 
-    try {
-      await timed('verify source', () =>
-        gitExec(['rev-parse', '--verify', '--end-of-options', `${sourceBranch}^{commit}`], baseRepo, { signal }));
-    } catch {
-      throwIfCreateAborted(signal);
+    const checkoutSource = await timed('verify source', async () => {
+      if (!sourceBranch.startsWith('refs/') && sourceBranch !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceBranch)) {
+        const localRef = `refs/heads/${sourceBranch}`;
+        if (await verifyWorktreeSource(baseRepo, localRef, signal)) return localRef;
+      }
+      return await verifyWorktreeSource(baseRepo, sourceBranch, signal) ? sourceBranch : null;
+    });
+    if (!checkoutSource) {
       return {
         ok: false,
         error: {
@@ -1487,7 +1505,8 @@ async function createWorktreeInner(
       const branch = getBranchName(name);
       const generation = randomUUID();
       const receipt: WorktreeMeta = {
-        sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch, sourceBranch,
+        sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch,
+        sourceBranch: resolveOriginAlias ? checkoutSource : sourceBranch,
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
         ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
       };
@@ -1497,7 +1516,7 @@ async function createWorktreeInner(
           branch: {
             baseRepo, branch,
             preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
-            sourceCommit: await revParseCommit(baseRepo, sourceBranch),
+            sourceCommit: await revParseCommit(baseRepo, checkoutSource),
           },
         };
         await store.set(req.sessionId, { ...receipt, backgroundCheckoutPending: true }, undefined, {
@@ -1524,7 +1543,7 @@ async function createWorktreeInner(
               baseRepo,
               branch,
               preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
-              sourceCommit: await revParseCommit(baseRepo, sourceBranch),
+              sourceCommit: await revParseCommit(baseRepo, checkoutSource),
             }
           : undefined);
       const createGitOpts = signal ? { signal } : undefined;
@@ -1549,7 +1568,7 @@ async function createWorktreeInner(
           };
           const added = await timed('git multibox add', () =>
             withMultiboxHeavyOpQueue(
-              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, multiboxGitOpts),
+              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, checkoutSource), baseRepo, multiboxGitOpts),
               {
                 baseRepo,
                 signal,
@@ -1580,7 +1599,7 @@ async function createWorktreeInner(
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
       } else {
-        const addArgs = buildWorktreeAddArgs(branch, worktreePath, sourceBranch);
+        const addArgs = buildWorktreeAddArgs(branch, worktreePath, checkoutSource);
         try {
           await timed('git worktree add', () => gitExec(addArgs, baseRepo, createGitOpts));
         } catch (err) {
