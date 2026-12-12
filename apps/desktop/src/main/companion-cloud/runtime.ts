@@ -214,6 +214,7 @@ export function startCompanionCloud(input: {
     read: (botId: string) => CompanionCloudSyncSetting;
     set: (botId: string, setting: CompanionCloudSyncSetting) => void;
     offIds: () => string[];
+    settling?: () => Promise<void> | undefined;
   };
   mirrorIntervalMs?: number;
   initialKick?: boolean;
@@ -226,7 +227,18 @@ export function startCompanionCloud(input: {
   });
   const roomName = (botId: string) => input.bots().find(bot => bot.botId === botId)?.name ?? '';
   const store = input.store ? createCompanionStore(input.api, input.store) : undefined;
+  function waitCloudSyncSettled(): Promise<void> | undefined {
+    if (!input.cloudSync?.settling?.()) return undefined;
+    return (async () => {
+      for (let pending = input.cloudSync?.settling?.(); pending; ) {
+        await pending;
+        const next = input.cloudSync?.settling?.();
+        pending = next && next !== pending ? next : undefined;
+      }
+    })();
+  }
   const uploader = createCompanionUploader({ api: input.api, state, log: input.log, store,
+    ...(input.cloudSync?.settling ? { settle: waitCloudSyncSettled } : {}),
     canUpload: (botId, actorId) => {
       const runnable = input.bots().some(bot => bot.botId === botId && bot.actorId === actorId);
       return live() && runnable
@@ -234,6 +246,8 @@ export function startCompanionCloud(input: {
     },
     readValues: async (botId, actorId, assertCurrent) => {
       const localValues = await input.host.readValues(botId);
+      const waiting = waitCloudSyncSettled();
+      if (waiting) await waiting;
       assertCurrent();
       const entry = state.bot(botId);
       const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
@@ -242,10 +256,17 @@ export function startCompanionCloud(input: {
         known: sha256 => state.bot(botId)?.skillFileMedia?.[sha256],
         gaps: state.bot(botId)?.skillFileGaps ?? {},
         ...(input.media ? { upload: async file => {
+          const beforeRoom = waitCloudSyncSettled();
+          if (beforeRoom) await beforeRoom;
+          assertCurrent();
           const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
+          const beforeUpload = waitCloudSyncSettled();
+          if (beforeUpload) await beforeUpload;
           assertCurrent();
           const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
             mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
+          const afterUpload = waitCloudSyncSettled();
+          if (afterUpload) await afterUpload;
           assertCurrent();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
@@ -378,7 +399,16 @@ export function startCompanionCloud(input: {
     };
   }
 
+  const botRunnable = (botId: string, actorId: string) =>
+    live() && input.bots().some(next => next.botId === botId && next.actorId === actorId) && !uploadsBlocked(botId);
+  const settledRunnable = (botId: string, actorId: string): boolean | Promise<boolean> => {
+    const waiting = waitCloudSyncSettled();
+    return waiting ? waiting.then(() => botRunnable(botId, actorId)) : botRunnable(botId, actorId);
+  };
   const uploads = loop(async only => {
+    const waiting = waitCloudSyncSettled();
+    if (waiting) await waiting;
+    if (!live()) return;
     if (await uploader.syncAll(pick(only))) uploads.kick();
     for (const bot of pick(only)) {
       const entry = state.bot(bot.botId), restored = entry?.profileCorrection?.restored;
@@ -390,6 +420,9 @@ export function startCompanionCloud(input: {
     }
   }, input.uploadIntervalMs ?? 60_000, 15_000);
   const mirrors = loop(async only => {
+    const waiting = waitCloudSyncSettled();
+    if (waiting) await waiting;
+    if (!live()) return;
     for (const bot of pick(only)) {
       if (!live()) return;
       try {
@@ -398,7 +431,9 @@ export function startCompanionCloud(input: {
           const sessionId = await input.host.canonicalSession(bot.botId);
           if (sessionId) await rebuildPending({ state, host: input.host.materializer, botId: bot.botId, actorId: bot.actorId, sessionId, fence });
         }
-        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name);
+        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name, {
+          allowed: () => settledRunnable(bot.botId, bot.actorId),
+        });
       } catch (error) {
         if (input.backgroundIdentity?.isDeferred(error)) return;
         input.log?.warn('Companion conversation mirror will retry', { actorId: bot.actorId, code: errorCode(error) });
@@ -765,10 +800,15 @@ export function startCompanionCloud(input: {
   class MissingRunnableCopy extends Error {}
 
   async function flush(botId: string, options: { preferencesOnly?: boolean; validateValues?: (values: CompanionPreferenceValue[]) => void } = {}) {
+    const waiting = waitCloudSyncSettled();
+    if (waiting) await waiting;
     const bot = pick(null).find(candidate => candidate.botId === botId);
     if (!bot) throw new MissingRunnableCopy('NOT_HOME');
     options.validateValues?.(await input.host.readValues(botId, 'skills'));
-    await mirror.syncBot(bot.botId, bot.actorId, bot.name, { drain: true });
+    await mirror.syncBot(bot.botId, bot.actorId, bot.name, {
+      drain: true,
+      allowed: () => settledRunnable(bot.botId, bot.actorId),
+    });
     await input.syncProfile?.(bot.botId);
     for (let pass = 0; ; pass += 1) {
       if (await uploader.syncBot(bot.botId, bot.actorId, Number.POSITIVE_INFINITY, { requireAll: true, ...options }) === 0) break;

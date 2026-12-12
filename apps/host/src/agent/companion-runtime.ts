@@ -4,6 +4,7 @@ import type WebSocket from 'ws';
 import { createCompanionTranscriptCache, readAllRoomMessages } from '../../../desktop/src/main/companion-cloud/room.js';
 import { companionCloudView } from '../../../desktop/src/main/companion-cloud/view.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
+import type { CompanionCloudSyncSetting } from '../../../desktop/src/shared/companionCloudSync.js';
 import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import {
   companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
@@ -120,6 +121,12 @@ export function startHostCompanionRuntime(ports: {
   let registry: Registry | null = null;
   let runtime: CompanionCloudRuntime | null = null;
   let profiles: Profiles = [];
+  let cloudSync = new Map<string, CompanionCloudSyncSetting>();
+  let cloudSyncUnreadable = false;
+  let cloudSyncSettling: Promise<void> | undefined;
+  let cloudSyncReads = 0;
+  let cloudSyncReadApplied = 0;
+  let cloudSyncWrites = 0;
   let socket: WebSocket | null = null;
   let lastToken: string | null = null;
   let connecting = false;
@@ -297,13 +304,67 @@ export function startHostCompanionRuntime(ports: {
   function canRun(botId: string) {
     const actor = registry?.actors.get(botId);
     return current() && !identityBlocked && registryFresh() && !removing.has(botId)
-      && !!actor && !!runtime?.installConfirmed(botId) && !runtime.isShadowed(botId);
+      && !!actor && !!runtime?.installConfirmed(botId) && !runtime.isShadowed(botId) && !runtime.isLocalOnly(botId)
+      && !cloudSyncUnreadable && !cloudSyncSettling;
+  }
+
+  function readLocalCloudSync(signal: AbortSignal) {
+    cloudSyncReads += 1;
+    const read = applyLocalCloudSync(cloudSyncReads, signal);
+    const settling = read.catch(() => undefined);
+    cloudSyncSettling = settling;
+    void settling.finally(() => {
+      if (cloudSyncSettling === settling) cloudSyncSettling = undefined;
+    });
+    return read;
+  }
+
+  async function applyLocalCloudSync(read: number, signal: AbortSignal) {
+    const writes = cloudSyncWrites;
+    try {
+      const loaded = await raceWithAbort(Promise.resolve()
+        .then(() => ports.host.readCloudSync?.() ?? new Map<string, CompanionCloudSyncSetting>()), signal);
+      if (read <= cloudSyncReadApplied) return;
+      cloudSyncReadApplied = read;
+      if (cloudSyncWrites === writes) cloudSync = loaded;
+      cloudSyncUnreadable = false;
+    } catch (error) {
+      const reason: unknown = signal.reason;
+      if (read > cloudSyncReadApplied
+        && (!signal.aborted || (reason instanceof Error && reason.message === 'COMPANION_REFRESH_TIMEOUT'))) {
+        cloudSyncReadApplied = read;
+        cloudSyncUnreadable = true;
+      }
+      throw error;
+    }
+  }
+
+  async function localCloudSyncSettled(signal: AbortSignal) {
+    for (let settling = cloudSyncSettling; settling; settling = cloudSyncSettling === settling ? undefined : cloudSyncSettling) {
+      await raceWithAbort(settling, signal);
+    }
+  }
+
+  function readRegistryUnlessDeferred(maxAgeMs: number | undefined, signal: AbortSignal) {
+    try {
+      gate.check();
+      return raceWithAbort(ports.entry.readRegistry(maxAgeMs, signal), signal);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  function localOnlyPreservingHost(): CompanionCloudHost {
+    const host: CompanionCloudHost = { ...ports.host };
+    delete host.writeCloudSync;
+    return host;
   }
 
   async function captureHome(botId: string, { refreshOnMismatch = true } = {}) {
     if (!current() || identityBlocked) return null;
     if (!registryFresh()) await refreshAndConnect();
     if (current() && !identityBlocked && !registryFresh() && refreshFlight) await refreshAndConnect();
+    if (cloudSyncSettling) await localCloudSyncSettled(shutdown.signal).catch(() => undefined);
     if (!canRun(botId)) return null;
     const version = revision;
     const actor = registry?.actors.get(botId);
@@ -322,6 +383,9 @@ export function startHostCompanionRuntime(ports: {
       return null;
     }
     if (version === revision && !registryFresh()) await refreshAndConnect();
+    if (cloudSyncSettling) await localCloudSyncSettled(shutdown.signal).catch(() => undefined);
+    if (version !== revision || !canRun(botId) || registry?.actors.get(botId)?.id !== home.actorId
+        || registry?.humanActorId !== home.humanActorId) return null;
     const assertCurrent = () => {
       try { home.assertCurrent(); }
       catch { throwIpcError('PRECONDITION_FAILED', 'Companion home changed before delivery'); }
@@ -526,7 +590,11 @@ export function startHostCompanionRuntime(ports: {
 
   async function refresh(maxAgeMs?: number): Promise<void> {
     if (!current() || identityBlocked) return;
-    if (refreshFlight) return refreshFlight;
+    if (refreshFlight) {
+      const flight = refreshFlight;
+      const localSync = readLocalCloudSync(refreshAbort?.signal ?? shutdown.signal);
+      return localSync.catch(() => undefined).then(() => flight);
+    }
     const version = revision;
     let refreshed = false;
     const attempt = new AbortController();
@@ -537,9 +605,16 @@ export function startHostCompanionRuntime(ports: {
     }, REFRESH_TIMEOUT_MS);
     timeout.unref?.();
     refreshAbort = attempt;
-    const flight = (async () => {
-      gate.check();
-      const next = await raceWithAbort(ports.entry.readRegistry(maxAgeMs, attempt.signal), attempt.signal);
+    let flight: Promise<void> | undefined;
+    flight = (async () => {
+      const localSync = readLocalCloudSync(attempt.signal);
+      void localSync.catch(() => undefined);
+      const registryRead = readRegistryUnlessDeferred(maxAgeMs, attempt.signal);
+      void registryRead.catch(() => undefined);
+      await localSync;
+      if (attempt.signal.aborted || !current() || version !== revision) return;
+      const next = await registryRead;
+      await localCloudSyncSettled(attempt.signal);
       if (attempt.signal.aborted || !next?.isFresh() || !current() || version !== revision) return;
       next.assertCurrent();
       if (registeredHuman && next.humanActorId !== registeredHuman) {
@@ -566,7 +641,7 @@ export function startHostCompanionRuntime(ports: {
       profiles = localProfiles;
       runtime ??= startCompanionCloud({
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
-        host: ports.host, endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
+        host: localOnlyPreservingHost(), endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
         onRetiredCopy: ports.removeRetired && (actor => {
           if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
             void removeRetiredCopy(actor).catch(() => undefined);
@@ -592,23 +667,49 @@ export function startHostCompanionRuntime(ports: {
           await refresh();
         },
         syncProfile: ports.syncProfile && (async botId => {
+          const settle = () => localCloudSyncSettled(shutdown.signal);
+          await settle();
           const actor = registry?.registeredActors.find(candidate => candidate.externalId === botId && candidate.kind === 'bot');
           const assertCurrent = () => {
             check();
             assertActionAccess();
             if (!actor || !canRun(botId) || actor.homeDeviceId !== ports.selfDeviceId) throw new Error('NOT_HOME');
           };
+          const guardedApi: CompanionApi = async <T>(path: string, method?: string, body?: unknown, actorId?: string) => {
+            await settle();
+            assertCurrent();
+            return api<T>(path, method, body, actorId);
+          };
           assertCurrent();
-          await ports.syncProfile!(actor!, api, assertCurrent);
+          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle);
         }),
         media,
         store: { enabled: () => registry?.companionStore === true, transfer: media.companionTransfer },
+        cloudSync: {
+          read: botId => cloudSync.get(botId) ?? { off: false },
+          set: (botId, setting) => {
+            cloudSyncWrites += 1;
+            cloudSync = new Map(cloudSync).set(botId, setting);
+          },
+          offIds: () => [...cloudSync].flatMap(([botId, setting]) => setting.off ? [botId] : []),
+          settling: () => cloudSyncSettling,
+        },
         log: ports.log,
       });
-      await raceWithAbort(runtime.reconcile(localProfiles), attempt.signal);
-      if (attempt.signal.aborted || !current() || version !== revision) return;
-      refreshed = true;
-      publish();
+      for (;;) {
+        await localCloudSyncSettled(attempt.signal);
+        if (attempt.signal.aborted || !current() || version !== revision) return;
+        const settledRead = cloudSyncReads;
+        await raceWithAbort(runtime.reconcile(localProfiles), attempt.signal);
+        if (attempt.signal.aborted || !current() || version !== revision) return;
+        refreshed = true;
+        publish();
+        if (cloudSyncReads === settledRead && !cloudSyncSettling) {
+          if (refreshAbort === attempt) refreshAbort = undefined;
+          if (refreshFlight === flight) refreshFlight = undefined;
+          break;
+        }
+      }
     })().catch(error => {
       if (current() && version === revision) {
         if (attempt.signal.aborted && error instanceof Error && error.message === 'COMPANION_REFRESH_TIMEOUT') {
@@ -788,7 +889,10 @@ export function startHostCompanionRuntime(ports: {
           if (actorChanged) {
             invalidate(); catchUp = true;
             void refresh().then(() => work.wake(hints));
-          } else if (hints.size) work.wake(hints);
+          } else if (hints.size) {
+            if (cloudSyncSettling) void localCloudSyncSettled(shutdown.signal).then(() => { if (current()) work.wake(hints); }, () => undefined);
+            else work.wake(hints);
+          }
           actorCursor = event.cursor;
           send(ws, { type: 'ack', scope: subscribe, cursor: actorCursor });
         } catch { ws.terminate(); }
