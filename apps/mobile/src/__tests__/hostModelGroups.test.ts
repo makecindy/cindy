@@ -7,6 +7,7 @@ import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
 import {
   applyHostModelGroupResult,
   stageHostSessionModelGroup,
@@ -1380,7 +1381,13 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     clearStagedSafetyRefusalModelSwitch,
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
-    remoteSessionStore: { applySessionPatch: vi.fn() },
+    sessionMetaWriteGuard: createLatestWriteGuard(),
+    sessionPendingWrites: createPendingWriteTracker(),
+    remoteSessionStore: {
+      applySessionPatch: vi.fn(),
+      noteLocalSessionMutation: vi.fn(),
+      requestReseed: vi.fn(),
+    },
   };
   const { switchSessionByModelGroup, detachSessionModelGroup } = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
 
