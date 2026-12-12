@@ -118,6 +118,8 @@ export function buildDingTalkAdapter(
     channelNoteSourceFor: (event) => imChannelNoteSourceFromEvent(event, { omitSender: true }),
     channelToolScopeFor: (event) => {
       const lane = decodeDingTalkLaneUserId(event.senderId);
+      const chatId = event.chatId?.trim() || lane?.conversationId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
       const owner = dingtalkIm.getOwnerUserId?.() || '';
       const requesterIsOwner = Boolean(owner) && (
         lane
@@ -133,7 +135,7 @@ export function buildDingTalkAdapter(
         channel: 'dingtalk',
         botId: event.contextId,
         laneUserId: event.senderId,
-        chatId: event.chatId?.trim() || lane?.conversationId || event.senderId,
+        chatId,
         chatKind: lane ? 'group' : 'direct',
         requesterIsOwner,
         companion,

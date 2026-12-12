@@ -189,6 +189,10 @@ describe('dingtalk teammate-owned connection', () => {
       channelName: 'dingtalk', senderId: 'g/conv-1', chatId: 'conv-1', contextId: 'ding-app', messageId: 'm4',
       text: 'hi', attachments: [], unsupported: [], speaker: { id: 'owner-1', name: 'Owner', isOwner: true },
     })).toMatchObject({ chatKind: 'group', requesterIsOwner: true });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: '   ', chatId: '   ', contextId: 'ding-app', messageId: 'm5',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toBeUndefined();
 
     expect(() => dmOwner?.assertCurrent?.()).not.toThrow();
     owner = 'owner-2';

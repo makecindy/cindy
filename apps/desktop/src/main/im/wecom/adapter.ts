@@ -159,6 +159,8 @@ export function buildWecomAdapter(
       } catch {
         lane = null;
       }
+      const chatId = event.chatId?.trim() || lane?.targetId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
       const isGroup = lane?.kind === 'group';
       const owner = wecomIm.getOwnerUserId?.() || '';
       const requesterIsOwner = Boolean(owner) && (
@@ -178,7 +180,7 @@ export function buildWecomAdapter(
         channel: 'wecom',
         botId: event.contextId,
         laneUserId: event.senderId,
-        chatId: event.chatId?.trim() || lane?.targetId || event.senderId,
+        chatId,
         chatKind: isGroup ? 'group' : 'direct',
         requesterIsOwner,
         companion,

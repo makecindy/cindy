@@ -181,6 +181,8 @@ export function buildTelegramAdapter(
     replyMediaScopeFor: (laneUserId) => ({ im: telegramIm, laneUserId }),
     channelToolScopeFor: (event) => {
       const lane = decodeTelegramLaneUserId(event.senderId);
+      const chatId = (lane ? lane.chatId : event.senderId)?.trim() || '';
+      if (!chatId) return undefined;
       const owner = telegramIm.getOwnerUserId?.() || '';
       const requesterIsOwner = Boolean(owner) && (
         lane
@@ -189,7 +191,6 @@ export function buildTelegramAdapter(
             ? event.speaker.isOwner === true && event.speaker.id === owner
             : event.senderId === owner
       );
-      const chatId = lane ? lane.chatId : event.senderId;
       const chatKind = lane ? 'group' : 'direct';
       const companion = isCompanion();
       const initialStatus = telegramIm.getStatus?.();

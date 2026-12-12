@@ -414,14 +414,15 @@ export function createMessageHandler(
       const fallbackRequesterIsOwner = turnPermissionPolicy?.autoReviewContext
         ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
         : event.speaker?.isOwner === true;
-      const channelToolScope: ChannelToolScope | undefined =
-        adapter.channelToolScopeFor?.(event) ??
-        (isLaneTurnScopeChannel(channel)
+      const fallbackChatId = event.chatId?.trim() || event.senderId?.trim() || '';
+      const channelToolScope: ChannelToolScope | undefined = adapter.channelToolScopeFor
+        ? adapter.channelToolScopeFor(event)
+        : isLaneTurnScopeChannel(channel) && fallbackChatId
           ? {
               channel,
               botId: event.contextId,
               laneUserId: event.senderId,
-              chatId: event.chatId?.trim() || event.senderId,
+              chatId: fallbackChatId,
               chatKind: channelNoteSource?.chatKind ?? (event.speaker ? 'group' : 'direct'),
               requesterIsOwner: fallbackRequesterIsOwner,
               companion: isCompanionTurn,
@@ -435,7 +436,7 @@ export function createMessageHandler(
                 }
               },
             }
-          : undefined);
+          : undefined;
       const fallbackReplyPrefix = !adapter.prepareAgentTurnText && event.replyContext
         ? buildImReplyContextBlock(event.replyContext, event.text)
         : '';

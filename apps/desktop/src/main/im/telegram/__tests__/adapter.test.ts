@@ -312,6 +312,7 @@ describe('Telegram group history access scope', () => {
     hostOwner = '123';
     hostStatus = { kind: 'idle' };
     expect(() => hostScope?.assertCurrent?.()).toThrow('TELEGRAM_CONNECTION_CHANGED');
+    expect(personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '   ', messageId: '1', chatId: '   ', text: 'hi' } as never)).toBeUndefined();
   });
 });
 

@@ -254,6 +254,8 @@ describe('WechatIM host boundary', () => {
     { companion: true, peer: '' },
     { companion: false, peer: 'owner' },
     { companion: false, peer: 'guest' },
+    { companion: false, peer: '' },
+    { companion: false, peer: '   ' },
   ])('preserves the permission boundary: %j', async ({ companion, peer }) => {
     const { im, db } = restoredConnection(() => 0);
     let leased = false;
@@ -299,20 +301,26 @@ describe('WechatIM host boundary', () => {
       expect(input.requesterIsOwner).toBe(companion ? peer === 'owner' : undefined);
       expect(input.turnPermissionPolicy?.confirmationSurface).toBe('channel');
       expect(input.groupHistoryAccess).toMatchObject({ access: 'lane', lane: { chatId: peer, threadId: '' } });
-      expect(input.channelToolScope).toEqual({
-        channel: 'wechat',
-        botId: 'wechat-bot',
-        laneUserId: peer,
-        chatId: peer,
-        chatKind: 'direct',
-        requesterIsOwner: peer === 'owner',
-        companion,
-        assertCurrent: expect.any(Function),
-      });
-      capturedScope = input.channelToolScope;
-      expect(() => capturedScope?.assertCurrent?.()).not.toThrow();
+      if (peer.trim()) {
+        expect(input.channelToolScope).toEqual({
+          channel: 'wechat',
+          botId: 'wechat-bot',
+          laneUserId: peer,
+          chatId: peer.trim(),
+          chatKind: 'direct',
+          requesterIsOwner: peer === 'owner',
+          companion,
+          assertCurrent: expect.any(Function),
+        });
+        capturedScope = input.channelToolScope;
+        expect(() => capturedScope?.assertCurrent?.()).not.toThrow();
+      } else {
+        expect(input.channelToolScope).toBeUndefined();
+      }
     } finally { await im.dispose(); }
-    expect(() => capturedScope?.assertCurrent?.()).toThrow('WECHAT_SCOPE_CHANGED');
+    if (capturedScope) {
+      expect(() => capturedScope?.assertCurrent?.()).toThrow('WECHAT_SCOPE_CHANGED');
+    }
   });
 
   it('sends the runner’s companion-unavailable notice through the durable outbox', async () => {

@@ -117,6 +117,10 @@ describe('wecom teammate-owned connection', () => {
       channelName: 'wecom', senderId: encodeWecomGroupLane('wrk-1'), chatId: 'wrk-1', contextId: 'aibot-1', messageId: 'm5',
       text: 'hi', attachments: [], unsupported: [], speaker: { id: 'stale-owner', name: 'Old', isOwner: true },
     })).toMatchObject({ chatKind: 'group', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'wecom', senderId: '   ', chatId: '   ', contextId: 'aibot-1', messageId: 'm6',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toBeUndefined();
 
     expect(() => dmOwner?.assertCurrent?.()).not.toThrow();
     owner = 'other';

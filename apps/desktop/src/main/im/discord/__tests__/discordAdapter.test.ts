@@ -242,6 +242,8 @@ describe('discord ImChannelAdapter characterization', () => {
     expect(() => withoutToolsScope?.assertCurrent?.()).toThrow('DISCORD_IDENTITY_CHANGED');
     expect(await adapter.channelNoteSourceFor?.(event)).toMatchObject({ toolsHint: expect.stringContaining('cindy_discord') });
     expect(adapter.channelToolScopeFor?.(event)).toMatchObject({ channel: 'discord', requesterIsOwner: true });
+    expect(withoutTools.channelToolScopeFor?.({ ...event, senderId: ' ', chatId: ' ' })).toBeUndefined();
+    expect(adapter.channelToolScopeFor?.({ ...event, senderId: ' ', chatId: ' ' })).toBeUndefined();
   });
 
   it('title, generated title prefix, and processing emoji match Discord contract', () => {

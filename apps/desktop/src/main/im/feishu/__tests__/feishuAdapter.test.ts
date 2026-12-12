@@ -857,6 +857,9 @@ describe('feishu group lane adapter hooks', () => {
         groupEvent({ senderId: 'ou_guest', chatId: 'oc_p2p_guest', speaker: { id: 'ou_guest', name: '', isOwner: false } }),
       ),
     ).toMatchObject({ chatKind: 'direct', chatId: 'oc_p2p_guest', requesterIsOwner: false });
+    expect(
+      adapter.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', chatId: '   ', speaker: undefined })),
+    ).toBeUndefined();
   });
 
   it('prepareAgentTurnText: 不再让辅助模型判无关并丢弃首页', async () => {

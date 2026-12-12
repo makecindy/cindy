@@ -87,6 +87,8 @@ export function buildDiscordAdapterCore(
         : {}),
     }),
     channelToolScopeFor: event => {
+      const chatId = event.chatId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
       const lane = decodeDiscordLaneUserId(event.senderId);
       const ownerUserId = discordIm.getOwnerUserId();
       const requesterIsOwner = Boolean(ownerUserId) && (
@@ -110,7 +112,7 @@ export function buildDiscordAdapterCore(
           channel: 'discord',
           botId: event.contextId,
           laneUserId: event.senderId,
-          chatId: event.chatId?.trim() || event.senderId,
+          chatId,
           chatKind: lane ? 'group' : 'direct',
           requesterIsOwner,
           companion,
@@ -119,7 +121,7 @@ export function buildDiscordAdapterCore(
       }
       return {
         channel: 'discord', im: discordIm, botId: event.contextId,
-        laneUserId: event.senderId, chatId: event.chatId ?? event.senderId,
+        laneUserId: event.senderId, chatId,
         chatKind: lane ? 'group' : 'direct', requesterIsOwner,
         triggerMessageId: event.messageId.split('|').at(-1) ?? '', companion,
         assertCurrent,

@@ -96,6 +96,7 @@ describe('messageHandler !stop routing', () => {
       channel?: string;
       companionBotIdFor?: (botContextId: string) => string | null;
       companionLane?: ImChannelAdapter['companionLane'];
+      channelToolScopeFor?: ImChannelAdapter['channelToolScopeFor'];
     } = {},
   ): void {
     stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
@@ -130,6 +131,7 @@ describe('messageHandler !stop routing', () => {
       ...(prepareAgentTurnText ? { prepareAgentTurnText } : {}),
       ...(turnPermissionPolicyFor ? { turnPermissionPolicyFor } : {}),
       ...(options.companionLane ? { companionLane: options.companionLane } : {}),
+      ...(options.channelToolScopeFor ? { channelToolScopeFor: options.channelToolScopeFor } : {}),
     } as unknown as ImChannelAdapter;
 
     const attach = createMessageHandler(
@@ -292,6 +294,22 @@ describe('messageHandler !stop routing', () => {
   it('does not attach a fallback lane tool scope for channel x', async () => {
     wire(false, undefined, undefined, undefined, { channel: 'x', companionBotIdFor: () => null });
     deliver(makeEvent({ channelName: 'x', senderId: 'x-user', chatId: 'x-chat', text: 'hello' }));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn.mock.calls[0][0].channelToolScope).toBeUndefined();
+  });
+
+  it('omits lane tool scope when chatId/senderId are blank or adapter explicitly returns undefined', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'wecom', companionBotIdFor: () => null });
+    deliver(makeEvent({ channelName: 'wecom', senderId: '   ', chatId: '   ', text: 'hello' }));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn.mock.calls[0][0].channelToolScope).toBeUndefined();
+
+    wire(false, undefined, undefined, undefined, {
+      channel: 'wecom',
+      companionBotIdFor: () => null,
+      channelToolScopeFor: () => undefined,
+    });
+    deliver(makeEvent({ channelName: 'wecom', senderId: 'u1', chatId: 'u1', text: 'hello' }));
     await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
     expect(runAgentTurn.mock.calls[0][0].channelToolScope).toBeUndefined();
   });

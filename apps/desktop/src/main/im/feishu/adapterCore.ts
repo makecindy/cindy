@@ -241,8 +241,10 @@ export function buildFeishuAdapterCore(
     resolveReplyInput: (sessionId, input) => resolveFeishuReplyInput(feishuIm, sessionId, input, typeof options.companionBotId === 'function' ? options.companionBotId() ?? undefined : options.companionBotId),
     connectedChatForLane: (botId, routeKey) => botId === (typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId) && feishuIm.getStatus().kind === 'connected'
       ? feishuLaneFromRoute(feishuIm.getBotAppId() ?? '', routeKey, feishuIm.getOwnerOpenId() ?? undefined) : undefined,
-    channelToolScopeFor: (event): FeishuToolScope => {
+    channelToolScopeFor: (event): FeishuToolScope | undefined => {
       const lane = decodeFeishuLaneUserId(event.senderId);
+      const chatId = (lane ? lane.chatId : event.chatId)?.trim() || '';
+      if (!chatId) return undefined;
       const owner = feishuIm.getOwnerOpenId?.() || '';
       const requesterIsOwner = Boolean(owner) && (
         lane
@@ -262,7 +264,7 @@ export function buildFeishuAdapterCore(
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
         laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,
-        chatId: lane ? lane.chatId : event.chatId,
+        chatId,
         threadId: lane ? lane.threadId : event.replyThread?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
         requesterIsOwner,
