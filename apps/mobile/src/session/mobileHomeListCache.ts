@@ -87,6 +87,7 @@ export function prefetchCachedHomeListState(userId: string): void {
 
 export async function getCachedHomeListState(userId: string): Promise<CachedHomeListState> {
   const trimmed = userId.trim();
+  await pendingWrite;
   if (trimmed && prefetchedHomeList?.userId === trimmed) {
     const { promise } = prefetchedHomeList;
     prefetchedHomeList = null;
@@ -122,6 +123,49 @@ export function removeMissingHomeSession(userId: string, deviceId: string, sessi
     lastPersistedContentByUser.delete(userId);
     if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
     else await AsyncStorage.removeItem(key);
+  }).catch(() => undefined);
+}
+
+export function cacheConfirmedHomeSessionStatus(
+  userId: string,
+  deviceId: string,
+  sessionId: string,
+  patch: Partial<RemoteSession>,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const { status, archivedAt, updatedAt } = patch;
+  if (!userId || (status !== 'archived' && status !== 'active')) return Promise.resolve();
+  if (!isCurrent()) return Promise.resolve();
+  const epoch = writeEpoch;
+  if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
+  return enqueueHomeCacheWrite(async () => {
+    const key = storageKeyForUser(userId);
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw || epoch !== writeEpoch || !isCurrent()) return;
+    const saved: StoredHomeListCache = JSON.parse(raw);
+    if (saved?.version !== 1 || !Array.isArray(saved.devices)) return;
+    const device = saved.devices.find(item => item?.deviceId === deviceId);
+    const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
+    if (!row) return;
+    const statusChanged = row.status !== status;
+    const nextArchivedAt = status === 'active' ? null
+      : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
+    const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
+      const value = patch[field];
+      return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
+    };
+    const snoozedAt = snoozeValue('snoozedAt');
+    const snoozedUntil = snoozeValue('snoozedUntil');
+    if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
+      && (row.snoozedAt ?? null) === (snoozedAt ?? null)
+      && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return;
+    row.status = status;
+    row.archivedAt = nextArchivedAt;
+    row.snoozedAt = snoozedAt;
+    row.snoozedUntil = snoozedUntil;
+    if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
+    lastPersistedContentByUser.delete(userId);
+    await AsyncStorage.setItem(key, JSON.stringify(saved));
   }).catch(() => undefined);
 }
 

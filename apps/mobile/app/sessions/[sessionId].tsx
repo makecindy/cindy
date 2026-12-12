@@ -484,6 +484,7 @@ import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerAct
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
+import { cacheConfirmedHomeSessionStatus } from '@/session/mobileHomeListCache';
 import {
   dismissNewSessionCreation,
   getNewSessionCreationTask,
@@ -11161,6 +11162,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
+    const cacheOwner = getMobileAuthOwner();
     const fields = Object.keys(patch);
     const write = sessionMetaWriteGuard.begin(sessionId, writeGuardFields(patch));
     remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);
@@ -11176,15 +11178,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             [sessionId, patch],
             { preSend: assertStillLatest },
           ),
-        )), write.isLatest);
+        ).then(confirmed => {
+          if (confirmed && patch.status === 'active') {
+            void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, confirmed,
+              () => isMobileAuthOwnerCurrent(cacheOwner));
+          }
+          return confirmed;
+        })), write.isLatest);
         if (updated && write.isLatest()) {
           const currentUpdatedAt = remoteSessionStore.getSessions()
             .find((s) => s.id === sessionId)?.updatedAt ?? null;
-          remoteSessionStore.applySessionPatch(
-            shardId,
-            sessionId,
-            pickWriteFields(updated, fields, currentUpdatedAt),
-          );
+          const settled = pickWriteFields(updated, fields, currentUpdatedAt);
+          remoteSessionStore.applySessionPatch(shardId, sessionId, settled);
           if (sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
             remoteSessionStore.requestReseed(shardId);
           }

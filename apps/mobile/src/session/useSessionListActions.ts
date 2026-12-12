@@ -14,7 +14,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
-import { removeMissingHomeSession } from '@/session/mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import {
   getMobileOfflineInboxIntent,
   isOfflineInboxTransientError,
@@ -161,7 +161,8 @@ export function useSessionListActions(options?: {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) throw new Error(t('devices.list.error.sessionDeviceNotFound'));
     const { rpcDeviceId, shardId } = devices;
-    const cacheUserId = getMobileAuthOwner().accountId;
+    const cacheOwner = getMobileAuthOwner();
+    const cacheUserId = cacheOwner.accountId;
     const removing = patch.status === 'deleted' || patch.status === 'archived';
     const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return false;
@@ -255,7 +256,13 @@ export function useSessionListActions(options?: {
           throw error;
         })),
         patch.status === 'deleted' ? 1 : undefined,
-      )), () => write.isLatest() && deletionCurrent(), error => !!missingTargetError && error === missingTargetError);
+      ).then(confirmed => {
+        if (confirmed && (patch.status === 'archived' || patch.status === 'active')) {
+          void cacheConfirmedHomeSessionStatus(cacheUserId, shardId, session.id, confirmed,
+            () => isMobileAuthOwnerCurrent(cacheOwner) && deletionCurrent());
+        }
+        return confirmed;
+      })), () => write.isLatest() && deletionCurrent(), error => !!missingTargetError && error === missingTargetError);
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
         throw new Error('UNSUPPORTED_CAPABILITY');
       }
