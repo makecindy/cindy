@@ -156,9 +156,12 @@ function recordingApi(calls: string[]): unknown {
   return at('');
 }
 
-const providerRows = (providers: ProviderView[]) => ({
+const providerRows = (
+  providers: ProviderView[],
+  persistedProviderOrder = providers.map((provider) => provider.id),
+) => ({
   providers,
-  providerOrder: providers.map((provider) => provider.id),
+  providerOrder: persistedProviderOrder,
   ownerGeneration: 1,
   loading: false,
   error: null,
@@ -167,8 +170,8 @@ const providerRows = (providers: ProviderView[]) => ({
   hiddenProviders: {},
 });
 
-function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
-  const rows = providerRows(providers);
+function sourceHooks(providers: ProviderView[], persistedProviderOrder?: string[]): ProvidersPageHooks {
+  const rows = providerRows(providers, persistedProviderOrder);
   const hooks = {
     useProviders: () => rows,
     useCodexAuth: () => ({
@@ -218,11 +221,16 @@ function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
   return hooks as unknown as ProvidersPageHooks;
 }
 
-function testSource(providers: ProviderView[], allowed: boolean, apiCalls: string[]): ProvidersPageSource {
+function testSource(
+  providers: ProviderView[],
+  allowed: boolean,
+  apiCalls: string[],
+  persistedProviderOrder?: string[],
+): ProvidersPageSource {
   return {
     target: { kind: 'local' },
     api: recordingApi(apiCalls) as ProvidersPageSourceApi,
-    hooks: sourceHooks(providers),
+    hooks: sourceHooks(providers, persistedProviderOrder),
     can: () => allowed,
   };
 }
@@ -243,6 +251,17 @@ const usageReader = {
   id: 'opencode-go', name: 'OpenCode Go', source: 'builtin', agents: ['codex'], auth: { method: 'apiKey' },
   routing: { codex: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } },
   models: { codex: [] }, connected: true,
+} as unknown as ProviderView;
+const organizationByok = {
+  id: 'organization-byok',
+  name: 'Enterprise Provider',
+  source: 'organization',
+  access: { kind: 'managed' },
+  agents: [],
+  auth: { method: 'managed' },
+  routing: {},
+  models: {},
+  connected: false,
 } as unknown as ProviderView;
 
 const scenarios = [
@@ -269,8 +288,13 @@ function modelSettings(apiCalls: string[]): ModelSettingsSource {
   };
 }
 
-function renderPage(provider: ProviderView, allowed: boolean, apiCalls: string[]) {
-  const source = testSource([provider], allowed, apiCalls);
+function renderPage(
+  provider: ProviderView,
+  allowed: boolean,
+  apiCalls: string[],
+  persistedProviderOrder?: string[],
+) {
+  const source = testSource([provider], allowed, apiCalls, persistedProviderOrder);
   render(
     <MemoryRouter initialEntries={[`/settings?tab=providers&connect=${provider.id}`]}>
       <ModelSettingsSourceContext.Provider value={modelSettings(apiCalls)}>
@@ -297,6 +321,22 @@ describe('providers page capabilities', () => {
   it('names each feature once', () => {
     const features: readonly ProvidersPageFeature[] = [...LOCAL_ONLY_PROVIDERS_PAGE_FEATURES, ...SOURCE_PROVIDERS_PAGE_FEATURES];
     expect(new Set(features).size).toBe(features.length);
+  });
+
+  it('does not auto-persist the order of an organization-managed provider', async () => {
+    const apiCalls: string[] = [];
+    renderPage(organizationByok, true, apiCalls, []);
+    await screen.findByTestId('provider-detail-scroll');
+
+    expect(apiCalls).not.toContain('maker.setProviderOrder');
+  });
+
+  it('continues auto-persisting the order of an ordinary new provider', async () => {
+    const apiCalls: string[] = [];
+    renderPage(openai, true, apiCalls, []);
+    await screen.findByTestId('provider-detail-scroll');
+
+    await waitFor(() => expect(apiCalls).toContain('maker.setProviderOrder'));
   });
 
   it.each(scenarios)('reads nothing on this computer for %s when the source offers no feature', async (_name, provider) => {
