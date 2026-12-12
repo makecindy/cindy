@@ -5,11 +5,11 @@ import { setTraceOperationObserver } from '../../performance-trace/measure';
 import { projectTraceEvent } from '../../performance-trace/report';
 import type { PerformanceTraceEvent } from '../../../shared/performanceTrace';
 
-const mocks = vi.hoisted(() => ({ sources: vi.fn(), capture: vi.fn(), nativeOptions: vi.fn(), frame: vi.fn(), toPhysical: vi.fn(), createBitmap: vi.fn(), pixels: null as Buffer | null }));
+const mocks = vi.hoisted(() => ({ sources: vi.fn(), capture: vi.fn(), nativeOptions: vi.fn(), frame: vi.fn(), toPhysical: vi.fn(), allDisplays: vi.fn(), createBitmap: vi.fn(), resize: vi.fn(), nativeSize: { width: 200, height: 400 }, pixels: null as Buffer | null }));
 vi.mock('electron', () => ({
   desktopCapturer: { getSources: mocks.sources },
-  nativeImage: { createFromBuffer: () => bitmap(200, 400), createFromBitmap: mocks.createBitmap },
-  screen: { dipToScreenRect: mocks.toPhysical },
+  nativeImage: { createFromBuffer: () => bitmap(mocks.nativeSize.width, mocks.nativeSize.height), createFromBitmap: mocks.createBitmap },
+  screen: { dipToScreenRect: mocks.toPhysical, getAllDisplays: mocks.allDisplays },
 }));
 vi.mock('../../remote-desktop/nativeCapture', () => ({ NativeDesktopCapture: class {
   constructor(options: unknown) { mocks.nativeOptions(options); }
@@ -26,7 +26,7 @@ function bitmap(width: number, height: number) {
     isEmpty: () => false,
     getSize: () => ({ width, height }),
     crop: (rect: { width: number; height: number }) => { crop(rect); return bitmap(rect.width, rect.height); },
-    resize: (size: { width: number; height: number }) => bitmap(size.width, size.height),
+    resize: (size: { width: number; height: number }) => { mocks.resize(size); return bitmap(size.width, size.height); },
     toBitmap: () => mocks.pixels ?? Buffer.alloc(width * height * 4),
   };
 }
@@ -36,8 +36,12 @@ describe('live region capture recovery', () => {
   beforeEach(() => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
     vi.clearAllMocks();
+    mocks.capture.mockReset();
+    mocks.frame.mockReset();
+    mocks.nativeSize = { width: 200, height: 400 };
     mocks.pixels = null;
     mocks.toPhysical.mockImplementation((_window, rect) => rect);
+    mocks.allDisplays.mockReturnValue([display]);
     mocks.createBitmap.mockImplementation((_pixels, size) => bitmap(size.width, size.height));
     mocks.capture.mockResolvedValue(null);
     mocks.sources.mockResolvedValue([{ display_id: '1', thumbnail: bitmap(200, 400) }]);
@@ -178,5 +182,167 @@ describe('live region capture recovery', () => {
     recording.stop();
     finish({ jpeg: 'anBlZw==', cursor: null });
     await expect(pending).rejects.toThrow('Region capture unavailable');
+  });
+
+  it('maps Linux X11 snapshot helper frames via x11CoordinateMapping, enforces even video sizing, fails closed on mixed DPI, and falls back on null or Wayland', async () => {
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    const leftDisplay = { id: 2, bounds: { x: -100, y: 0, width: 100, height: 200 }, scaleFactor: 2 } as Display;
+    mocks.allDisplays.mockReturnValue([leftDisplay, display]);
+    const nativeFrame = { width: 60, height: 80, data: new Uint8Array(60 * 80 * 4).fill(55) };
+    mocks.capture.mockResolvedValueOnce(nativeFrame).mockResolvedValueOnce(nativeFrame);
+
+    const scrollFrame = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect(scrollFrame).toBe(nativeFrame);
+    expect(mocks.capture).toHaveBeenNthCalledWith(1, { x: 220, y: 40, width: 60, height: 80 }, 32768);
+    expect(mocks.sources).not.toHaveBeenCalled();
+
+    const recording = new RegionVideoCapture(helper);
+    const videoFrame = await recording.frame(display, selection, 'video');
+    expect(videoFrame).toBe(nativeFrame);
+    expect(mocks.capture).toHaveBeenNthCalledWith(2, { x: 220, y: 40, width: 60, height: 80 }, 1920, false, { even: true });
+    expect(mocks.frame).not.toHaveBeenCalled();
+    recording.stop();
+
+    mocks.capture.mockClear();
+    mocks.allDisplays.mockReturnValue([{ ...leftDisplay, scaleFactor: 1 } as Display, display]);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const mixedRecording = new RegionVideoCapture(helper);
+    const mixedVideo = await mixedRecording.frame(display, selection, 'video');
+    expect([mixedVideo.width, mixedVideo.height]).toEqual([60, 80]);
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    mixedRecording.stop();
+    const mixedScroll = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect([mixedScroll.width, mixedScroll.height]).toEqual([60, 80]);
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.sources).toHaveBeenCalledOnce();
+
+    mocks.allDisplays.mockReturnValue([display]);
+    mocks.frame.mockClear();
+    mocks.sources.mockClear();
+    mocks.capture.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const fallbackRecording = new RegionVideoCapture(helper);
+    const fallbackVideo = await fallbackRecording.frame(display, selection, 'gif');
+    expect([fallbackVideo.width, fallbackVideo.height]).toEqual([60, 80]);
+    expect(mocks.capture).toHaveBeenNthCalledWith(1, { x: 20, y: 40, width: 60, height: 80 }, 960);
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    fallbackRecording.stop();
+    const fallbackScroll = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect([fallbackScroll.width, fallbackScroll.height]).toEqual([60, 80]);
+    expect(mocks.sources).toHaveBeenCalledOnce();
+
+    let resolveLate!: (value: typeof nativeFrame) => void;
+    mocks.capture.mockReturnValueOnce(new Promise<typeof nativeFrame>(done => { resolveLate = done; }));
+    const lateRecording = new RegionVideoCapture(helper);
+    const lateFrame = lateRecording.frame(display, selection, 'video');
+    lateRecording.stop();
+    resolveLate(nativeFrame);
+    await expect(lateFrame).rejects.toThrow('Region capture unavailable');
+
+    mocks.capture.mockClear();
+    mocks.frame.mockClear();
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' } },
+    }));
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const waylandRec = new RegionVideoCapture(helper);
+    await waylandRec.frame(display, selection, 'video');
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    waylandRec.stop();
+  });
+
+  it.each(['video', 'gif'] as const)('locks Linux %s dimensions and stays on fallback after mid-recording helper failure', async mode => {
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    mocks.nativeSize = { width: 100, height: 200 };
+    const nativeFrame = { width: 60, height: 80, data: new Uint8Array(60 * 80 * 4).fill(33) };
+    const recording = new RegionVideoCapture(helper);
+
+    mocks.capture.mockResolvedValueOnce(nativeFrame);
+    const first = await recording.frame(display, selection, mode);
+    expect([first.width, first.height]).toEqual([60, 80]);
+
+    mocks.capture.mockResolvedValueOnce(null);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const afterFailure = await recording.frame(display, selection, mode);
+    expect([afterFailure.width, afterFailure.height, afterFailure.data.byteLength]).toEqual([60, 80, 60 * 80 * 4]);
+    expect(mocks.resize).toHaveBeenCalledWith({ width: 60, height: 80 });
+
+    mocks.capture.mockResolvedValue(nativeFrame);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const subsequent = await recording.frame(display, selection, mode);
+    expect([subsequent.width, subsequent.height, subsequent.data.byteLength]).toEqual([60, 80, 60 * 80 * 4]);
+    expect(mocks.capture).toHaveBeenCalledTimes(2);
+    expect(mocks.frame).toHaveBeenCalledTimes(2);
+    recording.stop();
+  });
+
+  it('preserves locked Linux dimensions across pause/resume and determines fresh dimensions for a new recording', async () => {
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    mocks.nativeSize = { width: 100, height: 200 };
+    const firstSize = { width: 60, height: 80, data: new Uint8Array(60 * 80 * 4).fill(21) };
+    const recording = new RegionVideoCapture(helper);
+
+    mocks.capture.mockResolvedValueOnce(firstSize);
+    expect(await recording.frame(display, selection, 'video')).toBe(firstSize);
+
+    let cancelInFlight!: (value: null) => void;
+    mocks.capture.mockReturnValueOnce(new Promise<null>(done => { cancelInFlight = done; }));
+    const inFlight = recording.frame(display, selection, 'video');
+    recording.stop();
+    cancelInFlight(null);
+    await expect(inFlight).rejects.toThrow('Region capture unavailable');
+
+    mocks.capture.mockResolvedValueOnce(firstSize);
+    expect(await recording.frame(display, selection, 'video')).toBe(firstSize);
+
+    mocks.capture.mockResolvedValueOnce(null);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const fallenBack = await recording.frame(display, selection, 'video');
+    expect([fallenBack.width, fallenBack.height]).toEqual([60, 80]);
+
+    recording.stop();
+    mocks.capture.mockResolvedValue(firstSize);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const afterResume = await recording.frame(display, selection, 'video');
+    expect([afterResume.width, afterResume.height]).toEqual([60, 80]);
+    expect(mocks.capture).toHaveBeenCalledTimes(4);
+    expect(mocks.frame).toHaveBeenCalledTimes(2);
+    recording.stop();
+
+    const nextSelection = { x: 0, y: 0, width: 20, height: 25 };
+    const nextNativeFrame = { width: 40, height: 50, data: new Uint8Array(40 * 50 * 4).fill(44) };
+    const nextRecording = new RegionVideoCapture(helper);
+    mocks.capture.mockResolvedValueOnce(nextNativeFrame);
+    const nextFirst = await nextRecording.frame(display, nextSelection, 'video');
+    expect([nextFirst.width, nextFirst.height]).toEqual([40, 50]);
+
+    mocks.capture.mockResolvedValueOnce(null);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const nextFallback = await nextRecording.frame(display, nextSelection, 'video');
+    expect([nextFallback.width, nextFallback.height]).toEqual([40, 50]);
+    expect(mocks.capture).toHaveBeenCalledTimes(6);
+    nextRecording.stop();
+
+    const initialFallback = new RegionVideoCapture(helper);
+    mocks.capture.mockResolvedValueOnce(null);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null }).mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const fallbackFirst = await initialFallback.frame(display, selection, 'gif');
+    const fallbackSecond = await initialFallback.frame(display, selection, 'gif');
+    expect([fallbackFirst.width, fallbackFirst.height]).toEqual([30, 40]);
+    expect([fallbackSecond.width, fallbackSecond.height]).toEqual([30, 40]);
+    expect(mocks.capture).toHaveBeenCalledTimes(7);
+    initialFallback.stop();
   });
 });

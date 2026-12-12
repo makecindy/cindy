@@ -115,10 +115,6 @@ export interface CompanionCindyCopy {
   homeDeviceId: string | null;
 }
 
-export type CompanionMergeResult =
-  | { ok: true; merged: number; messages: number; memories: number; skills: number; renamed: string[] }
-  | { ok: false; code: CompanionCloudFailureCode };
-
 export interface CompanionTransferTarget {
   deviceId: string;
   name: string;

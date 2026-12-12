@@ -1,6 +1,8 @@
 import {
   isPublicHttpResourceUrl,
   parseBrowserProxyServer,
+  MAX_SCROLL_PIXELS,
+  resolveScrollDelta,
   type BrowserControlRequest,
   type BrowserControlResult,
   type BrowserControlRuntime,
@@ -121,6 +123,7 @@ const ACT_KINDS = [
   'press',
   'hover',
   'drag',
+  'scroll',
   'select',
   'fill',
   'resize',
@@ -287,7 +290,19 @@ const PAGE_CONTENT_LOADING_MS = 3000;
 const PAGE_CONTENT_PLACEHOLDER = /^(about|chrome|chrome-search|edge|brave|devtools):/;
 const PAGE_CONTENT_MAX_PROBE_FAILURES = 6;
 
-type PageTextRead = { state: 'ok'; page: PageText } | { state: 'failed'; message: string } | { state: 'unsupported' };
+type ReadFailure = { message: string; errorCode?: string; error?: string; reason?: unknown };
+type PageTextRead = { state: 'ok'; page: PageText } | ({ state: 'failed' } & ReadFailure) | { state: 'unsupported' };
+
+function readFailure(result: Partial<BrowserControlResult> | undefined, fallback: string): ReadFailure {
+  const data = result?.data as { error?: unknown; reason?: unknown } | undefined;
+  const reason = typeof data?.reason === 'string' ? data.reason.slice(0, 500) : data?.reason;
+  return {
+    message: typeof result?.message === 'string' && result.message ? result.message : fallback,
+    errorCode: typeof result?.errorCode === 'string' ? result.errorCode : 'BROWSER_RUNTIME_ACTION_FAILED',
+    ...(typeof data?.error === 'string' ? { error: data.error } : {}),
+    ...(reason !== undefined && reason !== null ? { reason } : {}),
+  };
+}
 
 async function readPageText(
   runtime: BrowserControlRuntime,
@@ -305,17 +320,17 @@ async function readPageText(
       request: { kind: 'evaluate', fn: buildPageTextFnSource(spec), domRead: { kind: 'text', text: spec }, ...(timeoutMs ? { timeoutMs } : {}) },
     } as BrowserControlRequest);
   } catch (err) {
-    return { state: 'failed', message: err instanceof Error ? err.message : String(err) };
+    return { state: 'failed', ...readFailure({ message: err instanceof Error ? err.message : String(err) }, 'the page could not be read') };
   }
   if (!result.ok) {
     return result.errorCode === 'BROWSER_RUNTIME_INVALID_REQUEST'
       ? { state: 'unsupported' }
-      : { state: 'failed', message: result.message ?? 'the page could not be read' };
+      : { state: 'failed', ...readFailure(result, 'the page could not be read') };
   }
   const data = result.data as { result?: Partial<PageText>; url?: unknown } | undefined;
   const page = data?.result;
   if (!page || typeof page.length !== 'number' || typeof page.text !== 'string') {
-    return { state: 'failed', message: 'the page could not be read' };
+    return { state: 'failed', ...readFailure(undefined, 'the page could not be read') };
   }
   return { state: 'ok', page: {
     ok: page.ok !== false,
@@ -629,6 +644,64 @@ function toRuntimeRequest(args: Record<string, unknown>): BrowserControlRequest 
   return out as unknown as BrowserControlRequest;
 }
 
+const ACTION_ALIASES: Record<string, string> = { list: 'tabs', list_tabs: 'tabs', listTabs: 'tabs' };
+
+function canonicalBrowserAction(action: string): string {
+  return Object.hasOwn(ACTION_ALIASES, action) ? ACTION_ALIASES[action]! : action;
+}
+
+function plainObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function normalizeExtractArgs(raw: Record<string, unknown>, issues: z.ZodIssue[]): Record<string, unknown> {
+  const nested = plainObject(raw.extract);
+  if ((raw.extract !== undefined && !nested) || (!nested && raw.fields === undefined)) return raw;
+  const { fields, from, itemSelector, selector, limit, multiple, list, extract: _extract, ...rest } = raw;
+  const spec: Record<string, unknown> = { ...nested };
+  const adopt = (key: string, specKey: string, value: unknown) => {
+    if (value === undefined) return;
+    if (spec[specKey] === undefined) spec[specKey] = value;
+    else issues.push({
+      code: 'custom', path: ['extract', specKey],
+      message: `外层 ${key} 与已指定的 extract.${specKey} 冲突,请只保留一处`,
+    });
+  };
+  adopt('fields', 'fields', fields);
+  adopt('from', 'from', from);
+  adopt('itemSelector', 'from', itemSelector);
+  adopt('selector', 'from', selector);
+  adopt('limit', 'limit', limit);
+  adopt('multiple', 'multiple', multiple);
+  adopt('list', 'multiple', list);
+  if (spec.limit !== undefined && spec.multiple === undefined) spec.multiple = true;
+  return { ...rest, extract: spec };
+}
+
+function normalizeBrowserArgs(raw: Record<string, unknown>, issues: z.ZodIssue[]): Record<string, unknown> {
+  const action = typeof raw.action === 'string' ? canonicalBrowserAction(raw.action) : raw.action;
+  let args = action === raw.action ? raw : { ...raw, action };
+  const request = plainObject(args.request);
+  if (args.action === 'act' && request?.kind === 'wait'
+    && request.timeMs !== undefined && request.timeoutMs === undefined
+    && ['text', 'textGone', 'selector', 'url', 'loadState', 'fn'].some((key) => request[key] !== undefined)) {
+    const { timeMs, ...condition } = request;
+    args = { ...args, request: { ...condition, timeoutMs: timeMs } };
+  } else if (args.action === 'act' && request?.kind === 'evaluate' && request.fn === undefined && typeof request.expression === 'string') {
+    const { expression, ...rest } = request;
+    args = { ...args, request: { ...rest, fn: expression } };
+  }
+  return args.action === 'extract' ? normalizeExtractArgs(args, issues) : args;
+}
+
+function scrollRequestIssue(request: { direction?: unknown; pixels?: unknown; deltaX?: unknown; deltaY?: unknown }): string | undefined {
+  if ((request.deltaX !== undefined || request.deltaY !== undefined) && (request.direction !== undefined || request.pixels !== undefined)) {
+    return 'scroll 用 direction + pixels,或直接给 deltaX / deltaY,两种写法不要混用';
+  }
+  const { deltaX, deltaY } = resolveScrollDelta(request);
+  return deltaX === 0 && deltaY === 0 ? 'scroll 的滚动距离不能为 0' : undefined;
+}
+
 export function registerBrowserTools(registry: BrowserToolRegistry, deps: BrowserMcpDeps): void {
   const experiences = new BrowserExperienceRecorder();
   const results = new BrowserResultCache();
@@ -682,18 +755,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const elementQuery = elementQuerySchema(deps);
   registry.register({
     name: 'browser',
-    normalizeArgs: (raw) => {
-      const request = raw.request as Record<string, unknown> | undefined;
-      if (raw.action === 'act' && request && typeof request === 'object' && request.kind === 'wait'
-        && request.timeMs !== undefined && request.timeoutMs === undefined
-        && ['text', 'textGone', 'selector', 'url', 'loadState', 'fn'].some((key) => request[key] !== undefined)) {
-        const { timeMs, ...condition } = request;
-        return { ...raw, request: { ...condition, timeoutMs: timeMs } };
-      }
-      if (raw.action !== 'extract' || raw.extract !== undefined || raw.fields === undefined) return raw;
-      const { fields, from, multiple, ...rest } = raw;
-      return { ...rest, extract: { fields, ...(from !== undefined ? { from } : {}), ...(multiple !== undefined ? { multiple } : {}) } };
-    },
+    normalizeArgs: normalizeBrowserArgs,
     category: 'browser',
     description:
       '浏览器自动化统一入口。通过 action 选择 status/start/tabs/navigate/snapshot/screenshot/act 等操作; ' +
@@ -763,7 +825,10 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         depth: z.number().int().nonnegative().optional(),
         maxChars: z.number().int().min(1).max(20_000).optional(),
         urls: z.boolean().optional(),
-      }).optional().describe('动作成功后读取精简快照，正文默认最多 4000 字符；只读失败不改变动作的成功状态，不要重复动作'),
+        compact: z.boolean().optional(),
+        refs: z.enum(['role', 'aria']).optional(),
+        limit: z.number().int().positive().optional(),
+      }).optional().describe('动作成功后读取精简快照，正文默认最多 4000 字符；可带 snapshot 的 selector/frame/interactive/compact/refs/limit/maxChars/urls。只读失败不改变动作的成功状态，不要重复动作'),
       labels: z.boolean().optional(),
       urls: z.boolean().optional(),
       fullPage: z.boolean().optional(),
@@ -827,6 +892,10 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           width: z.number().int().positive().optional(),
           height: z.number().int().positive().optional(),
           timeMs: z.number().int().nonnegative().optional(),
+          direction: z.enum(['up', 'down', 'left', 'right']).optional().describe('scroll: 滚动方向,默认 down'),
+          pixels: z.number().int().positive().max(MAX_SCROLL_PIXELS).optional().describe(`scroll: 滚动像素,默认 600,最多 ${MAX_SCROLL_PIXELS}`),
+          deltaX: z.number().finite().min(-MAX_SCROLL_PIXELS).max(MAX_SCROLL_PIXELS).optional().describe('scroll: 横向滚动像素(正数向右),与 direction/pixels 二选一'),
+          deltaY: z.number().finite().min(-MAX_SCROLL_PIXELS).max(MAX_SCROLL_PIXELS).optional().describe('scroll: 纵向滚动像素(正数向下),与 direction/pixels 二选一'),
           selector: z.string().optional(),
           url: z.string().optional().describe('saveResource 时使用 snapshot(urls:true) 返回的资源 URL'),
           loadState: z.string().optional(),
@@ -847,15 +916,23 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.commands !== undefined && args.action !== 'cdp') return errorResult(args.action, 'commands 仅用于 action=cdp');
         if (args.action === 'batch') {
           if (!args.steps?.length) return errorResult('batch', 'batch requires steps:[{action,...}, ...]');
-          if (args.afterSnapshot) return errorResult('batch', 'afterSnapshot 写在需要观察的那一步里,不写在 batch 外层');
+          let rawSteps = args.steps;
+          if (args.afterSnapshot) {
+            const last = rawSteps[rawSteps.length - 1]!;
+            if (!['act', 'open', 'navigate', 'cdp'].includes(String(last.action)) || last.afterSnapshot !== undefined
+              || (last.action === 'act' && plainObject(last.request)?.kind === 'close')) {
+              return errorResult('batch', 'afterSnapshot 写在需要观察的那一步里;写在 batch 外层时会交给最后一步,而最后一步须是 act(不含 close)/ open / navigate / cdp,且自己没写 afterSnapshot。整批未执行。');
+            }
+            rawSteps = [...rawSteps.slice(0, -1), { ...last, afterSnapshot: args.afterSnapshot }];
+          }
           const messageOf = (ran: BrowserToolResult): string => {
             const text = ran.content.find((block): block is { type: 'text'; text: string } => block.type === 'text')?.text;
             try { return String((JSON.parse(text ?? '{}') as { message?: unknown }).message ?? text ?? ''); } catch { return text ?? ''; }
           };
           const steps: Array<typeof args> = [];
           let hasTarget = args.targetId !== undefined;
-          for (const [index, raw] of args.steps.entries()) {
-            const action = typeof raw.action === 'string' ? raw.action : '';
+          for (const [index, raw] of rawSteps.entries()) {
+            const action = typeof raw.action === 'string' ? canonicalBrowserAction(raw.action) : '';
             if (!BATCH_ACTIONS.has(action)) {
               return errorResult('batch', `steps[${index}].action="${action}" 不能放进 batch;可用:${[...BATCH_ACTIONS].join(' / ')}。recipe、upload、setBackend 等请单独调用。`);
             }
@@ -898,11 +975,13 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             for (const block of ran.content) if (block.type === 'image') images.push(block);
             if (ran.isError) { failed = true; break; }
           }
+          const failure = failed ? plainObject(done.at(-1)) : undefined;
           return {
             content: [
               { type: 'text', text: resultText({
                 ok: !failed,
                 action: 'batch',
+                ...(typeof failure?.errorCode === 'string' ? { errorCode: failure.errorCode } : {}),
                 completed: failed ? done.length - 1 : done.length,
                 total: steps.length,
                 ...(failed ? {
@@ -961,7 +1040,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
                 action: args.action,
                 data: { backend, scope: 'global', ...(ok ? { persisted: true } : {}) },
                 ...(ok && registry.rulesBackend && registry.rulesBackend !== 'all' && registry.rulesBackend !== backend
-                  ? { rulesHint: `之前读取的规则是按 ${registry.rulesBackend} 给出的:重新 list_tools({category:"browser"}) 读取 ${backend} 模式的规则。` }
+                  ? { rulesHint: `之前读取的规则是按 ${registry.rulesBackend} 给出的:重新 list_tools 读取 ${backend} 模式的规则。` }
                   : {}),
                 ...(!ok ? { message: '浏览器模式已发生变化,请重新查询 status' } : {}),
               }),
@@ -1300,6 +1379,12 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               'extract 暂不支持 frame(frame-scoped extraction);底层 evaluate 不接受 frame。请在主文档上 extract,或先用 snapshot 的 frame 参数定位再抓。',
             );
           }
+        } else if (args.action === 'act' && args.request?.kind === 'scroll') {
+          if (args.request.query !== undefined || args.frame) {
+            return errorResult('act', 'scroll 用 ref 或 selector 指定要滚动的区域,不支持 query / frame;都不写时滚动整页');
+          }
+          const issue = scrollRequestIssue(args.request);
+          if (issue) return errorResult('act', issue);
         } else if (args.action === 'cdp') {
           if (!args.commands?.length) return errorResult('cdp', 'cdp requires commands:[{method, params?}, ...]');
           if (!args.targetId) return errorResult('cdp', 'cdp requires targetId(tabs / open 返回的标签页)');
@@ -1340,7 +1425,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               const data = fallback.data as { url?: unknown; truncated?: unknown; result?: { ok?: boolean; records?: Array<{ text?: unknown }> } } | undefined;
               const raw = data?.result?.records?.[0]?.text;
               if (!fallback.ok || data?.result?.ok === false) {
-                read = { state: 'failed', message: fallback.message ?? 'the page could not be read' };
+                read = { state: 'failed', ...readFailure(fallback, 'the page could not be read') };
               } else {
                 const text = typeof raw === 'string' ? raw.replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : '';
                 read = { state: 'ok', page: { ok: true, url: typeof data?.url === 'string' ? data.url : '', title: '', readyState: 'complete',
@@ -1354,9 +1439,12 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               const whole = await readPageText(runtime, args.profile, targetId, { offset: spec.offset, maxChars: spec.maxChars }, args.timeoutMs);
               if (whole.state === 'ok') read = whole;
             }
-            if (read.state !== 'ok') return { ok: false, message: read.state === 'failed' ? read.message : 'the page could not be read' };
+            if (read.state === 'failed') {
+              const { state: _state, ...failure } = read;
+              return { ok: false, ...failure };
+            }
             const page = read.page;
-            if (!page.ok) return { ok: false, url: page.url, message: page.error ?? 'the page could not be read' };
+            if (!page.ok) return { ok: false, url: page.url, message: page.error ?? 'the page could not be read', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' };
             const end = (spec.offset ?? 0) + page.text.length;
             const loginWall = kept ? await detectLoginWall(runtime, args.profile, targetId) : null;
             return {
@@ -1380,18 +1468,18 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             out.push({ targetId: args.targetId, ...await readTab(args.targetId, false, true) });
             if (args.targetId) onTarget?.(args.targetId);
           } else {
-            const opened: Array<{ url: string; targetId?: string; message?: string }> = [];
+            const opened: Array<{ url: string; targetId?: string; failure?: ReadFailure }> = [];
             for (const address of addresses) {
               const tab = await runtime.call({ action: 'open', profile: args.profile, url: address, ...(args.label ? { label: args.label } : {}) })
                 .catch((err: unknown) => ({ ok: false, message: err instanceof Error ? err.message : String(err) }) as BrowserControlResult);
               const targetId = tab.ok ? readTargetId(tab) : undefined;
-              opened.push(targetId ? { url: address, targetId } : { url: address, message: tab.message ?? 'the page could not be opened' });
+              opened.push(targetId ? { url: address, targetId } : { url: address, failure: readFailure(tab, 'the page could not be opened') });
             }
             try {
               out.push(...await Promise.all(opened.map(async (tab): Promise<ReadPage> => {
-                if (!tab.targetId) return { ok: false, requested: tab.url, message: tab.message };
+                if (!tab.targetId) return { ok: false, requested: tab.url, ...tab.failure };
                 const page = await readTab(tab.targetId, true, args.keep === true)
-                  .catch((err: unknown): ReadPage => ({ ok: false, message: err instanceof Error ? err.message : String(err) }));
+                  .catch((err: unknown): ReadPage => ({ ok: false, ...readFailure({ message: err instanceof Error ? err.message : String(err) }, 'the page could not be read') }));
                 return { requested: tab.url, ...(args.keep ? { targetId: tab.targetId, ...(args.label ? { label: args.label } : {}) } : {}), ...page };
               })));
             } finally {
@@ -1415,8 +1503,14 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           }
           const failed = out.filter((page) => !page.ok).length;
           const ok = failed < out.length;
+          const firstFailure = out.find((page) => !page.ok);
           return {
-            content: [{ type: 'text', text: resultText({ ok, action: 'read', ...(failed && ok ? { failed } : {}), pages: out,
+            content: [{ type: 'text', text: resultText({ ok, action: 'read',
+              ...(!ok ? {
+                errorCode: typeof firstFailure?.errorCode === 'string' ? firstFailure.errorCode : 'BROWSER_RUNTIME_ACTION_FAILED',
+                ...(typeof firstFailure?.error === 'string' ? { data: { error: firstFailure.error, ...(firstFailure.reason !== undefined ? { reason: firstFailure.reason } : {}) } } : {}),
+              } : {}),
+              ...(failed && ok ? { failed } : {}), pages: out,
               ...(!ok && out.length === 1 && typeof out[0]!.message === 'string' ? { message: out[0]!.message } : {}) }) }],
             isError: !ok,
           };
@@ -1555,7 +1649,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         const rulesBackend = registry.rulesBackend;
         const activeBackend = deps.getBackendKind?.();
         if (args.action === 'status' && result.ok && activeBackend && rulesBackend && rulesBackend !== 'all' && rulesBackend !== activeBackend) {
-          result = { ...result, rulesHint: `浏览器模式现在是 ${activeBackend},之前读取的规则是按 ${rulesBackend} 给出的:重新 list_tools({category:"browser"}) 读取当前模式的规则。` } as typeof result;
+          result = { ...result, rulesHint: `浏览器模式现在是 ${activeBackend},之前读取的规则是按 ${rulesBackend} 给出的:重新 list_tools 读取当前模式的规则。` } as typeof result;
         }
         const advisory = lintBrowserOutput((result.data as { result?: unknown } | undefined)?.result);
         if (advisory.length) result = { ...result, advisory } as typeof result;
