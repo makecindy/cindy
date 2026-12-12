@@ -36,6 +36,7 @@ import {
 import { isPayAsYouGoRoute, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
+import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/scheduler.js';
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import {
@@ -458,7 +459,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = !candidate.off && remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
+        const baseEligible = !candidate.off
+          && remoteAllowed
+          && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
+          && !sshHostId
+          && locationAllowed
+          && engineAvailable
+          && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);

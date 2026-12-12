@@ -758,6 +758,7 @@ export const localProviderView = desktopModelGroupRuntime.localProviderView;
 export const refreshAutoModelGroupRoutes = desktopModelGroupRuntime.refreshAutoModelGroupRoutes;
 export const readModelGroupRecoveryOffer = desktopModelGroupRuntime.readModelGroupRecoveryOffer;
 export const evaluateDesktopModelGroupBeforeSend = desktopModelGroupRuntime.evaluateTurnRouting;
+export const resolveDesktopBoundScheduleModelGroup = desktopModelGroupRuntime.resolveBoundScheduleModelGroup;
 export const pickModelGroupRoute = desktopModelGroupRuntime.pickModelGroupRoute;
 export const warmDesktopAutoUsageProfile = (): void => {
   void autoUsageProfileStore.peek();

@@ -268,8 +268,9 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
 }
 export function createUpdateScheduledPreference(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
+  onBaselineCleared?: (sessionId: string, baseline: ScheduledModelBaseline) => Promise<void>;
 }) {
-  const { broadcastSessionRuntimeProjection } = ports;
+  const { broadcastSessionRuntimeProjection, onBaselineCleared } = ports;
   const updateScheduledPreference = async (
     sessionId: string,
     patch: ScheduledModelPreferencePatch | null,
@@ -286,6 +287,9 @@ export function createUpdateScheduledPreference(ports: {
     }).where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row.baseline!)))
       .returning({ id: sessions.id });
     if (!updated.length) return false;
+    if (patch === null) {
+      await onBaselineCleared?.(sessionId, baseline);
+    }
     await broadcastSessionRuntimeProjection(
       sessionId,
       undefined,
@@ -314,6 +318,7 @@ export function createRetireScheduledBaseline(ports: {
     setPermissionMode(mode: ScheduledBaselinePermissionMode): Promise<unknown>;
   } | null | undefined;
   closeSession: (sessionId: string) => Promise<unknown>;
+  onBaselineCleared?: (sessionId: string, baseline: ScheduledModelBaseline) => Promise<void>;
 }) {
   return async (
     sessionId: string,
@@ -327,7 +332,8 @@ export function createRetireScheduledBaseline(ports: {
       permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!current || current.baseline !== expectedBaseline) return false;
-    const savedMode = parseScheduledModelBaseline(expectedBaseline)?.permissionMode;
+    const savedBaseline = parseScheduledModelBaseline(expectedBaseline);
+    const savedMode = savedBaseline?.permissionMode;
     const nextPermissionMode = savedMode === undefined ? undefined : await ports.resolvePermissionMode(target, savedMode);
     if (!sessionRuntimeControlOwnerEpochMatches(owner)) return false;
     const updated = await db.update(sessions).set({
@@ -341,6 +347,9 @@ export function createRetireScheduledBaseline(ports: {
       eq(sessions.scheduledModelBaseline, expectedBaseline),
     )).returning({ id: sessions.id });
     if (!updated.length) return false;
+    if (savedBaseline) {
+      await ports.onBaselineCleared?.(sessionId, savedBaseline);
+    }
     if (nextPermissionMode) {
       const live = ports.getLiveSession?.(sessionId);
       if (live && live.stablePermissionModeState?.mode !== nextPermissionMode) {

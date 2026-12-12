@@ -152,7 +152,7 @@ vi.mock('../runtime.js', () => ({
 import { registerSubscriptionAccountsIpc } from '../ipc.js';
 import { onSubscriptionAccountsChanged, readSubscriptionUsage } from '../runtime.js';
 import { broadcast } from '../../device-link/index.js';
-import { accountDirectory, accountOwnerPrefix, migrateLegacyCodexAccounts, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
+import { accountDirectory, accountOwnerPrefix, deleteAccountBindings, migrateLegacyCodexAccounts, readAccountBinding, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
@@ -266,6 +266,9 @@ describe('legacy Codex account upgrade', () => {
     await writeAccountBindings(['native:first'], 'openai', 'third', 'openai-sub-12345678');
     expect([...readProviderBoundAccountIds('openai', 'openai-sub-12345678')]).toEqual(['third']);
     expect([...readProviderBoundAccountIds('anthropic', 'openai-sub-12345678')]).toEqual([]);
+    await deleteAccountBindings(['native:first'], 'openai');
+    expect(readAccountBinding('native:first', 'openai')).toBeUndefined();
+    expect(readAccountBinding('native:other', 'anthropic')?.accountId).toBe('third');
   });
   it('checks the merged route model and remote grants independently of the old connection', () => {
     expect(openAiRouteAllowsModel('gpt-model', { remote: true, ownComputer: true })).toBe(false);
