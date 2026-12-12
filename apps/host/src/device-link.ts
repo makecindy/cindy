@@ -97,6 +97,7 @@ import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { getSessionRowSnapshotStrict } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readMessagesAround } from '../../desktop/src/main/localDb/messagesAroundRead.js';
 import { readBotDirectMessageThread, requireBotDirectMessageThreadArgs } from '../../desktop/src/main/maker-ipc/botDirectMessageThreadRead.js';
 import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -270,9 +271,14 @@ export interface HostDeviceLinkPorts {
   getOrca?(): HostOrca | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
   inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
+  hasKnownInput?(id: string, clientId: string): Promise<boolean>;
   profileDir: string;
   piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
   worktree: HostWorktreeLifecycle;
+  getWorktreeProvisioning?: () => Pick<
+    import('../../desktop/src/main/worktree/handoffProvisioning.js').HandoffProvisioningService,
+    'beginProvisioning' | 'getSnapshot' | 'enforceLockIfBlocked' | 'reconcileForCurrentOwner' | 'retryProvisioning'
+  > | null;
   version: string;
   getWsUrl(): string;
   getToken(): Promise<string | null>;
@@ -292,6 +298,7 @@ export interface HostDeviceLinkPorts {
   releaseAuthCaller?(caller: string): void;
   isBusyForProjectArchive(sessionId: string): boolean;
   hasPendingQueuedWork?(sessionId: string): boolean;
+  hasQueuedItems?(sessionId: string): boolean;
   readSessionActivityMeta?(sessionId: string): Promise<{ title: string | null; workingDir: string | null; agentKind: string | null } | null>;
   getHistoryToolName?(sessionId: string, toolUseId: string): string;
   sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
@@ -1428,18 +1435,39 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           scope.assertWriteAllowed();
         },
         getExistingSession: async (sessionId) => {
-          const row = await registry.dispatch('local-db:sessions:get', [sessionId]).catch(() => null);
-          return row && typeof row === 'object' && !Array.isArray(row)
-            ? (row as Record<string, unknown> & { id: string })
+          const snapshot = await getSessionRowSnapshotStrict(sessionId);
+          if (!snapshot) return null;
+          if (snapshot.status === 'deleted') {
+            return { id: sessionId, status: 'deleted' };
+          }
+          const detail = await registry.dispatch('local-db:sessions:get', [sessionId]).catch(async (error) => {
+            assertCurrent();
+            const recheck = await getSessionRowSnapshotStrict(sessionId);
+            if (!recheck) return null;
+            if (recheck.status === 'deleted') return { id: sessionId, status: 'deleted' };
+            throw error;
+          });
+          return detail && typeof detail === 'object' && !Array.isArray(detail)
+            ? (detail as Record<string, unknown> & { id: string })
             : null;
         },
         dispatchLocal: (channel, args) => registry.dispatch(channel, args),
-        getWorktreeBranchPref: async (baseRepo) => {
-          const pref = await registry.dispatch('worktree:branch-pref:get', [baseRepo]).catch(() => null);
-          return pref && typeof pref === 'object' && !Array.isArray(pref)
-            ? (pref as Record<string, unknown>)
-            : null;
+        getWorktreeBranchPref: async (baseRepo) =>
+          (await getNewMakerWorktreeBranchPreference(baseRepo)) as Record<string, unknown> | null,
+        getWorktreeProvisioning: () => deps.getWorktreeProvisioning?.() ?? null,
+        hasAcceptedInput: async (sessionId, clientId) => {
+          if (!deps.hasKnownInput) {
+            throwIpcError(
+              'INTERNAL',
+              'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input queue state unavailable',
+            );
+          }
+          return deps.hasKnownInput(sessionId, clientId);
         },
+        hasLiveSessionInput: (sessionId) =>
+          deps.sessionInTurn(sessionId) ||
+          deps.hasPendingQueuedWork?.(sessionId) === true ||
+          deps.hasQueuedItems?.(sessionId) === true,
       }),
     );
   });

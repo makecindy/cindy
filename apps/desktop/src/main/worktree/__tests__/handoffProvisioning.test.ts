@@ -293,6 +293,180 @@ describe('handoffProvisioning', () => {
     expect(h.service.getSnapshot('admitted-retry')?.status).toBe(created ? undefined : 'failed');
   });
 
+  it('hands off admitted retry immediately when waitForCompletion is false while guarding pre-launch and background bind', async () => {
+    const firstCreation = deferred<PrepareHandoffWorktreeResult>();
+    const secondCreation = deferred<PrepareHandoffWorktreeResult>();
+    const thirdCreation = deferred<PrepareHandoffWorktreeResult>();
+    const assertCurrent = vi.fn();
+    let bindAdmission: (() => void) | undefined;
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: vi.fn()
+        .mockReturnValueOnce(firstCreation.promise)
+        .mockReturnValueOnce(secondCreation.promise)
+        .mockReturnValueOnce(thirdCreation.promise),
+      bindWorktreeToSession: async (sessionId, meta, admission) => {
+        bindAdmission = admission;
+        admission?.();
+        h.boundWorktrees.set(sessionId, meta);
+      },
+    });
+    await h.service.beginProvisioning({ sessionId: 'admitted-async', baseRepo: '/repo', workingDir: '/repo' });
+    firstCreation.resolve({ ok: false, message: 'initial creation failed' });
+    await h.service.whenIdle('admitted-async');
+
+    const result = await h.service.retryProvisioning('admitted-async', assertCurrent, {
+      waitForCompletion: false,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.snapshot?.status).toBe('provisioning');
+    expect(assertCurrent).toHaveBeenCalled();
+    expect(h.boundWorktrees.has('admitted-async')).toBe(false);
+
+    secondCreation.resolve({ ok: true, sessionId: 'admitted-async', meta: makeMeta('admitted-async') });
+    await h.service.whenIdle('admitted-async');
+    expect(bindAdmission).toBe(assertCurrent);
+    expect(h.boundWorktrees.get('admitted-async')?.path).toBe('/repo/.cindy-worktrees/admitted-async');
+    expect(h.locks.get('admitted-async')).toBe(false);
+
+    let allowed = true;
+    const revocableAssert = vi.fn(() => {
+      if (!allowed) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP');
+    });
+    const fourthCreation = deferred<PrepareHandoffWorktreeResult>();
+    const h2 = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: vi.fn()
+        .mockReturnValueOnce(thirdCreation.promise)
+        .mockReturnValueOnce(fourthCreation.promise),
+      bindWorktreeToSession: async (sessionId, meta, admission) => {
+        admission?.();
+        h2.boundWorktrees.set(sessionId, meta);
+      },
+    });
+    await h2.service.beginProvisioning({ sessionId: 'admitted-held', baseRepo: '/repo', workingDir: '/repo' });
+    thirdCreation.resolve({ ok: false, message: 'initial creation failed' });
+    await h2.service.whenIdle('admitted-held');
+
+    const heldRetry = await h2.service.retryProvisioning('admitted-held', revocableAssert, {
+      waitForCompletion: false,
+    });
+    expect(heldRetry.ok).toBe(true);
+    allowed = false;
+    fourthCreation.resolve({ ok: true, sessionId: 'admitted-held', meta: makeMeta('admitted-held') });
+    await h2.service.whenIdle('admitted-held');
+    expect(h2.boundWorktrees.has('admitted-held')).toBe(false);
+    expect(h2.service.getSnapshot('admitted-held')?.status).toBe('failed');
+
+    let owner = 'owner-a';
+    let ownerTokenA = { owner: 'owner-a' };
+    let ownerTokenB = { owner: 'owner-b' };
+    const creationA = deferred<PrepareHandoffWorktreeResult>();
+    const creationB = deferred<PrepareHandoffWorktreeResult>();
+    const h3 = await createHarness({
+      getOwnerScopeKey: () => owner,
+      captureOwnerToken: () => (owner === 'owner-a' ? ownerTokenA : ownerTokenB),
+      isOwnerTokenCurrent: (token) => token === (owner === 'owner-a' ? ownerTokenA : ownerTokenB),
+      isQueueBusy: async () => true,
+      createWorktree: vi.fn()
+        .mockReturnValueOnce(creationA.promise)
+        .mockReturnValueOnce(creationB.promise),
+    });
+    const assertOwnerA = () => {
+      if (owner !== 'owner-a') throw new Error('Account changed');
+    };
+    await h3.service.beginProvisioning({
+      sessionId: 'sess-owner-a',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+      assertCurrent: assertOwnerA,
+    });
+    owner = 'owner-b';
+    h3.service.onOwnerChanged();
+    await h3.service.beginProvisioning({
+      sessionId: 'sess-owner-b',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+    });
+    creationA.resolve({ ok: true, sessionId: 'sess-owner-a', meta: makeMeta('sess-owner-a') });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h3.service.getSnapshot('sess-owner-b')?.status).toBe('provisioning');
+    creationB.resolve({ ok: true, sessionId: 'sess-owner-b', meta: makeMeta('sess-owner-b') });
+    await h3.service.whenIdle('sess-owner-b');
+    expect(h3.boundWorktrees.get('sess-owner-b')?.path).toBe('/repo/.cindy-worktrees/sess-owner-b');
+    expect(h3.boundWorktrees.has('sess-owner-a')).toBe(false);
+
+    const createSpy = vi.fn(async () => ({ ok: true as const, sessionId: 'abort-before-lock', meta: makeMeta('abort-before-lock') }));
+    const h4 = await createHarness({
+      isQueueBusy: async () => false,
+      createWorktree: createSpy,
+    });
+    const aborted = await h4.service.beginProvisioning({
+      sessionId: 'abort-before-lock',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+      shouldAbortBeforeLock: () => true,
+    });
+    expect(aborted.state).toBe('failed');
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(h4.locks.get('abort-before-lock')).toBeUndefined();
+    expect(h4.service.getSnapshot('abort-before-lock')).toBeNull();
+
+    const pendingFirst = deferred<PrepareHandoffWorktreeResult>();
+    const pendingRetryCreate = vi.fn(async () => ({
+      ok: true as const,
+      sessionId: 'pending-receipt',
+      meta: makeMeta('pending-receipt'),
+    }));
+    const h5 = await createHarness({
+      isQueueBusy: async () => true,
+      getRegisteredWorktree: () => ({
+        ...makeMeta('pending-receipt'),
+        backgroundCheckoutPending: true,
+      }),
+      createWorktree: vi.fn()
+        .mockReturnValueOnce(pendingFirst.promise)
+        .mockImplementationOnce(pendingRetryCreate),
+    });
+    await h5.service.beginProvisioning({ sessionId: 'pending-receipt', baseRepo: '/repo', workingDir: '/repo' });
+    pendingFirst.resolve({ ok: false, message: 'initial checkout interrupted' });
+    await h5.service.whenIdle('pending-receipt');
+    const pendingRetry = await h5.service.retryProvisioning('pending-receipt', () => {}, {
+      waitForCompletion: false,
+    });
+    expect(pendingRetry.ok).toBe(false);
+    expect(!pendingRetry.ok && pendingRetry.errorCode).toBe('PRECONDITION_FAILED');
+    expect(pendingRetryCreate).not.toHaveBeenCalled();
+    expect(h5.boundWorktrees.has('pending-receipt')).toBe(false);
+    expect(h5.service.getSnapshot('pending-receipt')?.status).toBe('failed');
+
+    const reconcileCreate = vi.fn(async () => ({
+      ok: true as const,
+      sessionId: 'reconcile-existing',
+      meta: makeMeta('reconcile-existing'),
+    }));
+    const existingMeta = makeMeta('reconcile-existing');
+    const h6 = await createHarness({
+      isQueueBusy: async () => false,
+      getRegisteredWorktree: () => existingMeta,
+      createWorktree: reconcileCreate,
+    });
+    const reconciled = await h6.service.beginProvisioning({
+      sessionId: 'reconcile-existing',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+      reconcileExistingRegistration: true,
+    });
+    expect(reconciled).toEqual({ state: 'ready', meta: existingMeta });
+    expect(reconcileCreate).not.toHaveBeenCalled();
+    expect(h6.boundWorktrees.get('reconcile-existing')).toEqual(existingMeta);
+  });
+
   it('allows only one retry while the first retry awaits the session lookup', async () => {
     const firstCreation = deferred<PrepareHandoffWorktreeResult>();
     const secondCreation = deferred<PrepareHandoffWorktreeResult>();
