@@ -59,7 +59,6 @@ import {
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, withoutShadowedBots } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
-import { CindyMergeSetting } from './CindyMergeSetting';
 import { BotLifecycleSettings } from './BotLifecycleSettings';
 import { BotInvitationWelcome } from './BotInvitationWelcome';
 import { BotModelChainEditor } from './BotModelChainEditor';
@@ -599,15 +598,9 @@ export function BotSettings({
               ))}
             </div>
             {!isRemote ? (
-              <>
-                <BotHomeComputerSetting bot={bot} cloudSync />
-                <CindyMergeSetting bot={bot} />
-              </>
+              <BotHomeComputerSetting bot={bot} cloudSync />
             ) : cloudCompanionAt(cloud, target.deviceId!, bot.id) ? (
-              <>
-                <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} />
-                <CindyMergeSetting bot={{ id: bot.id, name: bot.name }} />
-              </>
+              <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} />
             ) : (
               <p className="mt-4 truncate text-12 text-[var(--text-tertiary)]">{target.deviceName}</p>
             )}

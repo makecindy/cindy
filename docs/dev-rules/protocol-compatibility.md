@@ -247,9 +247,24 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - Desktop 与 Node Host 共用的 `createOrcaRemoteWorkerSessionOpener` 收到 `hidden: true` 时，为远端执行会话写入 `hidden_at`、更新 `sessionFlagRegistry` 并跳过 `broadcastSessionCreated`，避免隐藏任务的跨电脑 Worker 暴露到执行端侧栏、跨设备列表或移动端。
 - 旧执行端解析器忽略未知字段并照旧创建远端任务（不报错）；旧发起端省略 `hidden` 时新执行端行为不变。不新增通道、能力位、relay 帧或数据库迁移。
 
-## SSH 终端经设备连接隧道（`device-link:ssh-tunnel:v1`）
+## 手机端原子新建任务与快速入队回执
 
-- 被控端的 SSH 访问状态（`device-link:ssh-access:v1` 的回包）仅在 `endpoint` 存在时追加可选 `transports: ['tunnel']`；解析只认 `'tunnel'`，其余值或非数组一律忽略。旧控制端忽略该字段；新控制端遇到不声明它的旧被控端，在没有地址可达时仍按原逻辑记为 `blocked: 'UNKNOWN'`。
-- 新增同账号普通通道 `device-link:ssh-tunnel:v1`：`open {tunnelId}`、`write {tunnelId, seq, data}`、`read {tunnelId, offset}`、`close {tunnelId}`，回包依次为 `{tunnelId}`、`{seq}`、`{offset, data, eof}`、`{closed: true}`。`tunnelId` 由控制端生成（16–64 位 `[A-Za-z0-9_-]`），`data` 为严格 Base64，单条不超过 32 KiB 原始字节；错误码为 `SSH_TUNNEL_UNAVAILABLE`、`SSH_TUNNEL_INVALID`、`SSH_TUNNEL_LIMIT`、`SSH_TUNNEL_CLOSED`。
-- 被控端（Desktop 与 Node Host 共用 `sshTunnelTarget.ts`）沿用 SSH 访问的准入：同账号、非手机、远程控制开启、未撤销，且该设备已登记密钥并仍在 SSH 访问范围内；只连本机 `127.0.0.1` 上 sshd 的端口，不接受请求给出的主机或端口。每台控制端最多 4 条、全机最多 16 条；未读下行达 1 MiB 时暂停读 sshd。`write` 的 `seq` 严格递增，重放旧序号只确认不重写，跳号即关闭；`read` 用 `offset` 确认已收字节，未确认部分可重读，无数据时最多挂起 10 秒后返回空。2 分钟无读写、断链、撤销、SSH 访问或远程控制关闭时关闭隧道，结果不进远程调用结果缓存。
-- 整条通道走普通优先级；`read` 与 `close` 不占控制端排队名额，`read` 记为长轮询并可在会话重置后重放。控制端先走原有直连探测，只有在没有地址可达且被控端声明 `tunnel` 时才在 `127.0.0.1` 的临时端口开本地转发，SSH 配置写 `HostName 127.0.0.1`、`Port <本地端口>`，主机密钥固定项与直连一致。重启后优先复用原端口，被占用时改写主机条目；设备离开就绪状态即停止转发。不新增 relay 帧、Agent-Net 流类型或数据库迁移，自建中转按原通道透传。
+- 新增同账号 Device Link 交互通道 `maker:session:create-and-enqueue`（`CREATE_SESSION_AND_ENQUEUE_CHANNEL`），沿用 `maker:create-session` 同等的 `workingDir` 路径守卫与 SSH 目录解析；Desktop 与 Node Host 共用零 Electron 核心 `sessionCreateAndEnqueueCore.ts`，按 `(id, firstMessage.clientId)` 幂等在电脑本地一次完成会话检查、模型组解析、供应商登录态校验、worktree 异步准备（`handoffProvisioningHolder` 后台建库与落盘不阻塞回包）、建库与首条消息持久化入队，并返回 `{ status: 'accepted' | 'archived' | 'deleted', sessionId, workDir, agentKind, session, projection }`。
+- 旧被控端对该通道返回 `CHANNEL_NOT_ALLOWED` / `UNKNOWN_CHANNEL` / `UNSUPPORTED_CAPABILITY` 时，手机端按 `(deviceId, connectionEpoch)` 记录不支持并立即回退至既有分步新建流程，无感知降级；旧控制端不调用该通道，行为不变。
+- 既有通道 `maker:input:enqueue` 在远控调用路径追加可选返回字段 `inputDeliveryVersion: 1` 与 `accepted: true`（仅增量扩展，旧控制端忽略未知字段）；对带 `durableDelivery: true` 的远控入队，电脑端在幂等落库后立即返回回执，将远端 OSS 附件二次物化、auto-title 资格预检与 Agent 唤醒后移至异步阶段。无 relay 帧变更或数据库迁移。
+
+## 远程设置新增设置域（`gitSafetyMode`、`codexCompaction`）
+
+- Desktop 被控端在远程设置的 `open` 响应与设置网页 `connect` 的 `domains` 中追加两个设置域：`gitSafetyMode`（`{ mode: 'off' | 'existing-git' | 'all-projects' }`，经 `git-safety` 设置段读写，与本机三档选择一致）和 `codexCompaction`（`{ serverEnabled: boolean }`，未自定义时读作 `true`，清除即恢复默认）。Node Host 仍不申报设置域。
+- 旧控制端按自身已知设置域过滤，忽略新域，旧的布尔 `gitSafety` 域保留不变；新控制端连接旧被控端时，因对方未申报新域而不显示 Git 安全与 Codex 压缩，行为与之前一致。
+- 远程「关于」页的自动更新策略不新增设置域，复用现有 `device-link:peer-app-update:v1` 的 `status` 与 `set-policy`；被控端未声明 `canManageAutoUpdate: true` 或为 Node Host 时不显示。
+- 申报列表现为 60 个（含 2 个已退役域）。`cloudClientCapabilitiesSchema.domains` 与设置网页 `batchDomains` 上限均为 64，超过后经云端与设置网页路径的连接会被旧端拒绝（device-link 路径不限数量）；以后新增设置域前须先核对余量，必要时改为按需申报。
+
+## 远程设置管理被控电脑的智能路由（`cloud:model-groups:v1`）
+
+- 新增云端私有 device-link 通道 `cloud:model-groups:v1`（`CLOUD_MODEL_GROUPS_CHANNEL`），不进入 `packages/device-link` allowlist，只在被控端本机注册，和 `cloud:provider-settings:v1` 同一套门禁：入口校验调用方是当前账号拥有者（否则 `PERMISSION_DENIED`，换人后 `OWNER_CHANGED`），写入走 `runReportedRemoteChange` 维护闸门。
+- 请求为 `{ op: 'read' }` 或 `{ op: 'save', ownerGeneration, revision, update }`。`read` 返回 `{ status: 'ready' | 'unreadable', ownerGeneration, revision, config, supportedOps }`，`config` 是被控端完整的智能路由配置（含隐藏的自动路由，控制端自行过滤显示），响应超过 512 KiB 时返回 `SETTINGS_RESPONSE_TOO_LARGE`；`save` 的 `update` 超过 384 KiB 时在写入前返回 `INVALID_PARAMS`，为保存后的完整配置（含自动路由与 `autoModelPriorities`）留出回包余量。`save` 的 `update` 与本机 `model-groups:set` 同一解析与校验（含 `sourceRouteEdits`），只在 `revision` 与被控端配置文件当前 HMAC 修订一致、拥有者代次未变时提交；修订不一致返回 `REVISION_CONFLICT`（已登记为 IPC 错误码），控制端只在这个错误码下重读一次、且仅在同一拥有者代次下重放本次修改；超时等结果不明的错误不重放，避免已落盘的修改被再次应用。其余错误原样上抛、未知错误统一为 `PRECONDITION_FAILED` 且不泄露细节。控制端丢弃在一次保存发出前开始、却在其后返回的读取结果。
+- 实时选路与额度沿用已在 allowlist 的 `model-groups:resolve`（`dryRun`、`cachedQuota`、`passiveQuota`）；订阅账号额度沿用 `maker:subscription-accounts` 的只读 `read`。本机 `model-groups:set` 仍不对远程开放。
+- Desktop 与 Node Host 都注册该通道：Host 经 `/api/model-groups/settings-read`、`/api/model-groups/settings-save` 复用桌面同一核心，`settings-save` 缺少非空 `revision` 时直接拒绝；`settings-read` 可在维护暂停期间读取，`settings-save` 被暂停拒绝。保存成功后两端都推送 `maker:provider:changed`，控制端据此重读。
+- 旧被控端未注册通道，返回 `DEVICE_LINK_CHANNEL_NOT_ALLOWED`，新控制端视为不支持，不显示「智能路由」入口，不回退到其他写入路径；被控端返回 `unreadable` 或暂时读不到时同样不显示入口；旧控制端不调用该通道，行为不变。relay 不检查通道名，无 relay 帧、服务端或数据库迁移改动。
+- 测试：`instance-runtime/__tests__/modelGroupsChannel.test.ts`（读写、修订冲突、拥有者变更、维护闸门、错误透传与隐藏），`model-groups/__tests__/store.test.ts`（按修订原子提交），`cloud-settings/__tests__/remoteModelGroupsStore.test.ts`（控制端重读重放与拥有者隔离），`cloud-settings/__tests__/remoteSmartRouting.test.tsx`（远程页打开路由、保存只写被控端；旧端不显示入口），Host `service.test.mjs`（维护暂停时拒绝保存）。

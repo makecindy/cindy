@@ -88,7 +88,7 @@ function inputError(code: string, message: string): Error & { code: string } {
 
 export function withAgentDesktopInput<T>(
   run: (assertCurrent: () => void) => Promise<T>,
-  options: { signal?: AbortSignal; assertCurrent?: () => void } = {},
+  options: { signal?: AbortSignal; assertCurrent?: () => void | Promise<void> } = {},
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -120,7 +120,7 @@ export function withAgentDesktopInput<T>(
 
 async function runOwnedInput<T>(
   run: (assertCurrent: () => void) => Promise<T>,
-  validate?: () => void,
+  validate?: () => void | Promise<void>,
 ): Promise<T> {
   assertInputNotPaused();
   if (isHumanDesktopInputActive()) {
@@ -128,15 +128,24 @@ async function runOwnedInput<T>(
       'Remote desktop input is active. Yield briefly, then get fresh window state before retrying; the remote connection can stay open.',
     );
   }
-  validate?.();
-  const startedAt = revision;
+  const validated = validate?.();
   let finish!: () => void;
   const done = new Promise<void>((resolve) => {
     finish = resolve;
   });
   actions.add(done);
-  agentRevision++;
   try {
+    if (validated) {
+      await validated;
+      assertInputNotPaused();
+      if (isHumanDesktopInputActive()) {
+        throw inputError('DESKTOP_INPUT_BUSY',
+          'Remote desktop input is active. Yield briefly, then get fresh window state before retrying; the remote connection can stay open.',
+        );
+      }
+    }
+    const startedAt = revision;
+    agentRevision++;
     return await run(() => {
       if (revision !== startedAt) {
         throw inputError('DESKTOP_INPUT_YIELDED',
