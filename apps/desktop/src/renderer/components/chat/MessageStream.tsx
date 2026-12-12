@@ -449,6 +449,7 @@ interface MessageStreamProps {
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
   onRetryError?: () => Promise<void>;
+  onReselectFailedModel?: () => void;
   activeVoiceCallId?: string | null;
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
@@ -2861,6 +2862,7 @@ export function MessageStream({
   activeErrorClientId = null,
   retryErrorClientId = null,
   onRetryError,
+  onReselectFailedModel,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
@@ -6479,6 +6481,8 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onReselectFailedModel={msg.role === 'error' && msg.clientId === messages.at(-1)?.clientId
+                          ? onReselectFailedModel : undefined}
                         onRetryError={
                           msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
                         }
@@ -6662,6 +6666,7 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability,
   isActiveError,
   onRetryError,
+  onReselectFailedModel,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
@@ -6695,6 +6700,7 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   isActiveError?: boolean;
   onRetryError?: () => Promise<void>;
+  onReselectFailedModel?: () => void;
   localFileRefs: readonly KnownLocalFileRef[];
   assistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
@@ -6904,6 +6910,7 @@ const MessageItem = memo(function MessageItem({
           canConfigureAutoReview={canConfigureAutoReview}
           onDiagnose={onDiagnoseError}
           onRetry={onRetryError}
+          onReselectFailedModel={onReselectFailedModel}
         />
       );
     case 'thinking':

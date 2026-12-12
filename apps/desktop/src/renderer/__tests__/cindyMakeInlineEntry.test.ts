@@ -23,6 +23,13 @@ function findNode<T extends ts.Node>(matches: (node: ts.Node) => node is T): T {
   return nodes[0]!;
 }
 
+function initializer(name: string): ts.Expression {
+  const declaration = findNode((node): node is ts.VariableDeclaration =>
+    ts.isVariableDeclaration(node) && node.name.getText(ast) === name);
+  if (!declaration.initializer) throw new Error(`Missing initializer for ${name}`);
+  return declaration.initializer;
+}
+
 function evaluate(expression: ts.Expression, scope: Record<string, unknown>): unknown {
   const { outputText } = ts.transpileModule(`return (${expression.getText(ast)});`, {
     fileName: 'composer-expression.tsx',
@@ -47,21 +54,14 @@ describe('Cindy Make composer presentation', () => {
     expect(mask).toBeGreaterThan(promptHost);
     expect(input).toBeGreaterThan(mask);
     const promptEnd = sessionView.indexOf('</InteractionPromptHost>');
-    let condition: ts.Expression | undefined;
-    const visit = (node: ts.Node) => {
-      if (ts.isConditionalExpression(node) && node.getStart(ast) > promptEnd && node.getStart(ast) < mask
-          && node.whenTrue.kind === ts.SyntaxKind.NullKeyword
-          && node.condition.getText(ast).includes('pendingGhostGrantConfirm')) {
-        condition = node.condition;
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(ast);
-    expect(condition).toBeDefined();
+    const guard = findNode((node): node is ts.ConditionalExpression =>
+      ts.isConditionalExpression(node) && node.getStart(ast) > promptEnd && node.getStart(ast) < mask
+      && node.whenTrue.kind === ts.SyntaxKind.NullKeyword && node.condition.getText(ast) === 'composerBlocked');
+    const condition = initializer(guard.condition.getText(ast));
     const prompts = ['pendingPlanReview', 'pendingPermission', 'pendingAskUser', 'pendingPluginSetup',
       'pendingIssueConfirm', 'pendingRenameSessionsConfirm', 'pendingGhostGrantConfirm'];
     const hidesComposer = new Function('isSharedTaskPeer', 'remoteDeviceId', 'askUserViewerState', ...prompts,
-      `return Boolean(${condition!.getText(ast)});`);
+      `return Boolean(${condition.getText(ast)});`);
     for (const deviceId of [undefined, 'own-device', sharedTaskHostPeer('m', 'desktop')]) {
       for (const viewerState of ['expanded', 'minimized']) {
         expect(hidesComposer(isSharedTaskPeer, deviceId, viewerState, ...prompts.map(() => false))).toBe(false);
@@ -103,21 +103,25 @@ describe('Cindy Make composer presentation', () => {
         remoteMakeCards: { blocked: false, handlesSession: false, supported: false },
       });
 
+    const scope: Record<string, unknown> = {
+      isSharedTaskPeer, remoteDeviceId: undefined,
+      pendingPlanReview: null, pendingPermission: null, pendingAskUser: null, askUserViewerState: 'expanded',
+      pendingPluginSetup: null, pendingIssueConfirm: null,
+      pendingRenameSessionsConfirm: null, pendingGhostGrantConfirm: null,
+      sessionBinding: { attached: false }, sessionId: 'task-a', session: { id: 'task-a' },
+      cindyMakeComposerPhase: null, cindyMakePendingTest: null,
+      cindyMakeRecoveryId: 'continued-completion',
+      remoteMakeCards: { blocked: false, handlesSession: false, supported: false },
+      worktreePreparing: false, smoothedBranchName: null, shareSelectionActive: false,
+    };
+    for (const name of ['composerBlocked', 'takeoverMask', 'takeoverPicker']) {
+      scope[name] = evaluate(initializer(name), scope);
+    }
     for (let child: ts.Node = input; !ts.isJsxExpression(child.parent); child = child.parent) {
       const parent = child.parent;
       if (!ts.isConditionalExpression(parent)) continue;
       expect(child).toBe(parent.whenFalse);
-      expect(Boolean(evaluate(parent.condition, {
-        isSharedTaskPeer, remoteDeviceId: undefined,
-        pendingPlanReview: null, pendingPermission: null, pendingAskUser: null, askUserViewerState: 'expanded',
-        pendingPluginSetup: null, pendingIssueConfirm: null,
-        pendingRenameSessionsConfirm: null, pendingGhostGrantConfirm: null,
-        sessionBinding: { attached: false }, sessionId: 'task-a', session: { id: 'task-a' },
-        cindyMakeComposerPhase: null, cindyMakePendingTest: null,
-        cindyMakeRecoveryId: 'continued-completion',
-        remoteMakeCards: { blocked: false, handlesSession: false, supported: false },
-        worktreePreparing: false, smoothedBranchName: null, shareSelectionActive: false,
-      })), parent.condition.getText(ast)).toBe(false);
+      expect(Boolean(evaluate(parent.condition, scope)), parent.condition.getText(ast)).toBe(false);
     }
 
     for (const sessionId of ['task-a', 'task-b']) {
@@ -136,13 +140,11 @@ describe('Cindy Make composer presentation', () => {
   });
 
   it('locks preparation and first-test input but leaves continued editing unlocked', () => {
-    const lock = findNode((node): node is ts.VariableDeclaration =>
-      ts.isVariableDeclaration(node) && node.name.getText(ast) === 'cindyMakeInputLocked');
-    expect(lock.initializer).toBeDefined();
+    const lock = initializer('cindyMakeInputLocked');
     for (const phase of [null, 'preparing']) {
       for (const pendingTest of [null, { completionId: 'first-completion' }]) {
         for (const recoveryId of [null, 'continued-completion']) {
-          expect(evaluate(lock.initializer!, {
+          expect(evaluate(lock, {
             cindyMakeComposerPhase: phase,
             cindyMakePendingTest: pendingTest,
             cindyMakeRecoveryId: recoveryId,

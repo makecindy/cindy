@@ -12,8 +12,8 @@ sources:
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-09
-verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
+verified: 2026-12-12
+verifiedRevision: 8c782f90e6bb6a6e94931fae46e0f995022fcec7
 ---
 
 在桌面打开 **设置 → IM 机器人**，选择自己的聊天平台。可选方式随账号、版本和服务配置而变化。
@@ -27,6 +27,12 @@ verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## Telegram 群里提示引擎无法确认权限怎么办？
+
+群消息可能包含其他成员的发言和附件。需要逐条确认权限时，Cindy 会在发送前检查引擎能力。开启智能路由的自动切换后，Cindy 会尝试使用同组的其他可用引擎，保留原消息和权限要求。
+
+如果仍然提示不支持，请在 Cindy 桌面端打开对应任务，点击最新错误卡上的「换个模型」，选择其他引擎（例如 Codex），然后回到原群重发消息。仅切换同一引擎下的模型可能无法解决问题。
 
 ## 飞书话题提示启动失败怎么办？
 

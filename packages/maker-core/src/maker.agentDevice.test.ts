@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Maker } from './maker.js';
 import { createAsyncQueue, type AsyncQueue } from './agents/shared/async-queue.js';
-import { AgentStartupStoppedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
+import { AgentStartupStoppedError, TurnDispatchRejectedError, TurnPermissionPolicyUnsupportedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
 import { NotSupportedError, type Capabilities } from './types/capabilities.js';
 import type { SessionMeta, SessionStorage } from './interfaces/session-storage.js';
 import type { AgentEvent } from './types/events.js';
@@ -145,6 +145,42 @@ describe('Maker: agent on another computer', () => {
       message: expect.stringMatching(/Update Cindy on the computer running the agent/),
     });
     await maker.shutdown();
+  });
+
+  it.each(['negotiated', 'legacy'])('preserves %s remote ACP policy refusal and accepts an ordinary turn', async source => {
+    const send = vi.fn(async () => {});
+    if (source === 'legacy') {
+      send.mockRejectedValueOnce(new TurnDispatchRejectedError(new TurnPermissionPolicyUnsupportedError('acp', 'auto').message));
+    }
+    const remote = {
+      ...handle('remote-acp'), agentKind: 'acp' as const, send,
+      negotiatedCapabilities: (source === 'legacy' ? {} : {
+        turnPermissionPolicy: { supported: { supported: false, reason: 'sdk-missing' } },
+      }) as Capabilities,
+    };
+    const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => remote });
+    try {
+      const session = await maker.createSession({
+        id: 'task-remote-policy', agentKind: 'acp', workingDir: '/repo', model: 'm',
+        providerId: 'acp-plugin:p:h', agentDeviceId: 'dev-b', permissionMode: 'auto',
+      });
+      const message = { type: 'user' as const, content: '?' };
+      const beforeProviderStart = vi.fn();
+      await expect(session.send(message, {
+        beforeProviderStart,
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'channel',
+          forceConfirmToolCall: () => true,
+        },
+      })).rejects.toMatchObject({ code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', permissionMode: 'auto' });
+      const attempted = source === 'legacy' ? 1 : 0;
+      expect(beforeProviderStart).toHaveBeenCalledTimes(attempted);
+      expect(send).toHaveBeenCalledTimes(attempted);
+      await expect(session.send(message)).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledTimes(attempted + 1);
+    } finally {
+      await maker.shutdown();
+    }
   });
 
   const isolated = { mode: 'allowlist' as const, configured: [], catalog: [] };
