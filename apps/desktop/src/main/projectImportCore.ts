@@ -180,18 +180,20 @@ export function cancelProjectImport(input: unknown): { ok: boolean } {
   const { importId, owner } = parseImportActionInput(input);
   const entry = entries.get(importId);
   if (!entry || !sameOwner(entry.owner, owner)) return { ok: false };
-  if (entry.job.status !== 'cloning' && entry.job.status !== 'cancelling') {
+  if (entry.job.status === 'cancelling') {
+    entry.controller?.abort();
+    return { ok: true };
+  }
+  if (entry.job.status !== 'cloning' || !entry.controller) {
     return { ok: false };
   }
-  if (entry.job.status === 'cloning') {
-    entry.job = {
-      ...entry.job,
-      status: 'cancelling',
-      updatedAt: Date.now(),
-    };
-    emitChanged(owner);
-  }
-  entry.controller?.abort();
+  entry.job = {
+    ...entry.job,
+    status: 'cancelling',
+    updatedAt: Date.now(),
+  };
+  emitChanged(owner);
+  entry.controller.abort();
   return { ok: true };
 }
 
@@ -485,20 +487,22 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
         input.deps ?? { git: runGit },
       );
       if (controller.signal.aborted) {
+        entry.controller = null;
         await safeCleanup();
         entries.delete(id);
         emitChanged(owner);
         return;
       }
       if (!isOwnerStillCurrent(owner)) {
+        entry.controller = null;
         await safeCleanup();
         entries.delete(id);
         return;
       }
       input.assertBackgroundCurrent();
+      entry.controller = null;
       const result = await input.finalize();
       entry.cleanup = null;
-      entry.controller = null;
       entry.pendingIconDraft = null;
       const createdProjectKey = result.createdProjectKey ?? `local:${reserved.directory}`;
       const finishedAt = Date.now();

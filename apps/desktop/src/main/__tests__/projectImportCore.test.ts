@@ -465,4 +465,45 @@ describe('projectImportCore', () => {
     ).toThrow(/WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED/);
     await retryReserved2.cleanup();
   });
+
+  it('rejects cancellation once git finishes and finalization begins', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'Finalizing', repositoryUrl: 'https://github.com/org/finalizing' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const finalizeEntered = deferred<void>();
+    const finalizeGate = deferred<{ createdProjectKey?: string }>();
+    const registered: string[] = [];
+    const offRegistered = subscribeProjectImportRegistered((event) =>
+      registered.push(event.createdProjectKey),
+    );
+    try {
+      const started = startAsyncProjectImport({
+        owner: currentOwner,
+        reserved,
+        name: 'Finalizing',
+        assertBackgroundCurrent: () => {},
+        finalize: async () => {
+          finalizeEntered.resolve();
+          return finalizeGate.promise;
+        },
+        deps: {
+          git: vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0 })) as never,
+        },
+      });
+
+      await finalizeEntered.promise;
+      expect(hasActiveProjectImports()).toBe(true);
+      expect(cancelProjectImport({ importId: started.id, ...currentOwner })).toEqual({ ok: false });
+      expect(listProjectImports()[0]?.status).toBe('cloning');
+
+      finalizeGate.resolve({ createdProjectKey: `local:${reserved.directory}` });
+      await vi.waitFor(() => expect(registered).toEqual([`local:${reserved.directory}`]));
+      expect(listProjectImports()[0]?.status).toBe('completed');
+      expect(hasActiveProjectImports()).toBe(false);
+    } finally {
+      offRegistered();
+    }
+  });
 });
