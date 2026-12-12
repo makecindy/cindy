@@ -388,6 +388,7 @@ test('reads the registrars the client-mode branch calls from the real bootstrap'
   const file = path.join(root, 'apps/desktop/src/main/bootstrap-electron.ts');
   const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
   assert.ok(clientModeRegistrars(sf).has('registerComputerUseIpc'));
+  assert.ok(clientModeRegistrars(sf).has('createSessionPreferenceWindow'));
   assert.equal(embeddedOnlyRegistrars(sf).has('registerSetupMigration'), false, 'setup-migration handlers must stay registered in client mode');
   const moved = ts.createSourceFile('x.ts', [
     'const registerMakerIpcsAfterSplash = async () => {',
@@ -1620,4 +1621,99 @@ test('alignment repair moves only the four published contract rows and keeps eve
   assert.deepEqual(run(rows, debt, true, repaired).channels, [...debt]);
   write(DOC_REL_PATH, damaged);
   assert.throws(() => run(rows, debt, true, repaired), /Frozen channel inventory/);
+});
+
+const desktopDeviceInvokes = [
+  ['device-link/ipc.ts', 'plugin-oauth', ['assist', 'device-code', 'submit-connection', 'submit-secret',
+    'submit-input', 'open-input-picture', 'answer-input-picture']],
+  ['device-link/directLink.ts', 'agent-net-rtc:host', ['event']],
+  ['device-link/directLink.ts', 'direct-link:host', ['event', 'register']],
+  ['device-link/filePeer.ts', 'file-peer:host', ['register', 'invoke', 'read', 'write', 'reply', 'closed']],
+].flatMap(([module, prefix, names]) => names.map(name => ({
+  channel: prefix + ':' + name, file: main(module), kind: 'invoke', line: 1,
+})));
+
+test('Desktop device invokes require the exact channel, registrar module and kind', () => {
+  for (const row of desktopDeviceInvokes) {
+    const { channel } = row;
+    assert.equal(owner(row), 'B', channel);
+    assert.match(classify(row, contract).reason, /设备身份/);
+    assert.equal(owner({ ...row, channel: channel + '-other' }), 'A', channel);
+    assert.equal(owner({ ...row, kind: 'event' }), 'A', channel);
+    assert.equal(owner({ ...row, file: main('unrelated/ipc.ts') }), 'A', channel);
+    assert.equal(owner(row, new Set(['invoke:' + channel])), 'contract', channel);
+  }
+  const row = desktopDeviceInvokes[0];
+  const registrations = [row, { ...row, file: main('other.ts') }];
+  assert.equal(summarize({ registrations, contract, unresolved: [] }).rows[0].category, 'A');
+});
+
+test('metered host traffic and deferred invoke and event debts retain their original owner', () => {
+  for (const [channel, file, kind = 'invoke'] of [
+    ['agent-net-rtc:host:traffic', 'device-link/directLink.ts'],
+    ['direct-link:host:traffic', 'device-link/directLink.ts'],
+    ['file-peer:host:traffic', 'device-link/filePeer.ts'],
+    ['maker:redeem-composer-attachment-drag', 'mcp-apps/ipc.ts'],
+    ['maker:project-automation:revoke-consent', 'maker-ipc/project-automation.ts'],
+  ]) assert.equal(owner({ channel, file: main(file), kind }), 'A', channel);
+});
+
+test('the real ghost development entry requires the unpackaged Electron app in every registration', () => {
+  const file = 'cindy-brain/index.ts', channel = 'ghosts:dev-runtime';
+  const source = fs.readFileSync(new URL('../../' + main(file), import.meta.url), 'utf8');
+  const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
+  assert.equal(category(source), 'B');
+  const imports = "import { app, ipcMain } from 'electron';\n";
+  const call = "ipcMain.handle('ghosts:dev-runtime', () => {});";
+  const guarded = 'if (!app.isPackaged) { ' + call + ' }';
+  for (const body of [call, 'if (app.isPackaged) { ' + call + ' }',
+    'if (!app.isPackaged) {} else { ' + call + ' }', guarded + call, call + guarded,
+    '{ const app = { isPackaged: false }; ' + guarded + ' }']) {
+    assert.equal(category(imports + body), 'A', body);
+  }
+  const row = { file: main(file), channel, developmentOnly: true };
+  assert.equal(owner({ ...row, kind: 'event' }), 'A');
+  assert.equal(owner({ ...row, file: main('other.ts') }), 'A');
+  assert.equal(owner({ ...row, channel: channel + '-other' }), 'A');
+});
+
+test('client reachability of the retired device debts is checked against recorded snapshots', () => {
+  const report = name => JSON.parse(fs.readFileSync(new URL('../../docs/host/evidence/' + name, import.meta.url)));
+  const client = report('channel-usage-client-login.json'), embedded = report('channel-usage-mock-tour.json');
+  const registrations = [...desktopDeviceInvokes, { file: main('cindy-brain/index.ts'), channel: 'ghosts:dev-runtime',
+    kind: 'invoke', line: 1, developmentOnly: true }];
+  const inventory = { registrations, contract, unresolved: [] };
+  const healthy = summarize(inventory, embedded, client);
+  assert.equal(healthy.totals.B, 17);
+  assert.deepEqual(checkCoverageInvariants(healthy), []);
+  const missing = 'plugin-oauth:assist';
+  assert.ok(client.registered.invoke.includes(missing) && embedded.registered.invoke.includes(missing));
+  const missingClient = { ...client, registered: { ...client.registered,
+    invoke: client.registered.invoke.filter(key => key !== missing) } };
+  assert.match(checkCoverageInvariants(summarize(inventory, embedded, missingClient)).join('\n'), /invoke:plugin-oauth:assist/);
+});
+
+test('client startup registers the window session model preference receipt before a snapshot can observe it', () => {
+  const ts = createRequire(new URL('../../apps/desktop/package.json', import.meta.url))('typescript');
+  const startup = `
+    const registerMakerIpcsAfterSplash = () => { if (hostClientMode) return; };
+    function installHostClientMode() {
+      const receipt = createSessionPreferenceWindow(ipcMain);
+      if (otherMode) registerConditional();
+      const deferred = () => registerDeferred();
+      return true;
+    }`;
+  const invoked = 'const installed = hostClientMode && installHostClientMode();';
+  const registrars = text => clientModeRegistrars(ts.createSourceFile('bootstrap.ts', text, ts.ScriptTarget.Latest, true));
+  const row = { channel: 'maker:sync-session-model-pref', kind: 'event', enclosing: 'createSessionPreferenceWindow',
+    file: main('host-platform/session-model-preference.desktop.ts') };
+  assert.equal(owner(row), 'W');
+  assert.equal(owner({ ...row, kind: 'invoke' }), 'A');
+  assert.equal(owner({ ...row, file: main('irrelevant.ts') }), 'A');
+  const embedded = { registered: { invoke: [], event: [row.channel] } };
+  const client = { registered: { invoke: [], event: [] } };
+  assert.equal(clientBehavior(row, client, embedded, registrars(startup)), 'dropped');
+  const calls = registrars(startup + invoked);
+  assert.deepEqual([...calls], [row.enclosing]);
+  assert.equal(clientBehavior(row, client, embedded, calls), 'local-source');
 });
