@@ -18750,6 +18750,7 @@
       "prCheck_auth": "{{device}} で GitHub に再度サインインしてください。連続失敗回数は {{failures}} 回です。{{retry}} 以降の定期確認で再試行できます。",
       "prCheck_rate-limit": "GitHub が {{device}} からのリクエストを制限しました。連続失敗回数は {{failures}} 回です。{{retry}} 以降の定期確認で再試行できます。",
       "prCheck_unknown": "{{device}} で PR の確認に失敗しました。実行の詳細を確認してください。連続失敗回数は {{failures}} 回です。{{retry}} 以降の定期確認で再試行できます。",
+      "checkStreak": "チェックが {{failures}} 回連続で失敗",
       "precheck": "自動チェックが一時的に停止しています。",
       "preRunBlocked": "実行前のチェックに失敗しました。今回の実行は開始されていません。",
       "rateLimited": "リクエスト制限により自動チェックが一時的に停止しています。",
