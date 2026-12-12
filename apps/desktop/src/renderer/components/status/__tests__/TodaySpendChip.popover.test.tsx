@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render as renderUI, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,6 +19,7 @@ import type { ClaudeAccountUsageSnapshot } from '@/hooks/useClaudeAccountUsage';
 import { DEFAULT_USAGE_CURRENCY, type RegionalMoney } from '../../../../shared/regionalMoney';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import type { ModelAccessCreditUsage } from '../../../../shared/modelAccess';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 
@@ -56,6 +58,8 @@ vi.mock('react-i18next', () => ({
       const templates: Record<string, string> = {
         'quotaCard.usageTitle': '用量明细',
         'settings.providers.xd.title': 'Cindy AI',
+        'quotaCard.expandDetails': '展开用量明细',
+        'quotaCard.collapseDetails': '收起用量明细',
         'quotaCard.staleData': '数据更新于 {{minutes}} 分钟前',
         'todaySpend.openXaiUsage': '打开 Grok 用量页面',
         'todaySpend.codex.sessionTokensLine': '本任务 Token {{tokens}}',
@@ -66,6 +70,10 @@ vi.mock('react-i18next', () => ({
         'todaySpend.claude.weeklyLabel': '周限',
         'todaySpend.claude.totalWeeklyLabel': '总周',
         'todaySpend.claude.temporarilyLimited': '暂时受限',
+        'todaySpend.codex.openAiApiLabel': 'OpenAI API',
+        'menubar.detail.apiKey': 'API Key',
+        'providerAccountUsage.copilot.shared': '组织共享配额',
+        'providerAccountUsage.copilot.sharedExhausted': '组织共享配额不可用',
         'quotaCard.limitRejected': '已触发套餐限额',
         'todaySpend.claude.modelWeeklyLabel': '{{model}} 周限',
         'todaySpend.claude.windowSegment': '{{label}} 剩余 {{remaining}}',
@@ -206,8 +214,13 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 
-import { TodaySpendChip } from '../TodaySpendChip';
+import { TodaySpendChip, shouldRefreshQuotaEnteringTrigger } from '../TodaySpendChip';
+import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { QuotaFullCelebrations, quotaFullCelebrations } from '../quotaFullCelebrations';
+import {
+  __receiveExternalPreferenceSignalForTests,
+  __resetUsageChipCollapsedForTests,
+} from '@/hooks/useUsageChipCollapsed';
 
 const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
 const TURN_USAGE_DETAILS = {
@@ -265,6 +278,8 @@ function openCardFromHover() {
 }
 
 beforeEach(() => {
+  __resetUsageChipCollapsedForTests();
+  localStorage.setItem('usageChip.collapsed', 'false');
   const history = new QuotaFullCelebrations();
   vi.spyOn(quotaFullCelebrations, 'observe').mockImplementation(history.observe.bind(history));
   vi.useFakeTimers();
@@ -360,6 +375,642 @@ it.each([
   const total = within(card).getByTestId('quota-session-usage');
   expect(total.textContent).toContain('10.0k');
   expect(total.textContent).toContain('$3.00');
+});
+
+it('collapses usage by default and persists only an explicit display choice', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: true, kind: 'value-estimate' },
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 84%');
+  expect(trigger.textContent).not.toContain('本任务');
+  expect(trigger.getAttribute('aria-label')).toBeNull();
+  expect(trigger.textContent).toContain('展开用量明细');
+  expect(localStorage.getItem('usageChip.collapsed')).toBeNull();
+
+  fireEvent.click(trigger);
+  expect(trigger.textContent).toContain('本任务');
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: false });
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('本任务');
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  fireEvent.mouseLeave(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('本任务');
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: true });
+
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: true });
+});
+
+it('storage event replaces a failed-write fallback with the shared preference', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(setItem).toHaveBeenCalled();
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  setItem.mockRestore();
+  const sharedExpandRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 5, w: 'cafe1', c: 1 } });
+  localStorage.setItem('usageChip.collapsed', sharedExpandRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: sharedExpandRecord }));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
+it('remounted chip adopts a preference written while unmounted', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(setItem).toHaveBeenCalled();
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  view.unmount();
+
+  setItem.mockRestore();
+  const unmountedExpandRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 5, w: 'cafe1', c: 2 } });
+  localStorage.setItem('usageChip.collapsed', unmountedExpandRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: unmountedExpandRecord }));
+
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
+it('recovered same-value write still reaches the other window', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const failedWrite = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(failedWrite).toHaveBeenCalled();
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  failedWrite.mockRestore();
+  view.unmount();
+
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(writes).toHaveBeenCalledWith('usageChip.collapsed', expect.stringContaining('"revision"'));
+  writes.mockRestore();
+
+  fireEvent(window, new StorageEvent('storage', {
+    key: 'usageChip.collapsed',
+    newValue: localStorage.getItem('usageChip.collapsed') ?? '',
+  }));
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+});
+
+it('ignores delayed storage revisions older than a newer failed-write choice', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(setItem).toHaveBeenCalled();
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  setItem.mockRestore();
+
+  const staleRecord = JSON.stringify({ value: false, revision: { t: 1, w: 'aaa0', c: 1 } });
+  localStorage.setItem('usageChip.collapsed', staleRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: staleRecord }));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  const newerRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 10, w: 'cafe1', c: 9 } });
+  localStorage.setItem('usageChip.collapsed', newerRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: newerRecord }));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
+it('rejects delayed channel signals and adopts newer memory signals by revision', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  setItem.mockRestore();
+
+  act(() => __receiveExternalPreferenceSignalForTests('persisted'));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  act(() => __receiveExternalPreferenceSignalForTests({ type: 'memory', value: false, revision: { t: 1, w: 'aaa0', c: 1 } }));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  act(() => __receiveExternalPreferenceSignalForTests({ type: 'memory', value: false, revision: { t: Date.now() + 10, w: 'cafe1', c: 2 } }));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
+it('同步收起后焦点落在触发器而不是 body', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  expect(document.activeElement).toBe(collapseButton);
+
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+  });
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
+  expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'false');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
+    (document.activeElement as HTMLElement).blur();
+  });
+  expect(document.activeElement).toBe(document.body);
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
+  });
+  expect(document.activeElement).toBe(document.body);
+});
+
+it('同步收起不抢回已离开收起按钮的焦点', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  collapseButton.blur();
+  expect(document.activeElement).toBe(document.body);
+
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+  });
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  expect(document.activeElement).toBe(document.body);
+});
+
+it('restores keyboard focus to the trigger when collapsing', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  trigger.focus();
+  await act(async () => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(document.activeElement).toBe(trigger);
+});
+
+it('收起归还焦点（直点与同步）不触发额度刷新，真实聚焦仍刷新', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  await act(async () => { fireEvent.click(collapseButton); });
+  expect(document.activeElement).toBe(trigger);
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+
+  const expandRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 10, w: 'peer0001', c: 1 } });
+  await act(async () => {
+    localStorage.setItem('usageChip.collapsed', expandRecord);
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: expandRecord }));
+  });
+  const resurfacedCollapseButton = screen.getByTestId('task-usage-collapse');
+  const collapseRecord = JSON.stringify({ value: true, revision: { t: Date.now() + 20, w: 'peer0001', c: 2 } });
+  await act(async () => {
+    resurfacedCollapseButton.focus();
+    localStorage.setItem('usageChip.collapsed', collapseRecord);
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: collapseRecord }));
+  });
+  expect(document.activeElement).toBe(trigger);
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+
+  act(() => { trigger.blur(); });
+  trigger.focus();
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
+function usageChipRowOf(trigger: HTMLElement): HTMLElement {
+  let el: HTMLElement | null = trigger;
+  while (el !== null && !el.className.includes('gap-3')) el = el.parentElement;
+  expect(el).not.toBeNull();
+  return el as HTMLElement;
+}
+
+it('刷新额度：从行外直达 trigger 只刷新一次，跨间隙不重复', () => {
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const row = usageChipRowOf(trigger);
+  act(() => {
+    fireEvent.mouseEnter(trigger, { relatedTarget: document.body });
+    fireEvent.mouseEnter(trigger, { relatedTarget: row });
+  });
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
+describe('shouldRefreshQuotaEnteringTrigger', () => {
+  const chip = document.createElement('div');
+  const collapse = document.createElement('button');
+  const outside = document.createElement('span');
+  chip.appendChild(collapse);
+
+  it('collapse 来源：刷新并把行内标记置为已刷新', () => {
+    expect(shouldRefreshQuotaEnteringTrigger(collapse, collapse, chip, false)).toEqual({
+      refresh: true,
+      rowQuotaRefreshed: true,
+    });
+  });
+
+  it('row gap fallback 刷新后置标记，trigger→gap→trigger 往返不再重复刷新', () => {
+    const first = shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, false);
+    expect(first).toEqual({ refresh: true, rowQuotaRefreshed: true });
+    const second = shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, first.rowQuotaRefreshed);
+    expect(second).toEqual({ refresh: false, rowQuotaRefreshed: true });
+  });
+
+  it('行外来源与空 relatedTarget 不刷新也不改变标记', () => {
+    expect(shouldRefreshQuotaEnteringTrigger(outside, collapse, chip, false)).toEqual({
+      refresh: false,
+      rowQuotaRefreshed: false,
+    });
+    expect(shouldRefreshQuotaEnteringTrigger(null, collapse, chip, true)).toEqual({
+      refresh: false,
+      rowQuotaRefreshed: true,
+    });
+  });
+});
+
+it('不读 Codex 额度的形态在收起归还焦点时不发起全局额度读取', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  renderClaudeSubscriptionChip();
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  await act(async () => { fireEvent.click(collapseButton); });
+  expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+});
+
+it('同步收起归还焦点后失焦到 body 不再把焦点抢回 chip', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+  });
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(document.activeElement).toBe(trigger);
+  act(() => { trigger.blur(); });
+  act(() => { vi.advanceTimersByTime(1_000); });
+  expect(document.activeElement).not.toBe(trigger);
+});
+
+it('收起后失焦到 body 不再把焦点抢回 chip', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  trigger.focus();
+  await act(async () => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(document.activeElement).toBe(trigger);
+  act(() => { trigger.blur(); });
+  await act(async () => { vi.advanceTimersByTime(1_000); });
+  expect(document.activeElement).not.toBe(trigger);
+});
+
+it('收起时优先显示额度告警窗口，而不是健康的短周期数字', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 76, severity: 'warning' },
+    scoped: [{ modelDisplayName: 'Fable', utilization: 10, severity: 'normal' }],
+  };
+  render(
+    <TodaySpendChip
+      vendorKey="cc"
+      providerId="anthropic"
+      modelId="claude-fable-5-2"
+      sessionId="session-1"
+    />,
+  );
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('总周 剩余 24%');
+  expect(trigger.textContent).not.toContain('75%');
+});
+
+it('收起时请求被拒仍显示暂时受限与告警窗口', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'unified-headers',
+    rateLimitStatus: 'rejected',
+    representativeClaim: 'five_hour',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 76 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('暂时受限');
+  expect(trigger.textContent).toContain('周限 剩余 24%');
+  expect(trigger.querySelector('[class*="error-fg"]')?.textContent).toBe('暂时受限');
+});
+
+it('收起且没有告警时只留最近的一段短摘要', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 75%');
+  expect(trigger.textContent).not.toContain('周限');
+});
+
+it('收起态告警排序忽略重置中的旧短周期水位', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  vi.useFakeTimers();
+  const now = new Date('2026-12-06T00:00:00.000Z').getTime();
+  vi.setSystemTime(now);
+  mocks.codexAuthInjection = 'oauth-bearer';
+  mocks.codexSnapshot = {
+    primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 - 30 },
+    secondary: { usedPercent: 85, windowMinutes: 10_080, resetsAt: now / 1000 + 5 * 24 * 3600 },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5天 剩余 15%');
+  expect(trigger.textContent).not.toContain('重置中');
+});
+
+it('收起时 Copilot 组织共享配额不可用不被任务金额遮蔽', async () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = null;
+  mocks.providers = [{
+    id: 'github-copilot', source: 'user', connected: true,
+    auth: { method: 'oauth', oauth: { ...providerPresetOAuth('github-copilot'), accessToken: 'gho_test' } },
+    routing: { codex: { upstream: 'https://api.githubcopilot.com/v1' } },
+    models: { codex: [{ id: 'copilot-model', name: 'model', contextWindow: 200000, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: false,
+    snapshot: {
+      kind: 'copilot-quota', plan: 'business', unit: 'premiumRequests',
+      state: 'shared', hasQuota: false, used: null, remaining: null,
+      percentRemaining: null, resetsAt: null, fetchedAt: Date.now(),
+    },
+  });
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: null,
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="github-copilot" modelId="copilot-model" sessionId="copilot-shared" />);
+  await act(async () => {});
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('组织共享配额不可用');
+  expect(trigger.textContent).not.toContain('本任务');
+});
+
+it('收起时 Codex API 形态优先显示用量段而不是身份标签', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = null;
+  mocks.providers = [{
+    id: 'custom-api', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header' } },
+    models: { codex: [{ id: 'custom-model', name: 'model', contextWindow: 200000, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: null,
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="custom-api" modelId="custom-model" sessionId="api-key-1" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('本任务');
+  expect(trigger.textContent).not.toContain('OpenAI API');
+});
+
+it('收起时账户形态加载中的 API-key 供应商优先显示任务金额而不是身份标签', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = null;
+  mocks.providers = [{
+    id: 'deepseek-codex', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: {
+      codex: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' },
+      'claude-code': { upstream: 'https://api.deepseek.com/v1' },
+    },
+    models: { codex: [{ id: 'deepseek-model', name: 'model', contextWindow: 128_000, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  mocks.fetchProviderAccountUsage.mockReturnValue(new Promise(() => {}));
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: null,
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="deepseek-codex" modelId="deepseek-model" sessionId="deepseek-1" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('本任务');
+  expect(trigger.textContent).not.toContain('API Key');
+});
+
+it('悬停收起按钮不开额度读取，经触发器悬停仍刷新', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  mocks.refreshCodexRateLimits.mockClear();
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-collapse'));
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+  fireEvent.mouseOver(screen.getByTestId('task-usage-trigger'), { relatedTarget: document.body });
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
+it('从收起按钮移入触发器时刷新额度，收起按钮入口仍不触发', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  const trigger = screen.getByTestId('task-usage-trigger');
+  mocks.refreshCodexRateLimits.mockClear();
+  fireEvent.mouseOver(collapseButton, { relatedTarget: document.body });
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+  fireEvent.mouseOut(collapseButton, { relatedTarget: trigger });
+  fireEvent.mouseOver(trigger, { relatedTarget: collapseButton });
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
+it('展开标签的分隔线与后随段同属一个不可拆分项', () => {
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: true, kind: 'value-estimate' },
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 84%');
+  expect(trigger.textContent).toContain('本任务');
+  const label = screen.getByTestId('task-usage-label');
+  const wrap = label.children[1] as HTMLElement;
+  expect(wrap.className).toContain('flex-wrap');
+  const loose = Array.from(wrap.children).filter((el) => el.getAttribute('aria-hidden') === 'true');
+  expect(loose).toHaveLength(0);
+  const dividers = wrap.querySelectorAll('span[aria-hidden="true"]');
+  expect(dividers.length).toBeGreaterThanOrEqual(1);
+  dividers.forEach((divider) => {
+    expect(divider.parentElement?.getAttribute('aria-hidden')).toBeNull();
+    expect(divider.parentElement?.textContent?.trim()).not.toBe('');
+  });
+});
+
+it('展开态收起按钮排在浮层之后，Tab 从卡片前进可达', () => {
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const { trigger, card } = openCardFromHover();
+  const collapse = screen.getByTestId('task-usage-collapse');
+  expect(Boolean(collapse.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING)).toBe(true);
+  expect(Boolean(trigger.compareDocumentPosition(collapse) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+});
+
+it('Claude 收起态保持紧凑行高', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+  expect(rowClasses).toContain('h-5');
+  expect(rowClasses).not.toContain('min-h-7');
+});
+
+it('收起态额度行让出宽度给同行控件', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+  expect(rowClasses).toContain('min-w-0');
+  expect(rowClasses).not.toContain('shrink-0');
+});
+
+it('收起态键盘聚焦时焦点留在触发器上，点击可展开并记住偏好', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  act(() => trigger.focus());
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: false });
+  expect(trigger.textContent).toContain('周限');
+});
+
+it('summarizes the account balance instead of the API Key segment when collapsed', async () => {
+  localStorage.clear();
+  mocks.providers = [{
+    id: 'deepseek',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: {
+      pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+      codex: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+    },
+  } as unknown as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    snapshot: {
+      kind: 'deepseek-balance',
+      isAvailable: true,
+      balances: [{ currency: 'USD', totalBalance: '12.5', grantedBalance: '12.5', toppedUpBalance: '0' }],
+      fetchedAt: 1_700_000_000_000,
+    },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="deepseek" sessionId="session-1" />);
+  await act(async () => {});
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('providerAccountUsage.deepSeek.chipBalance');
+  expect(trigger.textContent).not.toContain('menubar.detail.apiKey');
+  fireEvent.click(trigger);
+  expect(trigger.textContent).toContain('API Key');
+});
+
+function UnavailableStorageChip() {
+  const [retry, setRetry] = useState(0);
+  return <>
+    <button onClick={() => setRetry((value) => value + 1)}>切换账号</button>
+    <TodaySpendChip vendorKey="codex" providerId="openai" key={retry} />
+    <PluginEngineUsageChip engineKey="parity" deviceId={null} running={false} />
+  </>;
+}
+it('keeps a storage-unavailable expansion across chip remounts', async () => {
+  localStorage.clear();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+  try {
+    render(<UnavailableStorageChip />);
+    const trigger = () => screen.getAllByTestId('task-usage-trigger')[0];
+    expect(trigger().textContent).toContain('展开用量明细');
+    fireEvent.click(trigger());
+    expect(trigger().textContent).not.toContain('展开用量明细');
+    fireEvent.click(screen.getByRole('button', { name: '切换账号' }));
+    expect(trigger().textContent).not.toContain('展开用量明细');
+  } finally {
+    setItem.mockRestore();
+    __resetUsageChipCollapsedForTests();
+  }
 });
 
 it.each<{
@@ -1830,7 +2481,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
       },
     ];
     render(<TodaySpendChip vendorKey={vendorKey} modelId={modelId} />);
-    fireEvent.mouseEnter(screen.getByRole('button'));
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
     act(() => vi.advanceTimersByTime(300));
     expect(screen.getByText(`${id}@example.com`)).toBeTruthy();
   });
@@ -1971,8 +2622,17 @@ describe('TodaySpendChip mixed balance', () => {
     expect(members.textContent).toContain('4%');
   });
 
-  it('keeps the account view when there is no mix to state', () => {
-    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
+  it('收起态保留路由的快过期提示', () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    mocks.claudeSnapshot = exhausted;
+    render(<TodaySpendChip {...props} mixedBalance={balance} />);
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
+    expect(within(trigger).getByTestId('task-usage-expiring')).toBeTruthy();
+  });
+
+  it('keeps the account view when there is no mix to state', () => {    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
     const view = render(<TodaySpendChip {...props} />);
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
     view.rerender(<TodaySpendChip {...props} mixedBalance={{ ...balance, left: null }} />);

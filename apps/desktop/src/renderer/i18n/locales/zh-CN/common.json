@@ -12267,6 +12267,8 @@
     "usageCritical": "用量较高",
     "usageWarning": "用量偏高",
     "usageTitle": "用量明细",
+    "expandDetails": "展开用量明细",
+    "collapseDetails": "收起用量明细",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "余额用量",
     "dailyLabel": "每日软限额",

@@ -229,6 +229,7 @@ function renderRemoteChip(providerId: string | null) {
 }
 
 beforeEach(() => {
+  localStorage.setItem('usageChip.collapsed', 'false');
   vi.useFakeTimers();
   mocks.codexAuthInjection = null;
   mocks.localProviders = [];
@@ -270,6 +271,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -460,7 +462,7 @@ describe('TodaySpendChip device-link remote sessions', () => {
     expect(mocks.localCodexReadKinds).not.toContain('codex');
     expect(mocks.localCodexLimitsEnabled.length).toBeGreaterThan(0);
     expect(mocks.localCodexLimitsEnabled.every(enabled => !enabled)).toBe(true);
-    fireEvent.mouseEnter(screen.getByRole('button'));
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
     act(() => vi.advanceTimersByTime(300));
     expect(mocks.remoteCodexLive).toContain(true);
     expect(mocks.remoteCodexPoll.every(value => value === false)).toBe(true);
@@ -1073,6 +1075,19 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
     expect(container.textContent?.trim()).not.toMatch(/^[¥$]$/);
     expect(mocks.localCodexReadKinds.length).toBeGreaterThan(0);
     expect(mocks.localCodexReadKinds.every((kind) => kind !== 'codex')).toBe(true);
+  });
+
+  it.each([500, null])('收起时保留最终回退内容（sessionTokens=%s）', (tokens) => {
+    mocks.sessionTokens = tokens;
+    localStorage.setItem('usageChip.collapsed', 'true');
+    try {
+      renderSshCodexChip();
+      expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
+        tokens === null ? '暂无用量' : '本任务已用 500 token',
+      );
+    } finally {
+      localStorage.setItem('usageChip.collapsed', 'false');
+    }
   });
 
   it('既无会话 token 也无已完成轮次时显示「暂无用量」', () => {

@@ -12314,6 +12314,8 @@
     "usageCritical": "Penggunaan tinggi",
     "usageWarning": "Penggunaan agak tinggi",
     "usageTitle": "Detail penggunaan",
+    "expandDetails": "Buka detail penggunaan",
+    "collapseDetails": "Tutup detail penggunaan",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Pemakaian saldo",
     "dailyLabel": "Batas lunak harian",
