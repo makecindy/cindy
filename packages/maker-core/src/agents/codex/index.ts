@@ -14602,20 +14602,37 @@ assertRouteCurrent();
               await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, forkCodexHome ?? nativeSubscriptionAccount?.configDir));
             }
             if (sourceCodexHome && preparedSourcePath) {
-              const { thread } = await host.request<ThreadResumeResponse>(Method.ThreadResume, {
+              const assertForkResumeCurrent = () => {
+                forkRouteSignal.throwIfAborted();
+                if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
+                nativeSubscriptionAccount?.assertCurrent();
+                writer?.assertCurrent();
+              };
+              const preloadSource = () => host.request<ThreadResumeResponse>(Method.ThreadResume, {
                 threadId: opts.sourceSdkSessionId,
                 path: preparedSourcePath,
                 ...(supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
               }, {
                 timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
-                beforeDispatch: () => {
-                  forkRouteSignal.throwIfAborted();
-                  if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
-                  nativeSubscriptionAccount?.assertCurrent();
-                },
+                beforeDispatch: assertForkResumeCurrent,
               });
-              subscribedThreadIds.add(thread.id);
-              if (thread.id !== opts.sourceSdkSessionId) throw new Error('Codex fork source changed during resume');
+              let resumed: ThreadResumeResponse;
+              try {
+                resumed = await preloadSource();
+              } catch (error) {
+                if (!isExactArchivedThreadResumeError(error, opts.sourceSdkSessionId)) throw error;
+                assertForkResumeCurrent();
+                preparedSourcePath = await syncCodexArchiveState(
+                  (method, requestParams) => host.request(method, requestParams, {
+                    timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+                    beforeDispatch: assertForkResumeCurrent,
+                  }),
+                  opts.sourceSdkSessionId, false, assertForkResumeCurrent,
+                );
+                resumed = await preloadSource();
+              }
+              subscribedThreadIds.add(resumed.thread.id);
+              if (resumed.thread.id !== opts.sourceSdkSessionId) throw new Error('Codex fork source changed during resume');
             }
             if (
               !lastTurnId && (tailTurnsToDrop > 0 || opts.forkAtTimestampMs !== undefined) && !opts.stripEncryptedReasoning

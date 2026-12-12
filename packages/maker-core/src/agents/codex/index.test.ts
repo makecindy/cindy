@@ -10258,7 +10258,12 @@ describe('CodexAgent MCP thread context hooks', () => {
         model: 'gpt-5.4',
         workingDir: tmpRoot,
         [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
-        [LOCAL_AGENT_CLIENT]: { storageDirectory: appStorage },
+        [LOCAL_AGENT_CLIENT]: {
+          url: 'http://127.0.0.1:1/mcp',
+          token: 'fixture-token',
+          hostToolsOnly: false,
+          storageDirectory: appStorage,
+        },
       });
       expect(createdStdioOptions[2].env?.CODEX_HOME).toBe(appHistoryHome);
       expect(prepareCodexSkills.mock.calls).toEqual([
@@ -10278,6 +10283,112 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(forked.newSdkSessionId).toBe('0199ae4e-d6b0-7755-a755-66754cd7a901');
       expect(createdStdioOptions[3].env?.CODEX_HOME).toBe(cindyHome);
       expect(createdStdioOptions[3].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+    } finally {
+      MockCodexTransport.onCreate = null;
+      await agent.dispose();
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('unarchives an imported archived external source inside private historyDir before forking', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-fork-archived-'));
+    const externalHome = path.join(tmpRoot, 'external-codex');
+    const cindyHome = path.join(tmpRoot, 'cindy-codex');
+    const sourceId = '0199ae4e-d6b0-7755-a755-66754cd7a998';
+    const archivedCopy = path.join(cindyHome, 'archived_sessions', `rollout-2026-12-12T00-00-00-${sourceId}.jsonl`);
+    const restoredCopy = path.join(cindyHome, 'sessions', '2026', '12', '12', `rollout-2026-12-12T00-00-00-${sourceId}.jsonl`);
+    const childPath = path.join(cindyHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a902.jsonl');
+    await fs.mkdir(externalHome, { recursive: true });
+    await fs.mkdir(cindyHome, { recursive: true });
+    const profile: NativeSubscriptionAccount = {
+      id: 'owner:openai:default',
+      configDir: externalHome,
+      historyDir: cindyHome,
+      defaultProfile: true,
+      assertCurrent() {},
+      readState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      readCodexTokens: async () => ({ accessToken: 'test-external-token', chatgptAccountId: 'acct-ext' }),
+    };
+    const prepareCodexResumeSession = vi.fn(async () => archivedCopy);
+    const deps = createDeps({}, {
+      prepareCodexResumeSession,
+      resolveCodexThreadStorage: async () => undefined,
+    });
+    deps.auth.getAuthEnv = async () => ({ CODEX_HOME: externalHome });
+    let archived = true;
+    const seenMethods: Array<{ method: string; path?: unknown }> = [];
+    MockCodexTransport.onCreate = (transport) => {
+      transport.setMockResponse('initialize', { result: { userAgent: 'codex/0.160.0', codexHome: cindyHome } });
+      transport.setMockResponse('config/read', {
+        result: { config: { cli_auth_credentials_store: 'ephemeral' } },
+      });
+      transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
+      const origWriteLine = transport.writeLine.bind(transport);
+      transport.writeLine = async (line: string) => {
+        const req = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown> };
+        if (req.id !== undefined && req.method) {
+          seenMethods.push({ method: req.method, path: req.params?.path });
+          if (req.method === Method.ThreadResume) {
+            transport.lines.push(line);
+            if (archived) {
+              transport.emitMockLine({
+                id: req.id,
+                error: {
+                  code: -32600,
+                  message: `session ${sourceId} is archived. Run \`codex unarchive ${sourceId}\` to unarchive it first.`,
+                },
+              });
+            } else {
+              transport.emitMockLine({ id: req.id, result: { thread: { id: sourceId, path: restoredCopy }, model: 'gpt-5.4' } });
+            }
+            return;
+          }
+          if (req.method === 'thread/read') {
+            transport.lines.push(line);
+            transport.emitMockLine({
+              id: req.id,
+              result: { thread: { id: sourceId, path: archived ? archivedCopy : restoredCopy, status: { type: 'idle' } } },
+            });
+            return;
+          }
+          if (req.method === 'thread/unarchive') {
+            transport.lines.push(line);
+            archived = false;
+            transport.emitMockLine({ id: req.id, result: {} });
+            return;
+          }
+          if (req.method === Method.ThreadFork) {
+            transport.lines.push(line);
+            transport.emitMockLine({ id: req.id, result: { thread: { id: '0199ae4e-d6b0-7755-a755-66754cd7a902', path: childPath } } });
+            return;
+          }
+        }
+        return origWriteLine(line);
+      };
+    };
+    const agent = new CodexAgent(deps);
+    try {
+      const forked = await agent.forkSdkSession({
+        sourceSdkSessionId: sourceId,
+        upToMessageId: undefined,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(forked.newSdkSessionId).toBe('0199ae4e-d6b0-7755-a755-66754cd7a902');
+      expect(createdStdioOptions).toHaveLength(1);
+      expect(createdStdioOptions[0].env?.CODEX_HOME).toBe(cindyHome);
+      expect(prepareCodexResumeSession).toHaveBeenCalledWith(sourceId, {
+        codexHome: cindyHome,
+        sourceCodexHome: externalHome,
+      });
+      expect(seenMethods.filter(m => [Method.ThreadResume, 'thread/unarchive', Method.ThreadFork].includes(m.method))).toEqual([
+        { method: Method.ThreadResume, path: archivedCopy },
+        { method: 'thread/unarchive', path: undefined },
+        { method: Method.ThreadResume, path: restoredCopy },
+        { method: Method.ThreadFork, path: restoredCopy },
+      ]);
     } finally {
       MockCodexTransport.onCreate = null;
       await agent.dispose();
