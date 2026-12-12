@@ -10037,9 +10037,14 @@
         "pluginNameLabel": "法器",
         "pluginIdLabel": "法器 id",
         "hostsLabel": "企業身分請求之網域",
+        "debugTitle": "確認用 Cindy 除錯身分",
+        "debugDescription": "納後，此開發副本向下列網域發請求時，將附以君當前個人身分所簽之除錯令牌。請確認此即君方才所建之法器；不確認亦照常納之，唯不用除錯身分。",
+        "debugHostsLabel": "收除錯令牌之網域",
         "typedIdLabel": "輸入法器 id <strong>{{id}}</strong> 以確認",
         "confirm": "納之並許自測",
-        "cancel": "罷"
+        "cancel": "罷",
+        "debugConfirm": "納之並用除錯身分",
+        "debugCancel": "僅納之"
       },
       "installConsent": {
         "purposeTitle": "安裝後可為何事",
@@ -10315,6 +10320,9 @@
         "networkSecretGhCliDetail": "主機按需讀取此機 gh 登入令牌，且僅注入 GitHub API 請求；法器程式碼不能讀取或儲存令牌。若 gh 不可用，可於法器設定中另設備用 Personal Access Token。",
         "networkSecretOrganizationIdentity": "將以君之 Cindy 企業身分為憑證「{{name}}」",
         "networkSecretOrganizationIdentityDetail": "Cindy 按需簽發短時身分斷言，僅由主機遣至明列之服務網域；法器程式碼不能讀取或儲存令牌。",
+        "networkSecretPublicIdentity": "用 Cindy 身分：予法器後端此法器專屬之固定 ID（不含郵箱、手機號等聯絡之方）",
+        "identityUseTitle": "用 Cindy 身分",
+        "identityUsePersonal": "個人身分下自與之：法器專屬 ID，不含郵箱、手機號等聯絡之方",
         "networkSecretOauth": "以 OAuth 或既連帳號用 {{name}}（{{host}}）",
         "networkSecretOauthDetail": "登入與令牌由 Cindy 代管，可新授權，亦可擇同服務既連之帳號。請核下列所請之權；用既連帳號時，以其已有之權為準。",
         "networkConnections": "可連君所增之 {{label}}",
@@ -14994,7 +15002,10 @@
       "portrait": "像 {{number}}",
       "upload": "上呈圖",
       "generateAvatar": "造像",
-      "useAvatar": "用此"
+      "useAvatar": "用此",
+      "liveAvatars": "靈動之象",
+      "liveBlackCat": "玄貓極簡",
+      "liveBlackCatHint": "隨語境即時應答"
     },
     "import": {
       "title": "納同伴",

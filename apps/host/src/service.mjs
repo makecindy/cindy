@@ -447,6 +447,18 @@ export function createHostService(deps) {
     if (url.pathname === '/api/model-groups/decisions') {
         return { status: 200, body: await deps.modelGroups.decisions() };
     }
+    if (url.pathname === '/api/model-groups/alignment-plan') {
+        return { status: 200, body: await deps.modelGroups.alignmentPlan(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-apply') {
+        return { status: 200, body: await deps.modelGroups.alignmentApply(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-undo') {
+        return { status: 200, body: await deps.modelGroups.alignmentUndo(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-pending') {
+        return { status: 200, body: await deps.modelGroups.alignmentPending(body) };
+    }
     if (url.pathname === '/api/agents') {
         return { status: 200, body: await deps.agents() };
     }
