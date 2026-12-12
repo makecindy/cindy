@@ -242,10 +242,7 @@ export class PathRouter<R> {
       this.reprobing = true;
       try {
         const now = this.now();
-        if (this.directStallUntil > Number.NEGATIVE_INFINITY && now >= this.directStallUntil) {
-          this.directStallUntil = Number.NEGATIVE_INFINITY;
-          this.applyRoutePreference(true);
-        }
+        if (now >= this.directStallUntil) this.clearDirectStallHold('switch');
         const probedOnDegrade = this.announceRelayVia();
         const autoSwitchedToDirect = this.localPreference === 'auto' && this.evaluateAutoRoute(true) && !this.effectivePreferRelay();
         const current = this.port.path();
@@ -345,7 +342,10 @@ export class PathRouter<R> {
     const askReevaluate = message.reevaluateAuto === true;
     if (!hasPref && !hasAuto && !askReevaluate) return;
     const now = this.now();
-    if (hasPref) this.peerPreference = message.pathPreference as PathPreference;
+    if (hasPref) {
+      this.peerPreference = message.pathPreference as PathPreference;
+      if (this.effectivePreferDirect()) this.clearDirectStallHold('none');
+    }
     if (hasAuto) {
       this.peerAutoPreferRelay = message.autoRelay as boolean;
       this.peerAutoPreferRelayAt = this.peerAutoPreferRelay ? now : Number.NEGATIVE_INFINITY;
@@ -401,8 +401,16 @@ export class PathRouter<R> {
     this.cancelFallbackReprobe();
     this.reprobeStep = 0;
     if (this.running) this.scheduleReprobe();
-    this.port.setPreferRelay(true);
+    this.applyRoutePreference(false);
     this.port.probe(relay);
+    return true;
+  }
+
+  private clearDirectStallHold(apply: 'none' | 'sync' | 'switch'): boolean {
+    if (this.directStallUntil <= Number.NEGATIVE_INFINITY) return false;
+    this.directStallUntil = Number.NEGATIVE_INFINITY;
+    if (apply === 'sync') this.applyRoutePreference(false);
+    else if (apply === 'switch') this.applyRoutePreference(true);
     return true;
   }
 
@@ -527,7 +535,7 @@ export class PathRouter<R> {
     this.pendingPeerReleaseSince = null;
     this.returnAttempts = 0;
     this.offRelaySince = null;
-    this.directStallUntil = Number.NEGATIVE_INFINITY;
+    this.clearDirectStallHold('none');
     if (preference !== 'auto') {
       this.autoPreferRelay = false;
     } else {
@@ -549,15 +557,16 @@ export class PathRouter<R> {
     this.pendingPeerReleaseSince = null;
     this.returnAttempts = 0;
     this.offRelaySince = null;
-    const hadDirectStallHold = this.directStallUntil > Number.NEGATIVE_INFINITY;
-    const keepDirectStallHold = hadDirectStallHold && this.port.path() === 'direct' && this.now() < this.directStallUntil;
-    if (!keepDirectStallHold) this.directStallUntil = Number.NEGATIVE_INFINITY;
+    const keepDirectStallHold =
+      this.port.path() === 'direct'
+      && this.now() < this.directStallUntil
+      && this.effectivePreferRelay();
+    if (!keepDirectStallHold) this.clearDirectStallHold('sync');
     this.nextCandidate = 0;
     this.resetRelayDiagnostics();
     this.reprobeStep = 0;
     this.cancelFallbackReprobe();
     this.fallbackStreak = 0;
-    if (hadDirectStallHold && !keepDirectStallHold) this.applyRoutePreference(false);
     if (this.running) this.scheduleReprobe();
     if (keepDirectStallHold) {
       const relay = this.port.relayAddress();
