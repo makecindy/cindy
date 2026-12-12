@@ -62,15 +62,7 @@ export interface PiManagedPackageResources {
   skills: PiManagedPackageSkill[];
   promptTemplates: string[];
   packageRoots: string[];
-  /** A package that can be read again later was skipped, so resources may be missing. */
   incomplete?: boolean;
-  /**
-   * When the inspection behind this palette-preview resolve was computed. A caller
-   * that caches the roster must not keep it past this inspection's own reuse
-   * window, or an install made outside Cindy stays hidden longer than the warm
-   * window promises. Only set for palette-preview reads; every other caller
-   * re-inspects before reuse, so their rosters need no cap.
-   */
   inspectionComputedAt?: number;
 }
 export interface PiPackageSnapshotLimits {
@@ -182,7 +174,6 @@ function onPiPackagesChanged(
 }
 
 function notifyPiPackagesChanged(origin: PiPackagesChangeOrigin): void {
-  // Managed pi packages carry plugin-sourced skills; drop facts caches first.
   bumpSkillFactsGeneration();
   for (const listener of changeListeners) {
     try {
@@ -656,9 +647,7 @@ async function close(): Promise<void> {
 let inspectionPromise: Promise<ServedInspection> | undefined;
 interface InspectionCacheEntry {
   readonly identity: string;
-  /** When the inspection ran, so every caller can cap its own reuse window. */
   readonly computedAt: number;
-  /** The window the entry was stored under: a longer-window (palette preview) entry must not serve shorter-window readers. */
   readonly reuseMs: number;
   readonly value: InspectedPackage[];
 }
@@ -2199,7 +2188,6 @@ async function inspectPackage(
     const limit = inspectionLimitDiagnostic(error);
     log.warn('failed to inspect Pi package', {
       source: displaySource,
-      // A rejected local budget is not a native command failure; say which one.
       failureCategory: limit ? 'inspection-limit' : piPackageMutationFailureCategory(error),
       ...(limit ? { limit } : {}),
       diagnostic: piPackageCommandDiagnostic(error),
@@ -2444,8 +2432,6 @@ async function inspectAllPackagesServed(
     const pending = inspectionPromise;
     return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
   }
-  // The identity binds the cached value to the package/approval state it was
-  // computed against, so a token edge or a local mutation invalidates it.
   const identityAtStart = await inspectionIdentity();
   if (inspectionCache && inspectionCache.identity === identityAtStart
     && inspectionCache.reuseMs <= reuseMs
@@ -2453,8 +2439,6 @@ async function inspectAllPackagesServed(
     return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
   }
   if (inspectionPromise) {
-    // Reusing in-flight work still blocks this startup. Attribute only its wait
-    // to inspection; completed-cache hits above remain skipped.
     const pending = inspectionPromise;
     return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
   }
@@ -2707,12 +2691,6 @@ async function resolveManagedPiPackageResources(
     snapshotRoot?: string;
     snapshotLimits?: PiPackageSnapshotLimits;
     startupTraceId?: string;
-    /**
-     * Only an explicit palette preview may reuse a warm inspection. Every other
-     * read — session startup, Bot hydration, the Bot capability catalog — keeps
-     * the short window, because its result can be stored and a warm entry would
-     * hide a package that was installed a moment earlier.
-     */
     palettePreview?: boolean;
   },
 ): Promise<PiManagedPackageResources> {
@@ -2723,13 +2701,6 @@ async function resolveManagedPiPackageResources(
   }
   try {
     const resolveResources = async (forceFresh = false): Promise<PiManagedPackageResources> => {
-      // The long window belongs to palette previews alone: they render an
-      // ephemeral catalog and nothing keeps their result. A snapshot copy
-      // verifies approved extensions against these fingerprints, and session
-      // startup freezes this list into the task's capability manifest, so both
-      // stay on the short window. The same goes for every other caller — a
-      // Bot hydration or capability catalog that kept a warm palette entry
-      // would persist a Skill as unavailable after `pi install`.
       const served: ServedInspection = forceFresh
         ? { inspected: await inspectAllPackagesFreshUnderMutationLock({ startupTiming }), computedAt: Date.now() }
         : await inspectAllPackagesServed(
@@ -2755,11 +2726,7 @@ async function resolveManagedPiPackageResources(
         skills: inspected.flatMap((pkg) => pkg.launch.skills),
         promptTemplates: [...new Set(inspected.flatMap((pkg) => pkg.launch.promptTemplates))],
         packageRoots: [...new Set(inspected.flatMap((pkg) => pkg.launch.packageRoots))],
-        // Only a palette preview serves the inspection under the long warm window,
-        // and its roster cap is the only consumer of the freshness stamp.
         ...(options?.palettePreview ? { inspectionComputedAt: served.computedAt } : {}),
-        // The inspection cache already refuses to retain a degraded read, but a caller
-        // that caches the *roster* would keep these missing Skills past that retry.
         ...(inspected.some((pkg) => isTransientInspectionWarning(pkg.view.warning))
           ? { incomplete: true }
           : {}),
@@ -2998,8 +2965,6 @@ async function listManagedPiPromptCommands(
 ): Promise<Array<{ name: string; description: string }>> {
   await mutationTail;
   try {
-    // A forced palette refresh must observe packages installed after the long
-    // reuse window was filled; only the passive open pays the 60s reuse.
     const inspected = await inspectAllPackages(
       undefined,
       { reuseMs: forceReload ? 0 : PALETTE_INSPECTION_REUSE_MS },
@@ -3216,7 +3181,6 @@ class PiPackageSnapshotLimitError extends Error {
   }
 }
 
-/** Which local inspection budget rejected the package, for logs and diagnostics. */
 function inspectionLimitDiagnostic(
   error: unknown,
 ): { scope: 'package' | 'aggregate'; reason: PiPackageSnapshotLimitReason } | undefined {

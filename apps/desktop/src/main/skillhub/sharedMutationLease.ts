@@ -48,7 +48,6 @@ export async function withSkillMutation<T>(
     && requested.some((name) => lease.names.includes(name)));
   const missing = requested.filter((name) => !held.some((lease) => lease.names.includes(name)));
   const run = held.reduceRight<() => Promise<T>>((next, lease) => () => lease.run(next), operation);
-  // Every successful skill write invalidates generation-keyed facts caches.
   if (!missing.length) {
     return run().then((value) => {
       bumpSkillFactsGeneration();

@@ -12495,8 +12495,6 @@ function broadcastGhostsChanged(
   const visible = ghosts
     .filter((ghost) => isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)))
     .map(projectGhostForRenderer);
-  // `rosterChanged` lets the composer skip a pending Skill read only when the
-  // roster it lists really moved; projection-only pushes stay a cheap cache hit.
   broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {

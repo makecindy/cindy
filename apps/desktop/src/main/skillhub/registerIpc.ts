@@ -116,8 +116,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     physicalIdentity: string;
   }>>();
   const broadcastLocalChange = () => {
-    // Activation, import and uninstall all land here; the palette snapshot has to
-    // drop even when no composer is mounted to hear the announcement below.
     paletteSkillListReuse.clear();
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {

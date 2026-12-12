@@ -61,7 +61,6 @@ function routing(activeComputer = true) {
 it('projects a locale change without installation effects, while real roster changes still reconcile', () => {
   const r = routing();
   r.callbacks.refreshGhostLocalization('zh-CN');
-  // A projection-only push must tell the composer the roster did not move.
   expect(r.push).toHaveBeenCalledWith('ghosts:changed', { ghosts: r.ghosts, rosterChanged: false });
   expect(r.contextChanged).toHaveBeenCalledOnce();
   expect(r.remote).toHaveBeenCalledOnce();
@@ -82,7 +81,6 @@ it('skips computer approval reconciliation when no plugin has a live computer ru
   r.callbacks.broadcastGhostsChanged(r.ghosts);
   expect(r.installation.computer).not.toHaveBeenCalled();
   expect(r.installation.apps).toHaveBeenCalledOnce();
-  // 这次是花名册真的动了（非投影），所以带上 rosterChanged: true。
   expect(r.push).toHaveBeenCalledWith('ghosts:changed', { ghosts: r.ghosts, rosterChanged: true });
 });
 

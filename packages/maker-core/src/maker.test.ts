@@ -330,7 +330,6 @@ describe('Maker Pi managed-package skill boundary', () => {
     await maker.listAgentSkills('pi', { workingDir: '/repo', sessionId: 'review' });
     maker.invalidateAgentSkillFacts();
     await maker.listAgentSkills('pi', { workingDir: '/repo', sessionId: 'remote' });
-    // Same scan identity without an invalidation in between reuses the cached scan.
     await maker.listAgentSkills('pi', { workingDir: '/repo', sessionId: 'review' });
 
     expect(vi.mocked(agent.listAgentSkills).mock.calls.map(([options]) => (
@@ -403,8 +402,6 @@ function createDeferred<T = void>(): {
 }
 
 describe('Maker agent skill scan facts cache', () => {
-  // P1-1: the raw scan is generation-cached per scan identity; session
-  // filtering stays per call, forceReload and invalidation rescan.
   it('shares one scan across sessions and rescans only after invalidation or forceReload', async () => {
     const scan = vi.fn(async () => ({ skills: [{ kind: 'agent-skill' as const,
       name: 'demo', source: 'skill' as const, path: '/fixture/demo' }] }));
@@ -422,7 +419,6 @@ describe('Maker agent skill scan facts cache', () => {
         maker.listAgentSkills('codex', { workingDir: '/repo' }, readDisabled),
       ]);
       expect(scan).toHaveBeenCalledTimes(1);
-      // Per-session filtering still runs on every call.
       expect(readDisabled).toHaveBeenCalledTimes(4);
       await maker.listAgentSkills('codex', { workingDir: '/other' }, readDisabled);
       expect(scan).toHaveBeenCalledTimes(2);
@@ -455,7 +451,6 @@ describe('Maker agent skill scan facts cache', () => {
       expect(all.skills.map((skill) => skill.name)).toEqual(['kept', 'gone']);
       const filtered = await maker.listAgentSkills('codex', { workingDir: '/repo', sessionId: 'snap' });
       expect(filtered.skills.map((skill) => skill.name)).toEqual(['kept']);
-      // The cached raw scan is untouched by the session filter above.
       const again = await maker.listAgentSkills('codex', { workingDir: '/repo' });
       expect(again.skills.map((skill) => skill.name)).toEqual(['kept', 'gone']);
       expect(scan).toHaveBeenCalledTimes(1);

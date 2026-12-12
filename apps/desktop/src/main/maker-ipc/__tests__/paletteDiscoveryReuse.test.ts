@@ -18,7 +18,6 @@ describe('palette discovery reuse', () => {
     const reuse = createPaletteDiscoveryReuse<string>({ ttlMs: 30_000, maxEntries: 2 });
     reuse.write('a', 'A', reuse.generation());
     reuse.write('b', 'B', reuse.generation());
-    // Reading `a` makes it the most recent, so `b` is the next eviction.
     expect(reuse.read('a')).toBe('A');
     reuse.write('c', 'C', reuse.generation());
     expect(reuse.read('b')).toBeUndefined();
@@ -42,7 +41,6 @@ describe('palette discovery reuse', () => {
     const beforeClear = reuse.generation();
     reuse.write('k', 'fresh', reuse.generation());
     reuse.clear();
-    // The older scan finishes last and must not overwrite what the clear asked for.
     reuse.write('k', 'stale', beforeClear);
     expect(reuse.read('k')).toBeUndefined();
     reuse.write('k', 'fresh-again', reuse.generation());
@@ -55,8 +53,6 @@ describe('palette discovery reuse', () => {
     reuse.write('capped', 'warm', reuse.generation(), { ttlMs: 10_000 });
     reuse.write('full', 'fresh', reuse.generation());
     now += 10_000;
-    // The warm entry expires with the cache it merged from; the fresh one keeps
-    // the store default.
     expect(reuse.read('capped')).toBeUndefined();
     expect(reuse.read('full')).toBe('fresh');
   });

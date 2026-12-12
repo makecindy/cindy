@@ -970,8 +970,6 @@ export async function install(
     }
 
     onProgress({ phase: 'done', name: p.name, version: versionStr, absolutePath: logicalFinalDir });
-    // The palette reads a shared roster snapshot; the install has to drop it here so
-    // background auto-sync installs invalidate it too, not only the IPC caller.
     paletteSkillListReuse.clear();
     return {
       success: true,

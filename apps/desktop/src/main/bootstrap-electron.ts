@@ -8264,7 +8264,6 @@ const registerIpcHandlers = () => {
       app.getPath('appData'),
     ),
     prepareSharedSkills: async () => {
-      // Only the palette listing consumes the clean flag; this scan just waits for the preparation.
       await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
     },
     getAllowedProjectRoots: listAllowedSkillhubProjectRoots,

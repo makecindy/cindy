@@ -460,7 +460,6 @@ export async function reconcileGhostSkillLinks(
   const migrated = await removeGhostSkillLinksForRoots([opts.brainRoot, opts.approvalStateRoot], opts.homeDir);
   changed ||= migrated.changed;
   warnings.push(...migrated.warnings);
-  // Links are the actual plugin-skill projection; invalidate only after all writes settle.
   if (changed) bumpSkillFactsGeneration();
   return { changed, actions, warnings };
 }

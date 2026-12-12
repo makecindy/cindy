@@ -8272,8 +8272,6 @@ export class PiAgent extends BaseAgent {
         { workingDirs: opts.workingDir ? [opts.workingDir] : [] },
         { includeFiles: false },
       ),
-      // `null` means the host could not read packages at all; `undefined` means this
-      // host has no managed package source. Only the former can hide recoverable Skills.
       opts.includeManagedPiPackages && this.deps.resolvePiManagedPackageResources
         ? this.deps.resolvePiManagedPackageResources({ palettePreview: opts.palettePreview }).catch(() => null)
         : undefined,

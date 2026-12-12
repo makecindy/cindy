@@ -4,11 +4,6 @@ export class PreparationCache {
 
   constructor(private readonly ttlMs: number, private readonly now = Date.now) {}
 
-  /**
-   * Resolves with whether the preparation was clean (no warnings). A cached
-   * completion is only kept when it was clean, so a hit always reports true.
-   * A preparation may also return the verified final key it reconciled to.
-   */
   async ensure(key: string, prepare: () => Promise<boolean | string>): Promise<boolean> {
     while (this.pending) {
       const pending = this.pending;

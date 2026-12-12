@@ -750,15 +750,11 @@ describe('Pi package executable-code boundary', () => {
         packageRoots: [canonicalRoot],
       });
       expect(listSpawns()).toBe(1);
-      // A palette preview may reuse the finished inspection past the short window.
       clock.mockReturnValue(now + 5_000);
       await expect(store.resolveManagedPiPackageResources({ palettePreview: true })).resolves.toMatchObject({
         packageRoots: [canonicalRoot],
       });
       expect(listSpawns()).toBe(1);
-      // A runtime read keeps what it finds — a Bot hydration persists the Skill
-      // list it resolved — so it must re-inspect instead of inheriting the warm
-      // preview entry and reporting a just-installed package as unavailable.
       clock.mockReturnValue(now + 6_000);
       await expect(store.resolveManagedPiPackageResources()).resolves.toMatchObject({
         packageRoots: [canonicalRoot],
@@ -781,8 +777,6 @@ describe('Pi package executable-code boundary', () => {
         packageRoots: [canonicalRoot],
       });
       expect(listSpawns()).toBe(1);
-      // Startup metadata is frozen into the task capability manifest, so it must
-      // not inherit that reuse and hide a package installed after the palette read.
       clock.mockReturnValue(now + 5_000);
       await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
       expect(listSpawns()).toBe(2);
@@ -805,7 +799,6 @@ describe('Pi package executable-code boundary', () => {
       if (!stretched
         && (resolved === canonicalRoot || resolved.startsWith(`${canonicalRoot}${path.sep}`))) {
         stretched = true;
-        // Cross the per-package budget so this read degrades to `inspection-limit`.
         now += 3_000;
       }
       return originalReaddir(target, options);
@@ -814,8 +807,6 @@ describe('Pi package executable-code boundary', () => {
       await expect(store.resolveManagedPiPackageResources())
         .resolves.toMatchObject({ skills: [], incomplete: true });
       expect(listSpawns()).toBe(1);
-      // Same clock, far inside the reuse window: the degraded roster must retry
-      // instead of keeping this package's Skill missing.
       const retried = await store.resolveManagedPiPackageResources();
       expect(retried.skills).toHaveLength(1);
       expect(retried.incomplete).toBeUndefined();
@@ -2536,8 +2527,6 @@ describe('Pi package executable-code boundary', () => {
       skills: [],
       promptTemplates: [],
       packageRoots: [],
-      // A snapshot omits transiently skipped roots on its own path; a read-only
-      // roster names the gap so the palette does not cache it.
       ...(mode === 'metadata' ? { incomplete: true } : {}),
     });
 
@@ -2711,8 +2700,6 @@ describe('Pi package executable-code boundary', () => {
       await expect(store.resolveManagedPiPackageResources({
         snapshotRoot: path.join(runtime.userData, 'inspection-duration-first-snapshot'),
       })).resolves.toMatchObject({ packageRoots: [] });
-      // A degraded roster is never reused, so this read re-inspects instead of
-      // echoing the timed-out projection.
       const listed = await store.listPiPackages();
       expect(listed.packages).toMatchObject([{ source, enabled: true }]);
       expect(listed.packages[0]?.warning).toBeUndefined();

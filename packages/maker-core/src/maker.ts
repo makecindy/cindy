@@ -419,8 +419,6 @@ function isUnfinishedRemoteTurnEvent(evt: AgentEvent): boolean {
 
 type AgentSkillScanEntry = { generation: number; load: Promise<ListAgentSkillsResult> };
 type AgentSkillScanState = { generation: number; cache: Map<string, AgentSkillScanEntry> };
-// Keyed by the Maker instance so a host-only Maker stub that borrows listAgentSkills
-// still gets the same cache semantics (and each owner's cache dies with its Maker).
 const agentSkillScanStates = new WeakMap<object, AgentSkillScanState>();
 function agentSkillScanStateFor(owner: object): AgentSkillScanState {
   let state = agentSkillScanStates.get(owner);
@@ -440,7 +438,6 @@ function loadAgentSkillFacts(
   if (cached && cached.generation === state.generation) return cached.load;
   const entry: AgentSkillScanEntry = {
     generation: state.generation,
-    // A rejected or partially failed scan (errors) must not be cached; the next open retries.
     load: scan()
       .then((result) => {
         if (result.errors && result.errors.length > 0) dropAgentSkillScanEntry(owner, key, entry);
@@ -458,7 +455,6 @@ function loadAgentSkillFacts(
   return entry.load;
 }
 
-/** Drop `key` only while it still maps to `entry`'s very own request; a newer flight must survive. */
 function dropAgentSkillScanEntry(owner: object, key: string, entry: AgentSkillScanEntry): void {
   const state = agentSkillScanStateFor(owner);
   if (state.cache.get(key) === entry) state.cache.delete(key);
