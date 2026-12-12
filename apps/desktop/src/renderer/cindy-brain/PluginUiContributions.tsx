@@ -11,6 +11,7 @@ import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiContro
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -31,7 +32,7 @@ const openPluginUiView = async (instanceId: string, viewId: string, sessionId: s
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
 export type PluginUiEntry = { ghost: InstalledGhost; instanceId: string; contribution: GhostHostUiContribution; inlineComposerAction?: true;
-  item?: PluginUiControlItem; itemState?: PluginUiControlState };
+  globalView?: true; item?: PluginUiControlItem; itemState?: PluginUiControlState };
 type Directory = ReadonlyMap<GhostHostUiPosition, readonly PluginUiEntry[]>;
 const EMPTY: Directory = new Map();
 const NO_ENTRIES: readonly PluginUiEntry[] = [];
@@ -81,6 +82,8 @@ export interface PluginUiLauncher {
 const LauncherContext = createContext<readonly PluginUiLauncher[]>([]);
 export const usePluginUiLaunchers = () => useContext(LauncherContext);
 export const usePluginUiHas = (position: GhostHostUiPosition) => !!useContext(DirectoryContext).get(position)?.length;
+export const usePluginUiHasGlobalView = (position: GhostHostUiPosition) =>
+  useContext(DirectoryContext).get(position)?.some(entry => entry.globalView) === true;
 
 export interface PluginUiMessageCandidates {
   messageBody: boolean;
@@ -142,8 +145,11 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
         if (!isHostUiPosition(contribution.position)) continue;
         let values = entries.get(contribution.position);
         if (!values) { values = []; entries.set(contribution.position, values); }
+        const view = contribution.view ? host?.views?.find(item => item.id === contribution.view) : undefined;
+        const globalView = !!view && view.scope !== 'task' && !isDynamicComposerContribution(contribution);
         values.push({ ghost, instanceId, contribution,
-          ...(isInlineComposerAction(contribution, host?.views) ? { inlineComposerAction: true } : {}) });
+          ...(isInlineComposerAction(contribution, host?.views) ? { inlineComposerAction: true } : {}),
+          ...(globalView ? { globalView: true } : {}) });
       }
     }
     return { entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active,
@@ -175,13 +181,15 @@ export function usePluginUiWindowCandidates() {
 }
 export function usePluginUiComposerCandidates(allowInline = false) {
   const directory = useContext(DirectoryContext);
-  const hasControls = (position: 'composer.header' | 'composer.toolbar') =>
-    directory.get(position)?.some(entry => allowInline || !entry.inlineComposerAction && !isDynamicComposerContribution(entry.contribution)) === true;
+  const headerEntries = directory.get('composer.header') ?? NO_ENTRIES;
   const toolbarEntries = directory.get('composer.toolbar') ?? NO_ENTRIES;
-  return { header: hasControls('composer.header'),
+  return {
+    header: headerEntries.some(entry => allowInline || !entry.inlineComposerAction && !isDynamicComposerContribution(entry.contribution)),
+    remoteHeader: headerEntries.some(entry => entry.globalView),
     toolbar: toolbarEntries.some(entry => !entry.inlineComposerAction),
     inlineToolbar: allowInline && toolbarEntries.some(entry => entry.inlineComposerAction),
-    completion: directory.get('composer.completion') ?? NO_ENTRIES };
+    completion: directory.get('composer.completion') ?? NO_ENTRIES,
+  };
 }
 
 export function PluginUiProvider({ children, host: hostNode, enabled = true }: { children: ReactNode; host?: ReactNode; enabled?: boolean }) {
@@ -198,6 +206,7 @@ export function PluginUiProvider({ children, host: hostNode, enabled = true }: {
 
 interface Target {
   disabled?: boolean;
+  globalOnly?: boolean;
   sessionId?: string | null;
   clientId?: string;
   role?: 'user' | 'assistant';
@@ -208,12 +217,19 @@ interface Target {
 function useEntries(position: GhostHostUiPosition, target: Target): readonly PluginUiEntry[] {
   const directory = useContext(DirectoryContext);
   const entries = directory.get(position);
-  const disabled = !!target.disabled || !!target.sessionId && !!getStickySessionDeviceId(target.sessionId);
+  const stickyDeviceId = target.sessionId ? getStickySessionDeviceId(target.sessionId) : undefined;
+  const remoteGlobalOnly = position === 'composer.header' &&
+    (target.globalOnly === true || Boolean(stickyDeviceId && !isSharedTaskPeer(stickyDeviceId)));
+  const disabled = !!target.disabled ||
+    Boolean(stickyDeviceId && (!remoteGlobalOnly || isSharedTaskPeer(stickyDeviceId)));
   const { role, tool, plugin } = target;
-  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ contribution: { match } }) =>
-    (!match?.roles || !!role && match.roles.includes(role)) &&
-    (!match?.tools || !!tool && match.tools.includes(tool)) &&
-    (!match?.plugins || !!plugin && match.plugins.includes(plugin))), [entries, disabled, role, tool, plugin]);
+  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(entry => {
+    if (remoteGlobalOnly && !entry.globalView) return false;
+    const { match } = entry.contribution;
+    return (!match?.roles || !!role && match.roles.includes(role)) &&
+      (!match?.tools || !!tool && match.tools.includes(tool)) &&
+      (!match?.plugins || !!plugin && match.plugins.includes(plugin));
+  }), [entries, disabled, remoteGlobalOnly, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
@@ -631,7 +647,7 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
   const entryKey = (entry: PluginUiEntry) => `${entry.instanceId}:${entry.contribution.id}${entry.item ? `:${JSON.stringify(entry.item.id)}` : ''}`;
   useEffect(() => {
     const element = row.current;
-    if (element) return observeSlotVisibility(element.closest('[data-chat-input-root], [data-plugin-ui-task]')
+    if (element) return observeSlotVisibility(element.closest('[data-chat-input-root], [data-plugin-ui-task], [data-composer-status-row]')
       ?? element.parentElement ?? element, setActive);
   }, []);
   useLayoutEffect(() => {
