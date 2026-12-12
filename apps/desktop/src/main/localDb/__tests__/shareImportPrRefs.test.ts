@@ -185,28 +185,81 @@ describe('share import PR associations', () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  it('does not stick an embedded draft without onSubmitting after transport outcome unknown', async () => {
-    const { draftId } = await bundle();
+  it('reconciles an embedded lost reply after commit without duplicating sessions and blocks unknown retries', async () => {
+    const committedBundle = await bundle();
+    let txCalls = 0;
+    const lostAfterCommitClient: DbClient = {
+      ...client,
+      tx: async <R,>(name: string, args?: unknown, transfer?: unknown[], guard?: () => void): Promise<R> => {
+        txCalls += 1;
+        await client.tx<R>(name, args, transfer, guard);
+        throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+      },
+    } as unknown as DbClient;
+    const runEmbedded = (draftId: string, dbClient: DbClient, workingDir: string | null = root) =>
+      commitShareImport(
+        {
+          draftId,
+          workingDir,
+          projectsRootOverride: path.join(root, 'claude'),
+          sharedMediaRootOverride: path.join(root, 'media'),
+          piSessionsRootOverride: path.join(root, 'pi'),
+        },
+        { ...scope, dbClient },
+      );
+
+    await expect(runEmbedded(committedBundle.draftId, lostAfterCommitClient)).rejects.toMatchObject({
+      code: DB_TRANSPORT_OUTCOME_UNKNOWN,
+    });
+    await expect(runEmbedded(committedBundle.draftId, client)).rejects.toMatchObject({
+      code: 'SHARE_IMPORT_FAILED',
+    });
+    await expect(runEmbedded(committedBundle.draftId, lostAfterCommitClient, null)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    const recovered = await runEmbedded(committedBundle.draftId, lostAfterCommitClient);
+    expect(txCalls).toBe(1);
+    expect(db.select().from(sessions).all()).toHaveLength(2);
+    expect(db.select().from(sessions).all().map((row) => row.id)).toContain(recovered.sessionId);
+    await expect(runEmbedded(committedBundle.draftId, lostAfterCommitClient)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+
+    const uncommittedBundle = await bundle();
+    let uncommittedTxCalls = 0;
+    const lostBeforeCommitClient: DbClient = {
+      ...client,
+      tx: async (): Promise<never> => {
+        uncommittedTxCalls += 1;
+        throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+      },
+    } as unknown as DbClient;
+    await expect(runEmbedded(uncommittedBundle.draftId, lostBeforeCommitClient)).rejects.toMatchObject({
+      code: DB_TRANSPORT_OUTCOME_UNKNOWN,
+    });
+    await expect(runEmbedded(uncommittedBundle.draftId, lostBeforeCommitClient)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(uncommittedTxCalls).toBe(1);
+    expect(db.select().from(sessions).all()).toHaveLength(2);
+
+    const definiteFailBundle = await bundle();
     let failOnce = true;
-    const retryingClient: DbClient = {
+    const definiteFailClient: DbClient = {
       ...client,
       tx: async <R,>(name: string, args?: unknown, transfer?: unknown[], guard?: () => void): Promise<R> => {
         if (failOnce) {
           failOnce = false;
-          throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+          throw Object.assign(new Error('sqlite busy'), { code: 'SQLITE_BUSY' });
         }
         return client.tx<R>(name, args, transfer, guard);
       },
     } as unknown as DbClient;
-    const embeddedScope = { ...scope, dbClient: retryingClient };
-    const runEmbedded = () => commitShareImport(
-      { draftId, workingDir: root, projectsRootOverride: path.join(root, 'claude'),
-        sharedMediaRootOverride: path.join(root, 'media'), piSessionsRootOverride: path.join(root, 'pi') },
-      embeddedScope,
-    );
-    await expect(runEmbedded()).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
-    const retried = await runEmbedded();
-    expect(db.select().from(sessions).all().map(r => r.id)).toContain(retried.sessionId);
+    await expect(runEmbedded(definiteFailBundle.draftId, definiteFailClient)).rejects.toMatchObject({
+      code: 'SQLITE_BUSY',
+    });
+    const retried = await runEmbedded(definiteFailBundle.draftId, definiteFailClient);
+    expect(db.select().from(sessions).all().map((row) => row.id)).toContain(retried.sessionId);
   });
 
   it('rechecks the lease at SQLite dispatch when pruning obsolete message references', async () => {
