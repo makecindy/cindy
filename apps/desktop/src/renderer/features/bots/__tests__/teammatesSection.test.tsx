@@ -279,7 +279,7 @@ describe('one Cindy entry across devices', () => {
       const toggle = screen.getByTestId('bot-nested-toggle');
       const childButton = { name: /Child/ };
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
-      expect(screen.queryByRole('button', childButton)).toBeNull();
+      expect(screen.queryByTestId('bot-nested-task-row')).toBeNull();
 
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
