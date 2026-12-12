@@ -303,7 +303,7 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     for (const dir of [safeWt, unpushedWt, dirtyWt, activeWt, keepWt, externalWt, symlinkTarget]) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.symlinkSync(symlinkTarget, symlinkWt, 'dir');
+    fs.symlinkSync(symlinkTarget, symlinkWt, 'junction');
 
     const porcelain = [
       porcelainEntry(repo, 'main'),
