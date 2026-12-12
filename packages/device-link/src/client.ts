@@ -1679,7 +1679,6 @@ export class DeviceLinkClient {
       await options.preSendAsync();
       options?.preSend?.();
     }
-    this.supersededInboundPeers.delete(dst);
     this.getPeerTransport(dst).outboundExplicitlyClosed = false;
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
     const linkPayload = this.addLocalCapabilities(dst, payload);
@@ -1732,6 +1731,7 @@ export class DeviceLinkClient {
         `control link closed locally (${reason})`,
       );
       if (peer) {
+        this.supersededInboundPeers.delete(dst);
         this.markPeerLinkDown(peer);
         peer.explicitlyClosed = true;
         peer.unlinkedLegacyResponseIds.clear();
@@ -3591,6 +3591,7 @@ export class DeviceLinkClient {
               if (this.opts.shouldCloseRevokedLinkAccept?.(accepted)) this.notifyAbandonedLinkAccept(env.src);
               return true;
             }
+            this.supersededInboundPeers.delete(env.src);
             this.setPeerCapabilities(
               env.src,
               accepted?.capabilities,
@@ -3778,6 +3779,7 @@ export class DeviceLinkClient {
           peer.explicitlyClosed = true;
           peer.unlinkedLegacyResponseIds.clear();
           this.cancelTimeoutCloseNotify(env.src);
+          this.supersededInboundPeers.delete(env.src);
           peer.linkAcceptedInbound = false;
           peer.reliable = false;
           peer.remoteStreamId = null;

@@ -1339,6 +1339,45 @@ it('switches stalled direct connections back to relay temporarily and restores d
   router.stop();
 });
 
+it('reapplies route preference on port when local network change clears an active direct-stall hold', () => {
+  fakeTimers();
+  let currentPath: 'direct' | 'relay' = 'direct';
+  const direct = { address: '198.51.100.11', port: 41000 };
+  const probes: Array<DirectAddress | string> = [];
+  const measures: Array<DirectAddress | string> = [];
+  const preferRelayCalls: boolean[] = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? direct : null),
+    activeRttMs: () => (currentPath === 'relay' ? 200 : null),
+    relayAddress: () => 'relay-link',
+    probe: (address) => { probes.push(address); },
+    measure: (address) => { measures.push(address); },
+    setPreferRelay: (prefer) => { preferRelayCalls.push(prefer); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([direct]);
+
+  expect(router.onDirectStalled()).toBe(true);
+  expect(router.effectivePreferRelay()).toBe(true);
+  expect(preferRelayCalls.at(-1)).toBe(true);
+
+  currentPath = 'relay';
+  vi.advanceTimersByTime(5_000);
+  router.onLocalNetworkChanged();
+  expect(router.effectivePreferRelay()).toBe(false);
+  expect(preferRelayCalls.at(-1)).toBe(false);
+  expect(measures).toContainEqual(direct);
+
+  router.onProbeRtt(direct, false, 12_000);
+  expect(probes).toContainEqual(direct);
+  router.stop();
+});
+
 it('breaks sticky peer auto-prefer-relay when local direct measurements are clearly faster than relay', () => {
   fakeTimers();
   const direct = { address: '198.51.100.2', port: 41000 };

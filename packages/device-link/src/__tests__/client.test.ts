@@ -18050,6 +18050,88 @@ describe('superseded inbound peer retirement and cancel logging', () => {
     }
   });
 
+  it('retains deferred inbound peer retirement when an overlapping openLink fails before link-accept', async () => {
+    vi.useFakeTimers();
+    const warns: string[] = [];
+    const h = makeHarness({
+      peerFailurePolicy: 'isolate-peer',
+      logger: { debug() {}, info() {}, warn: (msg) => warns.push(String(msg)), error() {} },
+      timing: {
+        pingIntervalMs: 60_000,
+        transportRetryIntervalMs: 20,
+        transportMaxRetryAttempts: 2,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(0);
+
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-busy-2',
+        src: 'peer-busy-open',
+        payload: {
+          controllerName: 'Phone Busy Open',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+        },
+      });
+      h.client.sendLinkAccept('peer-busy-open', 'open-busy-2', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+      });
+
+      h.client.sendPush('peer-busy-open', 'maker:sessions:changed', { seq: 1 });
+      const pendingInvoke = h.client.invoke('peer-busy-open', { channel: 'maker:ping', args: [] }, 5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.client.hasPendingRequestsTo('peer-busy-open')).toBe(true);
+      expect(h.client.getReliableSendQueueDepth('peer-busy-open')).toBeGreaterThan(0);
+
+      h.client.retireSupersededInboundPeer('peer-busy-open');
+
+      const pendingOpen = h.client.openLink('peer-busy-open', {
+        controllerName: 'Desktop',
+        protocolVersion: PROTOCOL_VERSION,
+      }, 5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const openFrame = ws.sent.find((f) => f.kind === 'link-open' && f.dst === 'peer-busy-open')!;
+      expect(openFrame).toBeDefined();
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'relay-error',
+        id: openFrame.id,
+        payload: { code: 'DEVICE_OFFLINE', message: 'offline', dst: 'peer-busy-open' },
+      });
+      await expect(pendingOpen).rejects.toThrow(/offline/i);
+
+      const invokeFrame = ws.sent.find((f) => f.kind === 'invoke' && f.dst === 'peer-busy-open')!;
+      expect(invokeFrame).toBeDefined();
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: invokeFrame.id,
+        src: 'peer-busy-open',
+        payload: { ok: true, result: 'pong' },
+      });
+      await expect(pendingInvoke).resolves.toEqual({ ok: true, result: 'pong' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.client.getReliableSendQueueDepth('peer-busy-open')).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(warns.filter((w) => w.includes('peer-busy-open'))).toEqual([]);
+      expect(h.client.getStatus()).toBe('online');
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('logs debug cancellation instead of warn timeout when a request is cancelled on stop', async () => {
     vi.useFakeTimers();
     const debugs: string[] = [];
