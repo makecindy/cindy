@@ -15,6 +15,7 @@ import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessage
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
+  EMPTY_LIVE_TELEMETRY,
   EMPTY_SESSION_STATE,
   EMPTY_TASK_UPDATES,
   type AgentStatus,
@@ -41,6 +42,7 @@ import {
   type QueuedMessage,
   type SessionChatLightState,
   type SessionChatState,
+  type SessionLiveTelemetry,
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
@@ -331,14 +333,51 @@ function useHeavyChatSnapshot(
   return state;
 }
 
-function useLiveChatLightState(sessionId: string | undefined): SessionChatLightState {
-  const subscribeLight = useCallback(
-    (cb: () => void) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
+export function useLiveSessionTelemetry(
+  sessionId: string | undefined,
+): SessionLiveTelemetry {
+  const subscribeTelemetry = useCallback(
+    (cb: () => void) =>
+      sessionId && typeof makerChatStore.subscribeLiveTelemetry === 'function'
+        ? makerChatStore.subscribeLiveTelemetry(sessionId, cb)
+        : NOOP_UNSUBSCRIBE,
     [sessionId],
   );
-  const getLightSnapshot = useCallback(
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
+  const getTelemetrySnapshot = useCallback(
+    () =>
+      sessionId && typeof makerChatStore.getLiveTelemetrySnapshot === 'function'
+        ? makerChatStore.getLiveTelemetrySnapshot(sessionId)
+        : EMPTY_LIVE_TELEMETRY,
     [sessionId],
+  );
+  return useSyncExternalStore(subscribeTelemetry, getTelemetrySnapshot, getTelemetrySnapshot);
+}
+
+function useLiveChatLightState(
+  sessionId: string | undefined,
+  streamTextToShell: boolean,
+): SessionChatLightState {
+  const useShellLight =
+    !streamTextToShell &&
+    typeof makerChatStore.subscribeShellLight === 'function' &&
+    typeof makerChatStore.getShellLightSnapshot === 'function';
+  const subscribeLight = useCallback(
+    (cb: () => void) =>
+      sessionId
+        ? useShellLight
+          ? makerChatStore.subscribeShellLight(sessionId, cb)
+          : makerChatStore.subscribeLight(sessionId, cb)
+        : NOOP_UNSUBSCRIBE,
+    [sessionId, useShellLight],
+  );
+  const getLightSnapshot = useCallback(
+    () =>
+      sessionId
+        ? useShellLight
+          ? makerChatStore.getShellLightSnapshot(sessionId)
+          : makerChatStore.getLightSnapshot(sessionId)
+        : EMPTY_LIGHT_STATE,
+    [sessionId, useShellLight],
   );
   return useSyncExternalStore(subscribeLight, getLightSnapshot, getLightSnapshot);
 }
@@ -351,7 +390,7 @@ export function useCCAgentChat(
   const chatRealtime = options.chatRealtime ?? true;
   const streamTextToShell = options.streamTextToShell ?? true;
   const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime, streamTextToShell);
-  const lightState = useLiveChatLightState(sessionId);
+  const lightState = useLiveChatLightState(sessionId, streamTextToShell);
   const chatDisplaySnapshot = useMemo<ChatDisplaySnapshot>(
     () => ({
       sessionId,

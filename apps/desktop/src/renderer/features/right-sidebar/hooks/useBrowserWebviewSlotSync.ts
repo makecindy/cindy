@@ -175,8 +175,20 @@ export function useBrowserWebviewSlotSync(
       typeof IntersectionObserver === 'function' ? new IntersectionObserver(syncNow) : null;
     intersectionObserver?.observe(slot);
 
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        target !== window &&
+        target !== document &&
+        (!(target instanceof Node) || !target.contains(slot))
+      ) {
+        return;
+      }
+      syncNow();
+    };
+
     window.addEventListener('resize', syncNow);
-    window.addEventListener('scroll', syncNow, true);
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     document.addEventListener('transitionrun', startTransitionTracking, true);
     document.addEventListener('transitionend', stopTransitionTracking, true);
     document.addEventListener('transitioncancel', stopTransitionTracking, true);
@@ -188,7 +200,7 @@ export function useBrowserWebviewSlotSync(
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
       window.removeEventListener('resize', syncNow);
-      window.removeEventListener('scroll', syncNow, true);
+      window.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('transitionrun', startTransitionTracking, true);
       document.removeEventListener('transitionend', stopTransitionTracking, true);
       document.removeEventListener('transitioncancel', stopTransitionTracking, true);

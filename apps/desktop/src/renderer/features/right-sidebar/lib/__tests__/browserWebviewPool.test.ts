@@ -341,4 +341,31 @@ describe('browserWebviewPool', () => {
     expect(entry.wrapper.hasAttribute('inert')).toBe(true);
     expect(entry.webview.getAttribute('tabindex')).toBe('-1');
   });
+
+  it('detaches guest lifecycle listeners and clears activeOwner on release', () => {
+    const onGuestClose = vi.fn();
+    const unsub = browserWebviewPool.onGuestClose(onGuestClose);
+    const entry = browserWebviewPool.acquire('tab-release-cleanup');
+    const slot = document.createElement('div');
+
+    browserWebviewPool.projectToSlot('tab-release-cleanup', slot, {
+      left: 10,
+      top: 20,
+      width: 400,
+      height: 500,
+    });
+    expect(entry.activeOwner).toBe(slot);
+
+    browserWebviewPool.release('tab-release-cleanup');
+    expect(entry.activeOwner).toBeNull();
+
+    entry.webview.dispatchEvent(new Event('close'));
+    const gone = new Event('render-process-gone');
+    Object.defineProperty(gone, 'details', { value: { reason: 'crashed' } });
+    entry.webview.dispatchEvent(gone);
+
+    expect(onGuestClose).not.toHaveBeenCalled();
+    expect(entry.guestFailure).toBeNull();
+    unsub();
+  });
 });
