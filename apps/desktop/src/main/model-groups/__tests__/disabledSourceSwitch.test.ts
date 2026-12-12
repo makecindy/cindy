@@ -530,3 +530,32 @@ describe('applying a disabled-source switch before sending', () => {
     expect(describeModelGroupTurnSwitchCause(translate, 'cache-expired')).toBe('modelGroups.turnSwitch.cacheExpired');
   });
 });
+
+describe('revisiting a long native conversation', () => {
+  it.each([
+    { native: true, urgency: 0.78, expected: LOCAL_B },
+    { native: false, urgency: 0.78, expected: OTHER_ENGINE },
+    { native: true, urgency: 0.52, expected: OTHER_ENGINE },
+    { native: true, urgency: 2.99, expected: LOCAL_B },
+    { native: true, urgency: 0.78, tier: 'secondary' as const, expected: OTHER_ENGINE },
+    { native: true, urgency: 0.78, running: 1, expected: OTHER_ENGINE },
+  ])('uses the same Harness only for comparable peers (case $#)', async ({ native, urgency, tier, running, expected }) => {
+    const peer = { ...LOCAL_B, tier };
+    const { deps } = setup(autoRoute('expiring', [LOCAL_A, OTHER_ENGINE, peer]), {
+      facts: candidate => ({
+        contextWindow: 100_000,
+        running: candidate === peer ? running : 0,
+        inner: {
+          limited: false, fiveHourTight: candidate === LOCAL_A, headroom: 50,
+          urgency: candidate === OTHER_ENGINE ? (urgency > 2 ? 3 : 0.8) : urgency,
+        },
+      }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: native ? 'native' : null,
+      contextTokens: 65_000, lastTurnEndedAt: NOW - 25 * 3_600_000,
+    }));
+    expect(decision.cause).toBe('cache-expired');
+    expect(targetKey(decision)).toBe(modelGroupCandidateKey(expected));
+  });
+});
