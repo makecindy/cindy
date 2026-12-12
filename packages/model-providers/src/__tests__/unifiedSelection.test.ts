@@ -613,7 +613,7 @@ describe('resolveAgentCapability', () => {
     ).toBe(true);
   });
 
-  it('默认档缺省回落 medium(仅当 efforts 含 medium)', () => {
+  it('默认档缺省时优先高，不支持时回落到中', () => {
     const p = view({
       id: 'xd',
       authStrategy: 'gateway-key',
@@ -627,10 +627,10 @@ describe('resolveAgentCapability', () => {
       },
     });
     const cap = (id: string) => resolveAgentCapability([p], 'xd', id, 'claude-code');
-    expect(cap('no-default')?.defaultEffort).toBe('medium');
-    expect(cap('no-default')?.defaultEffortSource).toBe('fallback-medium');
-    expect(cap('no-medium')?.defaultEffort).toBeNull();
-    expect(cap('no-medium')?.defaultEffortSource).toBe('none');
+    expect(cap('no-default')?.defaultEffort).toBe('high');
+    expect(cap('no-default')?.defaultEffortSource).toBe('fallback-high');
+    expect(cap('no-medium')?.defaultEffort).toBe('high');
+    expect(cap('no-medium')?.defaultEffortSource).toBe('fallback-high');
     expect(cap('not-adjustable')?.defaultEffort).toBeNull();
     expect(cap('bad-default')?.defaultEffort).toBe('medium');
     expect(cap('bad-default')?.defaultEffortSource).toBe('fallback-medium');
@@ -663,8 +663,8 @@ describe('resolveAgentCapability', () => {
     expect(cap('desc-order')?.defaultEffort).toBe('high');
     expect(cap('desc-order')?.defaultEffortSource).toBe('catalog');
     expect(cap('shuffled')?.efforts).toEqual(['low', 'high', 'xhigh']);
-    expect(cap('shuffled')?.defaultEffort).toBeNull();
-    expect(cap('shuffled')?.defaultEffortSource).toBe('none');
+    expect(cap('shuffled')?.defaultEffort).toBe('high');
+    expect(cap('shuffled')?.defaultEffortSource).toBe('fallback-high');
   });
 });
 

@@ -245,7 +245,7 @@ export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPrici
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
   efforts: readonly Effort[];
   defaultEffort: Effort | null;
-  defaultEffortSource: 'catalog' | 'fallback-medium' | 'none';
+  defaultEffortSource: 'catalog' | 'fallback-high' | 'fallback-medium' | 'none';
   supportsFastMode: boolean;
   supportsUltrafastMode?: boolean;
   contextWindow: number;
@@ -262,6 +262,9 @@ function resolveDefaultEffort(model: CatalogModel): {
   const declared = model.defaultEffort;
   if (declared !== null && declared !== undefined && model.efforts.includes(declared)) {
     return { defaultEffort: declared, defaultEffortSource: 'catalog' };
+  }
+  if (model.efforts.includes('high')) {
+    return { defaultEffort: 'high', defaultEffortSource: 'fallback-high' };
   }
   if (model.efforts.includes('medium')) {
     return { defaultEffort: 'medium', defaultEffortSource: 'fallback-medium' };

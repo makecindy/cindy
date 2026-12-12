@@ -864,9 +864,9 @@ describe('factory defaults survive send-time calibration', () => {
   });
 
   it.each([null, 'openai'])('keeps startup visibility switches during calibration (source %s)', preferredProviderId => {
-    const openai = provider('openai', true, { codex: [model('gpt-6.2-sol'), model('gpt-6-astra')] }, 'subscription');
+    const openai = provider('openai', true, { codex: [model('gpt-6.3-astra'), model('gpt-6-astra')] }, 'subscription');
     const isModelEnabled = (agent: AgentKind, providerId: string, candidate: { id: string }) =>
-      !(agent === 'codex' && providerId === 'openai' && candidate.id === 'gpt-6.2-sol');
+      !(agent === 'codex' && providerId === 'openai' && candidate.id === 'gpt-6.3-astra');
     const startup = resolveNewMakerDefaultTuple({ providers: [openai], providersLoading: false,
       availableAgents: new Set(['codex']), availableAgentsLoaded: true, isModelEnabled });
     expect(startup).toMatchObject({ model: 'gpt-6-astra', providerId: 'openai' });
@@ -875,9 +875,9 @@ describe('factory defaults survive send-time calibration', () => {
     expect(calibrateDraftModel({ ...input, isModelEnabled }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => true }))
-      .toEqual({ model: 'gpt-6.2-sol', providerId: 'openai' });
-    expect(calibrateDraftModel({ ...input, model: 'gpt-6.2-sol', chosenByUser: true, isModelEnabled }))
-      .toEqual({ model: 'gpt-6.2-sol', providerId: null });
+      .toEqual({ model: 'gpt-6.3-astra', providerId: 'openai' });
+    expect(calibrateDraftModel({ ...input, model: 'gpt-6.3-astra', chosenByUser: true, isModelEnabled }))
+      .toEqual({ model: 'gpt-6.3-astra', providerId: null });
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => false }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
   });

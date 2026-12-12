@@ -59,7 +59,7 @@ function resolve(providers: ProviderView[], availableAgents = allAgents) {
 
 describe('resolveNewMakerDefaultTuple', () => {
   it.each([
-    { defaultEffort: undefined, efforts: ['low', 'medium', 'high'], expected: 'medium' },
+    { defaultEffort: undefined, efforts: ['low', 'medium', 'high'], expected: 'high' },
     { defaultEffort: 'max', efforts: ['low', 'medium', 'high'], expected: 'high' },
     { defaultEffort: undefined, efforts: [], expected: null },
   ])('keeps a usable model with incomplete or stale effort metadata: %j', ({ defaultEffort, efforts, expected }) => {

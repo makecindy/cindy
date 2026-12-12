@@ -12,7 +12,7 @@ export function modelDefaultEffort(model: {
 }
 
 export function defaultEffortForCapabilities<T extends string>(efforts: readonly T[]): T | null {
-  for (const preferred of ['medium', 'high', 'low', 'xhigh', 'max', 'minimal', 'ultra']) {
+  for (const preferred of ['high', 'medium', 'low', 'xhigh', 'max', 'minimal', 'ultra']) {
     const supported = efforts.find((effort) => effort === preferred);
     if (supported !== undefined) return supported;
   }

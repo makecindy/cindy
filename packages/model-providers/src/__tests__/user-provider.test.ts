@@ -409,20 +409,20 @@ describe("buildUserProvider (per-runtime)", () => {
         );
         expect(buildUserProvider(config, { modelRegistry: oldRegistry }).models[agent]?.[0])
           .toMatchObject(agent === 'codex'
-            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' }
+            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' }
             : { efforts: [], defaultEffort: null });
         const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
         expect(provider.models[agent]?.[0]).toMatchObject({
           id,
           efforts: ["low", "medium", "high", "xhigh", "max"],
-          defaultEffort: "medium",
+          defaultEffort: "high",
         });
         expect(provider.routing[agent]?.upstream).toBe("https://custom.example/v1");
         expect(config).toEqual(before);
         const stored = config.runtimes[agent]!.models[0];
         stored.discoveredMetadata = { efforts: ["low", "high"] };
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
-          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "low" });
+          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "high" });
         stored.reasoning = false;
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
           .toMatchObject({ efforts: [], defaultEffort: null });
@@ -575,12 +575,12 @@ describe("buildUserProvider (per-runtime)", () => {
       expect.objectContaining({
         id: "gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "chatgpt/gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "unregistered-model",
@@ -646,7 +646,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/codex/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -667,7 +667,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -688,7 +688,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "openai/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -744,7 +744,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -783,7 +783,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -1602,7 +1602,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
 describe("custom model defaults with partial registry metadata", () => {
   it.each([
-    [undefined, "medium"],
+    [undefined, "high"],
     [null, null],
     ["max", "high"],
   ] as const)(
