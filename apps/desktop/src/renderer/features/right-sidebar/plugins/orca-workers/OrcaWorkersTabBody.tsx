@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 
-import { useCCSessions } from '@/hooks/useCCSessions';
-import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import type { Session } from '@/lib/ccAgent.types';
+import { sessionsStore } from '@/lib/sessionsStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { OrcaWorkerPanel } from '@/features/cc-agent/OrcaWorkerPanel';
-import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
+import {
+  leadModelDefaultFromSession,
+  type WorkerLeadModelDefault,
+} from '@/state/workerCreationPrefs';
 import { useOrcaWorkerAttentionByLeadIds } from '@/features/cc-agent/hooks/useOrcaWorkerAttentionWatcher';
 import { useStopOrcaCollabWithoutNavigation } from '@/features/cc-agent/hooks/useStopOrcaCollab';
 import {
@@ -12,7 +16,6 @@ import {
   revalidateActiveWorkersProjection,
   useWorkerProjectionOwner,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
-import { mergeSessionSources } from '@/features/cc-agent/lib/mergeSessionSources';
 import { useDocumentVisible, useWindowVisible } from '@/hooks/useWindowVisible';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { createLogger } from '@/lib/logger';
@@ -35,6 +38,133 @@ import {
 import { getOrcaWorkersCloseDecision } from './closeDecision';
 
 const log = createLogger('OrcaWorkersPlugin');
+
+interface LeadSessionScalarSlice {
+  isLoading: boolean;
+  hasLeadSession: boolean;
+  orcaRole: Session['orcaRole'];
+  leadBotId: string | null;
+  agentDeviceId: string | null | undefined;
+  leadPermissionMode: string | null;
+  hasLeadModel: boolean;
+  leadModelAgent: WorkerLeadModelDefault['agent'];
+  leadModelName: string;
+  leadModelEffort: string;
+  leadModelFast: boolean | 'ultrafast';
+  leadModelProviderId: string | null;
+  leadModelGroup: string | null;
+}
+
+function sameLeadSessionScalarSlice(
+  a: LeadSessionScalarSlice,
+  b: LeadSessionScalarSlice,
+): boolean {
+  return (
+    a.isLoading === b.isLoading &&
+    a.hasLeadSession === b.hasLeadSession &&
+    a.orcaRole === b.orcaRole &&
+    a.leadBotId === b.leadBotId &&
+    a.agentDeviceId === b.agentDeviceId &&
+    a.leadPermissionMode === b.leadPermissionMode &&
+    a.hasLeadModel === b.hasLeadModel &&
+    a.leadModelAgent === b.leadModelAgent &&
+    a.leadModelName === b.leadModelName &&
+    a.leadModelEffort === b.leadModelEffort &&
+    a.leadModelFast === b.leadModelFast &&
+    a.leadModelProviderId === b.leadModelProviderId &&
+    a.leadModelGroup === b.leadModelGroup
+  );
+}
+
+function useLeadSessionScalarSlice(sessionId: string): LeadSessionScalarSlice {
+  const cachedRef = useRef<LeadSessionScalarSlice | null>(null);
+  const loadSettledRef = useRef<boolean>(sessionsStore.getByFilter('active') !== null);
+
+  const subscribe = useCallback((onStoreChange: () => void) => {
+    let revision = 0;
+    const settleLoad = (current: number) => {
+      if (current !== revision) return;
+      if (!loadSettledRef.current) {
+        loadSettledRef.current = true;
+        onStoreChange();
+      }
+    };
+    const startLoad = () => {
+      const current = ++revision;
+      void sessionsStore.ensureByFilter('active').then(
+        () => settleLoad(current),
+        () => settleLoad(current),
+      );
+    };
+
+    const unsubLocal = sessionsStore.subscribe((change) => {
+      if (change === 'reset') {
+        loadSettledRef.current = false;
+        onStoreChange();
+        startLoad();
+        return;
+      }
+      if (sessionsStore.getByFilter('active') !== null) {
+        loadSettledRef.current = true;
+      }
+      onStoreChange();
+    });
+    const unsubRemote = remoteProjectsStore.subscribe(onStoreChange);
+
+    if (sessionsStore.getByFilter('active') !== null) {
+      if (!loadSettledRef.current) {
+        loadSettledRef.current = true;
+        onStoreChange();
+      }
+    } else {
+      if (loadSettledRef.current) {
+        loadSettledRef.current = false;
+        onStoreChange();
+      }
+      startLoad();
+    }
+
+    return () => {
+      revision += 1;
+      unsubLocal();
+      unsubRemote();
+    };
+  }, []);
+
+  const getSnapshot = useCallback((): LeadSessionScalarSlice => {
+    const localList = sessionsStore.getByFilter('active');
+    const isLoading = localList === null && !loadSettledRef.current;
+    const leadSession =
+      localList?.find((candidate) => candidate.id === sessionId) ??
+      remoteProjectsStore
+        .getVisibleMergedRemoteSessions()
+        .find((candidate) => candidate.id === sessionId) ??
+      null;
+    const rawLeadModel = leadModelDefaultFromSession(leadSession);
+    const next: LeadSessionScalarSlice = {
+      isLoading,
+      hasLeadSession: leadSession !== null,
+      orcaRole: leadSession?.orcaRole ?? null,
+      leadBotId: leadSession?.companion?.id ?? null,
+      agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
+      leadPermissionMode: leadSession?.permissionMode ?? null,
+      hasLeadModel: rawLeadModel !== null,
+      leadModelAgent: rawLeadModel?.agent ?? 'claude-code',
+      leadModelName: rawLeadModel?.model ?? '',
+      leadModelEffort: rawLeadModel?.effort ?? '',
+      leadModelFast: rawLeadModel?.fast ?? false,
+      leadModelProviderId: rawLeadModel?.providerId ?? null,
+      leadModelGroup: rawLeadModel?.modelGroup ?? null,
+    };
+    if (cachedRef.current && sameLeadSessionScalarSlice(cachedRef.current, next)) {
+      return cachedRef.current;
+    }
+    cachedRef.current = next;
+    return next;
+  }, [sessionId]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
 
 function RoutedOrcaWorkerPanel(
   props: React.ComponentProps<typeof OrcaWorkerPanel>,
@@ -66,13 +196,25 @@ export function OrcaWorkersTabBody({
     detachedLeadSessionIds,
     viewVisible ? ctx.sessionId : undefined,
   );
-  const { sessions, isLoading } = useCCSessions();
-  const remoteSessions = useRemoteProjectSessions();
-  const leadSession =
-    mergeSessionSources(sessions, remoteSessions).find(
-      (candidate) => candidate.id === ctx.sessionId,
-    ) ?? null;
-  const closeDecision = getOrcaWorkersCloseDecision({ isLoading, leadSession });
+  const {
+    isLoading,
+    hasLeadSession,
+    orcaRole,
+    leadBotId,
+    agentDeviceId,
+    leadPermissionMode,
+    hasLeadModel,
+    leadModelAgent,
+    leadModelName,
+    leadModelEffort,
+    leadModelFast,
+    leadModelProviderId,
+    leadModelGroup,
+  } = useLeadSessionScalarSlice(ctx.sessionId);
+  const closeDecision = getOrcaWorkersCloseDecision({
+    isLoading,
+    leadSession: hasLeadSession ? { orcaRole } : null,
+  });
   const { sessionId, tabId, deviceLinkDeviceId } = ctx;
   useEffect(() => {
     if (isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
@@ -93,7 +235,7 @@ export function OrcaWorkersTabBody({
   const { requestStop } = useStopOrcaCollabWithoutNavigation({
     leadSessionId: ctx.sessionId,
   });
-  const canReadLocalBuddy = !isLoading && !leadSession && !ctx.remoteHostId && ctx.deviceLinkDeviceId === null;
+  const canReadLocalBuddy = !isLoading && !hasLeadSession && !ctx.remoteHostId && ctx.deviceLinkDeviceId === null;
   useEffect(() => {
     let disposed = false;
     let closing = false;
@@ -177,13 +319,36 @@ export function OrcaWorkersTabBody({
     [ctx],
   );
 
+  const leadModel = useMemo<WorkerLeadModelDefault | null>(
+    () =>
+      hasLeadModel
+        ? {
+            agent: leadModelAgent,
+            model: leadModelName,
+            effort: leadModelEffort,
+            fast: leadModelFast,
+            providerId: leadModelProviderId,
+            ...(leadModelGroup ? { modelGroup: leadModelGroup } : {}),
+          }
+        : null,
+    [
+      hasLeadModel,
+      leadModelAgent,
+      leadModelEffort,
+      leadModelFast,
+      leadModelGroup,
+      leadModelName,
+      leadModelProviderId,
+    ],
+  );
+
   const workerPanelProps = {
     leadSessionId: ctx.sessionId,
-    leadBotId: leadSession?.companion?.id ?? null,
+    leadBotId,
     deviceId: ctx.deviceLinkDeviceId,
-    agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
-    leadPermissionMode: leadSession?.permissionMode ?? null,
-    leadModel: leadModelDefaultFromSession(leadSession),
+    agentDeviceId,
+    leadPermissionMode,
+    leadModel,
     sshRemote: !!ctx.remoteHostId,
     viewVisible,
     chatRealtime,
