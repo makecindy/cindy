@@ -1,5 +1,5 @@
 import { dispatchBrowserControlRequest } from './_generated/extension/src/browser/local-dispatch.runtime.js';
-import { setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
+import { getRuntimeConfig, setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
 import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js';
 import type { OpenClawConfig } from './shim/config-contracts.js';
@@ -228,14 +228,85 @@ export interface CreateBrowserControlRuntimeOptions {
   logSink?: LogSink;
 }
 
+function parseRecipeScope(scope: string): [string, string] | null {
+  try {
+    const parsed = JSON.parse(scope);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === 'string' &&
+      typeof parsed[1] === 'string'
+    ) {
+      return [parsed[0], parsed[1]];
+    }
+  } catch {
+  }
+  return null;
+}
+
+function normalizeNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function extractBodyString(body: unknown, key: string): string | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  return normalizeNonEmptyString((body as Record<string, unknown>)[key]);
+}
+
+function isBlockedByDialog(body: unknown): boolean {
+  return Boolean(
+    body
+    && typeof body === 'object'
+    && !Array.isArray(body)
+    && (body as { blockedByDialog?: unknown }).blockedByDialog === true,
+  );
+}
+
+function isCloseActRequest(act: unknown): boolean {
+  if (!act || typeof act !== 'object') return false;
+  const record = act as { kind?: unknown; actions?: unknown };
+  if (record.kind === 'close') return true;
+  if (record.kind === 'batch' && Array.isArray(record.actions)) {
+    return record.actions.some((item) => isCloseActRequest(item));
+  }
+  return false;
+}
+
+function recipeProfileMatches(
+  sessionProfile: string,
+  requestedProfile: string | undefined,
+  responseProfile: string | undefined,
+  defaultProfile: string | undefined,
+): boolean {
+  const reqProfile = normalizeNonEmptyString(requestedProfile);
+  const resProfile = normalizeNonEmptyString(responseProfile);
+  const defProfile = normalizeNonEmptyString(defaultProfile);
+  if (reqProfile !== undefined) {
+    if (sessionProfile === reqProfile) return true;
+    return sessionProfile === '' && defProfile !== undefined && reqProfile === defProfile;
+  }
+  if (sessionProfile === '') return true;
+  if (defProfile !== undefined && sessionProfile === defProfile) return true;
+  if (resProfile !== undefined && sessionProfile === resProfile) return true;
+  return false;
+}
+
 export function createBrowserControlRuntime(
   options: CreateBrowserControlRuntimeOptions = {},
 ): BrowserControlRuntime {
   if (options.config) setBrowserRuntimeConfig(options.config);
   if (options.logSink) setBrowserRuntimeLogSink(options.logSink);
   const recipeSessions = new RecipeBrowserSessions();
+  const resolveDefaultProfile = (): string | undefined =>
+    normalizeNonEmptyString(options.config?.browser?.defaultProfile)
+    ?? normalizeNonEmptyString(getRuntimeConfig()?.browser?.defaultProfile);
 
   return {
+    dispose(): void {
+      recipeSessions.dispose();
+    },
     async call(
       request: BrowserControlRequest,
       options?: BrowserControlCallOptions,
@@ -290,6 +361,84 @@ export function createBrowserControlRuntime(
         });
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
+        if (ok && request.action === 'stop' && recipeSessions.size > 0) {
+          const responseProfile = extractBodyString(res.body, 'profile');
+          const defaultProfile = resolveDefaultProfile();
+          recipeSessions.endMatching((scope) => {
+            const parsed = parseRecipeScope(scope);
+            return (
+              parsed !== null
+              && recipeProfileMatches(parsed[0], request.profile, responseProfile, defaultProfile)
+            );
+          });
+        }
+        if (
+          ok
+          && recipeSessions.size > 0
+          && (request.action === 'close' || (request.action === 'act' && isCloseActRequest(request.request)))
+          && !isBlockedByDialog(res.body)
+        ) {
+          const responseProfile = extractBodyString(res.body, 'profile');
+          const defaultProfile = resolveDefaultProfile();
+          const matchingTargetIds = new Set<string>();
+          for (const scope of recipeSessions.scopes()) {
+            const parsed = parseRecipeScope(scope);
+            if (!parsed) continue;
+            const [sessionProfile, sessionTargetId] = parsed;
+            if (!recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)) continue;
+            matchingTargetIds.add(sessionTargetId);
+          }
+          if (matchingTargetIds.size > 0) {
+            const targetsToEnd = new Set<string>();
+            try {
+              const listed = await dispatchBrowserControlRequest({
+                method: 'GET',
+                path: '/tabs',
+                query: request.profile ? { profile: request.profile } : undefined,
+              });
+              const listedBody = listed.body as { running?: unknown; tabs?: unknown } | undefined;
+              if (
+                listed.status < 400
+                && listedBody
+                && listedBody.running !== false
+                && Array.isArray(listedBody.tabs)
+              ) {
+                const liveTargetIds = new Set<string>();
+                let validList = true;
+                for (const item of listedBody.tabs) {
+                  const id =
+                    item && typeof item === 'object'
+                      ? normalizeNonEmptyString((item as { targetId?: unknown }).targetId)
+                      : undefined;
+                  if (!id) {
+                    validList = false;
+                    break;
+                  }
+                  liveTargetIds.add(id);
+                }
+                if (validList) {
+                  for (const sessionTargetId of matchingTargetIds) {
+                    if (!liveTargetIds.has(sessionTargetId)) {
+                      targetsToEnd.add(sessionTargetId);
+                    }
+                  }
+                }
+              }
+            } catch {
+            }
+            if (targetsToEnd.size > 0) {
+              recipeSessions.endMatching((scope) => {
+                const parsed = parseRecipeScope(scope);
+                if (!parsed) return false;
+                const [sessionProfile, sessionTargetId] = parsed;
+                return (
+                  recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)
+                  && targetsToEnd.has(sessionTargetId)
+                );
+              });
+            }
+          }
+        }
         let body = res.body;
         if (ok && request.action === 'act' && request.request?.kind === 'scroll'
           && body && typeof body === 'object' && 'result' in body) {

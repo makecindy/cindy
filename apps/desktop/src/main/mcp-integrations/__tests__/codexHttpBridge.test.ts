@@ -2646,4 +2646,106 @@ describe('codexHttpBridge', () => {
       result: { content: [{ type: 'text', text: 'orphan-slow-done' }] },
     });
   });
+
+  it('keeps zero sweep interval timers while idle and starts/stops the timer lazily with active transports', async () => {
+    const sentinelIntervalMs = 43_219;
+    const startedTimers: ReturnType<typeof setInterval>[] = [];
+    const clearedTimers: unknown[] = [];
+    const origSetInterval = globalThis.setInterval;
+    const origClearInterval = globalThis.clearInterval;
+    const setSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      const handle = origSetInterval(fn, ms, ...args);
+      if (ms === sentinelIntervalMs) startedTimers.push(handle);
+      return handle;
+    }) as typeof setInterval);
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((
+      handle?: ReturnType<typeof setInterval>,
+    ) => {
+      if (handle && startedTimers.includes(handle)) clearedTimers.push(handle);
+      return origClearInterval(handle);
+    }) as typeof clearInterval);
+
+    try {
+      bridge = await startCodexHttpBridge({
+        serverFactories: { cindy_test: createTestServer },
+        sweepIntervalMs: sentinelIntervalMs,
+        logger: noopLogger(),
+      });
+      expect(startedTimers).toHaveLength(0);
+
+      bridge.registerSessionCtx('s-lazy', {
+        agentKind: 'codex',
+        sessionId: 's-lazy',
+        workingDir: '/repo',
+        vendorOptions: {},
+      });
+      bridge.registerSessionToken('s-lazy', 'tok-lazy');
+      const url = withMcpRouteIdentity(bridge.url('cindy_test'), { sessionId: 's-lazy' });
+      const headers = {
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+        authorization: 'Bearer tok-lazy',
+      };
+
+      const init1 = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'codex', version: '1.0.0' },
+          },
+        }),
+      });
+      expect(init1.status).toBe(200);
+      await init1.text();
+      expect(startedTimers).toHaveLength(1);
+      expect(clearedTimers).toHaveLength(0);
+
+      bridge.unregisterSessionCtx('s-lazy');
+      expect(bridge.mcpSessionCount()).toBe(0);
+      expect(clearedTimers).toHaveLength(1);
+
+      bridge.registerSessionCtx('s-lazy', {
+        agentKind: 'codex',
+        sessionId: 's-lazy',
+        workingDir: '/repo',
+        vendorOptions: {},
+      });
+      bridge.registerSessionToken('s-lazy', 'tok-lazy');
+
+      const init2 = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'codex', version: '1.0.0' },
+          },
+        }),
+      });
+      expect(init2.status).toBe(200);
+      await init2.text();
+      expect(startedTimers).toHaveLength(2);
+      expect(clearedTimers).toHaveLength(1);
+
+      await bridge.shutdown();
+      expect(clearedTimers).toHaveLength(2);
+    } finally {
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
 });
