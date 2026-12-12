@@ -20,6 +20,29 @@ const MODEL_TARGET: HostIpcSchema = {
   },
 };
 
+const EFFORT_TIER: HostIpcSchema = {
+  type: 'string',
+  enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+};
+
+const THINKING_VIEW: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    value: { type: 'array', items: EFFORT_TIER, nullable: true },
+    defaultEffort: { ...EFFORT_TIER, nullable: true, optional: true },
+    isCustomized: { type: 'boolean' },
+    diverged: { type: 'boolean', optional: true },
+  },
+};
+
+const THINKING_DECLARATION: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    value: { type: 'array', items: EFFORT_TIER, nullable: true },
+    defaultEffort: { ...EFFORT_TIER, nullable: true, optional: true },
+  },
+};
+
 const IMAGE_INPUT_TARGET: HostIpcSchema = {
   type: 'object',
   properties: {
@@ -233,6 +256,24 @@ const OK_TRUE: HostIpcSchema = {
 };
 
 export const MAKER_MODEL_SETTINGS_IPC: readonly HostIpcEntry[] = [
+  {
+    channel: 'maker:model-catalog-thinking:get',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [IMAGE_INPUT_TARGET],
+    result: THINKING_VIEW,
+  },
+  {
+    channel: 'maker:model-catalog-thinking:set',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [IMAGE_INPUT_TARGET, THINKING_DECLARATION, OWNER_STAMP],
+    result: THINKING_VIEW,
+  },
   {
     channel: 'maker:model-disable:set',
     contractVersion: 1,
