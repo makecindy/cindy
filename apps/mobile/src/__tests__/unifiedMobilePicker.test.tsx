@@ -3,6 +3,7 @@ import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
+import { mobileWeeklyQuota } from '@/session/mobileModelRowPresentation';
 import {
   providerShareFavoriteSource,
   providerShareFavoriteWireKey,
@@ -1460,6 +1461,29 @@ it.each([
   expect(quota.resetSoon).toBe(soon);
   expect(quota.reset).toEqual(soon?{remaining:30,time:'3h',level:'crit'}:undefined);
   expect(quota.label.includes('models.unified.quotaResetSoon')).toBe(soon);
+});
+
+// Unit: the picker must show the reset of the window whose percentage is on the member row.
+it.each([
+  { state: 'another member can run', secondShortUsed: 40, remaining: 90, countdown: / · 4models\.unified\.timeUnit\.day$/ },
+  { state: 'every member is short-window blocked', secondShortUsed: 100, remaining: 0, countdown: / · 2models\.unified\.timeUnit\.hour$/ },
+])('pairs account quota and countdown when $state', async ({ secondShortUsed, remaining, countdown }) => {
+  const account = (id: string, shortUsed: number, cycleUsed: number, shortHours: number, cycleDays: number) => {
+    const raw = {
+      fiveHour: { utilization: shortUsed, resetsAt: shortHours * 3600 },
+      sevenDay: { utilization: cycleUsed, resetsAt: cycleDays * 86400 },
+    };
+    return { id, accountIdentity: `${id}@example.test`, source: 'claude', raw,
+      usage: { claude: raw }, ...mobileWeeklyQuota('claude', raw, test.now) };
+  };
+  test.quotas = { account: { accountIdentity: null, source: 'claude', raw: null, members: [
+    account('first', 100, 10, 2, 4), account('second', secondShortUsed, 30, 3, 5),
+  ] } };
+  await mount();
+  expect(test.view.groups[0].quota.members[0]).toMatchObject({
+    remaining,
+    label: expect.stringMatching(countdown),
+  });
 });
 
 it('only counts the spendable remainder of the retained verified login in the picker pie', async () => {
