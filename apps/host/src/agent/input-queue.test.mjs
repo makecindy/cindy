@@ -867,49 +867,52 @@ test('removing a scheduled queue row notifies the runner once and never starts t
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
 });
 
-test('scheduled model group re-prepares the original Host input after a stopped Codex startup rejection', async t => {
-  t = lifoCleanup(t);
-  const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
-  const prepared = [];
-  let accepted = 0;
-  let switched = 0;
-  let engine = 'codex';
-  const h = createHarness({
-    readSession: async id => ({ id, status: 'active', agentKind: engine, model: engine,
-      workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
-    readModelGroupAutoSwitchMode: async () => 'enabled',
-    maybeApplySessionRuntimeFallback: async () => {
-      switched++;
-      engine = 'pi';
-      return { session: null, outcome: 'switched' };
-    },
+for (const models of [['primary', 'pi-a'], ['primary', 'pi-a', 'pi-b']]) {
+  test(`scheduled model group re-prepares the original Host input across ${models.join(' → ')}`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const prepared = [];
+    let accepted = 0;
+    let switched = 0;
+    let engine = 'codex';
+    const h = createHarness({
+      readSession: async id => ({ id, status: 'active', agentKind: engine, model: models[switched],
+        workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
+      readModelGroupAutoSwitchMode: async () => 'enabled',
+      maybeApplySessionRuntimeFallback: async () => {
+        switched++;
+        engine = 'pi';
+        return { session: null, outcome: 'switched' };
+      },
+    });
+    t.after(() => h.queue.dispose());
+    const create = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async opts => {
+      if (engine === 'codex') {
+        const rpc = new AppServerResponseError('thread/start', { code: -32000, message: 'model_not_found: unavailable' });
+        throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+      }
+      if (switched < models.length - 1) throw new AgentStartupStoppedError(new Error('Pi startup failed: model unavailable'));
+      return create(opts);
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      onPreparing: async () => { prepared.push([engine, models[switched]]); },
+      onAccepted: () => { accepted++; },
+    }));
+    await waitFor(() => {
+      const projection = h.queue.projection('scheduled-task');
+      return accepted === 1 || (projection?.error && !projection.autoResumePending);
+    });
+    assert.equal(switched, models.length - 1);
+    assert.deepEqual(prepared, models.map((model, i) => [i === 0 ? 'codex' : 'pi', model]));
+    assert.equal(accepted, 1);
+    assert.deepEqual(h.maker.getSession('scheduled-task').sent, ['scheduled input']);
+    assert.equal(h.persisted.filter(row => row.clientId === result.clientId && row.role === 'user').length, 1);
+    assert.equal(h.maker.getSession('scheduled-task').agentKind, 'pi');
+    assert.equal(bridge.modelFallbackAllowed('scheduled-task', { clientId: result.clientId, origin: scheduledInput().origin }), false);
   });
-  t.after(() => h.queue.dispose());
-  const create = h.maker.createSession.bind(h.maker);
-  h.maker.createSession = async opts => {
-    if (engine === 'codex') {
-      const rpc = new AppServerResponseError('thread/start', { code: -32000, message: 'model_not_found: unavailable' });
-      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
-    }
-    return create(opts);
-  };
-  const bridge = h.queue.schedulerQueue();
-  const result = await bridge.enqueuePrompt(scheduledInput({
-    onPreparing: async () => { prepared.push(engine); },
-    onAccepted: () => { accepted++; },
-  }));
-  await waitFor(() => {
-    const projection = h.queue.projection('scheduled-task');
-    return accepted === 1 || (projection?.error && !projection.autoResumePending);
-  });
-  assert.equal(switched, 1);
-  assert.deepEqual(prepared, ['codex', 'pi']);
-  assert.equal(accepted, 1);
-  assert.deepEqual(h.maker.getSession('scheduled-task').sent, ['scheduled input']);
-  assert.equal(h.persisted.filter(row => row.clientId === result.clientId && row.role === 'user').length, 1);
-  assert.equal(h.maker.getSession('scheduled-task').agentKind, 'pi');
-  assert.equal(bridge.modelFallbackAllowed('scheduled-task', { clientId: result.clientId, origin: scheduledInput().origin }), false);
-});
+}
 
 for (const explicitModelRoute of [false, true]) {
   test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {

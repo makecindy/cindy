@@ -366,7 +366,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               }
               if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
-              if (modelStartupRejection && fallbackSwitched && item.origin?.kind === 'scheduler') {
+              if (fallbackSwitched && item.origin?.kind === 'scheduler') {
                 rearmScheduledModelPreparation?.(sessionId, item);
               }
               const outcome = await inputCoordinator.autoRetryLastError(

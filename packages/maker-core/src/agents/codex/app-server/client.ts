@@ -177,14 +177,14 @@ export function codexThreadStartupRejection(error: unknown): 'model-not-found' |
   if (hasModelCode(data) || (isRecord(data) && data.codexErrorInfo === 'modelNotFound')) return 'model-not-found';
   const detail = rpc.detail.trim();
   if (/^model_not_found(?:\s*:|$)/i.test(detail)) return 'model-not-found';
-  const status = /^(?:unexpected status|HTTP)\s+404(?:\s+not found)?\s*:\s*/i.exec(detail);
+  const status = /^(?:unexpected status|HTTP)\s+(?:(404)(?:\s+not found)?|400(?:\s+bad request)?)\s*:\s*/i.exec(detail);
   const body = (status ? stripCodexHttpDiagnosticTrailer(detail.slice(status[0].length)) : detail).trim();
   if (body.startsWith('{')) {
     try {
       if (hasModelCode(JSON.parse(body))) return 'model-not-found';
     } catch {}
   }
-  if (status || /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*:?[ \t]*not found)?[.\s]*$/i.test(detail)) {
+  if (status?.[1] || /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*:?[ \t]*not found)?[.\s]*$/i.test(detail)) {
     return 'http-not-found';
   }
 }

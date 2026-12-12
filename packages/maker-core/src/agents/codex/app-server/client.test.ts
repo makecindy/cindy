@@ -24,6 +24,10 @@ it.each([
   ['thread/start', 'unexpected status 404: {"error":{"code":"not_found"}}, url: https://fixture.invalid/model_not_found', 'http-not-found'],
   ['thread/resume', 'unexpected status 404: {"request":{"error":{"code":"model_not_found"}}}, auth error code: model_not_found', 'http-not-found'],
   ['thread/start', 'unexpected status 404: {"error":{"code":"model_not_found"}, cf-ray: abc', 'http-not-found'],
+  ['thread/start', 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found","type":"invalid_request_error"}}', 'model-not-found'],
+  ['thread/resume', 'HTTP 400: {"code":"model_not_found"}, request id: fixture', 'model-not-found'],
+  ['thread/start', 'HTTP 400 Bad Request: {"error":{"code":"invalid_request_error"}}, url: https://fixture.invalid/model_not_found', undefined],
+  ['thread/resume', 'unexpected status 400: {"error":{"code":"model_not_found"}, request id: fixture', undefined],
   ['turn/start', 'unexpected status 404: {"error":{"code":"not_found"}}', undefined],
 ] as const)('classifies %s rejection %s', (method, message, expected) => {
   const cause = new AppServerResponseError(method, { code: -32000, message });
