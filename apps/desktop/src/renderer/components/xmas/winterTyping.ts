@@ -8,7 +8,14 @@ export interface WinterTyping {
 
 export function editorTyping(editor: Editor): WinterTyping {
   return {
-    caretLeft: () => editor.isDestroyed || !editor.isFocused ? null : editor.view.coordsAtPos(editor.state.selection.head).left,
+    caretLeft: () => {
+      if (editor.isDestroyed || !editor.isFocused) return null;
+      try {
+        return editor.view.coordsAtPos(editor.state.selection.head).left;
+      } catch {
+        return null;
+      }
+    },
     listen: typed => {
       if (editor.isDestroyed) return () => {};
       const dom = editor.view.dom;

@@ -62,7 +62,7 @@ export function WinterSnowcapArt({ typing }: { typing: WinterTyping | null }) {
       schedule();
     };
     const start = () => {
-      if (!painter || disposed || !view.shown() || motion.matches) return;
+      if (!painter || disposed || !w || !h || !view.shown() || motion.matches) return;
       if (elapsed < SNOW_TOTAL_SECONDS && since === null) since = performance.now();
       schedule();
     };
@@ -79,13 +79,29 @@ export function WinterSnowcapArt({ typing }: { typing: WinterTyping | null }) {
       render(performance.now(), true);
     };
     const size = () => {
-      const r = canvas.getBoundingClientRect(); w = r.width; h = r.height;
-      if (!w || !h) return;
+      const r = canvas.getBoundingClientRect();
+      const width = r.width;
+      const height = r.height;
+      if (!width || !height) {
+        w = width;
+        h = height;
+        pause();
+        return;
+      }
+      const changed = width !== w || height !== h;
+      w = width;
+      h = height;
+      if (!changed) {
+        start();
+        return;
+      }
       cornerRadius = parseFloat(getComputedStyle(canvas.parentElement!).borderTopLeftRadius) || 0;
       const ratio = Math.min(2, window.devicePixelRatio || 1);
       base.width = canvas.width = Math.round(w * ratio); base.height = canvas.height = Math.round(h * ratio);
       baseCtx.setTransform(base.width / w, 0, 0, base.height / h, 0, 0);
-      baseCtx.imageSmoothingQuality = 'high'; render(performance.now(), true);
+      baseCtx.imageSmoothingQuality = 'high';
+      render(performance.now(), true);
+      start();
     };
     const onTap = (event: Event) => {
       const e = event as PointerEvent;
@@ -170,7 +186,7 @@ export function WinterSnowcapArt({ typing }: { typing: WinterTyping | null }) {
     const perch = canvas.parentElement?.parentElement;
     perch?.addEventListener(WINTER_CAT_IMPACT, onCat);
     motion.addEventListener('change', reduced);
-    loadSnowAtlas().then(atlas => { if (!disposed) { painter = makeSnowPainter(atlas); size(); start(); } }).catch(e => { if (!disposed) console.warn('Unable to load snow rim', e); });
+    loadSnowAtlas().then(atlas => { if (!disposed) { painter = makeSnowPainter(atlas); size(); } }).catch(e => { if (!disposed) console.warn('Unable to load snow rim', e); });
     return () => {
       disposed = true; halt(); resize?.disconnect();
       unlisten?.();
