@@ -1123,6 +1123,136 @@ describe('GoalController', () => {
     }
   });
 
+  it('resets a rejected dispatch after an edit commits even when history publication fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const local = makeController({ now: () => Date.now() });
+    const committed = Promise.withResolvers<void>();
+    const failPublication = Promise.withResolvers<void>();
+    let attempts = 0;
+    vi.spyOn(local.session, 'send').mockImplementation(async (
+      message: Parameters<FakeSession['send']>[0],
+      opts: Parameters<FakeSession['send']>[1],
+    ): Promise<SessionSendResult> => {
+      const content = typeof message === 'string' ? message : message.content;
+      local.session.sends.push({ content, originKind: opts?.origin?.kind });
+      attempts += 1;
+      opts?.onDispatching?.();
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    local.controller['deps'].commitEdit = async ({ expected, normalized, at }, assertCurrent, noteCommitted) => {
+      assertCurrent();
+      const updated = await local.storage.update(expected.sessionId, { ...normalized, updatedAt: at });
+      if (!updated) throw new Error('Goal disappeared');
+      noteCommitted();
+      committed.resolve();
+      await failPublication.promise;
+      throw new Error('goal history publish failed');
+    };
+
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      const controllerState = local.controller as unknown as {
+        dispatchRejectionRetries: Map<string, { attempts: number; firstRejectedAt: number; retryNotBefore: number }>;
+        timers: Map<string, ReturnType<typeof setTimeout>>;
+      };
+      expect({
+        sendCount: local.session.sends.length,
+        storedObjective: (await local.storage.get('s1'))?.objective,
+        retryAttempts: controllerState.dispatchRejectionRetries.get('s1')?.attempts,
+        hasRetryTimer: controllerState.timers.has('s1'),
+      }).toEqual({ sendCount: 1, storedObjective: 'old objective', retryAttempts: 1, hasRetryTimer: true });
+      expect(controllerState.dispatchRejectionRetries.get('s1')?.attempts).toBe(1);
+      const retryTimer = controllerState.timers.get('s1');
+      expect(retryTimer).toBeDefined();
+      clearTimeout(retryTimer);
+      controllerState.timers.delete('s1');
+      vi.setSystemTime(1_500);
+      const update = local.controller.updateGoal('s1', { objective: 'new objective' });
+      await committed.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local.session.sends).toHaveLength(1);
+      failPublication.resolve();
+      await expect(update).rejects.toThrow('goal history publish failed');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local.session.sends.at(-1)?.content).toContain('new objective');
+      expect(controllerState.dispatchRejectionRetries.get('s1')?.attempts).toBe(1);
+    } finally {
+      failPublication.resolve();
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a rejected-goal retry after the post-failure state read is unavailable', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    let releasePreflight!: () => void;
+    const preflightGate = new Promise<boolean>((resolve) => {
+      releasePreflight = () => resolve(true);
+    });
+    let markPreflightStarted!: () => void;
+    const preflightStarted = new Promise<void>((resolve) => {
+      markPreflightStarted = resolve;
+    });
+    let gatePreflight = false;
+    const local = makeController({
+      now: () => Date.now(),
+      ensureInputReady: async () => {
+        if (!gatePreflight) return true;
+        markPreflightStarted();
+        return preflightGate;
+      },
+    });
+    let attempts = 0;
+    vi.spyOn(local.session, 'send').mockImplementation(async (
+      message: Parameters<FakeSession['send']>[0],
+      opts: Parameters<FakeSession['send']>[1],
+    ): Promise<SessionSendResult> => {
+      const content = typeof message === 'string' ? message : message.content;
+      local.session.sends.push({ content, originKind: opts?.origin?.kind });
+      attempts += 1;
+      opts?.onDispatching?.();
+      return attempts === 1
+        ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+        : { accepted: true };
+    });
+    local.controller['deps'].commitEdit = async () => {
+      throw new Error('goal transaction failed');
+    };
+    let retryAdvance: Promise<void> | undefined;
+
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      gatePreflight = true;
+      retryAdvance = vi.advanceTimersByTimeAsync(500);
+      await preflightStarted;
+      const originalGet = local.storage.get.bind(local.storage);
+      let stateReads = 0;
+      vi.spyOn(local.storage, 'get').mockImplementation(async (sessionId) => {
+        stateReads += 1;
+        if (stateReads === 2) throw new Error('transient goal state read failure');
+        return originalGet(sessionId);
+      });
+
+      await expect(local.controller.updateGoal('s1', { objective: 'replacement objective' }))
+        .rejects.toThrow('goal transaction failed');
+      expect(stateReads).toBe(2);
+      releasePreflight();
+      await retryAdvance;
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      expect(local.session.sends).toHaveLength(2);
+      expect(local.session.sends.at(-1)?.content).toContain('old objective');
+      expect(await originalGet('s1')).toMatchObject({ status: 'active', objective: 'old objective' });
+    } finally {
+      releasePreflight();
+      await retryAdvance;
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('fences a rejection retry awaiting input readiness when the objective changes', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
