@@ -53,7 +53,10 @@ import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../mak
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
 import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
 import { resolveBotAllowedBuiltinPluginIds } from '../../../maker-host/plugins/types';
+import { BlueBubblesIM } from '@cindy/im';
 import { bindImRuntimeFixture } from '../../../im/__tests__/bindImRuntimeFixture.js';
+import { wireIMessageOrchestrator } from '../../../im/imessage/adapter';
+import * as botImConnectionStore from '../../../im/shared/botImConnectionStore';
 
 import {
   botDelegations,
@@ -2965,13 +2968,9 @@ describe('Bot canonical Session lifecycle', () => {
   });
 
   it('routes only the delegated iMessage group to its new teammate session', async () => {
-    const { BlueBubblesIM } = await import('@cindy/im');
     vi.doMock('../../../maker-ipc/register', () => ({}));
-    const [{ wireIMessageOrchestrator }, { createImCompanionRouteDeps }] = await Promise.all([
-      import('../../../im/imessage/adapter'),
-      import('../../../im/shared/imBotBindingRuntime'),
-    ]).finally(() => vi.doUnmock('../../../maker-ipc/register'));
-    const store = await import('../../../im/shared/botImConnectionStore');
+    const { createImCompanionRouteDeps } = await import('../../../im/shared/imBotBindingRuntime')
+      .finally(() => vi.doUnmock('../../../maker-ipc/register'));
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Group recipient' });
     const selected = 'any;+;selected', other = 'any;+;control';
     const authorization = 'ab'.repeat(32);
@@ -2979,7 +2978,7 @@ describe('Bot canonical Session lifecycle', () => {
     const contextId = `imessage-${connectionId}`;
     const im = new BlueBubblesIM({} as never, { contextId: () => contextId } as never);
     vi.spyOn(im, 'groupAuthorization').mockReturnValue(authorization);
-    const read = vi.spyOn(store, 'readBotImConnection').mockReturnValue({
+    const read = vi.spyOn(botImConnectionStore, 'readBotImConnection').mockReturnValue({
       id: connectionId, botId: 'bot-1', channel: 'imessage', createdAt: 1, botContextId: contextId,
       iMessageGroupRoutes: { [selected]: { botId: 'bot-2', authorization, revision: 'abcdef123456', replyMode: 'always' } },
     });
