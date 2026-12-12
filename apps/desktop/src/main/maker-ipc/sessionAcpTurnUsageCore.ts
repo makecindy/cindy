@@ -94,10 +94,17 @@ export function recordSessionAcpTurnUsage(
     const promptTokens = delta.inputTokensDelta + delta.cacheReadTokensDelta + delta.cacheCreateTokensDelta;
     inputByModel.set(key, (inputByModel.get(key) ?? 0) + promptTokens);
   }
+  const singleRequest = Boolean(
+    data.generationTrace &&
+    typeof data.generationTrace === 'object' &&
+    !Array.isArray(data.generationTrace) &&
+    (data.generationTrace as { requests?: unknown }).requests === 1,
+  );
   const deltas = usageDeltas.map(({ explicitPrice, ...delta }, index) => {
     const price = explicitPrice === undefined ? resolveCatalogModelReferencePrice(delta.model, registry, {
       at,
       aggregateInputTokens: (inputByModel.get(modelKeys[index]!) ?? 0) + (delta.model === 'unknown' ? 0 : inputByModel.get('unknown') ?? 0),
+      singleRequest,
     }) : explicitPrice;
     return {
       ...delta,

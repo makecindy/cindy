@@ -211,6 +211,17 @@ export function recordSessionPiTurnUsage(
         const perModelTokens = piSegmentsReliable
           ? [...groupedSegments].map(([model, group]) => ({ model, ...group.tokens, ...piModelBilling(turnContext, model).billing }))
           : undefined;
+        const maxRequestInputTokens =
+          piSegmentsReliable &&
+          effectiveSegments.length > 0 &&
+          effectiveSegments.every((segment) => !segment.requestBoundaryUnknown)
+            ? Math.max(
+                0,
+                ...effectiveSegments.map(
+                  (segment) => segment.inputTokens + segment.cacheReadTokens + segment.cacheCreateTokens,
+                ),
+              ) || undefined
+            : undefined;
         const trace = (rawUsage as { generationTrace?: unknown }).generationTrace;
         const usageOnlyDetails = buildTurnUsageDetails({
           ...billing,
@@ -222,6 +233,7 @@ export function recordSessionPiTurnUsage(
           turnDurationMs,
           steps,
           stepContextTokens,
+          maxRequestInputTokens,
           trace,
         });
 
@@ -346,6 +358,7 @@ export function recordSessionPiTurnUsage(
             turnDurationMs,
             steps,
             stepContextTokens,
+            maxRequestInputTokens,
             trace,
           });
           if (!identified) {

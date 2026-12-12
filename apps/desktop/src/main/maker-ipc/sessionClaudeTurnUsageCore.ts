@@ -339,13 +339,17 @@ export function recordSessionClaudeTurnUsage(
                 ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
                 : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing))
             : undefined;
+          const hasNonStandardObservedSegment = claudeUsageSegments?.some(segment =>
+            normalizeModelIdForPricing(segment.model) === m.model &&
+            (segment.ambiguousPriceVariant || (segment.priceVariant && segment.priceVariant !== 'standard') || Boolean(segment.cacheCreate1hTokens)),
+          ) === true;
           const subscriptionEstimate =
             isSubscriptionValueRow
-              ? computePriceQuoteTurnMoney(
-                  m.deltas,
-                  subscriptionQuote,
-                  m.segments,
-                )
+              ? m.segments && m.segments.length > 0
+                ? computePriceQuoteTurnMoney(m.deltas, subscriptionQuote, m.segments)
+                : (m.segments === undefined || claudeUsageSegmentsComplete) && !hasNonStandardObservedSegment
+                  ? computePriceQuoteTurnMoney({ ...m.deltas, requestBoundaryUnknown: true }, subscriptionQuote)
+                  : null
               : null;
           if (subscriptionEstimate?.amount) {
             m.money = subscriptionEstimate;

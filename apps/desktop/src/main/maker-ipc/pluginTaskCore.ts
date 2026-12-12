@@ -1,7 +1,14 @@
 import { and, asc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
-import { messageUsageCostRows, type UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
+import { messageUsageCostRows, type UsageCostMoney, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { ModelRegistry } from '@cindy/model-providers';
-import { catalogReferenceModelKey, computeReferencePriceTokensMoney, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
+import {
+  catalogReferenceModelKey,
+  computeReferencePriceTokensMoney,
+  getModelPriceQuote,
+  modelPriceQuoteCandidates,
+  resolveCatalogModelReferencePrice,
+} from '../../shared/modelPriceQuote.js';
+import type { ModelPricingCatalog } from '../../shared/regionalMoney.js';
 import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import type { CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { dailySessionUsage, messages, orcaWorkerCreationReservations, sessions } from '../localDb/schema.js';
@@ -69,6 +76,7 @@ interface PluginTaskTeamDeps<Workspace extends WorkspaceView> extends PluginTask
     getTurnControlSnapshot(): { pendingInteractionCount: number };
   } | null | undefined;
   readCapacity(occupiedSlots: number): ReturnType<typeof workerCapacitySnapshot>;
+  readGatewayPricing?: () => Promise<ModelPricingCatalog | null | undefined> | ModelPricingCatalog | null | undefined;
 }
 
 export interface PluginSessionMessageRow {
@@ -125,13 +133,30 @@ function turnUsageDetailsTokens(details: Record<string, unknown>): number {
   );
 }
 
-function fallbackReferenceMoneyForTurnDetails(
-  details: Record<string, unknown>,
-  registry: ModelRegistry | null | undefined,
-  at: Date,
-): { rows: UsageCostMoney[]; unpriced: boolean } {
+interface TurnTokenEntry {
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreate: number;
+}
+
+function isSingleRequestTurnDetails(details: Record<string, unknown>): boolean {
+  if (details.steps === 1) return true;
+  const trace = details.trace;
+  return Boolean(trace && typeof trace === 'object' && !Array.isArray(trace) && (trace as { requests?: unknown }).requests === 1);
+}
+
+function isGatewayBilling(source: { billingSource?: unknown; providerId?: unknown } | null | undefined): boolean {
+  return source?.billingSource === 'cindy-ai' || source?.providerId === 'xd';
+}
+
+function extractTurnTokenEntries(details: Record<string, unknown>): {
+  entries: TurnTokenEntry[];
+  complete: boolean;
+} {
   const rawPerModel = Array.isArray(details.perModelTokens) ? details.perModelTokens : [];
-  const entries = rawPerModel.length > 0
+  const entries: TurnTokenEntry[] = rawPerModel.length > 0
     ? rawPerModel
         .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
         .map(item => ({
@@ -152,20 +177,42 @@ function fallbackReferenceMoneyForTurnDetails(
         cacheRead: nonNegativeFinite(details.cacheReadTokens),
         cacheCreate: nonNegativeFinite(details.cacheCreateTokens),
       }];
-  const rows: UsageCostMoney[] = [];
-  let unpriced = entries.reduce((sum, entry) =>
-    sum + entry.input + entry.output + entry.cacheRead + entry.cacheCreate, 0) !== turnUsageDetailsTokens(details);
-  const modelKeys = entries.map(entry => catalogReferenceModelKey(entry.model, registry));
+  const totalBreakdown = entries.reduce((sum, entry) =>
+    sum + entry.input + entry.output + entry.cacheRead + entry.cacheCreate, 0);
+  return { entries, complete: totalBreakdown === turnUsageDetailsTokens(details) };
+}
+
+function maxRequestInputTokensFromDetails(details: Record<string, unknown>): number | undefined {
+  const value = details.maxRequestInputTokens;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function referenceMoneyForTurnTokenEntries(
+  targetEntries: readonly TurnTokenEntry[],
+  allEntries: readonly TurnTokenEntry[],
+  registry: ModelRegistry | null | undefined,
+  at: Date,
+  singleRequest: boolean,
+  maxRequestInputTokens?: number,
+): { rows: UsageCostMoney[]; unpriced: boolean } {
   const inputByModel = new Map<string, number>();
-  for (const [index, entry] of entries.entries()) {
-    const key = modelKeys[index]!;
+  for (const entry of allEntries) {
+    const key = catalogReferenceModelKey(entry.model, registry);
     inputByModel.set(key, (inputByModel.get(key) ?? 0) + entry.input + entry.cacheRead + entry.cacheCreate);
   }
-  for (const [index, entry] of entries.entries()) {
+  const rows: UsageCostMoney[] = [];
+  let unpriced = false;
+  for (const entry of targetEntries) {
     if (entry.input + entry.output + entry.cacheRead + entry.cacheCreate <= 0) continue;
+    const key = catalogReferenceModelKey(entry.model, registry);
+    const totalModelInput = inputByModel.get(key) ?? 0;
+    const aggregateInputTokens = !singleRequest && maxRequestInputTokens !== undefined
+      ? Math.min(totalModelInput, maxRequestInputTokens)
+      : totalModelInput;
     const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry, {
       at,
-      aggregateInputTokens: inputByModel.get(modelKeys[index]!) ?? 0,
+      aggregateInputTokens,
+      singleRequest,
     }) : undefined;
     const money = price
       ? computeReferencePriceTokensMoney(price, [entry.input, entry.output, entry.cacheRead, entry.cacheCreate])
@@ -184,11 +231,141 @@ function fallbackReferenceMoneyForTurnDetails(
   return { rows, unpriced };
 }
 
+function fallbackReferenceMoneyForTurnDetails(
+  details: Record<string, unknown>,
+  registry: ModelRegistry | null | undefined,
+  at: Date,
+): { rows: UsageCostMoney[]; unpriced: boolean } {
+  const { entries, complete } = extractTurnTokenEntries(details);
+  const resolved = referenceMoneyForTurnTokenEntries(
+    entries,
+    entries,
+    registry,
+    at,
+    isSingleRequestTurnDetails(details),
+    maxRequestInputTokensFromDetails(details),
+  );
+  return { rows: resolved.rows, unpriced: !complete || resolved.unpriced };
+}
+
+function activeCatalogXdDiscounts(): Map<string, number> {
+  const discounts = new Map<string, number>();
+  const xd = getActiveCatalog().providers?.find(provider => provider.id === 'xd');
+  if (!xd?.models) return discounts;
+  for (const models of Object.values(xd.models)) {
+    for (const model of models ?? []) {
+      const discount = model.costDiscount;
+      if (typeof discount === 'number' && Number.isFinite(discount) && discount > 0 && discount <= 1) {
+        discounts.set(model.id, discount);
+      }
+    }
+  }
+  return discounts;
+}
+
+function lookupGatewayCostDiscount(
+  model: string,
+  gatewayPricing: ModelPricingCatalog | null | undefined,
+  catalogDiscounts: ReadonlyMap<string, number>,
+): number | undefined {
+  const normalized = model.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
+  if (!normalized) return undefined;
+  const fromPricing = getModelPriceQuote(gatewayPricing, 'xd', normalized)?.costDiscount;
+  if (typeof fromPricing === 'number' && Number.isFinite(fromPricing) && fromPricing > 0 && fromPricing < 1) {
+    return fromPricing;
+  }
+  for (const candidate of modelPriceQuoteCandidates('xd', normalized)) {
+    const discount = catalogDiscounts.get(candidate);
+    if (typeof discount === 'number' && Number.isFinite(discount) && discount > 0 && discount < 1) {
+      return discount;
+    }
+  }
+  return undefined;
+}
+
+function moneyToUsd(money: UsageCostMoney, rate: number): number | null {
+  if (money.currency === 'USD') return money.amount;
+  if (money.currency === 'CNY') return money.amount / rate;
+  return null;
+}
+
+function normalizeGatewayCostRows(
+  costRows: readonly UsageCostRow[],
+  details: Record<string, unknown> | null,
+  registry: ModelRegistry | null | undefined,
+  gatewayPricing: ModelPricingCatalog | null | undefined,
+  catalogDiscounts: ReadonlyMap<string, number>,
+  at: Date,
+  rate: number,
+): { monies: UsageCostMoney[]; repricedFullTurn: boolean } {
+  const gatewayTurn = isGatewayBilling(details);
+  const fallbackModel = typeof details?.model === 'string' ? details.model : '';
+  const undiscountedRows = costRows.map(entry => {
+    const isGatewayRow = isGatewayBilling(entry) || gatewayTurn;
+    if (!isGatewayRow || entry.money.kind !== 'actual-cost') return entry.money;
+    const discount = lookupGatewayCostDiscount(entry.model || fallbackModel, gatewayPricing, catalogDiscounts);
+    if (discount === undefined) return entry.money;
+    return {
+      ...entry.money,
+      amount: entry.money.amount / (1 - discount),
+      approximate: true,
+      kind: 'value-estimate' as const,
+    };
+  });
+  const allGatewayRows = costRows.every(entry => isGatewayBilling(entry) || gatewayTurn);
+  if (!allGatewayRows || !details || turnUsageDetailsTokens(details) <= 0) {
+    return { monies: undiscountedRows, repricedFullTurn: false };
+  }
+  const reprice = fallbackReferenceMoneyForTurnDetails(details, registry, at);
+  if (reprice.unpriced || reprice.rows.length === 0 || !reprice.rows.every(item => item.currency === 'USD')) {
+    return { monies: undiscountedRows, repricedFullTurn: false };
+  }
+  const repriceUsd = reprice.rows.reduce((sum, item) => sum + item.amount, 0);
+  const undiscountedUsd = undiscountedRows.reduce((sum, item) => sum + (moneyToUsd(item, rate) ?? 0), 0);
+  if (repriceUsd > 0 && undiscountedUsd > repriceUsd * 1.4) {
+    return { monies: undiscountedRows, repricedFullTurn: false };
+  }
+  return { monies: reprice.rows, repricedFullTurn: true };
+}
+
+function supplementalMissingPerModelMoney(
+  costRows: readonly UsageCostRow[],
+  details: Record<string, unknown> | null,
+  registry: ModelRegistry | null | undefined,
+  at: Date,
+): UsageCostMoney[] {
+  if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return [];
+  if (!costRows.every(entry => entry.model.trim().length > 0)) return [];
+  const { entries } = extractTurnTokenEntries(details);
+  if (entries.length <= 1) return [];
+  const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
+  const missingEntries = entries.filter(entry =>
+    entry.model.trim().length > 0 &&
+    entry.input + entry.output + entry.cacheRead + entry.cacheCreate > 0 &&
+    !coveredKeys.has(catalogReferenceModelKey(entry.model, registry)),
+  );
+  if (missingEntries.length === 0) return [];
+  return referenceMoneyForTurnTokenEntries(
+    missingEntries,
+    entries,
+    registry,
+    at,
+    isSingleRequestTurnDetails(details),
+    maxRequestInputTokensFromDetails(details),
+  ).rows;
+}
+
 export function summarizePluginSessionMessages(
   rows: readonly PluginSessionMessageRow[],
-  options: { registry?: ModelRegistry | null; usdToCny?: number } = {},
+  options: {
+    registry?: ModelRegistry | null;
+    usdToCny?: number;
+    gatewayPricing?: ModelPricingCatalog | null;
+  } = {},
 ): PluginSessionMessageUsageSummary {
   const registry = options.registry !== undefined ? options.registry : getActiveCatalog().modelRegistry;
+  const gatewayPricing = options.gatewayPricing;
+  const catalogDiscounts = activeCatalogXdDiscounts();
   const rate = typeof options.usdToCny === 'number' && Number.isFinite(options.usdToCny) && options.usdToCny > 0
     ? options.usdToCny
     : usdToCnyRate();
@@ -210,13 +387,27 @@ export function summarizePluginSessionMessages(
     const turnTokens = row.role === 'assistant' && details ? turnUsageDetailsTokens(details) : 0;
     if (turnTokens > 0) tokens += turnTokens;
 
-    let monies: UsageCostMoney[] = messageUsageCostRows(meta, row.role).map(entry => entry.money);
+    const costRows = messageUsageCostRows(meta, row.role);
+    const at = new Date(row.createdAt);
+    let monies: UsageCostMoney[] = costRows.map(entry => entry.money);
     if (row.role === 'assistant' && details?.hasUnpricedUsage === true) {
       hasUnpricedTurn = true;
     } else if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
-      const fallback = fallbackReferenceMoneyForTurnDetails(details, registry, new Date(row.createdAt));
+      const fallback = fallbackReferenceMoneyForTurnDetails(details, registry, at);
       monies = fallback.rows;
       if (fallback.unpriced) hasUnpricedTurn = true;
+    } else if (row.role === 'assistant' && costRows.length > 0) {
+      const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
+      let repricedFullTurn = false;
+      if (hasGatewayRow) {
+        const normalized = normalizeGatewayCostRows(costRows, details, registry, gatewayPricing, catalogDiscounts, at, rate);
+        monies = normalized.monies;
+        repricedFullTurn = normalized.repricedFullTurn;
+      }
+      if (!repricedFullTurn) {
+        const supplemental = supplementalMissingPerModelMoney(costRows, details, registry, at);
+        if (supplemental.length > 0) monies = [...monies, ...supplemental];
+      }
     }
 
     for (const money of monies) {
@@ -402,9 +593,10 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
   if (!team.ok) throw new PluginTaskError('HOST_NOT_READY', 'Collaboration state unavailable', true);
   const db = snapshot.client.drizzle;
   const sessionIds = [taskId, ...team.workers.map((worker) => worker.session_id)];
-  const [dailyTokensBySession, messageRowsBySession] = await Promise.all([
+  const [dailyTokensBySession, messageRowsBySession, gatewayPricing] = await Promise.all([
     readPluginSessionDailyTokens(db, sessionIds),
     readPluginSessionMessageRows(db, sessionIds),
+    Promise.resolve(deps.readGatewayPricing?.()).catch(() => null),
   ]);
   const workers = await Promise.all(team.workers.map(async (worker) => {
     const { row, completedAt, failedAt, status } = await deps.readWorkerCompletion(snapshot, worker.session_id, worker.status);
@@ -417,6 +609,7 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
       .orderBy(asc(messages.createdAt)).limit(1);
     const msgSummary = summarizePluginSessionMessages(
       messageRowsBySession.get(worker.session_id) ?? [],
+      { gatewayPricing },
     );
     const cost = resolvePluginSessionCostUsage(row, msgSummary);
     return {
@@ -458,6 +651,7 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
   }).from(sessions).where(eq(sessions.id, taskId)).limit(1);
   const leadSummary = summarizePluginSessionMessages(
     messageRowsBySession.get(taskId) ?? [],
+    { gatewayPricing },
   );
   const leadCost = resolvePluginSessionCostUsage(leadRow, leadSummary);
   const reservations = team.workflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)
