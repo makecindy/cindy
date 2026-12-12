@@ -855,15 +855,34 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
   }
   if (removed && !snap.pendingReceipt && snap.createdBranch) {
     try {
-      await withdrawCreatedBranch(snap.createdBranch);
+      if (!(await withdrawCreatedBranch(snap.createdBranch))) removed = false;
     } catch (err) {
       log.warn(
         `[worktree] rollback branch cleanup failed for ${snap.createdBranch.branch}:`,
         err instanceof Error ? err.message : String(err),
       );
+      removed = false;
     }
   }
   return removed;
+}
+
+async function withdrawActivationBranchIfRecoverable(current: WorktreeMeta): Promise<void> {
+  if (!(await readLocalBranchTip(current.baseRepo, current.branch))) return;
+  if (
+    current.activatingBranch
+    && !(await isRegisteredWorktreePath(current.baseRepo, current.path))
+    && current.pendingCommit
+    && (await withdrawCreatedBranch({
+      baseRepo: current.baseRepo,
+      branch: current.branch,
+      preexisted: false,
+      sourceCommit: current.pendingCommit,
+    }))
+  ) {
+    return;
+  }
+  throw new Error('The reserved branch is in use');
 }
 
 async function readLocalBranchTip(baseRepo: string, branch: string): Promise<string | null> {
@@ -1586,11 +1605,30 @@ async function createWorktreeInner(
         const current = store.getForRead(req.sessionId);
         if (!reservation.generation || current?.generation !== reservation.generation ||
             !current.pendingCommit || current.pendingCommit !== sourceBranch || current.path !== worktreePath ||
-            current.branch !== branch || current.ownerStamp?.dataOwnerId !== owner.dataOwnerId ||
-            await readLocalBranchTip(baseRepo, branch)) throw new Error('Worktree reservation changed');
-        await releaseCheckout(current, assertPublish);
+            current.branch !== branch || current.ownerStamp?.dataOwnerId !== owner.dataOwnerId) {
+          throw new Error('Worktree reservation changed');
+        }
+        if (!(await pathExists(worktreePath))) {
+          if (!current.activatingBranch || (await isRegisteredWorktreePath(baseRepo, worktreePath))) {
+            throw new Error('Worktree reservation changed');
+          }
+          if (await readLocalBranchTip(baseRepo, branch)) {
+            try {
+              await withdrawActivationBranchIfRecoverable(current);
+            } catch {
+              throw new Error('Worktree reservation changed');
+            }
+          }
+          await reserveCheckout(current, assertPublish);
+        }
+        if (await readLocalBranchTip(baseRepo, branch)) throw new Error('Worktree reservation changed');
+        const activating: WorktreeMeta = { ...current, activatingBranch: true };
         snap.reservationSessionId = current.sessionId;
-        snap.releasedReservation = current;
+        snap.releasedReservation = activating;
+        await store.set(req.sessionId, activating, assertPublish, {
+          owner, assertWriteAllowed: assertPublish, syncDb: false, expectedGeneration: current.generation,
+        });
+        await releaseCheckout(activating, assertPublish);
       }
       if (scopedReceipt) {
         snap.pendingReceipt = {
@@ -1927,12 +1965,22 @@ export async function restoreReservation(meta: WorktreeMeta, guard: () => void):
   if (!meta.pendingCommit || !meta.generation) throw new Error('Invalid worktree reservation');
   await withWorktreeResourceLock(meta.path, async () => {
     guard();
-    if (store.getForRead(meta.sessionId)?.generation !== meta.generation) throw new Error('Reservation changed');
+    const current = store.getForRead(meta.sessionId);
+    if (!current || current.generation !== meta.generation || !current.pendingCommit) throw new Error('Reservation changed');
     if (!(await pathExists(meta.path))) {
-      if (await readLocalBranchTip(meta.baseRepo, meta.branch)) throw new Error('The reserved branch is in use');
-      await reserveCheckout(meta, guard);
+      await withdrawActivationBranchIfRecoverable(current);
+      await reserveCheckout(current, guard);
     }
-    await checkReservation(meta);
+    await checkReservation(current);
+    if (current.activatingBranch) {
+      const cleared = { ...current };
+      delete cleared.activatingBranch;
+      await store.set(meta.sessionId, cleared, guard, {
+        syncDb: false,
+        assertWriteAllowed: guard,
+        expectedGeneration: meta.generation,
+      });
+    }
     guard();
   }, undefined, guard);
 }
@@ -2226,7 +2274,16 @@ async function removeWorktreeForSessionInner(
   }
   if (meta.pendingCommit) {
     if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
-    await releaseCheckout(meta, () => assertWrite?.());
+    if (await pathExists(meta.path)) {
+      await releaseCheckout(meta, () => assertWrite?.());
+    } else if (meta.activatingBranch && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
+      await withdrawCreatedBranch({
+        baseRepo: meta.baseRepo,
+        branch: meta.branch,
+        preexisted: false,
+        sourceCommit: meta.pendingCommit,
+      }).catch(() => undefined);
+    }
     await forgetReservationRef(meta, () => assertWrite?.()).catch(() => undefined);
     await store.del(sessionId, meta, undefined, assertWrite);
     return null;

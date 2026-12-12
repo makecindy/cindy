@@ -11,7 +11,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
-import { createWorktree, removeWorktreeForSession } from '../WorktreeManager';
+import { createWorktree, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead } from '../worktreeStore';
 
@@ -23,11 +23,17 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
-const failure = vi.hoisted(() => ({ onAdd: null as ((args: readonly string[], cwd: string) => void) | null }));
+const failure = vi.hoisted(() => ({
+  onAdd: null as ((args: readonly string[], cwd: string) => void) | null,
+  onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
+}));
 vi.mock('../gitExec', async (load) => {
   const actual = await load<typeof import('../gitExec')>();
   return { ...actual, gitExec: (...args: Parameters<typeof actual.gitExec>) => {
     if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.(args[0], args[1] ?? '');
+    if (args[0][0] === 'update-ref' && args[0][1] === '-d' && args[0][2]?.startsWith('refs/heads/')) {
+      failure.onWithdrawBranch?.(args[0], args[1] ?? '');
+    }
     return actual.gitExec(...args);
   } };
 });
@@ -185,3 +191,72 @@ it.each(['branch-and-dir', 'branch-only'] as const)(
   },
   30_000,
 );
+
+it.each(['restore', 'direct-retry'] as const)(
+  'recovers reservation and retries activation via %s when branch cleanup throws once during rollback',
+  async (mode) => {
+    const { id, repo, meta, head } = await reserve();
+    failure.onAdd = (_args, repoDir) => {
+      git(repoDir, 'branch', meta.branch, head);
+      throw new Error('simulated worktree add failure');
+    };
+    failure.onWithdrawBranch = () => {
+      throw new Error('transient ref lock');
+    };
+    try {
+      const direct = await createWorktree({
+        sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+        recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+      }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+      expect(direct.ok).toBe(false);
+      await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+      expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+    } finally {
+      failure.onAdd = null;
+      failure.onWithdrawBranch = null;
+    }
+    if (mode === 'restore') {
+      await restoreReservation(meta, guard);
+      await checkReservation(meta);
+      expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+      expect(getForRead(id)?.activatingBranch).toBeUndefined();
+    }
+    const promoted = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(promoted).toMatchObject({ ok: true, meta: { ownerStamp: { dataOwnerId: owner } } });
+    expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    expect(getForRead(id)?.pendingCommit).toBeUndefined();
+    expect(getForRead(id)?.activatingBranch).toBeUndefined();
+  },
+  30_000,
+);
+
+it('does not recreate reservation placeholder when created branch moved away from sourceCommit during rollback', async () => {
+  const { id, repo, meta, head } = await reserve();
+  await fs.writeFile(path.join(repo, 'project.txt'), 'moved head');
+  git(repo, 'commit', '-qam', 'second');
+  const second = git(repo, 'rev-parse', 'HEAD');
+  failure.onAdd = (_args, repoDir) => {
+    git(repoDir, 'branch', meta.branch, second);
+    throw new Error('simulated worktree add failure');
+  };
+  try {
+    const direct = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(direct.ok).toBe(false);
+  } finally {
+    failure.onAdd = null;
+  }
+  await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
+  await expect(restoreReservation(meta, guard)).rejects.toThrow('The reserved branch is in use');
+  await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  await removeWorktreeForSession(id, { canRemove: async () => true });
+  expect(getForRead(id)).toBeNull();
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
+}, 30_000);

@@ -7,6 +7,7 @@ export type { ListSparseProfilesResp, WorktreeSparseProfileOption };
 
 export interface WorktreeMeta {
   pendingCommit?: string;
+  activatingBranch?: boolean;
   creationMs?: number;
   pendingSessionTransfer?: { sessionId: string; delegationId: string; requestingBotId: string };
   generation?: string;

@@ -37,25 +37,40 @@ export function withProjectCheckout(
     'For edits, builds or tests call cindy_request_worktree and end this turn immediately. ' +
     'Cindy then continues this request in an isolated checkout. Do not claim completion before that.';
   let activeInitial = initial;
+  let reopenSource = initial;
   let current = initial;
   let resolver: InteractionResolver | undefined;
   let pending: { message: UserMessage; opts?: SendOptions; abort: AbortController } | undefined;
   const changes: Partial<StartSessionOptions> = {};
-  const setters = new Set(['setPermissionMode', 'setPlanMode', 'setEffort', 'setFastMode', 'setThinkingEnabled', 'setModel']);
+  const setters = new Set(['setPermissionMode', 'setPlanMode', 'setEffort', 'setFastMode', 'setThinkingEnabled', 'setModel', 'setExtraDirs', 'setWritableDirs']);
   const updates = new Set<Promise<void>>();
   let switching = false;
   let reopening = false;
   let initialClosed = false;
-  let needsReopen = false;
+  let currentClosed = false;
+  let reopenMode: 'readonly' | 'writable' | null = null;
   let queuedInitial: AgentSessionHandle | undefined;
   let retryWaiter: ((nextInitial: AgentSessionHandle | null) => void) | undefined;
   let reopenPromise: Promise<unknown> | undefined;
+  let activeReopenAbort: AbortController | undefined;
+  let pendingExtraDirsArgs: unknown[] | undefined;
+  let pendingWritableDirsArgs: unknown[] | undefined;
+  let emittedId = initial.id;
+  let lastSource: AgentEvent['source'] | undefined;
   function recordChange(key: string, args: unknown[]) {
     if (key === 'setPermissionMode') changes.permissionMode = args[0] as StartSessionOptions['permissionMode'];
     if (key === 'setPlanMode') changes.planMode = args[0] as boolean;
     if (key === 'setThinkingEnabled') changes.thinkingEnabled = args[0] as boolean;
     if (key === 'setEffort') changes.effort = args[0] as StartSessionOptions['effort'];
     if (key === 'setFastMode') changes.fastMode = args[0] as StartSessionOptions['fastMode'];
+    if (key === 'setExtraDirs') {
+      changes.extraDirs = args[0] as StartSessionOptions['extraDirs'];
+      pendingExtraDirsArgs = args;
+    }
+    if (key === 'setWritableDirs') {
+      changes.writableDirs = args[0] as StartSessionOptions['writableDirs'];
+      pendingWritableDirsArgs = args;
+    }
     if (key === 'setModel') {
       const [model, opts] = args as Parameters<NonNullable<AgentSessionHandle['setModel']>>;
       changes.model = model;
@@ -67,7 +82,7 @@ export function withProjectCheckout(
   }
   function update(key: string, method: (...args: unknown[]) => Promise<void>, args: unknown[]) {
     if (switching || reopening || closed) return Promise.reject(new Error('Project checkout in progress'));
-    if (needsReopen) {
+    if (reopenMode !== null) {
       recordChange(key, args);
       return Promise.resolve();
     }
@@ -79,7 +94,12 @@ export function withProjectCheckout(
   const events = async function* (): AsyncGenerator<AgentEvent> {
     let loopHandle: AgentSessionHandle | null = activeInitial;
     while (loopHandle && !closed) {
+      if (loopHandle.id && loopHandle.id !== emittedId && lastSource !== undefined) {
+        emittedId = loopHandle.id;
+        yield { type: 'session_id', data: loopHandle.id, source: lastSource };
+      }
       for await (const event of loopHandle.events()) {
+        lastSource = event.source;
         const input = pending;
         if (!input || event.turnScope === 'background' || event.turnContinuationId !== undefined) {
           yield event;
@@ -116,23 +136,30 @@ export function withProjectCheckout(
           await Promise.all(updates);
           signal.throwIfAborted();
           handleClosedForSwitch = true;
+          currentClosed = true;
           await activeInitial.close({ reason: 'navigation' });
           initialClosed = true;
           signal.throwIfAborted();
           await snapshot.activate(signal);
           activatedCheckout = true;
+          snapshot.activated = true;
           signal.throwIfAborted();
-          const resumed = await resume(activeInitial, signal, changes);
+          const resumed = await resume(reopenSource, signal, changes);
           next = resumed;
           current = resumed;
+          currentClosed = false;
+          if (resumed.id && !resumed.id.startsWith('<')) reopenSource = resumed;
           if (closed || signal.aborted) {
             next = undefined;
+            currentClosed = true;
             await resumed.close({ reason: 'navigation' });
             signal.throwIfAborted();
           }
           if (resolver) resumed.setInteractionResolver(resolver);
-          snapshot.activated = true;
-          if (resumed.id && resumed.id !== activeInitial.id) yield { type: 'session_id', data: resumed.id, source: event.source };
+          if (resumed.id && resumed.id !== emittedId) {
+            emittedId = resumed.id;
+            yield { type: 'session_id', data: resumed.id, source: event.source };
+          }
           signal.throwIfAborted();
           await beforeContinue?.(signal);
           signal.throwIfAborted();
@@ -146,9 +173,12 @@ export function withProjectCheckout(
             [AUTO_REVIEW_SOURCE_CONTENT]: input.opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? input.message.content,
           });
         } catch (error) {
-          if (next) await next.close({ reason: 'navigation' }).catch(() => undefined);
+          if (next) {
+            currentClosed = true;
+            await next.close({ reason: 'navigation' }).catch(() => undefined);
+          }
           query.requested = false;
-          const retryableBeforeActivation = !closed && !activatedCheckout && (!handleClosedForSwitch || Boolean(reopen));
+          const retryable = !closed && (!handleClosedForSwitch || activatedCheckout || Boolean(reopen));
           if (!closed) {
             if (signal.aborted) {
               yield { ...event, data: { cancelled: true } };
@@ -160,15 +190,16 @@ export function withProjectCheckout(
                   message: 'Unable to continue in an isolated checkout. ' + (error instanceof Error ? error.message : String(error)),
                 },
               };
-              if (retryableBeforeActivation) Object.defineProperty(failureEvent, ERROR_DRAIN_COMPLETE, { value: true });
+              if (retryable) Object.defineProperty(failureEvent, ERROR_DRAIN_COMPLETE, { value: true });
               yield failureEvent;
             }
           }
-          if (!retryableBeforeActivation) return;
+          if (!retryable) return;
           if (handleClosedForSwitch) {
             initialClosed = true;
-            current = activeInitial;
-            needsReopen = true;
+            reopenMode = activatedCheckout ? 'writable' : 'readonly';
+            current = reopenMode === 'writable' ? reopenSource : activeInitial;
+            currentClosed = true;
             parkedForRetry = true;
           }
         } finally {
@@ -186,7 +217,7 @@ export function withProjectCheckout(
         queuedInitial = undefined;
         continue;
       }
-      if (!needsReopen || closed) break;
+      if (reopenMode === null || closed) break;
       loopHandle = await new Promise<AgentSessionHandle | null>((resolve) => {
         retryWaiter = resolve;
       });
@@ -198,38 +229,70 @@ export function withProjectCheckout(
       if (key === 'events') return events;
       if (key === 'setInteractionResolver') return (next: InteractionResolver) => {
         resolver = next;
-        if (!needsReopen) current.setInteractionResolver(next);
+        if (reopenMode === null && !currentClosed) current.setInteractionResolver(next);
       };
-      if (key === 'send' && !snapshot.activated) return async (message: UserMessage, opts?: SendOptions) => {
+      if (key === 'send' && (!snapshot.activated || reopenMode !== null)) return async (message: UserMessage, opts?: SendOptions) => {
         if (switching || reopening || closed) throw new Error('Project checkout in progress');
         let target = current;
-        if (needsReopen) {
-          if (!reopen) throw new Error('Project checkout closed');
+        let isWritableRetry = false;
+        if (reopenMode !== null) {
+          const mode = reopenMode;
+          if (mode === 'readonly' && !reopen) throw new Error('Project checkout closed');
           opts?.signal?.throwIfAborted();
           reopening = true;
-          const opening = reopen(activeInitial, changes);
+          const reopenAbort = new AbortController();
+          const onAbort = () => reopenAbort.abort(opts?.signal?.reason);
+          opts?.signal?.addEventListener('abort', onAbort, { once: true });
+          activeReopenAbort = reopenAbort;
+          const opening = mode === 'writable' ? resume(reopenSource, reopenAbort.signal, changes) : reopen!(activeInitial, changes);
           reopenPromise = opening;
+          let opened: AgentSessionHandle | undefined;
           try {
-            const reopened = await opening;
-            if (closed || opts?.signal?.aborted) {
-              await reopened.close({ reason: 'navigation' }).catch(() => undefined);
+            opened = await opening;
+            if (closed || reopenAbort.signal.aborted || opts?.signal?.aborted) {
+              await opened.close({ reason: 'navigation' }).catch(() => undefined);
               opts?.signal?.throwIfAborted();
               throw new Error('Project checkout in progress');
             }
-            activeInitial = reopened;
-            current = reopened;
-            target = reopened;
-            initialClosed = false;
-            needsReopen = false;
-            if (resolver) reopened.setInteractionResolver(resolver);
+            if (resolver) opened.setInteractionResolver(resolver);
+            if (pendingExtraDirsArgs && opened.setExtraDirs) {
+              await (opened.setExtraDirs as (...a: unknown[]) => Promise<void>)(...pendingExtraDirsArgs);
+            }
+            if (pendingWritableDirsArgs && opened.setWritableDirs) {
+              await (opened.setWritableDirs as (...a: unknown[]) => Promise<void>)(...pendingWritableDirsArgs);
+            }
+            pendingExtraDirsArgs = undefined;
+            pendingWritableDirsArgs = undefined;
+            if (closed || reopenAbort.signal.aborted || opts?.signal?.aborted) {
+              await opened.close({ reason: 'navigation' }).catch(() => undefined);
+              opts?.signal?.throwIfAborted();
+              throw new Error('Project checkout in progress');
+            }
+            if (mode === 'readonly') activeInitial = opened;
+            if (opened.id && !opened.id.startsWith('<')) reopenSource = opened;
+            current = opened;
+            target = opened;
+            currentClosed = false;
+            initialClosed = mode === 'writable';
+            reopenMode = null;
+            isWritableRetry = mode === 'writable';
             const wake = retryWaiter;
             retryWaiter = undefined;
-            if (wake) wake(reopened);
-            else queuedInitial = reopened;
+            if (wake) wake(opened);
+            else queuedInitial = opened;
+          } catch (error) {
+            if (opened && current !== opened) await opened.close({ reason: 'navigation' }).catch(() => undefined);
+            throw error;
           } finally {
             reopening = false;
+            activeReopenAbort = undefined;
+            opts?.signal?.removeEventListener('abort', onAbort);
             if (reopenPromise === opening) reopenPromise = undefined;
           }
+        }
+        if (isWritableRetry || snapshot.activated) {
+          await target.send(message, opts);
+          return;
         }
         query.requested = false;
         pending = { message, opts, abort: new AbortController() };
@@ -241,31 +304,38 @@ export function withProjectCheckout(
           throw error;
         }
       };
-      if (key === 'steer' && (switching || reopening || needsReopen)) return async () => { throw new Error('Project checkout in progress'); };
-      if (key === 'requestGracefulStop' && (switching || reopening || needsReopen)) return async () => {
+      if (key === 'steer' && (switching || reopening || reopenMode !== null)) return async () => { throw new Error('Project checkout in progress'); };
+      if (key === 'requestGracefulStop' && (switching || reopening || reopenMode !== null)) return async () => {
         pending?.abort.abort();
-        if (current !== activeInitial && !needsReopen) await current.abort();
+        activeReopenAbort?.abort();
+        if (current !== activeInitial && reopenMode === null && !currentClosed) await current.abort();
       };
       if (key === 'abort') return async () => {
         pending?.abort.abort();
-        if (!needsReopen && (!switching || current !== activeInitial)) await current.abort();
+        activeReopenAbort?.abort();
+        if (reopenMode === null && !currentClosed && (!switching || current !== activeInitial)) await current.abort();
       };
-      if (key === 'hasPendingHostOperation') return () => switching || reopening || (!needsReopen && !!current.hasPendingHostOperation?.());
+      if (key === 'hasPendingHostOperation') return () => switching || reopening || (reopenMode === null && !currentClosed && !!current.hasPendingHostOperation?.());
       if (key === 'close' || (key === 'detach' && current.detach)) return async (...args: Parameters<AgentSessionHandle['close']>) => {
         closed = true;
-        needsReopen = false;
+        reopenMode = null;
         pending?.abort.abort();
+        activeReopenAbort?.abort();
         retryWaiter?.(null);
         retryWaiter = undefined;
         await reopenPromise?.catch(() => undefined);
         const queued = queuedInitial;
         queuedInitial = undefined;
         if (queued) await queued.close(...args).catch(() => undefined);
-        if (initialClosed && current === activeInitial) return;
+        if (currentClosed || (initialClosed && current === activeInitial)) return;
+        currentClosed = true;
         await (key === 'detach' && current.detach ? current.detach(...args) : current.close(...args));
       };
       const value = Reflect.get(current, key, current);
-      if (current === activeInitial && typeof value === 'function' && typeof key === 'string' && setters.has(key)) {
+      if (reopenMode === 'writable' && (key === 'setExtraDirs' || key === 'setWritableDirs')) {
+        return (...args: unknown[]) => update(key, typeof value === 'function' ? value : async () => {}, args);
+      }
+      if ((current === activeInitial || reopenMode !== null) && typeof value === 'function' && typeof key === 'string' && setters.has(key)) {
         return (...args: unknown[]) => update(key, value, args);
       }
       return typeof value === 'function' ? value.bind(current) : value;

@@ -5264,9 +5264,19 @@ describe('ordinary task on-demand checkout', () => {
     } finally { await f.maker.shutdown(); }
   });
 
-  it('closes the newly resumed engine if continuation send fails', async () => {
-    const f = fixture();
+  it('closes the newly resumed engine if continuation send fails and retries in writable mode', async () => {
+    const retryWrite = createAsyncQueue<AgentEvent>();
+    const retryNext = createHandle({ id: '1111' });
+    retryNext.events = () => retryWrite;
+    retryNext.send = vi.fn(async () => {});
+    retryNext.close = vi.fn(async () => retryWrite.end());
+    let writeCount = 0;
+    const activate = vi.fn(async () => {});
+    const f = fixture(activate);
     f.next.send = vi.fn(async () => { throw new Error('continuation failed'); });
+    f.start.mockImplementation(async (opts: CreateSessionOptions) => (
+      opts.readOnlyTools ? f.initial : (writeCount++ === 0 ? f.next : retryNext)
+    ));
     const session = await f.open();
     const events: AgentEvent[] = [];
     session.onEvent(event => events.push(event));
@@ -5278,8 +5288,70 @@ describe('ordinary task on-demand checkout', () => {
       expect(f.next.close).toHaveBeenCalledWith({ reason: 'navigation' });
       const err = events.find(event => event.type === 'error');
       expect((err?.data as { message?: string })?.message).toContain('continuation failed');
-    } finally { await f.maker.shutdown(); }
+      expect(session.getStatus()).toBe('active');
+      expect(f.query.snapshot.activated).toBe(true);
+
+      await session.send('Retry after transient send failure');
+      expect(activate).toHaveBeenCalledOnce();
+      expect(f.start).toHaveBeenCalledTimes(3);
+      expect(f.start.mock.calls[2][0]).toMatchObject({
+        workingDir: '/isolated', resumeSessionId: '1111', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      expect(retryNext.send).toHaveBeenCalledWith({ type: 'user', content: 'Retry after transient send failure' }, expect.anything());
+      retryWrite.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    } finally { retryWrite.end(); await f.maker.shutdown(); }
   });
+
+  it.each(['resume', 'beforeTurn'] as const)(
+    'stays active and retries in writable mode when %s fails after checkout activation',
+    async stage => {
+      const retryWrite = createAsyncQueue<AgentEvent>();
+      const retryNext = createHandle({ id: '1111' });
+      retryNext.events = () => retryWrite;
+      retryNext.send = vi.fn(async () => {});
+      retryNext.close = vi.fn(async () => retryWrite.end());
+      retryNext.setExtraDirs = vi.fn(async () => {});
+      retryNext.setWritableDirs = vi.fn(async () => {});
+      let writeCount = 0;
+      let beforeTurnCount = 0;
+      const activate = vi.fn(async () => {});
+      const f = fixture(activate, {
+        beforeTurn: async session => {
+          beforeTurnCount++;
+          if (session.imProjectQuery?.snapshot?.activated) {
+            if (stage === 'beforeTurn' && beforeTurnCount === 2) throw new Error('beforeTurn transient failure');
+            await session.setExtraDirs(['/extra-read']);
+            await session.setWritableDirs(['/extra-write']);
+          }
+        },
+      });
+      f.start.mockImplementation(async (opts: CreateSessionOptions) => {
+        if (opts.readOnlyTools) return f.initial;
+        if (stage === 'resume' && writeCount++ === 0) throw new Error('resume transient failure');
+        return writeCount++ === 0 ? f.next : retryNext;
+      });
+      const session = await f.open();
+      const events: AgentEvent[] = [];
+      session.onEvent(event => events.push(event));
+      try {
+        await session.send('Edit file');
+        f.query.requested = true;
+        f.read.push({ type: 'done', data: {} });
+        await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+        expect(session.getStatus()).toBe('active');
+        expect(f.query.snapshot.activated).toBe(true);
+        if (stage === 'beforeTurn') expect(f.next.close).toHaveBeenCalledWith({ reason: 'navigation' });
+
+        await session.send('Retry writable');
+        expect(activate).toHaveBeenCalledOnce();
+        expect(retryNext.setExtraDirs).toHaveBeenCalledWith(['/extra-read'], undefined, undefined);
+        expect(retryNext.setWritableDirs).toHaveBeenCalledWith(['/extra-write'], undefined);
+        expect(retryNext.send).toHaveBeenCalledWith({ type: 'user', content: 'Retry writable' }, expect.anything());
+        retryWrite.push({ type: 'done', data: {} });
+      } finally { retryWrite.end(); await f.maker.shutdown(); }
+    },
+  );
 
   it('reopens a read-only engine so a failed checkout activation can be retried on the next send', async () => {
     const retryEvents = createAsyncQueue<AgentEvent>();
