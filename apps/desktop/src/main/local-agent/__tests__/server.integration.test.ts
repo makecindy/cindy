@@ -47,7 +47,7 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
   const call = vi.fn(async () => ({})),
     close = vi.fn(async () => {});
   let bridge: Parameters<LocalAgentServerDeps['open']>[1];
-  const open = vi.fn(async (_input, value) => {
+  const open = vi.fn<LocalAgentServerDeps['open']>(async (_input, value) => {
     bridge = value;
     return { id: 'native-session', resumed: Boolean(_input.resume), call, close };
   });
@@ -120,6 +120,137 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
 }
 
 describe('local application authorization and lifecycle', () => {
+  it('runs ephemeral turns without reading a native ID or writing any resume state', async () => {
+    const f = await fixture();
+    expect((await f.rpc('capabilities')).result).toMatchObject({
+      protocol: 1,
+      features: { ephemeralSessions: true, isolatedSessions: true, toolPolicy: true },
+    });
+    const secret = await f.connect();
+    const file = path.join(f.directory, 'grants.json');
+    const before = await fs.readFile(file, 'utf8');
+    const readId = vi.fn(() => 'should-never-be-read');
+    f.open.mockImplementationOnce(async (_, bridge) => ({
+      get id() { return readId(); },
+      resumed: false,
+      call: async () => {
+        bridge.emit({ type: 'turn_end', data: { status: 'completed' } });
+        return {};
+      },
+      close: f.close,
+    }));
+    grantWrites.fail = true;
+    const params = { ephemeral: true, toolPolicy: 'client-only', access: undefined, tools: [] };
+    const opened = await f.start(secret, 'review', params);
+    expect(opened).toEqual({ result: { sessionId: 'review', resumed: false } });
+    expect(f.open.mock.calls[0][0]).toMatchObject({ ephemeral: true, access: 'none', tools: [] });
+    expect(f.open.mock.calls[0][0]).not.toHaveProperty('resume');
+    const run = { sessionId: 'review' };
+    expect(await f.rpc('send', { ...run, parts: [{ type: 'text', text: 'review' }] }, secret)).toEqual({ result: {} });
+    expect((await f.rpc('events', { ...run, cursor: 0 }, secret)).result.events[0].event.type).toBe('turn_end');
+    expect(await f.rpc('session/close', run, secret)).toEqual({ result: {} });
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(readId).not.toHaveBeenCalled();
+    expect((await f.rpc('interrupt', run, secret)).error.code).toBe('SESSION_UNAVAILABLE');
+    expect(await f.start(secret, 'review', params)).toEqual(opened);
+    await f.restart();
+    expect(f.close).toHaveBeenCalledTimes(2);
+    expect(await fs.readFile(file, 'utf8')).toBe(before);
+    expect((await f.start(secret, 'reopen', { resume: run.sessionId })).error.code).toBe('RESUME_UNAVAILABLE');
+  });
+
+  it('rejects ambiguous ephemeral requests before opening and preserves explicit durable resume', async () => {
+    const f = await fixture();
+    const secret = await f.connect();
+    const saved = (await f.start(secret)).result.id;
+    expect(saved).toEqual(expect.any(String));
+    for (const params of [
+      { ephemeral: 'true' }, { ephemeral: 1 }, { ephemeral: null },
+      ...[saved, 'unknown', '', null].map((resume) => ({ ephemeral: true, resume })),
+    ]) {
+      expect((await f.start(secret, 'bad', params)).error.code).toBe('INVALID_REQUEST');
+    }
+    expect(f.open).toHaveBeenCalledOnce();
+    expect((await f.start(secret, 'restored', { ephemeral: false, resume: saved })).result)
+      .toEqual({ id: saved, sessionId: 'restored', resumed: true });
+  });
+
+  it('keeps ephemeral sessions within the same authorization, visibility and live session limits', async () => {
+    const f = await fixture();
+    const first = await f.connect({ id: 'org.example.review', name: 'Review' });
+    const other = await f.connect();
+    const params = { ephemeral: true };
+    expect((await f.start('invalid', 'review', params)).error.code).toBe('UNAUTHORIZED');
+    await f.server().setCreateVisibleSessions(f.server().connections()[0].id, true);
+    f.open.mockImplementationOnce(async () => ({
+      id: 'native', resumed: false, visibleSessionId: 'visible-task', call: f.call, close: f.close,
+    }));
+    expect((await f.start(first, 'review', params)).result)
+      .toEqual({ sessionId: 'review', resumed: false, cindySessionId: 'visible-task' });
+    expect(f.open.mock.calls[0][0].visibleSession).toEqual({ title: 'Review', clientId: 'org.example.review' });
+    expect((await f.start(first, 'review', params)).error.code).toBe('SESSION_EXISTS');
+    expect((await f.rpc('session/close', { sessionId: 'review' }, other)).error.code).toBe('SESSION_UNAVAILABLE');
+    const opened = await Promise.all(Array.from({ length: 15 }, (_, i) =>
+      f.start(other, String(i), { ...params, createVisibleSessions: true })));
+    expect(opened.every((response) => response.result)).toBe(true);
+    expect(f.open.mock.calls.at(-1)![0].visibleSession).toBeUndefined();
+    expect((await f.start(other, 'overflow', params)).error.code).toBe('BUSY');
+    expect((await f.start(first, 'durable')).error.code).toBe('BUSY');
+    await f.server().revoke(f.server().connections()[1].id);
+    expect(f.close).toHaveBeenCalledTimes(15);
+    expect((await f.start(first, 'durable')).result.id).toEqual(expect.any(String));
+  });
+
+  it('waits for a late ephemeral runtime on shutdown and reports unconfirmed cleanup', async () => {
+    const entered = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error('exit unconfirmed'));
+    const f = await fixture({
+      open: async () => {
+        entered.resolve();
+        await held.promise;
+        return { id: 'late', resumed: false, call: async () => ({}), close };
+      },
+    });
+    const secret = await f.connect();
+    const opening = f.start(secret, 'review', { ephemeral: true }).catch(() => undefined);
+    await entered.promise;
+    const stopping = f.server().close();
+    held.resolve();
+    await expect(stopping).rejects.toMatchObject({ code: 'RUNTIME_CLOSE_UNCONFIRMED' });
+    expect((await opening)?.result).toBeUndefined();
+    await f.restart();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(await fs.readFile(path.join(f.directory, 'grants.json'), 'utf8')).bindings).toEqual({});
+  });
+
+  it('releases the slot on failed startup and expires abandoned ephemeral sessions and their tool bridges', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture();
+      const secret = await f.connect();
+      const params = { ephemeral: true };
+      f.open.mockRejectedValueOnce(new Error('startup failed'));
+      expect((await f.start(secret, 'review', params)).error.code).toBe('LOCAL_AGENT_FAILED');
+      expect((await f.start(secret, 'review', params)).result.sessionId).toBe('review');
+      const bridge = f.bridge();
+      await vi.advanceTimersByTimeAsync(181_000);
+      expect(f.close).toHaveBeenCalledOnce();
+      expect((await f.rpc('interrupt', { sessionId: 'review' }, secret)).error.code).toBe('SESSION_UNAVAILABLE');
+      expect((await f.start(secret, 'review', params)).result.sessionId).toBe('review');
+      const stale = await fetch(bridge.url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      expect(stale.status).toBe(403);
+      await stale.arrayBuffer();
+      await f.server().close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('defaults to private sessions and persists visibility independently for each authorized app', async () => {
     const f = await fixture();
     const first = await f.connect({ id: 'org.example.first', name: 'First' });
@@ -400,6 +531,14 @@ describe('local application authorization and lifecycle', () => {
     expect(Object.keys(JSON.parse(await fs.readFile(file, 'utf8')).bindings)).toHaveLength(4096);
     await f.restart();
     expect((await f.rpc('models', {}, secret)).result.models).toEqual([model]);
+    expect((await f.start(secret, 'permanent')).error.code).toBe('RESUME_LIMIT');
+    const before = await fs.readFile(file, 'utf8');
+    const review = f.start(secret, 'review', { ephemeral: true });
+    await vi.waitFor(() => expect(releases).toHaveLength(3));
+    releases[2]();
+    expect(await review).toEqual({ result: { sessionId: 'review', resumed: false } });
+    await f.rpc('session/close', { sessionId: 'review' }, secret);
+    expect(await fs.readFile(file, 'utf8')).toBe(before);
   });
   it('does not let a late failed open close the newer run reusing its public session ID', async () => {
     let release!: () => void, began!: () => void;

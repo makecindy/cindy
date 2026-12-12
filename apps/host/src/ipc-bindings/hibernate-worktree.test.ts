@@ -16,7 +16,9 @@ import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
-import { createHibernateTaskWorktreeService } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
+import { hibernateIdleImWorktrees } from '../../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { registerImActivityProbe } from '../../../desktop/src/main/worktree/imActivity.js';
+import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { readRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
@@ -417,7 +419,7 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
   const ensureAttachedReady = (sessionId: string, workingDir: string) =>
     f.lifecycle.ensureAttachedReadyForSend(sessionId, workingDir, admission);
 
-  const hibernateService = createHibernateTaskWorktreeService({
+  const hibernation: HibernateTaskWorktreePorts = {
     fsOps: fsp,
     withAccountContext: async (_callerId, run) =>
       run({ client: f.client, ownerId: OWNER, assertCurrent: () => {} }),
@@ -434,9 +436,45 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
     quiesceIdleRuntime: async () => {},
     hibernateWorktree: (meta, params) => f.lifecycle.hibernate(meta, params),
     onWorktreeChanged: () => {},
-  });
+  };
 
+  const hibernateService = createHibernateTaskWorktreeService(hibernation);
   const preservedHead = f.git(f.worktreePath, 'rev-parse', 'HEAD');
+  const release = registerImActivityProbe(() => false);
+  t.after(release);
+  const auto = () => hibernateIdleImWorktrees({
+    client: f.client, hibernation, assertCurrent() {},
+    policy: () => ({ enabled: true, idleDays: 14 }), hasBinding: id => id === 'target-host',
+  });
+  const old = Date.now() - 15 * 86_400_000;
+  f.sqlite.prepare("UPDATE sessions SET source='feishu', inbox_handled_at=?, snoozed_until=? WHERE id='target-host'")
+    .run(old, Date.now() + 86_400_000);
+  assert.equal(await auto(), 0);
+  f.sqlite.prepare("UPDATE sessions SET snoozed_until=? WHERE id='target-host'").run(old);
+  assert.equal(await auto(), 1);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+  await t.test('official IM preflight admits new and existing tasks without waking another attached checkout', async () => {
+    const scratch = path.join(f.root, 'dialogues', '2026-12-12', 'query');
+    const plain = path.join(f.root, 'plain');
+    for (const [id, dir, projectDir] of [
+      ['plain', plain, plain], ['query', scratch, f.repo], ['project', f.repo, f.repo],
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+      assert.deepEqual(await ensureAttachedReady(id, dir), { status: 'ready' });
+      await f.db.insert(schema.sessions).values({
+        id, title: id, agentKind: 'claude-code', source: 'feishu', status: 'active',
+        workingDir: dir, projectDir, createdAt: Date.now(), updatedAt: Date.now(),
+      });
+      assert.deepEqual(await ensureAttachedReady(id, dir), { status: 'ready' });
+    }
+    assert.equal(fs.existsSync(f.worktreePath), false);
+    assert.deepEqual(fs.readdirSync(scratch), []);
+    assert.deepEqual(await f.lifecycle.ensureAttachedReadyForSend('query', scratch, { ...admission, client: null }),
+      { status: 'retry' });
+  });
+  assert.deepEqual(await ensureAttachedReady('target-host', f.repo), { status: 'ready' });
+  assert.equal(f.git(f.worktreePath, 'rev-parse', 'HEAD'), preservedHead);
+  assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);
   fs.writeFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'attached-host-dirty\n');
   const hib = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
   assert.equal(hib.ok, true, JSON.stringify(hib));

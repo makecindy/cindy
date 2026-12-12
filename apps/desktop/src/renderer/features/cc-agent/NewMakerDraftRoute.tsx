@@ -6613,12 +6613,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             modelGroupAtSend && !pluginModelAtSend
               ? resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
+                  draftFastMode: sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
                     effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
                     ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
-                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                   },
                 }).then(
                   (value) => ({ ok: true as const, value }),
@@ -6663,12 +6663,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             : modelGroupAtSend
               ? await resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
+                  draftFastMode: sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
                     effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
                     ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
-                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                   },
                 })
               : null;
@@ -7424,7 +7424,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
                 let deferredUiAssignment: DeferredUiAssignment | undefined;
                 if (shouldEnableCollab && effectiveCollab.team) {
-                  const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message, { firstMessageIdentity });
+                  const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message, { firstMessageIdentity, leadTitle: newSession.title });
                   if (!isCurrentDataOwner()) return;
                   if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
                     void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
@@ -7969,7 +7969,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               handOffDraftToSession();
               navigateToSession();
               navigatedWithTeam = true;
-              const team = await startNewTaskTeam(newSession.id, newTaskTeam, message, { firstMessageIdentity: teamFirstMessageIdentity });
+              const team = await startNewTaskTeam(newSession.id, newTaskTeam, message, { firstMessageIdentity: teamFirstMessageIdentity, leadTitle: newSession.title });
               if (!isCurrentDataOwner()) return;
               if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
                 void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
@@ -8330,13 +8330,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const modelGroupRoute = goalModelGroup
           ? await resolveDraftModelGroup(goalModelGroup, {
               draftDeviceId: goalModelGroupDraftDeviceId,
+              draftFastMode: goalBaseRoute.effectiveFastMode,
               ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
               context: {
                 hasImages: false,
                 ...(goalRouteTaskEffort
                   ? { effort: goalRouteTaskEffort, taskEffort: true as const }
                   : goalBaseRoute.effort ? { effort: goalBaseRoute.effort } : {}),
-                ...(goalBaseRoute.effectiveFastMode ? { fastMode: goalBaseRoute.effectiveFastMode } : {}),
               },
             })
           : null;
@@ -8872,7 +8872,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             rememberRecoverableHandoff(newSession.id, 'goal', objective);
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
             submittedDraftSnapshot = readSourceDraftSnapshot();
-            const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now() });
+            const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now(), leadTitle: newSession.title });
             if (!isCurrentDataOwner()) return;
             if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
               void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
@@ -9903,7 +9903,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setCreateWorkerOpen(false);
           }}
           teamEnable={teamDraftAvailable ? {
-            leadName: t('orca.newTaskTeam.lead'),
+            leadName: deriveOptimisticSessionTitle({ text: composerDocPlainText(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text) }) || t('ccAgent.common.newSession'),
             newTask: {
               draftKey: NEW_MAKER_DRAFT_KEY,
               seedDraft: readLegacyTeamMember(collab),
@@ -9912,12 +9912,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 teamMembersToRecheck.has(id) && hasWorkerPermissionSnapshot(form)),
             },
             editDraft: collab.team?.draft,
-            onSubmit: (members, teamDraft) => {
+            onSubmit: (members, teamDraft, canvas) => {
               patchCollab({
                 enabled: true,
                 worker: 'codex',
                 workerConfig: undefined,
-                team: { version: 1, hostDeviceId: teamHostDeviceId, draft: teamDraft, members },
+                team: { version: 1, hostDeviceId: teamHostDeviceId, draft: teamDraft, members, canvas },
               });
               setCreateWorkerOpen(false);
               setTeamComposerFocus(previous => previous + 1);

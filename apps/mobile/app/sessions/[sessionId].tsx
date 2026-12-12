@@ -202,6 +202,7 @@ import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
+import { useMobileAgentNetVisibleRefusalReason } from '@/device-link/agentNetRefusal';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { hasSessionEntryPreviewMismatch } from '@/session/sessionEntrySyncIndicator';
 import {
@@ -211,6 +212,8 @@ import {
 } from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
+import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { subscribeSessionCredentialSwitchNotices } from '@/session/credentialSwitchOutcome';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -1368,8 +1371,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     connectionIssue,
     getDevicePresenceEpoch,
     getPresenceAvailability,
+    getPresenceSnapshots,
     getSubscriptionIdentity,
     onAgentsChanged,
+    presenceVersion,
     readDeviceList,
     holdBackgroundConnection,
     recoverWaitingPeer,
@@ -1381,6 +1386,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     unsubscribe,
   } = useDeviceLink(deviceId);
   const { missing: returnFromMissingSession, returning: leavingMissingSession } = useViewedSession(deviceId, sessionId, status, readDeviceList);
+  const sessionPeerSnapshot = useMemo(
+    () => getPresenceSnapshots?.().find((snap) => snap.deviceId === deviceId) ?? null,
+    [deviceId, getPresenceSnapshots, presenceVersion],
+  );
+  const agentNetUpgrade = useAgentNetUpgradePrompt(sessionPeerSnapshot);
+  const agentNetRefusalReason = useMobileAgentNetVisibleRefusalReason();
   const revokedDevices = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const maker = useMobileMakerTransport(deviceId);
@@ -12298,6 +12309,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               suppressed={isSharedTaskAccessRevoked || quietConnection || showConnectionBanner || showCachedHistoryNotice}
               variant="inline"
             />
+            {!companionChat && !isSharedTaskAccessRevoked && !isSharedTaskPeer(deviceId) && !quietConnection && !showConnectionBanner && !showCachedHistoryNotice && agentNetRefusalReason === null && agentNetUpgrade.mode !== 'hidden' && !agentNetUpgrade.dismissed ? (
+              <AgentNetUpgradeBanner
+                canOpenSettings={agentNetUpgrade.canOpenSettings}
+                deviceName={deviceName}
+                mode={agentNetUpgrade.mode}
+                onDismiss={agentNetUpgrade.dismiss}
+                onOpenSettings={agentNetUpgrade.openSettings}
+                testIDPrefix="session.agentNetUpgrade"
+                variant="bar"
+              />
+            ) : null}
           </View>
         </View>
         </SessionChromeLayer>
