@@ -97,16 +97,14 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
   const seedDoc = document.slice(start);
   const seedJson = files.get(DEBT_BASELINE_REL_PATH);
   const cutover = !previous.has(formatPath);
-  const previousFormat = previous.get(formatPath);
-  const currentFormat = files.get(formatPath);
-  const repairingFrozenFormat = previousFormat !== undefined && previousFormat !== currentFormat &&
-    previous.size === 3 && files.size === 3 &&
-    hash(previousFormat) === '51259b8ea9fc56944e572f63dabef8c184abca3e148f7e38ed98aaa3dbb76d0d' &&
-    hash(currentFormat) === 'c4cc993ea173e050990d9a3eea09eac8d57fdeed8c047dae242ee39e60646d04' &&
-    hash(document) === 'f31b62698e980afc9f3f0bfe109a8bd2c2cfbb0d23952b8af64e42f240c5c6eb';
+  const repair = previous.size === 3 && !cutover
+    && hash(previous.get(formatPath)) === '51259b8ea9fc56944e572f63dabef8c184abca3e148f7e38ed98aaa3dbb76d0d'
+    && hash(files.get(formatPath)) === 'c4cc993ea173e050990d9a3eea09eac8d57fdeed8c047dae242ee39e60646d04'
+    && [DOC_REL_PATH, DEBT_BASELINE_REL_PATH].every(name =>
+      fs.readFileSync(path.join(root, name)).equals(Buffer.from(previous.get(name))));
   if (start < 0 || metadata.version !== 2 || hash(seedDoc) !== metadata.document || hash(seedJson) !== metadata.debt ||
       previous.get(DEBT_BASELINE_REL_PATH) !== seedJson || previous.get(DOC_REL_PATH) !== (cutover ? seedDoc : document) ||
-      (!cutover && previousFormat !== currentFormat && !repairingFrozenFormat)) fail('Frozen channel inventory changed');
+      (!cutover && !repair && previous.get(formatPath) !== files.get(formatPath))) fail('Frozen channel inventory changed');
   const baseline = JSON.parse(seedJson);
   const seedDebt = new Set(baseline.channels);
   const allowed = new Set(historicalDebt(previous));
@@ -133,7 +131,7 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
     const colon = key.indexOf(':');
     const kind = key.slice(0, colon), channel = key.slice(colon + 1);
     const raw = changed ? JSON.stringify({ kind, channel, row, retiredDebt }, null, 2) + '\n' : undefined;
-    if ((cutover || repairingFrozenFormat) && (changed || record)) fail('Cutover cannot change channels: ' + key);
+    if ((cutover || repair) && (changed || record)) fail('Inventory transition cannot change channels: ' + key);
     if (raw !== record?.raw) {
       if (checkOnly) fail('Stale or missing channel shard: ' + key);
       edits.push([path.join(root, shardPath(kind, channel)), raw]);
