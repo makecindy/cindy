@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
+import { pendingInteractionResolvers, hasCurrentPendingChoice } from '../maker-ipc/pendingInteractionRegistry.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { submitIpcQuestionAnswer } from '../maker-ipc/asyncQuestionInput.js';
 import { createTurnNotificationRegistry } from '../maker-ipc/turnNotificationState.js';
@@ -69,7 +70,8 @@ function harness() {
     refreshTailRecovery: vi.fn(),
   };
   const listeners = new Map<string, InteractionResolver>();
-  const entries = new Map();
+  const entries = pendingInteractionResolvers;
+  const turn = { generation: 1, running: true };
   const dismiss = vi.fn();
   const dismissInteractionNotifications = vi.fn();
   const pendingSetup: Array<{ request: { kind: 'plugin_setup'; requestId: string } }> = [];
@@ -93,6 +95,7 @@ function harness() {
     getInputHandoffService: () => undefined,
     usageLimitAutoResume: { noteUserAction: vi.fn() },
     networkRecoveryAutoResume: { noteUserAction: vi.fn() },
+    scheduleBotRemoteResourceChangedForSession: vi.fn(),
     pendingInteractionResolvers: entries,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),
@@ -134,7 +137,12 @@ function harness() {
     sessionId: entry.sessionId, requestId, reason, resolvedAs,
   }));
   const request = (id = 'permission', sessionId = 'task', kind: InteractionRequest['kind'] = 'permission', channel?: InteractionHandler, signal?: AbortSignal, isBlocking?: boolean, delivery?: 'async') => {
-    const session: InteractionSession = { id: sessionId, setInteractionListener: handler => { if (handler) listeners.set(sessionId, handler); } };
+    const session = {
+      id: sessionId,
+      instanceId: sessionId + '-instance',
+      getTurnGeneration: () => turn.generation,
+      setInteractionListener: (handler: InteractionResolver | null) => { if (handler) listeners.set(sessionId, handler); },
+    };
     runtime.install(session);
     const lease = channel ? beginInteractionRoute(session, {
       route: { sessionId, turnId: 'turn', origin: { kind: 'hook', source: 'test' }, interactionSurface: 'channel-card', timeoutMs: 10 * MINUTE },
@@ -146,13 +154,13 @@ function harness() {
     void promise.then(settled);
     return { promise, settled, lease };
   };
-  return { ...runtime, request, entries, dismiss, dismissInteractionNotifications, pendingSetup, patch: deps.broadcastSessionPatched,
+  return { ...runtime, request, entries, turn, invalidate: deps.scheduleBotRemoteResourceChangedForSession, dismiss, dismissInteractionNotifications, pendingSetup, patch: deps.broadcastSessionPatched,
     turnNotificationRegistry: deps.turnNotificationRegistry, touchUserSendInDb: deps.touchUserSendInDb,
     setPaused: (id: string, paused: boolean) => coordinator.setExecutionPaused(id, paused),
     setSharedTask: (peer?: SharedTaskPeerCapture) => { sharedTask = peer; } };
 }
 
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
+beforeEach(() => { pendingInteractionResolvers.clear(); vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { setSharedTaskInteractionReader(null); vi.clearAllTimers(); vi.useRealTimers(); });
 
 it.each(['permission', 'ask_user_question', 'plan_review'] as const)('wakes a preset-silent task while %s is pending', async kind => {
@@ -184,6 +192,34 @@ it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s card
     ? { kind, behavior: 'allow' } : { kind, answers: { choice: 'yes' } };
   await expect(h.resolveFromIpc({}, 'b', decision)).resolves.toEqual({ accepted: true });
   await expect(second.promise).resolves.toEqual(decision);
+});
+
+it.each(['answer', 'skip', 'withdraw'] as const)('keeps queued async choices through turn completion until %s', async action => {
+  const h = harness();
+  const session = { instanceId: 'task-instance', isTurnRunning: () => h.turn.running, getTurnGeneration: () => h.turn.generation };
+  const hasChoice = () => hasCurrentPendingChoice('task', session);
+  const first = h.request('first', 'task', 'ask_user_question', undefined, undefined, false, 'async');
+  const cancelled = new AbortController();
+  const second = h.request('second', 'task', 'ask_user_question', undefined, cancelled.signal, false, 'async');
+  expect(hasChoice()).toBe(true);
+  h.turn.running = false;
+  h.cleanup('task', 'turn_idle_reconcile');
+  expect(hasChoice()).toBe(true);
+  expect(hasCurrentPendingChoice('other', session)).toBe(false);
+  expect(hasCurrentPendingChoice('task', { ...session, instanceId: 'replacement' })).toBe(false);
+  h.turn.generation++;
+  h.turn.running = true;
+  expect(hasChoice()).toBe(false);
+  h.turn.running = false;
+  h.answer('first', { kind: 'ask_user_question', answers: { color: 'blue' } });
+  await first.promise;
+  expect(hasChoice()).toBe(true);
+  if (action === 'withdraw') cancelled.abort();
+  else h.answer('second', action === 'skip' ? { kind: 'ask_user_question', answers: {}, dismissed: true }
+    : { kind: 'ask_user_question', answers: { color: 'red' } });
+  await second.promise;
+  expect(hasChoice()).toBe(false);
+  expect(h.invalidate).toHaveBeenCalledTimes(4);
 });
 
 it('publishes the Worker list badge with Island disabled until its last question is answered', async () => {
@@ -284,7 +320,7 @@ it.each(['ask_user_question', 'plan_review'] as const)('rejects guest decisions 
   assertSharedTaskInvoke(peer, payload);
   await Promise.resolve();
   const [taken] = h.take('task');
-  expect(h.entries.get(kind).migrated).toBe(true);
+  expect(h.entries.get(kind)?.migrated).toBe(true);
   expect(() => assertSharedTaskInvoke(peer, payload)).toThrow('PERMISSION_DENIED');
   h.setSharedTask(peer);
   await expect(h.resolveFromIpc({}, kind, decision)).rejects.toThrow('PERMISSION_DENIED');
@@ -299,7 +335,7 @@ it('keeps an authorized shared-task permission answer available after IM takeove
   const h = harness();
   const p = h.request();
   const [taken] = h.take('task');
-  expect(h.entries.get('permission').migrated).not.toBe(true);
+  expect(h.entries.get('permission')?.migrated).not.toBe(true);
   h.setSharedTask({
     author: { sharedTaskId: 'shared', sessionId: 'task', memberId: 'guest', accountId: 'guest', displayName: 'Guest' },
     isCurrent: () => true, authorize: () => true,

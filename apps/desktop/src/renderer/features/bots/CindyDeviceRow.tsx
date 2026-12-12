@@ -8,7 +8,10 @@ import type { KeyboardEventHandler, MouseEventHandler, PointerEventHandler, Reac
 import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { BotAvatar } from './BotAvatar';
+import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
+import { companionPresenceKey } from './companionSidebarVisibility';
 import { TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { CindyDevicePicker } from './CindyDevicePicker';
@@ -19,6 +22,7 @@ export function CindyDeviceRow({
   options,
   selected,
   status,
+  catState,
   subtitle,
   timestamp,
   typing,
@@ -35,6 +39,7 @@ export function CindyDeviceRow({
   options: readonly CindyDeviceOption[];
   selected: boolean;
   status: TeammateStatus;
+  catState?: CompanionCatState;
   subtitle: ReactNode;
   timestamp: ReactNode;
   typing?: boolean;
@@ -81,8 +86,15 @@ export function CindyDeviceRow({
         className="absolute inset-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         aria-label={`${bot.name} · ${current.label}`}
       />
-      <span className="pointer-events-none relative flex shrink-0">
-        <BotAvatar bot={bot} size="row" />
+      <span className={cn('relative flex shrink-0', isLiveBlackCatAvatar(bot.avatar) ? 'z-10' : 'pointer-events-none')}>
+        <BotAvatar
+          bot={bot}
+          size="row"
+          liveState={catState ?? resolveCompanionCatState({ status, online: !('deviceId' in bot) || bot.online })}
+          livePriority={selected ? 'high' : 'normal'}
+          sidebarPresenceKey={companionPresenceKey(bot.id, 'deviceId' in bot ? bot.deviceId : undefined)}
+          interactive
+        />
       </span>
       <div className="pointer-events-none relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5">
         <span className="flex min-w-0 items-center gap-2">
