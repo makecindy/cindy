@@ -3195,3 +3195,176 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(getProjection).not.toHaveBeenCalled();
   });
 });
+
+describe('stale sent row reconciliation', () => {
+  const anchor = { createdAt: '2026-12-01T01:01:01.000Z', rowid: 3 };
+  const pending = (cancelRequested = true): DurableOutboxRecord => ({
+    ...message(), state: 'confirming', enqueueStarted: true, retrySafe: true, cancelRequested,
+    prepared: { clientId: 'id-1' } as QueuedRemoteMessage,
+  });
+  it.each(['unknown', 'accepted', 'projection-timeout', 'ordinary-timeout'] as const)(
+    'rechecks exact user history after restart before discarding or resending under %s', async outcome => {
+      const first = await setup();
+      await first.store.add(pending(outcome !== 'ordinary-timeout'));
+      const { store, deps } = await setup(first.storage);
+      if (outcome === 'accepted' || outcome === 'unknown') deps.projection.mockResolvedValue(projection('id-1', outcome));
+      else deps.projection.mockRejectedValue(new Error('timeout'));
+      deps.cancel.mockRejectedValue(new Error('timeout'));
+      deps.history.mockResolvedValue(anchor);
+      await createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false }).run();
+      expect(store.getSnapshot()).toMatchObject([{ state: 'host-owned', historyConfirmed: true,
+        historyAnchor: anchor, cancelRequested: false }]);
+      expect(deps.history).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ clientId: 'id-1' }) }), true);
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(deps.cancel).not.toHaveBeenCalled();
+      expect(deps.cleanup).not.toHaveBeenCalled();
+      const replay = await setup(first.storage);
+      await createDurableOutboxDelivery({ ...replay.deps, cacheHistory: async r => r.historyAnchor?.rowid === 3 }).run();
+      expect(replay.store.getSnapshot()).toEqual([]);
+      expect(replay.deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+      expect(replay.deps.enqueue).not.toHaveBeenCalled();
+      expect(replay.deps.cancel).not.toHaveBeenCalled();
+      expect(replay.deps.history).not.toHaveBeenCalled();
+    });
+  it.each(['not-found', 'unknown', 'timeout'] as const)('preserves cancellation on %s and missing confirmation', async mode => {
+    const { store, deps, runner } = await setup();
+    await store.add(pending());
+    if (mode !== 'unknown') deps.history.mockRejectedValue(Object.assign(new Error('failed'), { code: mode === 'timeout' ? 'INVOKE_TIMEOUT' : 'NOT_FOUND' }));
+    deps.cancel.mockRejectedValue(new Error('timeout'));
+    await runner.run();
+    expect(store.getSnapshot()).toMatchObject([{ cancelRequested: true, state: 'confirming' }]);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cancel).toHaveBeenCalledOnce();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+  });
+  it('keeps a pending queue cancellation authoritative', async () => {
+    const { store, deps, runner } = await setup();
+    await store.add(pending());
+    deps.projection.mockResolvedValue(projection('id-1', 'pending'));
+    deps.history.mockResolvedValue(anchor);
+    await runner.run();
+    expect(deps.cancel).toHaveBeenCalledOnce();
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'cancelled' }), true);
+    expect(store.getSnapshot()).toEqual([]);
+  });
+  it('recovers an absent legacy anchor without sending or cancelling', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...pending(false), state: 'host-owned', historyConfirmed: true, retrySafe: false });
+    deps.history.mockResolvedValue(anchor);
+    await createDurableOutboxDelivery({ ...deps, cacheHistory: async (_, a) => a?.rowid === anchor.rowid }).run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cancel).not.toHaveBeenCalled();
+  });
+});
+
+it('ignores a late positive history response across a connection change', async () => {
+  const { store, deps } = await setup();
+  const record = message();
+  await store.add({ ...record, state: 'confirming', prepared: await deps.prepare(record), enqueueStarted: true, cancelRequested: true });
+  let epoch = 1;
+  deps.history.mockImplementation(async () => {
+    epoch++;
+    return true;
+  });
+  await createDurableOutboxDelivery({ ...deps, connectionEpoch: () => epoch }).run();
+  expect(store.getSnapshot()).toMatchObject([{ state: 'confirming', cancelRequested: true }]);
+  expect(deps.cancel).not.toHaveBeenCalled();
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  expect(deps.cleanup).not.toHaveBeenCalled();
+});
+
+it('accepts a confirmed cancellation after history not found and leaves same-text unsent work intact', async () => {
+  const { store, deps, runner, storage } = await setup();
+  const record = message();
+  await store.add({ ...record, state: 'confirming', prepared: await deps.prepare(record), enqueueStarted: true, cancelRequested: true });
+  await store.add({ ...message('other'), createdAt: 2 });
+  deps.history.mockRejectedValue(Object.assign(new Error('missing'), { code: 'NOT_FOUND' }));
+  await runner.run();
+  expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'cancelled' }), true);
+  const replay = await setup(storage);
+  await replay.runner.run();
+  expect([...deps.enqueue.mock.calls, ...replay.deps.enqueue.mock.calls].map(([r]) => r.item.clientId)).toEqual(['other']);
+});
+
+it('does not repeatedly query legacy history after a missed anchor on one connection', async () => {
+  const { store, deps } = await setup();
+  const row = message();
+  await store.add({ ...row, state: 'host-owned', historyConfirmed: true, retrySafe: false,
+    prepared: await deps.prepare(row), enqueueStarted: true });
+  let epoch = 1;
+  const runner = createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false, connectionEpoch: () => epoch });
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(deps.history).toHaveBeenCalledOnce();
+  epoch++;
+  runner.wake();
+  await runner.run();
+  expect(deps.history).toHaveBeenCalledTimes(2);
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  expect(store.getSnapshot()).toHaveLength(1);
+});
+
+describe('independent history lookup for old outbox records', () => {
+  const anchor = { createdAt: '2026-12-01T02:02:02.000Z', rowid: 42 };
+  it.each(['fifo', 'suspended'])('settles only a matching old entry after a local removal request (%s)', async mode => {
+    const { store, deps } = await setup();
+    const view = {};
+    const pending = { ...message('prior'), state: 'failed' as const, enqueueStarted: false };
+    if (mode === 'fifo') await store.add(pending);
+    await store.add({ ...message(), createdAt: 2, state: 'confirming', suspended: mode === 'suspended',
+      enqueueStarted: true, cancelRequested: true });
+    deps.projection.mockResolvedValue({ ...projection(), sessionId: 'session-a' });
+    deps.history.mockResolvedValue(anchor);
+    const runner = createDurableOutboxDelivery({ ...deps, recoveryView: () => view,
+      cacheHistory: async (_, found) => found?.rowid === anchor.rowid });
+    await runner.run();
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(deps.cleanup).toHaveBeenCalledWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    expect(store.getSnapshot()).toEqual(mode === 'fifo' ? [pending] : []);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cancel).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'queue', 'no-anchor', 'no-match', 'cache', 'epoch', 'view', 'unsent', 'clear', 'id'])(
+    'does not settle or repeatedly probe a blocked item on insufficient evidence (%s)', async mode => {
+      const { store, deps } = await setup();
+      const view = {};
+      let epoch = 1;
+      const pending = { ...message('prior'), state: 'failed' as const, enqueueStarted: false };
+      await store.add(pending);
+      await store.add({ ...message(), createdAt: 2, state: 'confirming', enqueueStarted: mode !== 'unsent',
+        ...(mode === 'id' ? { prepared: { clientId: 'different' } as QueuedRemoteMessage } : {}) });
+      const initial = [...store.getSnapshot()];
+      deps.projection.mockResolvedValue({ ...projection('id-1', mode === 'queue' ? 'pending' : 'unknown'),
+        sessionId: mode === 'owner' ? 'another-session' : 'session-a', clearBoundaryMs: mode === 'clear' ? 1 : null });
+      deps.history.mockImplementation(async () => {
+        if (mode === 'epoch') epoch++;
+        return mode === 'no-match' ? false : mode === 'no-anchor' ? true : anchor;
+      });
+      const runner = createDurableOutboxDelivery({ ...deps, connectionEpoch: () => epoch,
+        recoveryView: () => mode === 'view' ? undefined : view, cacheHistory: async () => mode !== 'cache' });
+      for (let count = 0; count < 4; count++) await runner.run();
+      expect(deps.history).toHaveBeenCalledTimes(['no-match', 'no-anchor', 'epoch', 'cache'].includes(mode) ? 1 : 0);
+      expect(store.getSnapshot()).toEqual(initial);
+      expect(deps.cleanup).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(deps.cancel).not.toHaveBeenCalled();
+    });
+
+  it.each([true, false])('does not auto-submit a record with an earlier attempt and no payload (match=%s)', async match => {
+    const { store, deps, runner } = await setup();
+    await store.add({ ...message(), state: 'confirming', enqueueStarted: true, retrySafe: true });
+    deps.history.mockResolvedValue(match ? anchor : false);
+    await runner.run();
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    if (match) expect(store.getSnapshot()).toHaveLength(0);
+    else expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed' });
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cancel).not.toHaveBeenCalled();
+  });
+});

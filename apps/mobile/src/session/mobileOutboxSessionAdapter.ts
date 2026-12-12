@@ -201,7 +201,13 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
       readSession: () => readSessionOnce(record),
       isCurrent: () => deps.isCurrent() && deps.getRecords().includes(record),
     });
-  return { hidden, invokeOwned, readSessionOnce, canRun, sessionPolicy };
+  const canInspectSent = (record: DurableOutboxRecord) => {
+    const row = knownSession(record);
+    return !!row && !row.pendingLocalCreation && !hidden(record) && !record.chat && !record.creation
+      && deps.isCurrent() && deps.isForeground() && deps.canConnect(record.deviceId)
+      && !deps.isCreationHeld(record.item.sessionId) && !deps.hasCreationTask(record.item.sessionId);
+  };
+  return { hidden, invokeOwned, readSessionOnce, canRun, canInspectSent, sessionPolicy };
 }
 
 export interface OutboxMessageLeaseDeps {
