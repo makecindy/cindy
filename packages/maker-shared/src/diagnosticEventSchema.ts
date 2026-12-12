@@ -120,18 +120,6 @@ function redactDiagnosticPath(match: string): string {
 
 const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
   {
-    pattern: /\bfile:\/\/[^\r\n]+/gi,
-    replace: redactDiagnosticPath,
-  },
-  {
-    pattern: /(?:\b[A-Za-z]:(?:\\+|\/+)|\\{2,})[^\r\n]+/g,
-    replace: redactDiagnosticPath,
-  },
-  {
-    pattern: /(^|[\s("'`=@])(?:~|\.{1,2})?\/[^\r\n]+/g,
-    replace: (match, prefix) => `${prefix}${redactDiagnosticPath(match)}`,
-  },
-  {
     pattern: /-----BEGIN[A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z ]{0,40}PRIVATE KEY-----|$)/g,
     replace: '<redacted:private-key>',
   },
@@ -206,6 +194,18 @@ const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
   {
     pattern: /(\/var\/mobile\/Containers\/Data\/Application\/)[0-9A-Fa-f-]{36}/g,
     replace: (_match, prefix) => `${prefix}<app>`,
+  },
+  {
+    pattern: /\bfile:\/\/[^\r\n]+/gi,
+    replace: redactDiagnosticPath,
+  },
+  {
+    pattern: /(?:\b[A-Za-z]:(?:\\+|\/+)|\\{2,})[^\r\n]+/g,
+    replace: redactDiagnosticPath,
+  },
+  {
+    pattern: /(^|[\s("'`=@])(?:~|\.{1,2})?\/[^\r\n]+/g,
+    replace: (match, prefix) => `${prefix}${redactDiagnosticPath(match)}`,
   },
 ];
 

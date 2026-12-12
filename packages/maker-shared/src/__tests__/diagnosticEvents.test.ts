@@ -528,6 +528,23 @@ describe('parseRetryAfterMs', () => {
 });
 
 describe('StructuredDiagnosticsReporter', () => {
+  it('redacts private-key blocks before removing paths through persistence and upload encoding', async () => {
+    const { reporter, stored, sent } = createHarness();
+    await reporter.start();
+    const message = 'failed reading /tmp/client.pem: -----BEGIN PRIVATE KEY-----\nsynthetic-private-key-body\n-----END PRIVATE KEY-----';
+    reporter.record({ level: 'error', category: 'runtime-error', message, stack: message });
+    await reporter.whenPersisted();
+    expect(stored.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)).not.toContain('synthetic-private-key-body');
+    expect(await reporter.flush({ force: true })).toMatchObject({ kind: 'uploaded', count: 1 });
+    const encoded = encodeDiagnosticBatchForSls(sent[0], {
+      target: { region: 'cn', project: 'cindy-logs', logstore: 'client', endpointHost: 'cn-hangzhou.log.aliyuncs.com' },
+      uploadCode: 'CN-ABCD-EFGH', region: 'cn', platform: 'desktop-win32', appVersion: '1', osVersion: '11',
+    })!;
+    expect(encoded.body).not.toContain('synthetic-private-key-body');
+    expect(encoded.body).not.toContain('client.pem');
+    expect(sent[0].events[0].message).toContain('<redacted:path>');
+  });
+
   it.each(['runtime-error', 'react-error'] as const)('removes local paths before persisting and encoding %s events', async (category) => {
     const { reporter, stored, sent } = createHarness();
     await reporter.start();
