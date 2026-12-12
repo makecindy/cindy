@@ -928,10 +928,6 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
           return [];
         }
       },
-      findSessionExternalKeys: (sessionId) =>
-        hookControlAvailable()
-          ? (hookBindings.findBySession?.(sessionId) ?? []).map((entry) => entry.externalKey)
-          : [],
     });
   }
   return { store, manager };

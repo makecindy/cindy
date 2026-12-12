@@ -171,6 +171,8 @@
     "prCheck_auth": "Sign in to GitHub again on {{device}}. Consecutive failures: {{failures}}. Scheduled checks can retry at or after {{retry}}.",
     "prCheck_rate-limit": "GitHub rate-limited requests from {{device}}. Consecutive failures: {{failures}}. Scheduled checks can retry at or after {{retry}}.",
     "prCheck_unknown": "The PR check failed on {{device}}. See the run details. Consecutive failures: {{failures}}. Scheduled checks can retry at or after {{retry}}.",
+    "preRunBlocked": "The pre-run check failed. This run did not start.",
+    "checkStreak": "{{failures}} consecutive failed checks",
     "precheck": "Automatic checks are temporarily blocked.",
     "rateLimited": "Automatic checks are temporarily blocked by a request rate limit.",
     "pluginMissing": "Automatic checks are blocked: the {{name}} plugin is not installed. They resume once it is installed on your computer.",

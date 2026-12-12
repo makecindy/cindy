@@ -6669,11 +6669,13 @@ describe('official hook plugin engine (acp) sessions', () => {
       fakeMaker.createSession.mockResolvedValueOnce(session as never);
 
       const runner = createMakerHookSessionRunner({ log });
+      const cancel = new AbortController();
       const outcome = await runner.run(baseReq({
         sessionId: 'sess-tg-owner',
         source: { im: 'telegram', userText: '发吧' } as never,
         userText: '发吧',
         prompt: '发吧',
+        cancelSignal: cancel.signal,
       }));
 
       expect(outcome.status).toBe('ok');
@@ -6682,7 +6684,11 @@ describe('official hook plugin engine (acp) sessions', () => {
         hookSource: 'telegram',
         requesterIsOwner: true,
         companion: false,
+        assertCurrent: expect.any(Function),
       });
+      expect(() => observedScope?.assertCurrent?.()).not.toThrow();
+      cancel.abort();
+      expect(() => observedScope?.assertCurrent?.()).toThrow('HOOK_TURN_CANCELLED');
       expect(persistedClientId).toBeTruthy();
       expect(readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId })).toBeNull();
       expect(h.createMessage).toHaveBeenCalledWith('sess-tg-owner', expect.objectContaining({

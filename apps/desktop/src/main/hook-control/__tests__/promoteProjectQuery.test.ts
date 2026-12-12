@@ -23,7 +23,8 @@ function fixture(warm = true, workDir = from) {
   const activated = vi.fn();
   const discard = vi.fn(async () => {});
   const controller = new AbortController();
-  const run = () => promoteProjectQuery('a', controller.signal, {
+  const run = (assertCurrent?: () => void) => promoteProjectQuery('a', controller.signal, {
+    assertCurrent,
     maker: { getSession: () => session, closeSessionIfCurrent: close } as never,
     requestedDir: from, pending, discard, activated, worktree: () => ({} as never),
   });
@@ -98,6 +99,15 @@ describe('regular task input after an IM project query', () => {
     sqlite.exec("UPDATE sessions SET source='desktop', im_channel='slack'");
     await expect(fixture(false).run()).resolves.toBe(to);
     expect(prepare).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a bound query intact while the host cannot write, then promotes it after release', async () => {
+    const h = fixture();
+    await expect(h.run(() => { throw new Error('profile held'); })).rejects.toThrow('profile held');
+    expect(h.close).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: from, worktree_path: null });
+    await expect(h.run()).resolves.toBe(to);
   });
 
   it('does not close a live session when project permission is absent', async () => {

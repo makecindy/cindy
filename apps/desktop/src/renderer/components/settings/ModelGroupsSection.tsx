@@ -28,8 +28,8 @@ import {
   useModelGroupCandidateNames,
   useModelGroups,
 } from '@/features/model-groups/modelGroupsClient';
+import { useModelGroupsTarget, useRouteDevices } from '@/features/model-groups/modelGroupsTarget';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
-import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
@@ -98,11 +98,14 @@ interface CandidateMergedMeta {
   name: string;
 }
 
+type PickerHome = Pick<NonNullable<ModelSelectorProps['remoteAgent']>, 'homeDeviceId' | 'catalogHostDeviceId'>;
+
 function CandidateSourceEditor({
   merged,
   displayMember,
   displayNames,
   devices,
+  home,
   mergedPickerConfig,
   pickerPluginEngines,
   onSelectBuiltIn,
@@ -113,6 +116,7 @@ function CandidateSourceEditor({
   displayMember: ModelGroupCandidate;
   displayNames: ReturnType<ReturnType<typeof useModelGroupCandidateNames>>;
   devices: NonNullable<ModelSelectorProps['remoteAgent']>['devices'] | undefined;
+  home: PickerHome | null;
   mergedPickerConfig: ModelGroupsConfig;
   pickerPluginEngines: ReturnType<typeof usePickerPluginEngines>;
   onSelectBuiltIn: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
@@ -150,8 +154,8 @@ function CandidateSourceEditor({
       <ModelSelector
         purpose="route-source"
         data-setting-id={modelGroupsSettings.routes.id}
-        remoteAgent={(devices || agentDeviceId)
-          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
+        remoteAgent={(devices || agentDeviceId || home)
+          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId, ...home }
           : undefined}
         resolvedTriggerSource={resolvedTriggerSource}
         unknownModelLabel={() => fallbackModelName}
@@ -254,10 +258,14 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
   }), [enabledMergedMembers, sourceOptions, localProvidersLoaded, live.traces, t]);
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
-  const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
+  const target = useModelGroupsTarget();
+  const routeDevices = useRouteDevices();
+  const pickerHome: PickerHome | null = target
+    ? { homeDeviceId: target.deviceId, ...(routeDevices.catalogHostDeviceId ? { catalogHostDeviceId: routeDevices.catalogHostDeviceId } : {}) }
+    : null;
   const mergedPickerConfig = useMemo(() => ({ ...config, routes: config.routes.filter((item) => !!item.parent) }), [config]);
 
-  const pickerPluginEngines = usePickerPluginEngines({ enabled: true });
+  const pickerPluginEngines = usePickerPluginEngines({ enabled: true, hostDeviceId: target?.deviceId });
   const [view, setView] = useState<View>({ kind: 'list' });
   const switchingKindRef = useRef(false);
   const [switchingRouteId, setSwitchingRouteId] = useState<string | null>(null);
@@ -362,14 +370,14 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
 
   const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit) => {
     try {
-      await saveModelGroups(change, rowEdit);
+      await (target?.save ?? saveModelGroups)(change, rowEdit);
       return true;
     } catch (error) {
       log.warn('save failed', error);
       toast.error(t('modelGroups.settings.saveFailed'));
       return false;
     }
-  }, [t]);
+  }, [target, t]);
   const updateRoute = (id: string, patch: (route: ModelGroupRoute) => ModelGroupRoute) =>
     save((latest) => ({ ...latest, routes: latest.routes.map((route) => (route.id === id ? patch(route) : route)) }));
 
@@ -527,7 +535,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
         config={config}
         options={sourceOptions}
         localProvidersLoaded={localProvidersLoaded}
-        taskRouteIndex={taskRouteIndex}
+        taskRouteIndex={target ? undefined : taskRouteIndex}
         save={save}
         onBack={back}
         switchingKind={switchingKind}
@@ -821,6 +829,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                         displayMember={displayMember}
                         displayNames={displayNames}
                         devices={routeDevices.devices}
+                        home={pickerHome}
                         mergedPickerConfig={mergedPickerConfig}
                         pickerPluginEngines={pickerPluginEngines}
                         onSelectBuiltIn={selectCandidate(key)}
@@ -922,7 +931,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                       <ModelSelector
                         purpose="route-source"
                         data-setting-id={modelGroupsSettings.routes.id}
-                        remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: null }}
+                        remoteAgent={(routeDevices.devices || pickerHome) ? { devices: routeDevices.devices ?? [], selectedDeviceId: null, ...pickerHome } : undefined}
                         pluginEngines={
                           pickerPluginEngines.hasSources
                             ? {
@@ -1034,7 +1043,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
           )}
         </div>
       </SettingsSection>
-      <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />
+      {!target && <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />}
     </SettingsSection>
   );
   return (

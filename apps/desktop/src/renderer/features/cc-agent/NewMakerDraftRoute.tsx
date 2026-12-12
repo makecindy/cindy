@@ -9899,6 +9899,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           teamEnable={teamDraftAvailable ? {
             leadName: t('orca.newTaskTeam.lead'),
             newTask: {
+              draftKey: NEW_MAKER_DRAFT_KEY,
               seedDraft: readLegacyTeamMember(collab),
               recheckMembers: teamMembersToRecheck,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>

@@ -171,6 +171,8 @@
     "prCheck_auth": "Masuk lagi ke GitHub di {{device}}. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
     "prCheck_rate-limit": "GitHub membatasi permintaan dari {{device}}. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
     "prCheck_unknown": "Pemeriksaan PR gagal di {{device}}. Lihat detail jalannya. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
+    "preRunBlocked": "Pemeriksaan sebelum jalan gagal. Jalan ini tidak dimulai.",
+    "checkStreak": "Pemeriksaan gagal {{failures}} kali berturut-turut",
     "precheck": "Pemeriksaan otomatis sementara terhalang.",
     "rateLimited": "Pemeriksaan otomatis sementara terhalang: permintaan dibatasi.",
     "pluginMissing": "Pemeriksaan otomatis terhalang: Plugin {{name}} belum terpasang. Pemeriksaan berlanjut setelah Plugin itu dipasang di komputermu.",

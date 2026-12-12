@@ -588,7 +588,10 @@ test('local Telegram management validates, receives, resumes and removes the enc
     telegram = await initializeHostTelegramRuntime({
       profileDir: profile, ownerId, owner: dbScope, ownerRoot, credentials,
       isCurrent: () => runtimeCurrent && getCurrentDbClientSnapshot() === dbScope,
-      assertWritable() { if (initializationError) throw initializationError; },
+      assertWritable() {
+        if (initializationError) throw initializationError;
+        if (queue.isHeldForDesktop()) throw new Error('profile held');
+      },
       maker, input: queue, interactions,
       selection: {
         imSessionControl: {
@@ -832,6 +835,10 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await officialCli('online');
     await until(async () => (await officialCli('list')).status === 'connected');
     assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.start').length, 1);
+    queue.holdForDesktop('profile held');
+    assert.equal(isBound(row.id, row), true);
+    await assert.rejects(officialCli('offline'));
+    assert.equal(await queue.releaseDesktopHold(), true);
     assert.equal(isBound(row.id, row), true);
     await shutdownRuntime();
     assert.equal(isBound(row.id, row), false);
