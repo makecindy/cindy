@@ -8,7 +8,7 @@ import { createForkOrchestration } from './fork.js';
 
 export { listSideChats } from './side-chat-list.js';
 
-export const { createSideChat, forkSessionAtMessage, forkSessionStripEncrypted } = createForkOrchestration({
+export const { prepareSessionForkAtMessage, createSideChat, forkSessionAtMessage, forkSessionStripEncrypted } = createForkOrchestration({
   getMaker: () => getMaker(),
   resolveHandoffWindow: (sessionId, route) => resolveDesktopHandoffWindow(sessionId, route),
   sharedTask: {

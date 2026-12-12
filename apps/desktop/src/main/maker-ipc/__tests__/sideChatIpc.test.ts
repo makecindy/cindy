@@ -14,6 +14,7 @@ vi.mock('../../maker-orchestration/fork.desktop.js', () => ({
   createSideChat: mocks.create, listSideChats: mocks.list,
   forkSessionAtMessage: vi.fn(), forkSessionStripEncrypted: vi.fn(),
 }));
+vi.mock('../../maker-orchestration/team-fork', () => ({}));
 vi.mock('../../localDb/ipc/sessionCreatedBroadcast.js', () => ({ emitSessionCreated: mocks.broadcast }));
 vi.mock('../../localDb/client/current.js', async importOriginal => ({ ...await importOriginal<object>(), getDbClient: () => mocks.db }));
 

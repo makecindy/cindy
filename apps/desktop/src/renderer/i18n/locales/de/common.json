@@ -18586,7 +18586,21 @@
         "hoursAgo_other": "Vor {{count}} Stunden",
         "daysAgo_one": "Vor {{count}} Tag",
         "daysAgo_other": "Vor {{count}} Tagen"
-      }
+      },
+      "forkTeamFailure": {
+        "NO_CHECKPOINT": "Hier ist kein Team-Checkpoint verfügbar. Du kannst einen normalen Chat erstellen.",
+        "ACP_CHECKPOINT": "Öffne die Verzweigungsoptionen erneut, um die Verlaufsübergabe für ACP-Mitglieder zu prüfen.",
+        "LOCAL_NATIVE_ONLY": "Für eine Teamverzweigung sind lokale ACP, Claude Code, Codex oder Pi-Aufgaben mit unterstütztem Konto und Arbeitsbereich erforderlich.",
+        "MEMBER_BINDING": "Eine Aufgabe hat eine Verknüpfung, die sich nicht kopieren lässt.",
+        "CONFIG_CHANGED": "Eine Einstellung der Aufgabe hat sich seit dem Checkpoint geändert.",
+        "NATIVE_HISTORY": "Der genaue Fortsetzungspunkt im Engine-Verlauf fehlt.",
+        "MEMBER_UNAVAILABLE": "Eine ursprüngliche Aufgabe ist nicht mehr zugänglich.",
+        "MEMBER_ANCHOR": "Für einen Worker fehlt an diesem Punkt eine vollständige, zugängliche Antwort."
+      },
+      "forkTeam": "Team und Kontext übernehmen",
+      "forkOrdinary": "Normale Aufgabe erstellen",
+      "forkTeamDescription": "Übernimmt die Leitung und die damaligen Mitglieder mit eigenständigen Verläufen.",
+      "forkTeamHandoff": "{{members}} erhalten beim nächsten Beitrag ihren lesbaren Verlauf."
     },
     "runningStatus": {
       "currentRate": "Letzte Geschwindigkeit",

@@ -867,12 +867,39 @@ function runMigrationCompanion(
   db.exec('DROP VIEW temp.messages');
 }
 
+function reconcileTeamForkPreview(db: Database.Database, options: RunMigrationReplayOptions, version: number): number {
+  if (version < 177 || version > 179) return version;
+  const rows = db.prepare('SELECT seq,file_name,content_hash FROM migration_history WHERE seq >= 177 ORDER BY seq')
+    .all() as Array<{ seq: number; file_name: string; content_hash: string }>;
+  if (rows[0]?.file_name !== '0177_orca_fork_checkpoints.sql') return version;
+  const migrations = listPendingMigrations(options.drizzleDir, 176);
+  const official = migrations[0];
+  if (official?.fileName !== '0177_review_start_receipts.sql' || rows.length !== version - 176)
+    throw new Error('Unexpected team fork preview migration history');
+  db.transaction(() => {
+    for (const [index, row] of rows.entries()) {
+      const migrated = migrations[index + 1];
+      if (!migrated || migrated.seq !== row.seq + 1 || row.seq !== 177 + index ||
+        migrated.fileName.slice(4) !== row.file_name.slice(4) || hashMigrationFile(migrated.sqlPath) !== row.content_hash)
+        throw new Error('Unexpected team fork preview migration identity');
+    }
+    for (const row of rows.reverse()) {
+      const migrated = migrations[row.seq - 176]!;
+      db.prepare('UPDATE migration_history SET seq=?,file_name=? WHERE seq=?').run(migrated.seq, migrated.fileName, row.seq);
+    }
+    runMigrationReplay(db, { ...options, currentVersion: 176, pending: [official] });
+    writeSchemaVersion(db, version + 1);
+  })();
+  return version + 1;
+}
+
 export function runMigrationReplay(
   db: Database.Database,
   options: RunMigrationReplayOptions,
 ): MigrationReplayResult {
   const currentVersion = options.currentVersion ?? readSchemaVersion(db);
-  const pending = options.pending ?? listPendingMigrations(options.drizzleDir, currentVersion);
+  const reconciled = reconcileTeamForkPreview(db, options, currentVersion);
+  const pending = (options.pending ?? listPendingMigrations(options.drizzleDir, reconciled)).filter(m => m.seq > reconciled);
   const scriptLoader = options.scriptLoader ?? loadScriptWithRequire;
 
   for (const migration of pending) {
@@ -908,7 +935,7 @@ export function runMigrationReplay(
 
   return {
     currentVersion,
-    finalVersion: pending.at(-1)?.seq ?? currentVersion,
+    finalVersion: pending.at(-1)?.seq ?? reconciled,
     applied: pending,
   };
 }

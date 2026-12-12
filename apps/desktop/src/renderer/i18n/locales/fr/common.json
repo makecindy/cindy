@@ -18772,7 +18772,21 @@
         "minutesAgo_many": "il y a {{count}} minutes",
         "hoursAgo_many": "il y a {{count}} heures",
         "daysAgo_many": "il y a {{count}} jours"
-      }
+      },
+      "forkTeamFailure": {
+        "NO_CHECKPOINT": "Aucun point de contrôle de l’équipe ici. Vous pouvez créer une conversation ordinaire.",
+        "ACP_CHECKPOINT": "Rouvrez les options de bifurcation pour vérifier la transmission de l’historique des membres ACP.",
+        "LOCAL_NATIVE_ONLY": "La duplication d’équipe nécessite des tâches ACP, Claude Code, Codex ou Pi locales avec un compte et un espace de travail compatibles.",
+        "MEMBER_BINDING": "Une tâche possède une liaison qui ne peut pas être copiée.",
+        "CONFIG_CHANGED": "La configuration d’une tâche a changé depuis ce point de contrôle.",
+        "NATIVE_HISTORY": "Le moteur ne dispose pas d’un point de reprise exact.",
+        "MEMBER_UNAVAILABLE": "Une tâche source est inaccessible.",
+        "MEMBER_ANCHOR": "Aucune réponse complète d’un des membres n’est accessible à ce point."
+      },
+      "forkTeam": "Inclure l’équipe et le contexte",
+      "forkOrdinary": "Créer une conversation ordinaire",
+      "forkTeamDescription": "Copie le responsable et les membres présents à ce point avec des historiques indépendants.",
+      "forkTeamHandoff": "Au prochain message, {{members}} recevront leur historique lisible."
     },
     "runningStatus": {
       "currentRate": "Vitesse récente",

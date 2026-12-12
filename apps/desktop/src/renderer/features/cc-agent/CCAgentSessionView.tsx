@@ -270,6 +270,7 @@ import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from './RunningTokenCount';
+import { useForkAtMessage } from '@/components/chat/useForkAtMessage';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
@@ -1141,6 +1142,7 @@ function CCAgentSessionContent({
   const isCompactRail = compact ?? location.pathname.startsWith('/cc-agent/files/');
   const isOrcaMode = orcaMode ?? location.pathname.startsWith('/cc-agent/orca/');
   const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));
+  const forkKeyboardAnchor = useForkAtMessage({ sessionId });
   const ownsHardwareTaskActions =
     paneFocused &&
     (ownsRoute ||
@@ -2174,6 +2176,7 @@ function CCAgentSessionContent({
       if (action.commandId === 'forkTask') {
         if (!canNavigateSession) return false;
         void forkCurrentTaskFromKeyboard(sessionId, {
+          forkWithChoice: isOrcaLeadSessionView ? anchorClientId => forkKeyboardAnchor({ anchorClientId }) : undefined,
           navigate,
           t,
         });
@@ -2198,6 +2201,8 @@ function CCAgentSessionContent({
     canNavigateSession,
     cancelPlanReview,
     ownsHardwareTaskActions,
+    isOrcaLeadSessionView,
+    forkKeyboardAnchor,
     navigate,
     pendingPermission,
     pendingPlanReview,

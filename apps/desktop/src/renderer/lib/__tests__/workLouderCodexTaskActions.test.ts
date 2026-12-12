@@ -42,6 +42,16 @@ describe('workLouderCodexTaskActions', () => {
     mocks.getSessionDeviceId.mockReturnValue(undefined);
   });
 
+  it('opens the same fork choice at the latest reply when invoked by keyboard', async () => {
+    mocks.listMessagesFor.mockResolvedValue([{ role: 'assistant', clientId: 'reply' }]);
+    const forkWithChoice = vi.fn().mockResolvedValue(undefined);
+    const navigate = vi.fn();
+    await forkCurrentTaskFromKeyboard('lead', { navigate, forkWithChoice, t: key => key });
+    expect(forkWithChoice).toHaveBeenCalledExactlyOnceWith('reply');
+    expect(mocks.forkAtMessage).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('forks at the latest assistant reply and opens the new task', async () => {
     mocks.listMessagesFor.mockResolvedValue([
       { role: 'assistant', clientId: 'a2', content: 'later', id: 'm2', createdAt: '2026-08-18T01:00:00.000Z' },

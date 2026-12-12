@@ -18605,7 +18605,21 @@
         "hoursAgo_other": "{{count}} jam lalu",
         "daysAgo_one": "{{count}} hari lalu",
         "daysAgo_other": "{{count}} hari lalu"
-      }
+      },
+      "forkTeamFailure": {
+        "NO_CHECKPOINT": "Tidak ada titik pemeriksaan tim di sini. Anda dapat membuat percakapan biasa.",
+        "ACP_CHECKPOINT": "Buka kembali opsi percabangan untuk meninjau alih riwayat anggota ACP.",
+        "LOCAL_NATIVE_ONLY": "Percabangan tim memerlukan tugas ACP, Claude Code, Codex, atau Pi lokal dengan akun dan ruang kerja yang didukung.",
+        "MEMBER_BINDING": "Ada tugas dengan tautan yang tidak dapat disalin.",
+        "CONFIG_CHANGED": "Konfigurasi tugas berubah sejak titik pemeriksaan.",
+        "NATIVE_HISTORY": "Riwayat mesin tidak memiliki titik yang tepat untuk melanjutkan sesi.",
+        "MEMBER_UNAVAILABLE": "Tugas sumber tidak dapat diakses.",
+        "MEMBER_ANCHOR": "Balasan lengkap salah satu anggota tidak tersedia pada titik ini."
+      },
+      "forkTeam": "Sertakan tim dan konteks",
+      "forkOrdinary": "Buat percakapan biasa",
+      "forkTeamDescription": "Salin pemimpin dan anggota pada titik ini dengan riwayat masing-masing.",
+      "forkTeamHandoff": "Pada pesan berikutnya, {{members}} akan menerima riwayat masing-masing yang dapat dibaca."
     },
     "runningStatus": {
       "currentRate": "Kecepatan terbaru",

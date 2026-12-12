@@ -501,7 +501,22 @@
       "preparing": "Preparando…",
       "failed": "Falha ao mudar",
       "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."
-    }
+    },
+    "forkTeamFailure": {
+      "NO_CHECKPOINT": "Não há um ponto de controle da equipe aqui. Você pode criar uma conversa comum.",
+      "ACP_CHECKPOINT": "Abra as opções de ramificação novamente para revisar a transferência de histórico dos membros ACP.",
+      "LOCAL_NATIVE_ONLY": "A ramificação exige tarefas locais do ACP, Claude Code, Codex ou Pi com conta e espaço de trabalho compatíveis.",
+      "MEMBER_BINDING": "Uma tarefa tem um vínculo que não pode ser copiado.",
+      "CONFIG_CHANGED": "A configuração de uma tarefa mudou desde o ponto de controle.",
+      "NATIVE_HISTORY": "Não há um ponto exato de retomada no histórico do mecanismo.",
+      "MEMBER_UNAVAILABLE": "Uma tarefa de origem está inacessível.",
+      "MEMBER_ANCHOR": "A resposta completa de um dos membros não está disponível neste ponto."
+    },
+    "forkTeam": "Incluir equipe e contexto",
+    "forkOrdinary": "Criar conversa comum",
+    "forkTeamDescription": "Copia a liderança e os membros deste ponto com históricos independentes.",
+    "forkTeamPreviewUnavailable": "Não foi possível carregar os dados da equipe. Você pode criar uma conversa normal.",
+    "forkTeamHandoff": "Na próxima mensagem, {{members}} receberão seus respectivos históricos legíveis."
   },
   "shareImage": {
     "title": "Compartilhar conversa",

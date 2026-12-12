@@ -501,7 +501,22 @@
       "usingPrevious": "Este mensaje usa {{actual}}; {{target}} aún no está listo."
     },
     "taskMoved": "Esta tarea ahora continúa en {{name}}. Esta copia es de solo lectura.",
-    "taskMoving": "Moviendo a {{name}}… No acepta mensajes nuevos hasta que termine el traslado."
+    "taskMoving": "Moviendo a {{name}}… No acepta mensajes nuevos hasta que termine el traslado.",
+    "forkTeamFailure": {
+      "NO_CHECKPOINT": "No hay un punto de control del equipo aquí. Puedes crear una conversación normal.",
+      "ACP_CHECKPOINT": "Vuelve a abrir las opciones para revisar la transferencia del historial de los miembros ACP.",
+      "LOCAL_NATIVE_ONLY": "Se requieren tareas locales de ACP, Claude Code, Codex o Pi con una cuenta y un espacio de trabajo compatibles.",
+      "MEMBER_BINDING": "Una tarea tiene un vínculo que no se puede copiar.",
+      "CONFIG_CHANGED": "La configuración de una tarea cambió desde el punto de control.",
+      "NATIVE_HISTORY": "No hay un punto exacto de reanudación en el historial del motor.",
+      "MEMBER_UNAVAILABLE": "Una tarea de origen ya no es accesible.",
+      "MEMBER_ANCHOR": "No se puede acceder a una respuesta completa de uno de los miembros en este punto."
+    },
+    "forkTeam": "Incluir equipo y contexto",
+    "forkOrdinary": "Crear conversación normal",
+    "forkTeamDescription": "Copia el líder y los miembros de este punto con sus historiales independientes.",
+    "forkTeamPreviewUnavailable": "No se pudieron cargar los datos del equipo. Puedes crear una conversación normal.",
+    "forkTeamHandoff": "{{members}} recibirán su historial legible en el próximo mensaje."
   },
   "shareImage": {
     "title": "Compartir conversación",

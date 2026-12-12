@@ -501,7 +501,22 @@
       "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
     },
     "taskMoved": "Cette tâche se poursuit désormais sur {{name}}. Cette copie est en lecture seule.",
-    "taskMoving": "Déplacement vers {{name}}… Elle n’accepte aucun nouveau message avant la fin du déplacement."
+    "taskMoving": "Déplacement vers {{name}}… Elle n’accepte aucun nouveau message avant la fin du déplacement.",
+    "forkTeamFailure": {
+      "NO_CHECKPOINT": "Aucun point de contrôle de l’équipe ici. Vous pouvez créer une conversation ordinaire.",
+      "ACP_CHECKPOINT": "Rouvrez les options de bifurcation pour vérifier la transmission de l’historique des membres ACP.",
+      "LOCAL_NATIVE_ONLY": "La duplication d’équipe nécessite des tâches ACP, Claude Code, Codex ou Pi locales avec un compte et un espace de travail compatibles.",
+      "MEMBER_BINDING": "Une tâche possède une liaison qui ne peut pas être copiée.",
+      "CONFIG_CHANGED": "La configuration d’une tâche a changé depuis ce point de contrôle.",
+      "NATIVE_HISTORY": "Le moteur ne dispose pas d’un point de reprise exact.",
+      "MEMBER_UNAVAILABLE": "Une tâche source est inaccessible.",
+      "MEMBER_ANCHOR": "Aucune réponse complète d’un des membres n’est accessible à ce point."
+    },
+    "forkTeam": "Inclure l’équipe et le contexte",
+    "forkOrdinary": "Créer une conversation ordinaire",
+    "forkTeamDescription": "Copie le responsable et les membres présents à ce point avec des historiques indépendants.",
+    "forkTeamPreviewUnavailable": "Les informations de l’équipe sont indisponibles. Vous pouvez créer une conversation ordinaire.",
+    "forkTeamHandoff": "Au prochain message, {{members}} recevront leur historique lisible."
   },
   "shareImage": {
     "title": "Partager la conversation",
