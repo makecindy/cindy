@@ -1,6 +1,6 @@
 import { isBotDeliverableFile, type BotDeliverableFile } from './botDeliverable.js';
 import { readAcpToolPresentation } from './messageNormalize.js';
-import { describeToolUse } from './toolUseDescriptor.js';
+import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 import { extractToolResultDiagnostics, parseToolResultCompactionMarker } from './toolResultCompaction.js';
 import { readToolProcessMedia } from './toolProcessMedia.js';
 
@@ -478,20 +478,51 @@ function managedGeneratedImageUrl(value: unknown): boolean {
     && (value.startsWith('xdt-image://') || value.startsWith('cindy-media://'));
 }
 
+function managedGeneratedVideoUrl(value: unknown): boolean {
+  return typeof value === 'string'
+    && (value.startsWith('xdt-video://') || value.startsWith('cindy-media://'));
+}
+
+function isCindyMediaTool(name: string): boolean {
+  const parsed = parseToolName(name);
+  return parsed.kind === 'mcp' && parsed.server === 'cindy' && parsed.tool === 'media';
+}
+
+function hasManagedMedia(values: unknown, managed: (value: unknown) => boolean): boolean {
+  return Array.isArray(values) && values.some(managed);
+}
+
 function retainedSuccessfulGeneratedImage(messages: DeliveryReceiptCommandMessage[]): boolean {
-  const pending = new Set<string>();
+  const pending = new Map<string, 'imagegen' | 'media'>();
   for (const message of messages) {
     const content = contentRecord(message.content);
     if (message.role === 'tool_use') {
-      if (!content || content.toolName !== 'imagegen') continue;
+      if (!content || typeof content.toolName !== 'string') continue;
+      const kind = content.toolName === 'imagegen'
+        ? 'imagegen'
+        : isCindyMediaTool(content.toolName)
+          ? 'media'
+          : null;
+      if (!kind) continue;
       const toolUseId = toolUseIdOf(message, content);
-      if (toolUseId) pending.add(toolUseId);
+      if (toolUseId) pending.set(toolUseId, kind);
       continue;
     }
     if (message.role !== 'tool_result') continue;
     const toolUseId = toolUseIdOf(message, content);
-    if (!toolUseId || !pending.has(toolUseId) || !content) continue;
-    if (content.ok === true && managedGeneratedImageUrl(content.xdt_image_url)) return true;
+    const kind = toolUseId ? pending.get(toolUseId) : undefined;
+    if (!kind || !content || content.ok !== true) continue;
+    if (kind === 'imagegen') {
+      if (managedGeneratedImageUrl(content.xdt_image_url)) return true;
+      continue;
+    }
+    if (
+      content.status === 'complete'
+      && (
+        hasManagedMedia(content.xdt_image_urls, managedGeneratedImageUrl)
+        || hasManagedMedia(content.xdt_video_urls, managedGeneratedVideoUrl)
+      )
+    ) return true;
   }
   return false;
 }

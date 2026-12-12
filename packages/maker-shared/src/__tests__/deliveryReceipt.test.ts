@@ -162,6 +162,76 @@ describe('buildDeliveryReceipt', () => {
     expect(talk.conversationOnly).toBe(true);
   });
 
+  it('does not call a completed built-in media result a conversation', () => {
+    const blob = (name: string) => 'cindy-media://blobs/' + name.repeat(64).slice(0, 64) + '.png';
+    const media = (toolUseId: string, toolName: string, body: Record<string, unknown>) => buildDeliveryReceipt({
+      title: 'Draw',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId,
+          content: { toolName, toolUseId, input: { action: 'poll', invocation_id: 'inv' } },
+        },
+        { role: 'tool_result', toolUseId, content: JSON.stringify(body) },
+      ],
+    });
+    const image = media('img', 'mcp:cindy:media', {
+      ok: true,
+      status: 'complete',
+      invocation_id: 'inv',
+      xdt_image_urls: [blob('a')],
+    });
+    expect(image.conversationOnly).toBe(false);
+    expect(image.changes.items).toEqual([]);
+    expect(image.outputs.items).toEqual([]);
+    const video = media('vid', 'mcp__cindy__media', {
+      ok: true,
+      status: 'complete',
+      invocation_id: 'inv',
+      xdt_video_urls: ['xdt-video://session/clip.mp4'],
+    });
+    expect(video.conversationOnly).toBe(false);
+    expect(video.outputs.items).toEqual([]);
+    expect(media('bad', 'mcp:cindy:media', {
+      ok: false,
+      errorCode: 'UPSTREAM_TASK_FAILED',
+    }).conversationOnly).toBe(true);
+    expect(media('wait', 'mcp:cindy:media', {
+      ok: true,
+      status: 'pending',
+      invocation_id: 'inv',
+    }).conversationOnly).toBe(true);
+    expect(media('file', 'mcp:cindy:media', {
+      ok: true,
+      status: 'complete',
+      xdt_image_urls: ['file:///tmp/cat.png'],
+    }).conversationOnly).toBe(true);
+    expect(media('empty', 'mcp:cindy:media', {
+      ok: true,
+      status: 'complete',
+      xdt_image_urls: [],
+    }).conversationOnly).toBe(true);
+    expect(buildDeliveryReceipt({
+      title: 'Draw',
+      messages: [
+        {
+          role: 'tool_result',
+          toolUseId: 'orphan',
+          content: JSON.stringify({
+            ok: true,
+            status: 'complete',
+            xdt_image_urls: [blob('b')],
+          }),
+        },
+      ],
+    }).conversationOnly).toBe(true);
+    expect(media('other', 'mcp:other:media', {
+      ok: true,
+      status: 'complete',
+      xdt_image_urls: [blob('c')],
+    }).conversationOnly).toBe(true);
+  });
+
   it('says CI is unknown when the pull request status was not read', () => {
     const receipt = buildDeliveryReceipt({
       title: 'Open a PR',
