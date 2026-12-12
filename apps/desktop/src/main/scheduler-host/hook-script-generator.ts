@@ -226,9 +226,6 @@ async function withHookScript(
   const relative = previousTarget && path.relative(root, previousTarget);
   const outside = !!relative && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative));
   const authored = !!input.script?.trim();
-  if (outside && !(authored && previous && path.isAbsolute(previous))) {
-    throw Error('Hook script is outside the approved directory');
-  }
   const target = outside ? null : previousTarget;
   const targetDir = target ? path.dirname(target) : null;
 
