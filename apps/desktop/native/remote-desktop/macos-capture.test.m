@@ -220,6 +220,51 @@ static void testFilteredCaptureTransitions(void) {
 }
 @end
 
+static void testCaptureModeParsing(void) {
+  BOOL configured = NO, separateCursor = NO, onRequest = NO;
+
+  const char *legacyArgs[] = {"macos-capture", "1"};
+  assert(parseCaptureMode(2, legacyArgs, &configured, &separateCursor, &onRequest));
+  assert(!configured && !separateCursor && !onRequest);
+
+  const char *legacyExcludedArgs[] = {"macos-capture", "1", "101,202"};
+  assert(parseCaptureMode(3, legacyExcludedArgs, &configured, &separateCursor, &onRequest));
+  assert(!configured && !separateCursor && !onRequest);
+
+  const char *videoArgs[] = {"macos-capture", "1", "video", "60", "0.9", "3840", "3000000"};
+  assert(parseCaptureMode(7, videoArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && !separateCursor && !onRequest);
+
+  const char *videoDemandArgs[] = {
+    "macos-capture", "1", "video-demand", "60", "0.9", "3840", "3000000", "101,202"
+  };
+  assert(parseCaptureMode(8, videoDemandArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && !separateCursor && onRequest);
+
+  const char *overlayArgs[] = {"macos-capture", "1", "cursor-overlay", "30", "0.8", "2560", "1500000"};
+  assert(parseCaptureMode(7, overlayArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && separateCursor && !onRequest);
+
+  const char *overlayDemandArgs[] = {
+    "macos-capture", "1", "cursor-overlay-demand", "60", "0.9", "3840", "3000000", "101"
+  };
+  assert(parseCaptureMode(8, overlayDemandArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && separateCursor && onRequest);
+
+  const char *badModeArgs[] = {"macos-capture", "1", "unknown", "60", "0.9", "3840", "3000000"};
+  assert(!parseCaptureMode(7, badModeArgs, &configured, &separateCursor, &onRequest));
+
+  const char *badArityArgs[] = {"macos-capture", "1", "video", "60"};
+  assert(!parseCaptureMode(4, badArityArgs, &configured, &separateCursor, &onRequest));
+
+  const char *videoWindowArgs[] = {
+    "macos-capture", "1", "video-demand", "60", "0.9", "3840", "3000000", "window:4242"
+  };
+  assert(captureHelperMain(8, videoWindowArgs) == 2);
+
+  puts("PASS capture mode parsing: video/video-demand preserve quality with baked cursor, reject window-only");
+}
+
 static void testExcludedWindowSelection(void) {
   NSArray<NSNumber *> *expectedParsed = @[@101, @202];
   assert([parseExcludedWindowIDs(@"101,202,101") isEqualToArray:expectedParsed]);
@@ -490,6 +535,7 @@ int main(int argc, const char *argv[]) {
   @autoreleasepool {
     testCaptureLifetime();
     testFrameVersions();
+    testCaptureModeParsing();
     testExcludedWindowSelection();
     if (@available(macOS 12.3, *)) testFilteredCaptureTransitions();
     testCursorImageCache();

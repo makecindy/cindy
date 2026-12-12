@@ -3225,10 +3225,11 @@ it('uses native capture on macOS when exclusions exist before offer or appear mi
 
     setAwayCaptureExcludedWindows([]);
     h.preparePrivacy.mockClear();
+    const hd60 = { fps: 60 as const, quality: 'hd' as const, audio: false };
     const privacyOffer = h.deps.offer(
       { lease: h.lease, display: { id: '1' } },
       'sdp',
-      undefined,
+      hd60,
       false,
       'mid-session-privacy',
     );
@@ -3242,7 +3243,7 @@ it('uses native capture on macOS when exclusions exist before offer or appear mi
       ([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'capture-reset',
     ).length;
     await h.deps.privacyScreen(true, () => true);
-    expect(h.preparePrivacy).toHaveBeenCalledWith('1', undefined, false);
+    expect(h.preparePrivacy).toHaveBeenCalledWith('1', hd60, false);
     const resetCallsAfter = h.owner.send.mock.calls.filter(
       ([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'capture-reset',
     );

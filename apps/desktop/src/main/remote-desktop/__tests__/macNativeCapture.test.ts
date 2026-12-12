@@ -265,13 +265,52 @@ it('pauses restarts after a failed helper and after an unlock request', async ()
   await expect(resumed).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
 });
 
-it('deduplicates and validates excluded window IDs and supports non-overlay preparePrivacy on macOS', async () => {
+it('deduplicates excluded window IDs and preserves HD 60fps settings in non-overlay macOS capture', async () => {
   const { child, owner } = setup(true);
+  const hd60 = { fps: 60, quality: 'hd', audio: false } as const;
   owner.setExcludedWindows([7, 0, -1, 8, 7, Number.NaN, 0x1_0000_0000]);
-  const preparing = owner.preparePrivacy('1', undefined, false);
+  const preparing = owner.preparePrivacy('1', hd60, false);
   await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
-  expect(h.spawn.mock.calls[0][1]).toEqual(['1', '7,8']);
-  child.stdout.write('anBlZw==\n');
+  expect(h.spawn.mock.calls[0][1]).toEqual([
+    '1',
+    'video-demand',
+    '60',
+    '0.9',
+    '3840',
+    '3000000',
+    '7,8',
+  ]);
+  const largeHdJpeg = 'a'.repeat(500_000);
+  child.stdout.write(JSON.stringify({ jpeg: largeHdJpeg, change: 1, cursor: null }) + '\n');
   await expect(preparing).resolves.toBeUndefined();
   expect(owner.privacyReady).toBe(true);
+
+  const keyframe = owner.frame('1', false, hd60, { unchanged: true, keyframe: true });
+  child.stdout.write(JSON.stringify({ same: true }) + '\n');
+  await expect(keyframe).resolves.toEqual({ jpeg: largeHdJpeg, cursor: null });
+
+  const unchanged = owner.frame('1', false, hd60, { unchanged: true, keyframe: false });
+  child.stdout.write(JSON.stringify({ same: true }) + '\n');
+  await expect(unchanged).resolves.toEqual({ unchanged: true, cursor: null });
+
+  const relayFrame = owner.frame('1', false, hd60);
+  child.stdout.write(JSON.stringify({ same: true }) + '\n');
+  await expect(relayFrame).resolves.toBe(largeHdJpeg);
+  expect(h.spawn).toHaveBeenCalledOnce();
+
+  const saver30Child = makeChild();
+  h.spawn.mockReturnValue(saver30Child);
+  const switched = owner.frame('1', false, { fps: 30, quality: 'saver', audio: false });
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  expect(h.spawn.mock.calls[1][1]).toEqual([
+    '1',
+    'video-demand',
+    '30',
+    '0.65',
+    '0',
+    '1000000',
+    '7,8',
+  ]);
+  saver30Child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', change: 1, cursor: null }) + '\n');
+  await expect(switched).resolves.toBe('anBlZw==');
 });

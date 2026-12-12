@@ -452,6 +452,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           }
         };
         const nativeStream = async () => {
+          captureResetPending = false;
           const result = await nativeCaptureStream(
             (keyframe) => api.nativeFrame(lease, keyframe),
             () => current === generation,
@@ -459,7 +460,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             (value) => {
               if (current === generation) latestCursor = value;
             },
-            command.cursorOverlay || command.continuousNativeCapture ? fps : 15,
+            command.cursorOverlay ||
+              command.continuousNativeCapture ||
+              command.preferNativeVideo ||
+              command.settings !== undefined
+              ? fps
+              : 15,
             command.settings ? onMotion : undefined,
           );
           if (current !== generation) {
@@ -467,6 +473,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             throw new Error('DESKTOP_VIDEO_STOPPED');
           }
           native = result;
+          if (captureResetPending) {
+            captureResetPending = false;
+            result.clear();
+          }
           if (viewerHidden) result.setPaused(true);
           return result.stream;
         };
@@ -503,27 +513,31 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             audioSource?.getTracks().forEach((track) => track.stop());
             throw error;
           }
-        } else
+        } else {
           try {
             captured = await boundedCapture();
-            if (captureResetPending && command.nativeCapture && current === generation) {
-              captureResetPending = false;
-              const audioTracks = captured.getAudioTracks();
-              captured.getVideoTracks().forEach((track) => track.stop());
-              try {
-                captured = await nativeStream();
-                if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
-                for (const track of audioTracks) captured.addTrack(track);
-              } catch (error) {
-                audioTracks.forEach((track) => track.stop());
-                throw error;
-              }
-            }
           } catch (error) {
             if (!command.nativeCapture || current !== generation) throw error;
             captureResetPending = false;
             captured = await nativeStream();
           }
+          if (captureResetPending && !native && command.nativeCapture && current === generation) {
+            captureResetPending = false;
+            const audioTracks = captured.getAudioTracks();
+            captured.getVideoTracks().forEach((track) => track.stop());
+            try {
+              captured = await nativeStream();
+              if (current !== generation) {
+                captured.getTracks().forEach((track) => track.stop());
+                throw new Error('DESKTOP_VIDEO_STOPPED');
+              }
+              for (const track of audioTracks) captured.addTrack(track);
+            } catch (error) {
+              audioTracks.forEach((track) => track.stop());
+              throw error;
+            }
+          }
+        }
         if (current !== generation) {
           captured.getTracks().forEach((track) => track.stop());
           return;
