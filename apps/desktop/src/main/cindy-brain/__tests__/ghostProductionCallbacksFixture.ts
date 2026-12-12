@@ -87,6 +87,7 @@ const productionIdentityDeps = {
   listInstalledGhostsForOwner,
   createTrustedBundledIdMatcher,
   libraryRestartRequiredReason: (): string | null => null,
+  paletteSkillListReuse: { clear: (): void => {} },
   clearStalePluginPageActivityOnKeyChange,
   getPluginSessionCleanupKey: (): string | undefined => undefined,
   getPluginSessionInstallationKey: (): string | undefined => undefined,

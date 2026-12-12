@@ -53,6 +53,7 @@ import { withSkillhubCatalogScope, type SkillhubCatalogScope } from '../../share
 import type { DownloadProgress } from '../../shared/downloadProgress';
 
 import { createLogger } from '../logger';
+import { paletteSkillListReuse } from '../maker-ipc/paletteSkillListCache';
 
 const log = createLogger('skillhub:installService');
 const MAX_SKILL_ZIP = 200 * 1024 * 1024;
@@ -969,6 +970,7 @@ export async function install(
     }
 
     onProgress({ phase: 'done', name: p.name, version: versionStr, absolutePath: logicalFinalDir });
+    paletteSkillListReuse.clear();
     return {
       success: true,
       name: p.name,

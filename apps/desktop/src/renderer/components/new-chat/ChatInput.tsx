@@ -4145,6 +4145,13 @@ export function ChatInput({
       }),
     [reloadSlashCommands],
   );
+  useEffect(
+    () =>
+      window.electronAPI.ghosts.onChanged(({ rosterChanged }) => {
+        reloadSlashCommands(rosterChanged ? { forceReload: true } : undefined);
+      }),
+    [reloadSlashCommands],
+  );
   useEffect(() => {
     const roster = buddy
       ? composerSlashCommands.map((command) => {
@@ -4573,7 +4580,7 @@ export function ChatInput({
 
   useEffect(() => {
     if (!slashOpen) return;
-    reloadSlashCommands({ forceReload: true });
+    reloadSlashCommands();
   }, [slashOpen, reloadSlashCommands]);
   useEffect(() => {
     if (!slashOpen) {

@@ -51,15 +51,19 @@ export interface ListAgentSkillsOptions {
   remoteHostId?: string;
   forceReload?: boolean;
   includeManagedPiPackages?: boolean;
+  palettePreview?: boolean;
 }
 
 export interface ListRuntimeSkillsOptions extends ListAgentSkillsOptions {
   runtimeConfigDir?: string;
+  palettePreview?: never;
 }
 
 export interface ListAgentSkillsResult {
   skills: AgentSkillCommand[];
   errors?: Array<{ path?: string; message: string }>;
+  incomplete?: boolean;
+  managedInspectionComputedAt?: number;
 }
 
 export type AtResourceType = 'file' | 'dir' | 'agent';

@@ -417,6 +417,49 @@ function isUnfinishedRemoteTurnEvent(evt: AgentEvent): boolean {
     && /\[REMOTE_AGENT_(EXPIRED|DEVICE_UNREACHABLE|NOT_FOUND|UNAVAILABLE)\]/.test(message);
 }
 
+type AgentSkillScanEntry = { generation: number; load: Promise<ListAgentSkillsResult> };
+type AgentSkillScanState = { generation: number; cache: Map<string, AgentSkillScanEntry> };
+const agentSkillScanStates = new WeakMap<object, AgentSkillScanState>();
+function agentSkillScanStateFor(owner: object): AgentSkillScanState {
+  let state = agentSkillScanStates.get(owner);
+  if (!state) {
+    state = { generation: 0, cache: new Map() };
+    agentSkillScanStates.set(owner, state);
+  }
+  return state;
+}
+function loadAgentSkillFacts(
+  owner: object,
+  key: string,
+  scan: () => Promise<ListAgentSkillsResult>,
+): Promise<ListAgentSkillsResult> {
+  const state = agentSkillScanStateFor(owner);
+  const cached = state.cache.get(key);
+  if (cached && cached.generation === state.generation) return cached.load;
+  const entry: AgentSkillScanEntry = {
+    generation: state.generation,
+    load: scan()
+      .then((result) => {
+        if (result.errors && result.errors.length > 0) dropAgentSkillScanEntry(owner, key, entry);
+        return result;
+      })
+      .catch((error: unknown) => {
+        dropAgentSkillScanEntry(owner, key, entry);
+        throw error;
+      }),
+  };
+  state.cache.set(key, entry);
+  if (state.cache.size > 8) {
+    state.cache.delete(state.cache.keys().next().value as string);
+  }
+  return entry.load;
+}
+
+function dropAgentSkillScanEntry(owner: object, key: string, entry: AgentSkillScanEntry): void {
+  const state = agentSkillScanStateFor(owner);
+  if (state.cache.get(key) === entry) state.cache.delete(key);
+}
+
 export class Maker {
   protected readonly agents: Partial<Record<EngineKind, BaseAgent>>;
   protected readonly storage: SessionStorage;
@@ -1608,6 +1651,12 @@ export class Maker {
     return this.requireAgent(agentKind).listAgentCommands();
   }
 
+  invalidateAgentSkillFacts(): void {
+    const state = agentSkillScanStateFor(this);
+    state.generation += 1;
+    state.cache.clear();
+  }
+
   async listAgentSkills(
     agentKind: EngineKind,
     opts: ListAgentSkillsOptions & { sessionId?: string },
@@ -1636,12 +1685,19 @@ export class Maker {
         ? result
         : { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
     };
-    const raw = agent
-      ? await agent.listAgentSkills({ ...agentOpts, includeManagedPiPackages })
+    const scanKey = JSON.stringify([
+      agentKind,
+      agentOpts.workingDir ?? null,
+      includeManagedPiPackages === true,
+      agent ? (agentOpts.remoteHostId ?? null) : (remoteHostId ?? null),
+    ]);
+    const scan = async () => (agent
+      ? agent.listAgentSkills({ ...agentOpts, includeManagedPiPackages })
       : remoteHostId
         ? { skills: [] }
-        : formatPluginEngineAgentSkills(await fallbackPluginSkills!({ workingDir: agentOpts.workingDir }));
-    const result = await filter(raw);
+        : formatPluginEngineAgentSkills(await fallbackPluginSkills!({ workingDir: agentOpts.workingDir })));
+    if (agentOpts.forceReload) agentSkillScanStateFor(this).cache.delete(scanKey);
+    const result = await filter(await loadAgentSkillFacts(this, scanKey, scan));
     if (agentKind !== 'pi' || !sessionId) return result;
     if (
       session?.agentKind !== 'pi'

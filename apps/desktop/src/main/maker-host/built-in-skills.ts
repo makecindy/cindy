@@ -1353,7 +1353,7 @@ export async function prepareBuiltInSkills(
     }> = [];
     for (let offset = 0; offset < descriptors.length; offset += 4) {
       const outcomes = await Promise.all(descriptors.slice(offset, offset + 4).map(async (descriptor): Promise<
-        { plan: (typeof plans)[number] } | { warning: string }
+        { plan: (typeof plans)[number] } | { warning: string } | { persistentWarning: string }
       > => {
         const source = path.join(options.bundledRoot, descriptor.name);
         try {
@@ -1368,7 +1368,7 @@ export async function prepareBuiltInSkills(
             recordedFingerprint !== undefined &&
             recordedFingerprint !== fingerprint;
           if (sameVersionConflict) {
-            return { warning:
+            return { persistentWarning:
               `kept built-in Skill ${descriptor.name} because bundle version ${bundleVersion} was reused for different bytes`,
             };
           }
@@ -1381,6 +1381,7 @@ export async function prepareBuiltInSkills(
       }));
       for (const outcome of outcomes) {
         if ('plan' in outcome) plans.push(outcome.plan);
+        else if ('persistentWarning' in outcome) persistentWarnings.push(outcome.persistentWarning);
         else warnings.push(outcome.warning);
       }
     }

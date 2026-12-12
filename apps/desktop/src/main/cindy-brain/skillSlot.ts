@@ -15,6 +15,7 @@ import {
   parsePluginStoragePart,
 } from '../../shared/pluginIdentity.js';
 import { parseAndValidateFrontmatter } from '../skillhub/frontmatterValidation.js';
+import { bumpSkillFactsGeneration } from '../skillFactsGeneration.js';
 import { sharedGlobalSkillsPaths } from '../maker-host/shared-global-skills.js';
 
 export function ghostSkillPluginRoot(approvalStateRoot: string): string {
@@ -459,5 +460,6 @@ export async function reconcileGhostSkillLinks(
   const migrated = await removeGhostSkillLinksForRoots([opts.brainRoot, opts.approvalStateRoot], opts.homeDir);
   changed ||= migrated.changed;
   warnings.push(...migrated.warnings);
+  if (changed) bumpSkillFactsGeneration();
   return { changed, actions, warnings };
 }

@@ -199,6 +199,19 @@ describe('asset preparation boundaries', () => {
     expect(prepare).toHaveBeenCalledTimes(4);
   });
 
+  it('caches past a reused built-in Skill bundle version instead of reprojecting every palette load', async () => {
+    const conflict = 'kept built-in Skill cindy-skill-creator because bundle version 85 was reused for different bytes';
+    state.builtIns.mockResolvedValue({ descriptors: [], projectionSafe: false, warnings: [], persistentWarnings: [conflict] });
+    state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    await adapter.ensureSharedGlobalSkills();
+    await adapter.ensureSharedGlobalSkills();
+    expect(state.links).toHaveBeenCalledTimes(1);
+    expect(state.logs.filter((entry) => entry.warning === conflict)).toEqual([
+      { level: 'warn', scope: 'auth-adapters:asset-prep', warning: conflict },
+    ]);
+  });
+
   it('caches past persistent projection warnings, reports them once, and reruns on input changes', async () => {
     const conflict = 'cannot link skill x from a to b: path exists and is not a managed symlink/junction';
     const persistent = [SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE, conflict];
