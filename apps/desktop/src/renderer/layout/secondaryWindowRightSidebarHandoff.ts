@@ -15,6 +15,7 @@ export interface YieldRightSidebarDeps {
   markTerminalPtyDetached: (tabId: string) => void;
   ensurePersistedExpanded: (sessionId: string) => void;
   exitMaximize: () => void;
+  releaseUserToggle: () => void;
   collapseSidebarVisually: () => void;
   sendHandoff: (payload: SecondaryWindowRightSidebarHandoffPayload) => void;
 }
@@ -37,6 +38,7 @@ export function yieldRightSidebarToSecondaryWindow(
   }
 
   deps.exitMaximize();
+  deps.releaseUserToggle();
   deps.collapseSidebarVisually();
   deps.sendHandoff({
     targetWindowId: payload.targetWindowId,

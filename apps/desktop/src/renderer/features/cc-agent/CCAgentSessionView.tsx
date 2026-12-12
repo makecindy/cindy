@@ -3608,6 +3608,7 @@ function CCAgentSessionContent({
             focusWorkerSessionId,
             ...(workerSearchJump ? { searchJump: workerSearchJump } : {}),
             ...(shouldFirstFrameRevealOrcaWorkers ? { animate: false } : {}),
+            userInitiated: hasExplicitOrcaWorkersReveal,
           })
         : await ensureOrcaWorkersTab(sessionId).then(() => 'attached' as const);
       if (cancelled) return;
@@ -3707,7 +3708,7 @@ function CCAgentSessionContent({
     if (isCompactRail) return;
 
     if (edge === 'enabled') {
-      void revealOrcaWorkersTab(collabSessionId).catch((err) => {
+      void revealOrcaWorkersTab(collabSessionId, { userInitiated: false }).catch((err) => {
         log.warn('revealOrcaWorkersTab after external enable failed', err);
       });
       return;

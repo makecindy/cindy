@@ -21,6 +21,7 @@ function makeYieldDeps(overrides?: Partial<YieldRightSidebarDeps>) {
     markTerminalPtyDetached: vi.fn(),
     ensurePersistedExpanded: vi.fn(),
     exitMaximize: vi.fn(),
+    releaseUserToggle: vi.fn(),
     collapseSidebarVisually: vi.fn(),
     sendHandoff: vi.fn(),
     ...overrides,
@@ -52,6 +53,8 @@ describe('yieldRightSidebarToSecondaryWindow', () => {
     expect(deps.releaseBrowserWebview).toHaveBeenCalledWith('files-1');
     expect(deps.markTerminalPtyDetached).toHaveBeenCalledExactlyOnceWith('term-1');
     expect(deps.exitMaximize).toHaveBeenCalledOnce();
+    expect(vi.mocked(deps.releaseUserToggle).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(deps.collapseSidebarVisually).mock.invocationCallOrder[0]);
     expect(deps.collapseSidebarVisually).toHaveBeenCalledOnce();
     expect(deps.sendHandoff).toHaveBeenCalledExactlyOnceWith({
       targetWindowId: 42,

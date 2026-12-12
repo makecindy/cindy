@@ -450,7 +450,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     const mountGuard = edgeEffect.indexOf('if (!edge || !collabSessionId) return;');
     const compactGuard = edgeEffect.indexOf('if (isCompactRail) return;');
     const revealEdge = edgeEffect.indexOf("if (edge === 'enabled') {");
-    const revealCall = edgeEffect.indexOf('revealOrcaWorkersTab(collabSessionId)');
+    const revealCall = edgeEffect.indexOf('revealOrcaWorkersTab(collabSessionId, { userInitiated: false })');
     const closeEdge = edgeEffect.indexOf("if (edge === 'disabled') {");
     const closeCall = edgeEffect.indexOf('closeOrcaWorkersTabAfterTeamEnd(collabSessionId)');
 

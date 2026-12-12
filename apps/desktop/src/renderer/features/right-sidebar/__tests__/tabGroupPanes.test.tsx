@@ -82,14 +82,14 @@ describe('useTabGroupPanes', () => {
       let tabId = '';
       act(() => { tabId = addGlobalPluginTab('alpha', { resourceViewId: 'board', groupId: group })!.id; });
       if (group === 'right') {
-        expect(result.current).toBe(true);
+        expect(result.current.namedGlobalPage).toBe(true);
         expect(currentLayout).toBe(layoutBefore);
       } else {
         expect(hasPanelKind(`tab-group:${group}`)).toBe(true);
         expect(isPanelKindParked(`tab-group:${group}`)).toBe(false);
       }
       act(() => removeGlobalTab(tabId));
-      expect(result.current).toBe(false);
+      expect(result.current.namedGlobalPage).toBe(false);
       if (group !== 'right') expect(hasPanelKind(`tab-group:${group}`)).toBe(false);
     },
   );
@@ -105,17 +105,65 @@ describe('useTabGroupPanes', () => {
     const { result, rerender } = renderHook(({ enabled }) => useTabGroupPanes({
       sessionId: null, enabled, onChatRoute: false, remoteHostId: null,
     }), { initialProps: { enabled: true } });
-    expect(result.current).toBe(true);
+    expect(result.current.namedGlobalPage).toBe(true);
     installedGhostsMock.list = [{ ...ghost, enabled: false }];
     rerender({ enabled: true });
-    expect(result.current).toBe(false);
+    expect(result.current.namedGlobalPage).toBe(false);
     installedGhostsMock.list = [ghost];
     rerender({ enabled: false });
-    expect(result.current).toBe(false);
+    expect(result.current.namedGlobalPage).toBe(false);
     rerender({ enabled: true });
-    expect(result.current).toBe(true);
+    expect(result.current.namedGlobalPage).toBe(true);
     act(() => __setSidebarTabWindowsStateForTest({ [tab.id]: { windowId: 'w1', sessionId: null, open: true } }));
-    expect(result.current).toBe(false);
+    expect(result.current.namedGlobalPage).toBe(false);
+  });
+
+  it('records the last global page close on the frame readiness disappears', () => {
+    installedGhostsMock.list = [{
+      enabled: true,
+      approval: { state: 'approved', revision: 'one' },
+      manifest: { id: 'alpha', name: 'Alpha', mcpApps: {
+        ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+        host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'global' }] },
+      } },
+    }];
+    const tab = addGlobalPluginTab('alpha', { resourceViewId: 'board' })!;
+    const { result, rerender } = renderHook(() =>
+      useTabGroupPanes({ sessionId: null, enabled: true, onChatRoute: false, remoteHostId: null }));
+    expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
+    act(() => removeGlobalTab(tab.id));
+    expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
+    rerender();
+    expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: false });
+    let again = '';
+    act(() => { again = addGlobalPluginTab('alpha', { resourceViewId: 'board' })!.id; });
+    expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
+    act(() => removeGlobalTab(again));
+    expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
+  });
+
+  it('treats moving the last named global page to the other side as a move, not a close', () => {
+    installedGhostsMock.list = [{
+      enabled: true,
+      approval: { state: 'approved', revision: 'one' },
+      manifest: { id: 'alpha', name: 'Alpha', mcpApps: {
+        ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+        host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'global' }] },
+      } },
+    }];
+    const tab = addGlobalPluginTab('alpha', { resourceViewId: 'board' })!;
+    const { result } = renderHook(() =>
+      useTabGroupPanes({ sessionId: null, enabled: true, onChatRoute: false, remoteHostId: null }));
+    expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
+
+    act(() => setTabGroup(tab.id, 'left'));
+    expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: false });
+
+    act(() => setTabGroup(tab.id, 'right'));
+    expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
+
+    act(() => removeGlobalTab(tab.id));
+    expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
   });
 
   it('registers an edge group and inserts its pane when a visible tab lands there; unregisters when it leaves', () => {

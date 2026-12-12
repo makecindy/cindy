@@ -606,6 +606,57 @@ describe('LayoutRoot sidebar window growth', () => {
     rendered.rerender(view(false));
     expect(expand).not.toHaveBeenCalled();
   });
+  it('applies the reveal source together with the landed session', () => {
+    const expand = vi.fn(async () => undefined);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const view = (collapsed: boolean, userToggle: boolean, session: string) => (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <LayoutRoot rightTabsCollapsed={collapsed} rightTabsUserToggle={userToggle}
+          rightTabsSessionKey={session} />
+      </BuiltinPanelBridgeProvider>
+    );
+    const rendered = render(view(true, true, 'task-a'));
+    vi.spyOn(screen.getByTestId('layout-root-content'), 'getBoundingClientRect')
+      .mockReturnValue({ width: 800 } as DOMRect);
+    rendered.rerender(view(false, true, 'task-a'));
+    expect(expand).toHaveBeenLastCalledWith(802);
+    expand.mockClear();
+    rendered.rerender(view(true, false, 'task-b'));
+    expect(expand).not.toHaveBeenCalled();
+    rendered.rerender(view(false, true, 'task-c'));
+    expect(expand).toHaveBeenLastCalledWith(802);
+  });
+  it('keeps the window width for a first-frame reveal forced by the view', () => {
+    const expand = vi.fn(async () => undefined);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const view = (ready: boolean) => (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <LayoutRoot rightTabsCollapsed={false} sidebarExpansionReady={ready}
+          rightTabsUserToggle={false} rightTabsPassiveReveal />
+      </BuiltinPanelBridgeProvider>
+    );
+    const rendered = render(view(false));
+    vi.spyOn(screen.getByTestId('layout-root-content'), 'getBoundingClientRect')
+      .mockReturnValue({ width: 800 } as DOMRect);
+    rendered.rerender(view(true));
+    expect(expand).not.toHaveBeenCalled();
+  });
+  it('keeps the window width when a session switch restores a collapsed sidebar', () => {
+    const expand = vi.fn(async () => undefined);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const view = (collapsed: boolean) => (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <LayoutRoot rightTabsCollapsed={collapsed} rightTabsUserToggle={false} />
+      </BuiltinPanelBridgeProvider>
+    );
+    const rendered = render(view(true));
+    vi.spyOn(screen.getByTestId('layout-root-content'), 'getBoundingClientRect')
+      .mockReturnValue({ width: 800 } as DOMRect);
+    rendered.rerender(view(false));
+    expect(expand).not.toHaveBeenCalled();
+    rendered.rerender(view(true));
+    expect(expand).not.toHaveBeenCalled();
+  });
 });
 
 
@@ -622,6 +673,28 @@ it('expands the saved standalone window when the initial session restores an ope
     .mockReturnValue({ width: 800 } as DOMRect);
   await act(async () => { rendered.rerender(view(true)); });
   expect(expand).toHaveBeenCalledExactlyOnceWith(802);
+});
+
+it('retracts on a Settings takeover and expands again on return', () => {
+  const expand = vi.fn(async (_width: number) => undefined);
+  window.electronAPI.windowSidebarExpansion = expand;
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockReturnValue({ width: 800 } as DOMRect);
+  const view = (suppress: boolean, ready: boolean) => (
+    <BuiltinPanelBridgeProvider value={bridge}>
+      <LayoutRoot rightTabsCollapsed={false} rightTabsUserToggle={false}
+        suppressNonChatPanels={suppress} sidebarExpansionReady={ready} />
+    </BuiltinPanelBridgeProvider>
+  );
+  const rendered = render(view(false, true));
+  expect(expand).toHaveBeenCalledTimes(1);
+  rendered.rerender(view(true, true));
+  expect(expand).toHaveBeenLastCalledWith(0);
+  rendered.rerender(view(true, false));
+  expect(expand).toHaveBeenCalledTimes(2);
+  rendered.rerender(view(false, true));
+  expect(expand.mock.lastCall![0]).toBeGreaterThan(0);
+  rect.mockRestore();
 });
 
 describe('LayoutRoot · 窄副窗多面板下限让步', () => {

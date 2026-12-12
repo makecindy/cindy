@@ -180,7 +180,7 @@ export function initRsbBrowserBridge(): () => void {
         browserWebviewPool.release(tabId);
         const afterBucket = getBucket(sessionId);
         if (beforeCount > 0 && afterBucket.hydrated && afterBucket.tabs.length === 0) {
-          requestRightSidebarVisibility('close', { sessionId });
+          requestRightSidebarVisibility('close', { sessionId, userInitiated: false });
         }
         return;
       }
@@ -347,7 +347,7 @@ async function handleTabOpRequest(
       await storeCloseTab(req.sessionId, req.tabId);
       const afterBucket = getBucket(req.sessionId);
       if (beforeCount > 0 && afterBucket.hydrated && afterBucket.tabs.length === 0) {
-        requestRightSidebarVisibility('close', { sessionId: req.sessionId });
+        requestRightSidebarVisibility('close', { sessionId: req.sessionId, userInitiated: false });
       }
       result = { reqId, ok: true, tabId: req.tabId };
     } else {
