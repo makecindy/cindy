@@ -9,7 +9,7 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
 
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
-import { formatDirectoryGrants as piExtraDirsPrompt } from '../shared/directory-grants.js';
+import { formatDirectoryGrants as piExtraDirsPrompt, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -2975,7 +2975,6 @@ export class PiAgent extends BaseAgent {
     let hasDirectoryGrantHistory = Boolean(opts.resumeSessionId || startupDirectoryFingerprint);
     let deliveredDirectoryFingerprint = opts.resumeSessionId || directorySnapshot.hasDirectories
       ? undefined : startupDirectoryFingerprint;
-    let declaredFullAccess = permissionMode === 'bypassPermissions';
     let directoryContextGeneration = 0;
     let queuedDirectoryDeclaration = false;
     const invalidateDirectoryContext = () => {
@@ -2990,10 +2989,11 @@ export class PiAgent extends BaseAgent {
       const fullAccess = permissionMode === 'bypassPermissions';
       const sections: string[] = [];
       if (fingerprint !== deliveredDirectoryFingerprint) {
-        if (declaredFullAccess && !fullAccess) sections.push('Full access is now disabled.');
+        const previous = deliveredDirectoryFingerprint ?? startupDirectoryFingerprint;
+        const replacesEarlier = (previous && previous !== fingerprint) || generation > 0 || opts.resumeSessionId;
+        if (replacesEarlier && !fullAccess) sections.push(FULL_ACCESS_DISABLED_GUIDANCE);
         if (declaration) {
-          const previous = deliveredDirectoryFingerprint ?? startupDirectoryFingerprint;
-          if ((previous && previous !== fingerprint) || generation || opts.resumeSessionId) {
+          if (replacesEarlier) {
             sections.push('The following extra directory grants replace all earlier extra directory grants.');
           }
           sections.push(declaration);
@@ -3009,7 +3009,6 @@ export class PiAgent extends BaseAgent {
         accept: () => {
           if (generation === directoryContextGeneration) {
             deliveredDirectoryFingerprint = fingerprint;
-            declaredFullAccess = fullAccess;
           }
         },
       };

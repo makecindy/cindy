@@ -1,4 +1,4 @@
-import { formatDirectoryGrants } from '../shared/directory-grants.js';
+import { formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
 export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
@@ -337,7 +337,8 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   if (!formatted) {
     return [
       '<cindy-directory-grants-update>',
-      'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
+      'Updated task permissions and directory grants replace all earlier declarations.',
+      FULL_ACCESS_DISABLED_GUIDANCE,
       'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
       '</cindy-directory-grants-update>',
     ].join('\n');
@@ -346,7 +347,8 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   const dedupWritable = writableDirs.some((dir) => dir.trim().length > 0);
   const notes: string[] = [
     '<cindy-directory-grants-update>',
-    'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
+    'Updated task permissions and directory grants replace all earlier declarations.',
+    ...(bypassPermissions ? [] : [FULL_ACCESS_DISABLED_GUIDANCE]),
     ...(dedupReadOnly ? [] : ['No extra reference directories are currently authorized.']),
     ...(bypassPermissions || dedupWritable
       ? []

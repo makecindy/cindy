@@ -244,7 +244,9 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
     const handle = await start({ resumeSessionId, extraDirs: dirs });
     try {
       expect(knobs.switchedTo).toBe(resumeSessionId);
-      expect(await deliver(handle)).toContain(dirs.length ? '- /ref' : 'No extra reference or writable directories');
+      const restored = await deliver(handle);
+      expect(restored).toContain('Full access is now disabled');
+      expect(restored).toContain(dirs.length ? '- /ref' : 'No extra reference or writable directories');
       expect(await deliver(handle)).toBe('next');
     } finally { await handle.close(); }
   });

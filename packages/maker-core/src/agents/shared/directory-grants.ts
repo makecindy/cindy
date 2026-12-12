@@ -1,3 +1,5 @@
+export const FULL_ACCESS_DISABLED_GUIDANCE = 'Full access is now disabled. Follow the current task permissions.';
+
 export function formatDirectoryGrants(
   readOnlyDirs: readonly string[],
   writableDirs: readonly string[],

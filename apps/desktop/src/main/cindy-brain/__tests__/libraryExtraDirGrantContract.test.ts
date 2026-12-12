@@ -90,7 +90,7 @@ describe('library extraDirs harness grant timing', () => {
     expect(codexSource).toContain('if (newDirs.length > 0 && !readonlyReferenceDirsSupported)');
     expect(piSource).toContain('readOnlyRoots: [...dirs]');
     expect(piSource).toContain('await writePermissionSnapshotOrFailClosed');
-    expect(piSource).toContain("import { formatDirectoryGrants as piExtraDirsPrompt } from '../shared/directory-grants.js';");
+    expect(piSource).toContain("formatDirectoryGrants as piExtraDirsPrompt, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';");
     expect(piSource).toContain('piExtraDirsPrompt(readOnly, writable, libraryRoot, bypass)');
     expect(directoryGrantsSource).toContain('library:assets/<2>/<hash>/blob.<ext>');
   });
