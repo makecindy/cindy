@@ -454,6 +454,17 @@ describe('settings discoverability regressions', () => {
         unavailableReason: 'app-id-required',
       },
     });
+    const helperDependencyMissingDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'helper-dependency-missing',
+      },
+    });
 
     for (const lng of ['zh-CN', 'en']) {
       expect(
@@ -479,6 +490,18 @@ describe('settings discoverability regressions', () => {
       expect(
         searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
           .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }),
+        ).map(({ entry }) => entry.id),
       ).not.toContain('settings.voiceInput.shortcut.label');
       expect(
         searchSettings(portalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))

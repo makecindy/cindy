@@ -135,5 +135,28 @@ describe('renderer app shortcut capability', () => {
       isHyprland: false,
       appId: 'cindy',
     });
+
+    holder.onChanged?.({
+      overrides: {},
+      globalFailures: [],
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        triggers: {},
+        boundShortcuts: {},
+        unavailableReason: 'helper-dependency-missing',
+        isHyprland: false,
+        appId: 'cindy',
+      },
+    });
+    expect(store.getWaylandGlobalShortcutsStatus()).toEqual({
+      isWayland: true,
+      portalAvailable: false,
+      triggers: {},
+      boundShortcuts: {},
+      unavailableReason: 'helper-dependency-missing',
+      isHyprland: false,
+      appId: 'cindy',
+    });
   });
 });

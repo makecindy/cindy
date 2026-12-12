@@ -272,9 +272,13 @@ export const voiceInputSettings = defineSettings({
         if (waylandGlobalShortcuts.portalAvailable) {
           return 'settings.voiceInput.shortcut.waylandPortalAvailable';
         }
-        return waylandGlobalShortcuts.unavailableReason === 'app-id-required'
-          ? 'settings.voiceInput.shortcut.waylandPortalAppIdRequired'
-          : 'settings.voiceInput.shortcut.waylandPortalUnavailable';
+        if (waylandGlobalShortcuts.unavailableReason === 'app-id-required') {
+          return 'settings.voiceInput.shortcut.waylandPortalAppIdRequired';
+        }
+        if (waylandGlobalShortcuts.unavailableReason === 'helper-dependency-missing') {
+          return 'settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing';
+        }
+        return 'settings.voiceInput.shortcut.waylandPortalUnavailable';
       }
       return 'settings.voiceInput.shortcut.linuxUnsupported';
     },

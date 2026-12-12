@@ -3740,6 +3740,7 @@
         "waylandPortalUnavailable": "Este ambiente Wayland não oferece o portal GlobalShortcuts, portanto os atalhos globais de voz não estão disponíveis. Escolha o ambiente X11 (Xorg) ao entrar ou use o botão de entrada de voz no aplicativo.",
         "waylandPortalAvailable": "Segure para falar usando o portal GlobalShortcuts do sistema. No Wayland, o texto reconhecido é copiado para a área de transferência — pressione Ctrl+V para colar.",
         "waylandPortalAppIdRequired": "O sistema não conseguiu identificar o Cindy, portanto não foi possível registrar atalhos globais de voz pelo GlobalShortcuts. Abra o Cindy instalado pelo menu de aplicativos ou use o botão de entrada de voz no aplicativo.",
+        "waylandPortalHelperDependencyMissing": "Os atalhos globais de voz no Wayland exigem o PyGObject, que não está instalado neste sistema. Instale-o e reinicie o Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) ou use o botão de entrada de voz no aplicativo.",
         "waylandPortalBound": "Vinculado",
         "waylandPortalHyprlandHint": "Registrado no Hyprland. Vincule uma tecla a {{shortcutId}} na configuração do Hyprland, por exemplo {{legacyBind}} ou em Lua do Hyprland 0.56: {{luaBind}}."
       },

@@ -243,8 +243,10 @@ function parseShortcutState(
   return { triggers, boundShortcuts };
 }
 
-function toUnavailableReason(raw: unknown): WaylandPortalUnavailableReason {
-  return raw === 'app-id-required' ? 'app-id-required' : 'portal-unavailable';
+export function toUnavailableReason(raw: unknown): WaylandPortalUnavailableReason {
+  if (raw === 'app-id-required') return 'app-id-required';
+  if (raw === 'gi-unavailable') return 'helper-dependency-missing';
+  return 'portal-unavailable';
 }
 
 function recordEqual<T>(
@@ -595,6 +597,7 @@ export class WaylandGlobalShortcutsService {
         this.wasPortalAvailable &&
         !this.stopped &&
         unavailableReason !== 'app-id-required' &&
+        unavailableReason !== 'helper-dependency-missing' &&
         this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS
       ) {
         this.reconnectAttempts += 1;
