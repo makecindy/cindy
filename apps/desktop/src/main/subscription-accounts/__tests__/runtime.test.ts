@@ -319,6 +319,9 @@ vi.mock('../store.js', () => ({
     assertCurrent?.();
     for (const key of keys) h.bindings.set(key, { providerId, accountId, ...(via && via !== providerId ? { via } : {}) });
   },
+  clearAccountBindings: async (keys: string[]) => {
+    for (const key of keys) h.bindings.delete(key);
+  },
   updatePool: async (
     p: SubscriptionProvider,
     edit: (value: SubscriptionPoolConfig) => SubscriptionPoolConfig,
@@ -7932,6 +7935,8 @@ describe('unbound Codex history account recovery', () => {
       readSession: vi.fn(async () => row),
       isRunning: vi.fn(() => false),
       resolveCodexHistoryHome: vi.fn(async (): Promise<string | undefined> => 'openai/imported'),
+      matchesSourceSwitch: vi.fn((_providerId: string | null) => false),
+      consumeSourceSwitch: vi.fn(),
       rebuild: vi.fn(async (_id: string, assertCurrent: () => void) => {
         assertCurrent();
         row.sdkSessionId = null;
@@ -7939,6 +7944,101 @@ describe('unbound Codex history account recovery', () => {
     };
     return { row, deps };
   }
+  it('hands a task the user moved to another source over before the next start', async () => {
+    const { row, deps } = fixture();
+    h.pools.openai = { strategy: 'order', accounts: [account('second'), account('third')],
+      legacyCodexAccounts: { 'openai-old': 'imported' } };
+    h.bindings.set('task:old-task', { providerId: 'openai', accountId: 'third', via: 'openai-old' });
+    h.bindings.set('native:legacy', { providerId: 'openai', accountId: 'third', via: 'openai-old' });
+    deps.matchesSourceSwitch.mockReturnValue(true);
+    const start = vi.fn<(options: StartSessionOptions) => Promise<{ id: string; close: () => Promise<void> }>>(
+      async () => ({ id: 'fresh-native', close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent,
+      { getState: h.legacyRead, resolveCodexHistoryHome: deps.resolveCodexHistoryHome });
+    const before = await agent.startSession({ providerId: 'openai', sessionId: 'old-task',
+      resumeSessionId: 'legacy', model: row.model! } as StartSessionOptions);
+    expect(start.mock.calls[0][0].resumeSessionId).toBe('legacy');
+    await before.close();
+    const nativeBefore = { ...h.bindings.get('native:legacy')! };
+    h.pools.openai.accounts = [account('second')];
+
+    expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(true);
+    expect(deps.rebuild).toHaveBeenCalledOnce();
+    expect(row.sdkSessionId).toBeNull();
+    expect(h.bindings.has('task:old-task')).toBe(false);
+    expect(h.bindings.get('native:legacy')).toEqual(nativeBefore);
+    expect(deps.consumeSourceSwitch).toHaveBeenCalledOnce();
+
+    const handle = await agent.startSession({ providerId: 'openai', sessionId: 'old-task',
+      model: row.model! } as StartSessionOptions);
+    expect(start.mock.calls[1][0].resumeSessionId).toBeUndefined();
+    expect(start.mock.calls[1][0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+    await handle.close();
+  });
+  it('keeps the committed handoff when the record cannot be cleared', async () => {
+    const { row, deps } = fixture();
+    h.bindings.set('task:old-task', { providerId: 'openai', accountId: 'third' });
+    deps.matchesSourceSwitch.mockReturnValue(true);
+    deps.consumeSourceSwitch.mockRejectedValueOnce(new Error('record file is locked'));
+    expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(true);
+    expect(deps.rebuild).toHaveBeenCalledOnce();
+    expect(row.sdkSessionId).toBeNull();
+  });
+
+  it('keeps the thread and the binding when the same account still serves the destination', async () => {
+    const { row, deps } = fixture();
+    h.pools.openai = { strategy: 'order', accounts: [account('second'), account('third')],
+      legacyCodexAccounts: { 'openai-old': 'imported' } };
+    h.bindings.set('task:old-task', { providerId: 'openai', accountId: 'third', via: 'openai-old' });
+    h.bindings.set('native:legacy', { providerId: 'openai', accountId: 'third', via: 'openai-old' });
+    deps.matchesSourceSwitch.mockReturnValue(true);
+    const start = vi.fn<(options: StartSessionOptions) => Promise<{ id: string; close: () => Promise<void> }>>(
+      async () => ({ id: 'legacy', close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent,
+      { getState: h.legacyRead, resolveCodexHistoryHome: deps.resolveCodexHistoryHome });
+
+    expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(false);
+    expect(deps.rebuild).not.toHaveBeenCalled();
+    expect(row.sdkSessionId).toBe('legacy');
+    expect(h.bindings.get('task:old-task')?.accountId).toBe('third');
+    expect(h.bindings.get('native:legacy')?.accountId).toBe('third');
+    expect(deps.consumeSourceSwitch).toHaveBeenCalledOnce();
+
+    const handle = await agent.startSession({ providerId: 'openai', sessionId: 'old-task',
+      resumeSessionId: 'legacy', model: row.model! } as StartSessionOptions);
+    expect(start.mock.calls[0][0].resumeSessionId).toBe('legacy');
+    expect(start.mock.calls[0][0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/third');
+    await handle.close();
+  });
+
+  it('keeps the context and the record while the destination cannot serve the model yet', async () => {
+    const { row, deps } = fixture();
+    deps.matchesSourceSwitch.mockReturnValue(true);
+    h.bindings.set('task:old-task', { providerId: 'openai', accountId: 'second' });
+    row.model = 'gpt-not-offered-by-pool';
+    expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(false);
+    expect(deps.rebuild).not.toHaveBeenCalled();
+    expect(row.sdkSessionId).toBe('legacy');
+    expect(h.bindings.get('task:old-task')?.accountId).toBe('second');
+    expect(deps.consumeSourceSwitch).not.toHaveBeenCalled();
+
+    row.model = 'gpt-6.1-sol';
+    expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(false);
+    expect(deps.rebuild).not.toHaveBeenCalled();
+    expect(row.sdkSessionId).toBe('legacy');
+    expect(h.bindings.get('task:old-task')?.accountId).toBe('second');
+    expect(deps.consumeSourceSwitch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an ordinary resume on its own account instead of crossing accounts', async () => {
+    const { row, deps } = fixture();
+    deps.resolveCodexHistoryHome.mockResolvedValue('/unregistered-private-home');
+    h.bindings.set('task:old-task', { providerId: 'openai', accountId: 'second' });
+    expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(false);
+    expect(deps.rebuild).not.toHaveBeenCalled();
+    expect(h.bindings.get('task:old-task')?.accountId).toBe('second');
+    expect(row.sdkSessionId).toBe('legacy');
+  });
   it.each(['removed', 'paused'] as const)('hands off %s history before starting a fresh native session', async cause => {
     const { row, deps } = fixture();
     if (cause === 'paused') h.pools.openai!.accounts.push({ ...account('imported'), paused: true });
@@ -7972,7 +8072,10 @@ describe('unbound Codex history account recovery', () => {
       if (condition === 'bound') h.bindings.set('task:old-task', { providerId: 'openai', accountId: 'second' });
       if (condition === 'ssh') row.remoteHostId = 'ssh-host';
       if (condition === 'remote-agent') row.agentDeviceId = 'other-computer';
-      if (condition === 'other-provider') row.providerId = 'custom';
+      if (condition === 'other-provider') {
+        row.providerId = 'custom';
+        deps.matchesSourceSwitch.mockReturnValue(true);
+      }
       if (condition === 'other-engine') row.agentKind = 'pi';
       const before = new Map(h.bindings);
       expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(false);

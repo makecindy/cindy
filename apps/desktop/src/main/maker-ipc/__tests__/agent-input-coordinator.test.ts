@@ -15239,6 +15239,41 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     expect(h.sendToAgent.mock.calls.at(-1)?.[2]).toMatchObject({ model: 'new-model', providerId: 'new-provider' });
   });
 
+  it('retries a failed turn on the route the user committed after the failure', async () => {
+    const h = createHarness();
+    const sid = 'failed-turn-route-switch';
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the old account is gone');
+    });
+    const failed = makeItem('failed-turn', 'Retry me');
+    failed.createOpts.providerId = 'old-provider';
+    h.coordinator.enqueue(sid, failed);
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'active-turn' });
+
+    h.coordinator.refreshQueuedRoute(sid, { model: 'new-model', providerId: 'new-provider' });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls.at(-1)?.[2]).toMatchObject({ model: 'new-model', providerId: 'new-provider' });
+  });
+
+  it('keeps the captured route on an ordinary retry of a failed turn', async () => {
+    const h = createHarness();
+    const sid = 'failed-turn-route-unchanged';
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the old account is gone');
+    });
+    const failed = makeItem('failed-turn', 'Retry me');
+    failed.createOpts.providerId = 'old-provider';
+    h.coordinator.enqueue(sid, failed);
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls.at(-1)?.[2]).toMatchObject({ providerId: 'old-provider' });
+  });
+
   it.each(['member', 'plan'] as const)('drops restored %s group inputs before a new execution can use their lane', async kind => {
     const sid = 'reused-group-lane';
     const oldId = kind === 'member' ? BOT_GROUP_CLIENT_ID.memberTurn('room', 'old-execution', 'bot')

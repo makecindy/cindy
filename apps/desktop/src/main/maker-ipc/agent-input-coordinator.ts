@@ -4091,6 +4091,10 @@ export class AgentInputCoordinator {
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
+      if (state.queuedRoute) {
+        rebaseQueuedItemRoute(item, state.queuedRoute);
+        for (const follower of replayFollowers) rebaseQueuedItemRoute(follower, state.queuedRoute);
+      }
       if (isSafetyRefusalRetry) {
         this.safetyRefusalRetryMeta.set(item, deriveSafetyRefusalRetryIds(item, recovery.item.clientId));
       }

@@ -640,6 +640,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
     maker: maker(),
+    hasCodexHandoffPool: undefined,
     updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
     broadcastSessionRuntimeProjection,

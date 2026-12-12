@@ -455,9 +455,10 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         if (recovery) return { authenticated: false, errorReason: recovery.reason, credentialScope: recovery.credentialScope };
         if (opts?.credentialMode === 'oauth-bearer') {
           const local = native ?? await readCodexLocalAuthState(codexHome);
-          const localReason = local.authenticated ? undefined
-            : local.errorReason ?? readHostCodexDisconnectReason(codexHome, systemAuthPath);
-          return { authenticated: false, errorReason: localReason ?? sharedLinkReason ?? 'no_oauth' };
+          const localReason = local.errorReason
+            ?? (local.authenticated ? undefined : readHostCodexDisconnectReason(codexHome, systemAuthPath));
+          return { authenticated: false, errorReason: localReason ?? sharedLinkReason
+            ?? (local.authenticated ? 'oauth_not_bound' : 'no_oauth') };
         }
         return { authenticated: false, errorReason: native?.errorReason ?? sharedLinkReason ?? 'oauth_not_bound' };
       }

@@ -301,9 +301,16 @@ export function ErrorBanner({
     agentKind === 'codex' &&
     isCodexOpenAiSource &&
     /\b401\b|Missing bearer/i.test(error);
+  const isCodexAuthRejected =
+    !isProviderSafetyRefusal &&
+    agentKind === 'codex' &&
+    isCodexOpenAiSource &&
+    /codex not authenticated: (?:oauth_not_bound|no_oauth|no_credentials)\b/.test(error);
+  const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
+    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
   const isCodexRemoteAuthMissing = isCodexAuthMissing && !!remoteHostId;
   const isCodexLocalOAuthAuthMissing =
-    isCodexAuthMissing && isLocalAuthSession &&
+    (isCodexAuthMissing || (isCodexAuthRejected && !codexStartupAuthBlocked)) && isLocalAuthSession &&
     (hasExplicitOpenAiProvider || codexAuthInjection === 'oauth-bearer');
   const isClaudeChatgptBridgeModel =
     (agentKind === 'cc' || agentKind === 'pi') &&
@@ -321,8 +328,6 @@ export function ErrorBanner({
     /\bcodex not authenticated: user_disconnected\b/.test(error);
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
-  const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
-    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
   const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
     && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
     ? normalizedProviderId : null;

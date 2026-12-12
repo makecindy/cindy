@@ -141,6 +141,10 @@ describe('device-link shared contract', () => {
     expect(describeAgentAuthError('claude-code not authenticated: no_key')).toContain('Claude');
     expect(describeAgentAuthError('codex not authenticated: no_credentials'))
       .toContain('尚未登录 Codex');
+    expect(describeAgentAuthError('codex not authenticated: oauth_not_bound'))
+      .toContain('已断开或未授权给当前账号');
+    expect(describeAgentAuthError('codex not authenticated: oauth_not_bound'))
+      .toContain('重新连接');
     expect(describeAgentAuthError('pi not authenticated: no_key')).toContain('API Key');
     expect(describeAgentAuthError('pi not authenticated: no_key')).toContain('Pi');
     expect(describeAgentAuthError('claude-code not authenticated: no_oauth')).toContain('账号授权');

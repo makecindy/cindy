@@ -284,3 +284,14 @@ export async function writeAccountBindings(
     };
   });
 }
+
+export async function clearAccountBindings(
+  keys: string[],
+  providerId: SubscriptionProvider,
+): Promise<void> {
+  await store.updateAtomic(({ value }) => {
+    const bindings = { ...value.bindings };
+    for (const key of keys) if (key) delete bindings[`${providerId}:${key}`];
+    return { bindings };
+  });
+}

@@ -1152,7 +1152,9 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       }
       return {
         authenticated: false,
-        errorReason: localState.errorReason ?? this.codexSharedAuthLinkUnavailableReason() ?? 'no_oauth',
+        errorReason: localState.errorReason
+          ?? this.codexSharedAuthLinkUnavailableReason()
+          ?? (localState.authenticated ? 'oauth_not_bound' : 'no_oauth'),
       };
     }
     const rawLocalState = await this.readLocalCodexAuthState();

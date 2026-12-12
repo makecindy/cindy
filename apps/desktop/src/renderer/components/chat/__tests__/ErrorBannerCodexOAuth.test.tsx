@@ -168,6 +168,14 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     },
   );
 
+  it.each(['oauth_not_bound', 'no_oauth'])('localizes a rejected local Codex login (%s)', async reason => {
+    mocks.getState.mockResolvedValue({ authenticated: false, errorReason: reason });
+    render(<MemoryRouter><ErrorBanner error={`LAZY_CREATE_FAILED: codex not authenticated: ${reason}`}
+      agentKind="codex" providerId="openai" retryText="original input" onRetry={vi.fn()} /></MemoryRouter>);
+    await act(async () => {});
+    expect(screen.getByText('chat.errorBanner.codexAuthMissingLocal')).toBeTruthy();
+    expect(screen.queryByText((text) => text.includes(reason))).toBeNull();
+  });
   it.each([false, true])('restores generic authentication retry after verification (remount=%s)', async remount => {
     const retry = vi.fn();
     mocks.getState.mockResolvedValue({ authenticated: false });
