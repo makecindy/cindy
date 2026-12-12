@@ -32,6 +32,7 @@ import {
   type RemoteDraftDevicePresence,
 } from './composerDraftSyncBridge';
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
+import { clearNewTaskWorkerTeamDraftMemory } from '@/features/cc-agent/workerTeamDraftMemory';
 import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 import type { ComposerDraftClearReason } from '@cindy/device-link';
 
@@ -847,6 +848,7 @@ export function clearDraft(
   opts?: { reason?: ComposerDraftClearReason },
 ): void {
   const key = draftKey(sessionId);
+  clearNewTaskWorkerTeamDraftMemory(sessionId);
   cancelPendingDraftAttachments(sessionId);
   drafts.delete(key);
   voiceDictatedDraftKeys.delete(key);
@@ -880,6 +882,7 @@ export function clearDraftAndNotify(
   opts?: { reason?: ComposerDraftClearReason },
 ): void {
   const key = draftKey(sessionId);
+  clearNewTaskWorkerTeamDraftMemory(sessionId);
   cancelPendingDraftAttachments(sessionId);
   const set = listeners.get(key);
   if (set && set.size > 0) {
