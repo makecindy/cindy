@@ -912,7 +912,13 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       {...themeDecorRowProps(isActive)}
     >
       {variant === 'list' ? (
-        <div className={cn('relative pl-3 pr-2.5 py-2', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}>
+        <div className={cn(
+          'relative py-2',
+          showInlineProjectIcon && cardInfoPrRef
+            ? 'pl-[clamp(3px,calc(100%_-_117px),12px)] pr-[clamp(2px,calc(100%_-_118px),10px)]'
+            : 'pl-3 pr-2.5',
+          SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+        )}>
           <span
             aria-hidden
             className={cn(
@@ -959,7 +965,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                   activeForeground={isActive}
                 />
               ) : (
-                <div className="flex min-w-0 flex-1 items-center gap-1">
+                <div className={cn(
+                  'flex min-w-0 flex-1 items-center overflow-x-clip',
+                  showInlineProjectIcon && cardInfoPrRef
+                    ? 'gap-x-[clamp(1px,calc(25%_-_5px),4px)]'
+                    : 'gap-1',
+                )}>
                   <SidebarTitleMarquee
                     title={displayTitle}
                     className={cn(
@@ -1008,6 +1019,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                       data-project-source
                       className={cn(
                         'inline-flex min-w-0 items-center gap-1 text-xs font-normal',
+                        showInlineProjectIcon && 'min-w-[14px]',
                         isActive
                           ? 'text-sidebar-item-active-foreground/70'
                           : 'text-[var(--cmd-palette-item-meta)]',

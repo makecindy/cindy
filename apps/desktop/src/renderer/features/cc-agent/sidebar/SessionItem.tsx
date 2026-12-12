@@ -1053,7 +1053,9 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         'group relative flex h-8 w-full items-center rounded-full',
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',
         'select-none',
-        'pl-3 pr-2',
+        showInlineProjectIcon && infoPrRef
+          ? 'pl-[clamp(3px,calc(100%_-_117px),12px)] pr-[clamp(2px,calc(100%_-_118px),8px)]'
+          : 'pl-3 pr-2',
         'text-left text-sm font-medium',
         !isEditing && 'cursor-pointer',
         isActive
@@ -1118,7 +1120,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           data-split-group-drag-handle={splitDragHandleActive ? 'true' : undefined}
           data-no-drag={splitDragHandleActive ? 'true' : undefined}
           draggable={splitDragHandleActive}
-          className="min-w-0 flex flex-1 items-center gap-1.5"
+          className={cn(
+            'min-w-0 flex flex-1 items-center overflow-x-clip',
+            showInlineProjectIcon && infoPrRef
+              ? 'gap-x-[clamp(1px,calc(25%_-_5px),6px)]'
+              : 'gap-1.5',
+          )}
         >
           {!hasAutomationMeta ? null : boundSchedules.length > 0 ? (
             <ScheduleBindingBadge
@@ -1168,6 +1175,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               data-project-source
               className={cn(
                 'inline-flex min-w-0 items-center gap-1 text-xs font-normal',
+                showInlineProjectIcon && 'min-w-[14px]',
                 isActive
                   ? 'text-sidebar-item-active-foreground/70'
                   : 'text-[var(--cmd-palette-item-meta)]',
