@@ -2305,6 +2305,8 @@ function UnifiedModelPanelContent({
               showsSourceRow={showsSourceRow}
               onPicked={() => onPluginEnginePicked?.()}
               {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+              configurationEnabled={configurationEnabled === true}
+              interactionDisabled={interactionDisabled || actionPending}
               panelElement={panelElement}
               {...(overlayClassName !== undefined ? { overlayClassName } : {})}
             />
@@ -2325,6 +2327,8 @@ function UnifiedModelPanelContent({
               showsSourceRow={showsSourceRow}
               onPicked={() => onPluginEnginePicked?.()}
               {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+              configurationEnabled={configurationEnabled === true}
+              interactionDisabled={interactionDisabled || actionPending}
               panelElement={panelElement}
               {...(overlayClassName !== undefined ? { overlayClassName } : {})}
             />
@@ -2479,6 +2483,8 @@ function UnifiedModelPanelContent({
                 showsSourceRow={false}
                 onPicked={() => onPluginEnginePicked?.()}
                 {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+                configurationEnabled={configurationEnabled === true}
+                interactionDisabled={interactionDisabled || actionPending}
                 panelElement={panelElement}
                 {...(overlayClassName !== undefined ? { overlayClassName } : {})}
               />
@@ -2502,6 +2508,8 @@ function UnifiedModelPanelContent({
                   showsSourceRow={false}
                   onPicked={() => onPluginEnginePicked?.()}
                   {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+                  configurationEnabled={configurationEnabled === true}
+                  interactionDisabled={interactionDisabled || actionPending}
                   panelElement={panelElement}
                   {...(overlayClassName !== undefined ? { overlayClassName } : {})}
                 />
@@ -2533,6 +2541,8 @@ function UnifiedModelPanelContent({
                   showsSourceRow={showsSourceRow}
                   onPicked={() => onPluginEnginePicked?.()}
                   {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+                  configurationEnabled={configurationEnabled === true}
+                  interactionDisabled={interactionDisabled || actionPending}
                   panelElement={panelElement}
                   {...(overlayClassName !== undefined ? { overlayClassName } : {})}
                 />
