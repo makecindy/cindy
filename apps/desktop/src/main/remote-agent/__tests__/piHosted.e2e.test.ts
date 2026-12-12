@@ -1,10 +1,3 @@
-/**
- * 远程 Agent × 真实 Pi 端到端：
- *   控制端(任务、项目文件) ⇄ 被控端运行服务 ⇄ 真 Pi 二进制(cwd = 影子目录) ⇄ 假模型网关
- * 模型按脚本依次调用 bash / write / read / edit / grep / ls / find，断言每一步都落在控制端的
- * 项目目录里(影子目录里没有项目文件)，提示里的工作目录是控制端的真实路径。
- * 依赖 apps/pi-bin/<platform>/pi；缺失时跳过。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -192,7 +185,6 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
 
     const last = requests.at(-1)!;
     const [bash, write, read, edit, grep, ls, find] = last.results;
-    // 命令在控制端的项目目录执行，看得到控制端的文件。
     expect(bash).not.toContain(project);
     expect(bash).toContain(hostRoot);
     expect(bash).toContain('hello.txt');
@@ -204,22 +196,18 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     expect(grep).toContain('needle = 42');
     expect(ls).toContain('needle.ts');
     expect(find).toContain('needle.ts');
-    // 影子目录里只有项目说明；Agent 写的文件不在那里。
     const hostFiles = fs.readdirSync(hostRoot, { recursive: true }).map(String);
     expect(hostFiles.some((file) => file.endsWith('made-by-pi.txt'))).toBe(false);
     expect(hostFiles.some((file) => file.endsWith('AGENTS.md'))).toBe(true);
-    // 模型看到的是控制端的真实目录与项目说明。
     expect(requests[0].system).not.toContain(project);
     expect(requests[0].system).toContain('# Workspace');
     expect(requests[0].system).toContain(hostRoot);
     expect(requests[0].system).toContain('AGENTS.md');
     expect(requests[0].system).toContain('Always be precise.');
-    // 工具清单与本机任务一致(读写编辑也有提示片段)。
     expect(requests[0].system).toMatch(/- read: /);
     expect(requests[0].system).toMatch(/- edit: /);
     expect(requests[0].system).toMatch(/- write: /);
     expect(requests[0].toolNames).toEqual(expect.arrayContaining(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']));
-    // 写入前本机抓取了改前内容。
     expect(captured).toContain(path.join(project, 'made-by-pi.txt'));
     expect(events.some((event) => event.type === 'tool_use')).toBe(true);
 
@@ -227,7 +215,6 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     host.dispose();
   });
 
-  // 同一台电脑上 Pi 的会话文件落在工作目录的上级目录下，对方会改写接回用的路径：这样的任务不让出。
   it('keeps a Pi task whose session path the provider would rewrite, and still releases tasks without history', { timeout: 300_000 }, async () => {
     steps = [];
     const agent = new PiAgent(piDeps(path.join(root, 'pi-home-pool')));
@@ -242,7 +229,6 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     });
   });
 
-  // 工作目录与 Pi 的会话文件不共用上级目录(macOS 的 /tmp 与 /private/var 是两条路径)：让出后接回同一个会话。
   it.runIf(process.platform === 'darwin')('releases an idle task under slot pressure and resumes the same Pi session', { timeout: 300_000 }, async () => {
     steps = [];
     const projectDir = fs.mkdtempSync('/tmp/cindy-pool-pi-');
@@ -313,7 +299,6 @@ describe.skipIf(!available)('remote agent with a real Pi', () => {
     expect(asked.map((item) => item.command)).toEqual(['touch approved.txt', `rm -rf ${victim}`, 'touch denied.txt']);
     expect(asked.every((item) => item.toolName === 'bash')).toBe(true);
     expect(fs.existsSync(path.join(project, 'approved.txt'))).toBe(true);
-    // 用户在本机允许了高危命令，执行器据此放行。
     expect(fs.existsSync(victim)).toBe(false);
     expect(fs.existsSync(path.join(project, 'denied.txt'))).toBe(false);
     const results = requests.at(-1)!.results;

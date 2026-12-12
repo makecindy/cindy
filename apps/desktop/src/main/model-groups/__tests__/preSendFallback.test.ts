@@ -110,6 +110,7 @@ describe('smart routing pre-send fallback', () => {
 
     const result = await runModelGroupBeforeSend(
       {
+        commitRoutePick: () => {},
         readSession: async () => ({
           source: 'plugin',
           agentKind: 'cc',
@@ -166,6 +167,7 @@ describe('smart routing pre-send fallback', () => {
       const applySameEngineRoute = vi.fn(async () => routeOutcome);
 
       const result = await runModelGroupBeforeSend({
+        commitRoutePick: () => {},
         readSession: async () => ({ ...current, source: 'plugin' }),
         evaluateTurnRouting,
         applySameEngineRoute,
@@ -181,6 +183,7 @@ describe('smart routing pre-send fallback', () => {
   it('returns immediately for an unbound local task when the remote directory is offline', async () => {
     const locations = vi.fn(() => new Promise<never>(() => {}));
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['pi'],
@@ -230,6 +233,7 @@ describe('smart routing pre-send fallback', () => {
 
     let remoteReads = 0;
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['claude-code', 'codex', 'pi'],
@@ -299,14 +303,6 @@ describe('smart routing pre-send fallback', () => {
     expect(secondDecision.action).toBe('switch');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：runModelGroupBeforeSend + evaluateModelGroupBeforeSend；
-  //   无会话级绑定的离线 ACP 会话在传入 fallbackSelection + forceCurrentUnavailable 时自动切到在线候选并落盘绑定，
-  //   但已显式解除智能路由托管（detached）的会话保持原状不被强切。
-  // - Bug／规则依据：2026-12-06 绑定离线插件引擎会话的自动化配了 modelGroup 却因无会话绑定直接报 target device offline。
-  // - 现有覆盖缺口：此前只覆盖已绑定会话或 bot profile override，未覆盖非 bot 绑定自动化传入 fallbackSelection 与 detached 尊重。
-  // - 最小失败输入：unbound ACP 会话（offline-device）+ fallbackSelection=route-expert + forceCurrentUnavailable=true，对比 detached=true。
-  // - tier：unit。
   it.each(['desktop', 'bot'])('recovers an unbound %s ACP session without overriding a live scheduled selection or a detached task', async (source) => {
     const offlineAcp: ModelGroupCandidate = {
       agentKind: 'acp',
@@ -338,6 +334,7 @@ describe('smart routing pre-send fallback', () => {
     const runRecovery = (scheduledModelBaseline: string, forceCurrentUnavailable = true, fallbackId = route.id) =>
       runModelGroupBeforeSend(
         {
+          commitRoutePick: () => {},
           readSession: async () => ({
             source,
             agentKind: 'acp',
@@ -374,12 +371,10 @@ describe('smart routing pre-send fallback', () => {
         },
       );
 
-    // Detached session must not be overridden by schedule fallbackSelection.
     bindingsState.detached = true;
     await expect(runRecovery(priorBaseline)).resolves.toEqual({ switched: false });
     expect(performCrossSwitch).not.toHaveBeenCalled();
 
-    // Unbound non-detached session recovers onto the online candidate and binds the route.
     bindingsState.detached = false;
     await expect(runRecovery(priorBaseline, false)).resolves.toEqual({ switched: false });
     await expect(runRecovery(JSON.stringify({ ...baseline, pendingBotProfileVersion: 5 })))

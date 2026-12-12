@@ -19,8 +19,6 @@ type CatalogWork = CatalogFlags & { touchedCapabilities: boolean; running?: Cata
 
 const emptyCatalogWork = (): CatalogWork => ({ catalog: false, observed: false, groups: false, reconnectGroups: false, touchedCapabilities: false });
 
-/** Provider pushes are invalidations, not an instruction to start four more
- * parallel RPCs. Reuse peer recovery's serialized rerun and cancellation rules. */
 export function createDeviceCatalogRefresh(options: {
   readProviders(deviceId: string): Promise<DeviceProvidersPayload>;
   readCapabilities(deviceId: string, agent: 'claude-code' | 'codex' | 'pi'): Promise<unknown>;
@@ -66,8 +64,6 @@ export function createDeviceCatalogRefresh(options: {
       if (!work.catalog && !work.running) devices.delete(id);
       return { retry: false };
     }
-    // Keep the invalidation pending without putting requests on an unreadable
-    // link. Reuse the scheduler's backoff and cancellation, including dispose.
     if (options.canRead?.(id) === false) return { retry: true };
     work.catalog = work.observed = work.groups = work.reconnectGroups = false;
     work.running = { catalog, observed, groups, reconnectGroups };
@@ -93,8 +89,6 @@ export function createDeviceCatalogRefresh(options: {
       }),
     ]);
     if (devices.get(id) === work) work.running = undefined;
-    // A gate may close while a cache read waits for an older in-flight read.
-    // Retain that invalidation too; ordinary read errors keep existing policy.
     const retry = !disposed && devices.get(id) === work && options.canRead?.(id) === false;
     if (retry) {
       work.catalog ||= catalog;
@@ -136,8 +130,6 @@ export function createDeviceCatalogRefresh(options: {
       if (kind !== 'groups') work.touchedCapabilities = true;
       devices.set(id, work);
       if (queued.has(id)) return;
-      // Separate socket callbacks from the same burst need a bounded batching
-      // window, not just a microtask. Further notifications never extend it.
       queued.set(id, setTimeout(() => {
         queued.delete(id);
         if (disposed) return;
@@ -167,8 +159,6 @@ export function createDeviceCatalogRefresh(options: {
       markHostModelGroupsStale(id);
       if (resumeCatalog || resumeObserved || resumeGroups || resumeReconnectGroups) {
         devices.set(id, {
-          // Resumed work after disconnect must re-check active consumers at wake/run
-          // time instead of forcing unconditional catalog reads after leaving the screen.
           catalog: false,
           observed: resumeCatalog || resumeObserved,
           groups: resumeGroups,

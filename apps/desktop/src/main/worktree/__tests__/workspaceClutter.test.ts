@@ -1,8 +1,3 @@
-/**
- * Test value: verifies zero-token workspace clutter tier boundaries (L0/L1/L2) and
- * readWorkspaceClutterSummary aggregation (branch prefixes, active worktree protection,
- * failed recycle records). Tier: unit; no real Git processes or DB access.
- */
 import { describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';

@@ -61,6 +61,32 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it.each(['file', 'inline'])('commits an admitted history-writer rewind through the %s worker', async (worker) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-rewind-'));
+    const transport = new WorkerThreadTransport({
+      ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+      betterSqliteModulePath: require.resolve('better-sqlite3'),
+    });
+    try {
+      await transport.send('exec', { sql: `CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, user_send_at INTEGER,
+        updated_at INTEGER, context_tokens INTEGER, context_window INTEGER, codex_plan_json TEXT, list_preview TEXT, list_preview_role TEXT)` });
+      await transport.send('exec', { sql: `CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER)` });
+      await transport.send('exec', { sql: "INSERT INTO sessions (id) VALUES ('s')" });
+      await transport.send('exec', { sql: `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        VALUES ('q', 'q', 's', 'user', '"question"', 1), ('a', 'a', 's', 'assistant', '"answer"', 2)` });
+      const call = { name: 'rewind.commit', args: { sessionId: 's', targetMessageId: 'q', targetClientId: 'q', targetCreatedAt: 1,
+        expectedClearedAt: null, requireHistoryWriter: true, now: 10 } };
+      await expect(transport.send('tx', call)).rejects.toThrow('History writer is unavailable');
+      await expect(transport.send('tx', call, undefined, () => {})).resolves.toEqual(['q', 'a']);
+      await expect(transport.send('query', { sql: 'SELECT id FROM messages WHERE rewind_at = 10 ORDER BY id' }))
+        .resolves.toEqual([{ id: 'a' }, { id: 'q' }]);
+    } finally {
+      await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('round-trips RPC messages', async () => {
     const transport = new WorkerThreadTransport({ useInlineWorker: true });
     try {
@@ -133,9 +159,6 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
-  // Standard: a label write could still commit if its plugin was stopped while
-  // the worker was busy. One in-flight read and one queued write exercise the
-  // real admission queue and check the resulting database contents.
   it('rejects a revoked queued write before posting it to the worker', async () => {
     const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
     try {
@@ -161,9 +184,6 @@ describe('WorkerThreadTransport', () => {
       useInlineWorker: true,
       maxInFlightRpcs: 1,
       maxQueuedRpcs: 1,
-      // Leave enough startup/scheduling headroom for Windows worker threads;
-      // the assertion below still verifies that queue wait consumes the
-      // request's total budget.
       rpcTimeoutMs: 500,
     });
     const diagnostics: unknown[] = [];
@@ -181,8 +201,6 @@ describe('WorkerThreadTransport', () => {
         message: expect.stringMatching(/RPC timeout: op="sleep" id=\d+/),
       });
       expect(Date.now() - startedAt).toBeLessThan(700);
-      // #12828: an already-posted, late response used to lose its timing
-      // when this same budget check removed the pending request.
       const id = Number((failure as Error).message.match(/id=(\d+)/)?.[1]);
       expect(diagnostics).toContainEqual(expect.objectContaining({
         event: 'rpc.timeout', id, queueMs: expect.any(Number), workerTiming: 'unknown',

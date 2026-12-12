@@ -1,11 +1,3 @@
-/**
- * scheduler/pause.ts — schedule_pause tool
- *
- * caller-ownership 豁免：与 schedule_delete 同理（见 delete.ts 头注释）——agent
- * 在任务 run 内 pause 自己所属的 schedule 时，豁免发起方这轮 run 不被 abort，
- * 让它自然跑完。pause 后 schedule / run 行都还在，run 正常落终态，无遗留问题。
- */
-
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';

@@ -5,7 +5,6 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
 import { normalizeBotWelcomeContext, type BotWelcomeContext } from '../../../shared/botWelcomeContext';
 
-/** Read already-loaded local metadata only: no ensure(), IPC, history, or model calls. */
 export function readCachedBotWelcomeContext(now = Date.now()): BotWelcomeContext | undefined {
   const owner = getDataOwnerGeneration();
   const cutoff = now - 30 * 24 * 60 * 60 * 1000;
@@ -36,7 +35,6 @@ export function readCachedBotWelcomeContext(now = Date.now()): BotWelcomeContext
     });
     return isDataOwnerGenerationCurrent(owner) ? context : undefined;
   } catch {
-    // Optional personalization must not prevent creation if a cache is unavailable.
     return undefined;
   }
 }

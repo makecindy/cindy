@@ -42,8 +42,6 @@ describe('parseRecipes', () => {
     expect(() => parseRecipes({ a: bad })).toThrow();
   });
 
-  // #6822: the production parser must reject result checks that can verify an
-  // absent result. Existing shape tests did not cover expectation semantics (unit).
   it.each([{ minCount: 0 }, {}])('rejects a vacuous result expectation: %j', (expectation) => {
     expect(() => parseRecipes({ a: JSON.stringify({ id: 'empty-check',
       steps: [{ action: 'evaluate', fn: '() => undefined', expect: expectation }] }) })).toThrow(/expect/);
@@ -75,8 +73,8 @@ describe('mergeRecipes (L1 builtin + L2 user)', () => {
       ['b', recipe('b')],
     ]);
     const user = new Map([
-      ['b', recipe('b')], // overrides builtin
-      ['c', recipe('c')], // new user-only
+      ['b', recipe('b')],
+      ['c', recipe('c')],
     ]);
     const merged = mergeRecipes(builtin, user);
     expect(merged.get('a')?.provenance).toBe('builtin');

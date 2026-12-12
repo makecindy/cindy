@@ -6,8 +6,6 @@ import { shouldArmComposerVoiceHold } from '@/session/composerVoiceHold';
 import type { MobileVoiceState } from '@/session/mobileVoiceInput';
 import * as shortcutIntent from '@/shortcuts/shortcutIntent';
 
-// Execute the production page callbacks, as in composerAudioCleanup.test.ts,
-// without mounting the pages' unrelated remote services and native controls.
 function readCallbacks(page: string) {
   const source = ts.createSourceFile(page,
     readFileSync(resolve(process.cwd(), 'app/sessions', page), 'utf8'),
@@ -78,7 +76,6 @@ function deferred<T = void>() {
 }
 
 async function settleCallbacks() {
-  // startVoiceRecording -> catch -> finally, without introducing a timer.
   for (let i = 0; i < 5; i += 1) await Promise.resolve();
 }
 
@@ -256,7 +253,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page
     const run = setup();
     run.press();
     if (reject) run.startup().reject(new Error('permission/startup failed'));
-    else run.startup().resolve(); // permission cancelled or unavailable
+    else run.startup().resolve();
     await settleCallbacks();
     expect(run.view()).toEqual({ expanded: false, counting: false, pending: false });
   });
@@ -283,7 +280,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page
     expect(run.playHaptic.mock.calls).toEqual([['commit']]);
     expect(run.view()).toEqual({ expanded: true, counting: true, pending: false });
     run.state('idle');
-    run.startupSeq.current += 1; // task/device switch invalidates the old controller
+    run.startupSeq.current += 1;
     run.nextStartup();
     run.press();
     for (const state of ['done', 'error', 'listening'] as const) run.controllerState(state);

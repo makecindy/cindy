@@ -12,8 +12,6 @@ const command = (value: unknown): string | undefined => {
 const hasShell = (args: Record<string, unknown>) =>
   args.executionMode === 'script' || !!(command(args.scriptConfig) || command(args.preRunHook));
 
-/** Adds a plugin caller condition around the frozen gateway. All schedule reads
- * and writes still use the shared registered handlers and command constraints. */
 export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPorts): PluginHostToolPorts {
   let caller: Extract<HostToolCaller, { kind: 'plugin' }>;
   const noNode = () => {
@@ -39,8 +37,6 @@ export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPor
       if (remote && !group) throw new Error('UNSUPPORTED_CAPABILITY');
       const data = record(remote ? group!.data : payload.data);
       if (!data || data.id !== args.id) throw new Error('UNSUPPORTED_CAPABILITY');
-      // schedule_get adds display-only metadata and qualifies remote task IDs;
-      // the existing engine precondition compares the persisted definition.
       const { webhookStatus: _status, ...schedule } = data;
       if (remote) for (const key of ['targetSessionId', 'sessionId']) {
         const value = schedule[key], prefix = `${args.device}::`;
@@ -58,8 +54,6 @@ export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPor
     if (!noNode()) return;
     assertCurrent();
     if (isDirectShellMutation) throw new Error('UNSUPPORTED_CAPABILITY');
-    // Any update can reactivate an expired schedule (e.g. recurring: true).
-    // Inspect the stored definition through the existing shared read handler.
     const schedule = await readSchedule(args, assertCurrent);
     assertCurrent();
     if (hasShell(schedule)) throw new Error('UNSUPPORTED_CAPABILITY');

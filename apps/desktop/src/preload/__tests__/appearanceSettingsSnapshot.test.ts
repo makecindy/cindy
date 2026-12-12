@@ -59,7 +59,7 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
 
     expect(bridge.getSync()).toEqual(DEFAULT_APPEARANCE_SETTINGS);
     const changed = { ...DEFAULT_APPEARANCE_SETTINGS, terminalFamily: 'Menlo', terminalSize: 18 };
-    emit(changed); // No renderer subscription exists yet.
+    emit(changed);
     expect(bridge.getSync()).toEqual(changed);
 
     const callback = vi.fn((settings: AppearanceSettings) => {
@@ -78,7 +78,7 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
     expect(mocks.invoke).not.toHaveBeenCalled();
 
     unsubscribe();
-    bridge.onChanged.__reset?.(); // HMR may dispose every renderer listener.
+    bridge.onChanged.__reset?.();
     emit({ ...next, terminalSize: 13 });
     expect(callback).toHaveBeenCalledOnce();
     expect(bridge.getSync()?.terminalSize).toBe(13);
@@ -90,9 +90,6 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
         'ensureWallpaperImage', 'ensureWallpaperVideo', 'getSync', 'loadPluginFont', 'onChanged',
         'onWallpaperDownloadProgress',
       ]);
-      // Plugin picker regression: a parallel profile without a migration-complete marker needs
-      // Main's owner lease to publish the catalog (localCatalogSnapshot shared-profile cases).
-      // Exercise the real exposed sidebar IPC methods, not a hand-written renderer stub. Tier: unit.
       const claim = { dataOwnerId: 'owner-a', ownerGeneration: 7, canWriteOwnerScoped: true,
         claimed: true, claimedByOtherOwner: false, canInitialize: false, profileOrigin: 'existing' };
       mocks.sendSync.mockReturnValueOnce(claim);
@@ -110,8 +107,6 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
         'onChanged', 'onWallpaperDownloadProgress', 'onWallpaperPlaylistChanged', 'removeWallpaper',
         'reset', 'resetFields', 'selectTheme', 'setPatch', 'wallpaperPlaylist',
       ]);
-      // Full themes add only trusted app-content mutations; sidebar above stays
-      // read-only. Exercise the real preload routing, not a handwritten bridge.
       await exposed.appearanceSettings.wallpaperPlaylist({ type: 'next' });
       expect(mocks.invoke).toHaveBeenLastCalledWith('appearance-settings:wallpaper-playlist', { type: 'next' });
       const changedPlaylist = vi.fn();

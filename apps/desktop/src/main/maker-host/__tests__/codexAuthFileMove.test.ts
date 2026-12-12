@@ -7,9 +7,6 @@ const { execFileMock } = vi.hoisted(() => ({ execFileMock: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile: execFileMock }));
 import { moveCodexAuthFile } from '../codex-auth-file-move';
 
-// Unit tier, CI #10588: the real move integration cannot deterministically stop
-// PowerShell before/after File.Move. Drive that process boundary here, retaining
-// real isolated filesystem state and asserting publication/no-overwrite results.
 let root: string;
 let source: string;
 let destination: string;
@@ -43,9 +40,6 @@ afterEach(async () => {
 });
 
 describe('moveCodexAuthFile interrupted publication', () => {
-  // CI run 46378930357 exhausted both 15s attempts. Existing immediate-child
-  // fixtures cannot catch an equally short retry budget. Unit tier: virtual
-  // child deadlines, real isolated files; no actual 20s wait or real credentials.
   it('publishes when the verified retry needs longer than the first startup budget', async () => {
     vi.useFakeTimers();
     child(async () => {
@@ -117,10 +111,6 @@ describe('moveCodexAuthFile interrupted publication', () => {
     expect(execFileMock).toHaveBeenCalledTimes(1);
   });
 
-  // Credential storage contract: publication consumes the link itself, not its
-  // referent. Ordinary-file fixtures cannot distinguish two links to one file.
-  // Model both stat APIs so this unit regression also runs without Windows
-  // symlink privileges; real File.Move/symlink behavior has an integration tier.
   it.each([true, false])(
     'accepts a lost symlink move acknowledgement only for the original link (same link: %s)',
     async (sameLink) => {
@@ -144,7 +134,6 @@ describe('moveCodexAuthFile interrupted publication', () => {
       }) as typeof fs.stat);
       child(async () => {
         links.delete(source);
-        // Both links resolve to exactly the same file, but only one is ours.
         links.set(destination, sameLink ? originalLink : originalLink + 1n);
         throw timeout();
       });

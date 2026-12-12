@@ -7,7 +7,6 @@ import type { ManagementExecution } from './management.js';
 import { CLOUD_IM_SETTINGS_CALLS } from '../../shared/cloudImSettings.js';
 import { CLOUD_STORAGE_USAGE_CALLS } from '../../shared/cloudStorageUsage.js';
 
-// A closed, compiled service adapter. None of these names is accepted from the web.
 const channels = new Set([
   'telegramBot:get-status',
   'telegramBot:set-config',
@@ -55,14 +54,12 @@ const channels = new Set([
   'maker:provider:oauth:login',
   'maker:provider:oauth:logout',
   'cloud:provider:key-replace',
-  // Model management of the cloud providers page (cloud:provider-settings:v1).
   'maker:model-disable:set',
   'maker:provider:order:set',
   'maker:provider:presentation:set',
   'maker:provider:remote-access:set',
   'maker:provider:models-refresh',
   'maker:provider:models-rediscover',
-  // Cloud provider settings: the model panel and instance CLI detection.
   'maker:model-context-limit:get',
   'maker:model-context-limit:set',
   'maker:model-context-limit:reset',
@@ -73,7 +70,6 @@ const channels = new Set([
   'maker:model-image-input:get',
   'maker:model-image-input:set',
   'maker:provider:local-cli-scan',
-  // Cloud provider setup: the local add-provider wizard and connection form.
   'maker:provider:models-fetch',
   'maker:provider:test-connection',
   'maker:provider:detect',
@@ -82,22 +78,17 @@ const channels = new Set([
   'maker:usage:codex-rate-limit-reset',
   'maker:auth:trigger-login',
   'maker:xai-oauth:login',
-  // Called with the Cindy AI key name only (disconnect on the providers page).
   'safe-storage-remove',
-  // The cloud IM settings page (cloud:im-settings:v1): settings only, no binding flows.
   ...CLOUD_IM_SETTINGS_CALLS,
-  // Read-only storage totals of the cloud storage page (cloud:storage-usage:v1).
   ...CLOUD_STORAGE_USAGE_CALLS,
 ]);
 const registered = new Map<string, IpcHandler>();
-/** Every desktop captures only the compiled allowlist for authorized same-account remote settings. */
 function capture(channel: string, handler: IpcHandler): void {
   if (channels.has(channel)) registered.set(channel, handler);
 }
 const events = new WeakMap<object, ManagementExecution>();
 const context = new AsyncLocalStorage<ManagementExecution>();
 
-/** Capture the same business handler, preserving its existing mutation queue. */
 export function cloudManagementProviderRegistry(native: IpcHandlerRegistry): IpcHandlerRegistry {
   return {
     handle(channel, handler) {
@@ -106,7 +97,6 @@ export function cloudManagementProviderRegistry(native: IpcHandlerRegistry): Ipc
     },
   };
 }
-/** In client mode the native renderer handler is already installed by the Host proxy. */
 export function registerBuiltinApiKeyCall(
   native: IpcHandlerRegistry,
   channel: 'builtin-api-key-has' | 'builtin-api-key-store' | 'builtin-api-key-remove',
@@ -134,7 +124,6 @@ export function registerBuiltinApiKeyCall(
   });
 }
 
-/** IM package handlers are domain functions, before the Electron sender adapter. */
 export function registerCloudImCall(channel: string, handler: (payload: unknown) => unknown): void {
   capture(channel, (_event, payload) => handler(payload));
 }
@@ -142,7 +131,6 @@ export function hasCloudManagementCall(channel: string): boolean {
   return registered.has(channel);
 }
 
-/** A browser cannot manufacture this identity; it never crosses IPC or a wire. */
 export function isCloudManagementInvocation(event: unknown): boolean {
   if (!event || typeof event !== 'object') return false;
   const execution = events.get(event);
@@ -159,7 +147,6 @@ export async function callCloudManagement(
   channel: string,
   args: unknown[],
   execution: ManagementExecution,
-  /** Handlers that key a cancellable operation by its sender get a private, inert one. */
   { sender = false }: { sender?: boolean } = {},
 ): Promise<unknown> {
   execution.assertCurrent();
@@ -187,7 +174,6 @@ export async function callCloudManagement(
   }
 }
 
-/** Internal service registration; never registers an Electron IPC channel. */
 export function registerPrivateCloudManagementCall(channel: string, handler: IpcHandler): void {
   if (!channels.has(channel)) throw new Error('MANAGEMENT_CHANNEL_INVALID');
   capture(channel, handler);
@@ -201,7 +187,6 @@ export function runCloudManagementExecution<T>(
   return context.run(execution, run);
 }
 
-/** Capture an event-free service; only the compiled names above are reachable. */
 export function registerCloudDomainCall(
   channel: string,
   handler: (...args: unknown[]) => unknown,

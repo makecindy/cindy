@@ -1,4 +1,3 @@
-/** Official CLI login/control APIs only. No Claude credential access. */
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -21,7 +20,6 @@ import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { AccountServiceUnreachableError, isAccountServiceUnreachable } from './accountServiceError.js';
 
-/** Preserve the old adapter's owner/revocation checks; do not adopt ~/.codex on upgrade. */
 export async function readLegacyCodexAccount(): Promise<AuthState> {
   const { desktopCodexAuthAdapter } = await import('../maker-host/auth-adapters.js');
   return desktopCodexAuthAdapter.readAccountPresentationState();
@@ -42,14 +40,9 @@ export async function loginLegacyCodexAccount(signal: AbortSignal): Promise<void
   }
 }
 
-/** Imported connections keep their original revocation checks and native login lifecycle. */
 export async function readLegacyCodexProviderAccount(providerId: string, directory: string) {
   const { codexAccountState } = await import('../maker-host/codex-account-auth.desktop.js');
   const state = codexAccountState(providerId);
-  // Right after a restart the connection may not be in the provider catalog yet (custom providers
-  // load once the database is ready). That says nothing about the login: report a failed read, so
-  // the snapshot retries within seconds instead of caching "requires login" and failing the
-  // interrupted task's automatic resume (2026-11-18).
   if (state.errorReason === 'provider_unavailable') throw new Error('Codex connection is not loaded');
   return state.authenticated ? readNativeAccount('openai', directory) : state;
 }
@@ -68,7 +61,6 @@ export async function loginLegacyCodexProviderAccount(providerId: string, signal
   }
 }
 
-// Only used to classify; the CLI's own wording never leaves this module.
 const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|tls|certificate|proxy|offline/i;
 
 function codexRequestError(error: unknown): Error {
@@ -98,16 +90,11 @@ function codexProfileEnv(directory: string): Record<string, string> {
 
 export type NativeAccountState = AuthState & {
   plan?: string; planTier?: string; planDisplayName?: string; planType?: string; loginExpiresAt?: string;
-  /**
-   * Claude: tasks run on a long-lived token. Identity, plan and `loginExpiresAt` then come from the
-   * ordinary login kept beside it; `storedLogin` says whether that login is still signed in.
-   */
   longLivedToken?: { source: ClaudeLongLivedTokenSource; storedLogin?: boolean; version?: string };
 };
 
 const claudeConfigDir = (directory: string) => directory === path.join(homedir(), '.claude') ? undefined : directory;
 
-/** Run the official `claude setup-token` for this account and keep its token in the account directory. */
 export async function createNativeLongLivedToken(directory: string, signal: AbortSignal): Promise<void> {
   const result = await runClaudeCliLongLivedToken(signal, claudeConfigDir(directory));
   if (!result.ok) throw new Error(result.reason);
@@ -149,7 +136,6 @@ export async function readNativeAccount(
   return parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
 }
 
-/** Verify the current CLI identity without fetching quota or opening a browser. */
 export async function readExistingLogin(provider: SubscriptionProvider, directory: string) {
   const auth = await readNativeAccount(provider, directory, { force: true });
   const identity = auth.identity?.trim();
@@ -176,15 +162,12 @@ function parseNativeCodexAccount(value: unknown): AuthState & { plan?: string; p
     plan: result.account?.planType,
     planType: result.account?.planType,
     authSource: 'oauth',
-    // The CLI can hide an existing ChatGPT login when its active provider owns
-    // authentication. Repeating login cannot make that provider expose the account.
     ...(result.account === null && result.requiresOpenaiAuth === false
       ? { errorReason: 'codex_provider_managed_auth' }
       : {}),
   };
 }
 
-/** The initial identity and quota can share startup while the selected credential stays current. */
 export async function readNativeCodexAccountAndRateLimits(
   directory: string,
   assertCurrent: () => void | Promise<void>,
@@ -231,18 +214,11 @@ export async function readNativeAccountUsage(provider: SubscriptionProvider, dir
     codexUsage: providerGroupCodexUsageFromReads(null, rateLimits, Date.now()),
     codexCredits: codexCredits(rateLimits),
     codexResetCreditExpiries: codexResetCreditExpiries(rateLimits),
-    // Legacy auth adapters expose identity but no plan. Preserve metadata from
-    // this same profile's quota response before the scheduler sanitizes it.
     codexPlan: typeof rateLimits?.rateLimits?.planType === 'string'
       ? rateLimits.rateLimits.planType.trim() || undefined : undefined,
   };
 }
 
-/**
- * 「快作废的先用」要知道这个账号攒着几张会过期的重置卡、各自何时过期(2026-12-06 用户裁决)。
- * 只留可用的、重置普通 Codex 额度的卡的过期时刻(毫秒，升序)；不留卡 ID 等能兑换的信息。
- * 不会过期的卡不算作快作废的额度。
- */
 function codexResetCreditExpiries(raw: unknown): number[] {
   const credits = (raw as { rateLimitResetCredits?: { credits?: unknown } } | null)?.rateLimitResetCredits?.credits;
   if (!Array.isArray(credits)) return [];
@@ -254,7 +230,6 @@ function codexResetCreditExpiries(raw: unknown): number[] {
   }).sort((a, b) => a - b);
 }
 
-/** Settings shows the balance line of the provider usage card; scheduling ignores it. */
 function codexCredits(raw: unknown) {
   const credits = (raw as { rateLimits?: { credits?: unknown } } | null)?.rateLimits?.credits;
   if (!credits || typeof credits !== 'object') return null;
@@ -270,7 +245,6 @@ function codexCredits(raw: unknown) {
 
 const codexRefreshes = new Map<string, Promise<unknown>>();
 
-/** Codex's existing external-auth bridge. Never used for Claude or returned through IPC. */
 export async function readNativeCodexTokens(directory: string, refresh = false) {
   if (refresh) {
     let pending = codexRefreshes.get(directory);
@@ -289,7 +263,6 @@ export async function readNativeCodexTokens(directory: string, refresh = false) 
   return { ...tokens, accessToken: tokens.accessToken, chatgptAccountId: tokens.chatgptAccountId };
 }
 
-/** WHAM can read usage without a workspace header; the external-auth bridge requires one. */
 export function readCodexWebTokens(directory: string) {
   return readCodexTokenFile(directory, true);
 }
@@ -336,7 +309,6 @@ async function readCodexTokenFile(directory: string, webUsage: boolean) {
   }
 }
 
-/** Short-lived app-server control connection: no thread or model request is made. */
 export function codexAccountRpc(
   directory: string,
   method: string,
@@ -357,10 +329,6 @@ class CodexAccountConnectionClosedError extends Error {
   }
 }
 
-/**
- * Only strictly read-only control RPCs may retry once after an unexpected app-server
- * exit. Mutating calls (token refresh, reset-credit consume) must never retry.
- */
 function isReadOnlyCodexAccountRpc(
   requests: ReadonlyArray<{ method: string; params: unknown }>,
 ): boolean {
@@ -388,7 +356,6 @@ function runCodexAccountRpcOnce(
 ): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
     const args = ['app-server'];
-    // Quota reads need no plugin catalogs, including when paired with an identity check.
     if (requests.some(request => request.method === 'account/rateLimits/read'))
       args.push('--disable', 'plugins', '--disable', 'remote_plugin');
     const child = spawn(binary, args, {
@@ -397,7 +364,6 @@ function runCodexAccountRpcOnce(
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     });
-    // Codex's own model-manager log identifies each probe by process id.
     if (refreshId) desktopMakerLogger.debug('Codex model/list probe started', { refreshId, pid: child.pid, attempt });
     let settled = false;
     let buffer = '';
@@ -411,7 +377,6 @@ function runCodexAccountRpcOnce(
       if (error) reject(error);
       else resolve(results);
     };
-    // A stalled read is almost always the CLI waiting on its account service (startup refreshes).
     const startTimeout = () => setTimeout(
       () => finish(new AccountServiceUnreachableError('Codex account read timed out')), 15_000);
     let timer = startTimeout();
@@ -422,13 +387,10 @@ function runCodexAccountRpcOnce(
         request.checkPrevious?.(results.at(-1));
         if (canDispatch) {
           const allowed = canDispatch();
-          // Existing synchronous proofs and the write must stay in the same synchronous segment.
           if (!(typeof allowed === 'boolean' ? allowed : await allowed))
             return finish(new Error('Codex account changed before dispatch'));
         }
-        // An asynchronous credential/source check can outlive this control connection.
         if (!settled) {
-          // Check the file again synchronously after an asynchronous owner/source check.
           checkCredential?.();
           expectedId = results.length + 2;
           send({ id: expectedId, method: request.method, params: request.params });
@@ -479,8 +441,6 @@ function runCodexAccountRpcOnce(
         expectedId = undefined;
         if (message.id === 1) {
           send({ method: 'initialized', params: {} });
-          // Startup may await configuration/auth refresh. A reset must still use
-          // the exact credential observed before spawning this control connection.
           void dispatch();
         } else {
           results.push(message.result);
@@ -589,8 +549,6 @@ export async function loginNativeAccount(
   try {
     state = await readNativeAccount(provider, directory);
   } catch (error) {
-    // The CLI finished its browser login; only this follow-up read could not reach the service.
-    // The caller confirms the sign-in itself and reports the connection problem if it persists.
     if (isAccountServiceUnreachable(error)) return;
     throw error;
   }

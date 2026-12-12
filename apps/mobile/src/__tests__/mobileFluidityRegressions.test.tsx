@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：
- *   1. `DeviceLinkActionsContext` / `useDeviceLinkActions()`：高频 presence / status 更新不触发纯操作消费者重渲染；
- *   2. `toMobileAskQuestionContextMessages()`：流式刷新期间已不变的历史消息（含 tool_result JSON）复用同一 WeakMap 描述符对象；
- *   3. `HighlightedCodeText`：父组件重渲染但代码属性不变时不重渲染可选中文字；
- *   4. `mobileDrawerSpring`：抽屉物理弹簧保持临界阻尼、零过冲（符合 DESIGN.md §14.4）。
- * - Bug／规则依据：移动端流畅度专项（消除 32ms 流式与 11 设备在线态抖动导致的重渲染风暴；DESIGN.md §14.4）。
- * - 现有覆盖缺口：相邻单测仅验证功能结果，不检验流式与多设备抖动下的引用稳定性与重渲染隔离。
- * - 最小失败输入：更新 `DeviceLinkContext` 的 `presenceVersion`、追加流式尾消息重跑 `toMobileAskQuestionContextMessages`、父组件无变更重渲染 `HighlightedCodeText`。
- * - tier：unit（jsdom，纯进程内，零真实等待，实测 <1s）。
- */
 import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +23,10 @@ vi.mock('@/session/MarkdownSelectableText', () => ({
 }));
 
 vi.mock('lucide-react-native', () => ({ ArrowUpRight: () => null, Check: () => null }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
+}));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return {
@@ -51,9 +42,13 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 }));
 
 import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from '@/device-link/deviceLinkActions';
+import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { toMobileAskQuestionContextMessages } from '@/session/AskUserHistoryCard';
 import { HighlightedCodeText } from '@/session/HighlightedCodeText';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { useSessionProviderGroup } from '@/session/useSessionProviderGroup';
+import { useRosterActivities, useTeammateStatus } from '@/session/useTeammateStatus';
 import { mobileDrawerSpring } from '@/theme/tokens';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -62,6 +57,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  remoteSessionStore.clear();
   selectableTextSpy.mockClear();
   container = document.createElement('div');
   root = createRoot(container);
@@ -69,6 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  remoteSessionStore.clear();
 });
 
 describe('mobile fluidity regressions', () => {
@@ -179,5 +176,148 @@ describe('mobile fluidity regressions', () => {
     expect(mobileDrawerSpring.overshootClamping).toBe(true);
     const criticalDamping = 2 * Math.sqrt(mobileDrawerSpring.stiffness * mobileDrawerSpring.mass);
     expect(mobileDrawerSpring.damping).toBeGreaterThanOrEqual(criticalDamping);
+  });
+
+  it('keeps migrated action-only hooks idle during outer provider churn without touching useDeviceLink', async () => {
+    let hookRenders = 0;
+    const invoke = vi.fn(async () => null);
+    const stableActions = { invoke } as unknown as DeviceLinkActionsValue;
+
+    function ProviderGroupConsumer() {
+      hookRenders += 1;
+      useSessionProviderGroup({ enabled: false, hostDeviceId: 'dev-1', sessionId: 's-1', routeKey: 'r-1' });
+      return createElement('span', { 'data-renders': String(hookRenders) });
+    }
+
+    const stableChild = createElement(ProviderGroupConsumer);
+    let bumpPresence!: () => void;
+
+    function Harness() {
+      const [presenceVersion, setPresenceVersion] = useState(0);
+      bumpPresence = () => setPresenceVersion((v) => v + 1);
+      return createElement(
+        'div',
+        { 'data-presence': String(presenceVersion) },
+        createElement(DeviceLinkActionsContext.Provider, { value: stableActions }, stableChild),
+      );
+    }
+
+    await act(async () => root.render(createElement(Harness)));
+    expect(hookRenders).toBe(1);
+
+    await act(async () => {
+      bumpPresence();
+      bumpPresence();
+    });
+    expect(hookRenders).toBe(1);
+  });
+
+  it('isolates useRosterActivities and useTeammateStatus from unrelated streaming emits while tracking status changes', async () => {
+    const items = [
+      {
+        key: 'dev-1:bot-1',
+        host: { deviceId: 'dev-1', deviceName: 'Host' },
+        item: {
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-s1' } }],
+          display: {},
+        },
+      },
+    ] as unknown as readonly HostedRemoteCollectionItem[];
+
+    let rosterRenders = 0;
+    let statusRenders = 0;
+    const observed: { activities: ReadonlyMap<string, string> | null; status: string } = {
+      activities: null,
+      status: '',
+    };
+
+    function TeammateObserver() {
+      rosterRenders += 1;
+      statusRenders += 1;
+      observed.activities = useRosterActivities(items);
+      observed.status = useTeammateStatus({
+        online: true,
+        working: false,
+        failed: false,
+        sessionId: 'bot-s1',
+        deviceId: 'dev-1',
+      });
+      return createElement('span', {
+        'data-phase': observed.activities.get('dev-1:bot-1') ?? '',
+        'data-status': observed.status,
+      });
+    }
+
+    await act(async () => root.render(createElement(TeammateObserver)));
+    expect(rosterRenders).toBe(1);
+    expect(statusRenders).toBe(1);
+    expect(observed.status).toBe('idle');
+    const initialMap = observed.activities;
+
+    const pendingSpy = vi.spyOn(remoteSessionStore, 'getPendingInteractions');
+    const activitySpy = vi.spyOn(remoteSessionStore, 'getSessionLiveActivity');
+    try {
+      await act(async () => {
+        for (let i = 0; i < 5; i += 1) {
+          remoteSessionStore.applyRemotePush('dev-1', 'usage:session-tokens-changed', {
+            sessionId: 'other-session',
+            totalTokens: i + 1,
+          });
+        }
+        remoteSessionStore.setMessages('other-session', [
+          {
+            id: 'm-stream',
+            clientId: 'c-stream',
+            sessionId: 'other-session',
+            role: 'assistant',
+            toolUseId: null,
+            agentMeta: null,
+            content: 'streaming chunk',
+            createdAt: '2026-12-04T00:00:00.000Z',
+          },
+        ]);
+      });
+      expect(pendingSpy).not.toHaveBeenCalled();
+      expect(activitySpy).not.toHaveBeenCalled();
+    } finally {
+      pendingSpy.mockRestore();
+      activitySpy.mockRestore();
+    }
+    expect(rosterRenders).toBe(1);
+    expect(statusRenders).toBe(1);
+    expect(observed.activities).toBe(initialMap);
+
+    await act(async () => {
+      remoteSessionStore.applySessionActivity('dev-1', {
+        sessionId: 'bot-s1',
+        phase: 'needs-interaction',
+        attention: true,
+      });
+    });
+    expect(observed.activities?.get('dev-1:bot-1')).toBe('needs-interaction');
+    expect(observed.status).toBe('awaiting');
+
+    await act(async () => {
+      remoteSessionStore.clear();
+    });
+    expect(observed.activities?.get('dev-1:bot-1')).toBe('');
+    expect(observed.status).toBe('idle');
+
+    const pendingItem = {
+      sessionId: 'bot-s1',
+      kind: 'permission',
+      request: { requestId: 'req-1', kind: 'permission', title: 'Approve' },
+    } as never;
+    await act(async () => {
+      remoteSessionStore.applyInteractionRequest('bot-s1', pendingItem);
+    });
+    expect(observed.activities?.get('dev-1:bot-1')).toBe('needs-interaction');
+    expect(observed.status).toBe('awaiting');
+
+    await act(async () => {
+      remoteSessionStore.setPendingInteractions('bot-s1', [pendingItem], { deviceId: 'dev-2' });
+    });
+    expect(observed.activities?.get('dev-1:bot-1')).toBe('');
+    expect(observed.status).toBe('idle');
   });
 });

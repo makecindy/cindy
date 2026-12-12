@@ -97,8 +97,6 @@ describe('Toast action', () => {
     vi.advanceTimersByTime(8000);
     expect(getToastSnapshot().find(candidate => candidate.id === id)?.exiting).toBe(true);
   });
-  // Persistent invitation extends the existing action contract: async click stays open,
-  // both explicit close controls dismiss, and completion can replace the same notification.
   it.each(['button', 'icon'])('keeps async actions open and dismisses with the %s', (kind) => {
     vi.useFakeTimers();
     const onClose = vi.fn();
@@ -138,8 +136,6 @@ describe('Toast action', () => {
   });
 });
 
-// Verify the real Toast & QuotaResetConfetti lifecycle across the OffscreenCanvas worker boundary
-// and main-thread fallback, including reduced-motion suppression, hidden-window stop, and bounds.
 describe('Toast celebration', () => {
   const originalTransfer = HTMLCanvasElement.prototype.transferControlToOffscreen;
   const originalWorker = globalThis.Worker;
@@ -165,8 +161,6 @@ describe('Toast celebration', () => {
     vi.unstubAllGlobals();
   });
 
-  // Unit regression: the real Star success must expire even when hovered. Existing
-  // timer-only coverage never delivered hover events to the success component.
   it('dismisses the Star acknowledgement after five seconds despite hovering', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
@@ -319,7 +313,6 @@ describe('Toast celebration', () => {
         };
         expect(start.config.preset).toBe('quota');
         expect(start.config.colors).toEqual(colors);
-        // Quota canvas stays tightly bounded around the footer chip instead of full-window 1600x1000.
         expect(start.config.width).toBeLessThanOrEqual(240);
         expect(start.config.height).toBeLessThanOrEqual(240);
         expect(start.config.originX).toBe(120);
@@ -380,19 +373,16 @@ describe('Toast celebration', () => {
     expect(fakeCanvas.width).toBe(2000);
     expect(fakeCanvas.height).toBe(1480);
 
-    // Frame 1 draws all 160 particles in at most 7 color-batched fill calls (not 160).
     frames.shift()!(0);
     expect(fills.length).toBeGreaterThan(0);
     expect(fills.length).toBeLessThanOrEqual(7);
     expect(onDone).not.toHaveBeenCalled();
 
-    // Frame 2 clears only the tight dirty rect from Frame 1, far smaller than the full canvas.
     frames.shift()!(8.33);
     expect(clearCalls).toHaveLength(1);
     const [, , cw, ch] = clearCalls[0]!;
     expect(cw * ch).toBeLessThan(bounds.width * bounds.height * 0.25);
 
-    // After duration elapses, clears dirty region and resolves cleanly.
     frames.shift()!(2400);
     expect(onDone).toHaveBeenCalledOnce();
   });

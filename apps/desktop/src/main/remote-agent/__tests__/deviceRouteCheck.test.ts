@@ -44,8 +44,6 @@ describe('checkDeviceRoute', () => {
       .resolves.toBeNull();
   });
 
-  // Refs #15302: a signed-out subscription still lists its models. Existing cases only
-  // cover absent sources. Exercise the selection precheck with an in-memory catalog (unit).
   it('keeps an explicit subscription pinned when its connection changes', async () => {
     const model = 'gpt-6.2-sol';
     const subscription = view('mac-subscription', { codex: [model] });

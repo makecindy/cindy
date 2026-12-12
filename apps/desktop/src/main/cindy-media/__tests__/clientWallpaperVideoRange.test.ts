@@ -98,7 +98,6 @@ describe('client wallpaper video protocol streaming', () => {
     async (range) => {
       fs.truncateSync(filePath, 100 * 1024 * 1024);
       const response = await handler(new Request(url, { headers: range ? { Range: range } : {} }));
-      // Let the queues fill without consuming: an open range must not preload 100 MiB.
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(streams[0].bytesRead).toBeLessThanOrEqual(3 * 64 * 1024);
       await response.body!.cancel();

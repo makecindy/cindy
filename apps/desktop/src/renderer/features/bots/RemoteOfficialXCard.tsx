@@ -10,12 +10,6 @@ import type { BotProfile } from './botStore';
 type XApi = NonNullable<BotSettingsTarget['channels']['x']>;
 type XState = Awaited<ReturnType<XApi['get']>>;
 
-/**
- * The official X account of the teammate's computer, as a teammate on that computer sees it: how X
- * questions work and that replies are public (the same guide as this computer's X card), who the account
- * is assigned to, and assigning it to or releasing it from this teammate. Signing in to X opens a browser
- * on that computer, so connecting stays there.
- */
 export function RemoteOfficialXCard({ bot, api, deviceName }: { bot: Pick<BotProfile, 'id' | 'name'>; api: XApi; deviceName: string }) {
   const { t } = useTranslation();
   const [state, setState] = useState<XState | null>(null);
@@ -34,8 +28,6 @@ export function RemoteOfficialXCard({ bot, api, deviceName }: { bot: Pick<BotPro
       </div>
     );
   }
-  // Listed whenever the teammate's own settings list it (also set up there but not usable yet); an
-  // older computer does not say, and then it is listed only once usable.
   if (!state || !(state.available || state.visible)) return null;
   const ready = state.enabled && state.connected;
   return (
@@ -54,7 +46,6 @@ export function RemoteOfficialXCard({ bot, api, deviceName }: { bot: Pick<BotPro
             setState((current) => (current ? { ...current, companionBotId: next.companionBotId } : current));
           }}
           onFailed={load}
-          // Connecting the account signs in through a browser on the computer that runs it.
           unavailable={ready ? undefined : (
             <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
               {t('bots.remoteSettings.finishOnHost', { device: deviceName })}

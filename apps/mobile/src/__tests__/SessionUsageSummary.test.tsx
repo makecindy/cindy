@@ -10,7 +10,6 @@ import type { RemoteSession } from "@/session/types";
 import type { useSessionMenuUsage } from "@/session/useSessionMenuUsage";
 
 const theme = vi.hoisted(() => ({ mode: "light" }));
-// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
 vi.mock('react-native-svg', () => ({
   default: ({ children, ...props }: any) => createElement('svg', props, children),
   Circle: (props: any) => createElement('circle', props),
@@ -108,8 +107,6 @@ const usage: ReturnType<typeof useSessionMenuUsage> = {
   refresh: () => {},
 };
 describe("task menu usage summary", () => {
-  // Renderer: same model on two channels remains two facts; all extra models
-  // appear under one fee category without splitting the collapsed task total.
   it('shows model and channel rows in the shared detail view', () => {
     const costs = [{ model: 'same-model', category: 'conversation' as const, billingSource: 'subscription' as const,
       money: usage.estimate! }, { model: 'same-model', category: 'additional' as const, billingSource: 'cindy-ai' as const,
@@ -145,8 +142,6 @@ describe("task menu usage summary", () => {
     },
   );
   it("writes one mixed balance for a routed task, and lists the account in use, expiring quota and sources in details", () => {
-    // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」(手机，2026-12-01)：外面只写这条路由一共剩多少和
-    // 「尽情用」(2026-12-05 取代「快过期」)，不再写任务此刻落在的那个账号；详情里才有正在用的账号、可以尽情用的额度、全部来源。
     const mixed = {
       name: "Anthropic",
       left: 24,

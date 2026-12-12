@@ -5,7 +5,6 @@ import { decodeCatalogModelPin } from '../../../shared/catalogModelPin';
 import type { AuxiliaryModelOption } from '../../../shared/auxiliaryModelSettings';
 import type { CloudSettingsDomain, CloudSettingsState } from '../../../shared/cloudSettings';
 
-/** Resolves true once the target confirmed the write; failures are already reported. */
 type Attempt = (
   domain: CloudSettingsDomain,
   set: Record<string, unknown>,
@@ -29,12 +28,10 @@ export function CloudSubagentSettings({
   deviceId: string;
   disabled: boolean;
   attempt: Attempt;
-  /** The group could not be read: the status in its heading row. */
   headingStatus?: ReactNode;
 }) {
   const route = isRoute(state.value?.claudeCode) ? state.value.claudeCode : null;
   const customized = (key: string) => state.customizedKeys?.includes(key) ?? false;
-  // The target's allowlist; a saved source missing from it is shown as disconnected.
   const sources = (state.choices?.claudeCode ?? []).map(({ value }) => value).filter(isRoute);
   return (
     <SubagentModelSectionView
@@ -68,7 +65,6 @@ export function CloudSubagentSettings({
   );
 }
 
-/** Target auxiliary pins; labels follow the Host format "Agent · Model · Provider". */
 function auxiliaryOption(id: string, label: string, available: boolean): AuxiliaryModelOption {
   const route = decodeCatalogModelPin(id);
   const [agentSuffix = '', modelName = route?.model ?? id, group = route?.providerId ?? ''] =
@@ -97,7 +93,6 @@ export function CloudAuxiliarySettings({
   state: CloudSettingsState;
   disabled: boolean;
   attempt: Attempt;
-  /** The group could not be read: the status in its heading row. */
   headingStatus?: ReactNode;
 }) {
   const [drafting, setDrafting] = useState(false);
@@ -105,7 +100,6 @@ export function CloudAuxiliarySettings({
   const offered = (state.choices?.models ?? []).map(({ value, label }) =>
     auxiliaryOption(String(value), label, true),
   );
-  // A saved pin the target no longer offers stays visible as unavailable.
   const options = [
     ...offered,
     ...models.filter((id) => !offered.some((option) => option.id === id)).map((id) => auxiliaryOption(id, id, false)),

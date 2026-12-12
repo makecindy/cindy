@@ -51,14 +51,6 @@ vi.mock("expo-file-system", () => ({
 import { preparePluginSettingsResources } from "../plugins/pluginSettingsResources";
 import type { PluginSettingsClient } from "../plugins/pluginSettingsClient";
 
-/* 测试价值
- * 生产入口与可观察结果：preparePluginSettingsResources发布完整原包到既有服务器，失败/取消清掉自己的缓存。
- * Bug／规则依据：credentials-and-local-storage「临时文件」；plugin-mobile-implementation「页面租约」。
- * 现有覆盖缺口：pluginLocalPreview测按需远程URL，未覆盖settings包清单、桥先执行及start期间取消。
- * 最小失败输入：UI子目录+相对模块/CSS、读取失败、服务器创建尚未完成时离页、重复close。
- * tier：unit；原生边界和文件系统用内存fake，不运行真实App或读取用户数据。
- * 实测耗时：单文件墙钟 1.06s。
- */
 beforeEach(() => {
   vi.clearAllMocks();
   state.files.clear();
@@ -119,7 +111,6 @@ describe("dedicated settings resource origin", () => {
     expect(entry).toBe("ui/settings.html");
     expect(csp).toContain("form-action 'none'");
     expect(files.map((file) => file[0])).toContain("ui/child.js");
-    // The installed native server accepts a bare media type, while chunks retain Host MIME.
     expect(files.find((file) => file[0] === "ui/settings.html")?.[2]).toBe(
       "text/html",
     );
@@ -188,8 +179,6 @@ describe("dedicated settings resource origin", () => {
   });
 });
 
-// Regression: each package file used to wait a full remote round trip. A deferred
-// transport verifies bounded overlapping reads and rejects late bytes after cancellation.
 it.each([false, true])("overlaps independent assets without publishing partial or cancelled files (abort=%s)", async (cancel) => {
   const f = fixture(), abort = new AbortController();
   const original = f.send.getMockImplementation()!;
@@ -202,7 +191,6 @@ it.each([false, true])("overlaps independent assets without publishing partial o
   await Promise.resolve();
   const initialRequests = finishes.length;
   if (cancel) abort.abort();
-  // Settle every outstanding request even if an assertion below fails.
   while (finishes.length) {
     finishes.splice(0).reverse().forEach((finish) => finish());
     for (let i = 0; i < 10; i++) await Promise.resolve();

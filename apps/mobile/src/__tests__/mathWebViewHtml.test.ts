@@ -1,13 +1,3 @@
-/**
- * mathWebViewHtml.test.ts
- * ---------------------------------------------------------------------------
- * math WebView HTML 的结构性回归与公式排版自适应纯函数单测。
- * 核心约束(模拟器实测事故的教训):
- * 静态文档**零阻塞外链**——<head> 里的外链 CSS 是渲染阻塞、<script src> 是
- * 解析阻塞,CDN 挂起时页面永久白屏 + WKWebView 反复重排造成整屏闪动。
- * KaTeX 资源只允许由内联 loader 动态注入(固定本地资源 + 超时)。
- */
-
 import { describe, expect, it } from 'vitest';
 import {
   MOBILE_KATEX_VERSION,
@@ -86,14 +76,11 @@ describe('buildMathWebViewHtml — 零阻塞外链约束', () => {
     const evil = buildMathWebViewHtml('a < b </script> & c');
     expect(evil).not.toContain('</script> & c</pre>');
     expect(evil).toContain('&lt;/script&gt;');
-    // JSON 注入路径:< > & 走 \uXXXX 转义
     expect(evil).toContain('\\u003c');
   });
 
   it('高度上报协议字段存在(宿主按 math-height 自适应,stage 区分过渡/最终态)', () => {
     expect(html).toContain("kind: 'math-height'");
-    // 过渡态(源码占位)与最终态(KaTeX 成品)必须都有:宿主靠 stage 忽略
-    // 重访时的过渡态上报,消掉高低跳动。
     expect(html).toContain("reportHeight('source')");
     expect(html).toContain("reportHeight('katex')");
   });
@@ -134,8 +121,6 @@ describe('display math adaptive fit helpers', () => {
   });
 
   it('scales overflowing formulas and enables katex-overflow only when scaled output still exceeds available width', () => {
-    // 1.5x intrinsic width (180px in 120px available) with centered underreporting at 150px:
-    // ratio clamped to 0.76 -> 0.8208em, scaled width 137 > 120 -> katex-overflow enabled
     const clippedCenter = makeDisplayMathHarness({
       rootWidth: 136,
       centeredScrollWidth: 150,
@@ -145,7 +130,6 @@ describe('display math adaptive fit helpers', () => {
     expect(clippedCenter.katexStyle.fontSize).toBe('0.8208em');
     expect(clippedCenter.classes.has('katex-overflow')).toBe(true);
 
-    // 1.25x intrinsic width (150px in 120px available): ratio = 0.8 -> 0.8640em, fits centered without katex-overflow
     const fitted = makeDisplayMathHarness({
       rootWidth: 136,
       centeredScrollWidth: 135,
@@ -155,13 +139,11 @@ describe('display math adaptive fit helpers', () => {
     expect(fitted.katexStyle.fontSize).toBe('0.8640em');
     expect(fitted.classes.has('katex-overflow')).toBe(false);
 
-    // Narrowing container to 100px (84px available) re-fits and activates katex-overflow
     fitted.rootEl.clientWidth = 100;
     fitDisplayFormulaElement(fitted.rootEl, fitted.displayEl, fitted.katexEl, 16);
     expect(fitted.katexStyle.fontSize).toBe('0.8208em');
     expect(fitted.classes.has('katex-overflow')).toBe(true);
 
-    // Widening back to 200px restores unscaled centered layout
     fitted.rootEl.clientWidth = 200;
     fitDisplayFormulaElement(fitted.rootEl, fitted.displayEl, fitted.katexEl, 16);
     expect(fitted.katexStyle.fontSize).toBe('');
@@ -170,13 +152,20 @@ describe('display math adaptive fit helpers', () => {
 });
 
 describe('buildMathWebViewHtml — 主题色净化', () => {
-  it('合法 hex / rgba 原样使用', () => {
+  it('合法 hex / rgba / transparent 原样使用', () => {
     const html = buildMathWebViewHtml('x', {
       background: '#1f1f1e',
       textPrimary: 'rgba(212, 212, 212, 0.9)',
     });
     expect(html).toContain('background: #1f1f1e');
     expect(html).toContain('rgba(212, 212, 212, 0.9)');
+
+    const transparentHtml = buildMathWebViewHtml('x', {
+      background: 'transparent',
+      textPrimary: '#ededed',
+    });
+    expect(transparentHtml).toContain('background: transparent');
+    expect(transparentHtml).not.toContain('background: #F9F9F6');
   });
 
   it('非法颜色值(注入尝试)回退默认,不进 CSS/JS', () => {
@@ -186,7 +175,6 @@ describe('buildMathWebViewHtml — 主题色净化', () => {
       errorColor: evil,
     });
     expect(html).not.toContain('alert(1)');
-    // fallback = lightColors.surface;随 2026-09-26 移动端象牙白色板同步为 #F9F9F6。
     expect(html).toContain('background: #F9F9F6');
   });
 });

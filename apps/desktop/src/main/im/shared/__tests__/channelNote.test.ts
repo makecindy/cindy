@@ -46,7 +46,6 @@ describe('buildImChannelNote', () => {
     expect(
       buildImChannelNote('telegram', { chatKind: 'direct', chatId: '42', toolsHint: '本轮可用 X 工具。' }),
     ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自 Telegram 私聊 (chat_id: 42)。本轮可用 X 工具。');
-    // Blank hints leave the note byte-identical to the no-hint form.
     expect(buildImChannelNote('telegram', { chatKind: 'direct', chatId: '42', toolsHint: '  ' })).toBe(
       '[渠道说明] 系统追加，不是用户消息。本条来自 Telegram 私聊 (chat_id: 42)。',
     );
@@ -78,7 +77,6 @@ describe('guest direct messages', () => {
     expect(buildImChannelNote('feishu', { chatKind: 'direct', senderIsOwner: false })).toBe(
       '[渠道说明] 系统追加，不是用户消息。本条来自飞书私聊，发言人不是用户本人。',
     );
-    // 本人私聊与原来一字不差。
     expect(buildImChannelNote('telegram', { chatKind: 'direct', chatId: '42', senderIsOwner: true })).toBe(
       '[渠道说明] 系统追加，不是用户消息。本条来自 Telegram 私聊 (chat_id: 42)。',
     );
@@ -96,14 +94,12 @@ describe('guest direct messages', () => {
 });
 
 describe('group owner speaker', () => {
-  // #7519: 群里只有 open_id, 不写「是用户」时伙伴只能把用户当普通成员。
   it('says the Main-verified group speaker is the owner, and stays silent otherwise', () => {
     expect(
       buildImChannelNote('feishu', { chatKind: 'group', chatId: 'oc_x', senderId: 'ou_o', senderIsOwner: true }),
     ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自飞书群 (chat_id: oc_x)，发言人 (user_id: ou_o)，是用户本人。');
     expect(
       buildImChannelNote('feishu', { chatKind: 'group', chatId: 'oc_x', senderId: 'ou_m', senderIsOwner: false }),
-    // 2026-11-24「群成员也能提问」: 群里非本人的发言同样写明不是用户, 不让模型把成员的请求当成用户的授权。
     ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自飞书群 (chat_id: oc_x)，发言人 (user_id: ou_m)，不是用户本人。');
     expect(
       imChannelNoteSourceFromEvent({ chatId: 'c1', speaker: { id: 'u2', name: 'Ann', isOwner: false } }),
@@ -124,7 +120,6 @@ describe('imMessageOriginFor', () => {
     });
     expect(imMessageOriginFor({}, { chatKind: 'direct', chatId: '42' })).toEqual({ chat: { kind: 'direct' } });
     expect(imMessageOriginFor({}, null)).toBeUndefined();
-    // 名字就是 id 回填时只留 id。
     expect(imMessageOriginFor({ speaker: { id: 'u1', name: 'u1', isOwner: true } }, null)).toEqual({
       sender: { isOwner: true, id: 'u1' },
     });

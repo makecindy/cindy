@@ -26,7 +26,6 @@ pub fn read(portable: bool) -> windows::core::Result<String> {
             Ok(pattern) => {
                 let pattern: IUIAutomationTextPattern = pattern.cast()?;
                 let selection = pattern.GetSelection()?;
-                // Disjoint selections have application-specific ordering.
                 let count = selection.Length()?;
                 if count < 0 || count > 1 {
                     return Err(windows::core::Error::from_win32());
@@ -54,7 +53,6 @@ pub fn read(portable: bool) -> windows::core::Result<String> {
 
 fn require_normal_desktop() -> windows::core::Result<()> {
     unsafe {
-        // Never expose the ordinary user's selection while a secure desktop is active.
         use windows_sys::Win32::System::StationsAndDesktops::*;
         let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
         if desktop.is_null() {

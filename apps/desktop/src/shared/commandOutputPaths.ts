@@ -1,19 +1,5 @@
-/**
- * commandOutputPaths —— 从命令文本里派生「这条命令写出了哪个文件」。
- * ---------------------------------------------------------------------------
- * 纯文本候选提取，不访问文件系统。调用方负责按工作目录解析路径、核对文件
- * 存在性和本轮时间范围，再交给既有文件预览。
- *
- * 唯一原则:**只认明确写出位置**。命令文本里出现路径 ≠ 命令创建了它(可能只是读输入),
- * 所以收的是重定向、常见 save/write API、输出参数、复制/移动目标,以及少数
- * 「产物位置由命令语义唯一确定」的转换器(见 extractConverterOutputPaths)。
- * 候选是否真的存在、是否落在本轮时间窗内,由调用方在渲染 / 投影前用 stat 复核。
- */
-
-/** 文件候选需带扩展名;复制/移动命令的目录目标可用末尾分隔符明确表达。 */
 const EXT_RE = /\.[A-Za-z][A-Za-z0-9]{0,7}$/;
 
-/** 临时目录里的产物是脚本自身/中间文件的高发区,一律不算「本轮产出」。 */
 const TEMP_DIR_RE = /(^|[\\/])(tmp|temp)([\\/])|[\\/]AppData[\\/]Local[\\/]Temp[\\/]/i;
 
 function isPathCandidate(raw: string): boolean {
@@ -21,8 +7,6 @@ function isPathCandidate(raw: string): boolean {
   if (s.length < 3 || s.length > 512) return false;
   if (!EXT_RE.test(s) && !/[\\/]$/.test(s)) return false;
   if (TEMP_DIR_RE.test(s)) return false;
-  // 绝对路径,或含分隔符的相对路径(交给 resolveToolFilePath 按 workingDir 解析)。
-  // 纯文件名(`输出.xlsx`)不收:随机带点 token 误报率太高。
   const isAbs = /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('/');
   const hasSep = s.includes('/') || s.includes('\\');
   return isAbs || hasSep;
@@ -49,8 +33,6 @@ function extractCommandArguments(text: string, offset = 0): CommandArgument[] {
     return { value, start, end: start + value.length, quoted };
   });
   const merged: typeof parsed = [];
-  // POSIX shell 的奇数个尾随反斜杠会转义紧随其后的空白;只消费最后一个反斜杠,
-  // 避免把 Windows 路径里的普通反斜杠做全局反转义。
   for (const argument of parsed) {
     const previous = merged.at(-1);
     const trailingBackslashes = previous?.value.match(/\\+$/)?.[0].length ?? 0;
@@ -69,18 +51,9 @@ function extractCommandArguments(text: string, offset = 0): CommandArgument[] {
 
 const RELATIVE_PATH_TOKEN_RE = /(?:^|[\s=(,>])([^\s'"<>|?*]+[\\/])(?=$|[\s'"<>|])/g;
 
-/**
- * 裸(未加引号)的**相对文件**路径只在紧跟输出参数 / 重定向时才取 token。
- * 通用扫描仍只收目录形态(见 RELATIVE_PATH_TOKEN_RE):把任意 `a/b.txt` 都变成
- * 候选会让「读输入」大面积进候选池,只能靠下游 mtime 兜底,得不偿失。而
- * `pandoc in.md -o out/report.pdf`、`node gen.js > out/a.json` 这两种最常见的
- * 写法本身就带明确写出语义,不收就是真丢产物(实测 PDF 场景)。
- * 位置仍交给 isExplicitOutputPath 复核,这里只负责让 token 存在。
- */
 const EXPLICIT_OUTPUT_RELATIVE_TOKEN_RE =
   /(?:(?:^|\s)(?:-o|--output(?:-file|-document)?|--outfile)(?:\s+|=)|>{1,2}\s*)([^\s'"<>|?*=]+[\\/][^\s'"<>|?*]*)(?=$|[\s'"<>|;&])/g;
 
-/** 提取路径 token 及其在命令中的位置;写出语义需要靠相邻文本判断。 */
 function extractCommandPathTokens(command: string): CommandPathToken[] {
   if (!command) return [];
   const out: CommandPathToken[] = [];
@@ -90,8 +63,6 @@ function extractCommandPathTokens(command: string): CommandPathToken[] {
     if (!isPathCandidate(s)) return;
     out.push({ path: s, start, end });
   };
-  // 单、双引号分开扫描,才能识别 `node -e "save('C:\\out\\a.xlsx')"` 这类
-  // 外层 shell 引号包内层语言字符串的常见形态。合并成一个 alternation 会被外层先吞掉。
   const scanQuoted = (re: RegExp): void => {
     for (const m of command.matchAll(re)) {
       const raw = m[1] ?? '';
@@ -102,12 +73,6 @@ function extractCommandPathTokens(command: string): CommandPathToken[] {
   };
   if (command.includes("'")) scanQuoted(/'([^'\r\n]+)'/g);
   if (command.includes('"')) scanQuoted(/"([^"\r\n]+)"/g);
-  // 裸 Windows 盘符路径与裸 POSIX 绝对路径(前面是行首/空白/常见分隔)。
-  // 盘符前不允许字母数字:排除 URL scheme 尾字母被当盘符(https://…)。
-  // 引号区间按起点排序后二分查找;逐 token 线性扫描在数千候选 × 数千引号时是
-  // 平方级成本(#5503)。单、双引号区间可以嵌套(`"print('ok') # > /work/x.txt"`),
-  // 判定必须是「任一起点不晚于该位置的区间仍未结束」,所以用前缀最大 end,
-  // 而不是只看起点最靠后的那一个区间。
   const hasQuotedRanges = quotedRanges.length > 0;
   const quotedPrefixMaxEnd: number[] = [];
   if (hasQuotedRanges) {
@@ -170,9 +135,6 @@ function extractCommandPathTokens(command: string): CommandPathToken[] {
     }
   }
   if (out.length <= 1) return out;
-  // 同一段文本可能被多条扫描规则同时命中(例如 `> out/a.json` 既是相对路径又是
-  // 输出参数形态)。按位置去重,否则 transferDirectoryOutputs 的来源列表会出现
-  // 重复项、chip 也可能重复。
   const seenRanges = new Set<string>();
   return out
     .sort((a, b) => a.start - b.start || a.end - b.end)
@@ -285,9 +247,6 @@ function extractTransferPlainFilenameDestinations(command: string): CommandPathT
 }
 
 
-/** command[from, to) 以 `-Path` 类开关结尾(可带一个引号)。等价于对该片段做
- * /-(?:FilePath|LiteralPath|Path)\s+['"]?$/i,但只从尾部向前检查,不切片、不随
- * 片段长度线性扫描。 */
 function endsWithPowerShellPathSwitch(command: string, from: number, to: number): boolean {
   let end = to;
   if (end > from && (command[end - 1] === "'" || command[end - 1] === '"')) end -= 1;
@@ -297,26 +256,17 @@ function endsWithPowerShellPathSwitch(command: string, from: number, to: number)
   return /-(?:FilePath|LiteralPath|Path)$/i.test(command.slice(Math.max(from, cursor - 12), cursor));
 }
 
-/** command[from, to) 只含空白、可带一个末尾引号。等价于 /^\s*['"]?$/,长片段先做有界否定。 */
 function isBlankOrQuote(command: string, from: number, to: number): boolean {
   if (to - from > 256 && /\S/.test(command.slice(from, from + 255))) return false;
   return /^\s*['"]?$/.test(command.slice(from, to));
 }
 
 interface PowerShellTailScan {
-  /** 自写入 cmdlet 之后首个顶层分隔符(`;` `|` 换行)的位置;没有则为 Infinity。 */
   terminator: number;
-  /** 每个括号事件之后的深度,按位置升序;查询位置之前没有事件即深度 0。 */
   eventPositions: number[];
   eventDepths: number[];
 }
 
-/**
- * isTopLevelPowerShellTail 的增量形式:从写入 cmdlet 之后向前扫一次(到下一个写入
- * cmdlet 为止),记录括号深度事件与首个顶层分隔符;之后任意候选位置只需二分查找。
- * 原来每个 `-Path` 候选都从写入 cmdlet 重新扫到自身,`Set-Content -Value @((Get-Content
- * -Path a), …数千…) -Path out` 这类命令是平方级(#5506 review)。
- */
 function scanPowerShellTail(command: string, from: number, to: number): PowerShellTailScan {
   const scan: PowerShellTailScan = { terminator: Infinity, eventPositions: [], eventDepths: [] };
   let depth = 0;
@@ -355,7 +305,6 @@ function scanPowerShellTail(command: string, from: number, to: number): PowerShe
   return scan;
 }
 
-/** 等价于 isTopLevelPowerShellTail(command.slice(from, to)),用预扫结果回答。 */
 function isTopLevelPowerShellTailAt(scan: PowerShellTailScan, to: number): boolean {
   if (scan.terminator < to) return false;
   let low = 0;
@@ -394,12 +343,6 @@ interface CommandSegmentInfo {
   lastPath: CommandPathToken | undefined;
 }
 
-/**
- * 命令级一次性索引(#5503)。候选判定原本逐候选重扫整段前缀 / 整个命令段
- * (cmdlet 正则、分隔符 lastIndexOf、Copy-Item / cp 段正则),在「超长文本 + 数千
- * 路径候选」的真实命令上是平方级成本,主进程同步阻塞数十秒。这里把与候选无关
- * 的扫描提前做一次,候选只做二分查找与窗口判定。
- */
 class CommandScanIndex {
   private cmdlets?: CommandCmdlet[];
   private writeCmdlets?: CommandCmdlet[];
@@ -447,7 +390,6 @@ class CommandScanIndex {
     return separators;
   }
 
-  /** 最后一个结束位置不超过 limit 的 cmdlet(等价于在 command.slice(0, limit) 上 matchAll 取末项)。 */
   private static lastEndingBefore(list: readonly CommandCmdlet[], limit: number): CommandCmdlet | undefined {
     let low = 0;
     let high = list.length - 1;
@@ -470,9 +412,6 @@ class CommandScanIndex {
     if (!lastWriteCmdlet) return false;
     const lastCmdlet = CommandScanIndex.lastEndingBefore(this.cmdlets!, tokenStart);
     if (!lastCmdlet) return false;
-    // Support the first positional path and the cmdlets' explicit path switches.
-    // An explicit switch may follow a nested read expression, but it must remain at the writer's
-    // top level so a nested `Get-Content -Path` cannot leak its input path.
     if (
       endsWithPowerShellPathSwitch(this.command, lastWriteCmdlet.end, tokenStart) &&
       isTopLevelPowerShellTailAt(this.tailScanFrom(lastWriteCmdlet), tokenStart)
@@ -483,7 +422,6 @@ class CommandScanIndex {
     return isBlankOrQuote(this.command, lastCmdlet.end, tokenStart);
   }
 
-  /** 写入 cmdlet 之后的顶层扫描,按 cmdlet 惰性计算一次;只需扫到下一个写入 cmdlet。 */
   private tailScanFrom(writeCmdlet: CommandCmdlet): PowerShellTailScan {
     const cached = this.tailScans.get(writeCmdlet.start);
     if (cached) return cached;
@@ -495,7 +433,6 @@ class CommandScanIndex {
     return scan;
   }
 
-  /** 起点落在 [from, to) 且终点不超过 to 的 token,按起点升序;token 列表已排序,二分定位起点。 */
   tokensWithin(from: number, to: number): CommandPathToken[] {
     let low = 0;
     let high = this.tokens.length - 1;
@@ -516,7 +453,6 @@ class CommandScanIndex {
     return out;
   }
 
-  /** token 所在的命令段:前一个分隔符(起点 < tokenStart)之后到下一个分隔符(起点 ≥ tokenEnd)之前。 */
   segmentFor(tokenStart: number, tokenEnd: number): CommandSegmentInfo {
     const separators = this.ensureSeparators();
     let low = 0;
@@ -550,7 +486,6 @@ class CommandScanIndex {
     if (cached) return cached;
     const segment = this.command.slice(segmentStart, segmentEnd);
     const trimmed = segment.trim();
-    // token 已按 (start, end) 排序,段内末位路径直接取范围内最后一个,不再逐段全量筛选。
     const lastPath = this.tokensWithin(segmentStart, segmentEnd).at(-1);
     const info: CommandSegmentInfo = {
       start: segmentStart,
@@ -585,7 +520,6 @@ function isExplicitOutputPath(index: CommandScanIndex, token: CommandPathToken):
   ) {
     return true;
   }
-  // Python / Ruby 等的 open(path, 'w'|'a'|'x'|'wb'...)。
   if (
     /\bopen\s*\(\s*(?:[rubf]{0,2})?['"]$/i.test(before) &&
     (/^['"]\s*,\s*['"][wax][bt+]*['"]/i.test(after) ||
@@ -594,8 +528,6 @@ function isExplicitOutputPath(index: CommandScanIndex, token: CommandPathToken):
     return true;
   }
 
-  // copy/move 的最后一个路径参数是目标。只看当前命令段,避免把前一条命令的路径带进来。
-  // 段信息按段缓存:同一段里的几千个候选共用一次正则扫描(#5503)。
   const segment = index.segmentFor(token.start, token.end);
   const lastPath = segment.lastPath;
   const beforeInSegment = command.slice(segment.start, token.start);
@@ -615,7 +547,6 @@ function isExplicitOutputPath(index: CommandScanIndex, token: CommandPathToken):
   );
 }
 
-/** 等价于 /-(?:Destination|LiteralDestination|Target)\s+['"]?$/i,只检查尾部。 */
 function endsWithDestinationSwitch(text: string): boolean {
   let end = text.length;
   if (end > 0 && (text[end - 1] === "'" || text[end - 1] === '"')) end -= 1;
@@ -625,7 +556,6 @@ function endsWithDestinationSwitch(text: string): boolean {
   return /-(?:Destination|LiteralDestination|Target)$/i.test(text.slice(Math.max(0, cursor - 20), cursor));
 }
 
-/** 等价于 /(?:^|\s)(?:-t|--target-directory)(?:\s+|=)['"]?$/i,只检查尾部。 */
 function endsWithTargetDirectoryOption(text: string): boolean {
   let end = text.length;
   if (end > 0 && (text[end - 1] === "'" || text[end - 1] === '"')) end -= 1;
@@ -667,28 +597,13 @@ function transferDirectoryOutputs(index: CommandScanIndex, destination: CommandP
   return outputs.length > 0 ? outputs : [destination.path];
 }
 
-// ── 转换器 / 无头浏览器 ────────────────────────────────────────────────────
-//
-// 这一族的产物路径**不一定在命令文本里字面出现**(LibreOffice 只给格式和输出目录,
-// 文件名由输入名推出),所以走不了上面那套「token + 相邻文本」的判定,单独合成。
-// 只收「写出位置由命令语义唯一确定」的形态:PDF / 截图 / 格式转换是伙伴会话里
-// 二进制产物的主要来路(实测 PDF 就是这样丢掉的),而这些命令本身即写出语义,
-// 不存在「只是读输入」的歧义。
-
-/**
- * Chromium 家族的写出开关。**只认 `=` 形态**:Chrome 的命令行开关一律
- * `--switch=value`,`--print-to-pdf out.pdf` 里的 `out.pdf` 会被当成位置参数(URL),
- * 并不产出该文件,认了就是误报。
- */
 const HEADLESS_BROWSER_OUTPUT_RE =
   /--(?:print-to-pdf|screenshot)=(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'<>|]+))/gi;
 
 const LIBREOFFICE_EXEC_RE = /^(?:soffice(?:\.bin)?|libreoffice)(?:\.(?:exe|com))?$/i;
 
-/** 「最后一个位置参数就是输出」的转换器。 */
 const POSITIONAL_OUTPUT_EXEC_RE = /^(?:wkhtmltopdf|wkhtmltoimage|weasyprint)(?:\.exe)?$/i;
 
-/** 命令段切分。合成类判定不需要偏移量,按分隔符切开即可,避免跨命令串味。 */
 function splitCommandSegments(command: string): string[] {
   return command.split(/;|\r?\n|&&|\|\||\|/g);
 }
@@ -699,18 +614,12 @@ function commandArgumentBasename(value: string): string {
   return (tail ?? unquoted).toLowerCase();
 }
 
-/** 去掉最后一节扩展名的文件名(LibreOffice 用输入名 + 目标格式拼产物名)。 */
 function fileStem(value: string): string {
   const name = value.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? value;
   const dot = name.lastIndexOf('.');
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
-/**
- * 合成候选的准入。与 token 候选不同,**允许纯文件名** —— 位置由命令语义唯一确定
- * (`soffice --convert-to pdf a.docx` 就是往 cwd 写 `a.pdf`),不存在 token 扫描
- * 那种「随机带点 token」的误报面;相对路径交给调用方按 workingDir 解析。
- */
 function isSynthesizedOutputCandidate(value: string): boolean {
   const s = value.trim();
   if (s.length < 3 || s.length > 512) return false;
@@ -719,7 +628,6 @@ function isSynthesizedOutputCandidate(value: string): boolean {
   return !/[<>|?*]/.test(s);
 }
 
-/** `soffice/libreoffice --convert-to <ext> [--outdir <dir>] <input…>` 的产物。 */
 function libreOfficeConvertOutputs(args: readonly string[]): string[] {
   const execIndex = args.findIndex((arg) => LIBREOFFICE_EXEC_RE.test(commandArgumentBasename(arg)));
   if (execIndex < 0) return [];
@@ -729,9 +637,6 @@ function libreOfficeConvertOutputs(args: readonly string[]): string[] {
   for (let index = execIndex + 1; index < args.length; index += 1) {
     const arg = args[index] ?? '';
     if (!arg.startsWith('-')) {
-      // 输入文档必须带扩展名。`--convert-to csv:"Text - txt - csv (StarCalc)"` 这类
-      // 带过滤器名的写法会被 shell 分词切碎,碎片会混进位置参数;要求扩展名即可把
-      // 它们挡掉,而任何真实的 LibreOffice 输入都带扩展名。
       if (EXT_RE.test(arg)) inputs.push(arg);
       continue;
     }
@@ -739,29 +644,23 @@ function libreOfficeConvertOutputs(args: readonly string[]): string[] {
     const name = (equalsIndex >= 0 ? arg.slice(0, equalsIndex) : arg).replace(/^-+/, '').toLowerCase();
     const inline = equalsIndex >= 0 ? arg.slice(equalsIndex + 1) : null;
     if (name !== 'convert-to' && name !== 'outdir') continue;
-    // 其余开关(--headless / --norestore / -env:…)都不吃值,跳过即可。
     const value = inline ?? args[index + 1] ?? null;
     if (inline === null) index += 1;
     if (name === 'convert-to') convertTo = value;
     else outDir = value;
   }
   if (!convertTo || inputs.length === 0) return [];
-  // `--convert-to csv:"Text - txt - csv (StarCalc)":44,34` 这类带过滤器参数的形态,
-  // 冒号前那一段才是真正的目标扩展名。
   const ext = (convertTo.split(':')[0] ?? '').trim().toLowerCase();
   if (!/^[a-z0-9]{1,8}$/.test(ext)) return [];
   const dir = outDir ? (/[\\/]$/.test(outDir) ? outDir : `${outDir}/`) : '';
   return inputs.map((input) => `${dir}${fileStem(input)}.${ext}`);
 }
 
-/** `wkhtmltopdf <input> <output>` / `weasyprint <input> <output>`:末位位置参数即产物。 */
 function positionalConverterOutputs(args: readonly string[]): string[] {
   const execIndex = args.findIndex((arg) =>
     POSITIONAL_OUTPUT_EXEC_RE.test(commandArgumentBasename(arg)),
   );
   if (execIndex < 0) return [];
-  // 带值的长选项(--margin-top 10mm)会混进位置参数里,但它永远不会是**最后一个**
-  // ——最后一个是输出,这是这两个 CLI 的固定契约。所以只看末位,不必认全部选项表。
   const positionals = args.slice(execIndex + 1).filter((arg) => !arg.startsWith('-'));
   if (positionals.length < 2) return [];
   const output = positionals.at(-1);
@@ -771,7 +670,6 @@ function positionalConverterOutputs(args: readonly string[]): string[] {
 const HEADLESS_BROWSER_HINT_RE = /--(?:print-to-pdf|screenshot)=/i;
 const CONVERTER_EXEC_HINT_RE = /(?:soffice|libreoffice|wkhtmltopdf|wkhtmltoimage|weasyprint)/i;
 
-/** 转换器 / 无头浏览器写出的产物路径(合成,可能不在命令文本里字面出现)。 */
 export function extractConverterOutputPaths(command: string): string[] {
   if (!command) return [];
   const hasHeadless = HEADLESS_BROWSER_HINT_RE.test(command);
@@ -796,13 +694,6 @@ export function extractConverterOutputPaths(command: string): string[] {
   return out.filter((value) => isSynthesizedOutputCandidate(value));
 }
 
-/**
- * 命令文本 → 明确写出位置里的产物路径候选。
- *
- * mtime 只能证明文件最近变过,不能证明是当前命令创建的(新 worktree 中所有文件尤其容易
- * 同时命中时间窗)。因此普通参数、变量赋值、Get-Content / ReadAllLines 等读取位置一律不收;
- * 只认重定向、常见 save/write API、输出参数及复制/移动目标。后续仍由渲染方做时间窗复核。
- */
 export function extractCommandOutputPathCandidates(command: string): string[] {
   const tokens = extractCommandPathTokens(command);
   const seen = new Set<string>();

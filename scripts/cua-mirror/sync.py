@@ -29,7 +29,6 @@ ENTRY_HEADERS = {"Cache-Control": "no-cache", "Content-Type": "text/plain; chars
 def fetch(url):
     headers = dict(AGENT)
     token = os.environ.get("GH_TOKEN")
-    # Only the GitHub API sees the workflow token; CDN and download hosts do not.
     if token and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {token}"
     return urlopen(Request(url, headers=headers), timeout=120)
@@ -184,8 +183,6 @@ def publish(bucket, base, tag, dest):
         except oss2.exceptions.ServerError as error:
             if error.code != "FileAlreadyExists":
                 raise
-        # Verify bytes from the public route, including when a retry found an
-        # existing immutable object. A CDN need not forward OSS custom metadata.
         with fetch(f"{base}/{relative}") as response:
             if not {"immutable", "max-age=31536000"} <= cache_directives(response):
                 raise ValueError(f"Published cache policy mismatch: {relative}")
@@ -231,14 +228,11 @@ def main():
                 if not entries_match(base, entries):
                     raise ValueError(f"Public entry point mismatch: {area}")
                 print(f"{area}: published {base}/published-version", flush=True)
-    # A newly published release is tested right away; background updates follow
-    # once a later run finds the soak period over and the install test passes again.
     try:
         due = auto_update_due(repo, version, targets)
     except Exception as err:
         if served:
             raise
-        # The release is already public; its install test must still run. Promotion waits for a later run.
         print(f"::warning::Could not check auto-update promotion: {err}", flush=True)
         due = False
     if "GITHUB_OUTPUT" in os.environ and (due or not served):

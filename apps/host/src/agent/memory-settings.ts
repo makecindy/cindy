@@ -31,30 +31,64 @@ export interface MemorySettingsRuntime {
 }
 
 function migrationPending(ownerRoot: string, ownerId: string, saved: unknown): boolean {
-  // Local-only profiles never imported the old cloud renderer marker.
   return ownerId !== LOCAL_PROFILE_DATA_OWNER_ID && saved !== path.basename(ownerRoot);
 }
 
-export function readHostMemorySettings(ownerRoot: string, ownerId: string) {
+export interface HostMemorySettingsValues {
+  maker: boolean;
+  claudeCode: boolean;
+  codex: boolean;
+  pi: boolean;
+}
+
+function withWireDefaults(defaults: MemorySettings): HostMemorySettingsValues {
+  return { maker: defaults.maker, claudeCode: defaults.claudeCode, codex: defaults.codex, pi: false };
+}
+
+function hasSavedMaker(raw: Record<string, unknown>): boolean {
+  return Object.hasOwn(raw, 'maker');
+}
+
+function effectiveMaker(pending: boolean, makerSaved: boolean, saved: boolean): boolean {
+  return (makerSaved || !pending) && saved;
+}
+
+function inspectHostMemorySettings(ownerRoot: string, ownerId: string) {
   const snapshot = inspectMemorySettingsForHost(ownerRoot);
   if (snapshot.status !== 'ready') return null;
   const legacyMigrationPending = migrationPending(ownerRoot, ownerId, snapshot.raw[LEGACY_MAKER_MIGRATION_KEY]);
-  const { value, ...state } = snapshot.value;
-  return { ...state, ...value, maker: !legacyMigrationPending && value.maker, legacyMigrationPending };
+  const { value, defaults, ...state } = snapshot.value;
+  const makerSaved = hasSavedMaker(snapshot.raw);
+  return {
+    ...state,
+    defaults: withWireDefaults(defaults),
+    ...value,
+    pi: false,
+    maker: effectiveMaker(legacyMigrationPending, makerSaved, value.maker),
+    legacyMigrationPending,
+    makerSaved,
+  };
+}
+
+export function readHostMemorySettings(ownerRoot: string, ownerId: string) {
+  const read = inspectHostMemorySettings(ownerRoot, ownerId);
+  if (!read) return null;
+  const { makerSaved: _makerSaved, ...settings } = read;
+  return settings;
 }
 
 export function requireHostMemorySettings(ownerRoot: string, ownerId: string) {
-  const snapshot = readHostMemorySettings(ownerRoot, ownerId);
+  const snapshot = inspectHostMemorySettings(ownerRoot, ownerId);
   if (!snapshot) throwIpcError('INTERNAL', 'Memory settings could not be read');
   return snapshot;
 }
 
-export function memoryValues({ maker, claudeCode, codex, pi }: MemorySettings): MemorySettings {
-  return { maker, claudeCode, codex, pi };
+export function memoryValues({ maker, claudeCode, codex, pi }: MemorySettings): HostMemorySettingsValues {
+  return { maker, claudeCode, codex, pi: pi ?? false };
 }
 
-function assertResolvedMigration(change: Change, pending: boolean): void {
-  if (pending && (change.kind === 'reset' || (change.kind === 'maker' && change.enabled))) {
+function assertResolvedMigration(change: Change, pending: boolean, makerSaved: boolean): void {
+  if (pending && (change.kind === 'reset' || (change.kind === 'maker' && change.enabled && !makerSaved))) {
     throwIpcError('PRECONDITION_FAILED', 'Complete legacy memory settings migration before enabling Maker Memory');
   }
 }
@@ -76,23 +110,28 @@ export async function commitHostMemorySettings(input: {
     throwIpcError('PRECONDITION_FAILED', 'Memory runtime is not ready');
   }
   const before = requireHostMemorySettings(ownerRoot, ownerId);
-  assertResolvedMigration(change, before.legacyMigrationPending);
+  assertResolvedMigration(change, before.legacyMigrationPending, before.makerSaved);
   if (change.kind === 'migrate' && !before.legacyMigrationPending) {
+    return { result: before, effective: 'next-session' as const, codexRestartDeferred: false, changed: false };
+  }
+  if (change.kind === 'native' && change.agent === 'pi') {
     return { result: before, effective: 'next-session' as const, codexRestartDeferred: false, changed: false };
   }
   let priorMaker = before.maker;
   let migrationStillPending = before.legacyMigrationPending;
+  let migrationMakerSaved = before.makerSaved;
   const store = getMemorySettingsStore(ownerRoot);
   const commit = () => store.commitAtomic((state, raw) => {
     const pending = migrationPending(ownerRoot, ownerId, raw[LEGACY_MAKER_MIGRATION_KEY]);
-    priorMaker = !pending && state.value.maker;
+    const makerSaved = hasSavedMaker(raw);
+    migrationMakerSaved = makerSaved;
+    priorMaker = effectiveMaker(pending, makerSaved, state.value.maker);
     migrationStillPending = pending && change.kind !== 'migrate';
-    assertResolvedMigration(change, pending);
+    assertResolvedMigration(change, pending, makerSaved);
     if (change.kind === 'migrate') {
       if (!pending) return {};
       return { set: {
         [LEGACY_MAKER_MIGRATION_KEY]: path.basename(ownerRoot),
-        // Explicit persisted intent already supersedes the old window preference.
         ...(!Object.hasOwn(raw, 'maker') && change.legacyValue !== null ? { maker: change.legacyValue } : {}),
       } };
     }
@@ -111,14 +150,13 @@ export async function commitHostMemorySettings(input: {
     }
     throw error;
   }
-  const { value, ...state } = memorySettingsPublicState(receipt);
-  const maker = !migrationStillPending && value.maker;
-  const { claudeCode, pi } = value;
-  const result = { ...state, ...value, maker };
+  const { value, defaults, ...state } = memorySettingsPublicState(receipt);
+  const maker = effectiveMaker(migrationStillPending, migrationMakerSaved, value.maker);
+  const { claudeCode } = value;
+  const result = { ...state, defaults: withWireDefaults(defaults), ...value, pi: false, maker };
   let effective: 'immediate' | 'next-session' = 'next-session';
   let codexRestartDeferred = false;
 
-  // The durable choice is committed. Keep its reconciliation scoped to the same live runtime.
   const runtime = stillCurrent() ? getRuntime() : null;
   if (runtime) {
     const setAgent = async (agent: NativeAgent, enabled: boolean) => {
@@ -149,12 +187,9 @@ export async function commitHostMemorySettings(input: {
         await setAgent(change.agent, change.enabled && (change.agent === 'pi' || !maker));
       }
     } else if (change.kind === 'reset' || priorMaker !== maker) {
-      // The manager flag is memory-only. Teach new starts the committed choice
-      // even when a hold began while the settings lock was being released.
       if (maker) await runtime.manager.enable({ skipAgentSync: true });
       else await runtime.manager.disable();
       await setAgent('claude-code', !maker && claudeCode);
-      if (change.kind === 'reset') await setAgent('pi', pi);
       if (stillCurrent() && runtime.maker.listAvailableAgents().includes('codex')) {
         runtime.codex.schedule('memory settings changed', async () => {
           const admitted = captureCodexRuntimeAdmission();

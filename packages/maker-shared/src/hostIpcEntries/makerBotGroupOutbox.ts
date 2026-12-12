@@ -92,7 +92,6 @@ const OUTBOX_RESULT: HostIpcSchema = {
   ],
 };
 
-/** Bot-group outbox coordination. Action and send envelopes stay explicit while nested upstream payloads remain JSON. */
 export const MAKER_BOT_GROUP_OUTBOX_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:bot-group:outbox', contractVersion: 1, audience: ['local'], access: 'write',

@@ -1,16 +1,3 @@
-/**
- * Stable, module-neutral API used by remote controllers to discover and operate
- * host-owned product resources. Feature modules register providers on the host;
- * controllers render the portable collection/resource/action primitives below.
- *
- * Compatibility rules:
- * - fields are additive and consumers must ignore unknown fields;
- * - `primitive` and resource `kind` are open strings;
- * - every non-core presentation block carries fallbackMarkdown;
- * - descriptors are presentation hints, never authorization. The host validates
- *   every invocation again in the provider that owns the action.
- */
-
 export const REMOTE_RESOURCE_PROTOCOL_VERSION = 1;
 
 export const REMOTE_RESOURCE_MANIFEST_CHANNEL = 'maker:remote-resources:manifest';
@@ -35,9 +22,7 @@ export type RemoteText = string | RemoteLocalizedText;
 
 export interface RemoteResourceClientDescriptor {
   protocolVersion: number;
-  /** Portable UI primitives understood by this controller. Open and additive. */
   primitives: string[];
-  /** BCP-47-ish UI locale. It is presentation input, never an authorization signal. */
   locale?: string;
 }
 
@@ -49,7 +34,6 @@ export interface RemoteResourceRef {
 
 export interface RemoteResourceStatus {
   label: RemoteText;
-  /** Stable visual semantics. Unknown tones must render as neutral. */
   tone?: 'neutral' | 'positive' | 'warning' | 'critical' | string;
 }
 
@@ -60,7 +44,6 @@ export interface RemoteResourceBadge {
 }
 
 export interface RemoteResourceAvatar {
-  /** `emoji`, `asset`, `media`, and `text` are the initial portable kinds. Unknown kinds use fallbackText. */
   kind: string;
   value: string;
   fallbackText: string;
@@ -71,26 +54,11 @@ export interface RemoteResourceDisplay {
   title: RemoteText;
   subtitle?: RemoteText;
   preview?: RemoteText;
-  /** Ephemeral public generation state. Absent when idle; never a connectivity signal. */
   generation?: { phase: string; startedAt: number | null };
-  /** Optional roster activity; older hosts omit it, older controllers ignore it. */
   teammateActivity?: { phase: string };
   timestamp?: number;
-  /** Latest visible reply in host time. */
   lastReplyAt?: number;
-  /**
-   * Read position the host keeps for this conversation, in host time (0 = none yet). A host that
-   * sends it accepts the resource's `read` action; controllers merge it forward with their own
-   * position, so reading on any device clears the badge on the others. Older hosts omit it.
-   */
   lastReadAt?: number;
-  /**
-   * Inbox snooze of the conversation behind this row: the snooze fields of its Session, in ISO
-   * host time (null = unset). `userSendAt` is the conversation's latest input (the Session's own
-   * value or its newest message, whichever is later); input after `snoozedAt` wakes the row. A
-   * host that sends this accepts `local-db:sessions:patch-meta` `{ snoozedUntil }` on the row's
-   * `conversation` Session; older hosts omit it, and controllers then offer no snooze for the row.
-   */
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };
   avatar?: RemoteResourceAvatar;
   status?: RemoteResourceStatus;
@@ -127,7 +95,6 @@ export interface RemoteActionField {
 export interface RemoteActionDescriptor {
   id: string;
   label: RemoteText;
-  /** Presentation only: the host still checks current state at invocation. */
   disabled?: boolean;
   tone?: 'neutral' | 'primary' | 'destructive' | string;
   confirmation?: {
@@ -140,27 +107,18 @@ export interface RemoteActionDescriptor {
 
 export interface RemoteResourceBlock {
   id: string;
-  /** Open primitive name. Older controllers render fallbackMarkdown. */
   primitive: string;
   title?: RemoteText;
   fallbackMarkdown: string;
-  /** session-controls: { input: 'blocked' | 'available', busy: boolean }.
-   * Controllers may hide their composer while blocked. Hosts must independently
-   * enforce workspace use; this presentation hint never grants permission.
-   * search: { query?: string, placeholder?: RemoteText }. Sent only to controllers
-   * declaring `search`; they re-read the same resource with `RemoteResourceGetRequest.query`.
-   */
   data?: unknown;
 }
 
 export interface RemoteCollectionItem {
   ref: RemoteResourceRef;
   display: RemoteResourceDisplay;
-  /** Optional Host-owned plugin chronology. Missing dates remain unknown on older Hosts. */
   pluginOrder?: { addedAt?: number; recentIndex?: number };
   links: RemoteResourceLink[];
   actions?: RemoteActionDescriptor[];
-  /** Opaque provider revision. Controllers compare it but never interpret it. */
   revision: string;
 }
 
@@ -172,7 +130,6 @@ export interface RemoteCollectionDescriptor {
   id: string;
   resourceKind: string;
   title: RemoteText;
-  /** session:<source> places a resource keyed by Session id beside its composer. */
   placement?: string;
   icon?: {
     name: string;
@@ -208,11 +165,6 @@ export interface RemoteCollectionListResponse {
 export interface RemoteResourceGetRequest {
   client: RemoteResourceClientDescriptor;
   ref: RemoteResourceRef;
-  /**
-   * Optional filter for a resource that advertised a `search` block. Hosts that do
-   * not understand it ignore it and return the unfiltered resource; controllers
-   * only send it after the host declared searchability.
-   */
   query?: string;
 }
 
@@ -230,7 +182,6 @@ export type RemoteActionEffect =
   | { kind: 'navigate'; target: RemoteLinkTarget }
   | { kind: 'toast'; message: RemoteText };
 
-/** Optional opaque reply for an explicitly negotiated resource primitive. */
 export interface RemoteActionInvokeResponse {
   result?: unknown;
   effects: RemoteActionEffect[];
@@ -260,7 +211,6 @@ function boundedText(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 }
 
-/** Dependency-free UTF-8 byte count; this package also runs in React Native. */
 function utf8ByteLength(value: string): number {
   let bytes = 0;
   for (const char of value) {
@@ -374,7 +324,6 @@ export function parseRemoteResourceGetRequest(value: unknown): RemoteResourceGet
   const client = parseRemoteResourceClientDescriptor(record.client);
   const ref = parseRemoteResourceRef(record.ref);
   if (!client || !ref) return null;
-  // Same bound as collection list queries; an empty query means "no filter".
   if (record.query === undefined || record.query === '') return { client, ref };
   const query = boundedText(record.query, MAX_QUERY_CHARS);
   return query ? { client, ref, query } : null;
@@ -409,14 +358,12 @@ export function parseRemoteActionInvokeRequest(value: unknown): RemoteActionInvo
   };
 }
 
-/** Resolve host-owned copy without requiring a mobile release for new labels. */
 export function resolveRemoteText(value: RemoteText, locale?: string): string {
   if (typeof value === 'string') return value;
   if (!value || typeof value !== 'object' || typeof value.fallback !== 'string') return '';
   if (!locale || !value.translations || typeof value.translations !== 'object') return value.fallback;
   const exact = value.translations[locale];
   if (typeof exact === 'string' && exact) return exact;
-  // Copy from hosts that predate the classical editions falls back to their modern base.
   const modernBase = locale === 'zh-Hant-x-lzh' ? 'zh-TW' : locale === 'zh-Hans-x-lzh' ? 'zh-CN' : undefined;
   const modern = modernBase ? value.translations[modernBase] : undefined;
   if (typeof modern === 'string' && modern) return modern;

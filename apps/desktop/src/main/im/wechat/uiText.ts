@@ -1,12 +1,3 @@
-/**
- * Personal WeChat channel copy. Keep this pack independent from other IM
- * channels so channel-specific wording cannot leak into WeChat replies.
- *
- * Every leaf is resolved at send time through `imText` (desktop locale
- * catalogue `imBot.text.wechat.*`), so the copy follows the owner's current
- * Cindy interface language. String leaves are getters for that reason — do not
- * spread or snapshot this pack.
- */
 import type { IMUnsupportedEntry } from '@cindy/im';
 
 import { imText } from '../shared/imText.desktop';
@@ -66,15 +57,7 @@ export const ui = {
       imText(`${K}.agent.unsupportedNotice`, { items: unsupportedList(entries) }),
   },
   error: {
-    // turnPermissionPolicy 分类:agent(如 Pi)未声明该 capability,任何权限模式
-    // 都无法提供微信所需的逐条确认 → 换 Agent;已声明的 agent 仅个别模式不可用
-    // (如 bypassPermissions / acceptEdits) → 换权限模式。
-    // 注意:跟随渠道默认的会话在下一条消息就会换到新 Agent, 但单独选过 Agent / 模型
-    // 的会话不跟随设置, 所以「换 Agent」指引仍带 /new, 否则这类会话重发仍路由到旧 Agent。
     get agentUnsupported() { return imText(`${K}.error.agentUnsupported`); },
-    // 换 Agent 后仍可能不兼容的权限模式(Claude Code / Codex 的
-    // unsupportedPermissionModes 并集:bypassPermissions / acceptEdits):
-    // 仅换 Agent 会在新 Agent 上再次命中权限模式错误,补一条 /permission 提示。
     get agentSwitchAlsoCheckPermissionMode() { return imText(`${K}.error.agentSwitchAlsoCheckPermissionMode`); },
     get permissionModeUnsupported() { return imText(`${K}.error.permissionModeUnsupported`); },
   },
@@ -157,7 +140,6 @@ export const ui = {
       takeoverLoadingPrompts: [1, 2, 3, 4].map(
         (n) => (sessionTitle: string) => imText(`${K}.cards.control.takeoverLoadingPrompt${n}`, { sessionTitle }),
       ),
-      // 发给 Agent 的一次性开场 prompt(模型输入,不是控制文案),保持原文不本地化。
       sessionAttachedOneshotPrompts: [
         '我刚通过微信远程上号了——简单同步下战况：上回合咋样、当前在哪一步，然后问我下一步咋走。',
         '我接力了——一句话过下进度，告诉我现在到哪、刚做了啥，再问我要不要继续推进或者换方向。',

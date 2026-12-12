@@ -180,7 +180,6 @@ function Fixture({ kind }: { kind: string }) {
             />
           ))}
         </div>
-        {/* The two inline status rows use the exact task-page composition; the runtime is not mounted. */}
         {paused && (
           <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
             <span>{t('newChat.pendingQueue.pausedFooter')}</span>

@@ -1,31 +1,49 @@
-/**
- * Desktop wiring for the shared (Electron-free) plugin market client.
- *
- * The client itself lives in api.ts so the Node Host can reuse the same request
- * shaping and parsers. This module supplies the desktop-only pieces: the
- * authenticated fetch with its redacted log label, the app version header, the
- * endpoint from the client endpoint manifest, and the local dev object-URL policy.
- */
 import { app } from 'electron';
 
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { serverApiFetch } from '../serverApiClient.desktop.js';
+import { getAccessToken } from '../authManager.js';
+import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,
   PluginMarketApi,
+  type Fetcher,
 } from './api.js';
 import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
+import { marketOperation, refreshMarketCredential } from './stage5MarketCatalogCore.js';
+
+const fetchMarket: Fetcher = async (apiPath, options) => {
+  const fetchOptions = {
+    ...options,
+    baseUrl: () => getClientEndpoint('pluginApiBaseUrl'),
+    redactErrorDetails: true,
+    logLabel: '/api/plugins',
+    allowedRedactedErrorCodes: options.allowedRedactedErrorCodes ?? PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,
+  };
+  const operation = marketOperation();
+  if (!operation || !options.skipAutoRefresh || options.token !== undefined) return serverApiFetch(apiPath, fetchOptions);
+  operation.check();
+  let token = getAccessToken();
+  if (!token) return serverApiFetch(apiPath, { ...fetchOptions, token: null });
+  const allowedRedactedErrorCodes = [...fetchOptions.allowedRedactedErrorCodes, 'TOKEN_EXPIRED'];
+  let refreshed = false;
+  while (token) {
+    try {
+      return await serverApiFetch(apiPath, { ...fetchOptions, token, allowedRedactedErrorCodes });
+    } catch (error) {
+      operation.check();
+      if (!(error instanceof ServerApiError) || error.statusCode !== 401 || error.code !== 'TOKEN_EXPIRED') throw error;
+      if (refreshed || !(await refreshMarketCredential(operation.check, async () => false))) break;
+      refreshed = true;
+      token = getAccessToken();
+    }
+  }
+  throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Sign in again to read the plugin market');
+};
 
 export function createDesktopPluginMarketApi(): PluginMarketApi {
   return new PluginMarketApi(
-    (apiPath, options) => serverApiFetch(apiPath, {
-      ...options,
-      baseUrl: () => getClientEndpoint('pluginApiBaseUrl'),
-      // Plugin market paths carry the user's Plugin IDs; keep them out of local logs.
-      redactErrorDetails: true,
-      logLabel: '/api/plugins',
-      allowedRedactedErrorCodes: options.allowedRedactedErrorCodes ?? PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,
-    }),
+    fetchMarket,
     () => app.getVersion(),
     () => getClientEndpoint('pluginApiBaseUrl'),
     Date.now,

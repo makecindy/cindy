@@ -1,26 +1,5 @@
-/**
- * Goal 每轮指令构造 —— 纯函数。
- *
- * 把"目标 + 裁决约定"拼成一段文本,**追加到 user message 末尾**发给 agent
- * (与 scheduler 的 buildSilentRunInstruction 同款:per-call user 后缀,**不进
- * system prompt**,不污染 prompt cache 前缀,不触发规则 11 的系统提示词审批)。
- *
- * 这是方案里"交给模型自由发挥"的唯一部分:模型读目标、自己决定下一步动作、
- * 并在末尾按约定吐裁决块。是否续跑、预算、空轮、终态等确定性逻辑全在
- * controller / verdict 的代码里(规则 9)。
- */
-
 import type { GoalVerdictStatus } from './verdict.js';
 
-/**
- * 裁决块约定 —— 同时被 verdict.ts 的解析逻辑认。两边改要一起改。
- *
- * includeRefinedObjective(仅首轮 true):把可选的 refined_objective 字段**放进裁决块
- * 模板本身**。关键 —— 模型可靠遵守"end with EXACTLY this block"的模板复制行为(它每轮
- * 都吐 goal_status),所以"改写目标"这个字段必须长在模板里;若只在别处用一段话嘱咐它
- * "记得加 refined_objective",模型照模板吐块时就会漏掉(实测如此)。措辞=语言活归模型,
- * 解析+落库=确定性归 controller/verdict(规则 9)。
- */
 function buildVerdictContract(includeRefinedObjective: boolean): string {
   const blockLine = includeRefinedObjective
     ? '{"goal_status":"complete|continue|blocked","reason":"<one short sentence>","refined_objective":"<OPTIONAL — see rule below; omit unless you clarified a vague goal this turn>"}'
@@ -48,20 +27,6 @@ function buildVerdictContract(includeRefinedObjective: boolean): string {
 
 const SEPARATOR = '\n\n---\n';
 
-/**
- * 首轮质量自检约定 —— 用模型**自带的 AskUserQuestion 工具**与用户确认,
- * 复用 app 原生的交互问答 UI(不再自绘 chip、不再吐自定义块)。
- *
- * 设计意图:只在 agent **真有具体顾虑**时才打断;没顾虑就零摩擦直接开干。措辞反复
- * 强调"没顾虑就别问",避免模型动不动弹问答卡(那会退化回旧 intake 的摩擦)。
- * 这是"交给模型自由发挥"的部分:是否问、问什么由模型判断;用户的回答经原生交互
- * 链路回到模型,模型据此继续推进(本轮不暂停,见三种交互均不暂停的约定)。
- *
- * ⚠️ 与 controller 耦合:下面要求澄清问题**必含一个 label = 用户原目标 verbatim 的选项**。
- * 这个选项除了"让用户可保持原目标",还被 controller.questionsLookLikeGoalClarification 当作
- * 确定性标记——据此把"答案即时改写目标"(Option B)严格限定在真正的目标澄清问题上,不被普通
- * 工作型提问误触。删/改这个选项约定时必须同步改 controller(否则目标改写会失效或被误触)。
- */
 function buildClarifyContract(maxTurns: number | null): string {
   const lines = [
     'Before doing substantial work, do a quick one-time sanity check of this goal:',
@@ -86,13 +51,6 @@ function buildClarifyContract(maxTurns: number | null): string {
   return lines.join('\n');
 }
 
-/**
- * 首轮指令:用户的目标条件 + 首轮质量自检约定 + 裁决约定。
- * objective 原样透传(用户写什么就是什么),约定附在后面。
- * opts.maxTurns 让模型据当前轮次预算判断上限是否合理(null = 未设上限,不提预算)。
- * opts.clarify = false:引擎没有 AskUserQuestion(插件引擎,docs/plans/acp-plugin-bridge.md,
- * 2026-11-25 用户决定跳过澄清),目标按原文执行,裁决约定不带 refined_objective。
- */
 export function buildFirstTurnDirective(
   objective: string,
   opts?: { maxTurns?: number | null; clarify?: boolean },
@@ -104,15 +62,10 @@ export function buildFirstTurnDirective(
     objective.trim(),
     ...(clarify ? [SEPARATOR.trimStart(), buildClarifyContract(opts?.maxTurns ?? null)] : []),
     SEPARATOR.trimStart(),
-    // 首轮带 refined_objective 字段(澄清含糊目标后回报具体目标)。
     buildVerdictContract(clarify),
   ].join('\n');
 }
 
-/**
- * 续轮指令:提醒目标 + 上一轮裁决理由(若有)+ 裁决约定。
- * 每个续轮都是一条新的 user message(controller 通过 session.send 发起)。
- */
 export function buildContinuationDirective(objective: string, lastReason?: string | null): string {
   const reasonLine = lastReason && lastReason.trim()
     ? `\nLast status note: ${lastReason.trim()}`
@@ -123,10 +76,8 @@ export function buildContinuationDirective(objective: string, lastReason?: strin
     objective.trim(),
     reasonLine ? reasonLine.trimStart() : '',
     SEPARATOR.trimStart(),
-    // 续轮不带 refined_objective(目标改写只发生在首轮澄清)。
     buildVerdictContract(false),
   ].filter((line) => line !== '').join('\n');
 }
 
-/** 续轮发送的状态机内部 reason 标签(非用户可见)→ 是否属于"模型给出的"理由。 */
 export type GoalDirectiveKind = Extract<GoalVerdictStatus, 'continue'> | 'first';

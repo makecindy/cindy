@@ -1,9 +1,3 @@
-/**
- * Member-publish confirm bridge. Main pauses until the originating window
- * answers. Payload is anti-footgun only: org / ghostId / version / size, plus
- * what the screen may do with the visibility audience. Never includes paths,
- * URLs, or review-policy guesses.
- */
 import { randomUUID } from 'node:crypto';
 
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
@@ -29,7 +23,6 @@ interface PendingConfirm {
   onAbort?: () => void;
 }
 
-/** No audience information: keep the plugin's audience as is. */
 const KEEP_CURRENT: PublisherAudienceContext = { kind: 'locked' };
 
 export class PluginPublisherConfirmBridge {
@@ -58,10 +51,6 @@ export class PluginPublisherConfirmBridge {
     });
   }
 
-  /**
-   * The chosen audience is kept only when the screen was allowed to edit it; a window cannot
-   * attach an audience to a publish whose current audience must be left untouched.
-   */
   resolve(
     requesterId: number,
     requestId: string,
@@ -69,7 +58,6 @@ export class PluginPublisherConfirmBridge {
     visibilityAudience?: AuthorVisibilityAudience,
   ): boolean {
     const pending = this.pending.get(requestId);
-    // requesterId 0 = broadcast confirm (agent path); any trusted window may answer.
     if (!pending || (pending.requesterId !== 0 && pending.requesterId !== requesterId)) {
       return false;
     }
@@ -89,7 +77,6 @@ export class PluginPublisherConfirmBridge {
     }
   }
 
-  /** Drop every pending confirm, including broadcast (requesterId 0) agent confirms. */
   cancelAll(): void {
     for (const requestId of [...this.pending.keys()]) this.settle(requestId, { confirmed: false });
   }

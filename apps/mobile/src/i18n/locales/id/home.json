@@ -1,8 +1,8 @@
 {
   "drawer": {
-    "openA11y": "Buka daftar sesi",
-    "closeA11y": "Tutup daftar sesi",
+    "openA11y": "Buka daftar tugas",
+    "closeA11y": "Tutup daftar tugas",
     "home": "Home",
-    "empty": "Belum ada sesi"
+    "empty": "Belum ada tugas"
   }
 }

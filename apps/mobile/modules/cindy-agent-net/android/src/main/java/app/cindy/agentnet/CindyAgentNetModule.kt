@@ -29,13 +29,6 @@ class CindyAgentNetModule : Module() {
   private external fun nativeWaiter(id: Long): Long
   private external fun nativeWait(waiter: Long, timeoutMs: Int): Int
   private external fun nativeWaiterFree(waiter: Long)
-  /**
-   * One engine's own loop, on its own thread from the first `wait` until the engine is destroyed: wait for a datagram or
-   * the core's next timer, give the engine its turn (it reads, acknowledges, retransmits, keeps connections alive), and
-   * tell a waiting `wait` call when the engine has something for JS to read with `poll`. It does not depend on the JS
-   * thread: a busy or stalled JS thread no longer delays acknowledgements. Every turn takes `lock`, like `command`; the
-   * blocking wait in between holds nothing. The socket waiter outlives the engine and is freed here, after the last wait.
-   */
   private inner class Pump(private val id: String, private val waiter: Long) : Thread("cindy-agent-net-pump") {
     @Volatile var closed = false
     private val signal = Object()
@@ -59,28 +52,21 @@ class CindyAgentNetModule : Module() {
         synchronized(signal) { signal.notifyAll() }
       }
     }
-    /** True as soon as the engine has something for JS, false after `maxMs` or once the engine is gone. */
     fun await(maxMs: Int): Boolean = synchronized(signal) {
       if (!work && !closed) signal.wait(maxMs.coerceIn(1, 60_000).toLong())
       val had = work
       work = false
       had
     }
-    /** A waiting call returns now and reads (`binary-io`: JS needs to be back sooner than that call's limit). */
     fun kick() = synchronized(signal) { work = true; signal.notifyAll() }
   }
-  /** Changed under `lock`; `kick` reads it from the JS thread without taking `lock`, which a long command may hold. */
   private val pumps = java.util.concurrent.ConcurrentHashMap<String, Pump>()
-  /** `wait` blocks for up to its limit: its own threads, so it holds up neither Expo's shared function queue nor `command`. */
   private val waitThreads = Executors.newCachedThreadPool()
   private fun waitForWork(id: String, maxMs: Int): Boolean {
     var ready = false
     val pump = synchronized(lock) {
       val handle = handles[id]
       if (destroyed || handle == null) return false
-      // The engine takes a turn before the wait starts. What JS wrote since its last poll may have left a datagram for its
-      // relay WebSocket, and no packet arriving on the socket would announce that one: the pump thread would hand it over
-      // only at its next timer, up to 250 ms later (PR #11816 review).
       val state = nativePump(handle)
       if (state < 0) failure("AGENT_NET_COMMAND_FAILED")
       ready = state and 1L == 1L
@@ -92,12 +78,6 @@ class CindyAgentNetModule : Module() {
     }
     return ready || pump.await(maxMs)
   }
-  /**
-   * `binary-io` (engine.rs `io`): one frame in, one out. With `waitMs` it first waits as `wait` does and reads only once the
-   * engine has something for JS (an empty result otherwise), so the answer to a request comes back in the call that waited
-   * for it. `kick`: the engine takes a turn after this call, and a waiting call reads if there is something for JS (what
-   * this call wrote may have left a datagram for the relay WebSocket, which no packet on the socket would announce).
-   */
   private fun io(id: String, input: ByteArray, waitMs: Int, kick: Boolean): ByteArray {
     if (input.size > 4 * 1024 * 1024) failure("AGENT_NET_COMMAND_TOO_LARGE")
     if (waitMs > 0 && !waitForWork(id, waitMs)) return ByteArray(0)
@@ -170,7 +150,6 @@ class CindyAgentNetModule : Module() {
         catch (error: CodedException) { promise.reject(error) }
         catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
       }
-      // A waiting call blocks for up to its limit: on the wait threads, like `wait`.
       if (waitMs > 0) waitThreads.execute(run) else run.run()
     }
     Function("kick") { id: String -> pumps[id]?.kick(); Unit }
@@ -229,7 +208,7 @@ class CindyAgentNetModule : Module() {
           }
         }
       }
-    } catch (_: Throwable) { /* Relay remains available without a local candidate. */ }
+    } catch (_: Throwable) { }
     return results
   }
   private fun resolveIpv4Host(host: String): String? {

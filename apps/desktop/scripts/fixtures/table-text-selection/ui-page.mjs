@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import { buildPage } from '../../ui-page/build.mjs';
 import { pageResponse } from '../../ui-page/run.mjs';
 
-// Batfree feedback / UI-e2e: real messages and table DOM must retain Chinese,
-// spaces, paragraph breaks, an empty cell and wrapped cell text through native
-// selection and actual clipboard paste. jsdom cannot test these browser ranges.
 const longCell = '说明开始：这段中文包含 空格，并在单元格中自动换行，复制后仍须完整保留。说明结束';
 const content = `表格前正文：完整起点。\n\n表格前第二段包含 中文 空格。\n\n| 名称 | 内容 | 说明 |\n| --- | --- | --- |\n| 项目甲 Alpha | 中文 空格 42 | ${longCell} |\n| 项目乙 Beta | | 末行 Final |\n\n表格后正文：完整终点。\n\n表格后第二段保留换行。`;
 const tableText = `名称\t内容\t说明\n项目甲 Alpha\t中文 空格 42\t${longCell}\n项目乙 Beta\t\t末行 Final`;
@@ -13,19 +10,19 @@ export default {
   name: 'table-text-selection',
   entry: './fixture.tsx',
   viewport: { width: 640, height: 860 },
-  real: 'AssistantMessage, MarkdownRenderer, native mouse selection, table TSV range copy, chat clipboard handlers, MessageActionBar and SelectionQuoteButton',
+  real: 'Consecutive copies in MessageStream, AssistantMessage, MarkdownRenderer, native mouse selection, table TSV range copy, chat clipboard handlers, MessageActionBar and SelectionQuoteButton',
   notCovered: 'Full application and virtualized/offscreen history. Existing image-copy toolbar is blocked by host CSP. Hidden Electron checks native range copy; replay with --engine chromium verifies the message button through a secure localhost origin, actual browser clipboard read and paste. The headless Chrome run does not verify the host macOS clipboard. No clipboard values are mocked.',
   stubs: {
+    'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/components/chat/GhostToolCard': 'export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle"; export const GhostToolCard = () => null; export const MailCardEditor = () => null;',
   },
   cases: {
+    'consecutive-copy': { about: 'Copy two adjacent paragraphs near the top of the same conversation' },
     default: { about: 'One complete message: Chinese, spaces, paragraph breaks and a two-row three-column table', data: { content } },
     'multiple-messages': { about: 'Drag from the previous message through the table into the following message', data: { content } },
   },
   async ready(page) {
     if (!page.context().browser()) return;
-    // Chrome needs a secure context for Clipboard API. Reuse the exact built
-    // page/host at loopback; no product CSP or renderer source is changed.
     const ctx = await page.evaluate(() => window.__uiPage.ctx);
     const bundle = await buildPage(this);
     await page.context().route('http://localhost:49157/**', async route => {
@@ -37,15 +34,8 @@ export default {
     await page.waitForFunction(() => window.__uiPage?.ready);
   },
   async check(page, ui) {
-    // Explicit permission for this test origin exercises real browser writes,
-    // unlike replacing navigator.clipboard with a value-capturing mock.
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
-    const wrappedLines = await page.getByText(longCell, { exact: true }).evaluate(node => {
-      const range = document.createRange(); range.selectNodeContents(node);
-      return new Set([...range.getClientRects()].filter(rect => rect.width).map(rect => rect.top)).size;
-    });
-    assert.ok(wrappedLines > 1, 'The fixture must exercise a cell that really wraps');
     const paste = page.getByRole('textbox', { name: 'Paste target' });
     const point = async (text, end) => page.getByText(text, { exact: true }).evaluate((node, end) => {
       const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), leaves = [];
@@ -65,6 +55,23 @@ export default {
       return paste.inputValue();
     };
     const copyAndPaste = async () => { await page.keyboard.press(`${modifier}+c`); return pasteClipboard(); };
+    if (ui.case === 'consecutive-copy') {
+      assert.equal(await select('乙丙', '乙丙'), '乙丙');
+      await page.getByRole('button', { name: await ui.t('chat.quote.addToChat'), exact: true }).waitFor();
+      await page.keyboard.press(`${modifier}+c`);
+      const second = await select('夏秋', '夏秋');
+      await ui.capture('second-selection');
+      const pasted = await copyAndPaste();
+      await ui.capture('second-paste');
+      assert.equal(pasted, '夏秋');
+      assert.equal(second, '夏秋');
+      return;
+    }
+    const wrappedLines = await page.getByText(longCell, { exact: true }).evaluate(node => {
+      const range = document.createRange(); range.selectNodeContents(node);
+      return new Set([...range.getClientRects()].filter(rect => rect.width).map(rect => rect.top)).size;
+    });
+    assert.ok(wrappedLines > 1, 'The fixture must exercise a cell that really wraps');
     const from = ui.case === 'multiple-messages' ? '上一条消息正文：跨消息起点。' : '表格前正文：完整起点。';
     const to = ui.case === 'multiple-messages' ? '下一条消息正文：跨消息终点。' : '表格后第二段保留换行。';
     const selected = await select(from, to);
@@ -75,12 +82,10 @@ export default {
     await ui.capture('cross-table-selection');
     const pasted = await copyAndPaste();
     assert.equal(pasted, selected, 'Actual clipboard paste must match the complete selected range');
-    // The fixture itself says “复制后仍须完整保留”; detect control-only labels.
     for (const label of ['从这里开启新任务', '分享这条消息']) {
       assert.ok(!pasted.includes(label), `Message control must not leak: ${label}`);
     }
 
-    // Whole table by its existing native range, including the empty cell.
     const cells = await select('名称', '末行 Final');
     assert.equal(await copyAndPaste(), cells);
     assert.equal(cells, tableText, 'Whole-table range TSV must preserve all rows/columns, spaces and empty cell');
@@ -101,8 +106,6 @@ export default {
       await tableMessage.hover();
       const copyButton = tableMessage.getByRole('button', { name: await ui.t('chat.messageActionBar.copy'), exact: true });
       await copyButton.click();
-      // The async handler is complete only once its success icon is visible.
-      // Moving focus to the paste target sooner can race the browser write.
       await copyButton.locator('svg.lucide-check').waitFor();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), content, 'Browser clipboard must contain the complete message');
       assert.equal(await pasteClipboard(), content, 'Complete-message copy must actually paste the complete Markdown');

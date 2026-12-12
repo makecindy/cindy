@@ -36,15 +36,13 @@ type：feat / fix / refactor / perf / chore / docs / test / revert / build / ci
 `--compare` 出改前／改后对照，改动集中在一个元素时加 `--focus`），再运行 `pnpm ui:check:publish`，
 它把截图发到作者 fork 的 `pr-assets/<分支>`，输出本段内容，原样贴到这里：正文只放与改动
 相关的并排截图，全量总览只给链接；不要把总览图直接嵌进正文。涉及登录、发送、跨设备等
-单页验证覆盖不到的变化，仍附完整 Cindy 截图，只放能说明改动的画面；设计系统 PR 的证据要求见
-docs/design-rules/design-governance.md §6。
+单页验证覆盖不到的变化，仍附完整 Cindy 截图，只放能说明改动的画面。
 公开截图遵循 docs/dev-rules/desktop-development.md 里 PR 截图那一段的隐私原则。 -->
 
 - 引用的设计规范：
 
 <!-- 涉及 UI 时必填：列出本次改动遵循的设计规范章节与约束，并说明如何满足。
-规范正本为 docs/design-rules/DESIGN.md（相关文档索引见
-docs/design-rules/cindy-design-system.md）。写到具体章节/条款，
+规范正本为 docs/design-rules/DESIGN.md。写到具体章节/条款，
 如“DESIGN.md §间距与栅格：卡片内边距 16px”。
 改动命中 UI 代码路径但确无视觉/交互/文案变化时，写“不涉及：<理由>”；
 完全不涉及 UI 则写“不涉及”。CI（pr-design-basis）会在变更命中 UI 路径时
@@ -56,9 +54,7 @@ docs/design-rules/cindy-design-system.md）。写到具体章节/条款，
 
 <!-- 列出实际执行的命令及结果，不要只写“已测试”。 -->
 
-<!-- 如果本 PR 新增或改写测试，请在这里或 PR 正文逐文件补充 engineering-conventions.md
-     §3.2 的“测试价值”各项（含单独运行该文件的实测耗时）；没有真实入口、最小失败输入或
-     规则依据的测试不应提交，超过 10 秒的单测文件需写明原因。 -->
+<!-- 如新增或改写测试，请在 PR 正文简明说明覆盖的行为与耗时，勿将测试元信息写进代码注释。 -->
 
 <!-- 「提交前检查」里读写开销那一项的次数和字节写在这里或「手工验证」，回包字节注明是实测还是推导；
      涉及通知时说明是否覆盖突发、持续通知和共用连接上的其他业务。未测的写进「未执行的验证」，
@@ -121,6 +117,6 @@ docs/dev-rules/mobile-development.md 的「冷更边界」。 -->
 - [ ] 已确认测试结果或说明未执行原因
 - [ ] 涉及数据读取、通知后刷新、界面频繁写入或常驻组件时，已在「怎么验证的」写明：每个用户动作
   和每次通知触发几次 list/扫描/IPC/写事务（读远程数据再写远程调用次数和回包字节），以及隐藏或
-  卸载后是否停止（见 `docs/dev-rules/engineering-conventions.md` §8；远程读取同时见
+  卸载后是否停止（见 `docs/dev-rules/engineering-conventions.md`；远程读取同时见
   `docs/dev-rules/server-channel-review.md`）
 - [ ] 如用户操作、界面入口或报错发生变化，已同步 `apps/docs` 或说明自动同步会从哪些来源更新。

@@ -18,7 +18,7 @@ describe('credit samples', () => {
     const samples = [
       { atMs: T0, available: 100 },
       { atMs: T0 + DAY, available: 90 },
-      { atMs: T0 + 2 * DAY, available: 200 }, // top-up
+      { atMs: T0 + 2 * DAY, available: 200 },
       { atMs: T0 + 3 * DAY, available: 180 },
     ];
     expect(estimateDailyBurn(samples, T0 + 3 * DAY)).toBeCloseTo(10);
@@ -42,7 +42,6 @@ describe('credit samples', () => {
       samples = appendCreditSample(samples, { atMs, available: 100 - minute }, atMs);
     }
     expect(samples.length).toBeGreaterThanOrEqual(6);
-    // No gap longer than the sampling period, so a dip between reads is never far from a kept sample.
     for (let i = 1; i < samples.length; i += 1) expect(samples[i].atMs - samples[i - 1].atMs).toBeLessThanOrEqual(600_000);
     expect(samples[samples.length - 1]).toEqual({ atMs: T0 + 3_600_000, available: 40 });
   });

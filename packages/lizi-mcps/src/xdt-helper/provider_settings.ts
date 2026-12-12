@@ -3,13 +3,8 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * 供应组与供应商级开关：和设置页同一条管理通道(本机命令 / 同账号电脑 provider-group:remote)，
- * 这里只定义 Agent 与插件的入参和错误投影，校验与执行由宿主沿用设置页规则完成。
- */
 const device = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/).optional();
 const groupProviderId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
-/** 供应商级开关也覆盖插件引擎供应商(acp-plugin:…)；准确取值由宿主校验。 */
 const policyProviderId = z.string().trim().min(1).max(256);
 const memberKey = z.string().regex(/^[A-Za-z0-9_.:-]{1,300}$/);
 const unique = (values: readonly string[]) => new Set(values).size === values.length;
@@ -42,7 +37,6 @@ export const providerGroupChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('delete') }),
 ]);
 
-/** 以后的供应商级开关(例如 allowCredits)在这里加一个 setting 分支即可。 */
 export const providerPolicyChange = z.union([
   z.strictObject({ action: z.literal('get') }),
   z.discriminatedUnion('setting', [
@@ -63,7 +57,6 @@ export interface ProviderSettingsCallbacks {
   call(input: ProviderSettingsRequest & { callerSessionId?: string }): Promise<Record<string, unknown>>;
 }
 
-/** 写入类请求：宿主据此要求任务动作授权，读取不需要。 */
 export function isProviderSettingsWrite(request: Pick<ProviderSettingsRequest, 'change'>): boolean {
   return !['get', 'candidates'].includes(request.change.action);
 }
@@ -72,7 +65,6 @@ const NOT_WRITTEN = '未写入；';
 export function projectProviderSettingsError(error: unknown): { code: string; message: string } {
   const message = error instanceof Error ? error.message : '';
   const code = /^\[([A-Z_]+)\]/.exec(message)?.[1] ?? message;
-  // 宿主在提交前按设置页规则拒绝的修改：说明由本仓代码写死，不含组外数据。
   if (code === 'INVALID_CHANGE') return { code, message: NOT_WRITTEN + message.replace(/^\[INVALID_CHANGE\]\s*/, '') };
   if (code === 'PROVIDER_GROUP_CHANGED') {
     return { code, message: NOT_WRITTEN + '读取后组已被设置页或其他电脑改过。请重新 get，按最新状态再决定是否提交。' };

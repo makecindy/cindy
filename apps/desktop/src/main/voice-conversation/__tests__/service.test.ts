@@ -22,9 +22,6 @@ const previewSelection = {
   voice: 'alloy',
   text: 'voice sample',
 };
-// Unit regression: Gateway catalogs were empty for these authorized speech models.
-// Exercise the service entrance so same-ID BYOK connections cannot inherit Gateway
-// references; catalog reads must not trigger a paid preview or allocate ASR.
 it.each(['elevenlabs/eleven_multilingual_v2', 'elevenlabs/eleven_v3', 'minimax/speech-2.8-turbo'])(
   'offers named references only on the Gateway route for %s',
   async (modelId) => {
@@ -130,8 +127,6 @@ const selection = {
   voice: 'alloy',
 };
 
-// The real call and message-playback entrances previously dropped speed before
-// the shared transport. Both must carry the same preference on every sentence.
 it.each(['start', 'startPlayback'] as const)('keeps synthesis speed through %s and sentence prefetch', async (method) => {
   const { service, deps } = fixture();
   await service[method](1, { ...selection, speed: 1.15 });
@@ -180,9 +175,6 @@ function fixture() {
   return { service, deps, provider };
 }
 
-// Production call service + real ASR finalization; only classification/network
-// seams are mocked. Rule: semantic judgments belong to one call/input/final.
-// Unit tier, fake time; no account data, audio devices or paid requests.
 describe('semantic exit call ownership', () => {
   const final = async (
     f: ReturnType<typeof fixture>,
@@ -215,7 +207,7 @@ describe('semantic exit call ownership', () => {
     );
     expect(await f.service.classifyExit(1, selection.callId, id, 0)).toBe(false);
     expect(f.deps.classifyExit).toHaveBeenCalledOnce();
-    expect(f.provider.stop).not.toHaveBeenCalled(); // classification alone never exits
+    expect(f.provider.stop).not.toHaveBeenCalled();
   });
 
   it.each(
@@ -339,9 +331,6 @@ describe('message read-aloud ownership', () => {
 });
 
 describe('local companion call ownership', () => {
-  // Startup failure must release the real service's ASR and lease before retry.
-  // Existing ownership tests did not cover rejection after ASR allocation.
-  // Unit tier, failed provider only; diagnostics must not expose its error text.
   it('cleans up a failed input start, logs its stage, and allows another call', async () => {
     const { service, deps, provider } = fixture();
     provider.start.mockRejectedValueOnce(new Error('private upstream response'));
@@ -392,8 +381,6 @@ describe('local companion call ownership', () => {
     await expect(service.readSpeech(1, selection.callId, 'three')).rejects.toThrow();
   });
 
-  // Unit regression: MP3 completes during start/prefetch rather than readSpeech.
-  // Retaining those slots would make the third sentence fail as a full queue.
   it('releases completed MP3 prefetch slots without requiring a PCM read', async () => {
     const { service, deps } = fixture();
     const modelId = 'minimax/speech-2.8-turbo';
@@ -475,10 +462,6 @@ describe('local companion call ownership', () => {
       expect(logs).not.toContain(privateValue);
   });
 
-  // Office-noise report: settled-only logs had no evidence while ASR was pending.
-  // Real service/input + one partial segment, unit/fake time; verify the logger
-  // boundary and cleanup without recording speech, IDs or provider credentials.
-  // Measured: this file runs in 0.60s wall time (39 tests, 192ms test time).
   it('writes rate-limited blocked input diagnostics to the existing debug logger', async () => {
     vi.useFakeTimers();
     const { service, deps, provider } = fixture();
@@ -504,10 +487,6 @@ describe('local companion call ownership', () => {
     expect(deps.log.debug).toHaveBeenCalledOnce();
   });
 
-  // 14:39 acceptance failure: every ASR error previously looked like
-  // "connection". Real service/input, fake clock and upstream events verify
-  // reason classification, preserved draft and the existing logger's privacy
-  // boundary. Earlier coverage only checked waiting, never terminal causes.
   it.each(['final_timeout', 'upstream_disconnected', 'upstream_error'] as const)(
     'diagnoses %s once and preserves the unsent text without logging provider content',
     async (reason) => {
@@ -646,11 +625,6 @@ it('cancels an existing body when credentials change before a PCM read', async (
 });
 
 describe('input-only mute', () => {
-  // Real call service/input; a held gate callback models delayed inference.
-  // Existing mute tests only delayed ASR, so they missed pre-ASR voiceprint work.
-  // Unit, in-memory: a 200ms held voice must not revive a muted/ended/other-owner
-  // call, interrupt TTS, or reach the new microphone's ASR after unmute. Its
-  // late "ignored another voice" notice is fenced the same way.
   it.each(['mute', 'end', 'owner'] as const)(
     'fences delayed filtered audio and its notice on %s and rereads filter availability on unmute',
     async (action) => {
@@ -691,8 +665,6 @@ describe('input-only mute', () => {
       if (action !== 'owner') expect(audioGate.abort).toHaveBeenCalledOnce();
       if (action === 'mute') {
         expect((await service.readSpeech(1, selection.callId, 'reply')).pcm.byteLength).toBe(2);
-        // The shared switch/profile may have changed while muted: undefined
-        // retains normal input, with no second companion setting to override it.
         const { inputGeneration } = await service.setInputMuted(1, selection.callId, false);
         expect(deps.createAudioGate).toHaveBeenCalledTimes(2);
         release(voice);
@@ -790,9 +762,6 @@ describe('input-only mute', () => {
   );
 });
 
-// Review regression: real catalog admission + service starts, not a direct resolver
-// assertion. Hiding a saved route must not revoke it; disabling it must. Unit tier,
-// mock ASR/transport only, no devices, credentials or paid network requests.
 it.each(['startPreview', 'start', 'startPlayback'] as const)(
   'keeps a hidden saved speech route usable through %s, but rejects a disabled route',
   async (method) => {
@@ -841,7 +810,6 @@ it('triggers opening greeting at most once per conversation call and respects se
   });
   active.push(service);
 
-  // Speech conversation call: plays once, records in dialogue, idempotent on second call.
   await service.start(1, selection);
   expect(service.playOpeningGreeting(1, selection.callId)).toEqual({
     played: true,
@@ -851,20 +819,17 @@ it('triggers opening greeting at most once per conversation call and respects se
   expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
   await service.end(1);
 
-  // Disabled global setting suppresses opening greeting.
   defaultOpeningGreetingOverride = false;
   await service.start(1, selection);
   expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
   await service.end(1);
 
-  // User already started speaking -> suppresses opening greeting.
   defaultOpeningGreetingOverride = undefined;
   await service.start(1, selection);
   provider.onSegment.mock.calls.at(-1)![0]({ id: 'seg-1', text: 'hi', final: false });
   expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
   await service.end(1);
 
-  // Explicit message playback-only lease never plays a call opening greeting.
   await service.startPlayback(1, selection);
   expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
   await service.end(1);

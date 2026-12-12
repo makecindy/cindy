@@ -4,7 +4,6 @@ import path from 'node:path';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { isValidPluginInstallRelId } from '../../shared/pluginIdentity.js';
 
-/** Only discovery hints are retained. Delivery must still read the exact live approval. */
 export class GhostNotificationIndex {
   private generation = 0;
   private snapshot: { generation: number; expires: number; ghosts: InstalledGhost[] } | null = null;
@@ -41,7 +40,6 @@ export class GhostNotificationIndex {
 
   private observeRoots(): void {
     const roots = this.deps.roots();
-    // Detect a replaced directory/ancestor even if its old watcher stays alive.
     const key = JSON.stringify(roots.map(root => {
       try {
         const stat = fs.lstatSync(root);
@@ -67,7 +65,6 @@ export class GhostNotificationIndex {
       }
       this.watched = true;
     } catch {
-      // Unsupported/unavailable watching preserves the previous fresh-scan behavior.
       this.closeWatchers();
     }
   }
@@ -82,8 +79,6 @@ export class GhostNotificationIndex {
     const generation = this.generation;
     const pending = { generation, promise: this.deps.scan().then(ghosts => {
       const candidates = ghosts.filter(ghost => ghost.enabled && ghost.manifest.subscribe?.topics?.length);
-      // A scan racing a mutation/owner change never becomes the next event's index.
-      // The caller rechecks every candidate and its approval before this event is sent.
       if (this.watched && generation === this.generation) {
         this.snapshot = { generation, ghosts: candidates, expires: (this.deps.now?.() ?? Date.now()) + 60_000 };
       }
@@ -96,7 +91,6 @@ export class GhostNotificationIndex {
   }
 }
 
-/** Watch installation facts, not plugin assets or skill projection bookkeeping. */
 function notificationDiscoveryFileChanged(rootIndex: number, filename: string): boolean {
   const relative = filename.split(path.sep).join('/');
   if (relative === '' || relative === '_ns' || /^_ns\/[^/]+$/.test(relative)) return true;

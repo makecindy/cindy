@@ -1,10 +1,3 @@
-/**
- * Installed plugins built for teammate routines keep calling the `routine-request` pipe
- * (plugin-security-and-authoring.md §5: upgrades must not break them). Since 2026-11-23 a published
- * event is handed to the automations that chose this plugin (docs/product-rules/plugin-event-triggers.md);
- * the host still validates and bounds each request first and derives the source from the plugin identity.
- * Unit tier: the production slot handler with in-memory plugin facts and the real hand-off module.
- */
 import { afterEach, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
@@ -33,7 +26,6 @@ const listening = { action: 'status', status: 'listening' };
 const publish = { action: 'publish', event: { id: 'event', type: 'new', occurredAt: 1, data: { label: 'inbox' } } };
 
 it('hands declared events to automations under the host-derived source and records listening status', async () => {
-  // No automation host (passive instance or not started): the event was valid, nothing can run it.
   expect(await handleRoutineRequest(ghost, publish, () => true)).toEqual({ ok: true, accepted: 0, duplicate: false });
   const sink = vi.fn(async () => ({ accepted: 2, duplicate: false }));
   setPluginEventSink(sink);
@@ -46,7 +38,6 @@ it('hands declared events to automations under the host-derived source and recor
     .toEqual({ ok: false, message: 'Event type is undeclared' });
   expect(await handleRoutineRequest(ghost, publish, () => false)).toEqual({ ok: false, message: 'Plugin owner or installation changed' });
   expect(sink).toHaveBeenCalledOnce();
-  // A failed durable write is retryable and never leaks the underlying error to the plugin.
   sink.mockRejectedValueOnce(new Error('/private/path EIO'));
   expect(await handleRoutineRequest(ghost, publish, () => true)).toEqual({ ok: false, message: 'Routine request failed; please retry later' });
 });
@@ -73,7 +64,6 @@ it('announces a plugin\'s new subscriptions only when they actually change', () 
   const both = new Map<string, Array<{ events?: string[] }>>([['gitlab', gitlab], ['chat', [{}]]]);
   setPluginEventSubscriptions(both);
   setPluginEventSubscriptions(new Map(both));
-  // The last automation for chat was removed: chat hears about it, gitlab does not.
   setPluginEventSubscriptions(new Map([['gitlab', gitlab]]));
   expect(seen).toEqual([['gitlab', gitlab], ['chat', [{}]], ['chat', []]]);
 });
@@ -115,7 +105,6 @@ it('keeps the request bounds, including ignored fields and UTF-8 accounting, wit
       .toBe(false);
   }
   expect(warn).not.toHaveBeenCalled();
-  // Rejections released their slots: a full batch of valid requests is still admitted.
   const replies = await Promise.all(Array.from({ length: 8 }, () => handleRoutineRequest(ghost, listening, () => true)));
   expect(replies.every((reply) => reply.ok)).toBe(true);
 });

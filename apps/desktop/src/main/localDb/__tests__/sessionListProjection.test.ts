@@ -129,7 +129,6 @@ describe('session list SQL preview extract', () => {
     db.close();
   });
 
-  // Regression: the empty import end marker hid the imported task's last reply.
   it.each(['""', ''])('skips empty assistant rows when choosing the preview (content=%j)', (content) => {
     const db = openPreviewDb();
     db.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -210,7 +209,6 @@ describe('sessionToCamel list preview cache', () => {
     } as SessionRowWithCount);
     expect(session.preview).toBe('cached preview');
     expect(session._count?.messages).toBe(4);
-    // A pre-upgrade controller must not fall back to hiding an active follow-up.
     expect(session).toHaveProperty('lastUserTurnFromAutomation', false);
   });
 
@@ -316,7 +314,6 @@ describe('session list projection backfill SQL', () => {
     db.close();
   });
 
-  // Existing imported tasks hold the '' written by earlier backfills; no later message repairs them.
   it('replaces a stored empty preview and never stores an empty one again', () => {
     const db = openPreviewDb();
     db.prepare(
@@ -394,9 +391,6 @@ describe('session list projection backfill SQL', () => {
     db.close();
   });
 
-  // Unit (in-memory SQLite): IM_SESSION_CHANNEL_SQL projects IM plugins (relay.platform / imProject) and
-  // official Slack (desktop + first user message hookSource.im) without misclassifying desktop takeovers,
-  // ordinary plugins, or corrupt agent_meta rows.
   it('projects IM channel for plugin IM tasks and official Slack while keeping desktop takeovers non-IM', () => {
     const sqlite = new Database(':memory:');
     try {
@@ -428,7 +422,6 @@ describe('session list projection backfill SQL', () => {
         'INSERT INTO plugin_task_requests (id, operation, payload) VALUES (?, ?, ?)',
       );
 
-      // 1. IM plugin task with relay.platform on first user message
       insertSession.run('plugin-wechat', 'plugin');
       insertReceipt.run('plugin-wechat', 'create', JSON.stringify({ imProject: 'chat' }));
       insertMsg.run(
@@ -437,32 +430,25 @@ describe('session list projection backfill SQL', () => {
         10,
       );
 
-      // 2. IM plugin task with imProject only (before first message arrives)
       insertSession.run('plugin-improject-only', 'plugin');
       insertReceipt.run('plugin-improject-only', 'create', JSON.stringify({ imProject: '/repo' }));
 
-      // 3. Ordinary non-IM plugin task
       insertSession.run('plugin-ordinary', 'plugin');
       insertReceipt.run('plugin-ordinary', 'create', JSON.stringify({ title: 'Code review' }));
       insertMsg.run('m2', 'plugin-ordinary', 'user', '"review"', JSON.stringify({ sourcePlugin: { pluginId: 'reviewer' } }), 10);
 
-      // 4. Official Slack hook task (source stays 'desktop', first user message has hookSource.im='slack')
       insertSession.run('official-slack', 'desktop');
       insertMsg.run('m3', 'official-slack', 'user', '"check PR"', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
-      // 5. Ordinary desktop task later taken over by Slack (first user message is desktop, second is hookSource)
       insertSession.run('desktop-takeover', 'desktop');
       insertMsg.run('m4', 'desktop-takeover', 'user', '"start on desktop"', null, 10);
       insertMsg.run('m5', 'desktop-takeover', 'user', '"continue in slack"', JSON.stringify({ hookSource: { im: 'slack' } }), 20);
 
-      // 6. Corrupt agent_meta JSON must not throw
       insertSession.run('desktop-corrupt', 'desktop');
       insertMsg.run('m6', 'desktop-corrupt', 'user', '"oops"', '{not-json', 10);
 
-      // 7. Built-in IM source (short-circuits SQL; mapper resolves from source)
       insertSession.run('builtin-x', 'x');
 
-      // 8. Persisted sessions.im_channel survives even after all messages are purged (e.g. DB slimming)
       sqlite
         .prepare('INSERT INTO sessions (id, source, im_channel) VALUES (?, ?, ?)')
         .run('slack-slimmed', 'desktop', 'slack');

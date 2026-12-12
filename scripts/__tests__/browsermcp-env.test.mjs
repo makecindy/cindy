@@ -1,7 +1,3 @@
-// Unit regression for PR #10531: startBrowserMcpEnv must reject spawn failures and
-// finish process shutdown before callers remove the profile. No existing benchmark
-// tests cover this entry. Minimal inputs: ENOENT, signal exit, ignored SIGTERM,
-// and no host discovery. Mock process events/time; never launch a real browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -45,7 +41,6 @@ for (const scenario of ['spawn-error', 'normal-stop', 'force-stop', 'kill-timeou
       return chrome;
     });
     syncBuiltinESMExports();
-    // Discovery is file-based in production; use the actual record for the active paths.
     if (!['spawn-error', 'startup-timeout', 'signal-exit'].includes(scenario)) {
       const run = path.join(dir, 'home/.browsermcp/run');
       fs.mkdirSync(run, { recursive: true });
@@ -81,7 +76,7 @@ for (const scenario of ['spawn-error', 'normal-stop', 'force-stop', 'kill-timeou
         await result;
         assert.deepEqual(signals, scenario === 'normal-stop' ? ['SIGTERM'] : ['SIGTERM', 'SIGKILL']);
         if (scenario === 'kill-timeout') exit('SIGKILL');
-        else await env.stop(); // Already exited: no extra signal, even when exitCode is null.
+        else await env.stop();
       }
       await flush();
       assert.equal(process.listenerCount('exit'), listeners);

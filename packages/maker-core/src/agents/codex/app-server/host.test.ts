@@ -4,12 +4,10 @@ import { AppServerHost, CodexNativeInitializationStoppedError } from './host.js'
 import type { Logger } from '../../../interfaces/logger.js';
 import type { Transport, LineHandler, StderrHandler, CloseHandler } from './transport.js';
 
-/** 任何请求都永不回应的 transport — 模拟远端 daemon bootstrap 挂死 / SSH 通道无响应。 */
 class HangingTransport implements Transport {
   private readonly closeHandlers = new Set<CloseHandler>();
 
   async writeLine(_line: string): Promise<void> {
-    // 请求照收, 永远不回 response → initialize 挂起。
   }
 
   onLine(_handler: LineHandler): () => void {
@@ -30,7 +28,6 @@ class HangingTransport implements Transport {
   }
 }
 
-/** 所有请求延迟 respondDelayMs 回应的 transport — initialize 最终能完成。 */
 class DelayedTransport implements Transport {
   private readonly lineHandlers = new Set<LineHandler>();
   private readonly closeHandlers = new Set<CloseHandler>();
@@ -39,7 +36,7 @@ class DelayedTransport implements Transport {
 
   async writeLine(line: string): Promise<void> {
     const msg = JSON.parse(line) as { id?: unknown };
-    if (msg.id == null) return; // notification (initialized 等), 无 response
+    if (msg.id == null) return;
     setTimeout(() => {
       const result = {
         userAgent: 'mock-codex/test',
@@ -153,7 +150,6 @@ class NotificationTransport implements Transport {
   }
 }
 
-// #14827: the launch state survives config changes but never transfers to a new process.
 it('keeps missing or mismatched startup catalog evidence unconfirmed until a new process starts', async () => {
   let configured: string | null | undefined = '/custom.json';
   const pinned = { kind: 'pinned', catalogPath: '/fixed.json', extraArgs: ['-c', 'model_catalog_json="/fixed.json"'] } as const;
@@ -168,14 +164,12 @@ it('keeps missing or mismatched startup catalog evidence unconfirmed until a new
   const host = new AppServerHost({ prepareNativeRequestCatalog: prepare, createTransport,
     logger, clientInfo: { name: 'test', version: '0' } });
   try {
-    // Preparation failed on the first process. An ordinary native request still succeeds.
     await host.ensureStarted();
     configured = null;
     await expect(host.request('config/read')).resolves.toEqual({ config: { model_catalog_json: null } });
     expect(host.getNativeRequestCatalog()).toEqual({ kind: 'unconfirmed' });
     await host.shutdown();
 
-    // Startup evidence is also rejected when native omits or disagrees with the value.
     for (const value of [undefined, '/foreign.json']) {
       configured = value;
       await host.ensureStarted();
@@ -223,7 +217,6 @@ describe('concrete writer candidate proof', () => {
       expect(host.writerCandidate).toBeNull();
       await host.ensureStarted();
       expect(host.writerCandidate).toBeNull();
-      // A late old notification cannot turn the replacement into an old writer.
       transports[0].emit({ method: 'thread/started', params: { thread: { id: 'source' } } });
       expect(host.writerCandidate).toBeNull();
       await host.request('thread/start');
@@ -269,8 +262,6 @@ describe('AppServerHost isolated account lifecycle', () => {
 });
 
 describe('AppServerHost assistant text delta routing', () => {
-  // Unit: old process exit while startup awaits must not prove a subsequent
-  // write stopped. Resume additionally needs its reservation at the actual write.
   it.each(['thread/start', 'thread/fork', 'thread/resume'] as const)('keeps %s proof current across a startup shutdown', async method => {
     const oldTransport = new NotificationTransport();
     const transport = new NotificationTransport();
@@ -307,8 +298,6 @@ describe('AppServerHost assistant text delta routing', () => {
     } finally { releaseStartup(); await host.shutdown(); vi.useRealTimers(); }
   });
 
-  // Unit: a prior rejected resume is not proof about a later start/fork with
-  // the same handle owner. Exercise every acquisition outcome via real RPC.
   it.each(['thread/start', 'thread/fork'] as const)('invalidates old proof before %s acquisition outcomes', async method => {
     for (const outcome of ['accepted', 'rejected', 'before-dispatch', 'timeout', 'write-failed'] as const) {
       const transport = new NotificationTransport();
@@ -345,7 +334,6 @@ describe('AppServerHost assistant text delta routing', () => {
         await acquisition;
         if (outcome === 'timeout' || outcome === 'write-failed') {
           await expect(host.releaseUncommittedThreadOwner(owner)).rejects.toThrow(/unconfirmed|awaiting host exit/);
-          // Late acceptance after the client deadline still cannot revive old proof.
           transport.emit({ id: writtenId, result: { thread: { id: 'late-thread' } } });
           await expect(host.releaseUncommittedThreadOwner(owner)).rejects.toThrow(/unconfirmed|awaiting host exit/);
         } else await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
@@ -355,7 +343,6 @@ describe('AppServerHost assistant text delta routing', () => {
     }
   });
 
-  // Unit: confirmed refusal releases only that attempt, never a live same owner.
   it.each([false, true])('settles rejected startup proof with same live owner=%s', async sameOwner => {
     const transport = new NotificationTransport();
     const host = new AppServerHost({ createTransport: () => transport, logger,
@@ -384,7 +371,6 @@ describe('AppServerHost assistant text delta routing', () => {
     } finally { await host.shutdown(); }
   });
 
-  // Unit: completed old cleanup cannot own a newly resumed, unpublished runtime.
   it.each([false, true])('unloads a failed replacement after predecessor release (same owner=%s)', async sameOwner => {
     const transport = new NotificationTransport();
     const host = new AppServerHost({ createTransport: () => transport, logger,
@@ -416,8 +402,6 @@ describe('AppServerHost assistant text delta routing', () => {
     } finally { await host.shutdown(); }
   });
 
-  // Unit: shutdown may clear an unpublished claim before startup registers its
-  // cleanup observer. Real Host/Client must retain proof until transport exit.
   it('confirms discarded startup owners only after actual shutdown completes', async () => {
     const transport = new NotificationTransport();
     const host = new AppServerHost({ createTransport: () => transport, logger,
@@ -452,15 +436,11 @@ describe('AppServerHost assistant text delta routing', () => {
       await expect(host.releaseUncommittedThreadOwner(lateOwner)).resolves.toBe(true);
       await proof;
       expect(released).toBe(true);
-      // A late observer sees the already-confirmed exit too.
       await host.whenThreadOwnerReleased(owner);
       await host.whenThreadOwnerReleased(lateOwner);
     } finally { releaseClose(); await host.shutdown(); }
   });
 
-  // #11380 R6: native acceptance is not startup commit; deferred cleanup must
-  // preserve the original caller's failure contract. Unit, real Host/Client RPC;
-  // earlier tests omitted post-resume startup failure and failed deferred cleanup.
   it('R6 keeps cleanup reachable after a resumed replacement fails before subscription', async () => {
     const transport = new NotificationTransport();
     const host = new AppServerHost({ createTransport: () => transport, logger,
@@ -509,9 +489,6 @@ describe('AppServerHost assistant text delta routing', () => {
       expect(await releaseResult).toMatchObject({ ok: false, error: expect.any(Error) });
     } finally { await host.shutdown(); }
   });
-  // #11380: a rejected replacement must not strand the previous runtime.
-  // Unit tier, real Host/RPC; earlier matrices omitted replacement rejection,
-  // release during the request, and out-of-order rejections of multiple claims.
   it.each(['live', 'released', 'late-cleanup', 'newer', 'rejected-newer', 'newer-first', 'same-owner-newer'] as const)(
     'settles a rejected replacement with %s ownership', async phase => {
       const transport = new NotificationTransport();
@@ -601,8 +578,6 @@ describe('AppServerHost assistant text delta routing', () => {
         .toHaveLength(phase === 'timeout' ? 0 : 1);
     } finally { await host.shutdown(); vi.useRealTimers(); }
   });
-  // #11380 unit: ownership waiting shares the actual cleanup deadline, rather
-  // than keeping close pending behind a replacement with no RPC deadline.
   it('bounds a release waiting for an uncommitted replacement and permits confirmed handoff', async () => {
     const transport = new NotificationTransport();
     const host = new AppServerHost({ createTransport: () => transport, logger, threadUnsubscribeTimeoutMs: 50,
@@ -635,10 +610,6 @@ describe('AppServerHost assistant text delta routing', () => {
       await committed.release();
     } finally { await host.shutdown(); vi.useRealTimers(); }
   });
-  // #11380 follow-up: request generations must not revoke a live handle's
-  // subscription. Unit tier, real Host/RPC: same-owner resume (including a
-  // rejected resume and daemon subscribe-before-resume) must still unsubscribe
-  // on close. Prior coverage only asserted that a replacement was protected.
   it.each(['profile', 'daemon', 'failed', 'subscribe-after'] as const)(
     'releases the same owner after a %s resume', async phase => {
       const transport = new NotificationTransport();
@@ -665,9 +636,6 @@ describe('AppServerHost assistant text delta routing', () => {
         expect(host.activeSubscriptions).toBe(0);
       } finally { await host.shutdown(); }
     });
-  // #11380: a subscriber-only guard misses a replacement's in-flight resume.
-  // Unit tier: real host/RPC transport, one old cleanup + newer resume; the
-  // observable contract is no thread/unsubscribe written for the newer owner.
   it.each(['pending', 'pending-release', 'subscribed', 'unclaimed'] as const)('fences late cleanup with a %s replacement', async phase => {
     const transport = new NotificationTransport();
     const host = new AppServerHost({ createTransport: () => transport, logger,
@@ -688,7 +656,6 @@ describe('AppServerHost assistant text delta routing', () => {
         return write(line);
       });
       const replacement = phase === 'unclaimed' ? null : host.request('thread/resume', { threadId: 'recovering-thread' }, { threadOwner: {} });
-      // Shutdown still observes the held RPC if an earlier assertion fails.
       void replacement?.catch(() => {});
       if (replacement) await dispatched;
       if (phase === 'subscribed') {
@@ -704,7 +671,6 @@ describe('AppServerHost assistant text delta routing', () => {
         host.subscribeThread('recovering-thread', {});
       }
       await cleanup;
-      // Another thread remains usable after the stale callback.
       await host.request('turn/start', { threadId: 'healthy-peer', input: [] });
     } finally { await host.shutdown(); }
   });
@@ -742,9 +708,6 @@ describe('AppServerHost assistant text delta routing', () => {
   });
 });
 
-// 保护: account/rateLimits/updated 按 limitId 去重后, 不变的快照不再重复广播 (原先每
-// ~3.5s 一条 account_usage), 但内容变化仍立即下发, 且晚到的 subscriber 仍能经 replay
-// 立即拿到当前配额 (Codex chip 冷启动依赖它)。
 describe('AppServerHost account rate limit fan-out', () => {
   it('drops only consecutive duplicate snapshots (keeping bucket order) and still replays the latest to late subscribers', async () => {
     const transport = new NotificationTransport();
@@ -783,7 +746,6 @@ describe('AppServerHost account rate limit fan-out', () => {
     ]);
     expect(early).toHaveBeenCalledTimes(4);
 
-    // 无 limitId 的稀疏更新不去重, 且仅在它是最新一条时才排在回放最后。
     const sparse = { method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: 30, windowDurationMins: 300, resetsAt: 1 } } } };
     transport.emit(sparse);
     transport.emit(sparse);
@@ -870,8 +832,6 @@ describe('AppServerHost custom Provider subagent policy', () => {
 });
 
 describe('AppServerHost shutdown completion', () => {
-  // A provider change must not kill another task, overlap native writers, or
-  // restart an unchanged route. The native integration test covers turn output.
   it('changes the process provider only after releasing subscriptions and confirming exit', async () => {
     const transport = new NotificationTransport();
     const createTransport = vi.fn().mockReturnValueOnce(transport).mockImplementation(() => new NotificationTransport());
@@ -1044,7 +1004,6 @@ describe('AppServerHost MCP readiness', () => {
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
-      // Let the empty catalog reach the Host before expiring its probe budget.
       const initialProbe = host.waitForMcpTool('node_repl', 'js');
       await vi.advanceTimersByTimeAsync(probeTimeoutMs);
       await expect(initialProbe).resolves.toBe(false);
@@ -1227,8 +1186,6 @@ describe('AppServerHost.request startup timeout', () => {
   });
 
   it('bounds a hung ensureStarted by the caller-provided timeoutMs (greptile R6 P1)', async () => {
-    // 冷启动 / transport 重建时 ensureStarted 本身也可能永不返回 — 调用方显式
-    // 给的 timeoutMs 必须同样覆盖启动路径, 否则「关键 RPC 加超时」形同虚设。
     const host = new AppServerHost({
       createTransport: () => new HangingTransport(),
       logger,
@@ -1243,8 +1200,6 @@ describe('AppServerHost.request startup timeout', () => {
   });
 
   it('keeps the in-flight bootstrap reusable for a later request after a startup timeout', async () => {
-    // 超时只截断本次等待 — bootstrap 仍在后台继续 (startPromise 保留),
-    // 后续 request 直接复用, 不重新 spawn。
     const createTransport = vi.fn(() => new DelayedTransport(60));
     const host = new AppServerHost({
       createTransport,
@@ -1256,7 +1211,6 @@ describe('AppServerHost.request startup timeout', () => {
       /app-server startup.*timed out/,
     );
 
-    // 后台 bootstrap (60ms) 完成后, 同一个 startPromise 直接可用。
     await expect(host.request('turn/start', {}, { timeoutMs: 1_000 })).resolves.toMatchObject({
       userAgent: 'mock-codex/test',
     });
@@ -1267,11 +1221,6 @@ describe('AppServerHost.request startup timeout', () => {
 
   it('treats timeoutMs as an overall deadline across startup + request (copilot R9)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    // timeoutMs 不是「startup 一次 + request 再一次」的双重施加: startup 用掉
-    // 的预算要从 request 里扣, 最坏等待仍是 1× timeoutMs — 否则 60s 关键 RPC
-    // 在冷启动路径上最坏拖到 ~120s, UI 长时间卡 generating。
-    // fake clock 下 DelayedTransport(40): startup 精确用掉 40ms,
-    // 50ms overall deadline 只剩 10ms 给 request; 若误变成 2× 语义则要到 90ms。
     const host = new AppServerHost({
       createTransport: () => new DelayedTransport(40),
       logger,
@@ -1315,8 +1264,6 @@ describe('AppServerHost.ensureStartedWithTimeout', () => {
   });
 
   it('rejects when startup hangs past the budget and keeps the shared bootstrap reusable (codex R13 P1)', async () => {
-    // startSession 的 initialize 直调与 request() 的 startup deadline 同款语义:
-    // 超时只截断本次等待, startPromise 后台继续, 后续调用直接复用不重新 spawn。
     const createTransport = vi.fn(() => new DelayedTransport(60));
     const host = new AppServerHost({
       createTransport,
@@ -1328,7 +1275,6 @@ describe('AppServerHost.ensureStartedWithTimeout', () => {
       'app-server startup (for startSession initialize) timed out after 20ms',
     );
 
-    // 后台 bootstrap (60ms) 完成后, 同一个 startPromise 直接可用。
     await expect(host.ensureStartedWithTimeout(1_000, 'startSession initialize')).resolves.toMatchObject({
       userAgent: 'mock-codex/test',
     });
@@ -1409,8 +1355,6 @@ describe('AppServerHost descendant thread routing', () => {
     });
     await host.ensureStarted();
 
-    // Cross-thread notifications can arrive out of lineage order. Both starts are
-    // buffered under their own child ids because the root has not subscribed yet.
     transport.emit({
       method: 'thread/started',
       params: {
@@ -1454,9 +1398,6 @@ describe('AppServerHost descendant thread routing', () => {
   });
 
   it('registerDescendantLineage routes child notifications without any thread/started (codex 0.145)', async () => {
-    // 0.145 只对显式 thread/start / fork RPC 发 thread/started;spawn 出的子线程
-    // 只有 item / turn / tokenUsage 通知。血缘必须能由 Cindy 侧(从 spawn item)
-    // 主动登记,否则这些通知全部在 TTL 缓冲里过期,子代理卡永久转圈。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -1472,7 +1413,6 @@ describe('AppServerHost descendant thread routing', () => {
       descendantThreadStarted,
     });
 
-    // 早到:子线程通知先于 spawn item 被处理,落进 TTL 缓冲。
     transport.emit({
       method: 'turn/started',
       params: { threadId: 'child-thread', turn: { id: 'turn-1' } },
@@ -1480,7 +1420,6 @@ describe('AppServerHost descendant thread routing', () => {
 
     host.registerDescendantLineage('child-thread', 'root-thread');
 
-    // 缓冲的早到通知按序补投,后续通知实时路由;全程没有任何 thread/started。
     transport.emit({
       method: 'turn/completed',
       params: { threadId: 'child-thread', turn: { id: 'turn-1', status: 'completed' } },
@@ -1498,8 +1437,6 @@ describe('AppServerHost descendant thread routing', () => {
       { threadId: 'child-thread', turn: { id: 'turn-1', status: 'completed' } },
     );
 
-    // 血缘重复:新版 codex 补发同一条边的 thread/started 不重复建边、不重放缓冲,
-    // 但通知本身仍要转发——它携带的 thread.model 是实际模型的唯一观测入口(codex review)。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread', model: 'gpt-5.6-terra' } },
@@ -1523,8 +1460,6 @@ describe('AppServerHost descendant thread routing', () => {
     });
     await host.ensureStarted();
 
-    // Root subscription is late. The child metadata and lifecycle arrive first,
-    // then the root spawn item is buffered under the root id.
     transport.emit({
       method: 'thread/started',
       params: {
@@ -1586,14 +1521,12 @@ describe('AppServerHost descendant thread routing', () => {
       descendantThreadStarted,
     });
 
-    // 孙线程的 thread/started(新版 codex 才会发)先到,此时子线程尚无血缘,缓冲。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'grandchild-thread', parentThreadId: 'child-thread' } },
     });
     expect(descendantThreadStarted).not.toHaveBeenCalled();
 
-    // 子线程血缘由 spawn item 路径登记 → 缓冲中的孙线程血缘应被递归重建。
     host.registerDescendantLineage('child-thread', 'root-thread');
     expect(descendantThreadStarted).toHaveBeenCalledWith({
       thread: { id: 'grandchild-thread', parentThreadId: 'child-thread' },
@@ -1771,8 +1704,6 @@ describe('AppServerHost descendant thread routing', () => {
     const subscription = host.subscribeThread('root-thread', { mcpServerElicitation });
     const initialLineCount = transport.lines.length;
 
-    // The request is dispatched asynchronously. Emit the lineage notification
-    // immediately afterwards to reproduce the observed cross-message race.
     transport.emit({
       id: 'early-elicitation',
       method: 'mcpServer/elicitation/request',
@@ -1998,7 +1929,6 @@ describe('AppServerHost descendant thread routing', () => {
     const initialLineCount = transport.lines.length;
     for (const request of requests) transport.emit(request);
 
-    // The parent spawn is known, but not yet accepted by turn reconciliation.
     host.reserveDescendantLineage('child-thread', 'root-thread');
     await Promise.resolve();
     expect(transport.lines).toHaveLength(initialLineCount);
@@ -2137,14 +2067,11 @@ describe('AppServerHost descendant notification routing', () => {
       ['grandchild-thread', 'turn/completed', grandchildTurn.params],
       ['child-thread', 'turn/diff/updated', childDiff.params],
     ]);
-    // 关键隔离:子线程事件绝不能进主线程 handler —— 否则子代理的 exec 会被渲染成
-    // 主会话自己的工具调用,并污染主 turn 的 usage 与状态机。
     expect(itemStarted).not.toHaveBeenCalled();
     expect(tokenUsageUpdated).not.toHaveBeenCalled();
     expect(turnCompleted).not.toHaveBeenCalled();
     expect(turnDiffUpdated).not.toHaveBeenCalled();
 
-    // 主线程自己的同名事件照旧走主通道。
     transport.emit({
       method: 'item/started',
       params: { threadId: 'root-thread', turnId: 'turn-r1', item: { id: 'i-2', type: 'commandExecution' } },
@@ -2161,14 +2088,12 @@ describe('AppServerHost descendant notification routing', () => {
     await subscription.release();
     transport.emit(childItem);
     expect(descendantNotification).toHaveBeenCalledTimes(4);
-    // thread/started 只走专用的 descendantThreadStarted,不重复出现在本通道。
     expect(descendantNotification.mock.calls.some(([, method]) => method === 'thread/started')).toBe(false);
 
     await host.shutdown();
   });
 
   it('keeps buffering notifications for threads with no known lineage', async () => {
-    // 未知线程仍走 TTL 缓冲(解 subscribe 竞争);只有血缘已知的子线程才就地收口。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -2194,9 +2119,6 @@ describe('AppServerHost descendant notification routing', () => {
 });
 describe('AppServerHost buffered descendant notification replay', () => {
   it('replays a child thread\'s pre-subscribe item/usage/turn notifications in arrival order', async () => {
-    // thread/started 与该 child 的 item / usage / turn 全部早于 root 的 subscribeThread 到达时,
-    // 它们分别缓存在 **child id** 下。root 侧的 drain 只排空 root id 的队列,这些永远排不到 →
-    // 早期工具数、token 丢失,漏掉 turn/completed 还会让卡片永久停在 running(codex review)。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -2205,7 +2127,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
     });
     await host.ensureStarted();
 
-    // 订阅之前:child 与 grandchild 的血缘 + 各自的业务通知全部先到。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread' } },
@@ -2243,9 +2164,7 @@ describe('AppServerHost buffered descendant notification replay', () => {
       itemStarted,
     });
 
-    // 血缘照旧重建(child + grandchild)。
     expect(descendantThreadStarted).toHaveBeenCalledTimes(2);
-    // 关键:child 的三条业务通知按到达顺序补投,grandchild 的也补投。
     expect(descendantNotification.mock.calls).toEqual([
       ['child-thread', 'item/started', childItem.params],
       ['child-thread', 'thread/tokenUsage/updated', childUsage.params],
@@ -2256,11 +2175,9 @@ describe('AppServerHost buffered descendant notification replay', () => {
         { threadId: 'grandchild-thread', turnId: 't2', item: { id: 'i-2', type: 'mcpToolCall' } },
       ],
     ]);
-    // thread/started 不进本通道(有专用 handler),也不得重复投递业务通知到主线程通道。
     expect(descendantNotification.mock.calls.some(([, method]) => method === 'thread/started')).toBe(false);
     expect(itemStarted).not.toHaveBeenCalled();
 
-    // 补投过一次后不再重复:同一批不会因后续血缘重建被投第二遍。
     descendantNotification.mockClear();
     transport.emit({
       method: 'thread/started',
@@ -2273,10 +2190,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
   });
 
   it('rescans buffered lineage when a live thread/started unlocks an already-buffered grandchild', async () => {
-    // 与上一例的区别:root **已经订阅**,而孙线程的 thread/started 先于父线程到达。此时孙的
-    // 血缘无从判断 → 连同它的业务通知一起缓存在孙自己的 id 下。父线程随后建立血缘时,原实现
-    // 只排空父线程那一条队列(而且按契约跳过 thread/started),不再扫待解析的后代血缘 →
-    // 孙线程的 tool / token / 终态通知一直烂在缓冲区,卡片漏计并可能持续显示运行中(review)。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -2294,7 +2207,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
       itemStarted,
     });
 
-    // 逆序:孙先到(父线程此刻还没有血缘),连它的业务通知一起被缓冲。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'grandchild-thread', parentThreadId: 'child-thread' } },
@@ -2312,7 +2224,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
     expect(descendantThreadStarted).not.toHaveBeenCalled();
     expect(descendantNotification).not.toHaveBeenCalled();
 
-    // 父线程血缘到达:必须顺带把孙线程解锁并补投它的缓冲通知。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread' } },
@@ -2323,10 +2234,8 @@ describe('AppServerHost buffered descendant notification replay', () => {
       ['grandchild-thread', 'item/started', grandchildItem.params],
       ['grandchild-thread', 'turn/completed', grandchildTurnEnd.params],
     ]);
-    // 后代通知不得漏进主线程通道(否则子代理的工具会被渲染成主会话自己的调用)。
     expect(itemStarted).not.toHaveBeenCalled();
 
-    // 孙线程血缘已建立:它之后的通知直接走 descendant 通道,不再进缓冲。
     descendantNotification.mockClear();
     transport.emit({
       method: 'item/started',
@@ -2339,7 +2248,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
   });
 
   it('resolves a deep buffered lineage chain from a single live thread/started', async () => {
-    // 三代逆序:曾孙 → 孙 全部先到,最后才到子线程对 root 的血缘。一次重建要沿链解开。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -2374,7 +2282,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread' } },
     });
 
-    // child + grandchild + great-grandchild 三代血缘全部建立,曾孙的工具通知补投到位。
     expect(descendantThreadStarted).toHaveBeenCalledTimes(3);
     expect(descendantNotification.mock.calls).toEqual([
       [
@@ -2390,7 +2297,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
 });
 
 describe('AppServerHost oversized notifications', () => {
-  // Host 不暴露 maxLineBytes, 用真实的默认上限 (16Mi UTF-16 code unit) 构造超限行。
   const bulk = 'x'.repeat(16 * 1024 * 1024 + 1);
 
   async function startWithSubscriber() {
@@ -2471,7 +2377,6 @@ describe('AppServerHost oversized notifications', () => {
   it('still retires the host when an oversized item cannot be routed to its turn', async () => {
     const { transport, handlers } = await startWithSubscriber();
 
-    // 没有可读的 threadId / turnId: 丢掉它就无法记下这一轮的产出, 宁可沿用退役。
     transport.emit({
       method: 'item/completed',
       params: { item: { type: 'fileChange', id: 'patch-1', changes: [{ path: 'data.json', diff: bulk }] } },
@@ -2484,7 +2389,6 @@ describe('AppServerHost oversized notifications', () => {
   it('delivers an oversized terminal turn without its items instead of retiring the host', async () => {
     const { transport, host, handlers, subscription } = await startWithSubscriber();
 
-    // 与 Codex 0.159.2 的 Turn 字段顺序一致: 大条目在 items 里, status 等在 items 之后。
     transport.emit({
       method: 'turn/completed',
       params: {
@@ -2524,7 +2428,6 @@ describe('AppServerHost oversized notifications', () => {
   it('still retires the host when an oversized terminal turn has no readable status', async () => {
     const { transport, handlers } = await startWithSubscriber();
 
-    // status 被大字段挡住, 两端都读不到: 不能凭猜测给任务收口。
     transport.emit({
       method: 'turn/completed',
       params: { threadId: 'root-thread', turn: { id: 'turn-1', status: 'completed', bulk } },

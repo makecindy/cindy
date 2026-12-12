@@ -25,8 +25,6 @@ describe('createVoiceDraftTapTracker', () => {
     tracker.touchStart(50, 50);
     tracker.touchMove(50, 50 - VOICE_DRAFT_TAP_MAX_DRIFT_PT - 5);
     tracker.touchMove(50, 50);
-    // A normal release delivers onPress in the same dispatch as touchend,
-    // before the deferred cleanup runs.
     tracker.touchEnd();
     tracker.press();
     flush();
@@ -37,10 +35,8 @@ describe('createVoiceDraftTapTracker', () => {
     const { onTap, tracker, flush } = setup();
     tracker.touchStart(0, 0);
     tracker.touchMove(0, 80);
-    // A parent scroll / system gesture cancels the touch: no onPress follows.
     tracker.touchEnd();
     flush();
-    // TalkBack activation dispatches only onPress, with no touch sequence.
     tracker.press();
     expect(onTap).toHaveBeenCalledTimes(1);
   });

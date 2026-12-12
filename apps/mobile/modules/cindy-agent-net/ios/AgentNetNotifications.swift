@@ -2,8 +2,6 @@ import Foundation
 import Security
 import CryptoKit
 
-/// Shared with the notification extension. Contains only an independent notification
-/// key and public, previously verified device keys. No account/transport credentials.
 enum AgentNetNotifications {
   private static let lock = NSRecursiveLock()
   private static var ticket = UUID().uuidString
@@ -78,7 +76,6 @@ enum AgentNetNotifications {
       guard seen[id] == nil, seen.count < 256 else { return nil }
       seen[id] = expiry
       try put("seen", JSONSerialization.data(withJSONObject: ["scope": scope, "ids": seen]))
-      // The extension never rewrites active: a late delivery cannot resurrect a cleared account.
       guard get("active") == raw else { return nil }
       var result = payload
       if config["preview"] as? Bool == false { result["title"] = "Cindy"; result["body"] = ""; result.removeValue(forKey: "sender") }

@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 依据：远程连接提示与设备管理双壳复用重设计（Modal + Settings 共用 DeviceManagementCards，
- * 新设备一次性提醒卡）；设备卡片「⋯」/右键操作菜单与设置页点卡片弹出单台设备详情（用户反馈：离线设备
- * 要先选中才看得到删除，设置页详情接在整个列表下方，也不该弹出包含全部设备的管理弹窗）。
- * 覆盖缺口：卡片网格在线/离线分组、点击卡片展开详情抽屉并即时切换授权胶囊、从菜单重命名、
- * 右键菜单里删除只对离线设备可用、云电脑操作并入同一菜单且不给目录删除、设置页点卡片弹出只含
- * 这台设备的详情弹窗（不在列表下方展开、不打开全部设备的管理弹窗），以及 NewDeviceArrivalNotice 点击「查看设备」后确认基线并打开定位弹窗；
- * 「终端」入口只在这台设备的 ssh 别名可用且在线时出现，打开时只交出设备 ID 与名字（别名由 main 查）。
- * 最小失败输入：1 台在线设备 + 1 台离线设备，右键离线卡片选择删除；设置页点击任一卡片。
- * tier: unit
- */
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -119,7 +108,6 @@ import {
   useDeviceStatusModalState,
 } from '../deviceStatusModalStore';
 
-/** 读真实的弹窗状态仓：设置页点卡片不应唤起挂在 MainLayout、列出全部设备的管理弹窗。 */
 function ModalProbe() {
   const modal = useDeviceStatusModalState();
   return <output data-testid="modal-probe">{modal.open ? `open:${modal.focusDeviceId}` : 'closed'}</output>;
@@ -237,7 +225,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       expect(screen.getByText('Studio Mac')).toBeTruthy();
       expect(screen.getByText('iPhone')).toBeTruthy();
 
-      // Clicking the card opens its detail drawer with both access direction pills and universal actions.
       const card = document.querySelector<HTMLElement>('[data-device-id="mac-online"]');
       expect(card).toBeTruthy();
       fireEvent.click(card!);
@@ -274,7 +261,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByLabelText('remoteDevice.statusModal.drawer.ariaLabel').textContent).toContain('iPhone');
-    // Focus starts on the dialog itself, not on the header 「⋯」 (whose tooltip would pop up on open).
     expect(document.activeElement).toBe(dialog);
     expect(within(dialog).queryByText('Studio Mac')).toBeNull();
     expect(screen.getByTestId('modal-probe').textContent).toBe('closed');
@@ -353,7 +339,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       'true',
       'settings.devices.deletesettings.devices.actions.deleteOnlineReason',
     ]);
-    // An offline device has nothing to control remotely: the menu is rename + delete.
     fireEvent.keyDown(blocked, { key: 'Escape' });
     fireEvent.contextMenu(cardOf('mac-offline'));
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
@@ -362,7 +347,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     ]);
     fireEvent.click(menuItem('settings.devices.delete'));
     expect(screen.getByText('settings.devices.deleteTitle')).toBeTruthy();
-    // Choosing delete only asks for confirmation; nothing is removed yet.
     expect(s.remove).not.toHaveBeenCalled();
   });
 
@@ -377,7 +361,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       status: () => null,
       extras: () => null,
       headerActions: () => <button type="button">cloud-menu</button>,
-      // Rows for the open details only (展开 / 收起详情) come with place 'details'.
       menuItems: (_device, place) => (
         <>
           <DropdownMenuItem onSelect={startCloud}>cloud-start</DropdownMenuItem>
@@ -401,8 +384,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     fireEvent.click(menuItem('cloud-start'));
     expect(startCloud).toHaveBeenCalledOnce();
 
-    // In the drawer the same shared menu replaces the cloud computer's separate header button,
-    // and offers the rows that act on the open details.
     fireEvent.click(cardOf('cloud-off'));
     const drawer = screen.getByLabelText('remoteDevice.statusModal.drawer.ariaLabel');
     expect(screen.queryByRole('button', { name: 'cloud-menu' })).toBeNull();
@@ -431,7 +412,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
           live: true,
           progress: true,
           statusLabel: 'Starting',
-          // While it starts, only the open details have something to offer.
           menuItems: (place) => (place === 'details' ? <DropdownMenuItem>details-only</DropdownMenuItem> : null),
         },
         {
@@ -513,7 +493,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       </MemoryRouter>,
     );
 
-    // Official cloud host and regular Mac live as sibling cards inside the exact same online grid.
     const macCard = document.querySelector<HTMLElement>('[data-device-id="mac-online"]');
     const cloudCard = document.querySelector<HTMLElement>('[data-device-id="cloud-online"]');
     const stoppedCloudCard = document.querySelector<HTMLElement>('[data-device-id="cloud-stopped"]');
@@ -522,24 +501,20 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     expect(stoppedCloudCard).toBeTruthy();
     expect(macCard!.parentElement).toBe(cloudCard!.parentElement);
 
-    // Subtle easter egg: official cloud host cards render CindyMark (with its signature earring); Mac keeps PlatformGlyph.
     expect(cloudCard!.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
     expect(stoppedCloudCard!.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
     expect(macCard!.innerHTML).not.toContain(CINDY_MARK_EARRING_COLOR);
 
-    // Regular computer detail drawer exposes uniform System and Specs rows alongside Settings & Update.
     fireEvent.click(macCard!);
     expect(screen.getByText('cloudComputer.details.systemLabel')).toBeTruthy();
     expect(screen.getByText('cloudComputer.details.specsLabel')).toBeTruthy();
     expect(screen.getByText(/Apple M2 Ultra/)).toBeTruthy();
     expect(screen.getByText(/128 GB/)).toBeTruthy();
 
-    // Clicking the official cloud host shows cloud menu & billing footer inside the same drawer.
     fireEvent.click(cloudCard!);
     expect(screen.getByRole('button', { name: 'cloud-menu' })).toBeTruthy();
     expect(screen.getByTestId('cloud-footer')).toBeTruthy();
 
-    // Clicking the stopped standalone cloud host opens its detail drawer with lifecycle banner.
     fireEvent.click(stoppedCloudCard!);
     expect(screen.getByTestId('standalone-power-banner')).toBeTruthy();
   });
@@ -583,7 +558,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Stopped Cloud/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Start Cloud' }));
     expect(startCloud).toHaveBeenCalledOnce();
-    // Settings shows those details in a dialog; closing it returns to the grid.
     if (presentation === 'settings') {
       fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.statusModal.drawer.close' }));
     }
@@ -635,7 +609,6 @@ describe('DeviceStatusModal self-device settings navigation', () => {
     expect(screen.getByTestId('mock-relay-service-panel')).toBeTruthy();
     expect(screen.getByTestId('mock-auto-update-toggle-row')).toBeTruthy();
 
-    // Network protocol segmented switcher & (i) comparison popover live in This Device tab.
     mockV2SetEnabled.mockClear();
     const agentNetOption = screen.getByRole('radio', {
       name: 'settings.remoteControl.v2.protocol.agentNet',
@@ -738,7 +711,6 @@ describe('DeviceStatusModal self-device settings navigation', () => {
       await Promise.resolve();
     });
 
-    // Scoped guest is excluded (count stays 1); viewing peer uses static orange dot without background tint or breathing.
     const dot = pill.querySelector<HTMLElement>('span[aria-hidden]')!;
     expect(pill.textContent).toBe('1');
     expect(pill.style.backgroundColor).toBe('');
@@ -746,7 +718,6 @@ describe('DeviceStatusModal self-device settings navigation', () => {
     expect(pill.getAttribute('aria-label')).toContain('remoteDevice.indicator.tooltipViewingOne');
     expect(pill.querySelector('.session-status-breathing')).toBeNull();
 
-    // Once the same-account peer executes a task here, the orange dot breathes (still no tinted background).
     act(() => {
       pushControlled({
         controllers: [
@@ -761,7 +732,6 @@ describe('DeviceStatusModal self-device settings navigation', () => {
     expect(pill.getAttribute('aria-label')).toContain('remoteDevice.indicator.tooltipExecutingOne');
     expect(pill.querySelector('.session-status-breathing')).not.toBeNull();
 
-    // When nobody is viewing or executing (only scoped guest), dot returns to calm green.
     act(() => {
       pushControlled({
         controllers: [{ deviceId: guestPeer, name: 'Guest', activity: 'executing' }],

@@ -32,6 +32,14 @@ afterEach(() => act(() => root.unmount()));
 async function show(source = 'owner/host/task', value = run) {
   await act(async () => root.render(<FailedScheduleNotice key={source} source={source} run={value} />));
 }
+it('names the automation and check on a blocked run without expanding its output', async () => {
+  await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"
+    run={{ ...run, failureKind: 'precheck', preRunBlocked: true, scheduleName: 'Release monitor',
+      precheckContext: { script: 'watch.mjs', failures: 4, code: 'HTTP 404' }, errorMsg: 'private output' }} />));
+  expect(host.textContent).toContain('session.failedScheduleNotice.preRunBlocked');
+  expect(host.textContent).toMatch(/Release monitor.*watch.mjs[\s\S]*HTTP 404.*checkStreak/);
+  expect(host.textContent).not.toContain('private output');
+});
 it('shows a rate-limit explanation', async () => {
   await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"
     run={{ ...run, failureKind: 'rate-limit', scheduleId: 'schedule' }} />));
@@ -67,7 +75,6 @@ it('can close for the current view even if preference storage fails', async () =
   expect(host.textContent).toBe('');
 });
 
-// Existing dismissal coverage did not exercise execution details or diagnosis.
 it('discloses the recorded error and keeps it out of dismissal preferences', async () => {
   const onDiagnose = vi.fn();
   await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"

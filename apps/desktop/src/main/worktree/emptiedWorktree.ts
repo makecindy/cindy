@@ -1,15 +1,10 @@
 import originalFs from 'original-fs';
 import path from 'node:path';
 
-// Electron patches node:fs to treat .asar archives as directories; inspect physical entries only.
 const fs = originalFs.promises;
 
-/** Bounds the walk; a tree with more folders than this is not treated as emptied. */
 const MAX_EMPTIED_TREE_DIRECTORIES = 50_000;
 
-/**
- * Recognizes trees left by temporary-folder purges: nothing but physical directories.
- */
 export async function isEmptiedWorktree(root: string): Promise<boolean> {
   let count = 1;
   const pending = [root];

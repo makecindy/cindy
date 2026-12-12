@@ -48,6 +48,6 @@ describe('database slimming IPC security wiring', () => {
     expect(source).toContain('confirmWithoutBackup: async () =>');
     expect(source).toContain('confirmActiveTaskCleanup: async ({ backupEnabled }) =>');
     expect(source).toContain('dbSlimmingIncludeActiveConfirmDescription');
-    expect(source).toContain('await dialog.showMessageBox');
+    expect(source).toContain('await confirmInWindow(ownerWindow');
   });
 });

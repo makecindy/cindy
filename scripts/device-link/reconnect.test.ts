@@ -61,13 +61,9 @@ async function setup() {
 }
 
 describe("Device Link over real loopback WebSockets (contract fixture)", () => {
-  // #15726: after rollback the reporting computer uses its original Device Link identity.
-  // Existing reconnect tests reuse the controller transport. Here only the Windows host is
-  // recreated, and all three existing controllers must complete both handshake phases and read.
   it('serves read-only requests before and after restarting only the Windows host after rollback', async () => {
     const relay = await createRelayFixture();
     cleanups.push(() => relay.close());
-    // Separate loopback sockets model the two carriers; the same routed clients stay alive throughout.
     const primary = await createRelayFixture();
     cleanups.push(() => primary.close());
     const target = 'reporting-host';
@@ -88,7 +84,6 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
         return invoke(client, target, 'local-db:sessions:list');
       }, open) };
     });
-    // Model the already failed registration at the transport boundary. No V2 socket can be created.
     let enabled = true;
     const makeHost = () => createClient(relay.url, target, true, { platform: 'win32' }, config =>
       new RoutedDeviceLinkClient({ ...config, getToken: () => enabled ? Promise.resolve(null) : config.getToken() },
@@ -101,7 +96,7 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
         await until(() => peers.forEach(peer => expect(peer.online()).toBe(true)));
         for (const [index, peer] of peers.entries()) {
           if (peer.recovery) await until(() => expect(peer.recovery!.state.completed).toBeGreaterThan(stage));
-          else if (stage === 0) await peer.open(); // The two desktops already controlled this device.
+          else if (stage === 0) await peer.open();
           await expect(peer.read(), `stage ${stage}, controller ${index}`).resolves.toEqual([{ id: SESSION_ID, title: 'Fixture' }]);
           expect(host.client.connectionFor(`controller-${index}`).isLinkReady(`controller-${index}`)).toBe(true);
           expect(relay.connections.get(`controller-${index}`)).toBe(1);
@@ -109,18 +104,13 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
         if (stage === 2) break;
         host.client.stop();
         await until(() => peers.forEach(peer => expect(peer.online()).toBe(false)));
-        if (stage === 0) enabled = false; // The setting write and deadline are covered at the desktop handler.
+        if (stage === 0) enabled = false;
         else { data.close(); host.close(); host = makeHost(); data = createHost(host.client); }
         host.client.start();
       }
     } finally { data.close(); host.close(); }
   });
 
-  // Test value: real DeviceLinkClient sends, actual TCP coalescing and serial WS
-  // ingress (soft pause 64 / hard 128). Existing reconnect cases have <=3 peers,
-  // so cannot exceed the server's frame bound through healthy receive windows.
-  // Minimal reproducer: nine linked peers x sixteen tiny alternating push/results.
-  // Integration tier; loopback only, port 0, event-based waits, all sockets closed.
   it('keeps a coalesced healthy cross-peer burst below bounded relay ingress', async () => {
     const relay = await createRelayFixture();
     cleanups.push(() => relay.close());
@@ -172,8 +162,6 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     for (let p = 0; p < peers.length; p++) {
       await expect(invoke(host.client, `p${p}`, 'fixture:alive')).resolves.toBe('alive');
     }
-    // Normal large replies retain atomic fragmentation and complete on two
-    // real request/result paths, rather than inheriting 1013's 32 frames/s.
     const large = await Promise.all(peers.slice(0, 2).map(peer => invoke(peer.client, 'burst-host', 'fixture:large')));
     expect(large.map(result => typeof result === 'string' ? result.length : -1)).toEqual([largeReply.length, largeReply.length]);
     expect(large.every(result => result === largeReply)).toBe(true);
@@ -262,7 +250,6 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
       "m1",
     ]);
     const completed = recovery.state.completed;
-    // No manual connectDevice/openLink/subscribe after this fault: status callbacks drive recovery.
     data.addMessage("m2");
     data.setPaused(true);
     data.subscriptions.delete("phone");
@@ -373,9 +360,6 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     ]);
   });
 
-  // Integration, cloud status gap 9: previous loopback cases only held a live
-  // result. Two unacknowledged results at a real controller socket close, with
-  // one read deadline expiring before relink, must replay only the live result.
   it("retires an expired read but retains a live result across a controller socket close", async () => {
     const relay = await createRelayFixture();
     cleanups.push(() => relay.close());
@@ -421,15 +405,12 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     const [closeCode] = await close;
     expect(closeCode).toBe(1006);
     await until(() => expect(phoneOfflineOnHost).toBe(true));
-    // Stop dropping while phone is offline so the relay returns real DEVICE_OFFLINE to host,
-    // while still blocking premature delivery if phone reconnects before open() under heavy CI load.
     relay.dropFrames(frame =>
       (relay.connections.get("phone") ?? 0) > 1
       && frame.kind === "invoke-result"
       && frame.src === "host"
       && frame.dst === "phone");
     await until(() => expect(host.client.isLinkReady("phone")).toBe(false));
-    // Drain any pre-link-down frames already written to host's TCP socket before snapshotting afterClose.
     const beforeBarrier = relay.frames.length;
     host.client.sendPresence({ busy: false });
     await until(() => expect(relay.frames.slice(beforeBarrier).some(
@@ -457,8 +438,6 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
 
   it("replays a lost result without executing the request twice", async () => {
     const { relay, controller, data } = await setup();
-    // Recovery can finish a separate RPC after setup. Scope both the dropped
-    // reply and execution count to this request, not that peer's whole history.
     const isRequest = (env: { kind: string; payload?: unknown }) => {
       const payload = env.payload as InvokePayload;
       return env.kind === 'invoke' && payload.channel === 'local-db:messages:list'
@@ -521,7 +500,6 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     await until(() =>
       expect(recovery.state.completed).toBeGreaterThan(completed),
     );
-    // Production jitter has a 0.7 floor; injected congestion base is 300ms.
     expect(controller.socketCreatedAt[1] - closedAt).toBeGreaterThanOrEqual(
       200,
     );
@@ -559,8 +537,6 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
       if (status === "online") scheduler.replay("ws-online");
     });
     cleanups.push(off, () => scheduler.teardown());
-    // Phone recovery may still issue a late subscription; inject the failure
-    // into this Desktop attempt so that it cannot consume another peer's fault.
     data.failSubscriptionOnce('desktop');
     desktop.client.start();
     await until(() =>

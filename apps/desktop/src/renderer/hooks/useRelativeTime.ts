@@ -1,20 +1,3 @@
-/**
- * useRelativeTime
- * ---------------------------------------------------------------------------
- * Hook for the message-actions bar. Renders an ISO timestamp as a smart
- * relative-time string (just now / N minutes ago / N hours ago / N days ago /
- * MM-DD HH:mm / YYYY-MM-DD HH:mm) per the V1.2 product spec.
- *
- * Refresh policy: every render formats against live wall time; while the
- * message is hovered the label also subscribes to the shared minute clock
- * (`useMinuteClock`), which ticks once a minute and catches up the moment the
- * window returns from the background. No label ever owns a timer — the whole
- * renderer shares one, and unhovered messages do not even subscribe (spec:
- * "性能验收：消息列表渲染数百条时，未 hover 的消息不创建任何 timer").
- * Call it from the smallest component that renders the text so a tick does
- * not re-render the whole message.
- */
-
 import { useTranslation } from 'react-i18next';
 
 import { useMinuteClock } from './useMinuteClock';
@@ -40,7 +23,6 @@ function tr(
   return value && value !== key ? value : fallback;
 }
 
-/** Format the relative-time text per V1.2 spec. Exported for unit tests. */
 export function formatRelative(createdAtMs: number, nowMs: number, t?: TFunc): string {
   const delta = nowMs - createdAtMs;
 
@@ -72,7 +54,6 @@ export function formatRelative(createdAtMs: number, nowMs: number, t?: TFunc): s
     : `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`;
 }
 
-/** Absolute timestamp shown as native browser tooltip on the <time> element. */
 export function formatAbsolute(createdAt: string | undefined): string {
   if (!createdAt) return '';
   const ms = new Date(createdAt).getTime();
@@ -82,17 +63,10 @@ export function formatAbsolute(createdAt: string | undefined): string {
 }
 
 interface Options {
-  /** Subscribes to the shared minute clock only while hovered === true. */
   hovered: boolean;
 }
 
-/**
- * Returns the relative-time string for `createdAt`. Empty string if the input
- * is missing or unparseable (defensive — older messages from before the field
- * existed render without a timestamp rather than crashing).
- */
 export function useRelativeTime(createdAt: string | undefined, { hovered }: Options): string {
-  // useTranslation re-renders on language change, so `t` always matches the UI language.
   const { t } = useTranslation();
   const ms = createdAt ? Date.parse(createdAt) : NaN;
   useMinuteClock(hovered && Number.isFinite(ms));

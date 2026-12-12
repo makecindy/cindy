@@ -20,7 +20,6 @@ vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => nu
 vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: ({ companionThreads }: any) =>
   <div data-companion-summary={companionThreads?.threads.get('root')?.replyCount ?? 'missing'} data-thread-busy={companionThreads?.busy}
     onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} /> }));
-// Deferred transport results: local hook state survives a retained history, but not a new route.
 vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
   const [value, setValue] = useState<unknown>(null);
   const identity = JSON.stringify([channel, args]);
@@ -56,7 +55,6 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
 vi.mock('@/session/useHomeMode', () => ({ useHomeMode: () => ({ mode: 'tasks' }) }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/sessionPaneLayout', () => ({ sessionPaneLayout: () => ({ persistent: true, detail: { x: 0 }, resizeBounds: null }) }));
-// Resize gestures have their own tests; this suite exercises the resident hosts.
 vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({ gesture: {}, edge: null, rowInset: 0 }),
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
@@ -103,8 +101,6 @@ import { SessionMessageHistory } from '@/session/SessionMessageHistory';
 const key = (id: string) => recentTaskKey({ deviceId: 'pc', sessionId: id });
 const remember = (id: string) => rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'pc', deviceName: 'PC', sessionId: id } });
 
-// Execute the production query ownership and its renderer prop. Keep unrelated page controls
-// outside this harness; the real resident provider must preserve the query with its message list.
 const pageSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const page = pageSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'SessionScreenContent')!;
 const threadDeclaration = page.body!.statements.find(node => ts.isVariableStatement(node)
@@ -279,8 +275,6 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.closest('[data-layout*="844"]')).not.toBeNull();
     expect(mounts.get('a')).toBe(1);
   });
-  // Android modal regression: opening a side chat previously hid its main task.
-  // Unit tier: retain only that parent visually; input and live subscriptions stay paused.
   it('keeps the covered parent visible without activating hidden histories', async () => {
     await show('b'); await show('a');
     state.focused = false;
@@ -322,9 +316,6 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(container.querySelector('button')).toBeNull();
     expect(unmounts).toEqual(['a']);
   });
-  // Regression: preview -> interactive back exposes the native slot before JS
-  // focus returns. The slot must accept its retained surface while subscriptions
-  // and positioning remain paused. Existing reentry tests only used focused slots.
   it('keeps the native docking slot ready while a file preview covers the task', async () => {
     state.native = true;
     await show('a', 'cached');
@@ -357,11 +348,24 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.textContent).toBe('fresh:420');
     expect(mounts.get('a')).toBe(1);
   });
-  it('evicts only the least recently used task when opening a sixth', async () => {
+  it('evicts only the least recently used task when opening a sixth on native host', async () => {
+    state.native = true;
     for (const id of ['a','b','c','d','e','a','f']) await show(id);
     expect(unmounts).toEqual(['b']);
     expect(container.querySelectorAll('button')).toHaveLength(5);
     await show('b'); expect(mounts.get('b')).toBe(2);
+  });
+  it('caps Android JS fallback resident lists at two while preserving a side-chat covered parent', async () => {
+    for (const id of ['a','b','c','d']) await show(id);
+    expect(unmounts).toEqual(['a', 'b']);
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    state.sheetParams = { sideChat: '1', sideChatParentId: 'c', deviceId: 'pc' };
+    await show('e');
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="e"]')).not.toBeNull();
   });
   it('pauses hidden lists and disables their input/accessibility without removing them', async () => {
     await show('a'); await show(null);
@@ -467,5 +471,27 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await act(async () => setMobileAuthOwner('two'));
     expect(container.querySelectorAll('button')).toHaveLength(0);
     expect(unmounts).toEqual(['a','b']);
+  });
+  it('skips republishing retained history state when the rendered props and child are unchanged', async () => {
+    remember('a');
+    let siblingRenders = 0;
+    const Sibling = () => {
+      siblingRenders++;
+      return null;
+    };
+    const stableSibling = <Sibling />;
+    const StableScene = ({ tick }: { tick: number }) => (
+      <RecentMessageHistoriesProvider>
+        <div data-tick={tick} />
+        <RecentMessageHistories activeKey={key('a')}>
+          {stableSibling}
+        </RecentMessageHistories>
+      </RecentMessageHistoriesProvider>
+    );
+    await act(async () => root.render(<StableScene tick={1} />));
+    const afterFirst = siblingRenders;
+    await act(async () => root.render(<StableScene tick={2} />));
+    await act(async () => root.render(<StableScene tick={3} />));
+    expect(siblingRenders).toBe(afterFirst);
   });
 });

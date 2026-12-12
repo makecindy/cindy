@@ -20,34 +20,25 @@ import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import { ModelHarnessPicker, type HostRoutedPluginHarnessOption } from './ModelHarnessPicker';
 import { EffortQuickMenu } from './EffortQuickMenu';
 import { Switch } from '@/components/ui/switch';
-import type { UnifiedEngine, UnifiedRowConfig } from './unifiedModelSelection';
+import type { BoundPluginDisplayEntry, UnifiedEngine, UnifiedRowConfig } from './unifiedModelSelection';
 
-/** 底栏三态(等高,切态不改变浮层高度 —— 规格 §1.3「高度恒定」)。 */
 export type ModelConfigFlyoutState = 'recommended' | 'customized' | 'favorite';
 
 export interface ModelConfigFlyoutProps {
-  entry: UnifiedModelEntry;
-  /** 该锚点当前生效的配置(模型行 = 默认⊕override⊕记忆;收藏行 = 该条收藏本身)。 */
-  config: UnifiedRowConfig;
+  entry: UnifiedModelEntry | BoundPluginDisplayEntry;
+  config: UnifiedRowConfig | null;
   state: ModelConfigFlyoutState;
-  /** 来源供应商展示名。 */
   sourceLabel: string;
-  /** Native metadata belongs to this target; only local rows read this computer's preferences. */
   deviceId?: string;
   price: ModelPricePresentation | null;
-  /** 档位 → 显示文案(按当前选中引擎取,i18n)。 */
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
-  /** 刚刚点过 ☆ 的 0.7s 反馈态(规格 §1.5)。 */
   justFavorited?: boolean;
   disabled?: boolean;
-  /** Portaled menus must stay on the configuration flyout's overlay layer. */
   overlayContentClassName?: string;
-  /** Same-engine views show the current harness without offering a cross-engine switch. */
   engineLocked?: boolean;
-  /** Choosing a Harness submits the row without editing model preferences. */
   harnessOnly?: boolean;
-  /** Host-routed plugin harnesses compatible with this model row. */
   pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
+  boundPluginUnavailable?: React.ReactNode;
   onEngineChange: (engine: UnifiedEngine) => void;
   onEffortChange: (effort: Effort) => void;
   onFastChange: (enabled: boolean | 'ultrafast') => void;
@@ -57,20 +48,6 @@ export interface ModelConfigFlyoutProps {
   onRemoveFavorite: () => void;
 }
 
-/**
- * ModelConfigFlyout —— 模型行的**配置浮层**(model-selector-unified §1.3 / §1.5)。
- *
- * 自上而下:标题(+☆) → 来源 · 上下文 → 推理强度滑杆(+⚡) → 引擎选项 → 价格 → 状态底栏。
- * 原生协议作为简短参考；具体选项展示当前路由的原生/兼容关系。
- *
- * 两条「不做假按钮」的硬边界:
- *   - 滑杆只在该 (模型, 引擎) 真实支持 ≥2 个档位时出现;1 档或 0 档 = 不可调,整块不画。
- *   - ⚡ 只在该 (模型, 引擎) 的 `supportsFastMode` × agent 运行时能力都为真时出现。
- * 引擎选项只列**候选引擎**，标注原生/兼容；单候选或同引擎轨锁定时不可切换。
- *
- * 切引擎后价格 / 上下文 / 档位集合会立刻变 —— 它们全部由调用方按新引擎现查后传下来
- * (同一模型跨引擎的上下文窗口真的不同,如 gpt-5.5 在 cc 1M / codex 272K)。
- */
 export function ModelConfigFlyout({
   entry,
   config,
@@ -84,6 +61,7 @@ export function ModelConfigFlyout({
   engineLocked = false,
   harnessOnly = false,
   pluginHarnesses,
+  boundPluginUnavailable,
   onEngineChange,
   onEffortChange,
   onFastChange,
@@ -94,20 +72,20 @@ export function ModelConfigFlyout({
 }: ModelConfigFlyoutProps) {
   const { t } = useTranslation();
   const displayName = localizedModelName(entry.displayName, t);
-  const showThinking = config.agent === 'pi' && config.capability?.thinkingToggle === true;
-  const showSlider = !showThinking && config.efforts.length > 1;
-  const contextLimit = useModelContextLimit(deviceId ? null : {
+  const showThinking = config?.agent === 'pi' && config.capability?.thinkingToggle === true;
+  const showSlider = config && !showThinking && config.efforts.length > 1;
+  const contextLimit = useModelContextLimit(deviceId || !config ? null : {
     providerId: entry.providerId,
     agent: config.engine === 'cc' ? 'claude-code' : config.engine,
     modelId: config.wireModelId ?? entry.modelId,
   });
-  const contextWindow = contextLimit.limit ?? config.capability?.contextWindow ?? 0;
-  const codexDefaultContext = config.engine === 'codex';
+  const contextWindow = contextLimit.limit ?? config?.capability?.contextWindow ?? 0;
+  const codexDefaultContext = config?.engine === 'codex';
   const remoteCodexContext = useCodexContextWindow({
     enabled: Boolean(deviceId) && codexDefaultContext,
     deviceId,
     providerId: entry.providerId,
-    modelId: config.wireModelId ?? entry.modelId,
+    modelId: config?.wireModelId ?? entry.modelId,
   });
   const codexContext = codexDefaultContext
     ? deviceId ? remoteCodexContext : contextLimit.codexContext ?? null
@@ -117,7 +95,6 @@ export function ModelConfigFlyout({
   const discount = price?.kind === 'priced' ? price.discount : undefined;
   const priceRows =
     price?.kind === 'priced' ? modelPriceDetailRows(price.current, price.original) : [];
-  // 折后价那一行的 hover 全文:逐项「标准价 X」;没有原价对比时不挂 title。
   const priceDetailTitle = priceRows.some((row) => row.originalValue)
     ? priceRows
         .filter((row) => row.originalValue)
@@ -149,7 +126,7 @@ export function ModelConfigFlyout({
         >
           {displayName}
         </span>
-        {!harnessOnly && (
+        {config && !harnessOnly && (
           <button
             type="button"
             disabled={disabled}
@@ -208,9 +185,7 @@ export function ModelConfigFlyout({
           />
         </div>
       )}
-      {!harnessOnly && (showSlider || config.fastCapable) && (
-        // 与行尾强度标、输入框旁强度按钮同一份控件:拉杆 + 速度档(标准 / 快速 / 超快)。
-        // 设计稿 .fly-ctrl:first-of-type:第一个控件行上距 14px。
+      {config && !harnessOnly && (showSlider || config.fastCapable) && (
         <EffortQuickMenu
           className="w-full pt-3.5"
           efforts={showSlider ? config.efforts : []}
@@ -230,26 +205,22 @@ export function ModelConfigFlyout({
       )}
 
       <ModelHarnessPicker
-        entry={entry}
-        value={config.engine}
+        entry={entry.recommended === undefined ? null : entry}
+        value={config?.engine ?? null}
         disabled={disabled}
         locked={engineLocked}
         selectOnClick={harnessOnly}
         pluginHarnesses={pluginHarnesses}
+        boundPluginUnavailable={boundPluginUnavailable}
         onChange={onEngineChange}
       />
 
-      {config.capability?.displayPricing && config.capability.currency && (
+      {config?.capability?.displayPricing && config.capability.currency && (
         <div className="mt-2.5 max-h-72 overflow-y-auto border-t border-[var(--model-dropdown-border)] pt-2.5">
           <DisplayPricingDetails model={config.capability} />
         </div>
       )}
-      {!config.capability?.displayPricing && price && (
-        // 价格区(设计稿 v4 定稿):**紧凑两行**,不画删除线表格。
-        //   第 1 行:每百万 token · 折扣中,较标准价省 X%(省 X% 绿色加粗)
-        //   第 2 行:折后价单行排列 —— 输入 ¥32 · 输出 ¥162 · 缓存读取 ¥3.2
-        // 原价对比收进 title(hover 才看):浮层是「选之前扫一眼」的地方,一张对照表
-        // 会把它变成账单页,且删除线在 12px 下几乎看不清。
+      {!config?.capability?.displayPricing && price && (
         <div className="mt-2.5 border-t border-[var(--model-dropdown-border)] pt-2 text-12 leading-[1.7] text-[var(--text-tertiary)]">
           <div className="flex flex-wrap items-baseline gap-x-1">
             <span>{t('newChat.modelSelector.pricing.title')}</span>
@@ -271,7 +242,6 @@ export function ModelConfigFlyout({
           </div>
           {price.kind === 'priced' && (
             <div
-              // 原价与折扣幅度的完整说明留在 title 里(设计稿:详情写全「折扣中 · 标准价 X」)。
               title={priceDetailTitle ?? undefined}
               className="flex flex-wrap items-baseline gap-x-1.5 tabular-nums text-[var(--text-secondary)]"
             >
@@ -290,8 +260,7 @@ export function ModelConfigFlyout({
         </div>
       )}
 
-      {/* 状态底栏三态等高:推荐配置 / 已自定义 · 恢复推荐 / 收藏配置 · 取消收藏。 */}
-      {!harnessOnly && (
+      {config && !harnessOnly && (
         <div className="mt-2 flex min-h-[22px] items-center justify-between border-t border-[var(--model-dropdown-border)] pt-2 text-11">
           <span
             className={

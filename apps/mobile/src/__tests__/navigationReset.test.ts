@@ -1,8 +1,3 @@
-/**
- * Unit: production root navigation reset helper (dismissStackToRoot).
- * Rule: logout -> login must never leave [home, login] -> [home, home].
- * Minimum inputs: simulated root stack router with depth 1 vs depth > 1.
- */
 import { describe, expect, it, vi } from 'vitest';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 
@@ -15,13 +10,11 @@ describe('dismissStackToRoot', () => {
       replace: vi.fn((href: string) => { stack[stack.length - 1] = href; }),
     };
 
-    // Logout from [home, settings]
     dismissStackToRoot(router);
     router.replace('/login');
     expect(stack).toEqual(['/login']);
     expect(router.dismissAll).toHaveBeenCalledTimes(1);
 
-    // Fresh login from ['/login'] (depth 1 -> no POP_TO_TOP warning)
     dismissStackToRoot(router);
     router.replace('/');
     expect(stack).toEqual(['/']);

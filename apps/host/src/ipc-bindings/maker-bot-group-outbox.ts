@@ -39,7 +39,9 @@ export const MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS = {
   },
 } as const satisfies HostIpcResultFields;
 
-export function makerBotGroupOutboxIpcBindings(deps: Partial<MakerBotGroupOutboxDeps>): Record<string, HostIpcBinding> {
+export type MakerBotGroupOutboxFamilyDeps = Partial<MakerBotGroupOutboxDeps>;
+
+export function makerBotGroupOutboxIpcBindings(deps: MakerBotGroupOutboxFamilyDeps): Record<string, HostIpcBinding> {
   const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Host bot-group outbox is unavailable');
   return {
     'maker:bot-group:outbox': (args, ctx) => deps.botGroupOutbox?.access(args[0], ctx) ?? unavailable(),

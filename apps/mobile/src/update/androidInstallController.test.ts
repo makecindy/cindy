@@ -26,9 +26,6 @@ function setup(overrides: Partial<AndroidInstallIO> = {}) {
 }
 
 describe('Android in-app installation', () => {
-  // PR #6977 discussion_r4359353797 (unit): the previous Later fix also
-  // suppressed Cancel. Drive manual close -> automatic rediscovery -> stale
-  // resolve/reject; existing tests only reopened manually, bypassing suppression.
   it.each(['downloading', 'installing'] as const)('Cancel during %s still allows automatic rediscovery', async (phase) => {
     const oldDownload = deferred<string>();
     const oldInstall = deferred<void>();
@@ -71,8 +68,6 @@ describe('Android in-app installation', () => {
     expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', target });
   });
 
-  // PR #6977: permission/denial cards also expose Later. Existing dismissal
-  // coverage only closed ready; the same target must stay suppressed here too.
   it.each([false, true])('remembers Later from the permission card (denied=%s)', async (denied) => {
     const { controller } = setup({ requestPermission: vi.fn(async () => false) });
     controller.start(target, { automatic: true }); await settle();
@@ -85,8 +80,6 @@ describe('Android in-app installation', () => {
     controller.start(target); await settle();
     expect(controller.getSnapshot().phase).toBe('permission-required');
   });
-  // Unit: automatic discovery must download before prompting, without asking for
-  // install permission. Existing manual-entry tests do not exercise this ordering.
   it('offers a completed automatic download only in the foreground, then asks for permission on tap', async () => {
     const foreground = deferred<void>();
     const { controller, io } = setup({ waitForForeground: () => foreground.promise });
@@ -141,7 +134,7 @@ describe('Android in-app installation', () => {
     expect(io.install).toHaveBeenCalledWith(file, target.version, expect.any(AbortSignal));
     expect(controller.getSnapshot().phase).toBe('ready');
     controller.close();
-    expect(io.remove).not.toHaveBeenCalled(); // Android still owns the handoff.
+    expect(io.remove).not.toHaveBeenCalled();
   });
 
   it('a discovered update waits on the offer card before downloading', async () => {
@@ -255,7 +248,7 @@ describe('Android in-app installation', () => {
     await settle();
     expect(controller.getSnapshot().phase).toBe('idle');
     expect(io.install).not.toHaveBeenCalled();
-    expect(io.remove).not.toHaveBeenCalled(); // The completed target cache remains reusable.
+    expect(io.remove).not.toHaveBeenCalled();
   });
 
   it('an immediate restart after cancellation is not swallowed or overwritten by the old download', async () => {
@@ -272,7 +265,7 @@ describe('Android in-app installation', () => {
     await settle();
     expect(controller.getSnapshot().phase).toBe('ready');
     expect(io.install).toHaveBeenCalledOnce();
-    expect(io.remove).not.toHaveBeenCalled(); // The downloader cleans obsolete targets.
+    expect(io.remove).not.toHaveBeenCalled();
   });
 
   it('a download failure offers retry and browser fallback without unhandled rejections', async () => {

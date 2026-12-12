@@ -28,7 +28,6 @@ export interface ClipboardSyncDeps {
   current(): boolean;
   inline?: boolean;
   localReadCache?: LocalClipboardReadCache;
-  /** Diagnostic codes only, never clipboard contents. */
   trace?(stage: string, code?: string): void;
 }
 export interface ClipboardSyncBaseline {
@@ -38,7 +37,6 @@ export interface ClipboardSyncBaseline {
   remoteDigest?: string;
 }
 
-/** Serial sync: counter changes trigger reads; content changes trigger writes. */
 export class ClipboardSync {
   private pending = false;
   constructor(
@@ -52,8 +50,6 @@ export class ClipboardSync {
     if (!this.deps.current()) throw new Error("DESKTOP_LEASE_EXPIRED");
   }
   private conflict(local: string, remote: string): never {
-    // Preserve counters so idle polls cannot pick a winner. Both adapters must
-    // allow the next explicit copy, even when it repeats the conflicting content.
     Object.assign(this.baseline, {
       local,
       remote,
@@ -250,25 +246,19 @@ export class ClipboardSync {
         if (cache?.version === local) {
           digest = cache.digest;
         } else {
-          // Keep the proven initial native permission read. Reuse it only while
-          // the phone pasteboard version remains exactly the same.
           try {
             digest = (await this.readLocal(local)).digest;
           } catch (error) {
             if (!skippableContent(error)) throw error;
-            // Connecting only establishes a baseline; no transfer was skipped.
             if ((await this.deps.localVersion()) !== local)
               throw new Error("CLIPBOARD_CHANGED");
           }
         }
-        // Establish both content baselines without writing either clipboard.
-        // Counter-only rewrites must not import contents predating opt-in.
         let remoteDigest: string | undefined;
         try {
           remoteDigest = (await this.readRemote(remote)).digest;
         } catch (error) {
           if (!skippableContent(error)) throw error;
-          // Existing unsupported/empty content is normal when connecting.
           if ((await this.remoteVersion()) !== remote)
             throw new Error("CLIPBOARD_CHANGED");
         }
@@ -287,8 +277,6 @@ export class ClipboardSync {
       let localChanged = local !== this.baseline.local;
       let remoteChanged = remote !== this.baseline.remote;
       if (!localChanged && !remoteChanged) return;
-      // Read both changed peers even when one is unsupported. Only a proven
-      // non-empty change can compete with the other side's copy.
       const skipped =
         (side: "local" | "remote") =>
         (error: unknown): undefined => {
@@ -324,16 +312,11 @@ export class ClipboardSync {
       )
         throw new Error("CLIPBOARD_CHANGED");
       this.check();
-      // A validated clear breaks content deduplication for both peers: the
-      // next version change may explicitly copy the same content back. Keep
-      // counters so clearing alone (or an idle poll) never initiates a write.
       cleared = Object.values(readErrors).includes("CLIPBOARD_EMPTY");
       const skippedCode = [readErrors.local, readErrors.remote].find(
         (code) => code && code !== "CLIPBOARD_EMPTY",
       );
       if (skippedCode) throw new Error(skippedCode);
-      // Empty is not a copy to propagate or a competing edit. A real copy on
-      // the other side may still sync; never erase it with an empty clipboard.
       const localDigest = localChanged
         ? localContent?.digest
         : this.baseline.localDigest;
@@ -365,8 +348,6 @@ export class ClipboardSync {
           local,
           remote,
         );
-        // Native clipboards may normalize or drop portable representations.
-        // Record the destination's actual, version-checked content, not its input.
         const actual = await this.readRemote(version);
         Object.assign(this.baseline, {
           local,
@@ -396,8 +377,6 @@ export class ClipboardSync {
         this.deps.trace?.("unchanged-content");
       }
     } catch (error) {
-      // Skip this snapshot, not the user's setting. Read again only after a
-      // new copy; do not hammer iOS with repeated reads of an unreadable item.
       if (
         local !== undefined &&
         remote !== undefined &&
@@ -411,8 +390,6 @@ export class ClipboardSync {
         Object.assign(this.baseline, {
           local,
           remote,
-          // Unsupported content alone preserves the other peer's evidence;
-          // a validated clear invalidates deduplication for both peers.
           localDigest: cleared
             ? undefined
             : local === this.baseline.local
@@ -429,9 +406,6 @@ export class ClipboardSync {
           code === "CLIPBOARD_EMPTY" ? "content-empty" : "content-skipped",
           code,
         );
-        // Both peers changed and one of them is unreadable: as with any
-        // simultaneous change, both copies are kept, but the user is told so
-        // instead of the readable copy silently never arriving.
         if (bothChanged && code !== "CLIPBOARD_EMPTY")
           this.conflict(local, remote);
         return;

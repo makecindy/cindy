@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import group from '../group-control/ui-page.mjs';
 
-// Exercise production states before resizing the same mounted chat. This adds
-// the combinations the individual happy-path fixtures do not cover.
 export default {
   ...group,
   name: 'group-layout-states',
@@ -17,9 +15,6 @@ export default {
   async check(page, ui) {
     const planState = /^division-(proposed|failed|done|stopped|dismissed|superseded)$/.exec(ui.case)?.[1];
     if (planState || ui.case === 'task-statuses') {
-      // UI tier: earlier fixtures covered only a started task and a successful
-      // hand-off. Real timeline cards must also fit with terminal/error states
-      // and unbroken waiting details; no host write or real task is started.
       await page.evaluate(async ({ planState }) => {
         const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
         if (planState) {
@@ -49,7 +44,6 @@ export default {
     } else await group.check.call(this, page, ui);
     const subject = page.locator('[data-ui-page-subject]');
     const timeline = page.getByTestId('bot-group-timeline');
-    // The historical journal must also be exercised open, not just as a title.
     const journal = page.locator('[data-teammate-process]');
     if (await journal.count()) {
       const toggle = journal.first().locator(':scope > button');
@@ -62,8 +56,6 @@ export default {
         el.style.maxWidth = '100%';
         el.style.flex = 'none';
       }, width);
-      // The standalone reply composer has no timeline. Check its real input and
-      // controls at both narrow widths instead of querying a nonexistent main.
       if (ui.case === 'reply-composer') {
         const input = subject.locator('textarea');
         await input.fill(`Reply at ${width}px`);
@@ -107,8 +99,6 @@ export default {
       await ui.capture(`narrow-${width}-top`);
       await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
       await ui.capture(`narrow-${width}-bottom`);
-      // The in-flow narrow toolbar must not cover the absolutely positioned
-      // read receipt. Pane overflow checks alone missed this collision.
       const coveredReceipts = await timeline.locator('[data-testid="read-receipt"]').evaluateAll(marks => marks.flatMap(mark => {
         const row = mark.closest('[data-bot-group-message-id]');
         const toolbar = row.querySelector('.chat-bubble-toolbar');

@@ -1,11 +1,3 @@
-/**
- * Persists the most-recently-used Ghost ids for Plugin launcher ordering.
- *
- * The manifest remains publisher-owned; this host-owned interaction history lives in a
- * dedicated owner-scoped JSON file shared by Desktop and Node Host.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { isArchiveInstanceKey, isGhostInstanceId } from '../../shared/pluginIdentity.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -35,7 +27,6 @@ function createStore() {
 
 const store = createStore();
 
-/** Cleans persisted history while preserving its newest-first order. */
 export function normalizeGhostRecentIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -60,7 +51,6 @@ export function loadGhostRecentIds(): string[] {
   return normalizeGhostRecentIds(store.read().ids);
 }
 
-/** Moves one installed Ghost to the front without accumulating duplicates. */
 export function markGhostRecentlyUsed(id: string): string[] {
   assertGhostPrefsWritable('ghost-recent-usage.json');
   const next = [id, ...loadGhostRecentIds().filter((candidate) => candidate !== id)].slice(
@@ -71,7 +61,6 @@ export function markGhostRecentlyUsed(id: string): string[] {
   return next;
 }
 
-/** Removes stale history when a Plugin is explicitly uninstalled. */
 export function forgetGhostRecentUsage(id: string): string[] {
   assertGhostPrefsWritable('ghost-recent-usage.json');
   const next = loadGhostRecentIds().filter((candidate) => candidate !== id);
@@ -79,7 +68,6 @@ export function forgetGhostRecentUsage(id: string): string[] {
   return next;
 }
 
-/** Rename one history entry when its instance is archived. Order is preserved. */
 export function relocateGhostRecentUsage(fromId: string, toId: string): void {
   if (fromId === toId) return;
   if (

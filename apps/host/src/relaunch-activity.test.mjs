@@ -1,18 +1,3 @@
-/*
- * Test value (Host Stage 4 Batch 1B: update-relaunch:blocking-activity / blocking-summary / status)
- * - Production entries:
- *   1. `createHostRelaunchActivity` (`apps/host/src/relaunch-activity.ts`)
- *   2. `createHostService` (`apps/host/src/service.mjs`) + `createHostServer` (`apps/host/src/server.mjs`)
- * - Rules:
- *   - Access boundary: `/api/relaunch/*` admits ONLY trusted native loopback clients (Bearer + matching
- *     `x-cindy-host-instance`, no Origin) and rejects Web cookies and remote `device:*` callers with
- *     403 `PERMISSION_DENIED`. Pure reads remain allowed while `profileHold()` is active.
- *   - Privacy & parity: `blocking-activity` returns `{ busy: boolean }` (never internal `reasons` or
- *     session IDs); `silent: true` suppresses INFO log and uses async `readPiActivityForBanner`;
- *     `excludeTurns: true` ignores turns while keeping background work; `blocking-summary` reuses
- *     Desktop's `summarizeRelaunchActivity`; `status` reuses `evaluateRelaunchActivityStatus`.
- * - Tier: unit + loopback HTTP integration (no real credentials, GUI, or timers).
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -56,7 +41,6 @@ test('createHostRelaunchActivity preserves busy/silent/excludeTurns/summary/stat
     logInfo: (message, fields) => { logs.push({ message, fields }); },
   });
 
-  // 1. Completely idle
   assert.deepEqual(await svc.blockingActivity(), { busy: false });
   assert.deepEqual(await svc.blockingSummary(), { busy: false, categories: [], companionNames: [] });
   assert.deepEqual(await svc.status(), {
@@ -66,7 +50,6 @@ test('createHostRelaunchActivity preserves busy/silent/excludeTurns/summary/stat
   });
   assert.equal(logs.length, 0);
 
-  // 2. Running turn only: blockingActivity logs on manual check, silent suppresses log, excludeTurns reports idle
   inTurn = true;
   inTurnIds = ['sess-1', 'sess-2'];
   const manualTurn = await svc.blockingActivity();
@@ -92,14 +75,12 @@ test('createHostRelaunchActivity preserves busy/silent/excludeTurns/summary/stat
     hasNonResumableBackgroundWork: false,
   });
 
-  // 3. Silent banner probe honors async Pi activity
   inTurn = false;
   inTurnIds = [];
   piAsync = true;
   assert.deepEqual(await svc.blockingActivity({ silent: true }), { busy: true });
   piAsync = false;
 
-  // 4. Background work (Bash / scheduler) blocks both normal and excludeTurns probes
   bash = true;
   scheduler = true;
   assert.deepEqual(await svc.blockingActivity({ excludeTurns: true }), { busy: true });
@@ -120,7 +101,6 @@ test('/api/relaunch/* admits only trusted native clients, works while profile is
     listInTurnSessionIds: () => [],
   });
 
-  // Direct service-level check for remote Device Link caller (caller: 'device:remote', no trustedNativeClient)
   const service = createHostService({
     profileHold: () => held,
     relaunchActivity,
@@ -135,7 +115,6 @@ test('/api/relaunch/* admits only trusted native clients, works while profile is
     assert.equal(okWhileHeld.status, 200, `trusted native client read ${route} must succeed while held`);
   }
 
-  // Real loopback HTTP check for web cookie, unpinned header, and trusted native client
   const server = createHostServer({
     token,
     instanceId,
@@ -153,7 +132,6 @@ test('/api/relaunch/* admits only trusted native clients, works while profile is
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   for (const route of ['/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status']) {
-    // 1. Web cookie rejected with 403
     const webRes = await fetch(`${baseUrl}${route}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: 'cindy_host_web=valid' },
@@ -161,7 +139,6 @@ test('/api/relaunch/* admits only trusted native clients, works while profile is
     });
     assert.equal(webRes.status, 403, `web cookie must be rejected on ${route}`);
 
-    // 2. Bearer without matching x-cindy-host-instance rejected (403)
     const unpinnedRes = await fetch(`${baseUrl}${route}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -169,7 +146,6 @@ test('/api/relaunch/* admits only trusted native clients, works while profile is
     });
     assert.equal(unpinnedRes.status, 403, `unpinned bearer must be rejected on ${route}`);
 
-    // 2b. Valid Bearer + matching instanceId WITH browser Origin header rejected (403)
     const crossOriginRes = await fetch(`${baseUrl}${route}`, {
       method: 'POST',
       headers: {
@@ -182,7 +158,6 @@ test('/api/relaunch/* admits only trusted native clients, works while profile is
     });
     assert.equal(crossOriginRes.status, 403, `Origin header must be rejected on ${route}`);
 
-    // 3. Trusted native client (Bearer + matching instanceId, no Origin) succeeds even while held
     const okRes = await fetch(`${baseUrl}${route}`, {
       method: 'POST',
       headers: {
@@ -243,7 +218,6 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
     'x-cindy-host-instance': instanceId,
   };
 
-  // 1. Host cold-starting / transitioning (not ready, not cleanly signed-out idle) -> 409 fail-closed
   const startupRes = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
     method: 'POST',
     headers: trustedHeaders,
@@ -255,7 +229,6 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
     reason: 'HOST_RUNTIME_TRANSITIONING',
   });
 
-  // 2. Host startup failed -> 409 with classified reason
   unavailableReason = { reason: 'HOST_DATABASE_LOCKED' };
   const errRes = await fetch(`${baseUrl}/api/relaunch/status`, {
     method: 'POST',
@@ -269,7 +242,6 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
   });
   unavailableReason = null;
 
-  // 3. Cleanly signed-out idle -> 200 idle for trusted native client, 403 for web cookie / Origin
   cleanlySignedOutIdle = true;
   const webSignedOut = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
     method: 'POST',
@@ -312,7 +284,6 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
     hasNonResumableBackgroundWork: false,
   });
 
-  // 4. Logout in flight -> 409 fail-closed even if cleanlySignedOutIdle is true
   const logoutReq = fetch(`${baseUrl}/api/auth/logout`, {
     method: 'POST',
     headers: trustedHeaders,
@@ -329,7 +300,6 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
   const logoutRes = await logoutReq;
   assert.equal(logoutRes.status, 200);
 
-  // 5. Owner requests paused -> 409 fail-closed even if cleanlySignedOutIdle is true
   await server.pauseOwnerRequests();
   const pausedRes = await fetch(`${baseUrl}/api/relaunch/blocking-activity`, {
     method: 'POST',

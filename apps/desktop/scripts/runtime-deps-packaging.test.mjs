@@ -52,7 +52,6 @@ it('reuses exact visible packages, preserves shadowed versions and terminates cy
     expect(fs.existsSync(path.join(modules, 'parent', 'node_modules', 'common'))).toBe(false);
     const childModules = path.join(modules, 'parent', 'node_modules', 'child', 'node_modules');
     expect(fs.existsSync(path.join(childModules, 'common'))).toBe(true);
-    // A nearer v2 shadows root v1, so leaf needs its own v1 even though root has it.
     expect(fs.existsSync(path.join(childModules, 'leaf', 'node_modules', 'common'))).toBe(true);
     expect(fs.existsSync(path.join(childModules, 'leaf', 'node_modules', 'parent'))).toBe(false);
   } finally {

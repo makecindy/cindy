@@ -26,7 +26,6 @@ it.each([false, true])('handles 100,000-entry bulk selection with bounded input 
   }));
   const all = catalog.map(entry => entry.id);
   let reads = 0;
-  // Count input work instead of using a machine-dependent timing threshold.
   const requested = new Proxy(all, { get(target, property, receiver) {
     if (typeof property === 'string' && /^\d+$/.test(property) && ++reads > all.length * 4) throw Error('Bulk selection repeatedly rescanned its input');
     return Reflect.get(target, property, receiver);
@@ -86,8 +85,6 @@ it('keeps concrete import failures through IPC wrappers without displaying priva
   expect(companionImportReasonKey(companionImportErrorCode(error))).toBe('databaseDriver');
   expect(companionImportReasonKey('PRIVATE_UNKNOWN')).toBe('itemFailed');
   expect(companionImportErrorCode(new Error('private source contents'))).toBeUndefined();
-  // Size failures previously collapsed into one misleading file-size message.
-  // Unit: the shared Desktop/Mobile decoder must retain the actual limit kind.
   for (const [code, key] of [['SOURCE_FILE_TOO_LARGE', 'sourceFileTooLarge'], ['SOURCE_SNAPSHOT_TOO_LARGE', 'snapshotTooLarge'], ['SOURCE_ITEM_TOO_LARGE', 'itemTooLarge']]) {
     expect(companionImportReasonKey(companionImportErrorCode({ code: 'INVALID_PARAMS', message: `[INVALID_PARAMS] ${code} private path` }))).toBe(key);
   }

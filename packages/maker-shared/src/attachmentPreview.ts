@@ -5,7 +5,6 @@ import {
   remoteFilePreviewKind,
 } from "./filePreview.js";
 
-/** Presentation only. A source is an opaque reference resolved by its existing host. */
 export type PreviewKind =
   | "image"
   | "video"
@@ -25,7 +24,6 @@ export interface PreviewItem {
   mimeType?: string;
   size?: number;
 }
-/** No wrapping: the final item remains final for keyboard, swipe and buttons alike. */
 export function previewAdjacentIndex(
   index: number,
   delta: number,
@@ -34,7 +32,6 @@ export function previewAdjacentIndex(
   return Math.max(0, Math.min(Math.max(0, count - 1), index + delta));
 }
 
-/** Takes a real filename, not a signed URL. Transport URLs cannot select executable HTML. */
 export function attachmentPreviewKind(
   name: string,
   mimeType?: string,
@@ -75,14 +72,12 @@ export function attachmentPreviewKind(
   if (isHtmlFilePreviewCandidate(name)) return "html";
   if (ext === ".md" || ext === ".markdown") return "markdown";
   if (remoteFilePreviewKind(name) === "text") return "text";
-  // MIME supplements extensionless managed media; it never enables active documents.
   if (!ext && mimeType?.startsWith("image/")) return "image";
   if (!ext && mimeType?.startsWith("video/")) return "video";
   if (!ext && mimeType?.startsWith("audio/")) return "audio";
   return "file";
 }
 
-/** Safe chrome label: do not display credentials, query strings, or inline data. */
 export function previewSourceName(source: string, fallback: string): string {
   if (/^(data|blob):/i.test(source)) return fallback;
   try {

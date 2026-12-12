@@ -18,7 +18,6 @@ export interface CollectionInspectionOptions {
   ownerId: string;
   ownerGeneration: number;
   mode: 'local' | 'cloud';
-  /** 仅接受已知的本机工作目录，不为补全列表枚举项目。 */
   knownWorkspaces?: readonly string[];
   knownWorkspacesComplete?: boolean;
 }
@@ -30,14 +29,11 @@ const harness = (value: string | null | undefined) => value === 'cc' ? 'claude-c
 const privateIfInvalid = (value: string | null | undefined, valid: (value: unknown) => boolean): ReadonlySettingInspection =>
   value == null ? inspectedValue(null, 'default') : valid(value) ? inspectedValue(value, 'override') : { status: 'private' };
 
-/** 只读取已知的持久集合；key 仅作本机关联，不是可公开的标识。 */
 export function inspectDynamicSettingsCollections(options: CollectionInspectionOptions): ReadonlySettingsInspection {
   const collections: Record<string, ReadonlyCollectionInspection> = {};
   const run = (names: string[], inspect: () => void) => {
     try { inspect(); } catch { for (const name of names) collections[name] = { status: 'unreadable' }; }
   };
-  // Visibility, engines, favorites and per-model tuning live in the app window; this
-  // synchronous read cannot reach them, so they are reported as on any desktop.
   for (const name of ['modelVisibility', 'modelEngines', 'modelFavorites', 'modelParameterHistory']) collections[name] = { status: 'unavailable' };
   run(['modelDisable'], () => {
     const state = inspectModelDisableOverrides(options.ownerRoot);
@@ -99,8 +95,6 @@ export function inspectDynamicSettingsCollections(options: CollectionInspectionO
   run(['pluginSidebar'], () => {
     const state = inspectSidebarSettings(options.ownerRoot, options.mode);
     if (state.status !== 'ready') { collections.pluginSidebar = state; return; }
-    // 主视图顺序来自已安装的描述信息，不是持久化的用户偏好。
-    // 不把任务/项目 pinnedOrder 当作插件顺序，也不公开其中路径。
     collections.pluginSidebar = complete(state.value.hiddenMainViewGhostIds.map(key => entry(key, { hidden: true, order: null })));
   });
   run(['pluginCindyPrefs'], () => {

@@ -6,12 +6,11 @@ import {
   desktopPermissionReady,
   type DesktopPermission,
 } from '@cindy/device-link';
-import accessibilityIcon from '@/assets/system-settings/accessibility-icon.png';
+import accessibilityIcon from '@/assets/system-settings/accessibility-icon.webp';
 import screenRecordingIcon from '@/assets/system-settings/screen-recording-icon.png';
 import type { LocalDesktopPermissions } from '../../../shared/remoteDesktop';
 import { ComputerPermissionRow } from './ComputerPermissionRow';
 
-/** Compact permission rows backed by the actual remote host. */
 export function RemoteDesktopPermissions() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalDesktopPermissions | null>(null);
@@ -100,8 +99,6 @@ export function RemoteDesktopPermissions() {
               <p className="whitespace-pre-line text-12 text-[var(--settings-section-desc)]">
                 {value === 'unknown' ? `${t('remoteDesktop.permissionUnknown')} · ` : ''}
                 {modernPermissions && permission === 'accessibility'
-                  // Remote keyboard and mouse are system-wide: macOS 27.3 drops them
-                  // unless Cindy may control every app, so never suggest Choose Apps here.
                   ? t(
                       status?.accessibilityChosenAppsOnly
                         ? 'macControlPermission.chosenAppsOnly'

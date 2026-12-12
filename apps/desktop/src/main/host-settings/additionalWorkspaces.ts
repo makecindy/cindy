@@ -12,12 +12,10 @@ import { HostSettingsError } from './operations.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 type Key = Pick<WorkspacePrefsEntry, 'channel' | 'teamId' | 'workspace'>;
 const idFor = (row: Key) => createHash('sha256').update(JSON.stringify([row.channel, row.teamId, row.workspace])).digest('base64url');
-// Official bots share one set of project settings; per-channel rows only mirror it to each server.
 const meaningful = (row: WorkspacePrefsEntry) => row.channel === SHARED_PREFS_CHANNEL && ['agentKind', 'model', 'effort', 'permissionMode'].some(key => row[key as keyof WorkspacePrefsEntry] !== null);
 function project(state: ReturnType<ReturnType<typeof getHostWorkspacePrefsStore>['inspect']>) {
   if (state.status !== 'ready') return state;
   const rows = state.value.entries.filter(meaningful);
-  // This wire version only describes built-in workspace routes; do not drop plugin-engine rows.
   if (rows.some((row) => row.agentKind === 'acp')) {
     return { status: 'unavailable' as const, revision: null };
   }
@@ -82,7 +80,6 @@ export const nativeWorkspaceSettings = {
     }
     const result = project(await commitHostWorkspacePrefs(updates, { ...options, assertCurrent }));
     if (result.status !== 'ready') throw new HostSettingsError('UNREADABLE');
-    // 云端改了具体模型/引擎时清除本机绑定的智能路由，避免新模型被旧路由盖掉。
     for (const update of updates) {
       if (update.patch.agentKind !== undefined || update.patch.model !== undefined) {
         const providerId = getWorkspaceProviderSource(update.channel, update.teamId, update.workspace);

@@ -1,7 +1,3 @@
-/**
- * Editable form of an organization plugin visibility audience. Shared by the publish confirmation
- * screen and (later) the plugin detail page. Roles are legacy: kept and removable, never added.
- */
 import { VISIBILITY_AUDIENCE_MAX_ITEMS } from '@cindy/plugin-protocol';
 
 import type { AuthorDepartment, AuthorVisibilityAudience } from '../../../../shared/pluginAuthor';
@@ -10,7 +6,6 @@ export interface AudienceMember {
   membershipId: string;
   displayName: string | null;
   email: string | null;
-  /** Primary department when the server reports it; older servers omit it. */
   department?: { id: string; name: string } | null;
 }
 
@@ -18,7 +13,6 @@ export interface AudienceDraft {
   mode: 'all' | 'matchAny';
   departmentIds: string[];
   members: AudienceMember[];
-  /** People matched by email, including ones who have not joined yet. */
   emails: string[];
   roles: string[];
 }
@@ -35,10 +29,6 @@ export function memberLabel(member: AudienceMember): string {
   return member.displayName || member.email || member.membershipId;
 }
 
-/**
- * What tells a member apart after the name (「名字 · 部门」): the primary department, or the email
- * when the server does not report one (older servers, people without a department).
- */
 export function memberDetail(member: AudienceMember): string | null {
   if (member.department?.name) return member.department.name;
   return member.email && member.email !== memberLabel(member) ? member.email : null;
@@ -67,11 +57,6 @@ export function draftItemCount(draft: AudienceDraft): number {
 
 export type AudienceLimitKind = 'departments' | 'members' | 'emails' | 'roles';
 
-/**
- * The first kind of item over the protocol's per-kind limit (plugin-protocol / plugin-server
- * parseVisibilityAudience: at most VISIBILITY_AUDIENCE_MAX_ITEMS each), or null. Such an audience
- * would only fail once submitted, so publishing and saving stay disabled instead.
- */
 export function audienceOverLimit(draft: AudienceDraft): { kind: AudienceLimitKind; count: number; max: number } | null {
   if (draft.mode === 'all') return null;
   const counts: Array<[AudienceLimitKind, number]> = [
@@ -84,7 +69,6 @@ export function audienceOverLimit(draft: AudienceDraft): { kind: AudienceLimitKi
   return over ? { kind: over[0], count: over[1], max: VISIBILITY_AUDIENCE_MAX_ITEMS } : null;
 }
 
-/** Null when "specified" has nothing selected: publishing must stay disabled. */
 export function audienceOf(draft: AudienceDraft): AuthorVisibilityAudience | null {
   if (draft.mode === 'all') return { type: 'all' };
   if (draftItemCount(draft) === 0) return null;
@@ -104,7 +88,6 @@ export function indexDepartments(departments: readonly AuthorDepartment[] | null
   return new Map((departments ?? []).map((department) => [department.id, department]));
 }
 
-/** Ancestors from nearest to farthest; stops on unknown parents and cycles. */
 export function departmentAncestors(id: string, byId: DepartmentIndex): string[] {
   const chain: string[] = [];
   for (
@@ -117,10 +100,6 @@ export function departmentAncestors(id: string, byId: DepartmentIndex): string[]
   return chain;
 }
 
-/**
- * The parent department's name for a selected department: chips read 「设计组 · 产品部」 so
- * same-named teams under different departments stay apart. Null for top-level or unknown ones.
- */
 export function departmentParentName(id: string, byId: DepartmentIndex): string | null {
   const parent = departmentAncestors(id, byId)[0];
   return parent ? byId.get(parent)?.name || null : null;
@@ -144,7 +123,6 @@ export function childDepartments(
     .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name));
 }
 
-/** Selecting a department folds its already-selected descendants into it. */
 export function toggleDepartment(draft: AudienceDraft, id: string, checked: boolean, byId: DepartmentIndex): AudienceDraft {
   return {
     ...draft,
@@ -169,7 +147,6 @@ export function removeRole(draft: AudienceDraft, role: string): AudienceDraft {
   return { ...draft, roles: draft.roles.filter((item) => item !== role) };
 }
 
-/** Names for a one-line summary; null when department names are still loading. */
 export function audienceSummaryNames(
   draft: AudienceDraft,
   departments: readonly AuthorDepartment[] | null,

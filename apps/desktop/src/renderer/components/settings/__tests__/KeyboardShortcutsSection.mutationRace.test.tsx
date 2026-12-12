@@ -103,8 +103,6 @@ import { APP_SHORTCUT_DEFINITIONS, isAppShortcutAvailableOnPlatform } from '../.
 import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
 
 describe('KeyboardShortcutsSection mutation ordering', () => {
-  // Unit contract regression (#8481): page-level IDs let unrelated shortcut rows
-  // pass discovery coverage. Resolve each real rendered action back to its catalog target.
   it('binds edit, delete and reset to each visible shortcut search entry', () => {
     const definitions = APP_SHORTCUT_DEFINITIONS.filter(def => !def.hiddenInSettings && isAppShortcutAvailableOnPlatform(def.id, 'darwin'));
     mocks.getOverrides.mockReturnValue(Object.fromEntries(definitions.map(def => [def.id, combo])));
@@ -129,6 +127,17 @@ describe('KeyboardShortcutsSection mutation ordering', () => {
   afterEach(() => {
     Reflect.deleteProperty(window, 'electronAPI');
     vi.restoreAllMocks();
+  });
+
+  it('does not expose reset-all when only an unavailable binding is customized', () => {
+    mocks.getOverrides.mockReturnValue({ 'away-guard': combo });
+    mocks.getCombos.mockReturnValue([]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      osRelease: '22.6.0', onAuthStateChange: vi.fn(() => () => {}),
+    } });
+    render(<KeyboardShortcutsSection />);
+    expect(document.getElementById('settings-shortcut-away-guard')).toBeNull();
+    expect(screen.queryByText('settings.shortcuts.resetAll')).toBeNull();
   });
 
   it('opens the Work Louder device settings from the keyboard-shortcuts page', () => {

@@ -3,6 +3,7 @@ import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-i
 
 import {
   inputProjectionErrorI18nKey,
+  isModelImageInputUnsupportedProjectionError,
   isPiImageInputUnsupportedProjectionError,
 } from '@/session/inputProjectionError';
 
@@ -11,6 +12,13 @@ describe('isPiImageInputUnsupportedProjectionError', () => {
     const error = '[PI_IMAGE_INPUT_UNSUPPORTED] image input disabled';
     expect(isPiImageInputUnsupportedProjectionError(error)).toBe(true);
     expect(inputProjectionErrorI18nKey(error)).toBe('message.queue.piImageInputUnsupported');
+  });
+
+  it('recognizes the engine-agnostic MODEL_IMAGE_INPUT_UNSUPPORTED marker', () => {
+    const error = '[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled';
+    expect(isModelImageInputUnsupportedProjectionError(error)).toBe(true);
+    expect(isPiImageInputUnsupportedProjectionError(error)).toBe(false);
+    expect(inputProjectionErrorI18nKey(error)).toBe('message.queue.modelImageInputUnsupported');
   });
 
   it('leaves ordinary remote errors untouched', () => {

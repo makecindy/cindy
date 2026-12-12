@@ -4,7 +4,6 @@ import type { InteractionDecision } from '@cindy/maker-core';
 import { presentImQuestion, findImQuestionReply } from '../questionPresentation';
 import type { QuestionRequest } from '../questionCard';
 
-// The same production presenter must retain async replies and reject other actors/lanes.
 function fixture(kind: 'rich-card' | 'chunked-text', name: string) {
   let finish!: (decision: InteractionDecision) => void;
   let action: ((event: IMCardActionEvent) => void) | undefined;
@@ -27,8 +26,6 @@ function fixture(kind: 'rich-card' | 'chunked-text', name: string) {
 }
 
 describe('shared IM ordinary questions', () => {
-  // PR #10511: real presenter callback, unit. Previous tests only submitted
-  // coded text or a quoted single answer, missing quoted multi-select + OK.
   it('submits quoted multi-select replies through the same path as numbered replies', async () => {
     const f = fixture('rich-card', 'telegram');
     await f.open(false, [{ id: 'formats', question: 'Formats?', multiSelect: true, options: [{ label: 'PDF' }, { label: 'Text' }] }]);

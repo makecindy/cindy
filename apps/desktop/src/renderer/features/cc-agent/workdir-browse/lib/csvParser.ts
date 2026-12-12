@@ -1,16 +1,3 @@
-/**
- * csvParser — RFC 4180 single-pass delimited text parser for CSV / TSV preview.
- *
- * Aligns with `packages/lizi-mcps/src/cindy-docs/csv.ts`:
- *   - Strips leading UTF-8 BOM (`\uFEFF`)
- *   - Quoted fields may contain delimiters, embedded newlines (CRLF/LF/CR), and
- *     escaped quotes (`""` → `"`)
- *   - Quotes only start a quoted field at field position 0 (`a"b` preserved as-is)
- *   - Trailing newline does not emit a phantom empty row
- *   - Unclosed quote at EOF closes gracefully without throwing
- *   - Bounds retained row/column counts and cell text without changing the source
- */
-
 import {
   SPREADSHEET_PREVIEW_MAX_COLUMNS,
   SPREADSHEET_PREVIEW_MAX_ROWS,
@@ -69,7 +56,6 @@ export function parseDelimitedPreview(
     if (retainingRows && rowColCount < maxColumns) {
       if (fieldClipped) {
         field = field.slice(0, MAX_FIELD_CHARS - 1);
-        // Never leave half of a surrogate pair at the clipping boundary.
         const tail = field.charCodeAt(field.length - 1);
         if (tail >= 0xd800 && tail <= 0xdbff) field = field.slice(0, -1);
         field += '…';

@@ -97,21 +97,12 @@ async function verifyParent(request: DocsOutputWriteRequest, workingDir: string)
   }
 }
 
-/**
- * Create an output parent one path component at a time while the utility
- * process is anchored at the session root.  The main process deliberately
- * never calls recursive mkdir on a user-controlled path: all directory
- * creation and identity checks happen in this root-bound process.
- */
 async function ensureParent(request: DocsOutputWriteRequest, workingDir: string): Promise<void> {
   const relative = request.parentRelativePath;
   if (relative === '' || relative === '.') {
     await verifyParent(request, workingDir);
     return;
   }
-  // Normalize separators with the current platform before walking each
-  // component. Windows accepts both slash forms, while POSIX keeps a
-  // backslash as a literal filename character.
   const segments = relativePathSegments(relative);
   if (segments.some((segment) => segment === '.' || segment === '..' || segment.includes('\0'))) {
     throw new OutputWriteError('PATH_NOT_ALLOWED', '输出目录相对路径不合法');
@@ -159,9 +150,6 @@ async function writeExclusive(target: string, data: Uint8Array): Promise<void> {
 
 async function publishExclusive(staging: string, target: string): Promise<void> {
   try {
-    // A same-directory hard link publishes the fully synced staging inode in
-    // one step and never replaces an existing destination. If the utility is
-    // terminated while writing, only the hidden staging name can be partial.
     await fs.promises.link(staging, target);
   } catch (error) {
     if (hasCode(error, 'EEXIST')) {
@@ -204,11 +192,6 @@ async function replaceFile(
   } catch (error) {
     if (!hasCode(error, 'EEXIST') && !hasCode(error, 'EPERM')) throw error;
   }
-  // Some Windows, exFAT, and network filesystems reject rename-over-existing.
-  // Moving the old target aside before publishing creates an interruptible
-  // window where a killed utility process makes the user's file disappear.
-  // Fail closed instead: the synced staging file is cleaned by the caller and
-  // the original target remains at its stable name.
   throw new OutputWriteError(
     'ATOMIC_PUBLISH_UNSUPPORTED',
     '当前输出位置不支持安全的原子覆盖，原文件未移动',
@@ -238,7 +221,6 @@ async function writeWithinVerifiedParent(
         await fs.promises.rm(staging, { force: true });
       }
     } catch {
-      // Unknown/replaced staging paths are deliberately left untouched.
     }
   }
 }
@@ -258,7 +240,6 @@ function assertValidRequest(request: DocsOutputWriteRequest): void {
   }
 }
 
-/** Direct-unit-test entry: Vitest runs in worker threads where chdir is unavailable. */
 export async function runDocsOutputWriteForTest(
   request: DocsOutputWriteRequest,
   rootDir: string,
@@ -271,18 +252,10 @@ export async function runDocsOutputWriteForTest(
 
 export async function runDocsOutputWrite(request: DocsOutputWriteRequest): Promise<void> {
   assertValidRequest(request);
-  // Production starts with `.` bound to the session root. Resolve and verify
-  // the parent from that capability, then chdir into the verified directory so
-  // final file operations no longer re-resolve its mutable lexical path.
   const anchoredWorkingDir = path.join('.', request.parentRelativePath);
   await ensureParent(request, anchoredWorkingDir);
   const previousCwd = process.cwd();
   try {
-    // chdir binds subsequent relative path operations to the directory inode
-    // selected above. If the lexical parent is rebound before chdir, the
-    // immediate identity check rejects it before any bytes are written; if it
-    // is rebound afterwards, open/rename continue through the verified inode
-    // instead of following the replacement symlink.
     process.chdir(anchoredWorkingDir);
     await verifyParent(request, '.');
     await writeWithinVerifiedParent(request, '.', (name) => name);
@@ -290,9 +263,6 @@ export async function runDocsOutputWrite(request: DocsOutputWriteRequest): Promi
     try {
       process.chdir(previousCwd);
     } catch {
-      // The production utility handles one request and never reuses cwd. A
-      // vanished caller cwd must not turn a safely completed write into an
-      // unrelated failure.
     }
   }
 }

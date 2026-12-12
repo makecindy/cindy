@@ -14,6 +14,14 @@ export function helpCommand(
 export const jumpSessionCommand: DesktopCommandDefinition = {
   name: JUMP_SESSION_COMMAND,
   description: '输入 sessionId 后直接跳转到该任务。',
-  // The window resolves the target and navigates in its own router.
   execute: () => {},
+};
+
+export const reviewCommand: DesktopCommandDefinition = {
+  name: 'review',
+  description:
+    'Review the current task in a fresh, memory-free, read-only reviewer task. Supports code changes, files, documents, and images. Usage: /review [focus or path]',
+  execute: () => {
+    throw new Error('/review must be started from a task composer');
+  },
 };

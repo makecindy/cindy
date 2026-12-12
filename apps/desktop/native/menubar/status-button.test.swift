@@ -1,12 +1,5 @@
 import AppKit
 
-// Issue #9019: exercise the production presentation on a real, offscreen NSButton.
-// Existing TS tests cover host messages, not AppKit invalidations. Equal setters still
-// matter here: counting their writes catches the reported redraw trigger even when
-// the final pixels are unchanged. The minimal regression is the same view applied twice.
-// Tier: explicit macOS native integration (Swift/AppKit), outside the unit pool.
-// No status item, panel, account, IPC, or running Cindy instance is created.
-
 struct ButtonWrites: Equatable {
   var image = 0
   var title = 0
@@ -15,7 +8,6 @@ struct ButtonWrites: Equatable {
   var tooltip = 0
 }
 
-/// Records writes at the real AppKit boundary without replacing its property behavior.
 @MainActor
 final class RecordingButton: NSButton {
   var writes = ButtonWrites()
@@ -49,7 +41,6 @@ enum StatusButtonTests {
       button.writes = ButtonWrites()
       StatusButtonPresentation.update(button, view: try view())
       check(button.writes == ButtonWrites(), "identical update must not write any property")
-      // A changing preview/timestamp must still reach the panel, without repainting its icon.
       StatusButtonPresentation.update(button, view: try view(preview: "New task output", activityTime: 2))
       check(button.writes == ButtonWrites(), "panel-only update must not write any status property")
 
@@ -103,8 +94,6 @@ enum StatusButtonTests {
     }
     print("PASS: status button updates in Light and Dark")
 
-    // Integration: the production chart accessor must accept snapshots with three slots,
-    // and account for the fifth token slot and separate estimate on new snapshots.
     let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))
     let plugin = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0,0,40],"acpEstimate":4,"acpMissingPrice":true}"#.utf8))
     precondition(old.usage(at: 4, money: false) == 0 && old.usage(at: 4, money: true) == 0)
@@ -112,7 +101,6 @@ enum StatusButtonTests {
     precondition(plugin.acpMissingPrice == true)
     print("PASS: legacy and plugin usage chart amounts")
 
-    // Harness share rounding: independent rounding made [54.129, 57.548, 1.762] sum to 101%.
     let shares = roundedSharePercents([54.129, 57.548, 1.762])
     check(shares == [48, 51, 1], "largest-remainder shares sum to 100%, got \(shares)")
     check(shares.reduce(0, +) == 100, "non-zero shares must total 100%")
@@ -120,7 +108,6 @@ enum StatusButtonTests {
     check(roundedSharePercents([1, 1, 1]) == [34, 33, 33], "equal three-way split totals 100%")
     check(roundedSharePercents([52.5, 67.1, 0.933, 11.9]).reduce(0, +) == 100, "4-harness split totals 100%")
 
-    // Compact token formatting matches main snapshot formatter without "0K", "1000", "1000K", or "1000M".
     check(Fmt.tokens(0) == "0", "0 tokens")
     check(Fmt.tokens(520) == "520", "520 tokens")
     check(Fmt.tokens(999.4) == "999", "999.4 stays 999")
@@ -138,7 +125,6 @@ enum StatusButtonTests {
     check(Fmt.tokens(999_500_000) == "1.0B", "999_500_000 carries to 1.0B")
     check(Fmt.tokens(132_500_000_000) == "132.5B", "132.5B tokens")
 
-    // Daily totals include extended token slots (auxiliary + ACP).
     let dailyJson = #"{"money":[10,20,5],"paid":10,"tokens":[100,200,50,10,40],"acpEstimate":4.5}"#.data(using: .utf8)!
     let daily = try JSONDecoder().decode(MBDaily.self, from: dailyJson)
     check(abs(daily.totalTokens - 400) < 1e-9, "totalTokens must include all slots")
@@ -151,10 +137,6 @@ enum StatusButtonTests {
     check(harnessTokenTotals([old]).map { $0.key } == ["codex", "claude-code", "pi"], "legacy days omit auxiliary and ACP")
     print("PASS: usage harness shares, token formatting, and daily totals")
 
-    // Owner request 2026-12-05: the chart's model and engine tabs arrive per range as main sends
-    // them; a main process without them still yields the engine split from the harness slots.
-    // Entry: the scope JSON decoded as in production. Minimal failures: `breakdowns` rejected or
-    // dropped, a short day row read past its end, or the fallback losing the auxiliary slot.
     let scopeJson = #"{"daily":[],"models":{},"note":"","breakdowns":{"models":{"30":{"slices":[{"id":"model:a","name":"A","color":"model1"},{"id":"other","name":"Other","color":"ink3"}],"tokens":[[3,1],[2]]}}}}"#
     let scope = try JSONDecoder().decode(MBScopeData.self, from: scopeJson.data(using: .utf8)!)
     let models = scope.breakdowns?["models"]?["30"]
@@ -168,11 +150,6 @@ enum StatusButtonTests {
     check(fallback.tokens == [[200, 100, 50, 40, 10]], "fallback rows follow slice order")
     print("PASS: usage chart tabs and their fallback")
 
-    // Task list (same document, main page order): the menu bar count is the island's attention
-    // candidates, so the list must show every one of them. Entry: activities decoded as main
-    // sends them, then `TaskZone.groups`. Gap: nothing covered which group a task lands in.
-    // Minimal failure: a chat with an unread reply that is running again (`attention` with
-    // phase running) sat in the folded running row while the panel said "All caught up".
     let activities = try JSONDecoder().decode([MBActivity].self, from: JSONSerialization.data(withJSONObject: [
       ("ask", "needs-interaction", true), ("done", "completed", true), ("chat", "running", true),
       ("busy", "running", false), ("seen", "completed", false),
@@ -205,7 +182,6 @@ enum StatusButtonTests {
       var sibling = leaf
       sibling["id"] = "sibling"
       sibling["expiringItems"] = [item("sibling")]
-      // The quota alert is judged per layer like the expiring items: the scope's alert is about its own tubes.
       let scope: [String: Any] = ["id": "merged", "label": "Providers", "headlinePrimary": "", "headlineAlert": false,
                                   "nodeIds": ["provider", "sibling"],
                                   "quotaAlert": ["level": "error", "badge": "Everything is used up", "detail": "Sibling resets in 3 days."],
@@ -221,8 +197,6 @@ enum StatusButtonTests {
     store.openRoute(before.routing!.nodes["provider"]!)
     store.openExpiring()
     check(store.routeLayer(before.routing!)?.expiringItems.map { $0.id } == ["account"], "drilled-in layer shows its own expiring accounts")
-    // Minimal failure: reading `parent?.quotaAlert ?? scope.quotaAlert` put the scope's
-    // "1 used up" (about a sibling tube) over a provider whose own accounts all have room.
     check(store.routeLayer(before.routing!)?.quotaAlert == nil, "drilled-in layer never borrows the scope's quota alert")
 
     let after = try snapshot(parentExpiring: false)
@@ -233,15 +207,12 @@ enum StatusButtonTests {
     check(store.routeLayer(after.routing!)?.expiringItems.map { $0.id } == ["sibling"], "scope root still lists its expiring accounts")
     check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "Everything is used up", "scope root shows its own quota alert")
 
-    // Reopening the same account from a specific pool (e.g. Google Gemini) advances detailOpenToken
-    // so DetailPage resets any prior manual group tab selection back to detailGroupId.
     let tokenBefore = store.detailOpenToken
     store.openDetail("account", groupId: "gemini models")
     check(store.page == .detail("account") && store.detailGroupId == "gemini models", "openDetail stores target group")
     check(store.detailOpenToken == tokenBefore + 1, "openDetail increments detailOpenToken")
     store.openDetail("account", groupId: "gemini models")
     check(store.detailOpenToken == tokenBefore + 2, "reopening same account increments detailOpenToken again")
-    // Opening an account without a specific group (e.g. from Usage -> Plans) clears any prior detailGroupId.
     store.openDetail("account")
     check(store.page == .detail("account") && store.detailGroupId == nil, "openDetail without groupId clears stale group")
     check(store.detailOpenToken == tokenBefore + 3, "openDetail without groupId still increments detailOpenToken")
@@ -251,7 +222,6 @@ enum StatusButtonTests {
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
-    // precondition remains active in the optimized build used by this test.
     precondition(condition(), message)
   }
 

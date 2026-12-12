@@ -56,15 +56,9 @@ export const defaultPool = (): SubscriptionPoolConfig => ({
 });
 interface PoolFile {
   pools: Partial<Record<SubscriptionProvider, SubscriptionPoolConfig>>;
-  /** Native ids and business ids both persist, so reopen/fork never change homes. */
   bindings: Record<string, {
     providerId: SubscriptionProvider;
     accountId: string;
-    /**
-     * 2026-11-13: the provider the task named when this account was bound (built-in, created or a
-     * legacy connection). Absent on older bindings, meaning the built-in provider. Older clients
-     * keep the binding object as it is.
-     */
     via?: string;
   }>;
 }
@@ -167,7 +161,6 @@ export function readPool(provider: SubscriptionProvider): SubscriptionPoolConfig
   store.invalidateIfChanged(60_000);
   return store.read().pools[provider] ?? null;
 }
-/** OpenAI 池里从旧 Codex 连接导入的账号(旧连接 ID → 账号)；账号池文件读不了时返回 null，不当成没有。 */
 export function readOpenAiLegacyAccountsIfReadable(): Readonly<Record<string, string>> | null {
   store.invalidateIfChanged();
   if (store.isUnreadable()) return null;
@@ -182,11 +175,6 @@ export function readLegacyCodexProviderId(accountId: string): string | undefined
     .find(([id, account]) => legacyProviderIdValid(id) && account === accountId)?.[0];
 }
 
-/** Registers old native connections as OpenAI pool accounts (the 2026-11-11 upgrade writer).
- * Only metadata changes: existing logins, task references and CLI histories stay in place.
- * Since 2026-11-13 catalog loads no longer call it (placement.ts restores what it merged); it is
- * kept as the registration step of a merge the user chooses.
- */
 export async function migrateLegacyCodexAccounts(
   accounts: readonly { providerId: string; paused?: boolean }[],
   options: { preserveDefault: boolean; legacyDefault: boolean; isCurrent?: () => boolean },
@@ -264,15 +252,12 @@ function boundAccounts() {
   }
   return boundAccountIndex;
 }
-/** Accounts whose persisted history was created through this source; never used for new routing. */
 export function readProviderBoundAccountIds(provider: SubscriptionProvider, providerId: string): ReadonlySet<string> {
   return boundAccounts().providers.get(`${provider}:${providerId}`) ?? new Set();
 }
-/** Read-only discovery may retain model metadata for paused accounts with existing history. */
 export function readBoundSubscriptionAccountIds(provider: SubscriptionProvider): ReadonlySet<string> {
   return boundAccounts().kinds.get(provider) ?? new Set();
 }
-/** Read-only history lookup: only additional profiles override the legacy/default search. */
 export function readBoundClaudeConfigDir(sdkSessionId: string): string | undefined {
   const binding = readAccountBinding(`native:${sdkSessionId}`, 'anthropic');
   return binding && binding.accountId !== 'default'
@@ -283,7 +268,6 @@ export async function writeAccountBindings(
   keys: string[],
   providerId: SubscriptionProvider,
   accountId: string,
-  /** The provider the task named (placement.ts); omitted for the built-in provider. */
   via?: string,
   assertCurrent?: () => void,
 ): Promise<void> {

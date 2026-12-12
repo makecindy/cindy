@@ -9,7 +9,6 @@ import {
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 
-/** Details are read only while visible, from the task's owning computer. */
 export function useUsageCostDetails(
   sessionId: string | undefined,
   visible: boolean,
@@ -51,7 +50,6 @@ export function useUsageCostDetails(
       if (!deviceId && payload.sessionId === sessionId && isDataOwnerPushCurrent(ownerStamp))
         void read();
     });
-    // A background ACP compaction updates the task ledger without writing a message receipt.
     const unsubscribeSpend = !clientId && !deviceId
       ? window.electronAPI.maker?.usage?.onTodaySpendChanged?.((_payload, ownerStamp) => {
           if (isDataOwnerPushCurrent(ownerStamp)) void read();

@@ -2,21 +2,15 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
 import { REMOTE_DESKTOP_ICE_SERVERS } from '@cindy/device-link';
 
-// TURN REST credentials are separate from relay authentication and media URLs.
-// The signing key changes when the relay is replaced. No credential cache.
 export function turnSecret(mediaKey: string): string {
   return createHmac('sha256', mediaKey).update('cindy/paired-turn/v1').digest('hex');
 }
 
 export function turnIceConfig(url: string, mediaKey: string, deviceId: string, now: number) {
   const secret = turnSecret(mediaKey);
-  // Bucketing gives a device the same ticket on repeated retries. Its opaque
-  // suffix distinguishes devices without sending their IDs to the media service.
   const expires = (Math.floor(now / 300_000) + 12) * 300;
   const tag = createHmac('sha256', secret).update(deviceId).digest('hex').slice(0, 24);
   const username = expires + ':' + tag;
-  // eturnal 1.12.3 derive_password/2 verifies the TURN REST password as
-  // Base64(HMAC-SHA1(secret, username)); it has no SHA-256 wire option.
   const credential = createHmac('sha1', secret).update(username).digest('base64');
   return {
     iceServers: [{ urls: [...REMOTE_DESKTOP_ICE_SERVERS.map(s => s.urls), url], username, credential }],
@@ -24,9 +18,6 @@ export function turnIceConfig(url: string, mediaKey: string, deviceId: string, n
   };
 }
 
-// Run only inside the unit's private network namespace. It contains the TURN
-// listener on .1 and only its allocated UDP sockets on .2. Even a valid ticket
-// cannot send a datagram to the deployment host, a LAN or an Internet endpoint.
 export function pairedTurnConfig(mediaKey: string): string {
   return `eturnal:
   secret: "${turnSecret(mediaKey)}"
@@ -50,8 +41,6 @@ export function pairedTurnConfig(mediaKey: string): string {
 `;
 }
 
-/** One bounded STUN binding transaction through the socket-activated media
- * service. Installation has no reason to start periodic readiness polling. */
 export async function checkPairedTurn(socketPath: string): Promise<void> {
   const request = Buffer.alloc(20);
   request.writeUInt16BE(1);

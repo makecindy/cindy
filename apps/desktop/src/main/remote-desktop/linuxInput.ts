@@ -43,7 +43,6 @@ export function resolveLinuxInputBinary(): Promise<string> {
       await fs.access(binary, fs.constants.X_OK);
       return binary;
     } catch {
-      /* build this source */
     }
     await exec('node', [path.join(root, 'build.mjs'), output], {
       timeout: 60000,
@@ -62,9 +61,6 @@ export function isX11Desktop(platform: string = process.platform): boolean {
   );
 }
 
-/** Probe registry support without creating devices or injecting input.
- * `gnome` selects Mutter's RemoteDesktop API (the caller has verified a GNOME
- * Wayland session); the probe creates no session. */
 export async function readLinuxDesktopInputSupport(gnome = false): Promise<boolean> {
   const x11 = isX11Desktop();
   if (
@@ -120,7 +116,6 @@ function validX11PixelRect(rect: X11PhysicalRect): boolean {
   );
 }
 
-/** Synchronous fingerprint of Electron's display topology for O(N) layout-change detection. */
 export function x11LayoutSignature(displays: readonly X11DisplayLike[]): string {
   return displays
     .map(
@@ -130,12 +125,6 @@ export function x11LayoutSignature(displays: readonly X11DisplayLike[]): string 
     .join('|');
 }
 
-/** Unambiguously map an Electron display to its RandR physical root pixel rectangle.
- * Handles mixed-DPI multi-monitor setups ONLY via deterministic identity signals:
- * physical pixel dimensions (`DIP * scale` within rounding tolerance), exact
- * connector label equality, and primary display flag — never DIP position/center
- * ordering. Fails closed if zero or multiple distinct RandR rectangles could
- * correspond to `displayId`. */
 function matchX11RandrBounds(
   displays: readonly X11DisplayLike[],
   displayId: string,
@@ -161,7 +150,6 @@ function matchX11RandrBounds(
   )
     throw new Error('DESKTOP_INPUT_UNSUPPORTED');
 
-  // Group mirrored outputs sharing identical root pixel rectangles.
   const grouped = new Map<
     string,
     { key: string; bounds: X11PhysicalRect; primary: boolean; names: string[] }
@@ -248,11 +236,6 @@ function matchX11RandrBounds(
   return chosen;
 }
 
-/** X11 pixel rectangle of an Electron display in the X root window.
- * When `randrOutputs` is supplied, matches against exact RandR physical CRTC
- * coordinates (supporting mixed-DPI multi-monitor setups). Without RandR
- * outputs, uniform scaling uses Electron's DIP bounds directly and mixed
- * scaling remains fail-closed. */
 export function x11PhysicalBounds(
   displays: readonly X11DisplayLike[],
   displayId: string,
@@ -277,9 +260,6 @@ export function x11PhysicalBounds(
   return rect;
 }
 
-/** Resolve an X11 display's physical root pixel bounds together with its coordinate
- * space (`normalized` when derived from uniform-scale Electron bounds relative to the
- * top-left display; `absolute` when resolved from RandR CRTC root coordinates). */
 export async function resolveX11PhysicalTarget(
   displays: readonly X11DisplayLike[],
   displayId: string,
@@ -310,9 +290,6 @@ export async function resolveX11PhysicalTarget(
   };
 }
 
-/** Resolve an X11 display's physical root pixel bounds. Uniform-scale layouts
- * compute directly without spawning a subprocess; mixed-DPI multi-monitor
- * layouts query RandR physical CRTC bounds instead of rejecting outright. */
 export async function resolveX11PhysicalBounds(
   displays: readonly X11DisplayLike[],
   displayId: string,

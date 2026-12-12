@@ -10,10 +10,6 @@ import { extractMessagePreview, finalizePlainPreview, sessionToCamel } from '../
 import type { SessionRowWithCount } from '../mapper';
 
 describe('sidebar Markdown preview', () => {
-  // Unit regression: repeated task-list reads must reuse the same pure preview
-  // without retaining stale text or mixing assistant citation handling with user text.
-  // Existing format tests do not cover repeat reads; two identical rows reproduce
-  // the redundant parse found by the Windows 569-task CPU profile.
   it('reuses an unchanged preview and recomputes changes and role-specific output', () => {
     const marker = '\uE200cite\uE202turn99search0\uE201';
     const text = `**Cache regression** ${marker}`;

@@ -3,11 +3,6 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-// 测试价值：真实组件入口应复制完整代码并展示成功、失败和重试状态；旧移动端
-// 只有长按选择，缺少整块复制入口。相邻 messageActions 纯逻辑测试无法覆盖组件
-// 生命周期，因此这里用独立 jsdom 夹具验证最小代码块及列表复用时的文本切换。
-// PR #8098 review：仅图标后，null 图标 mock 会漏掉状态图标缺失或显示错误。
-// 在已有 unit 用例中让各图标输出无文字标记，验证非空代码的默认/加载/成功/失败反馈。
 const h = vi.hoisted(() => ({ write: vi.fn() }));
 
 vi.mock('react-native', () => ({

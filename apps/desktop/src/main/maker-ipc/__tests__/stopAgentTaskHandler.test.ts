@@ -75,9 +75,6 @@ describe('stop agent task IPC handler', () => {
   });
 
   it('surfaces a detached-fallback refusal instead of relabelling it INTERNAL', async () => {
-    // The fallback enumerates durable runs out of a shared pi-agent-home, so it
-    // can find one another live instance owns. Its refusal is a user-facing
-    // verdict and must reach the UI with its own code.
     const harness = new IpcHarness();
     const stopBackgroundTask = vi.fn().mockResolvedValue(undefined);
     registerStopAgentTaskHandler(harness, {
@@ -93,7 +90,6 @@ describe('stop agent task IPC handler', () => {
     await expect(
       harness.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'session-1', 'task-1'),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-    // A refused stop must not silently fall through to the live handle either.
     expect(stopBackgroundTask).not.toHaveBeenCalled();
   });
 
@@ -161,9 +157,6 @@ describe('shared Pi subagent control', () => {
     expect(controlRuns).not.toHaveBeenCalled();
   });
 
-  /* Test value (engineering-conventions §3.2): control service used by both launchers,
-   * observable mailboxes/resume calls; old code had no shared owner fence. A single
-   * account switch after discovery is the minimal stale-write case. Tier: unit. */
   it('refuses a mailbox write when the account changes after run discovery', async () => {
     let owner = 'first';
     const controlRuns = vi.fn(async () => 1);
@@ -235,11 +228,6 @@ describe('shared Pi subagent control', () => {
     expect(controlRuns).not.toHaveBeenCalled();
   });
 
-  /* Test value (engineering-conventions §3.2): the shared control entry must
-   * carry the captured profile owner through an async Pi resume. An already
-   * loaded terminal child plus a Desktop hold after dispatch is the minimal
-   * stale-spawn case; the existing mailbox test only covers active runs.
-   * Tier: unit, using the existing in-process control fixture. */
   it('rejects resume when the profile is taken after control dispatch', async () => {
     let held = false;
     let spawned = false;

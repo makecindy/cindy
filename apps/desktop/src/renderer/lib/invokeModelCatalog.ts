@@ -3,7 +3,6 @@ import { CONTROLLED_MODEL_CATALOG_CHANNEL, parseModelCatalogKey } from '../../sh
 
 export const MODEL_CATALOG_TARGET_OFFLINE = '[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline';
 
-/** Routed reads use the task host as their first hop. An unknown peer can still be probed. */
 export function isModelCatalogTargetDisconnected(key: string): boolean {
   return isRemoteDeviceMarkedDisconnected(parseModelCatalogKey(key)?.taskDeviceId ?? key);
 }

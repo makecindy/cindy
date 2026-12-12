@@ -90,7 +90,6 @@ function report(summary) {
         `     focus ${item.capture}: ${item.box.width}×${item.box.height} · padding ${item.padding} · gap ${item.gap} · ${item.font}` +
           (item.clippedChildren ? ` · ${item.clippedChildren} clipped` : ''),
       );
-    // The pre-change side never fails the run; show what differed there so it can be compared.
     const before = summary.variants.find(
       (other) => other.role === 'before' && other.id === variant.id,
     );
@@ -142,7 +141,6 @@ async function main() {
     const coverage = await coverageFor(pages, files);
     plan.coverage = { base, changedCount: files.length, ...coverage };
     plan.label = 'changed';
-    // Changed pages run every case unless a case list was given explicitly.
     if (!process.argv.includes('--case') && !process.argv.some((arg) => arg.startsWith('--case=')))
       options.cases = 'all';
     for (const name of coverage.selected) plan.pages.push({ definition: pages[name] });
@@ -168,7 +166,6 @@ async function main() {
     plan.pages.push({ definition: pages[options.page] });
   }
   if (options.changed && options.cases !== 'all') {
-    // A case list with --changed applies to the pages that declare those cases.
     const wanted = options.cases.split(',').map((name) => name.trim());
     const matching = plan.pages.filter((item) =>
       wanted.some((name) => item.definition.cases[name]),
@@ -197,7 +194,6 @@ async function main() {
     }
     console.log(options.json ? JSON.stringify(summary, null, 2) : report(summary));
     if (!['passed', 'preview-closed'].includes(summary.status)) process.exitCode = 1;
-    // A scenario still running after its timeout keeps this process alive; end once output is out.
     if (summary.strandedScenarios?.length) process.stdout.write('', () => process.exit());
   } finally {
     process.removeListener('SIGINT', interrupt);

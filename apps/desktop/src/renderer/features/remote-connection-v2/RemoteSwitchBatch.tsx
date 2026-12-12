@@ -1,13 +1,3 @@
-/**
- * RemoteSwitchBatch —— 拓扑上方统计行里的「全部切到 Agent-Net」/「全部切回 Device Link」(原型)。
- * ---------------------------------------------------------------------------
- * 规则见 docs/product-rules/agent-net.md「远程切换其他电脑的连接方式」(2026-11-12 用户确认:批量可以加，但要确保能切回来):
- * - 只列出现在能发起切换的电脑；两个方向都逐台问一次，旧版、打不开或本机选择仅加密的写原因、不切。
- * - 先切第一台，确认它经新方式连回来了再同时切其余的；第一台没切成就停下，其余保持原样。
- * - 每台的退回由对方自己判断(60 秒内没收到确认就退回)，这台电脑中途关掉也不会让对方卡在半路。
- * - 已经切过去的可以「全部切回 Device Link」；仅使用 Agent-Net 的电脑须先在那台电脑解除限制。
- */
-
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check } from 'lucide-react';
@@ -42,7 +32,6 @@ const selectProbes = () => remoteSwitchStore.getSnapshot().probes;
 function candidates(nodes: readonly TopologyNode[], entries: ReadonlyMap<string, RemoteSwitchEntry>, target: RemoteSwitchTarget): TopologyNode[] {
   return nodes
     .filter((n) => canAskToSwitch(n, entries.get(n.id) ?? null) && (target === 'agent-net' ? n.encrypted === false : n.encrypted === true))
-    // 先切最可能成功的：上次没切成的排到后面，避免它当第一台把整批挡住。
     .sort((a, b) => Number(entries.get(a.id)?.kind === 'reverted') - Number(entries.get(b.id)?.kind === 'reverted') || a.name.localeCompare(b.name));
 }
 
@@ -61,10 +50,8 @@ function BatchPanel({
   const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes, selectProbes);
   const [run, setRun] = useState<Run | null>(null);
   const [probed, setProbed] = useState(false);
-  // 打开时冻结名单：切换途中设备的连接方式会变，名单不能跟着跳。
   const [list] = useState(() => candidates(nodes, entries, target));
 
-  // 两个方向都先问：切回也不能绕过目标电脑的「仅使用 Agent-Net」选择。
   useEffect(() => {
     let active = true;
     void Promise.all(list.map((n) => probePeer(n.id))).then(() => { if (active) setProbed(true); });

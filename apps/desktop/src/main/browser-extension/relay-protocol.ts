@@ -1,10 +1,3 @@
-/**
- * 扩展发起的转交请求(线协议里的 `/learning/*` 通道):宿主只负责形状校验、
- * 超时预算和排队上限,业务处理(翻译、字幕、生词本)由声明 browserExtension
- * 的插件完成。判据与扩展侧 learning-core 保持一致:宿主拒绝的请求,扩展侧
- * 本来也不会发;宿主放行的请求,插件再按业务校验一次。
- */
-
 export const RELAY_TIMING = Object.freeze({
   model: 240_000,
   cancel: 15_000,
@@ -29,7 +22,6 @@ const OPERATIONS = new Set([
   'subtitles',
   'subtitle-document',
   'subtitle-cache-clear',
-  // Side panel model picker (Cindy Chrome 0.4.95+): read-only model list and the app's favorites.
   'models',
   'model-favorite',
 ]);
@@ -115,11 +107,9 @@ function source(value: unknown): RelaySource {
   };
 }
 
-// Same effort keys as Cindy's picker, including `none` (shown as "Off" where a model offers it).
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 const AGENTS = new Set(['cc', 'codex', 'pi']);
 
-/** A favorite in Cindy's own favorites shape; mirrors the plugin's learning-core rule. */
 function favorite(value: unknown, withUid: boolean): Record<string, unknown> {
   const f = value as Record<string, unknown> | null;
   if (!f || typeof f !== 'object' || Array.isArray(f) || !AGENTS.has(f.agent as string) ||
@@ -143,14 +133,11 @@ interface SubtitleWord {
   breakBefore: boolean;
 }
 
-/** 校验转交请求;非法时抛出 Error(code)。返回值只含校验过的字段。 */
 export function validateRelayRequest(input: unknown): RelayRequest {
   const raw = (input && typeof input === 'object' ? input : null) as Record<string, unknown> | null;
   if (!raw || typeof raw.op !== 'string' || !OPERATIONS.has(raw.op))
     throw new Error('INVALID_OPERATION');
   const out: RelayRequest = { op: raw.op, source: source(raw.source) };
-  // The tab or document the request came from, so per-view state (the current video's subtitle
-  // task) is not shared across tabs. Opaque to the host; mirrors the plugin's learning-core rule.
   if (raw.view !== undefined) {
     if (typeof raw.view !== 'string' || !/^[A-Za-z0-9:_-]{1,64}$/.test(raw.view))
       throw new Error('INVALID_INPUT');
@@ -253,8 +240,6 @@ export function validateRelayRequest(input: unknown): RelayRequest {
       validateRelayRequest({ ...(entry as object), op: 'save' }),
     );
   }
-  // The model picked in the side panel for webpage chat: only this computer's routes. The plugin
-  // validates again and the Host re-checks the exact route before running it.
   if (raw.route !== undefined) {
     const r = raw.route as Record<string, unknown> | null;
     if (out.op !== 'conversation' || out.scenario !== 'webpage-chat' || !r || typeof r !== 'object' ||
@@ -281,7 +266,6 @@ export function validateRelayRequest(input: unknown): RelayRequest {
   return out;
 }
 
-/** 一个转交请求允许吊多久:模型类请求按尝试次数预留两槽调度时间,其余只留传输预算。 */
 export function relayRequestTimeout(request: RelayRequest): number {
   if (!MODEL_OPERATIONS.has(request.op)) return RELAY_TIMING.transport;
   const attempts =
@@ -306,8 +290,4 @@ export const RELAY_PROGRESS_STAGES = [
   'saving',
 ] as const;
 
-/**
- * Partial answer a plugin may attach to progress (side panel streaming, 2026-11-17). UTF-16 chars;
- * longer text is dropped, never truncated, so the panel only shows what the plugin actually sent.
- */
 export const RELAY_PROGRESS_TEXT_MAX_CHARS = 32_768;

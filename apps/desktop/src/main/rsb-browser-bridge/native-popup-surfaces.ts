@@ -116,8 +116,6 @@ function resolveViewBounds(record: SurfaceRecord): RsbNativePopupBounds {
 function applyVisibility(record: SurfaceRecord): void {
   const visible = record.requestedVisible && record.crash === null;
   try {
-    // Renderer bounds are CSS pixels; WebContentsView expects BrowserWindow
-    // content-view DIPs. Electron page zoom changes that ratio.
     record.view.setBounds(resolveViewBounds(record));
     record.view.setVisible(visible);
   } catch (err) {
@@ -131,7 +129,6 @@ function detachView(record: SurfaceRecord): void {
       record.ownerWindow.contentView.removeChildView(record.view);
     }
   } catch {
-    // The owner may be in native teardown; the manager still owns the view/WC.
   }
 }
 
@@ -167,8 +164,6 @@ function installSurfaceObservers(record: SurfaceRecord): void {
   wc.on('did-navigate-in-page', publish);
   wc.on('page-title-updated', publish);
   wc.on('page-favicon-updated', (_event, favicons) => {
-    // 与 renderer WebView 保持三态语义:null = 尚未观测到;'' = Chromium
-    // 明确报告无图标;非空字符串 = 从全部候选中选出的可持久化 URL。
     record.favicon = selectPersistableFavicon(favicons);
     publish();
   });
@@ -192,7 +187,6 @@ function installSurfaceObservers(record: SurfaceRecord): void {
   wc.once('destroyed', () => cleanupSurface(record, true));
 }
 
-/** Adopt Chromium's exact popup WebContents; never create a replacement context. */
 export function createRsbNativePopupSurface(
   hostContents: WebContents,
   popupContents: WebContents,
@@ -208,9 +202,6 @@ export function createRsbNativePopupSurface(
     view,
     webContents: popupContents,
     ownerWindow,
-    // The surface id is sent only to this renderer. Recording the owner at
-    // creation also lets it dispose an unclaimed surface when tab creation or
-    // opener attribution fails.
     ownerWebContents: hostContents,
     sessionId: null,
     tabId: null,
@@ -241,9 +232,6 @@ export function createRsbNativePopupSurface(
     isMainFrame: boolean,
   ) => {
     if (!isMainFrame || isSameDocument || surfaces.get(surfaceId) !== record) return;
-    // A full renderer reload keeps the same host WebContents, but loses the
-    // runtime tab↔surface map. Close before the old renderer disappears so a
-    // stale view cannot cover the new page or block sidebar reparent forever.
     cleanupSurface(record, true);
     if (!popupContents.isDestroyed()) popupContents.close();
   };
@@ -263,7 +251,6 @@ export function createRsbNativePopupSurface(
   return surfaceId;
 }
 
-/** Pin the ordinary `<webview>` opener while its child still depends on WindowProxy. */
 export function attributeRsbNativePopupSurface(surfaceId: string, opener: { tabId: string }): void {
   const record = surfaces.get(surfaceId);
   if (!record || record.openerPinRelease || !registry) return;
@@ -402,16 +389,11 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
       throwIpcError('INVALID_PARAMS', 'focus must be boolean');
     }
     const bounds = parseBounds(raw.bounds);
-    // window.close() can destroy the native surface while the renderer still
-    // has a queued ResizeObserver update. Treat that late cleanup update as a
-    // successful no-op; malformed input and foreign live surfaces still fail.
     const record = findSurfaceOwner(event, surfaceId);
     if (!record) return { ok: true };
     record.requestedBounds = bounds;
     record.requestedVisible = raw.visible;
     applyVisibility(record);
-    // Native pages live outside the renderer DOM. Restore only on an explicit
-    // one-shot request, after showing, and never raise a background window.
     if (
       raw.focus === true && raw.visible && record.crash === null &&
       !record.webContents.isDestroyed() && record.ownerWindow.isFocused()
@@ -440,8 +422,6 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
     assertTrustedAppRendererEvent(event);
     const raw = requireObject(input, 'native popup close');
     const record = findSurfaceOwner(event, parseSurfaceId(raw));
-    // Guest window.close and renderer tab cleanup race by design. Closing an
-    // already-destroyed surface is idempotent and must not emit a false error.
     if (!record) return { ok: true };
     cleanupSurface(record, false);
     if (!record.webContents.isDestroyed()) record.webContents.close();
@@ -466,7 +446,6 @@ export function hasActiveRsbNativePopupSurfaces(): boolean {
   return surfaces.size > 0;
 }
 
-/** Test-only reset. */
 export function _resetRsbNativePopupSurfacesForTests(): void {
   for (const record of [...surfaces.values()]) {
     cleanupSurface(record, false);

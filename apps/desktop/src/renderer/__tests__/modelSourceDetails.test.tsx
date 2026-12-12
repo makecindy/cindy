@@ -16,17 +16,17 @@ import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
 import type { SubscriptionPoolView } from '../../shared/subscriptionAccounts';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
-// #8010: quota reads also consult the controller identity. These component
-// fixtures have no auth host; keep its app bootstrap outside the mocked i18n.
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => null,
-  useOptionalAuthDeviceId: () => null,
+  useOptionalAuthDeviceId: () => reads.deviceId,
   useOptionalDataOwnerGeneration: () => reads.ownerGeneration,
 }));
 
 const reads = vi.hoisted(() => ({
+  deviceId: null as string | null,
   ownerGeneration: 0,
   pendingLabel: '',
+  allowanceLocale: 'en',
   realRemoteClaude: false,
   codex: vi.fn(),
   web: vi.fn(),
@@ -60,12 +60,17 @@ vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({ useClaudeSubscriptionUsag
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: reads.xai }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, args?: { percent?: number; time?: string }) =>
+    i18n: { resolvedLanguage: reads.allowanceLocale },
+    t: (key: string, args?: { percent?: number; time?: string; remaining?: string; total?: string; balance?: string }) =>
       ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
         'todaySpend.unit.second': '秒',
+        'providerAccountUsage.deepSeek.chipBalance': `Balance ${args?.balance}`,
+        'providerAccountUsage.mimo.creditsLine': `${args?.remaining} / ${args?.total} credits`,
+        'menubar.detail.allowanceCredits': (reads.allowanceLocale === 'zh-CN' ? zhCN : en).menubar.detail.allowanceCredits
+          .replace('{{remaining}}', args?.remaining ?? '').replace('{{total}}', args?.total ?? ''),
         'quotaCard.resetPending': reads.pendingLabel,
         'quotaCard.remainingPercent': `剩余 ${args?.percent}%`,
         'providerAccountUsage.stepFunPlan.expiresIn': `${args?.time}后到期`,
@@ -118,6 +123,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   reads.realRemoteClaude = false;
   reads.pendingLabel = zhCN.quotaCard.resetPending;
+  reads.allowanceLocale = 'en';
   reads.accounts = { 'account-a': snapshot(22), 'account-b': snapshot(88) };
   reads.webSnapshot = null;
   reads.claudeSnapshot = null;
@@ -141,6 +147,241 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('reads official balances by local runtime and hides stale or rejected snapshots without percentages', async () => {
+    const connection: ProviderView = {
+      ...provider('deepseek-with-relay'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://relay.example/v1', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const changes = new Set<() => void>();
+    let phase: 'ready' | 'stale' | 'auth' = 'ready';
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent: string }) => phase === 'auth'
+      ? { status: 'unavailable', error: 'auth', usageKind: 'deepseek-balance' }
+      : { status: 'ready', stale: phase === 'stale', snapshot: {
+          kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+          balances: [{ currency: 'USD', totalBalance: agent === 'pi' ? '42.0123' : '7.00', grantedBalance: '0', toppedUpBalance: '0' }],
+        } });
+    vi.stubGlobal('electronAPI', { maker: {
+      fetchProviderAccountUsage,
+      onProvidersChanged: (callback: () => void) => {
+        changes.add(callback);
+        return () => { changes.delete(callback); };
+      },
+    } });
+    function Rows({ scope }: { scope: { deviceId: string | null } }) {
+      return (
+        <ModelSourceUsageProvider providers={[connection]} scope={scope}>
+          <ModelSourceDetails providerId={connection.id} label="Official Claude" modelId="one" agent="claude-code" />
+          <ModelSourceDetails providerId={connection.id} label="Official Pi" modelId="two" agent="pi" />
+          <ModelSourceDetails providerId={connection.id} label="Another Pi model" modelId="three" agent="pi" />
+          <ModelSourceDetails providerId={connection.id} label="Relay" modelId="four" agent="codex" />
+        </ModelSourceUsageProvider>
+      );
+    }
+    try {
+      const view = render(<Rows scope={local} />);
+      await act(async () => {});
+      const rows = [...view.container.querySelectorAll('[data-model-source-details]')];
+      expect(rows.map(row => row.textContent)).toEqual([
+        'Official Claude · Balance $7.00', 'Official Pi · Balance $42.0123', 'Another Pi model · Balance $42.0123', 'Relay',
+      ]);
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent)).toEqual(['claude-code', 'pi']);
+      expect(view.container.textContent).not.toContain('%');
+      for (const next of ['stale', 'auth'] as const) {
+        phase = next;
+        await act(async () => { for (const callback of [...changes]) callback(); });
+        expect(view.container.textContent).not.toContain('Balance');
+      }
+      fetchProviderAccountUsage.mockClear();
+      view.rerender(<Rows scope={{ deviceId: 'remote-device' }} />);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      expect(view.container.textContent).not.toContain('Balance');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('pauses official balance reads while the picker window is hidden and resumes once shown', async () => {
+    const connection: ProviderView = {
+      ...provider('deepseek'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' } },
+    };
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    let setNativeHidden: ((hidden: boolean) => void) | undefined;
+    let providerChanged: (() => void) | undefined;
+    const unsubscribe = vi.fn();
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+        balances: [{ currency: 'USD', totalBalance: '7.00', grantedBalance: '0', toppedUpBalance: '7.00' }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
+        setNativeHidden = callback;
+        return unsubscribe;
+      },
+      maker: {
+        fetchProviderAccountUsage,
+        onProvidersChanged: (callback: () => void) => {
+          providerChanged = callback;
+          return () => { providerChanged = undefined; };
+        },
+      },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[connection]} scope={local}>
+          <ModelSourceDetails providerId={connection.id} label="DeepSeek" modelId="deepseek" agent="pi" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      await act(async () => {
+        visibility.mockReturnValue('visible');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'deepseek', agent: 'pi', forceRefresh: false,
+      });
+      await act(async () => { setNativeHidden?.(true); });
+      expect(document.visibilityState).toBe('visible');
+      await act(async () => { providerChanged?.(); await vi.advanceTimersByTimeAsync(120_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toBe('DeepSeek');
+      await act(async () => { setNativeHidden?.(false); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      expect(view.container.textContent).toBe('DeepSeek · Balance $7.00');
+      await act(async () => {
+        visibility.mockReturnValue('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => { setNativeHidden?.(false); await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(providerChanged).toBeUndefined();
+    } finally {
+      cleanup();
+      visibility.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shares balance reads for isolated local favorites without lending them to the remote device', async () => {
+    reads.deviceId = 'controller';
+    const connection: ProviderView = {
+      ...provider('deepseek'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' } },
+    };
+    const controller = { deviceId: 'controller' };
+    const remote = { deviceId: 'remote-executor' };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+        balances: [{ currency: 'USD', totalBalance: '7.00', grantedBalance: '0', toppedUpBalance: '7.00' }],
+      },
+    }));
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn(() => unsubscribe);
+    vi.stubGlobal('electronAPI', {
+      onWindowHiddenChange: subscribe,
+      maker: { fetchProviderAccountUsage, onProvidersChanged: vi.fn(() => () => {}) },
+    });
+    function Picker({ showFavorites }: { showFavorites: boolean }) {
+      return (
+        <ModelSourceUsageProvider providers={[connection]} scope={remote}
+          favoriteBalanceSources={showFavorites ? [{ provider: connection, deviceId: controller.deviceId }, { provider: connection, deviceId: controller.deviceId }] : []}>
+          <input aria-label="Search models" />
+          {showFavorites && <>
+            <ModelSourceUsageProvider isolated providers={[connection]} scope={controller}>
+              <ModelSourceDetails providerId={connection.id} label="Local A" modelId="a" agent="pi" />
+            </ModelSourceUsageProvider>
+            <ModelSourceUsageProvider isolated providers={[connection]} scope={controller}>
+              <ModelSourceDetails providerId={connection.id} label="Local B" modelId="b" agent="pi" />
+            </ModelSourceUsageProvider>
+          </>}
+          <ModelSourceUsageProvider isolated providers={[connection]} scope={remote}>
+            <ModelSourceDetails providerId={connection.id} label="Remote" modelId="a" agent="pi" />
+          </ModelSourceUsageProvider>
+        </ModelSourceUsageProvider>
+      );
+    }
+    try {
+      const view = render(<Picker showFavorites />);
+      await act(async () => {});
+      expect([...view.container.querySelectorAll('[data-model-source-details]')].map(row => row.textContent)).toEqual([
+        'Local A · Balance $7.00', 'Local B · Balance $7.00', 'Remote',
+      ]);
+      expect(fetchProviderAccountUsage).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'deepseek', agent: 'pi', forceRefresh: false,
+      });
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      const search = screen.getByRole('textbox', { name: 'Search models' });
+      search.focus();
+      expect(document.activeElement).toBe(search);
+      view.rerender(<Picker showFavorites={false} />);
+      expect(document.activeElement).toBe(search);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      view.rerender(<Picker showFavorites />);
+      await act(async () => {});
+      expect(document.activeElement).toBe(search);
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      reads.deviceId = null;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([true, false])('never shows another runtime’s Step Plan quota on the DeepSeek source (balance ready: %s)', async ready => {
+    const mixed: ProviderView = {
+      ...provider('mixed-deepseek-step'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => agent === 'pi'
+      ? ready ? {
+          status: 'ready', stale: false, snapshot: {
+            kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+            balances: [{ currency: 'USD', totalBalance: '7.00', grantedBalance: '0', toppedUpBalance: '7.00' }],
+          },
+        } : { status: 'unavailable', error: 'auth', usageKind: 'deepseek-balance' }
+      : { status: 'ready', stale: false, snapshot: {
+          kind: 'stepfun-plan-quota', fetchedAt: now,
+          buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+        } });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mixed]} scope={local}>
+          <ModelSourceDetails providerId={mixed.id} label="DeepSeek" modelId="deepseek" agent="pi" />
+          <ModelSourceDetails providerId={mixed.id} label="Step" modelId="step" agent="claude-code" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      const [deepSeek, step] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(deepSeek.textContent).toBe(ready ? 'DeepSeek · Balance $7.00' : 'DeepSeek');
+      expect(step.textContent).toContain('61%');
+      expect(step.textContent).not.toContain('Balance');
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent)).toEqual([undefined, 'pi']);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([true, false])('keeps the GLM row independent of Step Plan (GLM ready: %s)', async glmReady => {
     const mixed: ProviderView = {
       ...provider('mixed-step-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },
@@ -213,7 +454,7 @@ describe('model source second line', () => {
         </ModelSourceUsageProvider>,
       );
       await act(async () => {});
-      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual(['codex', 'pi']);
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual(['codex', 'pi', 'claude-code']);
       const [pi, codex] = view.container.querySelectorAll('[data-model-source-details]');
       expect(pi.textContent).toContain('PRO');
       expect(pi.textContent).toContain('75%');
@@ -273,8 +514,6 @@ describe('model source second line', () => {
     }
   });
 
-  // Unit/jsdom: model details and the rail both use the local official route, never
-  // its remote namesake, and the rail falls back to the next live limit after reset.
   it('shows Command Code plan and all windows locally and excludes expired windows from the rail', async () => {
     const commandCode: ProviderView = {
       ...provider('command-code'), auth: { method: 'apiKey' }, agents: ['pi', 'codex'],
@@ -372,7 +611,7 @@ describe('model source second line', () => {
       expect(rows[1].textContent).toContain('PRO');
       expect(rows[1].textContent).toContain('40%');
       expect(rows[2].textContent).toBe('Codex model');
-      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent).sort()).toEqual(['claude-code', 'pi']);
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent).sort()).toEqual(['claude-code', 'codex', 'pi']);
     } finally {
       cleanup();
       vi.unstubAllGlobals();
@@ -496,12 +735,6 @@ describe('model source second line', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ModelSourceUsageProvider + ModelSourceDetails 渲染 MiMo Token Plan 本机
-  //   档位与剩余百分比，周期过期后自动清空，远端作用域不发起本机读取。
-  // - 需求依据：小米 MiMo Token Plan 模型选择器与来源详情接入。
-  // - 现有覆盖缺口：此前模型选择器与来源详情无 mimo-token-plan 覆盖。
-  // - 最小失败输入与 tier：本机有效快照（2000ms 后过期）与远端作用域；unit/jsdom。
   it('renders MiMo Token Plan remaining quota locally and clears it once the cycle ends', async () => {
     const mimoPlan: ProviderView = {
       ...provider('xiaomi-mimo-token-plan-cn'),
@@ -557,7 +790,131 @@ describe('model source second line', () => {
     }
   });
 
-  // Uses the real model-source context: a hook-only test misses both reader admission and propagation.
+  it.each([
+    ['en', '75 / 100 credits', true],
+    ['zh-CN', '75 / 100 积分', true],
+    ['en', '75 / 100 credits', false],
+  ] as const)(
+    'keeps Qianfan route quota isolated and localized (%s, %s, readable=%s)', async (locale, allowance, readable) => {
+    reads.allowanceLocale = locale;
+    const qianfan: ProviderView = {
+      ...provider('qianfan-personal'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['codex', 'pi'], routing: {
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => agent === 'codex' && !readable
+      ? { status: 'unavailable', error: 'no-credentials' }
+      : ({
+      status: 'ready', stale: false,
+      snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 }
+        : { kind: 'mimo-token-plan-quota', usedPercent: 10, planCode: 'pro', resetsAt: now + 60_000, fetchedAt: now },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[qianfan]} scope={local}><ModelSourceDetails providerId={qianfan.id} label="Qianfan" modelId="ernie" agent="codex" />
+        <ModelSourceDetails providerId={qianfan.id} label="Other endpoint" modelId="other" agent="pi" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
+      const qianfanDetails = screen.getByText('Qianfan', { exact: false }).closest('[data-model-source-details]');
+      expect(qianfanDetails).not.toBeNull();
+      expect(qianfanDetails?.textContent).not.toContain('90%');
+      if (readable) {
+        expect(qianfanDetails?.textContent).toContain(allowance);
+        expect(qianfanDetails?.textContent).toContain('75%');
+      } else {
+        expect(qianfanDetails?.textContent).not.toContain(allowance);
+        expect(qianfanDetails?.textContent).not.toContain('75%');
+      }
+      const other = screen.getByText('Other endpoint', { exact: false }).closest('[data-model-source-details]');
+      expect(other?.textContent).toContain('90%');
+      expect(other?.textContent).not.toContain('75%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain(allowance);
+      view.unmount();
+      render(<ModelSourceUsageProvider providers={[qianfan]} scope={{ deviceId: 'remote-peer' }}>{details(qianfan.id, 'ernie')}</ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps Qianfan quota on its own runtime when the same connection uses Bailian Personal', async () => {
+    const mixed: ProviderView = {
+      ...provider('qianfan-and-bailian'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['codex', 'pi', 'claude-code'], routing: {
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header',
+          catalogPresetId: 'aliyun-bailian-token-plan-cn' },
+        'claude-code': { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => ({
+      status: 'ready', stale: false, snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 }
+        : { kind: 'bailian-personal-quota', usedPercent: 20, fetchedAt: now, resetsAt: now + 60_000 },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[mixed]} scope={local}>
+        <ModelSourceDetails providerId={mixed.id} label="Qianfan branch" modelId="ernie" agent="codex" />
+        <ModelSourceDetails providerId={mixed.id} label="Bailian branch" modelId="qwen" agent="pi" />
+        <ModelSourceDetails providerId={mixed.id} label="Unrelated endpoint" modelId="other" agent="claude-code" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
+      const [qianfan, bailian, other] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(qianfan?.textContent).toContain('75 / 100 credits');
+      expect(qianfan?.textContent).not.toContain('80%');
+      expect(bailian?.textContent).toContain('80%');
+      expect(other?.textContent).not.toMatch(/75%|80%/);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['no-credentials', 'invalid-response'] as const)('only falls back to the second MiMo route for missing credentials (%s)', async (error) => {
+    const mixed: ProviderView = {
+      ...provider('mixed-qianfan-mimo'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['claude-code', 'codex', 'pi'], routing: {
+        'claude-code': { upstream: 'https://token-plan-cn.xiaomimimo.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => {
+      if (agent === 'claude-code') return { status: 'unavailable', error };
+      return { status: 'ready', stale: false, snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 60_000 }
+        : { kind: 'mimo-token-plan-quota', usedPercent: 10, planCode: 'pro', resetsAt: now + 60_000, fetchedAt: now } };
+    });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[mixed]} scope={local}>
+        <ModelSourceDetails providerId={mixed.id} label="MiMo" modelId="mimo-v2-pro" agent="pi" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      const calls = fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort();
+      if (error === 'no-credentials') {
+        expect(calls).toEqual(['claude-code', 'codex', 'pi']);
+        expect(view.container.textContent).toContain('90%');
+      } else {
+        expect(calls).toEqual(['claude-code', 'codex']);
+        expect(view.container.textContent).not.toContain('90%');
+      }
+      expect(view.container.textContent).not.toContain('75%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders bound Coding Plan quota in local model details and never reads it for a remote directory', async () => {
     const coding: ProviderView = {
       ...provider('bailian-coding'),
@@ -594,12 +951,6 @@ describe('model source second line', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots 对多条 MiMo 路由（无百炼）
-  //   不钉引擎，交给主进程挑有密钥的那条 MiMo 路由。
-  // - Bug 依据：PR #15817 review #4811357331（只给 Codex 配密钥时钉 claude-code 会得到 no-credentials）。
-  // - 现有覆盖缺口：此前仅覆盖百炼混合连接，未覆盖纯 MiMo 多引擎连接的读取参数。
-  // - 最小失败输入与 tier：claude-code 与 codex 都指向 MiMo 的自定义供应商；unit/jsdom。
   it('leaves the engine unset for multi-engine MiMo connections so the host picks the keyed route', async () => {
     const multi: ProviderView = {
       ...provider('multi-mimo'),
@@ -648,12 +999,6 @@ describe('model source second line', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots → useProviderAccountUsage
-  //   在百炼与 MiMo 混合自定义供应商上显式传 MiMo 所属引擎（codex），不被主进程百炼分支截胡。
-  // - Bug 依据：PR #15817 review #4811054797。
-  // - 现有覆盖缺口：纯 MiMo 供应商未传 agent 也能通过，只有百炼+MiMo 混合路由才会暴露主进程抢占。
-  // - 最小失败输入与 tier：claude-code 配百炼、codex 配 MiMo 的自定义供应商；unit/jsdom。
   it('pins the MiMo engine when a custom provider mixes Bailian and MiMo Token Plan routes', async () => {
     const mixed: ProviderView = {
       ...provider('mixed-bailian-mimo'),
@@ -720,9 +1065,6 @@ describe('model source second line', () => {
     }
   });
 
-  // #9711 (unit): the production menu reader used the paused native Pro account
-  // even when the only assignable pool account was Max. Existing tests only
-  // exercised the default-account usage API, not a configured pool or its changes.
   it('uses one assignable draft account and invalidates it when the pool changes', async () => {
     const usage = (used: number) => ({ sevenDay: { utilization: used, resetsAt: now / 1000 + 86400 } });
     reads.claudeSnapshot = { ...usage(93), subscriptionType: 'pro' };
@@ -750,21 +1092,16 @@ describe('model source second line', () => {
     expect(view.container.textContent).toContain('100%');
     expect(view.container.textContent).not.toContain('a@example.test');
     expect(command).toHaveBeenCalledTimes(2);
-    // Refresh keeps the complete previous display until the replacement arrives.
     pool = { ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: true })) };
     act(() => changed?.({ providerId: 'anthropic' }));
     expect(view.container.textContent).toContain('b@example.test · Max');
     await act(async () => {});
-    // No assignable account: the picker names no account; sending assigns one.
     expect(view.container.textContent).toBe('Claude');
     expect(view.container.textContent).not.toMatch(/Pro|Max|%|@/);
     view.unmount();
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  // Isolated-sandbox finding (2026-11-13, subscription-account-pools.md 合并与拿出由用户决定): a
-  // provider Cindy created for one account showed no account or quota in the picker, because only
-  // the built-in ids were read. It reads its own accounts (there is no CLI default to preview).
   it.each(['subscriptionPool', 'subscriptionAccountPool'] as const)('shows the own account of a provider marked by %s', async (marker) => {
     const created = { ...provider('openai-sub-fixture', 'codex'), [marker]: 'openai' as const };
     const command = vi.fn(async () => ({
@@ -860,8 +1197,6 @@ describe('model source second line', () => {
     expect(command).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: all menus use one resolver; a recorded task binding must not be
-  // replaced by the only account eligible for a new task. Old peers may ignore taskId.
   it('honors a paused task binding and never guesses when the host cannot resolve it', async () => {
     const accounts = [
       { id: 'a', identity: 'bound@example.test', plan: 'pro', paused: true, status: 'ready', running: 1, limit: 1, usage: { claude: { sevenDay: { utilization: 66 } } } },
@@ -886,8 +1221,6 @@ describe('model source second line', () => {
     expect(view.container.textContent).not.toContain('bound@example.test');
   });
 
-  // #9739 review (unit): same-owner repairs advance the generation without
-  // changing user.id. Existing pool-change tests never exercised that boundary.
   it('reloads a draft account after a same-owner repair without a focus or pool event', async () => {
     const pool = (identity: string): SubscriptionPoolView => ({
       providerId: 'anthropic', configured: true, strategy: 'rotate', accounts: [{
@@ -911,7 +1244,6 @@ describe('model source second line', () => {
     reads.ownerGeneration = 1;
     setDataOwnerGeneration(null, 1);
     view.rerender(menu());
-    // While the new owner's read is pending, only the provider is named.
     expect(view.container.textContent).toBe('Claude');
     command.mockResolvedValue(pool('after@example.test'));
     await act(async () => { finish?.(pool('after@example.test')); });
@@ -920,8 +1252,6 @@ describe('model source second line', () => {
     expect(view.container.textContent).not.toMatch(/before@|default@/);
   });
 
-  // §7.5: model rows do not read shared subscription quota. E2E found this
-  // forbidden IPC after selecting a share; exercise the real Claude mirror (unit).
   it('does not invoke device usage when browsing a shared directory', async () => {
     reads.realRemoteClaude = true;
     const invoke = vi.fn().mockResolvedValue(null);
@@ -937,7 +1267,6 @@ describe('model source second line', () => {
   });
 
   it('shares one reader per account across duplicate model and favorite rows', () => {
-    // account-b is 5h-exhausted (100% used) so it switches to its 5h unlock window while account-a stays on weekly.
     reads.accounts['account-b'] = snapshot(100);
     const { container } = render(
       <ModelSourceUsageProvider
@@ -1122,12 +1451,10 @@ describe('model source second line', () => {
       </ModelSourceUsageProvider>,
     );
     expect(screen.getByText('claude · Max')).toBeTruthy();
-    // Healthy 5h (5% left) stays on the model-scoped weekly window (20% left).
     expect(screen.getByText(quotaText('2天 20%'))).toBeTruthy();
     expect(container.querySelector('[data-model-source-details]')?.getAttribute('title')).toBe(
       'claude · Max · 剩余 5% · 2天 · 剩余 20%',
     );
-    // Exhausted 5h (100% used, unknown reset) switches to the 5h window without fabricating a reset time.
     reads.claudeSnapshot = { ...reads.claudeSnapshot, fiveHour: { utilization: 100 } };
     rerender(
       <ModelSourceUsageProvider providers={[provider('claude', 'claude')]} scope={local}>
@@ -1137,11 +1464,9 @@ describe('model source second line', () => {
     expect(screen.getByText(quotaText('— 0%'))).toBeTruthy();
   });
   it('caps countdowns at the window length right after a reset, except xAI', () => {
-    // resetsAt 比 now + 窗口长度晚 30 秒(服务端取整 / 时钟偏差),不得向上取整成多一天/一小时
     reads.accounts['account-a'] = {
       ...snapshot(0),
       rateLimits: {
-        // 5h 窗口耗尽(100%),来源行切到 5h 倒计时并封顶为 5小时
         primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 5 * 3600 + 30 },
         secondary: { usedPercent: 0, windowMinutes: 10080, resetsAt: now / 1000 + 7 * 86400 + 30 },
       },
@@ -1151,7 +1476,6 @@ describe('model source second line', () => {
       fiveHour: { utilization: 0, resetsAt: now / 1000 + 5 * 3600 + 30 },
       sevenDay: { utilization: 0, resetsAt: now / 1000 + 7 * 86400 + 30 },
     };
-    // xAI resetsAt 可能来自非周窗口 / 月度账期,原样显示
     reads.xaiSnapshot = {
       planLabel: 'SuperGrok',
       creditUsagePercent: 0,
@@ -1169,7 +1493,6 @@ describe('model source second line', () => {
       </ModelSourceUsageProvider>,
     );
     expect(screen.getByText(quotaText('5小时 0%'))).toBeTruthy();
-    // Claude 两窗口均健康,显示周限并封顶为 7天
     expect(screen.getByText(quotaText('7天 100%'))).toBeTruthy();
     expect(screen.getByText(quotaText('25天 100%'))).toBeTruthy();
     expect(screen.queryByText(/8天|6小时/)).toBeNull();
@@ -1253,8 +1576,6 @@ describe('model source second line', () => {
   });
 });
 
-// Unit/jsdom: real Kimi hook -> model row, with official API-key identity rather
-// than the chosen execution engine. The other subscription mocks cannot cover it.
 it('shows Kimi remaining quota on its own model source without borrowing Codex usage', async () => {
   const kimi = { ...provider('kimi-custom'), auth: { method: 'apiKey' }, routing: { pi: { upstream: 'https://api.kimi.com/coding/v1' } } } as ProviderView;
   const fetchUsage = vi.fn().mockResolvedValue({ status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: now, windows: [{ id: 'limit_5h', usedPercent: 23, resetsAt: now + 7200000 }] } });
@@ -1267,10 +1588,6 @@ it('shows Kimi remaining quota on its own model source without borrowing Codex u
   expect(reads.codex.mock.calls.some(([enabled]) => enabled)).toBe(false);
 });
 
-// 2026-11-11 user report (unit/jsdom): in an existing task pinned to the pool's second account,
-// the model row named the CLI default account and showed its quota; a group member answered with
-// its next pool pick. Draft-pool tests above only cover new tasks, never a task's own binding.
-// Minimal input: the default account at 93% weekly used and the task's account at 20%.
 describe('model source for an existing task on a subscription account pool', () => {
   let taskSequence = 0;
   const bound = {
@@ -1311,7 +1628,6 @@ describe('model source for an existing task on a subscription account pool', () 
 
   it.each([null, 'group-member'])('names the pinned account and reads only its quota (device %s)', async (deviceId) => {
     const { view, sessionAccount, invoke, taskId } = mount(deviceId, async () => bound);
-    // Until the executing computer answers, nothing of the default account is shown.
     expect(view.container.textContent).not.toMatch(/a@example|7%/);
     await act(async () => {});
     expect(view.container.textContent).toContain('b@example.test · Max');
@@ -1324,9 +1640,6 @@ describe('model source for an existing task on a subscription account pool', () 
     else expect(sessionAccount).toHaveBeenCalledWith(query);
   });
 
-  // 2026-11-16 user feedback (unit): opening the picker in a task that has not sent a message
-  // showed "account not assigned", as if the picker assigned accounts. The account is assigned
-  // when the message is sent; until then the picker shows the same pool preview as a new task.
   it('shows a task that has not run the same pool preview as a new task', async () => {
     const member = (id: string, used: number) => ({ id, identity: `${id}@example.test`, plan: 'max', paused: false,
       status: 'ready', running: 0, limit: 4, weight: 1, directory: '',
@@ -1341,14 +1654,12 @@ describe('model source for an existing task on a subscription account pool', () 
     expect(title).not.toContain('a@example.test');
   });
 
-  // An unreadable directory must not inherit the active task's private account.
   it('keeps the task account out of an unreadable model-source scope', async () => {
     const { view } = mount(null, async () => bound, false);
     await act(async () => {});
     expect(view.container.textContent).not.toMatch(/b@example|80%/);
   });
 
-  // Only an authoritative legacy answer can restore the original reader.
   it('keeps the original account reader for an explicitly unconfigured pool', async () => {
     const { view } = mount(null, async () => ({ providerId: 'anthropic', state: 'legacy' }));
     await act(async () => {});
@@ -1356,8 +1667,6 @@ describe('model source for an existing task on a subscription account pool', () 
     expect(view.container.textContent).toContain('7%');
   });
 
-  // PR #9918 review (unit): initial request failures are not proof of a default
-  // account. Previous cases only exercised successful reads or explicit legacy.
   it.each([null, 'busy-executor'])('hides the default account after a failed read and retries (device %s)', async (deviceId) => {
     let failing = true;
     const { view } = mount(deviceId, async () => {
@@ -1372,8 +1681,6 @@ describe('model source for an existing task on a subscription account pool', () 
     expect(view.container.textContent).toContain('80%');
   });
 
-  // PR #9918 review (unit): a same-owner repair advances the auth generation
-  // without remounting the task. The new generation must read and accept data.
   it('recovers the task account after a same-owner generation change', async () => {
     let reply = bound;
     const { view, rerender } = mount(null, async () => reply);
@@ -1391,10 +1698,6 @@ describe('model source for an existing task on a subscription account pool', () 
   });
 });
 
-// Regression (unit): synthetic `sroute:` providers generated by withSourceRouteProviders
-// inherit base member auth/routing metadata, so ModelSourceUsageProvider previously queried
-// per-provider usage/pool channels with `sroute:*` (causing Unknown OpenAI account provider
-// on both local IPC and remote device-link).
 describe('synthetic source-route providers never query per-provider usage or pool channels', () => {
   it.each([null, 'remote-peer'] as const)(
     'skips per-provider codex/account/pool/plan reads for sroute: entries (device %s)',

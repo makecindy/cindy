@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// Remounting the cloud settings page must not turn memory.maker or
-// subagentModel.codexSmartSubagentRouting into explicit overrides equal to their defaults.
-// Opening the page, every category and a remount must never write. Unlike panel.test, the
-// model sections here are the real ones (only the target's model catalog read is a fixture).
-// Unit tier; ~2 s.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CloudSettingsPanel } from '../CloudSettingsView';
@@ -32,7 +27,6 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (original) => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
 }));
-// The target's model catalog is read over DeviceLink; the pickers get an empty one.
 vi.mock('@/hooks/useDeviceProviders', () => ({
   useDeviceProviders: () => ({ providers: [], loading: false, error: null, unsupported: false }),
 }));
@@ -63,7 +57,6 @@ async function openEveryCategory(
   for (const tab of visibility.tabs) {
     fireEvent.click(await screen.findByRole('tab', { name: TAB_LABEL_KEY[tab] }));
     await waitFor(() => expect(screen.queryByText('cloudSettings.loading')).toBeNull());
-    // Let mount effects and any follow-up reads settle.
     await act(async () => {});
   }
 }
@@ -73,11 +66,9 @@ describe('opening cloud settings', () => {
     ['every supported category', CLOUD_SETTINGS_ALL_SECTIONS],
     ['the released page', CLOUD_SETTINGS_VISIBILITY],
   ] as const)('writes nothing when %s is opened, and nothing after a remount', async (_name, visibility) => {
-    // Channels the page reads over DeviceLink answer "not offered"; nothing local is reached.
     const invoke = vi.fn(async () => {
       throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not offered');
     });
-    // Subscriptions return an unsubscribe; any other host call is refused, so nothing is written.
     const deviceLink = new Proxy(
       { invoke },
       {
@@ -95,7 +86,6 @@ describe('opening cloud settings', () => {
     const client = createTrialCloudSettingsClient();
     const save = vi.spyOn(client, 'save');
     await openEveryCategory(client, visibility);
-    // Personalization holds memory and the subagent and model sections.
     fireEvent.click(screen.getByRole('tab', { name: TAB_LABEL_KEY.personalization }));
     await screen.findByText('settings.memory.title');
     await act(async () => {});
@@ -103,6 +93,5 @@ describe('opening cloud settings', () => {
     cleanup();
     await openEveryCategory(client, visibility);
     expect(save).not.toHaveBeenCalled();
-    // Renders every category twice: about 3 s alone, more beside other files.
   }, 15_000);
 });

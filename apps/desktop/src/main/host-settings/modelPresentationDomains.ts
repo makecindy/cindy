@@ -9,12 +9,6 @@ import type { HostSettingState } from '../../shared/hostSettings.js';
 import { additionalSettingsSchema, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
 import { HostSettingsError } from './operations.js';
 
-/**
- * Model visibility, engines and favorites stay in the app window's
- * stores. Visibility is read from Main's mirror and changed through the preferences
- * section's model-visibility operation; engines through its model-engine operation; favorites
- * through the same favorites requests other devices use. There is no second copy on the Host.
- */
 const DOMAINS = ['modelVisibility', 'modelEngines', 'modelFavorites'] as const;
 export type ModelPresentationDomain = typeof DOMAINS[number];
 export const isModelPresentationDomain = (domain: string): domain is ModelPresentationDomain =>
@@ -62,7 +56,6 @@ async function readValues(domain: ModelPresentationDomain): Promise<{ value: Val
   return { value: { entries: favorites.map(favoriteEntry) } as Values, favorites };
 }
 
-/** Reads through the app window and Main mirror. A window that does not answer leaves the group unreadable. */
 export async function readModelPresentationDomain(domain: ModelPresentationDomain): Promise<State> {
   let value: Values;
   try { value = (await readValues(domain)).value; }
@@ -73,7 +66,6 @@ export async function readModelPresentationDomain(domain: ModelPresentationDomai
     value, defaults: { entries: [] }, customizedKeys: customized ? ['entries'] : [], isCustomized: customized };
 }
 
-/** CAS token over the window's explicit visibility choices, as Main's mirror holds them. */
 export async function modelVisibilityRevision(): Promise<string | null> {
   try { await waitForModelVisibilityMirror(); } catch { return null; }
   const entries = Object.entries(getModelVisibilityMirrorSnapshot()).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
@@ -85,7 +77,6 @@ function defaultEnabled(harness: Harness, providerId: string, modelId: string): 
     ?.find(model => model.id === modelId)?.defaultEnabled;
 }
 
-/** One model's visibility through the app; `null` follows the catalog default again. */
 export async function setModelVisibility(target: { harness: Harness; providerId: string; modelId: string }, visible: boolean | null): Promise<void> {
   const receipt = await manageAppPreferences('model-visibility', undefined, { target: { providerId: target.providerId, agent: target.harness,
     modelId: target.modelId }, visible, defaultEnabled: defaultEnabled(target.harness, target.providerId, target.modelId) });
@@ -95,11 +86,6 @@ export async function setModelVisibility(target: { harness: Harness; providerId:
 const sameFavorite = (item: RemoteModelFavorite, entry: Entry) => item.providerId === entry.providerId && item.modelId === entry.modelId
   && item.agent === engineOf(entry.harness) && (item.effort ?? null) === (entry.effort ?? null) && (item.fast !== undefined) === (entry.fast === true);
 
-/**
- * The whole list for a domain, applied one change at a time, then read back. Each change moves what
- * `assertCurrent` may watch (the visibility mirror, engines, favourites), so it is checked once,
- * before the first change; between changes only `assertOwner` is.
- */
 export async function commitModelPresentationDomain(domain: ModelPresentationDomain, change: { set: Values; clear: string[] },
   assertCurrent: () => void, assertOwner: () => void = assertCurrent): Promise<State & { status: 'ready' }> {
   const desired = (change.clear.includes('entries') ? [] : change.set.entries ?? []) as Entry[];

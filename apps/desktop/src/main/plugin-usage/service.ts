@@ -1,3 +1,4 @@
+import { readUsageHistory, readUsageHistorySummary } from './historyReadCore.js';
 import { randomUUID } from 'node:crypto';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -13,9 +14,15 @@ import type {
 import { PluginUsageBuckets } from './buckets.js';
 import type { PluginUsageReporting } from './reporting.js';
 
+const MAX_AWAITING_OUTCOMES = 4096;
+
+interface PendingOutcome {
+  subjectId: string;
+  report(failed?: 0 | 1): void;
+}
+
 export interface PluginUsageServiceDeps {
   client: DbClient;
-  /** Must recheck the owner AND client epoch before every database operation. */
   isCurrent(): boolean;
   deviceName: string;
   now?: () => number;
@@ -23,24 +30,25 @@ export interface PluginUsageServiceDeps {
   warn(): void;
 }
 
-/** One short write queue per owner/database epoch; it never waits for tool or HTTP results. */
 export class PluginUsageService {
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
   private readonly handles = new Map<string, PluginUsageHandle>();
-  private readonly bindingFlights = new Map<string, Promise<PluginUsageHandle | null>>();
   private readonly paused = new Set<string>();
   private readonly pendingClears = new Map<string | null, number>();
   private readonly now: () => number;
   private readonly reporter?: PluginUsageBuckets;
+  private readonly awaitingOutcomes = new Map<string, PendingOutcome>();
+  private lastReportingAdmission: number | null = null;
 
   constructor(private readonly deps: PluginUsageServiceDeps) {
     this.now = deps.now ?? Date.now;
     if (deps.reporting) {
       const reporting = deps.reporting;
+      const scope = () => !this.stopped && deps.isCurrent() ? reporting.scope() : null;
       this.reporter = new PluginUsageBuckets({
-        scope: () => !this.stopped && deps.isCurrent() ? reporting.scope() : null,
-        resolveFormat: reporting.resolveFormat,
+        scope,
+        resolveEncoding: reporting.resolveEncoding,
         send: reporting.send,
       });
     }
@@ -62,57 +70,54 @@ export class PluginUsageService {
     return result;
   }
 
-  private tx(body: PluginUsageTransaction) {
-    this.assertCurrent();
-    return this.deps.client.tx('pluginUsage.execute', body);
-  }
-
-  bind(identity: PluginUsageIdentity, previousRevision?: string): Promise<void> {
-    return this.enqueue(async () => {
-      const handle = await this.tx({
-        action: 'bind',
-        identity,
-        previousRevision,
-        newId: randomUUID(),
-        now: this.now(),
-      });
+  private tx(body: PluginUsageTransaction, check?: () => void) {
+    const preSend = () => {
       this.assertCurrent();
-      if (handle) this.handles.set(identity.ghostId, handle);
-    });
+      check?.();
+    };
+    preSend();
+    return this.deps.client.tx('pluginUsage.execute', body, undefined, preSend);
   }
 
-  /** Bind once per installed revision; concurrent first calls share one write. */
-  ensure(identity: PluginUsageIdentity): Promise<PluginUsageHandle | null> {
+  private async bindNow(identity: PluginUsageIdentity, previousRevision?: string, check?: () => void): Promise<void> {
+    const handle = await this.tx({
+      action: 'bind',
+      identity,
+      previousRevision,
+      newId: randomUUID(),
+      now: this.now(),
+    }, check);
+    this.assertCurrent();
+    check?.();
+    if (handle) this.handles.set(identity.ghostId, handle);
+  }
+
+  bind(identity: PluginUsageIdentity, previousRevision?: string, check?: () => void): Promise<void> {
+    return this.enqueue(() => this.bindNow(identity, previousRevision, check));
+  }
+
+  ensure(identity: PluginUsageIdentity, check?: () => void): Promise<PluginUsageHandle | null> {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(identity.ghostId))
       return Promise.resolve(null);
-    const existing = this.handles.get(identity.ghostId);
-    if (
-      existing &&
-      existing.identity.revision === identity.revision &&
-      existing.identity.stableKey === identity.stableKey
-    )
-      return Promise.resolve(this.freeze(existing, identity));
-    const key = JSON.stringify([identity.ghostId, identity.revision, identity.stableKey]);
-    const pending = this.bindingFlights.get(key);
-    if (pending) return pending;
-    const flight = this.bind(identity)
-      .then(() => {
-        const handle = this.handles.get(identity.ghostId);
-        return handle &&
-          handle.identity.revision === identity.revision &&
-          handle.identity.stableKey === identity.stableKey
-          ? this.freeze(handle, identity)
-          : null;
-      })
-      .catch(() => null)
-      .finally(() => {
-        if (this.bindingFlights.get(key) === flight) this.bindingFlights.delete(key);
-      });
-    this.bindingFlights.set(key, flight);
-    return flight;
+    check?.();
+    const existing = this.matchingHandle(identity);
+    if (existing) return Promise.resolve(this.freeze(existing, identity));
+    return this.enqueue(async () => {
+      check?.();
+      if (this.paused.has(identity.ghostId)) return null;
+      if (!this.matchingHandle(identity)) await this.bindNow(identity, undefined, check);
+      return this.matchingHandle(identity);
+    }).then((handle) => {
+      check?.();
+      return handle && this.freeze(handle, identity);
+    }).catch(() => null);
   }
 
-  /** Freeze the generation/version before dispatch. An unready binding is never replayed. */
+  private matchingHandle(identity: PluginUsageIdentity): PluginUsageHandle | null {
+    const handle = this.handles.get(identity.ghostId);
+    return handle?.identity.revision === identity.revision && handle.identity.stableKey === identity.stableKey ? handle : null;
+  }
+
   capture(identity: PluginUsageIdentity): PluginUsageHandle | null {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(identity.ghostId)) return null;
     const handle = this.handles.get(identity.ghostId);
@@ -127,7 +132,6 @@ export class PluginUsageService {
     return this.freeze(handle, identity);
   }
 
-  /** Install/startup binding owns source verification; dispatch never rereads package files. */
   captureBound(ghostId: string, revision: string): PluginUsageHandle | null {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(ghostId)) return null;
     const handle = this.handles.get(ghostId);
@@ -139,11 +143,15 @@ export class PluginUsageService {
   }
 
   captureReporting(): number | null {
-    return this.reporter?.admit() ?? null;
+    const admission = this.reporter?.admit() ?? null;
+    if (admission !== this.lastReportingAdmission) this.dropAwaitingOutcomes(null);
+    this.lastReportingAdmission = admission;
+    return admission;
   }
 
   invalidateReporting(): void {
     this.reporter?.invalidate();
+    this.dropAwaitingOutcomes(null);
   }
 
   accept(
@@ -155,9 +163,12 @@ export class PluginUsageService {
     entryKind: PluginUsageEntryKind = 'tool',
     admission = this.captureReporting(),
     source: PluginUsageSource = 'unspecified',
+    observeOutcome = false,
+    check?: () => void,
   ): void {
     const target = admission === null ? null : this.deps.reporting?.target(handle.identity);
     void this.enqueue(async () => {
+      check?.();
       const refreshed = await this.tx({
         action: 'accept',
         handle: {
@@ -169,14 +180,18 @@ export class PluginUsageService {
         sessionId,
         occurredAt,
         entryKind,
-      });
-      // Refresh only future captures after a cross-instance clear. Never replay this call.
+      }, check);
       this.assertCurrent();
+      check?.();
       if (
-        refreshed?.recorded && target && handle.identity.releaseId &&
-        !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId)
+        refreshed?.recorded && target && handle.identity.releaseId && this.reporter &&
+        !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId) && admission === this.captureReporting()
       ) {
-        this.reporter?.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt, entryKind, source);
+        const key = observeOutcome && (entryKind === 'tool' || entryKind === 'execution') &&
+          this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES ? this.outcomeKey(handle, callId) : undefined;
+        const report = this.reporter.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt,
+          entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); });
+        if (key !== undefined && report) this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report });
       }
       const current = this.handles.get(handle.identity.ghostId);
       if (
@@ -191,7 +206,27 @@ export class PluginUsageService {
   settle(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome): void {
     void this.enqueue(async () => {
       await this.tx({ action: 'settle', handle, callId, outcome });
+      this.completeOutcome(handle, callId, outcome);
     }).catch(() => undefined);
+  }
+
+  private outcomeKey(handle: PluginUsageHandle, callId: string): string {
+    return JSON.stringify([handle.subjectId, handle.historyGeneration, callId]);
+  }
+
+  private completeOutcome(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome): void {
+    const key = this.outcomeKey(handle, callId);
+    const pending = this.awaitingOutcomes.get(key);
+    if (!pending) return;
+    this.awaitingOutcomes.delete(key);
+    pending.report(outcome === 'succeeded' ? 0 : outcome === 'failed' || outcome === 'timed-out' ? 1 : undefined);
+  }
+
+  private dropAwaitingOutcomes(subjectId: string | null): void {
+    for (const [key, pending] of this.awaitingOutcomes) {
+      if (subjectId !== null && pending.subjectId !== subjectId) continue;
+      this.awaitingOutcomes.delete(key);
+    }
   }
 
   async detach(ghostId: string): Promise<void> {
@@ -202,8 +237,8 @@ export class PluginUsageService {
   }
 
   async clear(subjectId: string | null): Promise<void> {
-    // A detached installation can still have an accepted call awaiting its SQLite receipt.
     this.pendingClears.set(subjectId, (this.pendingClears.get(subjectId) ?? 0) + 1);
+    this.dropAwaitingOutcomes(subjectId);
     if (subjectId === null) this.reporter?.invalidate();
     else this.reporter?.clearSubject(subjectId);
     const affected = [...this.handles.values()].filter(
@@ -240,62 +275,24 @@ export class PluginUsageService {
   async summary(subjectId: string): Promise<PluginUsageSummary | null> {
     await this.tail;
     this.assertCurrent();
-    const until = this.now();
-    return runAsBackgroundDbRpc(async () => {
-      this.assertCurrent();
-      const row = await this.deps.client.queryOne<
-        Pick<
-          PluginUsageSummary,
-          'recordingStartedAt' | 'lastUsedAt' | 'callsLast7Days' | 'totalCalls'
-        >
-      >(
-        `
-        SELECT s.recording_started_at AS recordingStartedAt,MAX(e.occurred_at) AS lastUsedAt,
-          COUNT(e.call_id) AS totalCalls,
-          COALESCE(SUM(CASE WHEN e.occurred_at>=? AND e.occurred_at<? THEN 1 ELSE 0 END),0) AS callsLast7Days
-        FROM plugin_usage_subjects s LEFT JOIN plugin_usage_events e
-          ON e.subject_id=s.id AND e.entry_kind IN ('tool','execution')
-        WHERE s.id=? GROUP BY s.id`,
-        [until - 168 * 60 * 60 * 1000, until, subjectId],
-      );
-      this.assertCurrent();
-      if (!row) return null;
-      const recentTasks = await this.deps.client.query<PluginUsageSummary['recentTasks'][number]>(
-        `
-        SELECT t.id AS sessionId,t.title,MAX(e.occurred_at) AS lastUsedAt
-        FROM plugin_usage_events e JOIN sessions t ON t.id=e.session_id
-        WHERE e.subject_id=? AND e.entry_kind IN ('tool','execution') AND t.status<>'deleted'
-        GROUP BY t.id ORDER BY lastUsedAt DESC,t.id LIMIT 3`,
-        [subjectId],
-      );
-      this.assertCurrent();
-      return { ...row, subjectId, until, deviceName: this.deps.deviceName, recentTasks };
-    });
+    const summary = await runAsBackgroundDbRpc(() =>
+      readUsageHistorySummary(this.deps.client, subjectId, this.deps.deviceName, this.now()));
+    this.assertCurrent();
+    return summary;
   }
 
-  async history(): Promise<
-    { subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]
-  > {
+  async history() {
     await this.tail;
     this.assertCurrent();
-    const rows = await runAsBackgroundDbRpc(() =>
-      this.deps.client.query<{
-        subjectId: string;
-        ghostId: string;
-        displayName: string;
-        sourceKind: string;
-      }>(
-        'SELECT id AS subjectId,ghost_id AS ghostId,display_name AS displayName,source_kind AS sourceKind FROM plugin_usage_subjects ORDER BY recording_started_at DESC,id',
-      ),
-    );
+    const rows = await runAsBackgroundDbRpc(() => readUsageHistory(this.deps.client));
     this.assertCurrent();
     return rows;
   }
 
-  /** Stop admission first; worker close is not a drain. No cross-owner retry on timeout. */
   async close(budgetMs = 2_000): Promise<void> {
     this.stopped = true;
     this.reporter?.stop();
+    this.dropAwaitingOutcomes(null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([

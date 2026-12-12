@@ -1,10 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-// Raised in-page surfaces let at most this share of either background through,
-// keeping the same contrast floor for artwork and the native desktop.
 const GLASS_MAX_BACKGROUND_SHARE = 0.16;
 
-/** Shared appearance canvas, including the fixed copies behind the composer. */
 export function useWallpaperBackground({
   background,
   desktopBackground = false,
@@ -36,7 +33,6 @@ export function useWallpaperBackground({
         decoded.current.add(decodeUrl);
         setDecodedRevision((value) => value + 1);
       } catch {
-        // Keep the displayed background if a custom image cannot decode.
       }
     };
     void decode();
@@ -55,8 +51,6 @@ export function useWallpaperBackground({
     };
     if (desktopBackground) {
       root.dataset.desktopBackground = 'true';
-      // Suspend covered backdrop work without changing the saved slider value.
-      // The independent sidebar material is resolved separately in main.
       root.dataset.desktopBlur = String(visibility > 0 ? blur : 0);
       root.style.setProperty('--desktop-background-veil', `${100 - visibility * 100}%`);
     } else {
@@ -65,8 +59,6 @@ export function useWallpaperBackground({
       root.style.removeProperty('--desktop-background-veil');
     }
     const previous = root.style.getPropertyValue('--app-wallpaper-image');
-    // Official selections show their bundled preview until the asset hook
-    // supplies a decoded original. Only custom images need to wait here.
     const next = background && !imageReady && previous ? previous : background;
     if (next || desktopBackground) {
       const glassFloor = visibility > 0
@@ -94,8 +86,6 @@ export function useWallpaperBackground({
           visibility > 0 &&
           !reducedMotion
         ) {
-          // Restart the opacity animation for rapid selections, without animating
-          // the image property or any foreground content.
           void document.body.offsetWidth;
           root.style.setProperty('--app-wallpaper-previous-image', previous);
           root.dataset.wallpaperTransition = 'true';

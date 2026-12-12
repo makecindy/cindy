@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { sessionSwipeReturnsToSource, pushSessionDrillDown, switchDrawerSessionInPlace } from '@/session/sessionDrawerNavigation';
+import { StackRouter } from 'expo-router/build/react-navigation/routers/StackRouter';
+import { reduceStack } from './navigationFixture';
+import {
+  createdSessionNavigationState,
+  createdSessionRouteParams,
+  pushSessionDrillDown,
+  releaseCreatedSessionEditorState,
+  replaceCreatedSessionRoute,
+  sessionSwipeReturnsToSource,
+  switchDrawerSessionInPlace,
+} from '@/session/sessionDrawerNavigation';
 import {
   collectVisibleHomeSessionItems,
   pickNextSessionAfterRemoval,
@@ -55,8 +65,6 @@ it('preserves sidebar presentation while replacing every old conversation parame
   expect(replaceParams).toHaveBeenCalledExactlyOnceWith({ deviceId: 'mac', deviceName: 'Mac', sessionId: 'next', taskListEntry: 'sidebar', sessionEntry: 'taskList' });
 });
 
-// Unit, #11621: every task drill-down must keep its source in the stack, even
-// when the destination already exists. The prior fix only marked message links.
 it('pushes drill-down destinations with return ownership and preserves the message anchor', () => {
   const push = vi.fn();
   pushSessionDrillDown({ push }, {
@@ -71,9 +79,6 @@ it('pushes drill-down destinations with return ownership and preserves the messa
   expect(options.dangerouslySingular('sessions/[sessionId]', href.params)).toBeUndefined();
 });
 
-// Unit, #11621: resource cards and companion cards pushed unmarked task routes.
-// Read the real predecessor, including for a retained background route, and
-// verify that selecting another task from its drawer resets swipe ownership.
 it.each(['sessions/[sessionId]', 'companions/groups/[groupId]', 'resources/[collectionId]/[resourceId]'])(
   'returns to an unmarked source %s and restores list swiping after list selection', name => {
     const state = { routes: [
@@ -103,9 +108,225 @@ it('keeps legacy history normalization separate from selecting a task from the l
   ] }, 'history')).toBe(true);
 });
 
-// Unit regression: dual-pane archive/complete must advance to the next visible
-// task in sidebar display order (mirroring desktop pickSessionIdAfterRemoval /
-// advanceInbox) instead of returning to Home.
+describe('new session handoff stack collapsing', () => {
+  it('collapses stacked task routes when a new task is created from a task or drawer and keeps list swipe enabled', () => {
+    const dispatch = vi.fn();
+    const replace = vi.fn();
+    const state = {
+      type: 'stack',
+      key: 'stack-1',
+      index: 3,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'task-1', name: 'sessions/[sessionId]', params: { sessionId: 's1' } },
+        { key: 'task-2', name: 'sessions/[sessionId]', params: { sessionId: 's2' } },
+        { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac' } },
+      ],
+    };
+    replaceCreatedSessionRoute(
+      { getState: () => state, dispatch },
+      { replace },
+      { sessionId: 's3', deviceId: 'mac', deviceName: 'Mac' },
+    );
+    expect(replace).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledOnce();
+    const payload = dispatch.mock.calls[0][0].payload as { index: number; routes: Array<{ key: string; name: string; params?: object }> };
+    expect(payload.index).toBe(1);
+    expect(payload.routes.map((route) => route.name)).toEqual(['index', 'sessions/[sessionId]']);
+    expect(payload.routes[1].params).toEqual({
+      sessionId: 's3',
+      deviceId: 'mac',
+      deviceName: 'Mac',
+      sessionEntry: 'taskList',
+    });
+    expect(sessionSwipeReturnsToSource(payload, payload.routes[1].key)).toBe(false);
+  });
+
+  it('replaces directly with taskList entry when opened from Home without stacked task routes', () => {
+    const dispatch = vi.fn();
+    const replace = vi.fn();
+    const state = {
+      type: 'stack',
+      index: 1,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac' } },
+      ],
+    };
+    replaceCreatedSessionRoute(
+      { getState: () => state, dispatch },
+      { replace },
+      { sessionId: 's3', deviceId: 'mac', deviceName: 'Mac' },
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalledWith({
+      pathname: '/sessions/[sessionId]',
+      params: { sessionId: 's3', deviceId: 'mac', deviceName: 'Mac', sessionEntry: 'taskList' },
+    });
+  });
+
+  it('keeps the diagnostic source through handoff, failure and retry', () => {
+    const dispatch = vi.fn();
+    const replace = vi.fn();
+    const state = {
+      type: 'stack',
+      index: 2,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'task-1', name: 'sessions/[sessionId]', params: { sessionId: 's1' } },
+        { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac', sessionEntry: 'drillDown' } },
+      ],
+    };
+    const destination = { sessionId: 'diag', deviceId: 'mac', deviceName: 'Mac' };
+    expect(createdSessionNavigationState(state, destination)).toBeNull();
+    expect(createdSessionRouteParams(state, destination)).toEqual({ ...destination, sessionEntry: 'drillDown' });
+    replaceCreatedSessionRoute(
+      { getState: () => state, dispatch },
+      { replace },
+      destination,
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalledWith({
+      pathname: '/sessions/[sessionId]',
+      params: { ...destination, sessionEntry: 'drillDown' },
+    });
+    const { sessionEntry } = replace.mock.calls[0][0].params;
+    const retryState = {
+      ...state,
+      routes: [
+        ...state.routes.slice(0, -1),
+        { key: 'retry', name: 'sessions/new', params: { recoverySessionId: 'diag', sessionEntry } },
+      ],
+    };
+    replaceCreatedSessionRoute({ getState: () => retryState, dispatch }, { replace }, destination);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenLastCalledWith({
+      pathname: '/sessions/[sessionId]', params: { ...destination, sessionEntry: 'drillDown' },
+    });
+  });
+
+  it('preserves swipe-back to non-home sources like PluginsScreen without stamping taskList entry', () => {
+    const dispatch = vi.fn();
+    const replace = vi.fn();
+    const state = {
+      type: 'stack',
+      index: 2,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'plugins', name: 'plugins/index' },
+        { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac' } },
+      ],
+    };
+    replaceCreatedSessionRoute(
+      { getState: () => state, dispatch },
+      { replace },
+      { sessionId: 'plugin-task', deviceId: 'mac', deviceName: 'Mac' },
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalledWith({
+      pathname: '/sessions/[sessionId]',
+      params: { sessionId: 'plugin-task', deviceId: 'mac', deviceName: 'Mac' },
+    });
+    expect(sessionSwipeReturnsToSource({
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'plugins', name: 'plugins/index' },
+        { key: 'created', name: 'sessions/[sessionId]', params: { sessionId: 'plugin-task' } },
+      ],
+    }, 'created')).toBe(true);
+  });
+
+  it('collapses stacked task routes from Plugins without redirecting swipe-back to the task list', () => {
+    const dispatch = vi.fn();
+    const replace = vi.fn();
+    const state = {
+      type: 'stack',
+      index: 4,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'plugins', name: 'plugins/index' },
+        { key: 'task-1', name: 'sessions/[sessionId]' },
+        { key: 'task-2', name: 'sessions/[sessionId]' },
+        { key: 'editor', name: 'sessions/new' },
+      ],
+    };
+    const destination = { sessionId: 'plugin-task', deviceId: 'mac', deviceName: 'Mac' };
+    replaceCreatedSessionRoute({ getState: () => state, dispatch }, { replace }, destination);
+    expect(replace).not.toHaveBeenCalled();
+    const payload = dispatch.mock.calls[0][0].payload as NonNullable<ReturnType<typeof createdSessionNavigationState>>;
+    expect(payload.routes.map(route => route.name)).toEqual(['index', 'plugins/index', 'sessions/[sessionId]']);
+    expect(payload.routes[2]?.params).toEqual(destination);
+    expect(sessionSwipeReturnsToSource(payload, payload.routes[2]!.key)).toBe(true);
+
+    const attachmentParams = createdSessionRouteParams(state, destination);
+    expect(attachmentParams).toEqual(destination);
+    const released = releaseCreatedSessionEditorState({
+      ...state,
+      index: 5,
+      routes: [...state.routes, { key: 'created', name: 'sessions/[sessionId]', params: attachmentParams }],
+    }, 'editor');
+    expect(released?.routes.map(route => route.key)).toEqual(['home', 'plugins', 'created']);
+    expect(sessionSwipeReturnsToSource(released!, 'created')).toBe(true);
+  });
+
+  it('collapses stacked task routes on attachment-in-flight editor release and satisfies StackRouter RESET', () => {
+    const stack = StackRouter({});
+    const options = {
+      routeNames: ['index', 'sessions/[sessionId]', 'sessions/new'],
+      routeParamList: {},
+      routeGetIdList: {},
+    };
+    const initial = {
+      stale: false as const,
+      type: 'stack' as const,
+      key: 'stack-root',
+      routeKeySeq: 4,
+      routeNames: options.routeNames,
+      index: 3,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'task-1', name: 'sessions/[sessionId]', params: { sessionId: 's1' } },
+        { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac' } },
+        { key: 'task-2', name: 'sessions/[sessionId]', params: { sessionId: 's2', sessionEntry: 'taskList' } },
+      ],
+    };
+    const released = releaseCreatedSessionEditorState(initial, 'new-1');
+    expect(released).not.toBeNull();
+    const reduced = reduceStack(stack, initial, { type: 'RESET', payload: released! }, options);
+    expect(reduced.routes.map((route) => route.name)).toEqual(['index', 'sessions/[sessionId]']);
+    expect(reduced.routes[1]?.key).toBe('task-2');
+    expect(reduced.index).toBe(1);
+
+    const createdInitial = {
+      ...initial,
+      index: 2,
+      routes: initial.routes.slice(0, 3),
+    };
+    const createdReset = createdSessionNavigationState(createdInitial, {
+      sessionId: 's3',
+      deviceId: 'mac',
+      deviceName: 'Mac',
+    });
+    expect(createdReset).not.toBeNull();
+    const createdReduced = reduceStack(stack, createdInitial, { type: 'RESET', payload: createdReset! }, options);
+    expect(createdReduced.routes.map((route) => route.name)).toEqual(['index', 'sessions/[sessionId]']);
+    expect(createdReduced.index).toBe(1);
+
+    const drillDownInitial = {
+      ...initial,
+      routes: [
+        initial.routes[0]!,
+        initial.routes[1]!,
+        { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac', sessionEntry: 'drillDown' } },
+        initial.routes[3]!,
+      ],
+    };
+    const drillDownReleased = releaseCreatedSessionEditorState(drillDownInitial, 'new-1');
+    expect(drillDownReleased?.routes.map((route) => route.key)).toEqual(['home', 'task-1', 'task-2']);
+    expect(drillDownReleased?.index).toBe(2);
+  });
+});
+
 describe('dual-pane session removal navigation', () => {
   const makeItem = (
     id: string,
@@ -161,11 +382,9 @@ describe('dual-pane session removal navigation', () => {
       { key: 'inbox-archived', title: 'Done', data: [sessionRow(done)] },
     ];
     const before = collectVisibleHomeSessionItems({ sections, projectPreviewLimit: 5 });
-    // Completing pinned p1 inside Inbox Pending must move to b (its Inbox neighbor), not p2.
     const nextFromInbox = pickNextSessionAfterRemoval(before, before, { sessionId: 'p1' }, { preferInboxPending: true });
     expect(nextFromInbox?.session.id).toBe('b');
 
-    // When Inbox Pending becomes empty, fall back to visible non-archived tasks, never inbox-archived.
     const clearedSections: HomeSection[] = [
       { key: 'pinned', title: 'Pinned', data: [sessionRow(p1, 'pinned')] },
       { key: 'inbox-inbox', title: 'Pending', data: [] },
@@ -182,7 +401,6 @@ describe('dual-pane session removal navigation', () => {
     const afterLastPending = collectVisibleHomeSessionItems({ sections: clearedSections, projectPreviewLimit: 5 });
     expect(pickNextSessionAfterRemoval(beforeLastPending, afterLastPending, { sessionId: 'a' }, { preferInboxPending: true })?.session.id).toBe('p1');
 
-    // When only inbox-archived rows remain, return null so we do not open an archived task.
     const onlyArchived = collectVisibleHomeSessionItems({
       sections: [
         { key: 'inbox-inbox', title: 'Pending', data: [] },
@@ -239,8 +457,6 @@ describe('dual-pane session removal navigation', () => {
       expandedAutomationGroups: ['sched:1'],
       projectPreviewLimit: 2,
     });
-    // p3 is hidden behind previewLimit=2, collapsed-1 is inside a collapsed folder,
-    // autoGroup is expanded into [auto-1, auto-2], and pageA/pageB stay distinct by device.
     expect(snapshot.visibleItems.map((item) => `${item.session.deviceLinkDeviceId}:${item.session.id}`)).toEqual([
       'mac:p-1',
       'mac:p-2',

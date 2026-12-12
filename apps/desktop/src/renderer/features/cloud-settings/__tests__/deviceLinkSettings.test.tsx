@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：createDeviceLinkSettingsClient（全设备远程设置客户端）与
- *   RemoteSchedulesSection（远程定时任务管理页签，复用 maker:schedule:* 通道）。
- * - Bug/规则依据：2026-12-02 全设备远程设置摆脱 CIS 依赖，且对旧设备（CHANNEL_NOT_ALLOWED）
- *   静默降级为无设置域而不崩溃，同时支持对端定时任务的列表、启停与立即运行。
- * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络）。
- */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEVICE_REMOTE_SETTINGS_CHANNEL, DEVICE_REMOTE_SETTINGS_VERSION } from '@cindy/device-link';
@@ -153,7 +145,6 @@ describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
       expect(invoke).toHaveBeenCalledWith('dev-linux-1', 'maker:schedule:run-now', ['sched-1']);
     });
 
-    // When inflight > 0, pausing prompts confirmation before invoking maker:schedule:pause.
     inflightCount = 2;
     fireEvent.click(screen.getByRole('switch'));
     const confirmBtn = await screen.findByRole('button', { name: 'scheduler.confirm.pause.confirm' });

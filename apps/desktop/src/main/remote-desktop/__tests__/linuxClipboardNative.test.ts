@@ -87,7 +87,6 @@ it('kills the new clipboard owner if the compositor locks during its handshake',
   expect(kill).toHaveBeenCalledOnce();
 });
 it('lets a local copy write and read back without the remote lock probe', async () => {
-  // Older Hyprland omits solitaryBlockedBy, so the probe reports locked forever.
   h.unlocked.mockResolvedValue(false);
   const stdout = new EventEmitter();
   const child = Object.assign(new EventEmitter(), {

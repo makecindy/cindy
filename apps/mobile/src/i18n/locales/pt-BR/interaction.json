@@ -42,9 +42,9 @@
     "kind": "Permissão",
     "deny": "Negar",
     "denyAccessibility": "Negar solicitação de permissão",
-    "alwaysAllow": "Sempre permitir nesta sessão",
-    "alwaysAllowAccessibility": "Sempre permitir solicitações de permissão nesta sessão",
-    "alwaysAllowConfirm": "Confirmar permissão para esta sessão",
+    "alwaysAllow": "Sempre permitir nesta tarefa",
+    "alwaysAllowAccessibility": "Sempre permitir solicitações de permissão nesta tarefa",
+    "alwaysAllowConfirm": "Confirmar permissão para esta tarefa",
     "allowOnce": "Permitir uma vez",
     "allowOnceAccessibility": "Permitir solicitação de permissão uma vez",
     "allowOnceConfirm": "Confirmar permissão única",
@@ -63,7 +63,13 @@
       "auto": "Um modelo de IA aprova as ações, o que pode exigir mais espera; você confirma quando necessário.",
       "bypass": "Ações rotineiras são permitidas diretamente, incluindo arquivos fora do espaço de trabalho e comandos de rede.",
       "plan": "Analisa e planeja sem alterar arquivos."
-    }
+    },
+    "trustShareTitle": "Confiar em {{name}}",
+    "trustShareTitleWithProvider": "Confiar em {{name}} ({{provider}})",
+    "trustShareScope": "Aplica-se a este compartilhamento no computador da tarefa para dispensar novas confirmações.",
+    "trustShareAction": "Confiar e permitir",
+    "trustShareConfirm": "Toque novamente para confiar e permitir",
+    "trustShareAccessibility": "Confiar neste compartilhamento de {{name}} e permitir"
   },
   "planMode": {
     "label": "Modo de planejamento",
@@ -182,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "Os nomes das sessões precisam de confirmação",
+      "title": "Os nomes das tarefas precisam de confirmação",
       "label": "Renomear"
     },
     "ghost_grant_confirm": {
@@ -320,7 +326,7 @@
       "INLINE_INVALID": "Esta configuração é inválida. Verifique-a e tente novamente.",
       "INLINE_UNAVAILABLE": "Esta versão do Cindy não pode salvar esta configuração na conversa. Atualize o Cindy e tente novamente.",
       "SAVE_FAILED": "Não foi possível salvar esta configuração. Tente novamente.",
-      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à sessão e tente novamente.",
+      "WINDOW_CLOSED": "A janela que iniciou a configuração foi fechada. Volte à tarefa e tente novamente.",
       "TARGET_UNAVAILABLE": "Este plugin está desativado, desinstalado ou indisponível. Verifique o plugin e tente novamente.",
       "ASSESSMENT_FAILED": "Não foi possível atualizar o status da configuração. Tente novamente.",
       "TIMEOUT": "O tempo limite da configuração foi excedido. Tente novamente."
@@ -549,7 +555,7 @@
     "anonymous": "Anônimo",
     "useAnonymous": "Usar atribuição anônima",
     "envLine": "Ambiente do cliente que está enviando (anexado automaticamente no envio): cliente {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · Idioma da interface {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta sessão)",
+    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta tarefa)",
     "regionLine": "Região da compilação: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

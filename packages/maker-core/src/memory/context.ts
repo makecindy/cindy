@@ -1,13 +1,12 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
-import type { MakerMemoryManager } from './manager.js';
+import { USER_INDEX_HEADING, type MakerMemoryManager } from './manager.js';
 import { MAKER_MEMORY_RULES } from './system-prompt.js';
 import { CORE_MEMORY_INDEX_MAX_BYTES } from './types.js';
 
 const LEGACY_EMPTY_INDEX_MARKER = '_(empty — no memories saved yet for this workdir)_';
 
-/** Read a teammate project's compact always-loaded MEMORY.md without opening SQLite or following symlinks. */
 export async function readProjectCoreMemoryIndex(
   projectDirectory: string,
   maxBytes = CORE_MEMORY_INDEX_MAX_BYTES,
@@ -44,7 +43,12 @@ export async function readProjectCoreMemoryIndex(
   }
 }
 
-/** The same contract for all engines, including a provider running on another computer. */
+const ACCOUNT_MEMORY_IN_PROJECT_FOLDER_RULES = [
+  '',
+  '',
+  'Separately, the user has an account-level memory (scope `user`): what holds for them in every project — preferences, working habits, facts about their accounts and devices. Its index is under the `# Memory Index — user` heading later in this prompt, a snapshot taken when this conversation started. It is not in the project folder: read and write it through the `cindy_memory` MCP server (`call_tool` with `memory_read` / `memory_search` / `memory_write`), always passing `scope: "user"`. Save there only what holds in every project, and check the index for an existing entry first; everything about this project stays in the project memory files.',
+].join('\n');
+
 export async function loadMemoryContext(input: {
   manager?: MakerMemoryManager;
   scopeKey: string;
@@ -55,24 +59,24 @@ export async function loadMemoryContext(input: {
   const projectDirectory = input.projectDirectory
     ?? (input.hosted ? undefined : input.manager?.getProjectMemoryDirectory?.(input.scopeKey));
   if (projectDirectory) {
-    const index = input.hosted
-      ? (input.snapshot ?? '')
-      : await readProjectCoreMemoryIndex(projectDirectory);
+    const core = input.hosted ? '' : await readProjectCoreMemoryIndex(projectDirectory);
+    const account = input.snapshot !== undefined
+      ? (input.snapshot.startsWith(USER_INDEX_HEADING) ? input.snapshot : '')
+      : (input.hosted ? '' : await input.manager?.getPromptIndex?.(input.scopeKey).catch(() => '') ?? '');
+    const index = input.hosted ? (input.snapshot ?? '') : [account.trimEnd(), core].filter(Boolean).join('\n\n');
     return {
-      // Minimal location + two-layer taste contract: MEMORY.md is the compact always-loaded core
-      // entry; detailed notes are freeform Markdown files beside it.
       rules:
         `Durable memory lives in ${JSON.stringify(projectDirectory)} as plain Markdown files (use native file tools). ` +
         `Keep MEMORY.md concise (under ~2 KB) for always-loaded key preferences, hard corrections, and brief topic pointers; ` +
         `put detailed notes in separate .md files beside it. Save only durable cross-session facts or rules (no logs or transient progress), ` +
-        `and check existing files to update before creating new ones.`,
+        `and check existing files to update before creating new ones.` +
+        (account ? ACCOUNT_MEMORY_IN_PROJECT_FOLDER_RULES : ''),
       index,
       projectDirectory,
     };
   }
-  const store = input.hosted ? undefined : await input.manager?.getStore(input.scopeKey);
   return {
     rules: input.scopeKey.startsWith('bot:') ? '' : MAKER_MEMORY_RULES,
-    index: input.snapshot ?? (store ? await store.getIndex() : ''),
+    index: input.snapshot ?? (input.hosted ? '' : await input.manager?.getPromptIndex(input.scopeKey) ?? ''),
   };
 }

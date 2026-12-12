@@ -19,7 +19,6 @@ describe('Usage History model colors', () => {
     expect(colors.every((color) => color.includes('var(--usage-model-'))).toBe(true);
     expect(colors.slice(0, 5)).toEqual([1, 2, 3, 4, 5].map((i) => `var(--usage-model-${i})`));
     expect(usageHistoryModelColor(34, 35)).toBe(usageHistoryModelColor(34, 1000));
-    // Only an actually missing identity gets the neutral fallback, not rank >= 5.
     expect(usageHistoryModelColor(2, 2)).toBe('var(--text-tertiary)');
     expect(usageHistoryModelColor(0, 0)).toBe('var(--text-tertiary)');
     expect(usageHistoryModelColor(5, 5)).toBe('var(--text-tertiary)');

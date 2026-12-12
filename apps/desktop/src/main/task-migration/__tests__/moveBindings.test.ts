@@ -179,7 +179,6 @@ it('packs the automations and goals that go along, without this computer\'s Webh
   expect(pr.webhookTrigger).toEqual({ source: { preset: 'github-app' }, events: ['pull_request'] });
   expect(pr).not.toHaveProperty('targetSessionId');
   expect(bundle.goals).toEqual([{ sessionId: 'lead', ...goal }]);
-  // The target reads it back only for the moved tasks.
   expect(readTaskMoveBindings(bundle, new Set(['lead', 'worker']))).toBe(bundle);
   expect(() => readTaskMoveBindings(bundle, new Set(['lead']))).toThrow('MIGRATION_INVALID_MANIFEST');
 });
@@ -349,10 +348,8 @@ it('removes what the new computer took over and pauses what stays, with why', as
     goals: ['lead'],
   });
   expect(h.deleteSchedule.mock.calls.map(([id]) => id)).toEqual(['s1', 's2']);
-  // s6 was not set up there; the hook and script automations stay; the teammate's is not ours.
   expect(h.pauseSchedule.mock.calls.map(([id]) => id)).toEqual(['s5', 's6', 's7']);
   expect(h.pauseGoal).toHaveBeenCalledWith('lead', 'paused: task moved to another computer');
-  // The IM chat that controlled the task is let go and told where the task went.
   expect(h.detach).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u1' }), 'desktop-revoke');
   expect(h.sendText).toHaveBeenCalledExactlyOnceWith('u1', 'moved:worker', { threadTs: 't1' });
   expect(moved).toEqual([
@@ -377,7 +374,6 @@ it('keeps going past a failure', async () => {
     schedules: ['s1'],
     goals: [],
   });
-  // Left here, it is at least paused; its runs skip the moved task anyway.
   expect(h.pauseSchedule).toHaveBeenCalledWith('s1');
   expect(moved).toContainEqual({ kind: 'schedule', name: 'Nightly', moves: true });
   expect(paused).not.toContainEqual({ kind: 'share' });

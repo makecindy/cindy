@@ -1,6 +1,5 @@
 import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 
-/** Public execution facts only. Never send targets, arguments or reasoning to a model. */
 export const WORKING_PHASES = [
   'thinking', 'replying', 'processing', 'compacting', 'reading-memory', 'saving-memory',
   'deleting-memory', 'organizing-memory',
@@ -13,7 +12,6 @@ export function readWorkingPhase(value: unknown): WorkingPhase | null {
   return typeof value === 'string' && (WORKING_PHASES as readonly string[]).includes(value) ? value as WorkingPhase : null;
 }
 
-// These are runtime-owned status values, never assistant prose.
 export function isCompactingWorkingStatus(status: unknown): boolean {
   return typeof status === 'string' && /^compacting(?: context)?(?:\.{3}|…)?$/i.test(status.trim());
 }
@@ -36,9 +34,6 @@ export function publicToolPhase(toolName: unknown, input: unknown): WorkingPhase
   if (action === 'review') return 'reviewing-memory';
   if (action === 'consolidate') return 'organizing-memory';
   if (action === 'read' || action === 'search' || action === 'list') return 'reading-memory';
-  // Reuse the existing deterministic command classifier, including its guards
-  // against redirections, executable substitutions and mixed-action commands.
-  // Strip free-form descriptions before classification; discard all targets.
   const descriptor = describeToolUse(toolName, { ...args, description: undefined });
   if (descriptor.kind === 'file') return descriptor.action === 'read' ? 'reading-file' : 'saving-file';
   if (descriptor.kind === 'fileChange') return 'saving-file';
@@ -57,9 +52,6 @@ export function publicToolPhase(toolName: unknown, input: unknown): WorkingPhase
   return 'processing';
 }
 
-/** A returned tool is no longer executing. Retain only the public subject of
- * its feedback while the agent processes it; never claim the action succeeded.
- */
 export function publicToolResultPhase(phase: WorkingPhase): WorkingPhase {
   switch (phase) {
     case 'reading-memory': case 'saving-memory': case 'deleting-memory':

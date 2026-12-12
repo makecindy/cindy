@@ -1,23 +1,3 @@
-/**
- * 大数据按块传（docs/agent-net-session-plan.md 第 11 节的全面对比）。
- *
- * 经 Device Link 传的大数据都是分块的：远程任务上传附件每块 512 KB（`REMOTE_AGENT_UPLOAD_CHUNK_BYTES`），
- * 大结果按 128 KB 切成传输块。这里照这个用法：一共 20 MiB，每块 512 KB，同时 4 块在途；
- * down 是控制端一块块拉被控端的数据，up 是控制端一块块推给被控端。传的同时每 500 毫秒发一个小请求，看交互延迟。
- * 文件本体在产品里走 WebRTC 数据通道，不在这里。
- *
- * 运行（仓库根目录）：
- *   pnpm --filter @cindy/agent-net run prepare-core
- *   ELECTRON_RUN_AS_NODE=1 pnpm exec electron --import tsx packages/agent-net/bench/bulk-transfer.ts [--profiles fast,wide,far] [--modes v1,worker,udp-relay]
- *     [--runs 1] [--total-mib 20] [--chunk-kib 512] [--concurrency 4] [--out bulk.json]
- *     [--raw]     绕过 Device Link，同样大小的块直接写进 Agent-Net 连接，区分瓶颈在 Device Link 还是在它下面
- *     [--sample]  每 200 毫秒打印发送方的 socket 缓冲、Device Link 待确认队列（portable 方式还有核心统计）和主线程事件循环延迟
- *     [--in-process-network]  中转与限速线路放回本进程（2026-11-14 之前的做法，见 harness.ts 的 BenchNetwork）
- *     [--remote-network <地址>:<端口>] [--no-line]  中转放在另一台电脑上（见 network-process.ts）
- *     [--no-taps] 传的同时不发小请求
- *     [--sample-ms <毫秒>] --sample 的采样间隔，默认 200
- *     [--interleave] 每一轮各方式各跑一次（真实线路上比较时用）
- */
 import { readFile, writeFile } from 'node:fs/promises';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
@@ -32,8 +12,6 @@ function stats(values: number[]) {
   return { count: sorted.length, p50: Math.round(at(0.5)), p90: Math.round(at(0.9)), max: Math.round(sorted[sorted.length - 1]) };
 }
 
-/** --raw：绕过 Device Link，把同样大小的块作为推送帧直接写进 Agent-Net socket（积压超过 1 MiB 时等它回落），量到对端收齐为止。
- * 和正常方式对比，区分瓶颈在 Device Link 还是在 Agent-Net 及以下。 */
 async function rawTransfer(f: Fixture, direction: 'down' | 'up', totalBytes: number, chunkBytes: number) {
   const [role, receiverRole, peer] = direction === 'down' ? ['host', 'controller', 'b-controller'] as const : ['controller', 'host', 'a-host'] as const;
   const sender = f.socket(role) as unknown as { send(frame: string): void; bufferedAmount?: number };
@@ -68,7 +46,6 @@ async function transfer(f: Fixture, direction: 'down' | 'up', totalBytes: number
     }
   };
   const taps: Array<Promise<number>> = [];
-  // --no-taps：传的同时不发小请求。会话层的小请求走交互通道，核心会进低排队模式；不发时量的是普通模式的速度。
   const tapLoop = (async () => {
     for (let index = 0; !done && !process.argv.includes('--no-taps'); index++) {
       const sentAt = performance.now();
@@ -77,7 +54,6 @@ async function transfer(f: Fixture, direction: 'down' | 'up', totalBytes: number
       await sleep(500);
     }
   })();
-  // --sample：每 200 毫秒打印发送方的核心统计（portable 方式才读得到）、socket 缓冲和 Device Link 待确认队列。只读私有字段。
   const lag = process.argv.includes('--sample') ? monitorEventLoopDelay({ resolution: 5 }) : null;
   lag?.enable();
   const sampler = process.argv.includes('--sample') ? setInterval(() => {
@@ -115,7 +91,6 @@ async function main() {
   const modes = (argument('--modes') ?? 'v1,worker,udp-relay').split(',') as SocketMode[];
   const module = await WebAssembly.compile(await readFile(new URL('../../agent-net-core/dist/core.wasm', import.meta.url)));
   const results: unknown[] = [];
-  // --interleave：每一轮把各方式各跑一次再进下一轮。真实线路的速度随时间变，按方式成批跑会把这段时间的变化算到某一种方式头上。
   const order = process.argv.includes('--interleave')
     ? Array.from({ length: runs }, (_, index) => modes.map((mode) => [mode, index + 1] as const)).flat()
     : modes.map((mode) => Array.from({ length: runs }, (_, index) => [mode, index + 1] as const)).flat();
@@ -125,11 +100,9 @@ async function main() {
       try {
         await sleep(1000);
         for (const direction of ['down', 'up'] as const) {
-          // 数据方向上的线路字节（含重发、尾部丢弃的包）除以业务字节：分出协议开销和线路利用率。
           const meter = () => (direction === 'down' ? f.meters.hostUp : f.meters.controllerUp);
           await f.syncMeters();
           const wireBefore = meter().bytes, droppedBefore = meter().dropped;
-          // 压测进程（两台设备的 Main 和 Agent-Net 线程）这一段用掉的 CPU；中转与线路在别的进程或别的电脑上，不算在内。
           const cpuBefore = process.cpuUsage();
           const result = await transfer(f, direction, totalBytes, chunkBytes, concurrency, `${profile.name}-${mode}-${run}-${direction}`);
           await f.syncMeters();

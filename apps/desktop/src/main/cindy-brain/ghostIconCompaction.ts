@@ -13,11 +13,6 @@ const COMPACT_ICON_MAX_INPUT_PIXELS = 16_777_216;
 const COMPACT_ICON_TIMEOUT_SECONDS = 3;
 const COMPACT_CACHE_MAX_ENTRIES = 96;
 
-/**
- * 远程插件列表（`maker:remote-resources:list`）单条图标缩略图预算：
- * 列表行与详情头部最大渲染 54–72pt（@3x 约 162–216px），12 KiB / 16 KiB data URL 内的
- * WebP 缩略图保留透明通道且清晰度充足，可避免多插件列表单次回包膨胀至数百 KB。
- */
 export const REMOTE_PLUGIN_LIST_ICON_MAX_BYTES = 12 * 1024;
 export const REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS = 16 * 1024;
 
@@ -75,10 +70,6 @@ export interface CompactedIconResult {
   mimeType: 'image/png' | 'image/webp';
 }
 
-/**
- * 将超出跨端预算的插件图标压缩/缩放到指定字节上限内（默认 180 KiB），保留透明通道。
- * 优先输出带调色板量化的 PNG，仍超限时降级为 WebP；sharp 不可用或解码失败返回 null。
- */
 export async function compactIconBuffer(
   rawBytes: Buffer,
   options?: { maxBytes?: number; timeoutSeconds?: number; preferWebp?: boolean },
@@ -202,10 +193,6 @@ async function compactBytesToDataUrl(
   }
 }
 
-/**
- * 安装/检视包时将图标字节转为 data URL。未超远端字符上限时零开销直通；
- * 超限时自动压缩到跨端预算（≤ 180 KiB / ≤ 256,000 字符），失败时保留原 data URL 兜底。
- */
 export async function buildCompactIconDataUrl(
   iconPath: string,
   data: Buffer,
@@ -221,12 +208,6 @@ export async function buildCompactIconDataUrl(
   return compacted ?? original;
 }
 
-/**
- * 向手机端/远端投影前对已有图标 data URL 做按需压缩兜底：
- * - ≤ 256,000 字符直接原样返回（不触发解码，不加载 sharp）
- * - > 256,000 字符（如存量已安装的大图标插件 receipt）按内容哈希去重压缩到 ≤ 180 KiB，
- *   确保已发行的旧版手机端与新版手机端均可正常渲染；压缩不可用时保留原值供新版手机端兜底。
- */
 export async function compactIconDataUrlForRemote(
   iconDataUrl: string | undefined,
   options?: { maxDataUrlChars?: number; targetRawBytes?: number },
@@ -243,12 +224,6 @@ export async function compactIconDataUrlForRemote(
   return compacted ?? iconDataUrl;
 }
 
-/**
- * 远程插件列表（`maker:remote-resources:list`）按需压成 WebP 缩略图：
- * - ≤ 16 KiB 字符直接原样透传（零开销，不加载 sharp）
- * - > 16 KiB 字符的栅格图标按内容哈希去重压成 ≤ 12 KiB / ≤ 16 KiB data URL 的 WebP（保留透明通道）
- * - 绝不放大体积；sharp 不可用或压缩失败时回退到 `compactIconDataUrlForRemote`。
- */
 export async function compactIconDataUrlForRemoteList(
   iconDataUrl: string | undefined,
   options?: { maxDataUrlChars?: number; targetRawBytes?: number },
@@ -268,7 +243,6 @@ export async function compactIconDataUrlForRemoteList(
   return compactIconDataUrlForRemote(iconDataUrl);
 }
 
-/** Test-only helper to clear the in-memory compacted icon cache. */
 export function resetCompactedIconCacheForTest(): void {
   compactedIconCache.clear();
   inFlightCompactions.clear();

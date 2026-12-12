@@ -1,11 +1,3 @@
-/**
- * An asynchronous JSON settings file for Host Device Link handlers.
- *
- * Remote calls run on the Host's only event loop, so a preference write must not
- * block it (engineering-conventions §8.5). Every read and read-modify-write of one
- * store runs in order, so two controllers changing it at once never lose an update;
- * a write replaces the file through a temporary file and a rename.
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -13,20 +5,21 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 export interface AsyncJsonSettings<T> {
   read(): Promise<T>;
-  /** Reads the current value, lets `change` compute the next one and replaces the file. */
-  update<R>(change: (current: T) => { next: T; result: R }): Promise<R>;
+  update<R>(change: (current: T) => { next: T; result: R }, assertCurrent?: () => void): Promise<R>;
+  createIfMissing(value: T, assertCurrent: () => void): Promise<boolean>;
+  idle(): Promise<void>;
   reset(assertCurrent?: () => void, validateCurrent?: (value: T) => void): Promise<void>;
 }
 
-// Windows can refuse a rename while another process briefly holds the target open.
 const RETRYABLE_RENAME = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
-async function replaceFile(file: string, contents: string): Promise<void> {
+async function replaceFile(file: string, contents: string, assertCurrent?: () => void): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     await fs.writeFile(temporary, contents, 'utf8');
     for (let attempt = 0; ; attempt++) {
+      assertCurrent?.();
       try {
         await fs.rename(temporary, file);
         return;
@@ -39,6 +32,22 @@ async function replaceFile(file: string, contents: string): Promise<void> {
   } catch (error) {
     await fs.rm(temporary, { force: true }).catch(() => undefined);
     throw error;
+  }
+}
+
+async function createFile(file: string, contents: string, assertCurrent: () => void): Promise<boolean> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await fs.writeFile(temporary, contents, 'utf8');
+    assertCurrent();
+    await fs.link(temporary, file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
   }
 }
 
@@ -72,12 +81,32 @@ export function createAsyncJsonSettings<T>(options: {
   };
   return {
     read: () => inOrder(() => load(options.filePath())),
-    update: change => inOrder(async () => {
+    update: (change, assertCurrent) => inOrder(async () => {
+      assertCurrent?.();
       const file = options.filePath();
-      const { next, result } = change(await load(file));
-      await replaceFile(file, `${JSON.stringify(next, null, 2)}\n`);
+      const current = await load(file);
+      assertCurrent?.();
+      const { next, result } = change(current);
+      await replaceFile(file, `${JSON.stringify(next, null, 2)}\n`, assertCurrent);
       return result;
     }),
+    createIfMissing: (value, assertCurrent) => inOrder(async () => {
+      assertCurrent();
+      const file = options.filePath();
+      try {
+        await fs.access(file);
+        return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      return createFile(file, `${JSON.stringify(value, null, 2)}\n`, assertCurrent);
+    }),
+    async idle() {
+      for (let settled = tail; ; settled = tail) {
+        await settled;
+        if (settled === tail) return;
+      }
+    },
     reset: (assertCurrent, validateCurrent) => inOrder(async () => {
       assertCurrent?.();
       const file = options.filePath();

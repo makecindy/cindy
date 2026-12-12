@@ -1,31 +1,3 @@
-/**
- * ChatAudioCard
- * ---------------------------------------------------------------------------
- * 聊天流里 mivo Suno 音乐结果的渲染卡片。和 ChatImageView / ChatVideoView
- * 同位:`extractToolResultMedia` 返回的 audio 类 ToolMediaItem 在
- * MessageStream 的 tool_media 分支会按一行一张地渲染本组件。
- *
- * Single Track 分别适配 Light / Dark。Dual Track 在 chat 流里通过
- * "两条相邻的 ToolMediaItem" 自然形成,我们不在组件层组合。
- *
- * 行为契约:
- *   - cover URL 存在 → 渲染 `<img>`(走 xdt-image:// 协议);失败 / 缺失
- *     → 渐变占位 + Music 图标
- *   - 标题:title (fallback "未命名");tags 多行,line-clamp 行内省略
- *   - 复制按钮:复制完整 tags 描述到剪贴板(.pen 设计里右上角原本是
- *     download + star,简化为单个 copy)
- *   - 播放器:本地 <audio>,自己管 play/pause + currentTime + duration
- *     更新;原生 controls 不挂(自定义 progress bar 风格一致),只挂
- *     metadata preload + range request 让 xdt-audio:// 协议正常工作
- *   - 进度条点击:跳转到对应时刻(scrubbing)
- *
- * 设计 token:沿用 `--msg-tool-card-bg/border/text/chevron`,自动跟 Light/
- * Dark 主题切换,无需在这里硬编码颜色。
- *
- * 不挂 actions strip:audio 不像 MJ 那样有再加工按钮链(目前 Suno 也不
- * 提供 button-action 机制),所以组件签名只接 track,不接 actions。
- */
-
 import { MediaScrubber } from '@/components/ui/media-scrubber';
 import { CHAT_MEDIA_PLAY_BUTTON_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -49,12 +21,9 @@ import type { ToolAudioTrack } from './AgentActionRow';
 
 interface ChatAudioCardProps {
   track: ToolAudioTrack;
-  /** 远程(device-link)会话:把 audio/cover URL 改写成 cindy-remote-media://;本地 / 不传 → 原样。 */
   sessionId?: string;
 }
 
-// `175.96` → `2:55`。负值 / NaN / Infinity 都返回 `0:00`,让 UI 在 metadata
-// 还没加载时也有合理占位。
 function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
   const total = Math.floor(seconds);
@@ -76,8 +45,6 @@ function getLocalAudioPath(audioUrl: string): string | null {
 
 export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   const { t } = useTranslation();
-  // 远程会话改写音频/封面 URL 到 cindy-remote-media://;本地原样。reveal 从改写后的 URL
-  // 取本地路径 → 远程自然取不到、菜单消失。
   const displayAudioUrl = useRemoteMediaUrl(track.audioUrl, sessionId);
   const displayCoverUrl = useRemoteMediaUrl(track.coverUrl ?? '', sessionId);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -85,13 +52,8 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
-  // duration 优先用 <audio>.duration(以 metadata 为准),fallback 到
-  // server 给的 track.durationSeconds(card 第一次挂载时 metadata 还没回,
-  // 没 fallback 进度条总长会是 0,scrub 失效)。
   const [duration, setDuration] = useState(track.durationSeconds || 0);
 
-  // <audio> 事件监听:挂在 ref 上,避免 React inline handler 在每次 re-render
-  // 时反复 add/removeEventListener。
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
@@ -119,9 +81,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
     };
   }, []);
 
-  // 注册到全局媒体互斥总线:本卡片 play 时,bus 自动 pause 其它正在
-  // 播放的 audio/video;切 session 时 MessageStream 顶层会调
-  // stopAllMedia() 兜底停掉。
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
@@ -129,16 +88,11 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   }, []);
 
   const title = track.title || t('chat.media.audioUntitled');
-  // remote 会话:即便 URL 未被改写(ssh workdir 外),也绝不把远端路径当本机
-  // 路径去定位/打开——直接判 null 隐藏对应菜单项。
   const audioRemote = isRemoteFileOrigin(useSessionFileOrigin());
   const localAudioPath = useMemo(
     () => (audioRemote ? null : getLocalAudioPath(displayAudioUrl)),
     [audioRemote, displayAudioUrl],
   );
-  // cindy-media:// 是本机媒体总仓(意识产物,字节永远在本机),main 侧
-  // showItemInFolder 认 url 形态直接解析定位(与 ChatVideoView 同款);
-  // device-link 远程会话下 URL 已被改写成 cindy-remote-media:// → 自然不命中。
   const canReveal = localAudioPath !== null || displayAudioUrl.startsWith('cindy-media://');
   const durationLabel = useMemo(() => formatDuration(duration), [duration]);
   const currentLabel = useMemo(() => formatDuration(currentTime), [currentTime]);
@@ -147,9 +101,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
     const el = audioRef.current;
     if (!el) return;
     if (el.paused) {
-      // chromium 偶发返回 rejected promise(同一页同时有多个 <audio>
-      // 自动播放冲突),不处理直接吞掉避免 unhandled rejection,UI 状态
-      // 由后续 play / pause 事件自动校正。
       void el.play().catch(() => undefined);
     } else {
       el.pause();
@@ -159,7 +110,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
   async function handleCopyDescription(): Promise<void> {
     const text = track.tags?.trim();
     if (!text) {
-      // 没有描述时直接 toast 已复制(空串)反而误导,静默 no-op。
       return;
     }
     try {
@@ -187,8 +137,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
         'flex items-center gap-4 rounded-xl p-4',
         'border bg-[var(--msg-tool-card-bg)] border-[var(--msg-tool-card-border)]',
       )}
-      // 跟 ChatImageView/ChatVideoView 的 tool-output 视觉宽度同步,确保
-      // 多类媒体混排时左对齐 + 视觉密度一致。
       style={{ maxWidth: 'min(50vw, 640px)', width: '100%' }}
       onContextMenu={(e) => {
         if (!canReveal) return;
@@ -197,7 +145,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
         setMenuPos({ x: e.clientX, y: e.clientY });
       }}
     >
-      {/* Cover (96×96 — 与 .pen 设计稿尺寸一致) */}
       <div
         className="relative shrink-0 overflow-hidden rounded-lg"
         style={{ width: 96, height: 96 }}
@@ -212,8 +159,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
             onError={() => setCoverFailed(true)}
           />
         ) : (
-          // Fallback: 暗灰渐变 + Music icon,匹配 .pen 设计里没有 cover
-          // 时的占位形态。
           <div
             className="flex h-full w-full items-center justify-center"
             style={{
@@ -227,9 +172,7 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
         )}
       </div>
 
-      {/* Body */}
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        {/* Top row: title + copy */}
         <div className="flex items-start gap-3">
           <div
             className="min-w-0 flex-1 truncate text-15 font-medium text-[var(--msg-tool-card-text)]"
@@ -256,7 +199,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
           ) : null}
         </div>
 
-        {/* Tags description — 多行截断 (line-clamp-2) 保持卡片高度稳定 */}
         {track.tags ? (
           <div
             className={cn(
@@ -272,7 +214,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
           </div>
         ) : null}
 
-        {/* Player row: play btn + currentTime + progress + duration */}
         <div data-chat-copy-exclude className="flex items-center gap-3">
           <Tip text={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}>
             <button
@@ -284,7 +225,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
               {playing ? (
                 <Pause size={14} fill="currentColor" />
               ) : (
-                // 把 play 三角往右挪 1px 视觉居中(三角自身重心偏左)
                 <Play size={14} fill="currentColor" style={{ marginLeft: 'var(--space-px)' }} />
               )}
             </button>
@@ -309,9 +249,6 @@ export function ChatAudioCard({ track, sessionId }: ChatAudioCardProps) {
         </div>
       </div>
 
-      {/* 真实 <audio> — 不挂 controls(我们自己画播放器),preload metadata
-          让 chromium 拉 duration 但不下整段。xdt-audio:// 协议在 main 进程
-          的 audioFileProtocol.ts 处理 Range,seek 才能工作。 */}
       {canReveal ? (
         <DropdownMenu
           open={menuPos !== null}

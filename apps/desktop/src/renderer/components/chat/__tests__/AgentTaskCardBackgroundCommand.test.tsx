@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-//
-// 后台命令卡的「仍在运行」证据:运行中每秒刷新的运行时长 + 展开区的命令、开始时间与
-// 输出文件末尾(运行中轮询,收起即停)。
 
 import { act, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -141,7 +138,6 @@ describe('AgentTaskCard background command', () => {
     const output = container.querySelector('[data-background-command-output="true"]');
     expect(output?.textContent).toContain('chat.agentTask.recentOutput:{"time":"3s"}');
     expect(output?.querySelector('pre')?.textContent).toBe('✓ suite a\nprogress 90%');
-    // 只按 (会话, 任务) 请求,不把输出路径交给主进程。
     expect(readTailMock).toHaveBeenCalledWith('s-1', 'b-1');
     expect(readTailMock).toHaveBeenCalledTimes(1);
 
@@ -160,7 +156,6 @@ describe('AgentTaskCard background command', () => {
     const label = () =>
       container.querySelector('[data-background-command-output="true"] p')?.textContent;
     expect(label()).toBe('chat.agentTask.recentOutput:{"time":"3s"}');
-    // 下一次轮询前本机过了 1 秒:只累加本机经过的时间,不去减被控端的 mtime。
     await act(async () => {
       vi.advanceTimersByTime(1_000);
       await Promise.resolve();
@@ -173,7 +168,6 @@ describe('AgentTaskCard background command', () => {
     const { container } = render(
       <AgentTaskCard
         sessionId="s-1"
-        // 被控端时钟快了 10 分钟:消息时间比本机当前时间还晚。
         toolCall={{ ...bashToolCall(), createdAt: new Date(START + 665_000).toISOString() }}
         update={bashUpdate({ createdAt: new Date(START + 60_000).toISOString() })}
       />,

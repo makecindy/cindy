@@ -9,7 +9,6 @@ import {
 
 const registry = BUNDLED_CATALOG.modelRegistry;
 
-// Meta Model API docs (models / reasoning / pricing-rate-limits), checked 2026-10-13.
 describe("Muse Wonder catalog entry", () => {
   it("routes the XD gateway ID through Claude Code and Codex with public specs", () => {
     for (const agent of ["claude-code", "codex"] as const) {
@@ -26,10 +25,8 @@ describe("Muse Wonder catalog entry", () => {
         contextWindow: 1048576,
         supportsImageInput: true,
         efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
-        // Meta leaves the omitted effort to the model; Cindy uses its medium-first fallback.
         defaultEffort: "medium",
       });
-      // Meta does not publish an output cap.
       expect(matched?.entry.maxOutputTokens).toBeUndefined();
     }
     expect(

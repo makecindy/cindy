@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { MenubarState } from '../../shared/menubarQuota';
 
-/** Local quota panel toggle. Re-read on focus because the macOS panel can change it too. */
 export function useMenubarSetting(active = true) {
   const [state, setState] = useState<MenubarState | null>(null);
   const [busy, setBusy] = useState(false);

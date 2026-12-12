@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * MarkdownOutline.test.tsx
- *
- * 测试价值
- * - 生产入口与可观察结果：`FileBodyView` + `MarkdownOutlinePanel` 真实组件挂载；
- *   验证宽栏自动停靠大纲、窄栏浮层切换、点击标题调用 `scrollToLine`、滚动同步高亮、
- *   编辑防抖更新与非 Markdown 文件不误显。
- * - Bug／规则依据：DESIGN.md §5/§6（宽栏 1px 分隔、窄栏不挤占正文宽度）、
- *   `FileBodyView` 跨右侧栏与文档模式共用入口。
- * - 现有覆盖缺口：此前 `FileBodyView` 仅有电子表格与预览测试，无 Markdown 大纲集成验证。
- * - 最小失败输入：宽容器 3 标题文档未自动展开、点击大纲项未触发 `scrollToLine` 或窄栏未收起浮层。
- * - tier：unit（jsdom + 注入轻量 `PlaintextEditor` stub 与可控 `ResizeObserver`）。
- */
 
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -190,12 +177,10 @@ describe('FileBodyView Markdown outline', () => {
     fireEvent.click(toggleBtn);
     const reopened = screen.getByTestId('markdown-outline-panel');
     expect(reopened).toBeTruthy();
-    // 打开浮层后焦点自动移入大纲按钮（避免 Tab 落入 CodeMirror 触发 indentWithTab）。
     expect(reopened.contains(document.activeElement)).toBe(true);
 
     fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' });
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
-    // 关闭浮层后焦点回到触发按钮（Radix FocusScope 在卸载后下一 tick 恢复焦点）。
     await waitFor(() => {
       expect(document.activeElement).toBe(toggleBtn);
     });
@@ -237,14 +222,12 @@ describe('FileBodyView Markdown outline', () => {
 
     render(<TabSwitchHost />);
 
-    // 窄栏展开大纲浮层后，经键盘切换标签使当前 FileBodyView 保留挂载但变为不可见。
     fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
     expect(screen.getByTestId('markdown-outline-panel').getAttribute('data-variant')).toBe('popover');
 
     fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
 
-    // 隐藏态不得继续捕获或阻止 Escape，前景监听应原样收到按键。
     const foregroundEscapeSpy = vi.fn();
     window.addEventListener('keydown', foregroundEscapeSpy);
     try {
@@ -260,7 +243,6 @@ describe('FileBodyView Markdown outline', () => {
       window.removeEventListener('keydown', foregroundEscapeSpy);
     }
 
-    // 切回原标签时，已关闭的临时浮层不自动重开。
     act(() => {
       setHostVisible?.(true);
     });
@@ -280,7 +262,6 @@ describe('FileBodyView Markdown outline', () => {
     fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
     expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
 
-    // 1. 前景模态弹窗（如 Cmd/Ctrl+K 命令面板）打开时，Escape 交由前景处理且不关闭底层大纲。
     const foregroundDialog = document.createElement('div');
     foregroundDialog.setAttribute('role', 'dialog');
     foregroundDialog.setAttribute('aria-modal', 'true');
@@ -297,7 +278,6 @@ describe('FileBodyView Markdown outline', () => {
       foregroundDialog.remove();
     }
 
-    // 2. Shift+F10 键盘打开的前景菜单（role="menu"）打开时，同样不关闭底层大纲。
     const foregroundMenu = document.createElement('div');
     foregroundMenu.setAttribute('role', 'menu');
     const menuItem = document.createElement('div');
@@ -316,7 +296,6 @@ describe('FileBodyView Markdown outline', () => {
       foregroundMenu.remove();
     }
 
-    // 3. 非模态 FindInPageBar（role="dialog" 且无 aria-modal="true"）存在时，Escape 仍能关闭大纲浮层。
     const nonModalFindBar = document.createElement('div');
     nonModalFindBar.setAttribute('role', 'dialog');
     document.body.appendChild(nonModalFindBar);
@@ -365,7 +344,6 @@ describe('FileBodyView Markdown outline', () => {
       />,
     );
 
-    // 2 个标题不自动停靠，但提供切换按钮；编辑新增第 3 个标题后经防抖自动展开。
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
     expect(screen.getByTestId('markdown-outline-toggle')).toBeTruthy();
 
@@ -376,7 +354,6 @@ describe('FileBodyView Markdown outline', () => {
     expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Gamma' })).toBeTruthy();
 
-    // 切到代码文件后不再显示大纲或按钮。
     rerender(
       <FileBodyView
         workdir="/repo"

@@ -1,11 +1,3 @@
-/**
- * sessionContextHeaderModel —— 无悬停移动端任务操作浮层的上下文摘要模型。
- * ---------------------------------------------------------------------------
- * 手机端无桌面 hover 浮层；任务栏精简为「项目图标 + 时间」后，长按 / 左滑打开任务操作 Sheet
- * 时在顶部集中展示完整上下文（完整标题、所属设备与图标、项目名称、Harness、自动化、派生/伙伴、
- * Token 与费用），零新增入口。
- */
-
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { projectAliasComparisonKey, projectDirectoryName, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';

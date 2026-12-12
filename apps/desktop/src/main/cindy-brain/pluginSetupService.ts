@@ -8,13 +8,10 @@ import { appendReadyGhostOauthReauthSuggest, findGhostOauthReauthSuggest } from 
 export interface PluginSetupStores {
   secretSaved(storeId: string, key: string): boolean;
   oauth: Pick<GhostOauthAccountManager, 'listAccounts' | 'clientConfigured' | 'defaultMissingScopes'>;
-  /** Only the metadata count: setup readiness never needs token tails. */
   connections: Pick<GhostConnectionManager, 'count'>;
   kv: Pick<GhostKvStore, 'readStrict'>;
 }
 
-/** Both launchers inspect the same encrypted records and declared storage keys.
- * A failed read remains an error, never an empty or ready configuration. */
 export function pluginSetupProbes(stores: PluginSetupStores, storeId: string, manifest: GhostManifest): GhostSetupProbes {
   let kvSnapshot: Record<string, unknown> | null = null;
   return {

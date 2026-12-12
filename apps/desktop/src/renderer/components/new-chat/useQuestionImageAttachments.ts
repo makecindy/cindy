@@ -1,12 +1,3 @@
-/**
- * useQuestionImageAttachments
- * ---------------------------------------------------------------------------
- * Scoped image-only attachment helper for local Desktop async AskUserQuestion
- * cards. Reuses the same file-type detection, image-cache IPC (cindy-media://
- * with base64 F6 fallback) and inline rejection UX as ChatInput's useAttachments,
- * while keeping attachments bound to a single question requestId.
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -61,7 +52,6 @@ function resolveFilePath(file: File): string {
     const resolved = window.electronAPI?.getFilePath?.(file);
     if (resolved) return resolved;
   } catch {
-    // Fall back to legacy File.path when webUtils bridge is absent.
   }
   return (file as File & { path?: string }).path ?? '';
 }
@@ -288,7 +278,6 @@ export function useQuestionImageAttachments({
 
         const filePath = resolveFilePath(file);
         if (!filePath) {
-          // Support File objects without a native OS path (e.g. clipboard/synthetic files) when they are valid images.
           const extFromMime = MIME_TO_EXT[file.type.toLowerCase()];
           const extFromName = extractExt(file.name);
           const ext = extFromMime ?? (SUPPORTED_IMAGE_EXTS.has(extFromName) ? extFromName : '');
@@ -355,7 +344,6 @@ export function useQuestionImageAttachments({
 
         let ext = extractExt(file.name);
         if (!SUPPORTED_IMAGE_EXTS.has(ext)) {
-          // Extensionless or mismatched filename: probe file header magic bytes when available.
           let inferredExt = '';
           if (!ext && typeof window.electronAPI?.peekFileHeader === 'function') {
             try {
@@ -370,7 +358,6 @@ export function useQuestionImageAttachments({
                 }
               }
             } catch {
-              // Fall through to rejection below.
             }
           }
           if (!inferredExt && MIME_TO_EXT[file.type.toLowerCase()]) {

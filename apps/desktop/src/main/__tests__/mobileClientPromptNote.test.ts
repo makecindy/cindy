@@ -1,8 +1,3 @@
-/**
- * 客户端说明(远程设备):来源判据(体验分流用,**非**安全边界 —— 平台值由对端自报,见
- * device-link/invoke-context 的可信度说明)、设备盖章、wire 注入形态、以及「只进喂给
- * agent 的内容、不进落库原话」这条不变量的源码级守卫。
- */
 import { describe, it, expect, beforeEach } from 'vitest';
 
 import {
@@ -45,12 +40,11 @@ describe('isMobilePlatform(平台判据)', () => {
   });
 
   it('未知 / 缺失一律为假(fail-closed,不能靠 !isDesktopPlatform 取反)', () => {
-    // presence 未到、旧客户端报了别的字符串时,平台是「未知」而不是「手机」。
     expect(isMobilePlatform(undefined)).toBe(false);
     expect(isMobilePlatform(null)).toBe(false);
     expect(isMobilePlatform('')).toBe(false);
     expect(isMobilePlatform('freebsd')).toBe(false);
-    expect(isMobilePlatform('iOS')).toBe(false); // 大小写敏感,presence 报的是小写
+    expect(isMobilePlatform('iOS')).toBe(false);
   });
 });
 
@@ -106,7 +100,6 @@ describe('isMobileControllerInvoke(来源判据)', () => {
     const seen = await runDeviceLinkInvokeContext(
       { controllerDeviceId: 'dev-phone', channel: 'maker:send', controllerPlatform: 'ios' },
       async () => {
-        // 模拟 withSendToSessionLock:先 await 一个别处 resolve 的锁,再读来源。
         let release: (() => void) | null = null;
         const lock = new Promise<void>((r) => {
           release = r;
@@ -237,8 +230,6 @@ describe('buildMobileClientPromptNote(送进模型的文本)', () => {
   });
 
   it('不写「不要给本地路径」—— 手机端本就能打开路径,那样写会和已有能力打架', () => {
-    // 路径在手机上可点、可渲染、同目录资源会被取回(见 mobile 的 HtmlFileReader /
-    // htmlLocalResources)。这里只要求「别只回一个路径」,不否定给路径本身。
     expect(note).not.toContain('不要给出路径');
     expect(note).not.toContain('不要给本地路径');
     expect(note).toContain('不要只回一个路径');
@@ -265,7 +256,6 @@ describe('prependNoteToWireUserMessage(wire 注入形态)', () => {
     const blocks = [{ type: 'image', url: 'x' }, { type: 'text', text: '原话' }];
     expect(prependNoteToWireUserMessage({ type: 'user', content: blocks }, 'NOTE'))
       .toEqual({ type: 'user', content: [{ type: 'text', text: 'NOTE' }, ...blocks] });
-    // 不原地改入参(调用方还要用 normalized 去落库)。
     expect(blocks[0]).toEqual({ type: 'image', url: 'x' });
   });
 
@@ -325,9 +315,6 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
     expect(shouldPrependMobileClientPromptNote('排查一下 /learn 为什么自动触发', 'acp')).toBe(true);
   });
 
-  // Review (#12732, Greptile P1)：插件引擎的 `/<skill>` 由 maker-core 在发给引擎前展开，只认消息开头的文字。
-  // 此前这里只放过 Pi，手机首发、切换引擎后首条或插话的 `/pr` 被说明顶到后面，引擎收到的是没展开的一行字。
-  // 覆盖缺口：maker-core 测试直接调 handle.send，不经过这道说明判定。最小失败输入：acp 的 '/pr'（unit）。
   it('插件引擎的 slash 输入同 Pi 一样不带说明，普通消息照常带', () => {
     expect(shouldPrependMobileClientPromptNote('/pr fix the build', 'acp')).toBe(false);
     expect(shouldPrependMobileClientPromptNote(
@@ -340,8 +327,6 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
 
 describe('stampMobileClientOrigin(IPC 边界盖章)', () => {
   it('手机来源盖上标记,返回新对象不改入参', () => {
-    // 显式标出可选字段:真实入参是 AgentInputQueuedMessage(该字段是可选的),
-    // 字面量不写这一项会让 TS 判「与约束无公共属性」(TS2559)而拒收。
     const item: { clientId: string; text: string; fromMobileClient?: boolean } = { clientId: 'a', text: 'hi' };
     const out = stampMobileClientOrigin(item, true);
     expect(out).toEqual({ clientId: 'a', text: 'hi', fromMobileClient: true });
@@ -349,7 +334,6 @@ describe('stampMobileClientOrigin(IPC 边界盖章)', () => {
   });
 
   it('非手机来源:客户端自填的标记必须被剥掉(wire 值一律不生效)', () => {
-    // item 来自 wire,客户端可以自己填 true —— 必须无条件覆盖。
     const forged = { clientId: 'a', text: 'hi', fromMobileClient: true };
     expect(stampMobileClientOrigin(forged, false)).toEqual({ clientId: 'a', text: 'hi' });
     expect(stampMobileClientOrigin(forged, false)).not.toHaveProperty('fromMobileClient');

@@ -69,7 +69,7 @@ describe('asrHints', () => {
     const hints = buildAsrRecognitionHints({
       dictionaryEntries: [
         ...manyEntries,
-        { text: 'x'.repeat(65), source: 'manual' }, // >50 chars excluded
+        { text: 'x'.repeat(65), source: 'manual' },
       ],
       recentHistory: longHistory,
     });
@@ -104,7 +104,6 @@ describe('asrHints', () => {
       recentHistory: ['今天重点看 OpenClaw 和 Claude Code 的接入。'],
     });
     expect(buildOpenAiTranscriptionPrompt(historyOnly)).toBeUndefined();
-    // Volcengine SAUC keeps recentContext in its dedicated dialog_ctx channel.
     expect(JSON.parse(buildVolcengineSaucCorpusContext(historyOnly)!)).toEqual({
       context_type: 'dialog_ctx',
       context_data: [{ text: '今天重点看 OpenClaw 和 Claude Code 的接入。' }],

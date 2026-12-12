@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createLinkedShareUpgradeController（已迁移旧 Device Link 供应商分享的
- *   迟滞无感升级控制器）的 noteSocketReady / noteSocketClosed / noteUpgraded / notePeerDrained /
- *   canUpgradeOnBackgroundInvoke / cancelPeer / reset / dispose 真实状态机。
- * - Bug／规则依据：旧实现 canUpgradeLinkedShareBackgroundLink 在 snapshotSubscriptions(peer).length > 0 时
- *   永久返回 false 导致带订阅分享永远锁死在老 Device Link，且缺少迟滞窗口与防抖动退避。
- * - 现有覆盖缺口：新增独立纯状态机模块，需覆盖稳态迟滞、在途排空保护、带订阅迁移、快断防抖动阶梯、
- *   显式关链/撤权代次栅栏及后台调用门控。
- * - 最小失败输入：socket 就绪未满 5s 即升级；旧链路有在途请求时抢跑换路；升级后 30s 内断开未加宽迟滞；
- *   prepareSession 期间用户显式关链仍重开控制链路。
- * - tier：unit；纯假时钟状态机，无 Electron、无网络、无真实等待。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { providerShareHostPeer } from '@cindy/device-link';
 import {
@@ -69,12 +56,10 @@ describe('createLinkedShareUpgradeController', () => {
     expect(env.prepareSession).not.toHaveBeenCalled();
     expect(env.openLink).not.toHaveBeenCalled();
 
-    // Socket drops before stability window finishes: must reset without upgrading.
     env.controller.noteSocketClosed(peer);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(env.prepareSession).not.toHaveBeenCalled();
 
-    // Comes back and stays healthy past 5s: upgrades seamlessly.
     env.controller.noteSocketReady(peer);
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
     expect(env.prepareSession).toHaveBeenCalledTimes(1);
@@ -96,14 +81,12 @@ describe('createLinkedShareUpgradeController', () => {
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
     expect(env.prepareSession).not.toHaveBeenCalled();
 
-    // Drain finishes: waking immediately starts prepareSession.
     env.setDrained(true);
     env.controller.notePeerDrained(peer);
     await vi.advanceTimersByTimeAsync(0);
     expect(env.prepareSession).toHaveBeenCalledTimes(1);
     expect(env.openLink).not.toHaveBeenCalled();
 
-    // A new request starts on old DL while prepareSession is in flight: must defer openLink until drained again.
     env.setDrained(false);
     releasePrepare();
     await vi.advanceTimersByTimeAsync(0);
@@ -119,12 +102,10 @@ describe('createLinkedShareUpgradeController', () => {
     const peer = providerShareHostPeer('share-1', 'host-a');
     const env = setup();
 
-    // Initial upgrade after 5s.
     env.controller.noteSocketReady(peer);
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
     expect(env.openLink).toHaveBeenCalledTimes(1);
 
-    // Rapid drop 10s after upgrade (<30s) -> flapLevel widens from 5s to 15s.
     await vi.advanceTimersByTimeAsync(10_000);
     env.setOnSession(false);
     env.setSessionAvailable(false);
@@ -133,11 +114,10 @@ describe('createLinkedShareUpgradeController', () => {
 
     env.controller.noteSocketReady(peer);
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
-    expect(env.openLink).toHaveBeenCalledTimes(1); // still waiting for 15s stability
+    expect(env.openLink).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[1] - LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
     expect(env.openLink).toHaveBeenCalledTimes(2);
 
-    // Sustained session (>=60s) -> drop resets flapLevel back to 5s.
     await vi.advanceTimersByTimeAsync(65_000);
     env.setOnSession(false);
     env.setSessionAvailable(false);
@@ -163,7 +143,6 @@ describe('createLinkedShareUpgradeController', () => {
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
     expect(env.prepareSession).toHaveBeenCalledTimes(1);
 
-    // Explicit user close arrives while prepareSession is awaiting.
     env.bumpCloseEpoch();
     env.controller.cancelPeer(peer);
     releasePrepare();
@@ -176,24 +155,20 @@ describe('createLinkedShareUpgradeController', () => {
     const peer = providerShareHostPeer('share-1', 'host-a');
     const env = setup();
 
-    // First background invoke starts hysteresis timer and returns false (never upgrades at 0ms).
     expect(env.controller.canUpgradeOnBackgroundInvoke(peer)).toBe(false);
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0] - 100);
     expect(env.controller.canUpgradeOnBackgroundInvoke(peer)).toBe(false);
 
-    // Once healthy >= 5s (and timer cleared by explicit test check via reset + manual ready), background invoke returns true once then paces.
     env.controller.reset();
     env.setEligible(true);
     env.controller.noteSocketReady(peer);
-    // Pause just before timer fires won't work; advance past 5s when openLink is deferred because drained was false during timer.
     env.setDrained(false);
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
     expect(env.openLink).not.toHaveBeenCalled();
     env.setDrained(true);
     expect(env.controller.canUpgradeOnBackgroundInvoke(peer)).toBe(true);
-    expect(env.controller.canUpgradeOnBackgroundInvoke(peer)).toBe(false); // paced
+    expect(env.controller.canUpgradeOnBackgroundInvoke(peer)).toBe(false);
 
-    // dispose permanently disables controller.
     env.controller.dispose();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(env.controller.canUpgradeOnBackgroundInvoke(peer)).toBe(false);
@@ -213,13 +188,10 @@ describe('createLinkedShareUpgradeController', () => {
     await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
     expect(env.prepareSession).toHaveBeenCalledTimes(1);
 
-    // Interleaving caught in review: socket drops and reconnects while the first prepareSession is still awaiting.
     env.controller.noteSocketClosed(peer);
     env.setSessionAvailable(false);
     env.controller.noteSocketReady(peer);
 
-    // Superseded first prepareSession settles (without a live session on the closed socket):
-    // finally must schedule the newer generation's check.
     prepares[0]!(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(env.openLink).not.toHaveBeenCalled();

@@ -1,14 +1,3 @@
-/**
- * 聊天输入框（Tiptap / ProseMirror）的 Vim 模式引擎与扩展。
- *
- * 设计要点：
- * - 以逻辑行（段落 + 段内 hardBreak）与内联单元（单字符 / 原子 chip 节点）为统一抽象，
- *   确保 w/b/e/$/^/0/d/y/c 等操作不会拆坏 MentionChip 等原子节点，且兼容多行 hardBreak。
- * - 默认处于 insert 模式；按 Esc 切到 normal 模式，再按一次 Esc 交回宿主原有行为
- *   （取消排队编辑 / 停止运行中的任务）。
- * - 插件状态保存在 ProseMirror PluginState 中，同步驱动块状光标 Decoration 与
- *   DOM `data-vim-mode` 属性，零 React 重渲染延迟。
- */
 import { Extension, type Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -34,9 +23,7 @@ interface ComposerVimPluginState {
   mode: ComposerVimMode;
   pendingOperator: ComposerVimOperator | null;
   pendingPrefix: 'g' | null;
-  /** 操作符之前的次数前缀（如 `2d3w` 中的 `2`，或纯运动 `2w` 中的 `2`）。 */
   operatorCountDigits: string;
-  /** 操作符之后的次数前缀（如 `2d3w` 中的 `3`），执行时与前置次数相乘。 */
   motionCountDigits: string;
 }
 
@@ -87,7 +74,6 @@ function writeYankBuffer(text: string, nodes: ProseMirrorNode[], linewise: boole
       void navigator.clipboard.writeText(text).catch(() => {});
     }
   } catch {
-    // Clipboard unavailable in restricted/test environments.
   }
 }
 
@@ -141,8 +127,6 @@ export function resetComposerVimToInsert(view: EditorView | null | undefined): v
   const meta: ComposerVimMeta = { type: 'reset-insert' };
   view.dispatch(view.state.tr.setMeta(composerVimPluginKey, meta));
 }
-
-// ── Logical line & inline unit model ─────────────────────────────────────────
 
 type UnitKind = 'space' | 'word' | 'cjk' | 'punct' | 'atom';
 
@@ -233,7 +217,6 @@ function extractLogicalLines(doc: ProseMirrorNode): LogicalLine[] {
         }
         return;
       }
-      // Inline atom node (MentionChipNode, PastedTextChipNode, ComposerQuoteNode, etc.)
       currentUnits.push({
         from: childPos,
         to: childPos + child.nodeSize,
@@ -275,7 +258,6 @@ function locateCursor(lines: LogicalLine[], pos: number): { lineIndex: number; u
       return { lineIndex: i, unitIndex: line.units.length };
     }
   }
-  // Fallback to closest line
   if (pos < lines[0].start) return { lineIndex: 0, unitIndex: 0 };
   const last = lines.length - 1;
   return { lineIndex: last, unitIndex: lines[last].units.length };
@@ -343,8 +325,6 @@ function stepWordForward(
   const startGroup = wordGroup(startRef.unit.kind, bigWord);
 
   if (forChangeWord && startGroup !== 'space') {
-    // Classic Vim `cw`: when on a word, stop at the end of the current word
-    // without eating trailing whitespace.
     while (
       i + 1 < flat.length &&
       flat[i + 1].lineIndex === startRef.lineIndex &&
@@ -432,17 +412,12 @@ function stepWordBackward(
   return i;
 }
 
-// ── Motion resolution ────────────────────────────────────────────────────────
-
 type MotionKey = 'h' | 'l' | 'j' | 'k' | 'w' | 'W' | 'b' | 'B' | 'e' | 'E' | '0' | '^' | '$' | 'gg' | 'G';
 
 interface MotionResult {
-  /** Target cursor pos for pure movement in Normal mode. */
   cursorPos: number;
-  /** Range for operator (d/y/c). */
   rangeFrom: number;
   rangeTo: number;
-  /** Linewise flag for operators (j/k/gg/G). */
   linewise?: { firstLine: number; lastLine: number };
 }
 
@@ -579,7 +554,6 @@ function resolveMotion(
         };
       }
       const targetRef = flat[idx];
-      // 单次 `dw` / `yw` 在行尾词上不拉起下一行；带次数（如 `2dw`）允许跨行删到目标词。
       if (operator && count === 1 && targetRef.lineIndex > lineIndex && anchorFrom < line.end) {
         return {
           cursorPos: targetRef.unit.from,
@@ -631,8 +605,6 @@ function resolveMotion(
     }
   }
 }
-
-// ── Linewise & text editing helpers ──────────────────────────────────────────
 
 function extractTextForRange(doc: ProseMirrorNode, from: number, to: number): string {
   return doc.textBetween(from, to, '\n', (node) => {
@@ -724,7 +696,6 @@ function applyLinewiseOperator(
   }
 
   if (operator === 'c') {
-    // Keep the line structure and clear its contents, then enter Insert mode.
     const tr = closeHistory(state.tr).delete(firstLine.start, lastLine.end);
     tr.setSelection(TextSelection.create(tr.doc, firstLine.start));
     tr.setMeta(composerVimPluginKey, {
@@ -735,12 +706,10 @@ function applyLinewiseOperator(
     return true;
   }
 
-  // Delete linewise (`dd`, `dj`, `dk`, `dgg`, `dG`)
   let deleteFrom = firstLine.start;
   let deleteTo = lastLine.end;
 
   if (firstIdx === 0 && lastIdx === lines.length - 1) {
-    // Deleting every line in the doc → empty single paragraph.
     const emptyParagraph = state.schema.nodes.paragraph?.create();
     const tr = emptyParagraph
       ? closeHistory(state.tr).replaceWith(0, state.doc.content.size, emptyParagraph)
@@ -755,16 +724,13 @@ function applyLinewiseOperator(
   }
 
   if (lastLine.breakAfterPos !== null) {
-    // Trailing hardBreak belongs to this line range.
     deleteTo = lastLine.breakAfterPos + 1;
   } else if (firstIdx > 0 && lines[firstIdx - 1].blockIndex === firstLine.blockIndex && lines[firstIdx - 1].breakAfterPos !== null) {
-    // Last logical line in a multi-line paragraph: remove preceding hardBreak too.
     deleteFrom = lines[firstIdx - 1].breakAfterPos!;
   } else if (
     firstLine.start === firstLine.blockContentStart &&
     lastLine.end === lastLine.blockContentEnd
   ) {
-    // Whole textblock(s) selected and other blocks remain: remove the block node(s).
     deleteFrom = firstLine.blockPos;
     deleteTo = lastLine.blockEndPos;
   }
@@ -831,21 +797,12 @@ function clampCursorAfterEdit(doc: ProseMirrorNode, pos: number, mode: ComposerV
   return lineNormalPos(lines[lineIndex], unitIndex);
 }
 
-// ── Main keydown dispatcher for ChatInput ────────────────────────────────────
-
 export interface ComposerVimKeyHandlerOptions {
   editor: Editor | null;
   onTriggerHints?: () => void;
-  /** 单行输入框或光标已在首/末行时按 j/k，交给宿主滚动主展示区。 */
   onBoundaryVerticalScroll?: (direction: 'up' | 'down') => void;
 }
 
-/**
- * 在 ChatInput `editorProps.handleKeyDown` 中调用（位于 palette / Tab 之后、
- * 原有 Esc 停止任务逻辑之前）。
- *
- * 返回 true 表示按键已被 Vim 模式消费，调用方应停止后续默认逻辑。
- */
 export function handleComposerVimKeyDown(
   view: EditorView,
   event: KeyboardEvent,
@@ -855,7 +812,6 @@ export function handleComposerVimKeyDown(
   if (!pluginState || !pluginState.enabled) return false;
   if (event.isComposing || event.keyCode === 229) return false;
 
-  // ── Insert mode: only Escape transitions to Normal mode ──
   if (pluginState.mode === 'insert') {
     if (
       event.key === 'Escape' &&
@@ -891,12 +847,6 @@ export function handleComposerVimKeyDown(
     return false;
   }
 
-  // ── Normal mode ──
-
-  // Escape in Normal mode:
-  // 1) If an operator/prefix/count is pending, clear it and consume Escape.
-  // 2) Otherwise return false so ChatInput's existing Escape behavior runs
-  //    (cancel queue edit / stop running agent task on the 2nd Escape).
   if (event.key === 'Escape') {
     if (hasPendingVimInput(pluginState)) {
       view.dispatch(
@@ -911,10 +861,8 @@ export function handleComposerVimKeyDown(
     return false;
   }
 
-  // Allow Enter (sending message) and modifier shortcuts (Cmd/Ctrl+C/V/A/K etc.)
   if (event.key === 'Enter' || event.key === 'Tab') return false;
 
-  // Ctrl+r = redo in Normal mode
   if (
     event.ctrlKey &&
     !event.metaKey &&
@@ -930,7 +878,6 @@ export function handleComposerVimKeyDown(
 
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
 
-  // Pure modifier keys
   if (['Shift', 'Meta', 'Control', 'Alt', 'CapsLock'].includes(event.key)) return false;
 
   const key = event.key;
@@ -947,7 +894,6 @@ export function handleComposerVimKeyDown(
     );
   };
 
-  // `f` in Normal mode triggers Vimium quick navigation (also handled by global capture)
   if (key === 'f' && !pendingPrefix) {
     clearPending();
     if (options.onTriggerHints) {
@@ -958,8 +904,6 @@ export function handleComposerVimKeyDown(
     return false;
   }
 
-  // Numeric count prefix (`1-9`, or `0` after digits already started).
-  // 操作符前后的次数分开累计（如 `2d3w` → 2 * 3 = 6），不直接拼成 `23`。
   const activeDigits = pendingOperator
     ? pluginState.motionCountDigits
     : pluginState.operatorCountDigits;
@@ -979,7 +923,6 @@ export function handleComposerVimKeyDown(
     }
   }
 
-  // Pending `g` prefix → `gg`
   if (pendingPrefix === 'g') {
     event.preventDefault();
     if (key === 'g') {
@@ -999,7 +942,6 @@ export function handleComposerVimKeyDown(
     return true;
   }
 
-  // Start `g` prefix
   if (key === 'g') {
     view.dispatch(
       view.state.tr.setMeta(composerVimPluginKey, {
@@ -1011,7 +953,6 @@ export function handleComposerVimKeyDown(
     return true;
   }
 
-  // Doubled operator: `dd`, `yy`, `cc`
   if (pendingOperator && key === pendingOperator) {
     event.preventDefault();
     const lines = extractLogicalLines(view.state.doc);
@@ -1020,7 +961,6 @@ export function handleComposerVimKeyDown(
     return true;
   }
 
-  // Motions (standalone or completing pending operator)
   const motionMap: Record<string, MotionKey> = {
     h: 'h',
     ArrowLeft: 'h',
@@ -1045,7 +985,6 @@ export function handleComposerVimKeyDown(
   const mappedMotion = motionMap[key];
   if (mappedMotion) {
     event.preventDefault();
-    // 纯 j/k（非操作符组合）在单行或已达首/末行边界时，滚动主窗口展示区。
     if (!pendingOperator && (key === 'j' || key === 'k') && options.onBoundaryVerticalScroll) {
       const currentLines = extractLogicalLines(view.state.doc);
       const { lineIndex: curLineIdx } = locateCursor(currentLines, view.state.selection.head);
@@ -1074,7 +1013,6 @@ export function handleComposerVimKeyDown(
     return true;
   }
 
-  // Operators (`d`, `y`, `c`)
   if (!pendingOperator && (key === 'd' || key === 'y' || key === 'c')) {
     view.dispatch(
       view.state.tr.setMeta(composerVimPluginKey, {
@@ -1086,14 +1024,12 @@ export function handleComposerVimKeyDown(
     return true;
   }
 
-  // If another key arrives while an operator is pending, cancel operator cleanly
   if (pendingOperator) {
     event.preventDefault();
     clearPending();
     return true;
   }
 
-  // Single-key Normal commands (shorthands, mode entry, edit, undo, paste)
   const lines = extractLogicalLines(view.state.doc);
   const curPos = view.state.selection.head;
   const { lineIndex, unitIndex: rawUnitIdx } = locateCursor(lines, curPos);
@@ -1221,8 +1157,6 @@ export function handleComposerVimKeyDown(
       return true;
     }
     default: {
-      // Block unmodified printable characters in Normal mode so stray keys
-      // never mutate the composer while navigating.
       if (key.length === 1) {
         event.preventDefault();
         clearPending();
@@ -1320,8 +1254,6 @@ function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void 
   view.dispatch(tr.scrollIntoView());
 }
 
-// ── Block cursor decoration for Normal mode ──────────────────────────────────
-
 function createEolCursorWidget(): HTMLElement {
   const span = document.createElement('span');
   span.className = 'vim-normal-cursor-eol';
@@ -1358,8 +1290,6 @@ function buildNormalCursorDecorations(
     Decoration.inline(unit.from, unit.to, { class: 'vim-normal-cursor' }),
   ]);
 }
-
-// ── Tiptap Extension ─────────────────────────────────────────────────────────
 
 export interface ComposerVimExtensionOptions {
   enabled: boolean;

@@ -1,11 +1,3 @@
-/**
- * subagentModelMap.test.ts
- * ---------------------------------------------------------------------------
- * 锁住 buildSubagentModelMap:从子消息(带 parentToolUseId + model)反查出
- * 「父 Agent 工具调用 toolUseId → 子代理模型」映射,供 AgentTaskCard 渲染
- * subagent-model-chip(历史重载兜底来源)。纯函数,node env。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { buildSubagentModelMap } from '../components/chat/MessageStream';
@@ -38,8 +30,6 @@ describe('buildSubagentModelMap', () => {
   });
 
   it('picks up text-only subagent assistant children (history-reload coverage)', () => {
-    // 纯文本子代理(不调工具)的子消息是 assistant,模型只在其 agentMeta;历史
-    // mapServerMessages 已把 model/parentToolUseId 投影上来,map 须照样命中。
     const msgs: ChatMessage[] = [
       {
         clientId: 'asst-child',

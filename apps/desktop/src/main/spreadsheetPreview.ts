@@ -1,17 +1,3 @@
-/**
- * spreadsheetPreview — main-process read-only `.xlsx` preview reader.
- *
- * Security & resource isolation:
- *   - Reuses `readFileBytesForPreview` (trusted-sender gated in bootstrap-electron,
- *     lexical + realpath allowlist, O_NOFOLLOW + dev/ino fd identity check, regular-file
- *     check, 30 MiB hard byte cap).
- *   - Runs ZIP-bomb inspection (`jszip`) and workbook parsing (`exceljs`) inside a
- *     memory-bounded `node:worker_threads` worker with a 15s hard timeout, matching
- *     `packages/lizi-mcps/src/cindy-docs/read_sheet.ts`.
- *   - Zero new npm dependencies: `jszip` and `exceljs` are already packaged runtime
- *     dependencies (`READ_SHEET_RUNTIME_PACKAGES` in `forge.config.ts`).
- */
-
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 
@@ -318,7 +304,6 @@ export async function parseXlsxBufferInWorker(
   const run = async (): Promise<SpreadsheetPreviewData> => {
     const taskId = ++nextTaskId;
     const timeoutMs = options.timeoutMs ?? XLSX_READ_TIMEOUT_MS;
-    // Copy into a dedicated ArrayBuffer before transferring to the worker.
     const owned = new Uint8Array(bytes.byteLength);
     owned.set(bytes);
 

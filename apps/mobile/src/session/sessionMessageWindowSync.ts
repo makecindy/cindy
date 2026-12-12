@@ -16,8 +16,6 @@ export function isSessionReadingTailFresh(input: {
   const { snapshot, cacheRestoring, historyRead, subscriptionIdentity, detailGeneration } = input;
   if (cacheRestoring) return false;
   if (snapshot.ready) return !snapshot.stale;
-  // Without a ready outline, cache can position the list but cannot settle
-  // entry validation. A raw read must belong to this connection and this visit.
   return historyRead?.source === 'raw' && historyRead.synced
     && historyRead.key === subscriptionIdentity && historyRead.detailGeneration === detailGeneration;
 }
@@ -32,7 +30,6 @@ interface SessionMessageWindowSync {
   isWindowSynced(session: RemoteSession): boolean;
   commitMessages?(page: MessagePageRetryResult): void;
   commit(session: RemoteSession, page: MessagePageRetryResult | null): void;
-  /** 历史读取独立确认成功；generation 为启动时快照，ref 为当前访问代次。 */
   historyConfirmation?: {
     key: string;
     detailGeneration: number;
@@ -43,12 +40,6 @@ interface SessionMessageWindowSync {
   };
 }
 
-/**
- * History owns its read/commit independently of pending-interaction and input
- * snapshots. A failed projection must not discard a fetched page or prevent a
- * reopened task from checking its history. Full sync/dispatch readiness is
- * still decided by the caller after all resources succeed.
- */
 export async function syncSessionMessageWindow(input: SessionMessageWindowSync): Promise<void> {
   const markHistorySynced = () => {
     const confirmation = input.historyConfirmation;

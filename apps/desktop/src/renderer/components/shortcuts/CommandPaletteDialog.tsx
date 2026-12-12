@@ -87,23 +87,19 @@ interface PaletteEntry {
   section: 'projects' | 'tasks' | 'commands';
   label: string;
   subtitle?: string;
-  /** 只展示、不参与搜索的补充信息（如活动时间） */
   meta?: string;
   keywords?: string;
   icon: LucideIcon;
   shortcutId?: AppShortcutId;
-  /** 项目条目：Tab / → 进入项目查看它的任务 */
   projectKey?: string;
   run: () => void;
 }
 
-/** 进入的项目；label 在项目数据刷新时仍用于标签与输入框提示。 */
 interface PaletteProjectScope {
   projectKey: string;
   label: string;
 }
 
-/** 单个任务与项目最多列出的条数：面板只是跳转入口，完整列表在侧边栏。 */
 const MAX_LISTED_ENTRIES = 50;
 
 function directoryLeaf(workingDir?: string | null): string {
@@ -119,10 +115,6 @@ function matchesQuery(entry: PaletteEntry, terms: string[], shortcutText: string
   return terms.every((term) => haystack.includes(term));
 }
 
-/**
- * 项目名以搜索词开头的排最前，名字包含的其次，只命中路径或设备名的最后；同档内保持最近活动顺序。
- * 例：搜 "work" 时 work-docs 要排在路径里带 worktree 的项目前面。
- */
 function projectMatchRank(entry: PaletteEntry, terms: string[]): number {
   const name = entry.label.toLowerCase();
   if (!terms.every((term) => name.includes(term))) return 2;
@@ -133,14 +125,11 @@ function sessionActivityTime(session: Session): number {
   return Date.parse(session.updatedAt ?? '') || 0;
 }
 
-/** 搜索词命中的高亮与侧边栏搜索结果同款（search-match Token）。 */
 const MATCH_MARK_CLASS = 'rounded-[2px] bg-search-match-bg text-search-match-fg font-semibold';
 
-/** 标题里每个搜索词出现的字符下标（升序），交给 highlightSegments 渲染。 */
 function termMatchIndices(text: string, terms: readonly string[]): number[] {
   if (terms.length === 0) return [];
   const lower = text.toLowerCase();
-  // 个别字符转小写后长度会变，下标对不上时宁可不高亮。
   if (lower.length !== text.length) return [];
   const marked = new Set<number>();
   for (const term of terms) {
@@ -183,7 +172,6 @@ function CommandPaletteContent({
   const [query, setQuery] = useState(mode === 'commands' ? '>' : '');
   const [activeIndex, setActiveIndex] = useState(0);
   const [projectScope, setProjectScope] = useState<PaletteProjectScope | null>(null);
-  /** 进入项目前的搜索词；退出项目时恢复，并重新选中刚才那个项目。 */
   const scopeOriginRef = useRef<{ query: string; projectKey: string } | null>(null);
   const restoreProjectKeyRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -208,12 +196,10 @@ function CommandPaletteContent({
       const combo = getAppShortcutCombos(id)[0];
       return combo ? formatAppShortcutCombo(combo, platform) : '';
     },
-    // shortcutVersion triggers refresh when bindings change
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [linuxX11, platform, shortcutVersion],
   );
 
-  // 进入项目后只搜这个项目的任务，前缀不再生效；否则 > 只搜命令，@ 只搜项目。
   const commandsOnly = !projectScope && (mode === 'commands' || query.trimStart().startsWith('>'));
   const projectsOnly = !projectScope && !commandsOnly && query.trimStart().startsWith('@');
   const normalizedQuery = (
@@ -622,8 +608,6 @@ function CommandPaletteContent({
     return [...merged.values()].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
   }, [localSessions, remoteSessions]);
 
-  // 项目分组与侧边栏同一套规则（别名、worktree、远程设备），面板里的项目名才和侧边栏一致；
-  // 最近用过、暂时没有任务的本机项目侧边栏也会列出，面板同样要能搜到。
   const { aliases: projectAliases } = useProjectAliases();
   const { entries: recentWorkdirs } = useRecentWorkdirs();
   const persistentLocalProjects = useMemo(
@@ -689,7 +673,6 @@ function CommandPaletteContent({
         id: `task:${session.id}`,
         section: 'tasks',
         label: title,
-        // 进入项目后每行都属于同一个项目，不再重复项目名。
         subtitle: projectScope
           ? undefined
           : project?.label || directoryLeaf(session.projectDir ?? session.workingDir) || undefined,
@@ -699,8 +682,6 @@ function CommandPaletteContent({
         run: () => {
           void resolveSessionRoute(session.id, session).then((route) => {
             navigate(route);
-            // 侧边栏跟着切过去：展开任务所在项目，任务行成为当前任务后自己滚进视野。
-            // 收件箱视图没有项目这一层，任务行同样会自己定位。
             if (project && taskListMode !== 'inbox') {
               requestProjectFocus(project.projectKey, { sessionId: session.id });
             }
@@ -730,7 +711,6 @@ function CommandPaletteContent({
         .map(({ entry }) => entry);
     if (projectScope) return matchTasks().slice(0, MAX_LISTED_ENTRIES);
     if (projectsOnly) return matchProjects().slice(0, MAX_LISTED_ENTRIES);
-    // 没输入时不列项目：空面板最常用的是跳回最近的任务。
     const matchedProjects = commandsOnly || queryTerms.length === 0 ? [] : matchProjects().slice(0, 3);
     const matchedTasks = commandsOnly ? [] : matchTasks().slice(0, queryTerms.length > 0 ? 12 : 6);
     const matchedCommands = commandEntries
@@ -748,11 +728,9 @@ function CommandPaletteContent({
     taskEntries,
   ]);
 
-  // 只在搜索词或范围变化时复位选中项；任务数据实时刷新不应打断当前选中项，所以列表经 ref 读取。
   const filteredItemsRef = useRef(filteredItems);
   filteredItemsRef.current = filteredItems;
   useEffect(() => {
-    // 退出项目时停回刚才那个项目，其余情况（改搜索词、切换范围）回到第一项。
     const restoreKey = restoreProjectKeyRef.current;
     restoreProjectKeyRef.current = null;
     const restoredIndex = restoreKey
@@ -797,14 +775,12 @@ function CommandPaletteContent({
   const executeEntry = useCallback(
     (entry: PaletteEntry | undefined) => {
       if (!entry) return;
-      // 收件箱视图没有项目分组，侧边栏无处可定位：回车改为在面板里进入项目，不改动用户的视图选择。
       if (entry.projectKey && taskListMode === 'inbox') {
         enterProject(entry);
         return;
       }
       restoreFocusRef.current = false;
       onClose();
-      // Run on next frame so the dialog unmounts before commands like focus-composer / rename run.
       requestAnimationFrame(() => {
         entry.run();
       });
@@ -876,7 +852,6 @@ function CommandPaletteContent({
             <SearchInput
               surface="panel"
               inputRef={inputRef}
-              // 进入项目后，项目名以 chip 的形式排在输入框里（与侧边栏搜索锁定项目的 chip 同款）。
               leadingAccessory={
                 projectScope ? (
                   <span className="flex min-w-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] py-0.5 pl-2 pr-0.5 text-12 font-medium text-[var(--cmd-palette-item-text)]">
@@ -885,7 +860,6 @@ function CommandPaletteContent({
                     <Tip text={t('shortcuts.palette.exitProject', { project: projectScope.label })}>
                       <button
                         type="button"
-                        // 键盘用 ⌫ / ← / ⇧Tab 退出，这个按钮只给鼠标用，不进 Tab 顺序。
                         tabIndex={-1}
                         aria-label={t('shortcuts.palette.exitProject', { project: projectScope.label })}
                         onClick={exitProject}
@@ -909,7 +883,6 @@ function CommandPaletteContent({
                   !!input &&
                   input.selectionStart === input.value.length &&
                   input.selectionEnd === input.value.length;
-                // Tab / 光标在末尾时的 → 进入选中的项目；其余时候 Tab 照常移动焦点，→ 照常移动光标。
                 if (
                   activeEntry?.projectKey &&
                   !hasModifier &&
@@ -919,7 +892,6 @@ function CommandPaletteContent({
                   enterProject(activeEntry);
                   return;
                 }
-                // ⇧Tab 与 Tab 对称：在项目内时退出项目（不论有没有输入）。
                 if (
                   projectScope &&
                   event.key === 'Tab' &&
@@ -929,12 +901,10 @@ function CommandPaletteContent({
                   !event.metaKey
                 ) {
                   event.preventDefault();
-                  // 输入框是面板里第一个可聚焦元素，不拦住的话弹窗的焦点循环会把 ⇧Tab 送到最后的「关闭」按钮。
                   event.stopPropagation();
                   exitProject();
                   return;
                 }
-                // 项目内搜索词为空时，⌫ / ← 退出项目。
                 if (
                   projectScope &&
                   query === '' &&
@@ -1000,8 +970,6 @@ function CommandPaletteContent({
                         onFocus={() => setActiveIndex(index)}
                         onKeyDown={(event) => {
                           if (event.nativeEvent.isComposing) return;
-                          // 焦点在结果行上时，进入 / 退出项目的按键与输入框一致：项目行的 Tab / → 进入；
-                          // 项目内搜索词为空时 ⌫ / ← 返回。
                           const plainKey = !(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
                           if (plainKey && item.projectKey && (event.key === 'Tab' || event.key === 'ArrowRight')) {
                             event.preventDefault();
@@ -1054,7 +1022,6 @@ function CommandPaletteContent({
                           )}
                         </span>
                         {isSelected && item.projectKey && (
-                          // 选中的项目行直接提示怎么进入；底栏有同样的说明，读屏不重复读。
                           <span
                             aria-hidden
                             className="inline-flex shrink-0 items-center gap-1 text-11 text-[var(--cmd-palette-item-meta)]"
@@ -1066,7 +1033,6 @@ function CommandPaletteContent({
                         {shortcutText && <Kbd className="shrink-0">{shortcutText}</Kbd>}
                       </button>
                       {item.projectKey && (
-                        // 鼠标进入项目的入口；键盘用 Tab / →，所以不进 Tab 顺序。
                         <Button
                           type="button"
                           variant="secondary"

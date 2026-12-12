@@ -1,12 +1,3 @@
-/**
- * DeviceIconEditorSheet —— 移动端设备图标编辑器（一期：本地化，按账号持久化）。
- * ---------------------------------------------------------------------------
- * 能力与桌面 DeviceIconEditorDialog 对齐：
- *   1. 恢复默认（自动硬件形态识别 / 官方云主机 Cindy / OS 平台标志）；
- *   2. 39 套精选预设图标网格（硬件形态 / Linux 发行版 / 系统标志 / 场景角色）；
- *   3. 从相册选图，端侧裁切缩放为 48×48 PNG 缩略图。
- */
-
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Reanimated, { cubicBezier, Easing, withTiming } from 'react-native-reanimated';
@@ -43,7 +34,6 @@ export interface MobileDeviceIconEditorTarget {
   app?: string | null;
 }
 
-/** 网格每列的最小宽度:44pt 触控格 + 两侧呼吸;列数随面板宽度取整,格子均分整行。 */
 const GRID_MIN_COLUMN_WIDTH = 52;
 const GRID_DEFAULT_COLUMNS = 7;
 const GRID_MIN_COLUMNS = 5;
@@ -53,7 +43,6 @@ const heroEnterEasing = Easing.bezier(...motionEasing.out);
 const heroExitEasing = Easing.bezier(...motionEasing.in);
 const SELECTION_EASING = cubicBezier(...motionEasing.out);
 
-// 预览大图换图标:旧图标原地淡出略缩,新图标由略小处落定,两者交叠成一次交叉淡化。
 function heroEnter() {
   'worklet';
   const config = { duration: motionDuration.base, easing: heroEnterEasing };
@@ -198,7 +187,6 @@ export function DeviceIconEditorSheet({
         try {
           new File(saved.uri).delete();
         } catch {
-          // Best-effort temp cleanup.
         }
         const dataUrl = saved.base64 ? `data:image/png;base64,${saved.base64}` : '';
         if (!isDeviceCustomImage(dataUrl)) {
@@ -323,7 +311,6 @@ export function DeviceIconEditorSheet({
                   ]}
                   testID={`deviceIconEditor.choice.${iconChoiceKey(value)}`}
                 >
-                  {/* 选中底:常驻挂载,选中时缩放淡入;切换选中时旧格淡出、新格落定。 */}
                   <Reanimated.View
                     pointerEvents="none"
                     style={[

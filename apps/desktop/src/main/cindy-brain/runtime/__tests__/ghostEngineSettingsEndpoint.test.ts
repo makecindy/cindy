@@ -3,16 +3,6 @@ import type { GhostHarnessDecl } from '@cindy/plugin-protocol';
 
 import { handleGhostEngineSettingsRequest } from '../ghostEngineSettingsEndpoint.js';
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：handleGhostEngineSettingsRequest（cindy-ghost:// 的 POST /harnesses/open-settings）的
- *   状态码、是否真的打开了设置页、以及用户的那一次点击有没有被用掉。
- * - Bug／规则依据：plugin-security-and-authoring.md「插件页面打开自己引擎的供应商设置」（只认本插件声明的引擎、
- *   必须紧跟宿主看到的点击、只导航）；§3（自主能力按声明守门）。
- * - 现有覆盖缺口：新端点；/harnesses 的测试不涉及用户手势，也没有「打开界面」这一类结果。
- * - 最小失败输入：没有点击就调用；点名别的插件或内置供应商的 id；格式错误的请求把点击白白用掉。
- * - tier：unit（依赖全部注入）。实测耗时：< 1s。
- */
 const declared: readonly GhostHarnessDecl[] = [{ id: 'agy', name: 'Antigravity', protocol: 'acp', entry: 'agy-acp.js' }];
 
 function setup(options: { harnesses?: readonly GhostHarnessDecl[] | undefined | null; gesture?: boolean; window?: boolean;
@@ -37,7 +27,6 @@ describe('handleGhostEngineSettingsRequest', () => {
     const { call, open } = setup();
     expect(await call('POST', '{"id":"agy"}')).toBe(200);
     expect(open).toHaveBeenCalledExactlyOnceWith('agy');
-    // The same click cannot open it again: a page cannot keep pulling the user back to the settings.
     expect(await call('POST', '{"id":"agy"}')).toBe(403);
     expect(open).toHaveBeenCalledOnce();
   });
@@ -48,8 +37,6 @@ describe('handleGhostEngineSettingsRequest', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  // Another plugin's engine or a built-in provider is never the page's to choose; a malformed request
-  // must not use up the click the user made for a valid one.
   it.each([
     ['an engine the plugin does not declare', '{"id":"codex"}', 403],
     ['an engine key of another plugin', '{"id":"other-plugin:agy"}', 403],
@@ -81,7 +68,6 @@ describe('handleGhostEngineSettingsRequest', () => {
     expect(await call('POST', '{"id":"agy"}')).toBe(503);
   });
 
-  // 纯宿主路由 Harness 不进入「模型供应商」，POST /harnesses/open-settings 返回 403 且不消耗用户点击手势。tier: unit。
   it('refuses a pure host-routed harness declaration without consuming the user click', async () => {
     const { call, consumeUserGesture, open } = setup({
       harnesses: [{

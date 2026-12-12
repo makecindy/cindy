@@ -1,13 +1,3 @@
-/**
- * main/im/shared/botImConnectionStore.ts
- * ---------------------------------------------------------------------------
- * 伙伴自有 IM 机器人连接的记录(不含凭证)。
- *
- * 一条记录 = 一位伙伴在某个平台上的一个机器人(渠道 + 连接 id)。凭证(Telegram token /
- * 飞书 app secret 等)不在这里: 传输层按 `secretKeyPrefixFor(id)` 的前缀写进本机安全存储,
- * 多份实例各管各的键。记录是账号级 JSON override 文件(与 im-default-settings 同模式)。
- */
-
 import { randomBytes } from 'node:crypto';
 
 import { normalizeDiscordChannelAccess } from '@cindy/im';
@@ -35,7 +25,6 @@ export function isBotImChannel(value: unknown): value is BotImChannel {
 
 interface BotImConnectionDocument {
   connections: Record<string, Omit<BotImConnectionRecord, 'id'>>;
-  /** Host-local recovery generations; not part of BotImConnectionRecord or any remote projection. */
   discordFinalTextGrants?: DiscordFinalTextGrants;
 }
 
@@ -45,7 +34,6 @@ export function isBotImConnectionId(value: unknown): value is string {
   return typeof value === 'string' && ID_PATTERN.test(value);
 }
 
-/** 凭证键名前缀: 满足 ownerScopedStorage 的 `[A-Za-z0-9_-]` 约束。 */
 export function secretKeyPrefixFor(id: string): string {
   return `bot-im-${id}-`;
 }
@@ -93,7 +81,6 @@ function normalizeRecord(id: string, raw: unknown): Omit<BotImConnectionRecord, 
   };
 }
 
-/** Presentation state only: malformed cutoffs cannot hide a row. */
 function normalizeArchivedTaskRows(raw: unknown): Record<string, number> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const rows = Object.fromEntries(Object.entries(raw).filter(([id, at]) =>
@@ -131,7 +118,6 @@ function sameArchiveActivity(left: BotImTaskArchiveActivity | undefined, right: 
   return left?.messageId === right?.messageId && left?.generation === right?.generation;
 }
 
-/** 只认 chatId → 'always'; 'mention' 是缺省, 不落盘。未知值整条丢弃。 */
 function normalizeGroupActivation(raw: unknown): Record<string, 'always'> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: Record<string, 'always'> = {};
@@ -141,7 +127,6 @@ function normalizeGroupActivation(raw: unknown): Record<string, 'always'> | unde
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** 只认 Discord 连接上合法的 guild / channel id；空白名单不落盘（缺省就是不开放）。 */
 export function normalizeDiscordAccess(raw: unknown): BotImDiscordChannelAccess | undefined {
   const access = normalizeDiscordChannelAccess(raw);
   return access.channels.length > 0 || (access.guilds?.length ?? 0) > 0 ? access : undefined;
@@ -169,7 +154,6 @@ function connectionGrantValue(connections: BotImConnectionDocument['connections'
   const [id, target] = key.split(':');
   const record = connections[id];
   if (!record || record.channel !== 'discord') return discordGrantHash('missing');
-  // botContextId is hydrated after READY; the transport/credential generation owns the actual Discord identity.
   const binding = discordGrantHash(JSON.stringify([id, record.botId, record.channel, record.createdAt]));
   return discordGrantValue(record.discordChannelAccess ?? { channels: [] }, target, binding);
 }
@@ -243,7 +227,6 @@ export function authorizedIMessageRoute(record: Pick<BotImConnectionRecord, 'iMe
   return route?.authorization === authorization ? route : undefined;
 }
 
-/** A deleted recipient stops receiving on shared transports. Their source connections stay intact. */
 export async function removeDelegatedIMessageGroups(botId: string): Promise<void> {
   if (!listBotImConnections().some(row => Object.values(row.iMessageGroupRoutes ?? {}).some(route => route.botId === botId))) return;
   await file.updateAtomic(({ value }) => {
@@ -256,7 +239,6 @@ export async function removeDelegatedIMessageGroups(botId: string): Promise<void
   }, { preserveDefaults: true });
 }
 
-/** Compare and switch a single group inside the same atomic write as its reply policy. */
 export async function claimIMessageGroup(id: string, chat: string, botId: string, revision: string,
   mode: 'mention' | 'always', authorization: string, assertCurrent: () => void, detachPrevious: () => void): Promise<void> {
   await file.updateAtomic(current => {
@@ -294,8 +276,6 @@ export async function updateBotImConnectionRecord(
   return next;
 }
 
-// Reserve most of the 256 KiB connection file for bindings/group preferences.
-// This is an owner-wide budget, so adding connections cannot multiply it.
 const MAX_ARCHIVED_TASK_ROWS = 512;
 const MAX_ARCHIVED_TASK_BYTES = 64 * 1024;
 
@@ -316,7 +296,6 @@ export interface BotImTaskArchiveCleanup {
   cutoffs: Readonly<Record<string, number>>;
 }
 
-/** Archive a row in one connection, without touching its session or route link. */
 export async function archiveBotImTaskRow(
   expected: BotImConnectionRecord,
   sessionId: string,
@@ -331,7 +310,6 @@ export async function archiveBotImTaskRow(
     if (!existing || existing.botId !== expected.botId || existing.channel !== expected.channel || existing.botContextId !== expected.botContextId) return current.value;
     if (activity && (archivedCutoff(existing, sessionId) !== archivedCutoff(expected, sessionId)
       || !sameArchiveActivity(archivedActivity(existing, sessionId), archivedActivity(expected, sessionId)))) {
-      // A newer archive already won while this request was reading activity.
       next = { id: expected.id, ...existing };
       return current.value;
     }
@@ -342,7 +320,6 @@ export async function archiveBotImTaskRow(
       const archivedTaskRows = { ...source.archivedTaskRows };
       const archivedTaskActivity = { ...source.archivedTaskActivity };
       for (const [id, observedCutoff] of Object.entries(cutoffs)) {
-        // A newer archive made while activity was being read must survive.
         if (archivedCutoff(source, id) === observedCutoff
           && sameArchiveActivity(archivedActivity(source, id), archivedActivity(connection, id))) {
           delete archivedTaskRows[id];
@@ -373,7 +350,6 @@ export async function archiveBotImTaskRow(
   return next;
 }
 
-/** 单个群的参与模式(always 写入, mention 回缺省并从表中清除)。 */
 export async function setBotImConnectionGroupActivation(
   id: string,
   chatId: string,
@@ -397,7 +373,6 @@ export async function setBotImConnectionGroupActivation(
   return document.connections[id] ? { id, ...document.connections[id] } : null;
 }
 
-/** Discord 连接的服务器频道白名单（整份替换；非 Discord 连接 / 不存在返回 null）。 */
 export async function setBotImConnectionDiscordChannelAccess(
   id: string,
   access: unknown,

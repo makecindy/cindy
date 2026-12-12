@@ -45,7 +45,6 @@
   font-size: var(--text-12);
   line-height: 1.4;
 }
-/* Button owns colors, states, radii and typography; the viewer sizes its toolbar. */
 .remote-viewer-toolbar > .remote-viewer-action {
   width: var(--space-9);
   height: var(--space-9);
@@ -80,7 +79,6 @@
   display: none;
   pointer-events: none;
 }
-/* Match the Mobile ambient backdrop's blur, overscan and translucency. */
 .remote-viewer-content #bg-canvas {
   position: absolute;
   inset: 0;
@@ -173,7 +171,6 @@
     display: none;
   }
 }
-/* Each anchored panel has one job. Radix owns focus, dismissal and collision handling. */
 .remote-viewer-popover {
   width: 360px;
   max-width: calc(100vw - 24px);
@@ -250,12 +247,10 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, var(--space-40));
   align-items: center;
 }
-/* Ratio and size labels carry more than one word; give them the row's width. */
 .remote-viewer-field-wide {
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: var(--space-3);
 }
-/* Hints and errors sit below the label/control row and use its full width. */
 .remote-viewer-field > :nth-child(n + 3) {
   grid-column: 1 / -1;
 }
@@ -279,14 +274,10 @@
   inset: 0 0 auto;
   transition: transform 150ms ease-out;
   transform: translateY(calc(-100% + 8px));
-  /* Controls stay below the macOS menu bar and titlebar that slide in with the
-     reveal; the band keeps the toolbar background once macOS slides them away. */
   padding-top: var(--remote-viewer-system-inset, 0px);
   min-height: calc(52px + var(--remote-viewer-system-inset, 0px));
-  /* Drag regions never receive pointer events; fullscreen has no window to drag. */
   -webkit-app-region: no-drag;
 }
-/* Wide toolbars keep their fixed 60px control row; wrapped narrow ones stay auto. */
 @media (min-width: 621px) {
   .remote-viewer-fullscreen .remote-viewer-toolbar {
     height: calc(60px + var(--remote-viewer-system-inset, 0px));
@@ -304,8 +295,6 @@
   }
 }
 
-/* Each group is one borderless track (same recipe as SegmentedControl); the
-   tools inside stay flat, so the toolbar never nests a frame inside a frame. */
 .remote-viewer-toolgroup,
 .remote-viewer-zoom-group,
 .remote-viewer-panels {
@@ -318,8 +307,6 @@
   background: var(--segmented-track);
   -webkit-app-region: no-drag;
 }
-/* Toolbar tools and popover/feedback close buttons (the popover is portaled
-   outside the window root). .cindy-button outranks Button's own utilities. */
 .cindy-button.remote-viewer-tool {
   width: var(--space-8);
   height: var(--space-8);
@@ -330,7 +317,6 @@
 .cindy-button.remote-viewer-tool[aria-pressed='true'] {
   color: var(--text-primary);
 }
-/* Like a selected segment, a pressed tool keeps its face on hover and press. */
 .cindy-button.remote-viewer-tool[aria-pressed='true'],
 .cindy-button.remote-viewer-tool[aria-pressed='true']:enabled:is(:hover, :active) {
   --button-face-bg: var(--segmented-selected-bg);
@@ -340,6 +326,5 @@
   width: 1px;
   height: var(--space-4);
   margin-inline: var(--space-0_5);
-  /* --border-default nearly matches the Light track; derive from the tool ink instead. */
   background: color-mix(in srgb, var(--segmented-option-fg) 35%, transparent);
 }

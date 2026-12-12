@@ -83,8 +83,6 @@ test('automatic release dialog does not fetch or write read markers on cloud', {
   const code = transformCloudUpdateSource(fs.readFileSync(path.join(source, targets[2]), 'utf8'), targets[2]);
   const start = code.indexOf('  useEffect(() => {\n    if (');
   assert.ok(start >= 0);
-  // Execute the real effect prefix: an accidental removal or inversion of the
-  // guard would attempt to read localStorage, which is intentionally absent.
   const body = code.slice(start + '  useEffect(() => {'.length, code.indexOf('    let cancelled = false;', start));
   const compiled = require('esbuild').transformSync('(function() {' + body + '})()', { loader: 'ts' }).code;
   vm.runInNewContext(compiled, { window: { electronAPI: { cloudUpdatesManaged: true } } });
@@ -101,8 +99,6 @@ function workspacePackages(root) {
   return packages;
 }
 
-// Bundle the actual catalog and every sidecar. Only replace Vite's glob loader;
-// ranking, visibility, translations and deep-link resolution are production code.
 async function searchCatalog(cloud) {
   const require = createRequire(path.join(source, 'package.json'));
   const renderer = path.join(source, 'apps/desktop/src/renderer');
@@ -113,10 +109,8 @@ async function searchCatalog(cloud) {
   const bundle = await require('esbuild').build({
     entryPoints: [catalog], bundle: true, write: false, platform: 'node', format: 'cjs',
     alias: { '@': renderer },
-    // As the cloud build defines it (stage-cloud-overlays.mjs); sidecars may read the region.
     define: { 'import.meta.env.VITE_CINDY_AUTH_REGION': '"cn"' },
     plugins: [{ name: 'real-cloud-search-fixture', setup(build) {
-      // Workspace packages resolve through their own exports, as the app build does.
       build.onResolve({ filter: /^@cindy\// }, ({ path: specifier }) => {
         const [scope, name, ...rest] = specifier.split('/');
         const pkg = workspacePackages(source).get(`${scope}/${name}`);

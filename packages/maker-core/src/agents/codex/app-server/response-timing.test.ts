@@ -1,10 +1,3 @@
-// Codex's response timing trace line, the RUST_LOG filter that turns it on, and keeping that
-// filter out of the commands Codex runs. Unit tier through the module's public functions.
-// - Parse: the line format is undocumented and its fields are null in some Codex releases
-//   (openai/codex#56481); a misread line must fall back to the client's own measurement.
-// - Command environment: Codex passes its environment to the commands it runs (verified with
-//   0.166.0: `echo $RUST_LOG` printed the filter). Replacing the user's exclusion list would
-//   expose variables they keep from commands, so it is extended, never replaced unread.
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -16,7 +9,6 @@ import {
 const ESC = '\u001b';
 const field = (name: string, value: string): string => `${ESC}[3m${name}${ESC}[0m${ESC}[2m=${ESC}[0m${value}`;
 
-/** A trace line as Codex 0.166.0 writes it (colours included), ids replaced. */
 function timingLine(metrics: Record<string, unknown>, warmup = false): string {
   const payload = JSON.stringify({ type: 'responsesapi.websocket_timing', timing_metrics: metrics });
   return [
@@ -75,7 +67,6 @@ describe('parseCodexResponseTiming', () => {
 
 describe('withResponseTimingLogFilter', () => {
   it('keeps what Codex already writes and adds only the timing target', () => {
-    // Codex writes nothing below error to stderr by default.
     expect(withResponseTimingLogFilter(undefined)).toBe('error,codex_api::responses_websocket_timing=trace');
     expect(withResponseTimingLogFilter('codex_core=debug')).toBe('codex_core=debug,codex_api::responses_websocket_timing=trace');
   });

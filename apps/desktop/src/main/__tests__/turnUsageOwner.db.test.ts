@@ -29,7 +29,6 @@ const noop = () => {};
 const logger = { trace: noop, debug: noop, info: noop, warn: noop, error: noop, fatal: noop, child: () => logger };
 
 async function databases() {
-  // These are dedicated temporary profiles, including in an embedded developer worktree.
   vi.stubEnv('XDT_OFFICIAL_SHARED_PROFILE', '0');
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'l340-'));
@@ -114,20 +113,17 @@ function bindSession(id: string, agentKind: 'codex' | 'claude-code' | 'pi', befo
     async send(vendorIdle = true) {
       expect((await session.send('test')).accepted).toBe(true);
       if (!vendorIdle) return;
-      running = false; // The vendor may be idle before its terminal packet arrives.
+      running = false;
     },
     deliver(event: AgentEvent) {
       const consumed = Promise.withResolvers<void>();
       next.resolve({ event, consumed: consumed.resolve });
-      return consumed.promise; // Session has classified this packet and requested the next one.
+      return consumed.promise;
     },
   };
 }
 
 
-// L340, desktop db tier. A provider completes an actual Session.send after the committed
-// account changes. Both databases contain the same task ID. The old generation fence also
-// dropped this receipt on a forced same-account renewal. Exercise the real recorder and SQL.
 it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account that started its turn', async kind => {
   const { a, b } = await databases();
   const id = randomUUID();
@@ -163,9 +159,6 @@ it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account
 });
 
 
-// Desktop db tier. Neither an identical task id nor reconnecting the old client may
-// restore a turn after a real mode/owner transition; a new connection of the same
-// committed identity, including one opened after wiring, remains eligible.
 it.each(['return to A', 'sign out', 'cloud to local', 'local to cloud', 'same connection replaced',
   'DB becomes ready', 'switched during prepare'] as const)('settles a real Codex completion when %s', async scenario => {
   const { a, b, open } = await databases();
@@ -181,14 +174,14 @@ it.each(['return to A', 'sign out', 'cloud to local', 'local to cloud', 'same co
   const turn = bindSession(id, 'codex', scenario === 'switched during prepare' ? async () => {
     commitActiveAppSession('cloud', 'b'); b.activate();
   } : undefined);
-  if (scenario === 'DB becomes ready') a.activate(); // real lease admission also requires a database
+  if (scenario === 'DB becomes ready') a.activate();
   await turn.send();
   switch (scenario) {
     case 'return to A':
       commitActiveAppSession('cloud', 'b'); b.activate();
       commitActiveAppSession('cloud', 'a'); a.activate(); break;
     case 'sign out':
-      commitActiveAppSession('signed-out'); break; // outgoing DB deliberately remains installed
+      commitActiveAppSession('signed-out'); break;
     case 'cloud to local':
       commitActiveAppSession('local'); local.activate(); break;
     case 'local to cloud':
@@ -211,9 +204,6 @@ it.each(['return to A', 'sign out', 'cloud to local', 'local to cloud', 'same co
   }
 });
 
-// Two independently committed writes. Pause only the acknowledgement from SQLite.
-// A same-account renewal must finish the daily task write; a genuine switch
-// keeps the model transaction and starts no follow-up against either account.
 it.each(['renew', 'switch'] as const)('resumes an acknowledged-in-SQLite model write on %s', async scenario => {
   const { a, b } = await databases();
   const id = randomUUID();
@@ -238,8 +228,6 @@ it.each(['renew', 'switch'] as const)('resumes an acknowledged-in-SQLite model w
 });
 
 
-// A real runtime may have an older vendor turn, a preparation that never dispatches,
-// or provider-initiated work. Only the accepted event should change the SQL totals.
 it('retains the original turn through a cancelled reservation and an engine-initiated continuation', async () => {
   const { a } = await databases();
   const id = randomUUID();
@@ -263,8 +251,6 @@ it('retains the original turn through a cancelled reservation and an engine-init
   expect(a.db.prepare('SELECT tokens FROM daily_session_usage WHERE session_id=?').pluck().get(id)).toBe(20);
 });
 
-// Same-owner generation repair while a real turn is running. Observe the posted frame
-// with the renderer's actual owner check and read the assistant's durable usage metadata.
 it('delivers completed Codex usage only to the renewed window and patches its assistant message', async () => {
   const { a } = await databases();
   const id = randomUUID();
@@ -294,7 +280,6 @@ it('delivers completed Codex usage only to the renewed window and patches its as
   expect(rows.map(row => JSON.parse(String(row)).turnUsageDetails?.totalTokens)).toContain(10);
 });
 
-// Non-turn model writes use the existing API without a Session or a signed-in window.
 it('records an independently submitted model delta through the original direct API', async () => {
   const { a } = await databases();
   commitActiveAppSession('signed-out');
@@ -303,8 +288,6 @@ it('records an independently submitted model delta through the original direct A
   expect(a.db.prepare('SELECT input_tokens+output_tokens FROM daily_model_usage').pluck().all()).toEqual([10]);
 });
 
-// #12433 (db): an explicit zero report needs a persisted ACP model row.
-// The existing direct API coverage only writes a nonzero Codex delta.
 it('persists an explicitly reported zero ACP turn in the model ledger', async () => {
   const { a } = await databases();
   setActiveLedgerCurrency('USD');
@@ -313,7 +296,6 @@ it('persists an explicitly reported zero ACP turn in the model ledger', async ()
     inputTokensDelta: 0, outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0 });
   expect(a.db.prepare('SELECT agent_kind, model, input_tokens + output_tokens + cache_read_tokens + cache_create_tokens AS tokens FROM daily_model_usage').all())
     .toEqual([{ agent_kind: 'acp', model: 'gemini-4-hydrogen', tokens: 0 }]);
-  // Old ACP rows predate the quote marker. Adding a priced turn must keep the missing-price fact.
   a.db.prepare('UPDATE daily_model_usage SET acp_missing_price=NULL').run();
   const money = { amount: 0.013841, currency: 'USD', approximate: true, kind: 'value-estimate' } as const;
   await recordModelTurnUsage({ agentKind: 'acp', model: 'gemini-4-hydrogen', money,
@@ -325,13 +307,10 @@ it('persists an explicitly reported zero ACP turn in the model ledger', async ()
 });
 
 
-// A cumulative-only Claude packet has no per-request segments. Keep the established
-// process baseline and original pay-as-you-go model route over a same-account repair.
 it('writes the charged Claude cost delta once after a same-owner repair', async () => {
   const { a } = await databases();
   const id = randomUUID();
   a.db.prepare("INSERT INTO sessions(id,source,status,created_at,updated_at,model) VALUES (?,'desktop','active',1,1,'fixture')").run(id);
-  // The only synthetic provider is admitted by the fixture catalog.
   const route = vi.spyOn(routeGuard, 'verdictForModelRoute').mockResolvedValue({ kind: 'pass' });
   const currency = vi.spyOn(pricing, 'getGatewayAccountCurrency').mockResolvedValue('USD');
   onTestFinished(() => { route.mockRestore(); currency.mockRestore(); });
@@ -355,8 +334,6 @@ it('writes the charged Claude cost delta once after a same-owner repair', async 
   expect(messages.map(value => JSON.parse(String(value))?.turnCostUsd).filter(Boolean)).toEqual([2]);
 });
 
-// Observe a real DB model read that predates the account switch. The synchronous
-// task token write is valid; continuations awakened afterward must not start a model write.
 it('keeps accepted tokens while pricing/model lookup was pending at account switch', async () => {
   const { a, b } = await databases();
   const id = randomUUID();
@@ -380,8 +357,6 @@ it('keeps accepted tokens while pricing/model lookup was pending at account swit
   }
 });
 
-// The message patch and both sides of a schedule ledger correction are a single
-// admitted operation. Switch at the actual SQLite UPDATE, before the ledger opens.
 it('finishes the admitted message and both scheduled runs in A after switch', async () => {
   const { a, b, open } = await databases();
   const { createLifecycleDbClientManager } = await import('../localDb/client/lifecycleDbClient.js');
@@ -431,8 +406,6 @@ it('finishes the admitted message and both scheduled runs in A after switch', as
   }
 });
 
-// Pi receipts are idempotent at the SQLite ledger. Keep the first billing route
-// and confirmed currency for replays across same-account window/client repairs.
 it('deduplicates the same Pi settlement and keeps its confirmed currency after reconnect', async () => {
   const { a, open } = await databases();
   const id = randomUUID();
@@ -452,7 +425,6 @@ it('deduplicates the same Pi settlement and keeps its confirmed currency after r
   expect(a.db.prepare('SELECT cost_currency FROM daily_model_usage').pluck().all()).toEqual(['CNY']);
 });
 
-// Desktop DB tier. Provider cumulative counters span real sends and account changes.
 function seedUsageSession(id: string, ...owners: Awaited<ReturnType<typeof databases>>['a'][]) {
   for (const owner of owners) owner.db.prepare("INSERT INTO sessions(id,source,status,created_at,updated_at,model) VALUES (?,'desktop','active',1,1,'fixture')").run(id);
 }
@@ -547,8 +519,6 @@ it.each(['logout','cloud to local','local to cloud'] as const)('rejects both run
   }
 });
 
-// DB tier: the same vendor process outlives an account switch. Inspect the
-// production provider ledger and the group report queued for the other device.
 it.each(['claude-code', 'codex', 'pi'] as const)('isolates denied provider and group receipts for %s', async kind => {
   const { a, b } = await databases();
   const id = randomUUID();

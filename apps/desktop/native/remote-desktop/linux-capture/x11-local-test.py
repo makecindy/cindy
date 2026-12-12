@@ -90,10 +90,8 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-local-test-') as temp:
         window(0, 0, 400, 600, RED)
         window(400, 0, 400, 600, GREEN)
         if WM:
-            # A managed window: xfwm4 reparents it into a decorated frame.
             holder = notice = window(300, 250, 200, 100, WHITE, unmanaged=False)
         else:
-            # Without a window manager, stand in for its frame by hand.
             holder = window(290, 240, 220, 120, WHITE)
             notice = window(10, 10, 200, 100, WHITE, parent=holder)
         settle()
@@ -136,7 +134,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-local-test-') as temp:
         control.stdin.close(); assert control.wait(timeout=3) == 0
 
         local = helper(f'exclude:{notice}')
-        # Notice (and its frame) gone, both halves beneath it intact, the window above kept.
         expect(frame(local), [((320, 270), RED), ((350, 330), RED), ((480, 330), GREEN),
                               ((480, 260), GREEN), ((480, 244), GREEN), ((500, 300), BLUE),
                               ((200, 300), RED)])

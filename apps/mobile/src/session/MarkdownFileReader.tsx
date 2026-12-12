@@ -1,18 +1,3 @@
-/**
- * 全屏 markdown 阅读器(文件预览的「渲染态」)。
- *
- * 复用聊天消息同款 HTML 构建器 buildSelectableMarkdownHtml(标题/列表/表格/
- * 代码块/图片与聊天观感一致),但与消息气泡的 SelectableMarkdownWebView 是
- * 两种载体:这里 WebView 自身滚动(flex:1),不做测高/揭开门——文档可能几
- * 千 px 高,气泡那套"整块撑高嵌进列表"的模型在全屏阅读场景既无必要也费内存。
- * 链接点击一律拦截转系统浏览器;图片通过渐进式 DOM 回填展示并支持点按进
- * 全屏 ImageLightbox。
- *
- * chat-text-quote:传入 onQuoteSelection 时,经 WebView 原生 `menuItems` 在
- * 系统文字选择菜单里插入「添加到对话」项(与聊天流 UITextView 的菜单项同款
- * 交互;iOS / Android 双端原生支持),点按经 onCustomMenuSelection 带回
- * selectedText,由预览页写进 chatQuoteStore(带当前文件相对路径)。
- */
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Linking, StyleSheet, View } from 'react-native';
@@ -49,15 +34,10 @@ export function MarkdownFileReader({
   imageSources,
 }: {
   markdown: string;
-  /** 由文件预览 pager 消费的明确横向翻页；纵向移动会让该手势失败给 WebView。 */
   onPageSwipe?: (direction: 'previous' | 'next') => void;
-  /** 点按文档内任意图片 → 打开全屏 ImageLightbox(传出文档序 0-based 下标)。 */
   onImagePress?: (imageIndex: number) => void;
-  /** chat-text-quote:系统菜单「添加到对话」的采集回调;未传时不加菜单项。 */
   onQuoteSelection?: (text: string) => void;
-  /** 渐进式拉回的本地/远端图片(rawUrl → data: URI 或 error)，原地注入不重载 WebView。 */
   resolvedImages?: ReadonlyMap<string, MarkdownImageResolution>;
-  /** 定位到源码行(1-based):加载后滚到覆盖该行的块并闪两下高亮(不驻留)。 */
   targetLine?: number | null;
   testID?: string;
   viewportInsets?: BrowserInsets;
@@ -120,7 +100,6 @@ export function MarkdownFileReader({
     }
   }, []);
 
-  // Reset applied-hydration state whenever the HTML document itself changes.
   useEffect(() => {
     loadedRef.current = false;
     appliedRef.current.clear();
@@ -183,7 +162,6 @@ export function MarkdownFileReader({
   );
 }
 
-/** 静态 HTML 之外的任何导航(点链接)都拦下来交给系统浏览器。 */
 function interceptNavigation(request: ShouldStartLoadRequest): boolean {
   const url = request.url ?? '';
   if (url === 'about:blank' || url.startsWith('about:')) return true;

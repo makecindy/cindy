@@ -124,14 +124,12 @@ function cleanupWindowsProcessScan(scan: ActiveWindowsProcessScan): Promise<void
     try {
       scan.worker.postMessage({ type: 'cancel' });
     } catch {
-      // A crashed worker can no longer receive cancellation; the PID fallback remains available.
     }
   }
   terminateTrackedPowerShell(scan);
 
   const termination = scan.worker.terminate().catch(() => void 0);
   scan.cleanupPromise = termination.then(() => {
-    // Catch a late "started" message delivered while terminate() was in flight.
     terminateTrackedPowerShell(scan);
   });
   return scan.cleanupPromise;
@@ -148,7 +146,6 @@ function terminatePowerShell(scan: ActiveWindowsProcessScan, pid: number): void 
   try {
     scan.terminateProcessTree(pid);
   } catch {
-    // Cleanup must not mask the worker's original scan failure.
   }
 }
 
@@ -162,13 +159,11 @@ function terminateWindowsProcessTree(pid: number): void {
       });
       return;
     } catch {
-      // The process may already have exited; retain a direct-kill fallback below.
     }
   }
   try {
     process.kill(pid, 'SIGKILL');
   } catch {
-    // The process is already gone or inaccessible.
   }
 }
 

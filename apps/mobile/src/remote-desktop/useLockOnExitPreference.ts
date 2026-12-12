@@ -5,10 +5,9 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// Non-secret, phone-local override for this computer. Absence follows the current default.
 let writes: Promise<void> = Promise.resolve();
 export function useLockOnExitPreference(deviceId: string) {
-  return useRemoteDesktopPreference(deviceId, "lock-on-exit", true);
+  return useRemoteDesktopPreference(deviceId, "lock-on-exit", false);
 }
 export function useRemoteDesktopPreference(
   deviceId: string,
@@ -32,7 +31,6 @@ export function useRemoteDesktopPreference(
           });
       })
       .catch(() => {
-        // An unreadable override is not an opt-out: follow the current default.
         if (active) setState({ key, enabled: defaultValue, loaded: true });
       });
     return () => {
@@ -56,7 +54,6 @@ export function useRemoteDesktopPreference(
   ] as const;
 }
 
-/** Per-computer non-secret override; an absent or invalid value follows the safe default. */
 export function useIdleTimeoutPreference(deviceId: string) {
   const key = `cindy.mobile.remote-desktop.idle-timeout.v1.${encodeURIComponent(deviceId)}`;
   const [state, setState] = useState({

@@ -1,10 +1,4 @@
-/**
- * storageIpc.test.ts — 存储空间卡片 IPC 业务体单测(第 5 步,规则 14)。
- * 依赖注入的内存 harness 直接调 handler body:内存 SQLite 账本 + os.tmpdir
- * 字节仓 + 假的队列/快照取证。覆盖:stats 统计、scan 的草稿保护贯通、cleanup
- * 全类别执行与执行时重新取证、reconcile 只报不删、查询型失败 fallback。
- */
-
+import { useIsolatedOutboxRoot } from './isolatedOutboxRoot.js';
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -60,6 +54,7 @@ afterAll(() => {
 beforeEach(() => {
   db = freshDb();
   fs.rmSync(path.join(tmpUserData, 'cindy-media'), { recursive: true, force: true });
+  useIsolatedOutboxRoot(tmpUserData);
   legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-storage-legacy-'));
 });
 
@@ -69,9 +64,6 @@ afterEach(() => {
 
 const OLD_MS = 100 * 60 * 60 * 1000;
 
-// PR #7442: shared remote-media refs were excluded from both cleanup paths (unit).
-// One blob with remote + other cache refs must lose only its remote index, free no
-// shared bytes, and remain reclaimable later. Existing assertions checked blobs only.
 it('clears remote cache indexes while preserving attachments, shared bytes and other integrations', async () => {
   const remote = await seedBlob('remote', { isCache: true });
   const other = await seedBlob('other', { isCache: true });
@@ -147,6 +139,7 @@ function makeHandlers(overrides?: {
   queueTexts?: string[];
   snapshotPayloads?: string[];
   registeredDraftUrls?: string[];
+  getRegisteredDraftUrls?: () => string[];
   openLegacyImagesDir?: () => Promise<boolean>;
   clearLegacyImagesDir?: () => Promise<void>;
   openChatAttachmentsDir?: () => Promise<boolean>;
@@ -158,7 +151,7 @@ function makeHandlers(overrides?: {
   return createStorageIpcHandlers({
     getQueueScanTexts: () => overrides?.queueTexts ?? [],
     loadSnapshotPayloads: async () => overrides?.snapshotPayloads ?? [],
-    getRegisteredDraftUrls: () => overrides?.registeredDraftUrls ?? [],
+    getRegisteredDraftUrls: overrides?.getRegisteredDraftUrls ?? (() => overrides?.registeredDraftUrls ?? []),
     db,
     legacyRootDir: legacyRoot,
     openLegacyImagesDir: overrides?.openLegacyImagesDir ?? (async () => false),
@@ -207,12 +200,49 @@ describe('stats(占用总览)', () => {
     expect(res.blobs.totalCount).toBe(2);
     expect(res.blobs.totalBytes).toBe(a.bytes + c.bytes);
     expect(res.blobs.cacheBytes).toBe(c.bytes);
-    expect(res.legacy.bytes).toBe(0); // Settings mount never walks the legacy image root.
+    expect(res.legacy.bytes).toBe(0);
     expect(res.deadDirs).toHaveLength(3);
   });
 });
 
 describe('scan(清理预检:三个暂存区保护贯通)', () => {
+  it.each([
+    ['no active account', 'Outbox requires an account'],
+    ['account boundary pending', 'Account boundary is changing'],
+    ['corrupt outbox file', 'Unexpected end of JSON input'],
+  ] as const)('continues storage operations in a protected mode for %s', async (state, _message) => {
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const dir = path.join(tmpUserData, 'owners', state.replaceAll(' ', '-'));
+    const file = path.join(dir, 'desktop-remote-outbox.json');
+    if (state === 'corrupt outbox file') {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, '{');
+    }
+    const store = createDesktopRemoteOutboxStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveFilePath: () => {
+        if (state === 'no active account') throw new Error('Outbox requires an account');
+        return file;
+      },
+      isBoundaryPending: () => state === 'account boundary pending',
+    });
+    const doomed = await seedBlob('protected-' + state, { aged: true });
+    const handlers = makeHandlers({ getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync() });
+    const scan = await handlers.scan({ draftUrls: [] });
+    try {
+      expect(scan).toMatchObject({ success: true, protectionComplete: false, zeroRef: { hashes: [doomed.hash] } });
+      const cleanup = await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [doomed.hash], evictCacheHashes: [],
+        deadDirNames: [], cleanTmpFiles: false,
+      });
+      expect(cleanup.protectionComplete).toBe(false);
+      expect(cleanup.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(doomed.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(path.join(tmpUserData, 'owners'), { recursive: true, force: true });
+    }
+  });
+
   it('草稿 URL / 内存队列 / 快照 payload 里的指纹全部被保护', async () => {
     const doomed = await seedBlob('scan-doomed', { aged: true });
     const inDraft = await seedBlob('scan-draft', { aged: true });
@@ -241,6 +271,92 @@ describe('scan(清理预检:三个暂存区保护贯通)', () => {
 });
 
 describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
+  it('withholds legacy directories and tmp files while protection is incomplete', async () => {
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const outboxDir = path.join(tmpUserData, 'owners', 'queued-owner');
+    const outboxFile = path.join(outboxDir, 'desktop-remote-outbox.json');
+    const legacyDir = path.join(legacyRoot, 'mivo');
+    const queuedAttachment = path.join(legacyDir, 'queued.txt');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(queuedAttachment, 'queued-bytes');
+    const stale = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(queuedAttachment, stale, stale);
+    const tmpBucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(tmpBucket, { recursive: true });
+    const staleTmp = path.join(tmpBucket, '.tmp-stale');
+    fs.writeFileSync(staleTmp, 'tmp');
+    fs.utimesSync(staleTmp, stale, stale);
+
+    let boundaryPending = false;
+    const store = createDesktopRemoteOutboxStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveFilePath: () => outboxFile,
+      isBoundaryPending: () => boundaryPending,
+    });
+    await store.upsert({
+      kind: 'message', id: 'message:s:c', deviceId: 'device', sessionId: 's', clientId: 'c',
+      createdAt: Date.now(), updatedAt: Date.now(), localSeq: 0, deliveryMode: 'queue', state: 'queued',
+      queued: {
+        clientId: 'c', content: '', createdAt: 'now',
+        attachments: [{
+          id: 'att', name: 'queued.txt', path: queuedAttachment, ext: '.txt', size: 12,
+          category: 'file', mimeType: 'text/plain',
+        }],
+      },
+    });
+    boundaryPending = true;
+    const handlers = makeHandlers({
+      getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync(),
+    });
+
+    const cleanup = await handlers.cleanup({
+      draftUrls: [], zeroRefHashes: [], evictCacheHashes: [],
+      deadDirNames: ['mivo'], cleanTmpFiles: true,
+    });
+
+    expect(cleanup.protectionComplete).toBe(false);
+    expect(cleanup.deadDirs).toEqual({ removed: [], skipped: ['mivo'], freedBytes: 0 });
+    expect(cleanup.tmpFilesRemoved).toBe(0);
+    expect(cleanup.tmpFilesSkipped).toBe(1);
+    expect(fs.readFileSync(queuedAttachment, 'utf8')).toBe('queued-bytes');
+    expect(fs.existsSync(staleTmp)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(outboxFile, 'utf8')).records).toHaveLength(1);
+
+    boundaryPending = false;
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  it('keeps media referenced by a malformed live draft while protection is incomplete', async () => {
+    const { createComposerDraftStore } = await import('../../maker-host/composerDraftsCore.js');
+    const referenced = await seedBlob('malformed-draft', { aged: true });
+    const draftsFile = path.join(tmpUserData, 'owners', 'draft-owner', 'composer-drafts.json');
+    fs.mkdirSync(path.dirname(draftsFile), { recursive: true });
+    const store = createComposerDraftStore({
+      resolveOwnerScope: () => 'draft-owner',
+      resolveProfileRoot: () => tmpUserData,
+      resolveFilePath: () => draftsFile,
+    });
+    await store.mutate({
+      op: 'addAttachment', sessionKey: 'draft-session',
+      attachment: { id: 'att', name: 'photo.png', mimeType: 'image/png', size: referenced.bytes, ext: referenced.ext, category: 'image', mediaUrl: referenced.url },
+    }, { caller: 'local' });
+    const persisted = JSON.parse(fs.readFileSync(draftsFile, 'utf8'));
+    persisted.drafts['draft-session'].revision = 'invalid';
+    fs.writeFileSync(draftsFile, JSON.stringify(persisted));
+
+    try {
+      const result = await makeHandlers({ getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync() }).cleanup({
+        draftUrls: [], zeroRefHashes: [referenced.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+      });
+
+      expect(result.protectionComplete).toBe(false);
+      expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(referenced.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(path.dirname(draftsFile), { recursive: true, force: true });
+    }
+  });
+
   it('零引用/缓存逐出/死目录/tmp 一次执行,汇总释放量', async () => {
     const doomed = await seedBlob('clean-doomed', { aged: true });
     const cacheBlob = await seedBlob('clean-cache', { isCache: true });
@@ -269,7 +385,7 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
   it('执行时草稿里新增的指纹被重新取证保护(不吃 scan 时的旧活引用集)', async () => {
     const b = await seedBlob('clean-late-draft', { aged: true });
     const result = await makeHandlers().cleanup({
-      draftUrls: [b.url], // 确认弹出后用户又把这张图粘进了草稿
+      draftUrls: [b.url],
       zeroRefHashes: [b.hash],
       evictCacheHashes: [],
       deadDirNames: [],
@@ -302,7 +418,6 @@ describe('reconcile(体检只报不删)', () => {
     expect(res.success).toBe(true);
     expect(res.missingCount).toBe(1);
     expect(res.missingSamples).toEqual([`${missing.hash}${missing.ext}`]);
-    // 账本行仍在(只报不删)。
     expect(await ledger.getBlobInfo(missing.hash, db)).not.toBeNull();
   });
 });

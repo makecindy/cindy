@@ -112,8 +112,6 @@ describe('prewarmVoiceInputMicrophoneWithAutomaticFallback', () => {
       workletReady: Promise.resolve(),
       workletUrl: 'https://app.local/pcm16k-worklet.js',
     });
-    // Establish the renderer before recording intent: it also subscribes to
-    // power releases, even if no microphone has been opened yet.
     noteVoiceInputUse();
   });
 
@@ -123,10 +121,6 @@ describe('prewarmVoiceInputMicrophoneWithAutomaticFallback', () => {
     vi.restoreAllMocks();
   });
 
-  // User report 2026-10-26: short clicks switch Bluetooth headphones into mic
-  // mode. Existing preparation tests only checked eventual track cleanup.
-  // Unit: run the real gesture + preparation with getUserMedia as the device
-  // boundary; cancelling before the hold threshold must never open that device.
   it.each(['release', 'move', 'dispose'] as const)(
     'does not open the microphone when a pending composer hold ends via %s',
     async (cancel) => {

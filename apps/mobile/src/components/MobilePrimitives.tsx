@@ -28,9 +28,7 @@ type PillTone = 'default' | 'primary' | 'attention';
 type MainWindowActionTone = 'danger' | 'danger-solid' | 'primary' | 'secondary';
 type MainWindowActionDensity = 'compact' | 'default';
 
-/** iOS HIG 最小点击目标(pt)。可见框小于它的控件用 hitSlop 把命中区补足,不改可见尺寸。 */
 const MIN_TOUCH_TARGET = 44;
-/** 可见最小高度 → 补足到 44pt 的上下 hitSlop。 */
 function touchTargetSlop(visibleHeight: number) {
   const inset = Math.max(0, (MIN_TOUCH_TARGET - visibleHeight) / 2);
   return inset > 0 ? { bottom: inset, top: inset } : undefined;
@@ -41,7 +39,6 @@ const ACTION_BUTTON_COMPACT_HEIGHT = 38;
 const ACTION_PILL_HEIGHT = 38;
 const OPTION_BUTTON_HEIGHT = 36;
 const OPTION_BUTTON_COMPACT_HEIGHT = 32;
-/** StatusDot 脉冲半程(ms):常驻「忙碌」状态信号,非交互过渡;减弱动态效果下静止。 */
 const STATUS_DOT_PULSE_HALF_CYCLE_MS = 680;
 
 export interface MainWindowAction {
@@ -73,7 +70,6 @@ export function MainWindowOptionButton({
   accessibilityLabel?: string;
   accessibilityRole?: AccessibilityRole;
   accessibilityState?: AccessibilityState;
-  /** Neutral count after the label (e.g. the drawer's 「任务 3」); keep the full number in accessibilityLabel. */
   badge?: string;
   density?: MainWindowActionDensity;
   disabled?: boolean;
@@ -378,7 +374,6 @@ export function ScreenHeader({
   action?: MainWindowAction;
   backTestID?: string;
   density?: 'default' | 'compact';
-  /** 标题上方的小字导语;不传则不渲染(如设置页只要「设置」两个字)。 */
   eyebrow?: string;
   onBack?: () => void;
   right?: ReactNode;
@@ -441,7 +436,6 @@ export function ScreenBackButton({
       accessibilityRole="button"
       accessibilityState={{ disabled: interactionDisabled }}
       disabled={interactionDisabled}
-      // 调用方传入的 hitSlop 优先;compact 档(36pt)默认四周补足到 44pt。
       hitSlop={hitSlop ?? (compact ? (MIN_TOUCH_TARGET - BACK_BUTTON_COMPACT_SIZE) / 2 : undefined)}
       onPress={interactionDisabled ? undefined : onPress}
       style={({ pressed }) => [
@@ -590,18 +584,8 @@ export function MainWindowEmptyState({
   );
 }
 
-/**
- * 远端列表首同步延迟 loading 出现阈值:正常 1-2s 内完成的首同步保持原"干净空白"
- * 不闪指示;只有同步被慢链路 / 连接翻覆拖长时才浮现。
- */
 const REMOTE_LIST_SYNCING_DELAY_MS = 800;
 
-/**
- * 远端列表(设备会话列表 / 自动化列表)首同步窗口的占位:前 REMOTE_LIST_SYNCING_DELAY_MS
- * 渲染空白(快同步不闪,与"首同步前不画错误空状态"的既有设计一致),超过阈值仍未
- * 同步完成则显示「正在同步」指示——替代无限期纯白。背景:连接翻覆时首同步可能被拖到
- * 10-30s,此前用户只能对着全白列表干等,无从判断是卡死还是在等数据。
- */
 export function RemoteListSyncingPlaceholder({ testID }: { testID?: string }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -633,9 +617,7 @@ export function MainWindowActionButton({
   action: MainWindowAction;
   density?: MainWindowActionDensity;
   grow?: boolean;
-  /** Compact buttons (38pt) inside content rows extend their touch target to 44pt this way. */
   hitSlop?: PressableProps['hitSlop'];
-  /** Set to 0 for actions that must wrap within their available width. */
   numberOfLines?: number;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
@@ -736,8 +718,6 @@ export function MainWindowActionGroup({
           ))}
         </View>
       ) : null}
-      {/* 次序固定 primary→secondary→danger→cancel:取消永远最底;无取消时破坏性动作居底(iOS 惯例)。
-          确认对的取消必须走 cancelAction,不要塞 secondaryActions。 */}
       {cancelAction ? (
         <View style={styles.mainActionSecondaryRow}>
           <MainWindowActionButton action={cancelAction} density={density} grow={growActions} />
@@ -819,7 +799,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surfaceChip,
     borderColor: colors.borderStrong,
   },
-  // 紧凑按钮文字:§3 没有单列「紧凑按钮」角色,取最接近的已登记角色「面板操作项」15/20 500。
   actionPillText: {
     color: colors.textPrimary,
     fontSize: typeScale.bodySmall,
@@ -889,7 +868,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.xs + 2,
   },
-  // Neutral count chip (desktop NavigationCountBadge): raised on the unselected segment, inverse on the selected one.
   mainOptionBadge: {
     alignItems: 'center',
     backgroundColor: colors.surfaceElevated,
@@ -915,7 +893,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   mainOptionBadgeTextSelected: {
     color: colors.cta,
   },
-  // 选项文字按 §3「行标题、选项、按钮」16/22 500;紧凑档取「面板操作项」15/20 500。选中只换色。
   mainOptionButtonText: {
     color: colors.textSecondary,
     fontSize: typeScale.body,
@@ -1114,7 +1091,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.body,
     fontWeight: fontWeight.medium,
   },
-  // §3 无「紧凑按钮」角色,取最接近的「面板操作项」15/20(字重沿用按钮 500)。
   mainActionButtonTextCompact: {
     fontSize: typeScale.bodySmall,
     lineHeight: lineHeight.bodySmall,

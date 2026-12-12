@@ -2,7 +2,7 @@ import type { AgentEvent } from '@cindy/maker-core';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import type { ForegroundHostTaskActivity, SessionActivityPayload } from '@cindy/device-link';
 import { DeferredSessionCompletions } from '../../../desktop/src/main/agent-island/deferredSessionCompletions.js';
-import { toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
+import { safeSessionActionSummary, toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
 import {
   SilencedRelayHoldRegistry,
   createSilencedHoldRunningActivity,
@@ -56,6 +56,8 @@ const MAX_SILENT_STOP_PENDING = 256;
 export interface HostSessionActivitySummary {
   phase: AgentIslandSessionPhase;
   attention: boolean;
+  lastActivityAtMs?: number;
+  currentActionSummary?: string;
 }
 
 export interface HostSessionActivityTrackerPorts {
@@ -146,6 +148,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const state = createAgentIslandState();
   const relay = new SessionActivityRelay(ports.emit, {
     ...(ports.minIntervalMs !== undefined ? { minIntervalMs: ports.minIntervalMs } : {}),
+    isOrcaWorker,
     now,
     setTimer,
     clearTimer,
@@ -243,12 +246,11 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     }
   };
 
-  const getSessionActivitySnapshots = () => buildAllSessionActivitySnapshots(state).map(toSessionActivity);
+  const getSessionActivitySnapshots = () => buildAllSessionActivitySnapshots(state, now()).map(toSessionActivity);
 
-  const buildNotificationActivityList = (): AgentIslandSessionActivity[] =>
+  const buildRelayActivityList = (): AgentIslandSessionActivity[] =>
     silencedRelayHolds
-      .apply(getSessionActivitySnapshots())
-      .filter(item => shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorker(item.sessionId)));
+      .apply(getSessionActivitySnapshots());
 
   const clearSilencedRunTimer = (runId: string) => {
     const timer = silencedRunClearTimers.get(runId);
@@ -389,7 +391,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const publishStateNow = () => {
     clearStreamPublishTimer();
     syncDisplaySuppression();
-    relay.publish(buildNotificationActivityList());
+    relay.publish(buildRelayActivityList());
     scheduleForegroundPublish();
     schedulePruneTimer();
   };
@@ -470,7 +472,13 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     if (disposed) return map;
     pruneAgentIslandSessions(state, now());
     for (const snapshot of buildAllSessionActivitySnapshots(state)) {
-      map.set(snapshot.sessionId, { phase: snapshot.phase, attention: snapshot.attention });
+      map.set(snapshot.sessionId, {
+        phase: snapshot.phase,
+        attention: snapshot.attention,
+        currentActionSummary: safeSessionActionSummary(snapshot),
+        ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
+          ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),
+      });
     }
     return map;
   };
@@ -826,10 +834,14 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     replay(emitFn: (payload: SessionActivityPayload) => void, sessionId?: string): void {
       if (disposed) return;
       syncDisplaySuppression();
-      relay.replay(buildNotificationActivityList(), emitFn, sessionId);
+      relay.replay(buildRelayActivityList(), emitFn, sessionId);
     },
 
     getSessionActivitySnapshots,
+
+    isInboxTurnSilenced(sessionId: string): boolean {
+      return !disposed && (silencedRelayHolds.has(sessionId) || getInflightSilencedRunId(sessionId) !== null);
+    },
 
     getSessionActivity(sessionId: string): HostSessionActivitySummary | null {
       if (disposed || !sessionId) return null;
@@ -837,7 +849,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     },
 
     getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
-      return ids ? readSessionActivityFlags(state, ids) : buildActivityMap();
+      return ids ? readSessionActivityFlags(state, ids, now()) : buildActivityMap();
     },
 
     releaseSilentTurnHold(sessionId: string): void {

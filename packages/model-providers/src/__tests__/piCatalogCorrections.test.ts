@@ -12,6 +12,30 @@ import { BUNDLED_CATALOG } from '../catalog.js';
 import { modelProtocolComparison } from '../modelProtocol.js';
 import { toCindyProviderModel } from '../../../../tools/pi/catalog-format.mjs';
 
+import { piNativeCatalogModelDefaults } from '../piNativeCatalog.js';
+
+describe('Hy4 catalog thinking effort', () => {
+  it.each([
+    ['openrouter', 'tencent/hy4', 'openai-completions'],
+    ['openrouter', 'tencent/hy4-preview', 'openai-completions'],
+    ['vercel-ai-gateway', 'tencent/hy4', 'anthropic-messages'],
+    ['vercel-ai-gateway', 'tencent/hy4-preview', 'anthropic-messages'],
+  ])('keeps %s/%s single-tier in the exported Pi catalog', (provider, id, api) => {
+    const row = piCatalog.providers[provider].find(model => model.id === id)!;
+    expect(row.api).toBe(api);
+    expect(piNativeCatalogModelDefaults(provider, id)).toMatchObject({
+      efforts: ['high'], defaultEffort: 'high',
+    });
+    expect(toCindyProviderModel({
+      ...row, cost: row.cost ? { ...row.cost } : undefined, defaultEffort: 'medium',
+      thinkingLevelMap: { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' },
+    })).toMatchObject({
+      efforts: ['high'], defaultEffort: 'high',
+      execution: { pi: { thinkingLevelMap: { off: 'none', minimal: null, low: null, medium: null, high: 'high' } } },
+    });
+  });
+});
+
 describe('Pi xAI catalog corrections', () => {
   it('adds Grok 4.7 reproducibly and preserves newer upstream definitions', () => {
     const providers = applyGrok47CatalogAddition({});

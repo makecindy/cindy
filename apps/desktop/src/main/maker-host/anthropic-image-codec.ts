@@ -35,10 +35,6 @@ function strictBase64Bytes(data: string): Buffer | null {
   }
 }
 
-/**
- * Desktop's native Sharp-backed codec. It performs the actual decode/resize work while
- * the bridge package remains responsible for age tiers, request budgets, and ordering.
- */
 class DesktopAnthropicImageCodec implements AnthropicImageCodec {
   async normalize(input: AnthropicImageCodecInput & { allowedMediaTypes?: readonly string[] }): Promise<AnthropicImageCodecOutput | null> {
     const bytes = strictBase64Bytes(input.data);
@@ -70,7 +66,6 @@ class DesktopAnthropicImageCodec implements AnthropicImageCodec {
         && height <= input.maxEdge
         && input.data.length <= input.hardCap
       ) {
-        // metadata() is header-only; force one decoded pixel before trusting passthrough.
         await source.clone().resize(1, 1).jpeg({ quality: 1 }).toBuffer();
         return { data: input.data, mediaType: decodedMediaType };
       }

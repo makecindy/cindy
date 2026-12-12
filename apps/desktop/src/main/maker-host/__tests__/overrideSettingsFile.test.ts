@@ -386,6 +386,26 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
+  it('compacts an oversized atomic commit only when explicitly requested', async () => {
+    const original = JSON.stringify({ enabled: false });
+    const nested = { a: 1, b: 2 };
+    const compact = JSON.stringify({ enabled: false, nested });
+    const { dir, file, store } = createTempStore(undefined, { maxBytes: Buffer.byteLength(compact) });
+    try {
+      fs.writeFileSync(file, original);
+      await expect(store.commitAtomic({ set: { nested } })).rejects.toThrow(/byte limit/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+
+      await store.commitAtomic({ set: { nested } }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(compact);
+
+      await store.commitAtomic({ clear: ['nested'] }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(JSON.stringify({ enabled: false }, null, 2));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reuses the initial stat snapshot when caching a readable file', () => {
     const { dir, file, store } = createTempStore();
     const statSync = vi.spyOn(fs, 'statSync');
@@ -471,26 +491,21 @@ describe('createOverrideSettingsFile', () => {
   it('invalidateIfChanged reloads after external file edits and is a no-op otherwise', () => {
     const { dir, file, store } = createTempStore();
     try {
-      // 初始:文件不存在,缓存默认态。
       expect(store.read().limit).toBe(5);
 
-      // 外部写入(模拟用户手改文件)→ 失效 → 现读到新值。
       fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(9);
 
-      // 文件没变 → no-op(仍读到同一份,不炸不重置)。
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(9);
 
-      // 外部再改,mtime 强制前移(防同毫秒粒度误判"没变")。
       fs.writeFileSync(file, JSON.stringify({ limit: 3 }), 'utf-8');
       const future = new Date(Date.now() + 5_000);
       fs.utimesSync(file, future, future);
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(3);
 
-      // 外部删除文件 → 失效 → 回到默认态。
       fs.rmSync(file);
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(5);
@@ -500,8 +515,6 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  // Unit: real settings reads/writes. Repeated ordinary reads used to stat on every call.
-  // Minimal input: one file, an external replacement, then a local write and same-path owner change.
   it('bounds opted-in file checks without delaying strict reads, local writes or owner changes', () => {
     let owner = 'owner:1';
     let now = 1_000_000;
@@ -525,7 +538,7 @@ describe('createOverrideSettingsFile', () => {
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(9);
       replace(11);
-      store.invalidateIfChanged(); // Uncached callers explicitly bypass the window.
+      store.invalidateIfChanged();
       expect(store.read().limit).toBe(11);
       store.writePatch({ limit: 13 });
       store.invalidateIfChanged(60_000);
@@ -534,7 +547,7 @@ describe('createOverrideSettingsFile', () => {
       owner = 'owner:2';
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(17);
-      now -= 120_000; // A backwards wall-clock jump cannot extend the cache.
+      now -= 120_000;
       replace(19);
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(19);
@@ -563,7 +576,6 @@ describe('createOverrideSettingsFile', () => {
     const first = createTempStore();
     const second = createTempStore({ dir: first.dir, file: first.file });
     try {
-      // 两个实例都先缓存同一份旧状态，复现共享 userData 的并发读改写窗口。
       expect(first.store.read()).toEqual(DEFAULTS);
       expect(second.store.read()).toEqual(DEFAULTS);
 
@@ -582,9 +594,6 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  // Unit: real atomic writers. Previously updateAtomic/writePatchAtomic invalidated
-  // unconditionally inside the lock (forcing readFileSync + "settings loaded" on every
-  // call) and writePatch rewrote unchanged/empty overrides to disk.
   it('reuses unchanged cache inside atomic locks, skips no-op writes, and still reloads external updates', async () => {
     const first = createTempStore();
     const second = createTempStore({ dir: first.dir, file: first.file });
@@ -600,7 +609,6 @@ describe('createOverrideSettingsFile', () => {
       readFile.mockClear();
       writeFile.mockClear();
 
-      // Returning null or an unchanged/empty patch with unchanged disk identity must not reload or rewrite.
       expect(await first.store.updateAtomic(() => null)).toMatchObject({ limit: 8 });
       expect(await first.store.updateAtomic(() => ({}))).toMatchObject({ limit: 8 });
       expect(await first.store.updateAtomic(() => ({ limit: 8 }))).toMatchObject({ limit: 8 });
@@ -610,7 +618,6 @@ describe('createOverrideSettingsFile', () => {
       expect(first.log.info).not.toHaveBeenCalled();
       expect(listener).not.toHaveBeenCalled();
 
-      // Another instance's atomic replacement changes file identity and must still be observed under lock.
       await second.store.writePatchAtomic({ enabled: false });
       const updated = await first.store.updateAtomic(({ value }) => ({ limit: value.limit + 1 }));
       expect(updated).toMatchObject({ enabled: false, limit: 9 });
@@ -628,8 +635,6 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  // Review P1: revoking read permission on an already-cached file must invalidate
-  // the cache inside atomic locks so preserveUnreadableFile refuses to overwrite it.
   it('invalidates cached state and refuses atomic writes when read permission is revoked', async () => {
     const { dir, file, store } = createTempStore(undefined, { preserveUnreadableFile: true });
     let chmodApplied = false;
@@ -637,7 +642,6 @@ describe('createOverrideSettingsFile', () => {
       await store.writePatchAtomic({ limit: 8 });
       const before = fs.readFileSync(file, 'utf-8');
 
-      // Capability probe: on non-root POSIX, chmod 000 genuinely blocks reads without changing mtime/size.
       let realChmodBlocksRead = false;
       if (process.platform !== 'win32') {
         try {
@@ -664,7 +668,6 @@ describe('createOverrideSettingsFile', () => {
           fs.chmodSync(file, 0o600);
           chmodApplied = false;
         }
-        // Cross-platform fallback (Windows / root): simulate revoked read permission via accessSync + readFileSync EACCES.
         const origAccess = fs.accessSync.bind(fs);
         const origRead = fs.readFileSync.bind(fs);
         const eacces = () => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
@@ -687,14 +690,12 @@ describe('createOverrideSettingsFile', () => {
       }
     } finally {
       if (chmodApplied) {
-        try { fs.chmodSync(file, 0o600); } catch { /* ignore */ }
+        try { fs.chmodSync(file, 0o600); } catch { }
       }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  // Regression: sortObjectKeys used `{}` so adding/modifying an own '__proto__' key
-  // was invisible to isEqual() and writePatch() skipped persisting it.
   it('persists changes to own __proto__ keys instead of treating them as no-op writes', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-override-proto-'));
     const file = path.join(dir, 'proto.json');
@@ -723,10 +724,6 @@ describe('createOverrideSettingsFile', () => {
   });
 });
 
-/**
- * The process-wide default (setPreserveUnreadableSettingsFilesByDefault): the desktop never sets
- * it; the Host sets it at boot. Stores without their own preserveUnreadableFile follow it.
- */
 describe('the process-wide default for unreadable settings files', () => {
   afterEach(() => setPreserveUnreadableSettingsFilesByDefault(false));
   const malformed = '{"limit":private-settings-sentinel}';

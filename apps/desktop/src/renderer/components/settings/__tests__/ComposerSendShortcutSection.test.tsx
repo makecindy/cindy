@@ -174,7 +174,6 @@ describe('ComposerSendShortcutSection', () => {
     expect(screen.queryByText('Customized')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Restore default' })).toBeNull();
 
-    // Choosing the default removes the override, as before.
     fireEvent.click(screen.getByRole('radio', { name: 'Queue' }));
     expect(localStorage.getItem(COMPOSER_FOLLOW_UP_STORAGE_KEY)).toBeNull();
   });

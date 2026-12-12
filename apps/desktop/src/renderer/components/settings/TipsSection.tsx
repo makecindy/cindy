@@ -1,19 +1,5 @@
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
 import { tipsSettings } from './TipsSection.settings-search';
-/**
- * TipsSection — Settings → 个性化 下的 "小技巧" 区。
- * ---------------------------------------------------------------------------
- * 版式用 settings-rows 的分区/卡片/行: 标题/描述由 SettingsSection 渲染,
- * 一张 SettingsCard 装多个 cell, 行间分割线由 SettingsRow / SettingsBlock 画。
- *
- * 当前 cell:
- *   1. SilentEncryptedRetryCell — 静默 invalid_encrypted_content 重试
- *   2. ChatEmbeddingCell — 启用聊天记录语义索引 (chat-history-embedder)
- *   3. MessageNavRailCell — 显示提问导航条 (默认关闭)
- *   4. WorktreeModelNamingCell — 用模型给新建 worktree 取名 (默认关闭)
- *
- * 新增 cell 用 SettingsRow, 或包一层 SettingsBlock 取得分割线。
- */
 
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -50,7 +36,6 @@ export function TipsSection() {
       description={t('settings.compatMode.description')}
     >
       <SettingsCard>
-        {/* 输入框推荐提示词:turn 结束后自动预测用户下一步输入 */}
         <SettingsRow
           lead={
             <span
@@ -81,13 +66,11 @@ export function TipsSection() {
   );
 }
 
-/** The same section frame for the cloud settings page, which supplies its own cells. */
 export function TipsSectionView({
   children,
   headingStatus,
 }: {
   children: React.ReactNode;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();

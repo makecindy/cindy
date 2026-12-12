@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import {
   ArrowUpRight,
   AudioLines,
@@ -25,10 +25,59 @@ import './voiceConversation.css';
 import { VoiceCallDuration, VoiceCallTranscript } from './VoiceCallTranscript';
 import { useFloatingVoiceSurfaceState } from './voiceCallStore';
 
+export type VoiceLevelSource = {
+  getLevel(): number;
+  subscribe(listener: () => void): () => void;
+};
+
+const METER_WEIGHTS = [0.45, 0.85, 1, 0.65] as const;
+
+function VoiceMeter({
+  compact,
+  levelSource,
+  fallbackLevel,
+}: {
+  compact: boolean;
+  levelSource?: VoiceLevelSource;
+  fallbackLevel: number;
+}) {
+  const barRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const effectiveFallback = levelSource ? 0 : fallbackLevel;
+  useLayoutEffect(() => {
+    const apply = (raw: number) => {
+      const level = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+      for (let i = 0; i < METER_WEIGHTS.length; i += 1) {
+        const bar = barRefs.current[i];
+        if (bar) bar.style.transform = `scaleY(${0.16 + level * METER_WEIGHTS[i]! * 0.84})`;
+      }
+    };
+    if (!levelSource) {
+      apply(effectiveFallback);
+      return undefined;
+    }
+    const unsubscribe = levelSource.subscribe(() => apply(levelSource.getLevel()));
+    apply(levelSource.getLevel());
+    return unsubscribe;
+  }, [levelSource, effectiveFallback]);
+  return (
+    <div className={compact ? 'companion-voice-meter companion-voice-meter-mini' : 'companion-voice-meter'}>
+      {METER_WEIGHTS.map((_weight, index) => (
+        <span
+          key={index}
+          ref={(node) => {
+            barRefs.current[index] = node;
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
 type Props = {
   callOpen?: boolean;
   bot: VoiceCallBot;
   state: VoiceSnapshot;
+  levelSource?: VoiceLevelSource;
   loading: boolean;
   blocked: boolean;
   questionPending?: boolean;
@@ -93,7 +142,6 @@ function resolveLiveSpeechPreview(
   return null;
 }
 
-/** Presentation only: expanding details must never recreate capture, playback or exit timers. */
 export function CompanionVoiceToolbar(props: Props) {
   const { t } = useTranslation();
   const { state } = props;
@@ -104,8 +152,6 @@ export function CompanionVoiceToolbar(props: Props) {
   const bar = useRef<HTMLDivElement>(null);
   const controlPointerDown = useRef<PointerEvent | null>(null);
   const [expanded, setExpanded] = useState(false);
-  // The call's exit animation retains its last frame. A portalled transcript
-  // must close immediately instead of escaping the inert presence wrapper.
   const callOpen = props.callOpen !== false;
   useEffect(() => {
     if (!callOpen) setExpanded(false);
@@ -151,8 +197,6 @@ export function CompanionVoiceToolbar(props: Props) {
     status === 'question' ||
     status === 'questionElsewhere';
   const canInterrupt = state.phase === 'speaking' || state.phase === 'preparing';
-  // A late send failure can coexist with new input. Keep both visible; the
-  // controller still owns their ordering and the existing retry/send action.
   const text = [state.unsent, state.questionDraft, state.transcript].filter(Boolean).join('\n');
   const detailsLabel = t(expanded ? 'bots.voiceMode.hideDetails' : 'bots.voiceMode.showDetails');
   const muteLabel = t(state.muted ? 'bots.voiceMode.unmute' : 'bots.voiceMode.mute');
@@ -204,14 +248,7 @@ export function CompanionVoiceToolbar(props: Props) {
   const ExpandChevron = popoverSide === 'bottom' ? ChevronDown : ChevronUp;
 
   const meterBars = (compact: boolean) => (
-    <div className={compact ? 'companion-voice-meter companion-voice-meter-mini' : 'companion-voice-meter'}>
-      {[0.45, 0.85, 1, 0.65].map((weight, index) => (
-        <span
-          key={index}
-          style={{ transform: `scaleY(${0.16 + state.level * weight * 0.84})` }}
-        />
-      ))}
-    </div>
+    <VoiceMeter compact={compact} levelSource={props.levelSource} fallbackLevel={state.level} />
   );
 
   return (
@@ -221,7 +258,6 @@ export function CompanionVoiceToolbar(props: Props) {
         aria-labelledby={labelId}
         aria-describedby={hintId}
         onKeyDown={(event) => {
-          // Escape dismisses only the disclosure, never the live call or a pending exit.
           if (event.key === 'Escape' && expanded) {
             event.stopPropagation();
             setExpanded(false);
@@ -245,13 +281,9 @@ export function CompanionVoiceToolbar(props: Props) {
           aria-label={t('bots.voiceMode.callRecord')}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
-            // Ending the call restores the composer, not a disappearing trigger.
             if (!callOpen) event.preventDefault();
           }}
           onInteractOutside={(event) => {
-            // Radix defers outside pointer handling until click. A control may
-            // replace its icon or unmount by then, so retain the original event
-            // as well as checking containment for keyboard focus changes.
             const originalEvent = event.detail.originalEvent;
             if (
               originalEvent === controlPointerDown.current ||
@@ -376,9 +408,9 @@ export function CompanionVoiceToolbar(props: Props) {
                     <span className="truncate text-12 font-medium text-[var(--text-secondary)]">
                       {props.bot.name}
                     </span>
-                    {props.bot.projectName ? (
+                    {props.bot.deviceName || props.bot.projectName ? (
                       <span className="hidden shrink-0 truncate text-11 text-[var(--text-tertiary)] sm:inline">
-                        {props.bot.projectName}
+                        {[props.bot.deviceName, props.bot.projectName].filter(Boolean).join(' · ')}
                       </span>
                     ) : null}
                     <span className="shrink-0 text-11 text-[var(--text-tertiary)]" aria-hidden="true">

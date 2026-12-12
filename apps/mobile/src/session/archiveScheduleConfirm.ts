@@ -14,12 +14,6 @@ import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 
-/**
- * 归档前的自动化提醒:绑定的自动化仍会运行，并像用户发送消息一样恢复原任务。
- * 已知未绑定的普通任务直接放行,不额外请求;
- * 读取失败或超过等待上限按无绑定处理。
- */
-/** 查询自动化列表的等待上限:超时按「无绑定」处理,不让归档卡在远程请求上(通道超时预算可达 40 秒)。 */
 export const SCHEDULE_LOOKUP_WAIT_MS = 1500;
 
 function withLookupDeadline<T>(lookup: Promise<T>, fallback: T): Promise<T> {
@@ -32,10 +26,6 @@ function withLookupDeadline<T>(lookup: Promise<T>, fallback: T): Promise<T> {
   });
 }
 
-/**
- * 只取绑定投影(不含 prompt / 脚本等大字段):完整列表可能超过 device-link 帧限制,
- * 失败后被当成「无绑定」就会漏掉提醒。旧被控端忽略该参数,返回完整列表,行为不变。
- */
 function listBindingSchedules(deviceId: string, invoke: RemoteInvoke): Promise<unknown> {
   return invoke(deviceId, 'maker:schedule:list', [null, { sessionBindings: true }]);
 }
@@ -54,7 +44,6 @@ interface CandidateCheckRef {
   sessionId: string;
   deviceId: string;
   source?: string | null;
-  /** Worker discovered from authoritative team query (may fall outside the 200-row home window). */
   alwaysQuery?: boolean;
 }
 
@@ -179,7 +168,6 @@ function refNeedsScheduleQuery(ref: CandidateCheckRef): boolean {
   return ref.alwaysQuery === true || sessionMayHaveScheduleRuns(ref.deviceId, ref.sessionId, ref.source);
 }
 
-/** 与单条路径同一个快路径:索引已确认无绑定的普通任务不必查询；Orca Lead 可能存在列表窗口外的活跃 Worker。 */
 export function anyMayHaveBoundSchedules(
   deviceId: string,
   candidates: readonly BulkArchiveCandidate[],
@@ -191,7 +179,6 @@ export function anyMayHaveBoundSchedules(
     if (sessionMayHaveScheduleRuns(deviceId, candidate.id, candidate.source)) return true;
     const { isLead, known } = isCandidateOrcaLead(deviceId, candidate, knownByKey);
     if (!isLead) continue;
-    // Active Workers may sit outside the 200-row home window, so a Lead must query authoritatively.
     const workers = getActiveOrcaWorkersForLead(workerIndex, {
       id: candidate.id,
       deviceLinkDeviceId: known?.deviceLinkDeviceId ?? deviceId,
@@ -203,7 +190,6 @@ export function anyMayHaveBoundSchedules(
   return false;
 }
 
-/** 批量归档:所选任务里绑定了 active 自动化的任务数(每涉及设备最多一次列表请求;全部已知无绑定则不请求;失败按 0)。 */
 export async function countSessionsWithActiveBoundSchedules(
   deviceId: string,
   invoke: RemoteInvoke,
@@ -300,11 +286,6 @@ export async function loadActiveBoundScheduleNames({
   }
 }
 
-/**
- * 不弹确认的静默归档(卡片「离开后自动归档」)用:读取失败或超过等待上限返回 null(不确认),
- * 调用方据此保留任务。索引已确认无绑定的普通任务不请求,直接返回空列表；Orca Lead 必须先
- * 确认活跃 Worker 列表后再判定，避免漏掉首页 200 条窗口外的 Worker。
- */
 export async function loadConfirmedActiveBoundScheduleNames({
   deviceId,
   invoke,
@@ -364,7 +345,6 @@ export async function loadConfirmedActiveBoundScheduleNames({
   }
 }
 
-/** 有 active 自动化时提示后续会恢复任务;没有直接返回 true。 */
 export function confirmArchiveWithSchedules(t: TFunction, names: readonly string[]): Promise<boolean> {
   if (names.length === 0) return Promise.resolve(true);
   return new Promise((resolve) => {

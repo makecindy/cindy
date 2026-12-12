@@ -215,12 +215,6 @@ describe('UserMessageUrlLink', () => {
     expect(screen.getByText('chat.markdownRenderer.openInDefaultBrowser')).toBeTruthy();
     expect(screen.queryByText('chat.markdownRenderer.openInSidebarBrowser')).toBeNull();
   });
-  /** Test value (§3.2): production link -> menu -> generic association IPC.
-   * Rule: explicit task ownership only; a GitLab /diffs link must add its base MR.
-   * Gap: existing tests cover navigation, not association writes or remote routing.
-   * Minimal input: right-click a PR link in a remote task; only its host may receive add.
-   * Tier: renderer unit (mocked IPC), 2.65s for this existing file in isolation.
-   */
   it.each([
     [
       'https://github.com/Example/Repo/pull/7/files?diff=split',
@@ -273,8 +267,6 @@ describe('UserMessageUrlLink', () => {
     expect(prState.manage).not.toHaveBeenCalled();
   });
 
-  // A saved fourth association is not visible: use the server ordering rather
-  // than the pre-write cache, on both local and device-link paths.
   it.each(['local', 'remote'])(
     'reports a saved fourth PR without claiming visibility (%s)',
     async (source) => {

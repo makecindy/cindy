@@ -26,7 +26,7 @@
       "apps/desktop/src/main/git-context/GitContextService.ts": 1,
       "apps/desktop/src/main/git-context/githubSetupIpc.ts": 2,
       "apps/desktop/src/main/git-review/gitRunner.ts": 1,
-      "apps/desktop/src/main/git-review/sshReviewBackend.ts": 1,
+      "apps/desktop/src/main/git-review/sshReviewBackendCore.ts": 1,
       "apps/desktop/src/main/hook-control/taskCards.ts": 1,
       "apps/desktop/src/main/host-settings/additionalIm.ts": 1,
       "apps/desktop/src/main/im/remoteProviderRoute.ts": 2,

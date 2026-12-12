@@ -1,9 +1,3 @@
-/**
- * relaunchTurnFacts.ts — 把正在跑的 turn 收成「伙伴 / 对话」，只为更新重启确认的摘要。
- *
- * 不改变 busy 判定。查不到、超限或数据库失败都返回 null，确认句退回通用警告。
- * 查询列只有来源、链接角色和伙伴显示名，不读标题、路径、欢迎语或会话正文。
- */
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 
 import {
@@ -15,7 +9,6 @@ import { getDbClient } from './localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from './localDb/schema.js';
 
 const MAX_TURN_FACTS = 32;
-/** 姓名查询只为确认文案。数据库拥塞时不能把「立即重启」卡住几十秒。 */
 export const RELAUNCH_TURN_FACTS_BUDGET_MS = 300;
 
 export async function readRelaunchTurnFacts(

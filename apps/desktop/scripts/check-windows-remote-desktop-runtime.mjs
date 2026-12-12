@@ -1,12 +1,3 @@
-// Explicit Windows x64 integration acceptance for #8571; not a unit test.
-// Production entry/result: real Cargo artifacts, Windows loader, Electron,
-// and the production NSIS hooks must work without a usable VC++ runtime.
-// Coverage gap: mocked setup diagnostics and the directory preflight check do
-// not load the helpers or run a replacement installation.
-// Minimal failure: a dynamically linked host beside an unusable VCRUNTIME140.dll.
-// Resource tier: explicit native integration (compilers, processes, isolated
-// per-user installer identity). Does not change system DLLs or install services.
-// This is a loader-fault test, not a clean-VM or registered-service acceptance.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -72,7 +63,6 @@ function cargo(crate, directory, target, dynamic = false) {
   return path.join(root, directory, 'x86_64-pc-windows-msvc', 'release');
 }
 
-// Windows command-line quoting, including a path ending in a backslash.
 function quote(value) {
   if (!/[\s"]/.test(value)) return value;
   return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
@@ -106,8 +96,6 @@ $process.Dispose()
 );
 
 async function launch(binary, args) {
-  // NSIS consumes the remainder of the command line for /D= and _?=. These
-  // directory switches must be last and unquoted, even if the path has spaces.
   const commandLine = args
     .map((value, index) => {
       if (/^(\/D=|_\?=)/.test(value)) {
@@ -178,10 +166,6 @@ try {
   const helpers = path.join(payload, 'resources', 'tools', 'remote-desktop');
   await fs.mkdir(helpers, { recursive: true });
   for (const [source, name] of artifacts) await fs.copyFile(source, path.join(helpers, name));
-  // Deliberately unusable app-local DLL. The dynamic baseline must fail at the
-  // loader, while the unchanged static artifacts must ignore it. System DLLs
-  // and their ACLs are never touched, and loader dialogs are suppressed only
-  // in the isolated launcher process and its children.
   const poison = Buffer.from('Intentionally unusable VC runtime fixture for issue 8571');
   await fs.writeFile(path.join(helpers, 'VCRUNTIME140.dll'), poison);
   const negative = path.join(root, 'negative');
@@ -189,8 +173,6 @@ try {
   await fs.copyFile(path.join(baseline, hostName), path.join(negative, hostName));
   await fs.writeFile(path.join(negative, 'VCRUNTIME140.dll'), poison);
   const failed = await launch(path.join(negative, hostName), ['--status']);
-  // Windows can report invalid-image-format or invalid-image-not-MZ for the
-  // intentionally malformed DLL, depending on the loader version.
   const loaderCode = failed.code >>> 0;
   assert.ok([0xc000007b, 0xc000012f].includes(loaderCode), JSON.stringify(failed));
   console.log(
@@ -219,8 +201,6 @@ try {
   );
   console.log('PASS: Electron loads static addon and executes its async error path');
 
-  // Valid inert payload, never launched; the unique product/appId prevents the
-  // installer, shortcuts and context-menu hooks from addressing an existing app.
   await fs.copyFile(path.join(host, hostName), path.join(payload, `${product}.exe`));
   for (const version of ['0.0.1', '0.0.2']) {
     await fs.writeFile(
@@ -310,8 +290,6 @@ try {
       console.warn(`Fixture cleanup failed: ${error.message}`);
     }
   }
-  // A failed install is preserved for diagnosis and explicit fixture cleanup.
-  // Successful cleanup is restricted to the unique temporary root allocated here.
   if (completed && !installed) {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('cindy-crt-check-'));

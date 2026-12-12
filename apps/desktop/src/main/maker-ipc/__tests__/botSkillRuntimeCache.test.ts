@@ -23,8 +23,6 @@ afterEach(async () => {
 const projection = (name: string) => ({ pluginRoot: root,
   skills: [{ name, description: name, path: root, filePath: path.join(root, 'SKILL.md') }] });
 
-// B2 post-merge review, unit. An already-closed native watcher can miss the
-// close notification. Exercise owner disposal with one such handle and a virtual clock.
 it('finishes owner disposal and detaches its listener when a watcher never emits close', async () => {
   const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
   vi.mocked(watch).mockReturnValueOnce(watcher as unknown as FSWatcher);
@@ -120,13 +118,10 @@ it.each([false, true])('serializes catalog writers after eviction, including fai
     try { return await projectBotSkillMounts(root, oldSnapshot()); }
     finally { events.push('old-finished'); }
   });
-  // Capture failures immediately, so the failed-predecessor case cannot produce
-  // an unhandled rejection while its replacement is still queued.
   const first = cachedBotSkillRuntime(root, oldBuild).then(value => ({ value }), error => ({ error }));
   let second: ReturnType<typeof cachedBotSkillRuntime> | undefined;
   try {
     await vi.waitFor(() => expect(events).toEqual(['old-reading']));
-    // More roots than the LRU can retain; the old writer stays in flight.
     await Promise.all(Array.from({ length: 33 }, async (_, index) => {
       const other = path.join(root, `other-${index}`);
       await fs.mkdir(other);
@@ -138,8 +133,6 @@ it.each([false, true])('serializes catalog writers after eviction, including fai
     });
     const stats = vi.spyOn(fs, 'stat');
     second = cachedBotSkillRuntime(root, replacement);
-    // Wait for this hydration's source checks and then one event-loop turn. No
-    // source I/O remains between those checks and entering the writer queue.
     await vi.waitFor(() => expect(stats.mock.calls.some(([file]) => file === root)).toBe(true));
     await Promise.allSettled(stats.mock.results.map(result => result.value));
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -154,7 +147,6 @@ it.each([false, true])('serializes catalog writers after eviction, including fai
     expect((await fs.readFile(catalog, 'utf8')).trim().split('\n').map(line => JSON.parse(line).slug))
       .toEqual(['before', 'added']);
     expect((await fs.readdir(path.dirname(catalog))).some(file => file.endsWith('.tmp'))).toBe(false);
-    // The evicted build's completion/failure must not clear the replacement.
     await cachedBotSkillRuntime(root, replacement);
     expect(replacement).toHaveBeenCalledTimes(1);
     invalidateBotSkillRuntime(root);

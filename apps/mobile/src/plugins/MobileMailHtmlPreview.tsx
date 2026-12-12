@@ -8,9 +8,6 @@ import { useBotGroupRemoteMedia } from '@/session/useBotGroupRemoteMedia';
 import { MessageListRevealContext } from '@/session/messageListReveal';
 import { useTheme } from '@/theme';
 
-/** Native injection only (the document CSP blocks page scripts). Lays the message out at
- * its natural height, shrinking fixed-width newsletters to the screen like a mail app,
- * so the page or chat scrolls the body together with its header. Typing re-measures. */
 const MAIL_FIT_SCRIPT = `(function(){
   var root=document.documentElement,body=document.body;if(!body)return;
   if(!window.__cindyMailFit){
@@ -45,8 +42,6 @@ const MAIL_FIT_SCRIPT = `(function(){
   window.__cindyMailFit();
 })();true;`;
 
-/** Editing inside a chat card: report the caret (viewport px) so the list can keep
- * it above the keyboard. Only sent while a mail text run has focus. */
 const MAIL_CARET_SCRIPT = `(function(){
   if(window.__cindyMailCaret)return;window.__cindyMailCaret=true;var queued=false;
   var send=function(){
@@ -63,8 +58,6 @@ const MAIL_CARET_SCRIPT = `(function(){
   document.addEventListener('focusin',queue);
 })();true;`;
 
-/** CID substitution is preview-only. Never pass fetched URLs back into the draft.
- * The whole message is shown inline at full height; there is no separate enlarged view. */
 export function MobileMailHtmlPreview({ html, images = [], deviceId, disabled, onChange }: {
   html: string; images?: { cid: string; url: string }[]; deviceId: string;
   disabled?: boolean; onChange?: (html: string, text: string) => void;
@@ -77,8 +70,6 @@ export function MobileMailHtmlPreview({ html, images = [], deviceId, disabled, o
     const urls: Record<string, string> = {};
     let previewBytes = 0;
     void (async () => {
-      // Resolve sequentially through the shared media queue; keep all mailbox
-      // HTML inert even when one image is unavailable.
       for (const image of images) {
         if (!active || previewBytes > 8 * 1024 * 1024) return;
         try {
@@ -97,7 +88,7 @@ export function MobileMailHtmlPreview({ html, images = [], deviceId, disabled, o
           }
           if (active) setResolved({ binding, urls: { ...urls } });
           previewBytes += urls[image.cid]?.length || 0;
-        } catch { /* Preserve the remaining preview when an image cannot be fetched. */ }
+        } catch { }
       }
     })();
     return () => { active = false; };
@@ -106,8 +97,6 @@ export function MobileMailHtmlPreview({ html, images = [], deviceId, disabled, o
   const previewImages = Object.entries(urls).map(([cid, url]) => ({ cid, url }));
   return <MobileMailFrame html={html} images={previewImages} disabled={disabled} onChange={onChange} />;
 }
-/** This is an email-only bridge; arbitrary HTML file previews keep their existing
- * reader with no message handler. Author scripts are blocked before parsing. */
 function MobileMailFrame({ html, images, disabled, onChange }: {
   html: string; images: MailInlineImage[]; disabled?: boolean; onChange?: (html: string, text: string) => void;
 }) {
@@ -121,7 +110,6 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     frame.current?.measureInWindow((_x, y) => { if (Number.isFinite(y)) reveal({ top: y + rect.top, bottom: y + rect.bottom }); });
   };
   const revealRef = useRef(revealCaret); revealRef.current = revealCaret;
-  // The list shrinks above the keyboard only after it appears; re-check then.
   useEffect(() => {
     if (!onChange) return;
     const sub = Keyboard.addListener('keyboardDidShow', () => setTimeout(() => revealRef.current(), 50));
@@ -161,7 +149,6 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
           return;
         }
         if (data.type === 'mail-size') {
-          // The page owns scrolling; a stray size only resizes this frame.
           if (typeof data.height === 'number' && data.height > 0 && data.height <= 1_000_000) {
             const next = Math.ceil(data.height);
             setHeight(old => old !== undefined && Math.abs(old - next) <= 1 ? old : next);
@@ -175,8 +162,7 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
         if (!next) return;
         model.current.edits = edits; model.current.emitted = next.html;
         onChange(next.html, next.text);
-      } catch { /* Invalid/stale messages never modify or send a draft. */ }
+      } catch { }
     }} containerStyle={{ flex: 0, width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} style={{ flex: 1 }} /></View>;
 }
-// Placeholder until the first measurement; most messages report within a frame.
 const MAIL_FIT_INITIAL_HEIGHT = 160;

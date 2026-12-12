@@ -1,10 +1,3 @@
-/**
- * 「我分享的供应商」列表的数据：账号下每台电脑上的分享。
- *
- * 读取节奏(docs/dev-rules/server-channel-review.md)：进入页面、回到前台或下拉时各读一轮，不设定时器。
- * 一轮 = 一次设备名单 + 每台可控电脑一次 `owned`(不含用量)；同时最多读 4 台，离开页面或换账号后的
- * 迟到结果丢弃。读不到的电脑保留上一轮的内容并标出原因，不当成「没有分享」。
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
@@ -25,20 +18,16 @@ const READ_CONCURRENCY = 4;
 export interface ProviderShareComputer {
   deviceId: string;
   name: string;
-  /** 在线并允许这台手机远程控制；否则不读取，只在页面底部说明。 */
   reachable: boolean;
   loading: boolean;
-  /** null = 还没读到过。 */
   shares: ShareManagementShare[] | null;
   error: ShareManagementErrorCode | null;
 }
 
 export interface ProviderShareOverview {
   computers: ProviderShareComputer[];
-  /** 设备名单读过至少一次。 */
   loaded: boolean;
   loading: boolean;
-  /** 设备名单本身没读到。 */
   failed: boolean;
   refresh(): Promise<void>;
 }
@@ -111,11 +100,9 @@ export function useProviderShareOverview(active: boolean, onlyDeviceId?: string)
     }
   }, [invoke, onlyDeviceId, readDeviceList]);
 
-  // 同一时间只跑一轮：下拉与回到前台撞在一起时共用在途的那一轮。
   const refresh = useCallback(() => {
     if (!running.current) {
       const round: Promise<void> = load().finally(() => {
-        // 离开页面后重新进入会另起一轮：迟到的上一轮不能把新一轮的占位清掉。
         if (running.current === round) running.current = null;
       });
       running.current = round;
@@ -127,7 +114,6 @@ export function useProviderShareOverview(active: boolean, onlyDeviceId?: string)
     if (!active || !foreground) return;
     void refresh();
     return () => {
-      // 离开页面：在途结果作废，不再更新界面。
       epoch.current++;
       running.current = null;
     };

@@ -109,7 +109,7 @@ export function createHostRemotePluginManagement(options: {
     capture: options.capture,
     captureReceipt: options.captureReceipt,
     async setEnabled(id, enabled, approval, check) { await runtime.setEnabled(id, enabled, approval, check); },
-    uninstall: (id, approval, check) => runtime.uninstall(id, approval, check),
+    uninstall: (id, approval, check, fingerprint) => runtime.uninstall(id, approval, check, fingerprint),
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     ...(takePackage ? { installFile } : {}),
   });

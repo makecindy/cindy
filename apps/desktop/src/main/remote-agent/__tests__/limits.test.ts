@@ -55,9 +55,6 @@ function makeHost(extra: Partial<RemoteAgentHostDeps> = {}, onStarted = () => {}
   return host;
 }
 
-// open acknowledges receipt before the shadow workspace and tunnel are ready.
-// Wait for handle installation rather than vi.waitFor's 1s disk-speed budget;
-// the suite's normal test timeout still catches startup that never completes.
 function whenStarted(count: number) {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
@@ -90,8 +87,6 @@ describe('provider computer session limits', () => {
     })) };
     const router = createProviderGroupRouter({ readGroup: () => config, listBindings: () => ({}),
       isTurnRunning: () => false, now: () => 1_000,
-      // Only catalog transport is faked: both real production scheduler and
-      // real executor capacity handling are used. Idle handles report zero load.
       directory: { resolveMembers: async () => config.members.map(member => ({ member, label: member.key,
         state: 'ok' as const, reportedRunning: 0, view: { id: 'provider', connected: true,
           agents: ['claude-code'], models: { 'claude-code': [{ id: 'm' }] } } })) } as never,
@@ -107,9 +102,6 @@ describe('provider computer session limits', () => {
     await host.handle('group-computer', { op: 'close', runId: first.runId, mode: 'close', reason: 'navigation' });
     expect(await relay.plan(plan)).toMatchObject({ agentDeviceId: 'executor' });
   });
-  // Unit: real host open → replacement of an idle logical session. Previously
-  // only same-runId retries were tested; a reconnect uses a NEW runId, and at
-  // capacity could never reach startRun's superseded-instance cleanup.
   it.each([undefined, 'aaaaaaaaaaaaaaaa'])('replaces its own idle session at capacity (relay=%s)', async relay => {
     limits = { perDevice: 1, total: 1, idleMinutes: 30 };
     const started = whenStarted(1);
@@ -117,7 +109,6 @@ describe('provider computer session limits', () => {
     const first = request(undefined, { sessionId: 'logical-session', ...(relay ? { relay } : {}) });
     await host.handle('a', first);
     await started.promise;
-    // setInteractionResolver runs at the end of startup; let its finally settle.
     await new Promise(resolve => setImmediate(resolve));
     await expect(host.handle('a', request(undefined, { sessionId: 'logical-session', ...(relay ? { relay } : {}) })))
       .resolves.toEqual({});
@@ -190,7 +181,6 @@ describe('provider computer session limits', () => {
       return new Promise<void>(resolve => { release = resolve; });
     });
     const replacing = host.handle('a', request(undefined, { sessionId: 'same-session' }));
-    // Attach the rejection assertion before settling the deferred close.
     const result = expect(replacing).rejects.toThrow('PROVIDER_NOT_ALLOWED');
     try {
       await closing.promise;
@@ -272,9 +262,6 @@ describe('provider computer session limits', () => {
     await host.handle('a', request());
     expect(host.limitUsage().total).toBe(1);
   });
-  // Unit regression: open ACKs before startHosted completes. Closing during
-  // startup must not free capacity while that native process is still starting
-  // or closing; the existing close test only covers an installed handle.
   it('retains capacity through cancelled startup and the late native close', async () => {
     limits = { perDevice: 1, total: 1 };
     const entered = whenStarted(1);
@@ -318,8 +305,6 @@ describe('provider computer session limits', () => {
       throw new Error('startup failed');
     } });
     await host.handle('a', request());
-    // Preparation performs real IO; measure slot cleanup after the failing
-    // startup is actually reached, retaining waitFor's original 1s budget.
     await entered.promise;
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
     await expect(host.handle('a', request())).resolves.toEqual({});

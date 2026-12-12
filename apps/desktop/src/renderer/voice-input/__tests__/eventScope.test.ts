@@ -4,10 +4,6 @@ import { dispatchVoiceInputEvent, shouldHandleVoiceInputEvent } from '../eventSc
 
 const done = (runId: string): VoiceInputRendererEvent => ({ type: 'state', runId, state: 'done' });
 
-// 测试价值：dispatchVoiceInputEvent 必须隔离不同录音的事件并保留当前录音的早到事件。
-// 依据：2026-11-09 快速启停后麦克风持续占用；旧测试允许启动期间接收任意 run。
-// 最小输入：owned=null，旧 done 与新 auth 先到，新 start 后完成。
-// tier: unit，纯事件与 Promise，无设备/网络/真实计时；用例 2ms，组合运行墙钟 1.25s。
 describe('voice input renderer event scope', () => {
   it('only accepts events for an owned run, including its terminal error details', () => {
     expect(shouldHandleVoiceInputEvent(null, 'old')).toBe(false);

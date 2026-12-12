@@ -24,7 +24,6 @@ export function classifySshCodexReadinessError(error: unknown): SshCodexReadines
   }
 }
 
-/** Host Codex catalog for an SSH project. `idle` means it has not been read yet. */
 export interface SshCodexCatalog {
   providers: ProviderView[];
   status: 'idle' | 'loading' | 'error' | 'ready';
@@ -32,11 +31,6 @@ export interface SshCodexCatalog {
   refresh: () => void;
 }
 
-/**
- * Model catalog for an SSH project. Codex runs on the host's native login, so its
- * models come only from the host; Claude Code and Pi keep the controller catalog.
- * Replacing only the Codex models keeps the other engines selectable from a Codex draft.
- */
 export function mergeSshCodexCatalog(
   local: readonly ProviderView[],
   remoteCodex: readonly ProviderView[],
@@ -48,7 +42,6 @@ export function mergeSshCodexCatalog(
     const remote = remoteById.get(provider.id);
     if (remote) {
       remoteById.delete(provider.id);
-      // The host login must not enable disconnected or suspended local routes.
       merged.push(provider.connected && !provider.suspended && otherAgents.length > 0
         ? {
             ...remote,

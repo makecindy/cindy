@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：mobileDeviceIconStore（set/get/hydrate/forget/recordMetadata/resolveMobileDeviceSfSymbol）；验证账号隔离持久化、非法图片拦截与硬件形态 SF Symbol 映射。
- * - Bug／规则依据：手机端一期本地设备图标自定义 + 自动硬件/云主机识别（Phase 1 Plan A）。
- * - 现有覆盖缺口：新增移动端账号级图标存储尚无行为单测。
- * - 最小失败输入：切账号后旧账号的自定义图标不得串到新账号；非法 data URI 不得落盘。
- * - tier：unit（内存 AsyncStorage fake，无真实 I/O）。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const storage = vi.hoisted(() => new Map<string, string>());
@@ -52,13 +44,11 @@ describe('mobileDeviceIconStore', () => {
     expect(getMobileDeviceCustomIcon('dev-1')).toBe('mac-studio');
     expect(getMobileDeviceCustomIcon('dev-2')).toBe(VALID_48X48_PNG);
 
-    // Switch to another account: account A's icons must not leak.
     setMobileAuthOwner('user-b', 'global');
     await hydrateMobileDeviceIcons();
     expect(getMobileDeviceCustomIcon('dev-1')).toBeNull();
     expect(getMobileDeviceCustomIcon('dev-2')).toBeNull();
 
-    // Switch back after clearing in-memory cache: AsyncStorage restores account A's icons.
     __resetMobileDeviceIconStoreForTests();
     setMobileAuthOwner('user-a', 'global');
     await hydrateMobileDeviceIcons();
@@ -80,7 +70,6 @@ describe('mobileDeviceIconStore', () => {
     expect(JSON.parse(storage.get(key)!)).toEqual({ previous: 'nas', new: 'rocket' });
   });
 
-  // A failed initial read cannot authorize a write. A later save can retry the read.
   it('keeps the stored map intact after a read failure and saves after recovery', async () => {
     const account = 'failed-read';
     const key = `cindy.mobile.deviceIcons.v1:${account}`;
@@ -99,7 +88,6 @@ describe('mobileDeviceIconStore', () => {
 
   it('rejects invalid icon values and removes entries on reset or forget', async () => {
     await setMobileDeviceCustomIcon('dev-1', 'rocket');
-    // Invalid preset / SVG XSS data URL must be ignored rather than corrupting stored icons.
     await setMobileDeviceCustomIcon('dev-1', 'data:image/svg+xml;base64,PHN2Zz4=' as never);
     expect(getMobileDeviceCustomIcon('dev-1')).toBe('rocket');
 

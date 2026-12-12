@@ -29,7 +29,6 @@ export function registerDisplayLanguagePreference(): void {
   let pending: Promise<unknown> = Promise.resolve();
   ipcMain.handle('app-locale:preference', (event, operation: unknown, value: unknown) => {
     if (!isTrustedAppRendererEvent(event)) return null;
-    // Preserve the order of requests from this process even when the file lock is busy.
     const result = pending.then(() => applyPreference(operation, value)).catch(() => {
       log.warn('Could not persist the display language preference');
       throwIpcError('INTERNAL', 'Could not persist the display language preference');
@@ -57,5 +56,4 @@ async function applyPreference(operation: unknown, value: unknown): Promise<Loca
   return value;
 }
 
-/** New-computer setup: explicit language choice (survives even when source has no open window). */
 export const displayLanguagePortableSettings = portableOverrideSettings(store);

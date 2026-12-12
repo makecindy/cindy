@@ -14,7 +14,6 @@ const UNIT_KEYS = {
   megapixel_second: 'newChat.modelSelector.displayPricing.units.megapixelSecond',
 } as const;
 
-// Only the published labels are localized. Provider-authored or future labels remain verbatim.
 const ITEM_LABEL_KEYS = {
   'Text Input': 'roles.text.input',
   'Text Output': 'roles.text.output',
@@ -31,7 +30,6 @@ const ITEM_LABEL_KEYS = {
   'Duration Output': 'durationOutput',
 } as const;
 
-/** Shared amount and denominator for both detailed items and primary summary quotes. */
 export function DisplayPricingQuote({
   quote,
   currency,
@@ -79,7 +77,6 @@ export function DisplayPricingQuote({
   );
 }
 
-/** Uses the selected source's snapshot, including currency and undiscounted amounts. */
 export function DisplayPricingDetails({ model }: { model: PricingModel }) {
   const { t } = useTranslation();
   if (!model.displayPricing || !model.currency) return null;

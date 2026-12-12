@@ -1,8 +1,3 @@
-/**
- * worktree-parallel-sessions: includePatternsEngine 解析、glob、复制与 dirty 判定回归。
- * tracked 分支差异场景使用临时 Git worktree 做真实集成验证。
- */
-
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -82,7 +77,6 @@ describe('globToRegex', () => {
 
   it('escapes regex meta characters in literal segments', () => {
     const re = globToRegex('a.b+c');
-    // . 必须按字面匹配, 不是任意字符
     expect(re.test('a.b+c')).toBe(true);
     expect(re.test('aXb+c')).toBe(false);
   });
@@ -239,7 +233,6 @@ describe('listAllFiles', () => {
     fs.writeFileSync(path.join(tmpRoot, 'README.md'), '# hi');
     fs.mkdirSync(path.join(tmpRoot, 'src'));
     fs.writeFileSync(path.join(tmpRoot, 'src', 'index.ts'), 'export {};');
-    // 应该被跳过的顶层目录
     fs.mkdirSync(path.join(tmpRoot, 'node_modules', 'foo'), { recursive: true });
     fs.writeFileSync(path.join(tmpRoot, 'node_modules', 'foo', 'pkg.json'), '{}');
     fs.mkdirSync(path.join(tmpRoot, '.git', 'objects'), { recursive: true });
@@ -303,8 +296,6 @@ describe('listChangedWorktreeIncludeFiles', () => {
   });
 
   it('reports worktree-only include files missing from base (dest-only)', async () => {
-    // base 侧从没有过 secret.txt(或已删),worktree 内新建——base 侧循环看不到,
-    // 不报 dest-only 的话删除 worktree 会静默丢失(review 反馈)
     fs.writeFileSync(path.join(baseRepo, '.xdtworktreeinclude'), '.env\nsecret.txt\n');
     fs.writeFileSync(path.join(worktreePath, '.env'), 'A=1\n');
     fs.writeFileSync(path.join(worktreePath, 'secret.txt'), 'token\n');
@@ -386,8 +377,6 @@ describe('include files under a path the target branch tracks', () => {
       fs.writeFileSync(path.join(repo, '.worktreeinclude'), 'config/**\n');
       git(repo, 'add', '.worktreeinclude');
       git(repo, 'commit', '-m', 'init');
-      // feature 分支以 120000 模式跟踪符号链接 config; 用底层命令建提交, 不切分支、
-      // 不依赖平台能否创建链接。
       const run = (args: string[], input?: string, env?: NodeJS.ProcessEnv): string =>
         execFileSync('git', args, { cwd: repo, input, env: { ...process.env, ...env } })
           .toString()
@@ -433,7 +422,6 @@ describe('include files that are an ancestor of a path the target branch tracks'
       git(worktree, 'add', 'config/settings.json');
       git(worktree, 'commit', '-m', 'track config/settings.json');
       git(repo, 'worktree', 'remove', '--force', worktree);
-      // base 里同名的 config 是未跟踪的普通文件; 目标分支需要 config 作为目录
       fs.writeFileSync(path.join(repo, 'config'), 'LOCAL=1\n');
       git(repo, 'worktree', 'add', '--no-checkout', worktree, 'feature');
 

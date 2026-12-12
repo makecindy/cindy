@@ -5,10 +5,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lightColors, motionDuration } from '@/theme/tokens';
 
-// #9510 black-box follow-up: the real overlay must release after a gate hides an
-// animating view. Existing startupSplashOverlay.test.ts is a node/source guard;
-// this unit file needs a DOM lifecycle and an Animated boundary that cancels on
-// detach (finished:false). No copied overlay logic, network, or real waiting.
 const fixture = vi.hoisted(() => ({
   gate: 'passthrough' as 'pending' | 'passthrough',
   orgSplash: null as import('@/auth/orgSplashCache').MobileActiveOrgSplash | null,
@@ -86,12 +82,13 @@ let Overlay: typeof import('@/components/StartupSplashOverlay').StartupSplashOve
 let useSplash: typeof import('@/components/StartupSplashOverlay').useStartupSplash;
 const require = createRequire(import.meta.url);
 const oldPng = require.extensions['.png'];
+const oldWebp = require.extensions['.webp'];
 const nodeModule = Module as unknown as { _resolveFilename(request: string, ...args: unknown[]): string };
 const oldResolve = nodeModule._resolveFilename;
 beforeAll(async () => {
-  require.extensions['.png'] = (module, file) => { module.exports = file; };
+  require.extensions['.png'] = require.extensions['.webp'] = (module, file) => { module.exports = file; };
   nodeModule._resolveFilename = function (request, ...args) {
-    return oldResolve.call(this, request.replace(/login-hero\.png$/, 'login-hero@2x.png'), ...args);
+    return oldResolve.call(this, request.replace(/login-hero\.webp$/, 'login-hero@2x.webp'), ...args);
   };
   const module = await import('@/components/StartupSplashOverlay');
   Overlay = module.StartupSplashOverlay;
@@ -101,6 +98,8 @@ afterAll(() => {
   nodeModule._resolveFilename = oldResolve;
   if (oldPng) require.extensions['.png'] = oldPng;
   else delete require.extensions['.png'];
+  if (oldWebp) require.extensions['.webp'] = oldWebp;
+  else delete require.extensions['.webp'];
 });
 
 let root: Root;
@@ -133,8 +132,6 @@ afterEach(() => {
 });
 
 describe('startup overlay interrupted by a blocking gate', () => {
-  // Once blocked content is available before theme selection, a real retry (or
-  // forced-update withdrawal) can restore this overlay while storage is pending.
   it('restores the native bridge after a blocked-screen retry before theme selection', async () => {
     fixture.gate = 'pending';
     await render();
@@ -165,7 +162,6 @@ describe('startup overlay interrupted by a blocking gate', () => {
     await render(false);
     expect(container.querySelector('img')).toBeNull();
     if (phase === 'native bridge') {
-      // Retry pending still needs the normal JS splash until real content is ready.
       expect(container.querySelector('[data-testid="splash"]')).not.toBeNull();
       release();
     }

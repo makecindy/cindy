@@ -1,11 +1,5 @@
 import { invitationCss } from './publicTaskPage.js';
 
-/**
- * Public provider-share link handoff. The link token stays in the fragment and is
- * never sent to this route; the page reads no data and grants nothing. Requesting
- * a share happens only in the Cindy desktop app (always launched via cindy://), so
- * phones get a copy-link prompt instead of an app launch.
- */
 export const providerShareInvitationHtml = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
@@ -18,11 +12,9 @@ export const providerShareInvitationHtml = `<!doctype html>
 <p class="download"><a id="download" href="https://cindy.app" rel="noreferrer">Download Cindy</a></p></div>
 <noscript>Enable JavaScript to open this link in Cindy.</noscript></main></body></html>`;
 
-/** Same tokens as the shared-task page, plus the mobile primary copy action. */
 export const providerShareInvitationCss = `${invitationCss}
 #actions #copy.primary{display:table;margin:28px auto 18px;min-width:174px;padding:12px 24px;border-radius:9999px;background:var(--cta);color:var(--cta-text);font-size:16px;font-weight:500;text-decoration:none;justify-content:center}`;
 
-// Standalone script so CSP needs neither unsafe-inline nor eval; tsup bundles it.
 export const providerShareInvitationScript = String.raw`(() => {
   'use strict';
   const copy = {

@@ -1,10 +1,3 @@
-/**
- * sessionRightStatus.test.ts
- * ---------------------------------------------------------------------------
- * 回归覆盖:会话行右侧状态槽五档优先级与桌面 sidebarRightStatus 对齐 ——
- * error 红 > awaiting TapTap 蓝 > running spinner > 完成未读绿 > 时间。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {

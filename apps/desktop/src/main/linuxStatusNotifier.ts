@@ -11,7 +11,6 @@ const PROBE_TIMEOUT_MS = 1_500;
 const PROBE_MAX_BUFFER = 4_096;
 const CACHE_TTL_MS = 30_000;
 
-// Fixed trusted system directories only; never resolve via PATH.
 const TRUSTED_SYSTEM_BIN_DIRS = [
   '/usr/bin',
   '/bin',
@@ -90,8 +89,6 @@ async function probeWithGdbus(
     if (/\(\s*<false>\s*,?\s*\)/.test(hostOut)) return false;
     return true;
   } catch {
-    // Some minimal StatusNotifierWatcher implementations omit Properties.Get;
-    // since the bus name itself is owned, treat the watcher as present.
     return true;
   }
 }
@@ -163,20 +160,10 @@ async function probeWithDbusSend(
     if (/\bboolean\s+false\b/.test(hostOut)) return false;
     return true;
   } catch {
-    // Some minimal StatusNotifierWatcher implementations omit Properties.Get;
-    // since the bus name itself is owned, treat the watcher as present.
     return true;
   }
 }
 
-/**
- * Asynchronously probe whether the Linux session D-Bus has an active
- * `org.kde.StatusNotifierWatcher` tray host, distinguishing confirmed absence
- * (`absent`) from an environment where no fixed-path D-Bus CLI probe binary
- * is installed (`unknown`).
- *
- * Uses only fixed trusted system binary paths and never performs synchronous I/O.
- */
 export async function probeLinuxStatusNotifierState(
   options: StatusNotifierProbeOptions = {},
 ): Promise<LinuxStatusNotifierProbeState> {
@@ -221,47 +208,30 @@ export async function probeLinuxStatusNotifierState(
   return inFlight;
 }
 
-/**
- * Asynchronously probe whether the Linux session D-Bus has a confirmed active
- * `org.kde.StatusNotifierWatcher` tray host.
- */
 export async function probeLinuxStatusNotifierWatcher(
   options: StatusNotifierProbeOptions = {},
 ): Promise<boolean> {
   return (await probeLinuxStatusNotifierState(options)) === 'available';
 }
 
-/** Synchronous view of the latest async `org.kde.StatusNotifierWatcher` probe state. */
 export function getLinuxStatusNotifierState(): LinuxStatusNotifierProbeState | null {
   return cachedState;
 }
 
-/** Synchronous view of whether a `StatusNotifierWatcher` host was confirmed active. */
 export function isLinuxStatusNotifierAvailable(): boolean {
   return cachedState === 'available';
 }
 
-/**
- * Synchronous gate for creating the Linux tray icon on Wayland: allowed when a
- * StatusNotifierWatcher host is confirmed active OR when probe tools are absent
- * (`unknown`), so missing CLI utilities never suppress a working Electron tray.
- */
 export function isLinuxStatusNotifierTrayAllowed(): boolean {
   return cachedState === 'available' || cachedState === 'unknown';
 }
 
-/** @internal Unit-test helper to clear cached probe state. */
 export function resetLinuxStatusNotifierCacheForTest(): void {
   cachedState = null;
   cachedAt = 0;
   inFlight = null;
 }
 
-/**
- * X11 sessions can show Electron's XEmbed tray even without a StatusNotifierWatcher
- * (e.g. classic tray applets), so the tray keeps its previous behaviour there.
- * Wayland has no XEmbed fallback and needs a watcher host.
- */
 export function linuxSessionHasXEmbedTrayFallback(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,

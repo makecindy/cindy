@@ -2,11 +2,6 @@ package app.cindy.historystorage
 
 import org.xmlpull.v1.XmlPullParser
 
-/**
- * Pure XML backup-rules evaluator shared between the Android runtime check and JVM unit tests.
- * Verifies that `files/history-views-v1` is excluded from both cloud backup and device transfer.
- * Fails closed on unknown domains, unsafe paths (`..`, `//`), or missing sections.
- */
 object HistoryBackupRulesVerifier {
   const val HISTORY_DIR = "history-views-v1"
 
@@ -70,8 +65,6 @@ object HistoryBackupRulesVerifier {
   }
 
   fun sectionExcludesHistoryDir(entries: List<RuleEntry>): Boolean {
-    // Android discards rules with invalid domains or unsafe paths; evaluate only valid entries
-    // so an invalid <include> can never flip an exclude-only section into include-only mode.
     val valid = entries.filter(::isValidEntry)
     val hasInclude = valid.any { it.isInclude }
     if (hasInclude) {
@@ -88,7 +81,6 @@ object HistoryBackupRulesVerifier {
     }
   }
 
-  /** Evaluates an Android <= 11 `<full-backup-content>` XML ruleset. */
   fun legacyBackupXmlExcludesHistoryDir(parser: XmlPullParser): Boolean {
     var sawRoot = false
     var inRoot = false
@@ -122,11 +114,6 @@ object HistoryBackupRulesVerifier {
     return sawRoot && sectionExcludesHistoryDir(entries)
   }
 
-  /**
-   * Evaluates an Android 12+ `<data-extraction-rules>` XML ruleset.
-   * Both `<cloud-backup>` and `<device-transfer>` must be present and each section must
-   * individually exclude `files/history-views-v1`.
-   */
   fun dataExtractionXmlExcludesHistoryDir(parser: XmlPullParser): Boolean {
     var sawCloudBackup = false
     var sawDeviceTransfer = false
@@ -171,10 +158,6 @@ object HistoryBackupRulesVerifier {
       sectionExcludesHistoryDir(transferEntries)
   }
 
-  /**
-   * Android 12+ (API 31+) ignores `android:allowBackup` for device-to-device transfers, so API >= 31
-   * always requires valid `<data-extraction-rules>` excluding both cloud-backup and device-transfer.
-   */
   fun isBackupExcludedForSdk(
     sdkInt: Int,
     allowBackup: Boolean,

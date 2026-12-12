@@ -47,8 +47,6 @@ function makeSession() {
 }
 
 describe('session interaction router', () => {
-  // Regression: IM turn cleanup consumed async questions before a person could answer.
-  // Unit: real router + presentation callback; channel completion must not settle the App card.
   it.each(['delivered', 'failed'] as const)('keeps an async question answerable after Telegram ends (%s notice)', async (delivery) => {
     const host = makeSession();
     let answer!: (decision: InteractionDecision) => void;
@@ -83,7 +81,6 @@ describe('session interaction router', () => {
     await expect(result).resolves.toMatchObject({ answers: { '输出哪种格式？': '文字' } });
   });
 
-  // Blocking questions share the Telegram presentation, but retain turn cancellation and App pause admission.
   it.each(['answer', 'release', 'timeout', 'abort'] as const)('keeps blocking question lifetime and App cleanup on %s', async ending => {
     vi.useFakeTimers();
     try {
@@ -113,7 +110,7 @@ describe('session interaction router', () => {
       if (ending === 'answer') {
         controls.answer({ kind: 'ask_user_question', answers: { Which: 'PDF' } });
         await Promise.resolve();
-        expect(settled).toBe(false); // The App execution-pause gate has not released this answer.
+        expect(settled).toBe(false);
         expect(decide).toHaveBeenCalledOnce();
         resolve(deferred);
         await expect(pending).resolves.toMatchObject({ answers: { Which: 'PDF' } });
@@ -144,7 +141,6 @@ describe('session interaction router', () => {
     installDesktopInteractionHandler(host.session, desktop);
     const release = beginUnattendedTurn(host.session.id, { onAsyncQuestion });
     try {
-      // Blocking questions still dismiss immediately so the scheduled turn never stalls.
       await expect(requestHostInteraction(host.session, ask('ask-blocking'), new AbortController().signal))
         .resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
       await expect(requestHostInteraction(
@@ -154,13 +150,11 @@ describe('session interaction router', () => {
       )).resolves.toEqual({
         kind: 'plan_review', behavior: 'deny', dismissed: true, reason: 'unattended_scheduled_run',
       });
-      // 拒绝要能被 run 结果引用，否则 plan 模式的定时任务看起来就像“什么也没做”。
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(1);
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(0);
       expect(desktop).not.toHaveBeenCalled();
       expect(onAsyncQuestion).not.toHaveBeenCalled();
 
-      // Non-blocking async questions surface to the user and trigger the run's unsilence hook.
       const asyncQuestion: InteractionRequest = {
         kind: 'ask_user_question',
         requestId: 'ask-async-1',
@@ -172,7 +166,6 @@ describe('session interaction router', () => {
       expect(desktop).toHaveBeenCalledTimes(1);
       expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
 
-      // Permissions keep their own card and timeout semantics.
       await expect(requestHostInteraction(host.session, permission('perm-1'), new AbortController().signal))
         .resolves.toMatchObject({ kind: 'permission', behavior: 'allow' });
       expect(desktop).toHaveBeenCalledTimes(2);
@@ -230,7 +223,6 @@ describe('session interaction router', () => {
       handle: vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' })),
     });
     try {
-      // A steer before this route began does not touch it.
       expect(getActiveInteractionRoute(host.session)?.requesterAuthority).toBe('owner');
       noteInteractionRouteSteer(host.session);
       expect(getActiveInteractionRoute(host.session)).toMatchObject({
@@ -270,7 +262,6 @@ describe('session interaction router', () => {
       const request = { ...permission('app-update-1'), toolName: 'cindy.app.update', input: { from: '1', to: '2' } } as InteractionRequest;
       const pending = requestHostInteraction(host.session, request, new AbortController().signal);
       await vi.waitFor(() => { expect(channel).toHaveBeenCalledOnce(); });
-      // Same-account phone answers through the Desktop pending entry; a late IM click cannot override it.
       desktopShared!.decide({ kind: 'permission', behavior: 'allow' });
       const [, channelShared] = channel.mock.calls[0]!;
       expect(channelShared!.decide({ kind: 'permission', behavior: 'deny' })).toBe(false);
@@ -446,8 +437,6 @@ describe('session interaction router', () => {
     keepPending();
   });
 
-  // Regression: safeDecision omitted dismissed:true for ask_user_question when no route was
-  // attached or the signal was already aborted, making Claude Code treat empty answers as allow.
   it('marks ask_user_question safe fallbacks as dismissed when no route is attached or aborted', async () => {
     const harness = makeSession();
     await expect(
@@ -554,8 +543,6 @@ describe('session interaction router', () => {
   });
 });
 
-// unit: a committed mode change must answer the existing page request, not cancel
-// and start a second request. Minimum input: one model request and one page request.
 it('Full Access answers only the page request through the existing Desktop resolver', async () => {
   const host = makeSession();
   const resolvers = new Map<string, (decision: InteractionDecision) => void>();

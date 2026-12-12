@@ -35,7 +35,6 @@ describe('resolveCreditTotals', () => {
   });
 
   it('keeps nine-decimal ledger precision without float drift', () => {
-    // 0.1 + 0.2 在 float 下是 0.30000000000000004; BigInt 汇总后再落地必须是 0.3
     expect(
       resolveCreditTotals(
         usage({
@@ -48,8 +47,6 @@ describe('resolveCreditTotals', () => {
   });
 
   it('backfills a pool with unknown history from its remaining balance', () => {
-    // 实测回归: 订阅期末取消后 plan 池 used/total 为 null 但仍有 ¥1000 余额。
-    // 跳过该池会让总额从 ¥1604 掉成 ¥604 —— 与设置页「可用余额 ¥1594.68」自相矛盾。
     const totals = resolveCreditTotals(
       usage({
         plan: { remaining: '1000.00', used: null, total: null },
@@ -58,7 +55,6 @@ describe('resolveCreditTotals', () => {
       }),
     );
     expect(totals).toEqual({ used: 9.32, total: 1604 });
-    // 核心不变量: 总额 − 已用 === Gateway 的 available (三池 remaining 之和)
     expect(totals!.total - totals!.used).toBeCloseTo(1000 + 583 + 11.68, 9);
   });
 
@@ -74,8 +70,6 @@ describe('resolveCreditTotals', () => {
   });
 
   it('reports used / total for a top-up-only account whose plan pool is empty', () => {
-    // 从未订阅过的账号: server 侧 planTotal 恒为 null, 但该池 remaining 是 0,
-    // 兜底贡献 0, 不影响其余池的用量事实。
     expect(
       resolveCreditTotals(
         usage({
@@ -88,27 +82,18 @@ describe('resolveCreditTotals', () => {
   });
 
   it('never reports used above total, whichever branch each pool takes', () => {
-    // 「已用 > 总额」是绝不能出现的自相矛盾。不变量的两个来源:
-    //   已知池 — server 用 used = total − remaining 反推且只在非负时返回值
-    //            (nonNegativeDifference), 所以 used ≤ total;
-    //   兜底池 — used 记 0、total 记 remaining(已校验非负)。
-    // 混合两种分支、以及 rollover 让余额超过当期发放量(此时 server 返 null,
-    // 该池落到兜底分支)都要满足。
     const cases: Partial<Record<'plan' | 'purchased' | 'promotional', Pool>>[] = [
       {
-        // 订阅生效中: 三池用量全已知, plan 几乎花光
         plan: { remaining: '90.68', used: '909.32', total: '1000.00' },
         purchased: { remaining: '583.00', used: '0.00', total: '583.00' },
         promotional: { remaining: '11.68', used: '9.32', total: '21.00' },
       },
       {
-        // 订阅过期: plan 用量转 null, 只剩余额可依
         plan: { remaining: '1000.00', used: null, total: null },
         purchased: { remaining: '583.00', used: '0.00', total: '583.00' },
         promotional: { remaining: '11.68', used: '9.32', total: '21.00' },
       },
       {
-        // rollover 让 plan 余额超过当期发放量 → server 侧 used 为负, 返 null
         plan: { remaining: '1500.00', used: null, total: null },
         purchased: { remaining: '0.00', used: '600.00', total: '600.00' },
         promotional: { remaining: '0', used: null, total: null },
@@ -155,8 +140,6 @@ describe('resolveCreditTotals', () => {
   });
 
   it('returns null instead of silently losing precision beyond the safe integer range', () => {
-    // 账本允许 10 位整数 + 9 位小数,汇总后的 ledger units 能超过 Number.MAX_SAFE_INTEGER。
-    // 那时转 number 会静默丢精度,破坏"全程 BigInt 不丢精度"的保证 —— 宁可整条不展示。
     expect(
       resolveCreditTotals(
         usage({

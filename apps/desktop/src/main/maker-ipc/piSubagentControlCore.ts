@@ -14,14 +14,12 @@ type LiveSession = Pick<Session, 'agentKind' | 'resumeBackgroundTask' | 'stopBac
 export interface PiSubagentControlPorts {
   getUserDataDir(): string;
   getLiveSession(sessionId: string): LiveSession | undefined;
-  /** Capture the account/profile owner before an await; check again beside each write. */
   captureWriteAuthority?(): () => void;
   listRuns?: typeof listPiSubagentRuns;
   controlRuns?: typeof controlPiSubagentRuns;
   hostPid?: number;
 }
 
-/** One control contract for the Desktop and the Node Host. Transport admission stays in each launcher. */
 export function createPiSubagentControl(ports: PiSubagentControlPorts) {
   const listRuns = ports.listRuns ?? listPiSubagentRuns;
   const controlRuns = ports.controlRuns ?? controlPiSubagentRuns;
@@ -39,7 +37,6 @@ export function createPiSubagentControl(ports: PiSubagentControlPorts) {
     const run = (await listRuns(root)).find(candidate => candidate.taskId === taskId || candidate.runId === taskId);
     assertCurrent();
     if (!run) return false;
-    // Terminal stop is idempotent. Active control belongs to the runner's owning process.
     if (!isPiSubagentTerminal(run.state) && !canHostControlPiSubagentRun(run, hostPid)) foreignOwner();
     const controlled = await controlRuns(root, run.runId, 'stop', {
       beforeMailboxWrite: () => { assertCurrent(); return true; },

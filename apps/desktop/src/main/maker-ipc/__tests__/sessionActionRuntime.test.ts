@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionActionRuntime } from '../sessionActionRuntime.js';
 
-// Real history preparation entry: cold rewind/export/compact formerly required a
-// user turn (or silently did nothing). Existing tree tests only scanned source.
-// Unit tier, minimal input: a durable active row and no in-memory session.
 function harness(overrides = {}) {
   const row = { status: 'active', agentKind: 'cc', sdkSessionId: 'native-1',
     providerId: null, remoteHostId: 'ssh-1', ...overrides };
@@ -19,6 +16,7 @@ function harness(overrides = {}) {
   return { row, resume, load, close, changeOwner: () => { owner++; },
     prepare: createSessionActionRuntime({ getLive: () => live, load,
       ownerGeneration: () => owner, resume, close,
+      hasPendingMessageRewind: async () => false,
       holdsPendingRewind: (stored) => stored.agentKind === 'cc' }) };
 }
 
@@ -41,6 +39,8 @@ describe('history action runtime preparation', () => {
     expect(h.resume).not.toHaveBeenCalled();
     await expect(harness({ agentKind: 'pi', sdkSessionId: null }).prepare('p', 'pi-history'))
       .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(harness({ agentKind: 'pi', sdkSessionId: null }).prepare('p', 'rewind'))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
   it('restores Pi for tree/export/compact and leaves unsupported engines alone', async () => {
     const pi = harness({ agentKind: 'pi' });
@@ -49,7 +49,6 @@ describe('history action runtime preparation', () => {
     await expect(cc.prepare('s', 'pi-history')).resolves.toBeNull();
     expect(cc.resume).not.toHaveBeenCalled();
   });
-  // acp: the restored plugin engine says whether its agent offers its own `/compact` (acpNativeCompaction.ts).
   it.each(['pi', 'codex', 'acp'])('restores %s before manual compaction', async (agentKind) => {
     const h = harness({ agentKind });
     await expect(h.prepare('s', 'compact')).resolves.toEqual(h.row);
@@ -78,8 +77,6 @@ describe('history action runtime preparation', () => {
     const h = harness(); h.load.mockResolvedValueOnce(undefined);
     await expect(h.prepare('s', 'rewind')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
-  // The personal prompt / memory switch live only in the renderer, so a runtime
-  // restored for history must not be reused by the next send.
   it('closes only the runtime it restored, once, when the action is done', async () => {
     const h = harness();
     await h.prepare('s', 'rewind');

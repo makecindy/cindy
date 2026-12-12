@@ -52,8 +52,6 @@ it.each([true, false])(
     const newer = { ...id, mtimeMs: 2000 };
     const oldPath = __cacheTesting.cachePathFor(id);
     const newPath = __cacheTesting.cachePathFor(newer);
-    // Make the background cleanup's directory listing deterministic, including
-    // both versions. The real filesystem still handles writes, stats and removals.
     vi.spyOn(fs, 'readdir').mockResolvedValue([
       path.basename(oldPath),
       path.basename(newPath),
@@ -183,7 +181,6 @@ it.each(['resolve', 'reject'] as const)(
         await releaseOld.promise;
         report(3, 3);
         if (settle === 'reject') throw new Error('late failure');
-        // Deliberately ignore abort and attempt to finish with stale bytes.
       },
       oldProgress,
       controller.signal,
@@ -230,7 +227,6 @@ it('does not change the retry result when cancellation meets the publication bou
   const { renameSync } = await vi.importActual<typeof import('node:fs')>('node:fs');
   const rm = fs.rm.bind(fs);
   let oldTemp = '';
-  // An async publisher may be queued in the OS while a replacement publishes.
   vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
     if (from === oldTemp) {
       publishing.resolve();

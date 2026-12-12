@@ -1,19 +1,3 @@
-// Black-box streaming smoothness benchmark (manual e2e tier).
-//
-// Launches a fresh isolated `--mock` Desktop from this checkout, points a
-// Codex task at a loopback-only Responses fixture and streams scripted Markdown
-// through the real path: Codex runtime -> main IPC -> renderer store ->
-// MarkdownRenderer. The renderer is sampled every animation frame (visible
-// answer length, scroll position), plus long tasks, Event Timing input latency
-// and CDP renderer CPU counters. No real model, account or network upstream.
-//
-//   node apps/desktop/scripts/streaming-smoothness.e2e.mjs --label after [--runs 2] [--assert]
-//   node apps/desktop/scripts/streaming-smoothness.e2e.mjs --compare <before.json> <after.json>
-//
-// Run the same script on both revisions, one at a time, with no other build or
-// test running. `--assert` fails when a scenario misses the smoothness budget
-// documented in DESIGN.md §14.4 (stream pacing) — this is the black-box guard
-// against reintroducing fixed render throttles or unpaced bursts.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -34,7 +18,6 @@ const model = 'stream-smoothness-e2e-model';
 const providerId = 'stream-smoothness-e2e-fixture';
 const fakeKey = 'stream-smoothness-fixture-not-a-credential';
 
-// ── Scripted answers ─────────────────────────────────────────────────────────
 function mediumDoc() {
   return [
     '## 排查结论',
@@ -100,9 +83,6 @@ function longDoc() {
   return sections.join('\n');
 }
 
-// Output-rate tiers cover slow reasoning models through very fast inference
-// (1000+ tokens/s ≈ 4000 chars/s). Delays are fixture-side; the Codex runtime
-// and the 32ms renderer batcher sit in between, exactly as in production.
 const SCENARIOS = {
   slow: { doc: () => mediumDoc().slice(0, 900), chunk: 3, everyMs: 50, note: '~60 chars/s (slow reasoning model)' },
   steady: { doc: mediumDoc, chunk: 4, everyMs: 25, note: 'small tokens at ~160 chars/s' },
@@ -113,7 +93,6 @@ const SCENARIOS = {
   turbo: { doc: longDoc, chunk: 80, everyMs: 20, note: '~4000 chars/s (1000+ tokens/s models) on the long report' },
 };
 
-// ── Loopback Responses fixture ───────────────────────────────────────────────
 function sse(response, event) {
   response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
 }
@@ -179,7 +158,6 @@ function modelFixture(state) {
   });
 }
 
-// ── Launch / cleanup (same contract as side-chat-orca-e2e.mjs) ───────────────
 async function listen(server) {
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -240,7 +218,6 @@ async function removeSandbox(profile) {
   await rm(profile, { recursive: true, force: true });
 }
 
-// ── Renderer instrumentation ─────────────────────────────────────────────────
 function installProbe() {
   const state = { frames: [], long: [], events: [], running: true };
   window.__streamSmoothness = state;
@@ -263,8 +240,6 @@ function installProbe() {
   };
   let scroller = null;
   let lastScrollerLookup = -Infinity;
-  // Read after the frame has been rendered (posted task after rAF): layout is
-  // clean then, so the probe never forces a synchronous layout of its own.
   const channel = new MessageChannel();
   let pendingTime = 0;
   channel.port1.onmessage = () => {
@@ -340,8 +315,6 @@ export function summarize(raw) {
     longTasks: longInStream.length,
     longTaskTotalMs: round(longInStream.reduce((sum, [, ms]) => sum + ms, 0)),
     maxLongTaskMs: round(Math.max(0, ...longInStream.map(([, ms]) => ms))),
-    // Event Timing only reports events >=16ms (8ms granularity); keypress/keydown
-    // durations include the time until the next paint, so this tracks typing lag.
     slowInputEvents: events.filter(([, ms]) => ms >= 50).length,
     p90InputMs: round(percentile(events.map(([, ms]) => ms), 90)),
     maxInputMs: round(Math.max(0, ...events.map(([, ms]) => ms))),
@@ -351,32 +324,22 @@ export function summarize(raw) {
   };
 }
 
-// Budgets (DESIGN.md §14.4 stream pacing). Each line names the regression it
-// catches; keep them in sync with the documented contract, never loosen them
-// to make a slower implementation pass.
 const BUDGETS = {
-  // Fixed 100–400ms render throttles yield ≤10 visible updates/s (2026-11-25 baseline: 3–10/s).
   visibleUpdatesPerSec: [
     { min: 18, scenarios: ['steady', 'bursty', 'long', 'fast', 'turbo'] },
-    // Word-boundary reveal at ~60 chars/s is ~12 words/s at most.
     { min: 12, scenarios: ['slow'] },
-    // typing-first: at least 50ms between publishes while the composer is typing (baseline 3.9/s).
     { min: 10, scenarios: ['typing'] },
   ],
-  // Unpaced bursts, or dumping the backlog when the stream ends, land in one frame (baseline 309 / 629).
   maxCharsPerUpdate: [
     { max: 160, scenarios: ['bursty'] },
     { max: 400, scenarios: ['turbo'] },
   ],
-  // The reveal must not stall between batches (baseline p95 117–467ms).
   p95UpdateGapMs: [
     { max: 120, scenarios: ['steady', 'bursty', 'long', 'fast', 'turbo'] },
     { max: 150, scenarios: ['slow'] },
   ],
-  // Performance must not regress (baseline: total 106–268ms, longest 54–98ms per scenario).
   longTaskTotalMs: [{ max: 400, scenarios: ['slow', 'steady', 'bursty', 'long', 'typing', 'fast', 'turbo'] }],
   maxLongTaskMs: [{ max: 150, scenarios: ['slow', 'steady', 'bursty', 'long', 'typing', 'fast', 'turbo'] }],
-  // Typing latency while streaming (baseline p90 64ms; Event Timing has 8ms granularity).
   p90InputMs: [{ max: 72, scenarios: ['typing'] }],
 };
 
@@ -454,7 +417,6 @@ async function exercise(page, cdp, baseUrl, workdir, state, name, runIndex) {
     }
   }
   await until(`${name} stream to finish at the fixture`, () => state.active.endedAt, 120_000);
-  // Settle: the answer stops growing for 1.5s and the turn has ended.
   let lastLength = -1; let stableSince = Date.now();
   await until(`${name} answer to settle`, async () => {
     const length = await page.evaluate(() => window.__streamSmoothness.frames.at(-1)?.[1] ?? 0);
@@ -511,8 +473,6 @@ async function main() {
   try {
     await mkdir(profile, { recursive: true, mode: 0o700 });
     ownsSandbox = true;
-    // Production disconnect marker: the fresh profile must not adopt CLI or
-    // keychain subscriptions on this machine; only the loopback fixture answers.
     await writeFile(path.join(profile, 'native-provider-auth.json'), JSON.stringify({
       revoked: { anthropic: 'stream-smoothness-e2e', openai: 'stream-smoothness-e2e', xai: 'stream-smoothness-e2e' },
     }), { flag: 'wx', mode: 0o600 });
@@ -537,8 +497,6 @@ async function main() {
     assert.ok(provider.ok, 'Could not configure the loopback-only fixture provider');
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Performance.enable');
-    // Warm-up turn: first Codex start and lazy chunks must not skew run #1.
-    // Vite may re-optimize dependencies on first use and reload the page once.
     for (let attempt = 0; ; attempt++) {
       try {
         await exercise(page, cdp, null, workdir, state, 'steady', -1);

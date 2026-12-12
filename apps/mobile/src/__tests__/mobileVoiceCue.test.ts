@@ -39,7 +39,6 @@ import {
   playMobileVoiceInputEndCue,
 } from '@/session/mobileVoiceCue';
 
-/** RMS of the played WAV in consecutive 10 ms windows. */
 function playedEndCueLevels(): number[] {
   playMobileVoiceInputEndCue();
   const bytes = Buffer.from(players.at(-1)!.uri.split(',')[1], 'base64');
@@ -101,7 +100,6 @@ describe('mobile voice cue', () => {
       vi.advanceTimersByTime(5_000);
       expect(player.released).toBe(1);
 
-      // A player that never reports completion is still released eventually.
       playMobileVoiceInputEndCue();
       const stuck = players.at(-1)!;
       vi.advanceTimersByTime(5_000);

@@ -41,3 +41,4 @@
 "taskFailed" = "任务未成功";
 "taskTitle" = "后台任务";
 "sendFailed" = "未发送";
+"requiresNewerIOS" = "需要 iOS 26.4 或更新版本";

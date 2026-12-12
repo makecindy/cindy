@@ -1,8 +1,6 @@
 import SwiftUI
 import WidgetKit
 
-/// The Mac panel's glass tube, without motion: widgets are still snapshots. The liquid is teal
-/// while plenty is left and takes the quota color below 30% (yellow) and 10% (red).
 struct TubeView: View {
   let source: WidgetSource
   let width: CGFloat
@@ -58,8 +56,6 @@ struct TubeView: View {
       }
       VStack(spacing: 0) {
         Spacer(minLength: 0)
-        // The surface's corners are softly rounded rather than a hard flat edge; the well's
-        // rounded bottom still shapes low levels.
         let surface = min(4, liquid / 2)
         UnevenRoundedRectangle(topLeadingRadius: surface, topTrailingRadius: surface, style: .circular)
           .fill(accented ? WidgetPalette.liquid : (tint ?? WidgetPalette.plenty))
@@ -99,8 +95,6 @@ struct HatchPattern: Shape {
   }
 }
 
-/// Number above the tube: Credits stack below the digits; % stays on the baseline. It keeps its
-/// ink at every level; the liquid alone carries the quota color.
 struct SourceValue: View {
   let source: WidgetSource
   let size: CGFloat
@@ -138,8 +132,6 @@ struct SourceValue: View {
   }
 }
 
-/// Reset time under a tube. It turns the "use freely" teal only when quota will still be left
-/// at the reset (`WidgetFormat.resetLevel`); tinted screens lose the color, so a dot marks it there.
 struct SourceWhen: View {
   let text: String
   let level: String
@@ -171,10 +163,8 @@ struct SourceColumn: View {
   let unitSize: CGFloat
   var nameSize: CGFloat = 10.5
   var whenSize: CGFloat = 10
-  /// Logo above the name (Mac layout) instead of beside it.
   var stacked = false
   var coarseWhen = false
-  // Shared by the row so reserve and percentage tubes keep the same top edge.
   var creditHeader = false
 
   var body: some View {
@@ -206,7 +196,6 @@ struct SourceColumn: View {
   }
 }
 
-/// Orange "updated 7 hours ago" line, shown only when the readings are old.
 struct StaleLine: View {
   let text: String
   var body: some View {
@@ -237,7 +226,6 @@ struct EmptyStateView: View {
 struct QuotaWidgetView: View {
   let state: WidgetState
   let now: Date
-  /// Leading sources the edit sheet placed first; the small size keeps them as placed.
   var pinnedCount = 0
   @Environment(\.widgetFamily) private var family
 
@@ -268,7 +256,6 @@ struct QuotaWidgetView: View {
   private func content(_ sources: [WidgetSource], format: WidgetFormat) -> some View {
     switch family {
     case .systemSmall:
-      // Accounts placed first, then subscriptions; the Cindy balance is not a subscription.
       let rest = Array(sources.dropFirst(pinnedCount))
       let subscriptions = rest.filter { $0.kind == "subscription" }
       let list = Array((sources.prefix(pinnedCount) + (subscriptions.isEmpty ? rest : subscriptions)).prefix(4))
@@ -321,7 +308,6 @@ struct QuotaWidgetView: View {
   }
 }
 
-/// "Last 30 days · All devices" total with the stacked area chart, as on the Mac panel.
 struct MonthCard: View {
   let snapshot: WidgetSnapshot?
   let format: WidgetFormat

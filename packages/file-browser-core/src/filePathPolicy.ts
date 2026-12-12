@@ -1,59 +1,11 @@
-/**
- * filePathPolicy.ts
- * ---------------------------------------------------------------------------
- * Shared filesystem path-access policy for desktop main and remote-file-service.
- *
- * Two layers, one model:
- *   1. System blocklist — the original file-attachment / open-external policy
- *      (`read-file-for-attachment`, `peek-file-header`, `text-file:read-preview`,
- *      `shell:open-path`, `shell:open-external`). Blocks OS system directories
- *      an attachment pipeline has no reason to touch.
- *   2. Sensitive-media blocklist — a SUPERSET of (1) used by the auto-loaded
- *      `xdt-file://` media protocol, Device Link `media:fetch`, and SSH
- *      outside-workdir read-only RPCs (`statAbs` / `readFileChunkAbs`). It
- *      additionally denies credential / secret / browser-profile directories.
- *
- * Why the media / outside-workdir read layer needs a *deny-list* rather than
- * an *allow-list*:
- *   Legitimate paths span effectively the whole user filesystem — agent-cited /
- *   `Read` files (any absolute path, sibling repos, worktree parent dirs, /tmp),
- *   user-pasted image paths, chat attachments previewed from their ORIGINAL
- *   location (~/Downloads, ~/Desktop), and local/remote session output. A
- *   positive allow-list of "userData + workingDir" would 403 all of those, so
- *   we shrink the "arbitrary file read" surface by excluding the dir/file
- *   families that are never a legitimate preview/media source.
- *
- * Deliberately NOT blocked (would break real loads):
- *   - bare `/var`  → macOS `app.getPath('temp')` is `/var/folders/…` (temp
- *     attachment scratch); only `/var/log` `/var/root` `/var/db` are blocked.
- *   - all of `~/.config` → Linux `app.getPath('userData')` is `~/.config/<app>`;
- *     only credential subdirs (`gcloud`, `gh`) are blocked.
- *   - `~/Library/Application Support` wholesale → macOS userData lives there;
- *     only browser-profile subdirs are blocked.
- *
- * Pure module: no Electron import. `platform` / `homeDir` / `env` /
- * `realpathSync` are injectable so the containment logic is unit-testable on
- * any runner (Windows path semantics are exercised via `path.win32` when
- * `platform === 'win32'`, independent of the host OS).
- */
-
 import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-/** Platform-correct path helpers (default to the host so production behaves
- *  exactly like the previous global-`path` usage). */
 function pathFor(platform: NodeJS.Platform): typeof path.posix {
   return platform === 'win32' ? path.win32 : path.posix;
 }
 
-/**
- * Windows system dirs, built from %SystemRoot% / %ProgramFiles% /
- * %ProgramFiles(x86)% / %ProgramData% so D-drive or relocated installs are
- * covered. Defaults match the canonical C-drive paths so the list is never
- * empty even when env vars are stripped. De-duplicated case-insensitively
- * (32-bit Windows collapses ProgramFiles and ProgramFiles(x86)).
- */
 export function buildWin32SystemBlocklist(env: NodeJS.ProcessEnv = process.env): string[] {
   const candidates = [
     env.SystemRoot ?? 'C:\\Windows',
@@ -78,7 +30,6 @@ export interface SystemBlocklistOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-/** The original system-directory blocklist shared by file-attachment IPCs. */
 export function buildSystemPathBlocklist(opts: SystemBlocklistOptions = {}): string[] {
   const platform = opts.platform ?? process.platform;
   return platform === 'win32'
@@ -86,30 +37,15 @@ export function buildSystemPathBlocklist(opts: SystemBlocklistOptions = {}): str
     : ['/etc', '/proc', '/sys', '/dev', '/root', '/var/log'];
 }
 
-/**
- * Strip Windows extended-length / device-namespace prefixes so
- * `\\?\C:\Windows`, `\\.\C:\Windows` and `\\?\UNC\server\share` canonicalize
- * to the same form the blocklist roots use (`C:\Windows`, `\\server\share`).
- * Without this, a caller can prefix `\\?\` to bypass every `C:\Windows`-style
- * entry. No-op on non-`\\?\`/`\\.\` paths and on POSIX.
- */
 export function stripWinNamespace(input: string): string {
   if (input.startsWith('\\\\?\\') || input.startsWith('\\\\.\\')) {
     const rest = input.slice(4);
-    // `\\?\UNC\server\share` → `\\server\share`
     if (/^UNC\\/i.test(rest)) return '\\\\' + rest.slice(4);
     return rest;
   }
   return input;
 }
 
-/**
- * True when `filePath` is allowed (NOT inside any blocklist root). Absolute
- * paths only; `..` segments and mixed slashes are collapsed via resolve, and
- * comparison is case-insensitive on win32. A trailing separator is required on
- * the candidate so `C:\Windows123` is NOT treated as inside `C:\Windows`
- * (prefix-boundary safety, e.g. `/data/foobar` vs `/data/foo`).
- */
 export function isPathAllowedAgainst(
   filePath: string,
   blocklist: readonly string[],
@@ -126,9 +62,6 @@ export function isPathAllowedAgainst(
   } catch {
     return false;
   }
-  // Trim any trailing separator: p.resolve appends one to a UNC share root
-  // (`\\server\share` → `\\server\share\`), which would otherwise make
-  // `blockedKey + sep` a double separator that never prefix-matches.
   const trimSep = (s: string): string =>
     s.length > 1 && s.endsWith(p.sep) ? s.slice(0, -1) : s;
   const target = trimSep(isWin ? resolved.toLowerCase() : resolved);
@@ -141,50 +74,25 @@ export function isPathAllowedAgainst(
   return true;
 }
 
-/** Credential dot-dirs blocked on every platform (relative to home). */
 const CREDENTIAL_HOME_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure'] as const;
 
-/**
- * Credential FILES relative to $HOME, blocked on every platform. Added as exact
- * entries (isPathAllowedAgainst matches exact equality) so only the file is
- * denied — never a whole dir that also holds non-secret bulk (e.g. `~/.cargo`
- * bin/cache, `~/.m2` repository), which blocking wholesale would over-restrict.
- * Covers mainstream dev-tooling credential files:
- *   - registry / VCS auth: .npmrc, .netrc, .git-credentials, .pypirc
- *   - package managers: ~/.cargo/credentials(.toml), ~/.m2/settings(-security).xml
- * Each element is a path-segment array joined onto $HOME.
- */
 const CREDENTIAL_HOME_FILES: readonly (readonly string[])[] = [
   ['.npmrc'],
   ['.netrc'],
   ['.git-credentials'],
   ['.pypirc'],
   ['.cargo', 'credentials.toml'],
-  ['.cargo', 'credentials'], // pre-1.39 cargo used the extension-less name
+  ['.cargo', 'credentials'],
   ['.m2', 'settings.xml'],
   ['.m2', 'settings-security.xml'],
-  ['.config', 'containers', 'auth.json'], // podman/skopeo registry creds (default)
+  ['.config', 'containers', 'auth.json'],
 ];
 
 export interface SensitiveMediaBlocklistOptions extends SystemBlocklistOptions {
-  /** Defaults to os.homedir(). */
   homeDir?: string;
-  /**
-   * Resolve symlinks for existing roots so a realpath'd target still matches
-   * across firmlinks (`/etc`→`/private/etc`, macOS `/Users` firmlink). Roots
-   * that don't exist keep only their resolved form. Defaults to
-   * fs.realpathSync.native; injected in tests.
-   */
   realpathSync?: (p: string) => string;
 }
 
-/**
- * Sensitive-media blocklist = system blocklist ∪ credential / secret /
- * browser-profile directories. Returned entries are resolved absolute paths;
- * where a root exists and is symlinked, BOTH the resolved and realpath'd forms
- * are included so a realpath'd target matches regardless of firmlink/`/private`
- * prefixing.
- */
 export function buildSensitiveMediaBlocklist(
   opts: SensitiveMediaBlocklistOptions = {},
 ): string[] {
@@ -202,37 +110,25 @@ export function buildSensitiveMediaBlocklist(
   for (const dir of CREDENTIAL_HOME_DIRS) pushHome(dir);
   for (const segs of CREDENTIAL_HOME_FILES) pushHome(...segs);
 
-  // Directory-valued env redirects honored by the credential CLIs themselves
-  // (cross-platform, take precedence over the defaults below): when set, the
-  // real credential root lives wherever they point, so deny that dir verbatim.
   const envAll = opts.env ?? process.env;
   for (const redirect of [
-    'CLOUDSDK_CONFIG', // gcloud
-    'GH_CONFIG_DIR', // GitHub CLI
-    'GNUPGHOME', // gnupg
-    'DOCKER_CONFIG', // docker (config.json holds registry auth)
-    'AZURE_CONFIG_DIR', // azure CLI
+    'CLOUDSDK_CONFIG',
+    'GH_CONFIG_DIR',
+    'GNUPGHOME',
+    'DOCKER_CONFIG',
+    'AZURE_CONFIG_DIR',
   ] as const) {
     if (envAll[redirect]) raw.push(envAll[redirect] as string);
   }
-  // File-valued credential overrides: push the EXACT file path (not its parent
-  // dir — the parent may be an arbitrary user folder like ~/Downloads).
-  // isPathAllowedAgainst already denies exact-equality matches, so an exact
-  // entry blocks just that file. KUBECONFIG is a delimiter-separated list
-  // (`:` on POSIX, `;` on Windows) of config files.
   for (const fileEnv of [
-    'AWS_SHARED_CREDENTIALS_FILE', // aws credentials
-    'AWS_CONFIG_FILE', // aws config
-    'AWS_WEB_IDENTITY_TOKEN_FILE', // aws workload-identity OIDC token file
-    'GOOGLE_APPLICATION_CREDENTIALS', // GCP ADC service-account key
-    'AZURE_FEDERATED_TOKEN_FILE', // azure workload-identity projected token
-    // npm user config override (holds registry tokens). npm interprets
-    // `npm_config_*` case-insensitively and the lowercase form wins inside npm
-    // scripts (docs: config#environment-variables), so cover both on POSIX
-    // (Windows env is already case-insensitive).
+    'AWS_SHARED_CREDENTIALS_FILE',
+    'AWS_CONFIG_FILE',
+    'AWS_WEB_IDENTITY_TOKEN_FILE',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'AZURE_FEDERATED_TOKEN_FILE',
     'NPM_CONFIG_USERCONFIG',
     'npm_config_userconfig',
-    'REGISTRY_AUTH_FILE', // podman/skopeo registry auth override
+    'REGISTRY_AUTH_FILE',
   ] as const) {
     if (envAll[fileEnv]) raw.push(envAll[fileEnv] as string);
   }
@@ -241,23 +137,14 @@ export function buildSensitiveMediaBlocklist(
       if (kc) raw.push(kc);
     }
   }
-  // Cargo credentials live under $CARGO_HOME (default ~/.cargo, covered via
-  // CREDENTIAL_HOME_FILES); when CARGO_HOME is redirected, block the exact
-  // credential files under it too.
   if (envAll.CARGO_HOME) {
     raw.push(p.join(envAll.CARGO_HOME as string, 'credentials.toml'));
     raw.push(p.join(envAll.CARGO_HOME as string, 'credentials'));
   }
-  // Podman/containers registry auth.json: Linux runtime default lives under
-  // $XDG_RUNTIME_DIR/containers; the $XDG_CONFIG_HOME variant covers a
-  // redirected config home (the ~/.config default is in CREDENTIAL_HOME_FILES).
   if (envAll.XDG_RUNTIME_DIR) raw.push(p.join(envAll.XDG_RUNTIME_DIR, 'containers', 'auth.json'));
   if (envAll.XDG_CONFIG_HOME) raw.push(p.join(envAll.XDG_CONFIG_HOME, 'containers', 'auth.json'));
 
   if (platform === 'win32') {
-    // 浏览器 profile 根应从 %LOCALAPPDATA% / %APPDATA% 派生:AppData 被重定向
-    // (企业漫游 / 改盘)的机器上真实 profile 目录不在 os.homedir()\AppData 下,
-    // 只按 home 拼会指错目录、把真 profile 漏出黑名单。env 缺失时才回落 home 相对。
     const winEnv = opts.env ?? process.env;
     const pushLocalAppData = (...segs: string[]) => {
       const base = winEnv.LOCALAPPDATA;
@@ -325,9 +212,9 @@ export function buildSensitiveMediaBlocklist(
       }
       raw.push('/Library/Keychains');
     } else {
-      pushHome('.mozilla'); // linux Firefox
+      pushHome('.mozilla');
       pushHome('.local', 'share', 'keyrings');
-      pushHome('.gnome2', 'keyrings'); // legacy gnome-keyring location
+      pushHome('.gnome2', 'keyrings');
       const chromeBases = new Set<string>();
       if (posixEnv.CHROME_CONFIG_HOME) chromeBases.add(posixEnv.CHROME_CONFIG_HOME);
       if (configBase) chromeBases.add(configBase);
@@ -384,11 +271,6 @@ export function buildSensitiveMediaBlocklist(
   return [...out];
 }
 
-// Lazy singleton of buildSensitiveMediaBlocklist(): the set is stable for the
-// app lifetime and building it touches disk (realpath for firmlink coverage).
-// Shared by every consumer that serves/exports arbitrary local or SSH paths
-// (xdt-file protocol handler, device-link media fetch, remote-file-service)
-// so they enforce one identical boundary.
 let cachedSensitiveMediaBlocklist: readonly string[] | null = null;
 export function getSensitiveMediaBlocklist(): readonly string[] {
   return (cachedSensitiveMediaBlocklist ??= buildSensitiveMediaBlocklist());
@@ -407,12 +289,6 @@ export function isDirectoryArchiveAllowed(
   );
 }
 
-/**
- * Map a non-existent path through the realpath of its nearest existing
- * ancestor: walk up until realpathSync succeeds, then re-append the missing
- * tail. Returns null when nothing up the chain exists or the mapping is the
- * identity (no symlinked ancestor → the literal entry already covers it).
- */
 function realpathViaNearestAncestor(
   resolved: string,
   p: typeof path.posix,
@@ -427,7 +303,7 @@ function realpathViaNearestAncestor(
       return variant === resolved ? null : variant;
     } catch {
       const parent = p.dirname(ancestor);
-      if (parent === ancestor) return null; // hit the fs root: nothing exists
+      if (parent === ancestor) return null;
       tail.unshift(p.basename(ancestor));
       ancestor = parent;
     }

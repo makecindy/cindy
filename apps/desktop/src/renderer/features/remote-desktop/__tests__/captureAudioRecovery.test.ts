@@ -184,8 +184,6 @@ function setup(codecs: RTCRtpCodecParameters[] = []) {
   };
 }
 
-// Unit: the Mac reports bare H.264 as software but accelerates one specific
-// profile. A receiver API or preference rejection must not abort the answer.
 it.each([true, false])(
   'answers with the available codecs when hardware H.264 is %s',
   async (hardware) => {
@@ -284,8 +282,6 @@ it('keeps full resolution while the screen is still only for tiers that ask for 
     expect.objectContaining({ degradationPreference: 'balanced' }),
   );
 
-  // HD tracks motion too, since it may switch to the saver tier in the background,
-  // but in the foreground it keeps full resolution either way.
   const hd = setup();
   hd.offer(false, true, false, 'hd');
   await flush();
@@ -573,8 +569,6 @@ it('answers control requests on the input channel without risking the session', 
     ok: false,
     error: 'DESKTOP_VIEW_ONLY',
   });
-  // Operations outside the channel set are refused, not fatal: the viewer
-  // falls back to the relay and the session continues.
   h.api.request.mockClear();
   await ask('start', { op: 'start', displayId: '1' });
   await ask('list', { op: 'windowAction', lease: 'lease', action: 'list' });
@@ -584,11 +578,9 @@ it('answers control requests on the input channel without risking the session', 
       .slice(-2)
       .map((reply: any) => reply.error),
   ).toEqual(['DESKTOP_CHANNEL_UNSUPPORTED', 'DESKTOP_CHANNEL_UNSUPPORTED']);
-  // A result too large for one channel message is reported, never truncated.
   h.api.request.mockResolvedValueOnce({ ok: true, result: 'x'.repeat(40_000) });
   await ask('modes', { op: 'displayModes', lease: 'lease' });
   expect(replies().at(-1)).toMatchObject({ id: 'modes', error: 'DESKTOP_REPLY_TOO_LARGE' });
-  // Requests have their own bound; overflow is refused, not a session stop.
   h.api.request.mockImplementation(() => new Promise(() => {}));
   for (let i = 0; i < 9; i++) await ask(`slow-${i}`, { op: 'clipboardVersion', lease: 'lease' });
   expect(replies().at(-1)).toMatchObject({ id: 'slow-8', error: 'DESKTOP_CHANNEL_BUSY' });
@@ -597,9 +589,6 @@ it('answers control requests on the input channel without risking the session', 
   expect(channel.close).not.toHaveBeenCalled();
 });
 
-// Regression: nine valid batches during a slow IPC round trip used to stop the
-// entire desktop. Unit coverage enters the real channel handler and checks that
-// overload releases input before resuming without stopping video/lease or PiP.
 it.each([false, true])(
   'preserves capture on input overload (release rejects: %s)',
   async (reject) => {
@@ -651,7 +640,7 @@ it.each([false, true])(
         request: { op: 'clipboardVersion', lease: 'lease' },
       }),
     });
-    batch(10); // Already queued channel messages must not replay after release.
+    batch(10);
     expect(h.api.input).toHaveBeenCalledTimes(9);
     inputs.slice(0, 8).forEach((input) => input.resolve());
     await flush();
@@ -659,7 +648,7 @@ it.each([false, true])(
       id: 'during-release',
       ok: true,
     });
-    batch(11); // Completion of earlier inputs cannot bypass the release fence.
+    batch(11);
     expect(h.api.input).toHaveBeenCalledTimes(9);
     await vi.advanceTimersByTimeAsync(2000);
     const ping = channel.send.mock.calls
@@ -725,7 +714,6 @@ it('follows a display swap on the same peer without restarting capture', async (
 
 it('reports a browser-captured stream as not kept, so the video is rebuilt', async () => {
   const h = setup();
-  // No cursor overlay: the browser capture succeeds and native is never used.
   h.capture.mockResolvedValueOnce(media(false));
   const nativeStarts = vi.mocked(nativeCaptureStream).mock.calls.length;
   h.offer(false, false);
@@ -771,9 +759,7 @@ it('pauses and resumes the video encoder in place while the viewer is hidden', a
   await flush();
   expect(current.encodings).toEqual([{ ...tuned, active: false }]);
   expect(h.reply).toHaveBeenLastCalledWith('hide', true);
-  // Capture stops with the encoder: a hidden viewer costs no frame pulls.
   expect(h.setPaused).toHaveBeenLastCalledWith(true);
-  // Motion updates keep the pause instead of overwriting it.
   vi.mocked(nativeCaptureStream).mock.calls.at(-1)?.[5]?.(false);
   await flush();
   expect(current).toMatchObject({
@@ -802,7 +788,6 @@ it('applies a pause that arrives while the new peer is still being set up', asyn
   expect(peer.video.setParameters).toHaveBeenLastCalledWith(
     expect.objectContaining({ encodings: [expect.objectContaining({ active: false })] }),
   );
-  // The capture built after the pause starts paused too.
   expect(h.setPaused).toHaveBeenLastCalledWith(true);
 });
 
@@ -817,7 +802,6 @@ it('reports a rejected encoder resume so the viewer rebuilds the video', async (
   h.hide(false);
   await flush();
   expect(h.reply).toHaveBeenLastCalledWith('hide', false);
-  // A rejected update does not block later ones.
   peer.video.setParameters = vi.fn(async (_parameters: unknown) => {});
   h.hide(true);
   await flush();
@@ -868,7 +852,6 @@ it('starts a peer negotiated in the background at the saver ceilings, keeping it
     degradationPreference: 'maintain-framerate',
     encodings: [{ maxFramerate: 30, maxBitrate: 2_000_000 }],
   });
-  // Returning to fullscreen only lifts the encoder ceilings; capture is not rebuilt.
   expect(vi.mocked(nativeCaptureStream).mock.calls.at(-1)?.[4]).toBe(60);
 });
 
@@ -901,8 +884,6 @@ it('keeps a still HD screen sharp under the background saver ceilings', async ()
   });
 });
 
-// Unit: a receiver connected after the last canvas paint, or requesting a lost
-// keyframe during stillness, must decode again without periodic duplicate frames.
 it('refreshes the native picture on connection and once per new receiver keyframe request', async () => {
   const h = setup();
   h.offer(false, true, false, 'auto');
@@ -946,7 +927,6 @@ it('converges a rejected background retune on the next heartbeat tick', async ()
   reject = false;
   await vi.advanceTimersByTimeAsync(2000);
   expect(current.encodings).toEqual([{ maxFramerate: 30, maxBitrate: 2_000_000 }]);
-  // A matching encoder is left untouched on later ticks.
   const calls = setParameters.mock.calls.length;
   await vi.advanceTimersByTimeAsync(4000);
   expect(setParameters).toHaveBeenCalledTimes(calls);

@@ -1,13 +1,3 @@
-/**
- * Shared naming rules for subscription providers and their flattened accounts.
- *
- * Keeps Desktop main, Desktop renderer, and Node Host aligned on one rule:
- * - Auto-generated single-account provider names ("OpenAI · sub1@huang.co") never
- *   leak a stale email into multi-account labels ("OpenAI · sub1@huang.co · dash@gmail.com").
- * - User-chosen provider names (customName: true or non-generated custom labels) are always preserved.
- * - Custom per-account labels (account.label) take precedence over raw email/identity.
- */
-
 export const GENERATED_SUBSCRIPTION_BRANDS = ['OpenAI', 'Anthropic', 'Claude', 'xAI', 'Grok'] as const;
 
 const CANONICAL_BRAND_BY_LOWER: Readonly<Record<string, (typeof GENERATED_SUBSCRIPTION_BRANDS)[number]>> = {
@@ -31,7 +21,6 @@ const BRAND_FAMILY_BY_LOWER: Readonly<Record<string, string>> = {
   grok: 'xai',
 };
 
-/** True when two labels represent the same brand family (including Anthropic/Claude and xAI/Grok aliases). */
 export function sameSubscriptionBrand(a: string | undefined | null, b: string | undefined | null): boolean {
   const left = a?.trim().toLowerCase();
   const right = b?.trim().toLowerCase();
@@ -42,16 +31,10 @@ export function sameSubscriptionBrand(a: string | undefined | null, b: string | 
   return Boolean(leftFamily && leftFamily === rightFamily);
 }
 
-/** Canonical brand display name for a subscription account pool kind. */
 export function subscriptionBrandName(kind: 'openai' | 'anthropic'): 'OpenAI' | 'Claude' {
   return kind === 'anthropic' ? 'Claude' : 'OpenAI';
 }
 
-/**
- * If `name` is an auto-generated subscription provider name (bare brand or
- * `"Brand · identity"` with optional 50-char truncation / `(2)` suffix), return
- * its clean brand prefix; otherwise return `null`.
- */
 export function extractGeneratedSubscriptionBrand(
   name: string,
   identities: readonly (string | undefined | null)[] = [],
@@ -86,7 +69,6 @@ export function extractGeneratedSubscriptionBrand(
   return null;
 }
 
-/** True when `name` matches an auto-generated subscription provider name shape. */
 export function isGeneratedSubscriptionProviderName(
   name: string,
   identities: readonly (string | undefined | null)[] = [],
@@ -103,11 +85,6 @@ export interface ProviderNameSubject {
   subscriptionAccount?: { identity?: string };
 }
 
-/**
- * Resolve the clean container name of a provider when labeling one of its accounts.
- * Explicit user renames are preserved; auto-generated single-account names
- * ("OpenAI · sub1@huang.co") collapse back to their brand ("OpenAI").
- */
 export function subscriptionProviderContainerName(
   provider: ProviderNameSubject,
   identities: readonly (string | undefined | null)[] = [],
@@ -123,11 +100,6 @@ export function subscriptionProviderContainerName(
   return extractGeneratedSubscriptionBrand(trimmed, knownIdentities) ?? trimmed;
 }
 
-/**
- * Resolve the clean container name of a plugin engine when labeling one of its accounts.
- * Explicit user renames (`declaredName` differs) are preserved; auto-generated standalone
- * `"Engine · email"` names collapse back to the base engine name.
- */
 export function pluginEngineContainerName(
   engine: { name?: string; declaredName?: string; providerId?: string },
   identities: readonly (string | undefined | null)[] = [],
@@ -153,7 +125,6 @@ export function pluginEngineContainerName(
   return stripped || trimmed;
 }
 
-/** Primary display label for an account: user-chosen label first, then identity, then fallback. */
 export function subscriptionAccountDisplayName(
   account: { label?: string | null; identity?: string | null },
   fallback = '',
@@ -161,7 +132,6 @@ export function subscriptionAccountDisplayName(
   return account.label?.trim() || account.identity?.trim() || fallback;
 }
 
-/** Format a single-line `"Container · Account"` label without duplicating stale emails. */
 export function formatProviderAccountLabel(
   provider: ProviderNameSubject,
   accountName: string | undefined | null,
@@ -174,7 +144,6 @@ export function formatProviderAccountLabel(
   return `${base} · ${acct}`;
 }
 
-/** Format a single-line `"PluginEngine · Account"` label without duplicating stale emails. */
 export function formatPluginEngineAccountLabel(
   engine: { name?: string; declaredName?: string; providerId?: string },
   accountName: string | undefined | null,

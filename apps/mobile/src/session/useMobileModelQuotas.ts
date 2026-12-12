@@ -56,7 +56,6 @@ type QuotaValue = {
   capacity?: SubscriptionCapacityEstimate[];
   usage?: BalanceAccountUsage;
   members?: QuotaValue[];
-  /** The whole account pool of this provider as read (paused accounts included): mixed balances average over it. */
   pool?: BalancePool;
 };
 type QuotaValues = Record<string, QuotaValue>;
@@ -76,17 +75,12 @@ type PickerPool = {
     planTier?: string;
     planDisplayName?: string;
     planType?: string;
-    /** Host-verified login digest; the same login listed twice counts once. Older hosts omit it. */
     accountKey?: string;
     usage?: { claude?: unknown; codex?: { buckets: Record<string, unknown> } };
     capacity?: unknown;
   }[];
 };
 
-/**
- * What mixed balances need of one provider's accounts (mobileMixedBalance.ts): a pool read keeps every
- * account; a single-account read (no pool on that computer) counts as a pool of one.
- */
 function balancePoolOfValue(value: QuotaValue | undefined, now: number): BalancePool | undefined {
   if (!value) return undefined;
   if (value.pool) return value.pool;
@@ -102,12 +96,10 @@ function balancePoolOfValue(value: QuotaValue | undefined, now: number): Balance
     }) as NonNullable<BalanceAccountUsage["codex"]>["buckets"];
     return { accounts: [{ identity, usage: { codex: { buckets } } }] };
   }
-  // xAI reports one weekly figure and no per-window usage.
   const weekly = mobileWeeklyQuota(value.source, value.raw, now);
   return weekly ? { accounts: [{ identity, left: weekly.remaining }] } : undefined;
 }
 
-/** Compare time-dependent presentation per account/bucket, never per model row. */
 function quotaTimeKey(values: QuotaValues, now: number): string {
   const present = (source: QuotaSource, raw: unknown) => {
     const quota = mobileWeeklyQuota(source, raw, now);
@@ -129,7 +121,6 @@ function quotaTimeKey(values: QuotaValues, now: number): string {
         if (source !== "codex") return present(source, raw);
         const data = raw as MobileCodexRateLimitsResult | null;
         if (!data?.rateLimits) return null;
-        // The generic provider quota alone would miss model-specific reset times.
         return Object.values(
           data.rateLimitsByLimitId ?? { codex: data.rateLimits },
         ).map((bucket) => [
@@ -143,7 +134,6 @@ function quotaTimeKey(values: QuotaValues, now: number): string {
   );
 }
 
-/** Compare time-dependent presentation for plugin engine windows (expiry, countdown, and reset-soon). */
 function pluginQuotaTimeKey(
   values: Readonly<Record<string, GhostHarnessUsage>>,
   now: number,
@@ -190,39 +180,27 @@ const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
 const SECOND_MS = 1_000;
 
-/**
- * Compute the next wall-clock delay (in ms) when any quota countdown, reset-soon threshold,
- * or bucket expiry can visibly change. Returns null when no active future reset exists so
- * zero background timers are scheduled.
- */
 function nextDelayForResetMs(resetMs: number, now: number, windowMinutes?: number | null): number | null {
   if (!Number.isFinite(resetMs) || resetMs <= now) return null;
   let remaining = resetMs - now;
   if (typeof windowMinutes === "number" && Number.isFinite(windowMinutes) && windowMinutes > 0) {
     const capMs = windowMinutes * MINUTE_MS;
     if (remaining > capMs) {
-      // Capped countdown stays constant until remaining drops below capMs.
       return remaining - capMs;
     }
   }
   if (remaining <= MINUTE_MS) {
-    // Sub-minute displays seconds (Math.ceil(remaining / 1000)) and expires at remaining === 0.
     return ((remaining - 1) % SECOND_MS) + 1;
   }
   if (remaining <= HOUR_MS) {
-    // Minute countdown changes on exact minute boundaries, and enters sub-minute at 60s.
     const toMinuteBoundary = ((remaining - 1) % MINUTE_MS) + 1;
     return Math.min(toMinuteBoundary, remaining - MINUTE_MS);
   }
   if (remaining <= 24 * HOUR_MS + MINUTE_MS) {
-    // Within 24h: compact header uses Math.floor(remaining / 1h), which steps immediately after
-    // an exact hour multiple (e.g., 6h -> 5h on the next whole second), while reset-soon
-    // thresholds (24h, 6h) and minute-level unused-quota hints live inside this window.
     if (remaining % HOUR_MS === 0) return SECOND_MS;
     const toHourBoundary = remaining % HOUR_MS;
     return Math.min(toHourBoundary, MINUTE_MS);
   }
-  // Days-long countdown (> 24h + 1m): no reset-soon reminder until 24h, day label changes on day boundaries.
   const toDayBoundary = ((remaining - 1) % DAY_MS) + 1;
   const to24hWindow = remaining - 24 * HOUR_MS;
   return Math.min(toDayBoundary, to24hWindow, HOUR_MS);
@@ -325,7 +303,6 @@ const EMPTY_QUOTAS: Record<string, PresentedQuotaValue> = {};
 const EMPTY_QUOTA_OF = (_targetDeviceId: string, _providerId: string): PresentedQuotaValue => EMPTY_QUOTAS[""];
 const EMPTY_BALANCE_POOL_OF = (_targetDeviceId: string | null, _providerId: string): BalancePool | undefined => undefined;
 
-/** One read per account, never one per model. Responses are fenced by device/account/connection. */
 export function useMobileModelQuotas(
   scope: string,
   visible: boolean,
@@ -394,7 +371,6 @@ export function useMobileModelQuotas(
     };
   }, [visible, deviceId, providers, remoteCatalogs, quotaKey]);
 
-  // Fence isolates device/task/open-cycle/connection changes, NOT incremental remote catalog arrivals.
   const openEpochRef = useRef(0);
   const prevVisibleRef = useRef(visible);
   if (visible && !prevVisibleRef.current) {
@@ -455,7 +431,6 @@ export function useMobileModelQuotas(
     setNow(Date.now());
   }, [visible, pluginEngineQuotas]);
 
-  // Exact deadline-driven display clock: wakes only at the next countdown/threshold/expiry boundary.
   const hasDisplayDeadlines = useMemo(() => {
     if (!visible) return false;
     return nextQuotaDisplayTickMs(activeValues ?? {}, pluginEngineQuotas, clockSnapshot.current.now) !== null;
@@ -490,7 +465,6 @@ export function useMobileModelQuotas(
           previous.now = next;
           setNow(next);
         }
-        // Always chain the next deadline immediately so multi-boundary advances do not wait for commit.
         scheduleFrom(next);
       }, delayMs);
     };
@@ -511,7 +485,6 @@ export function useMobileModelQuotas(
     };
   }, [visible, hasDisplayDeadlines, activeValues, pluginEngineQuotas]);
 
-  // Per-(deviceId, providerId) incremental fetch engine with concurrency cap (4), per-batch lifecycle, and dedupe.
   const sourceRowsRef = useRef(sourceRows);
   sourceRowsRef.current = sourceRows;
   const sourceSpecByKeyRef = useRef(sourceSpecByKey);
@@ -553,7 +526,6 @@ export function useMobileModelQuotas(
     const readSingleItem = async (item: QuotaSourceItem): Promise<QuotaValue | undefined> => {
       const { id, source, deviceId: sourceDeviceId, poolKind, createdPool } = item;
       const sourceTaskId = sourceDeviceId === deviceIdRef.current ? taskIdRef.current : undefined;
-      // Same candidate rule as Desktop; identity and quota travel together.
       if (
         !isProviderShareAgentDeviceId(sourceDeviceId) &&
         (((poolKind ?? id) === "anthropic" && source === "claude") ||
@@ -570,7 +542,6 @@ export function useMobileModelQuotas(
             },
           ],
         ).catch((error: unknown) => {
-          // Only an old host's exact missing-channel response permits legacy reads.
           if (String(error).includes("channel 'maker:subscription-accounts' not allowed remotely")) return undefined;
           throw error;
         });
@@ -650,7 +621,6 @@ export function useMobileModelQuotas(
           ? "maker:usage:codex-rate-limits"
           : `maker:usage:${source}-subscription`;
       const raw = await invokeRef.current<unknown>(sourceDeviceId, channel, [id]);
-      // Old hosts may ignore account selection. Only accept their default account response.
       const returned =
         raw && typeof raw === "object"
           ? (raw as { providerId?: string }).providerId
@@ -673,8 +643,6 @@ export function useMobileModelQuotas(
       if (keys.size === 0) return;
       for (const key of keys) {
         engine.completedSpec.delete(key);
-        // Cancel only logical key->token ownership; keep the real wire slot in
-        // engine.inFlightTokens until the underlying readSingleItem RPC actually settles.
         engine.inFlightByKey.delete(key);
         engine.queuedByKey.delete(key);
       }
@@ -715,7 +683,6 @@ export function useMobileModelQuotas(
         if (engine.queuedByKey.get(item.key) === item.spec) {
           engine.queuedByKey.delete(item.key);
         }
-        // Drop queued items whose source was removed or replaced before launch.
         if (sourceSpecByKeyRef.current.get(item.key) !== item.spec) continue;
         if (engine.inFlightByKey.get(item.key)?.spec === item.spec) continue;
         const token = ++engine.nextToken;
@@ -725,7 +692,6 @@ export function useMobileModelQuotas(
         void readSingleItem(item)
           .catch(() => undefined)
           .then((result) => {
-            // Release only this request's own slot on its own engine instance.
             engine.inFlightTokens.delete(token);
             const activeEntry = engine.inFlightByKey.get(item.key);
             const ownsInFlight = activeEntry?.token === token;
@@ -751,7 +717,6 @@ export function useMobileModelQuotas(
                 if (result !== undefined) {
                   nextValues = { ...prevValues, [item.key]: result };
                 } else if (prevSpecs[item.key] === item.spec) {
-                  // Preserve last good quota across transient periodic poll failures for the exact same spec.
                   nextValues = prevValues;
                 } else {
                   const { [item.key]: _stale, ...rest } = prevValues;
@@ -875,7 +840,6 @@ export function useMobileModelQuotas(
     };
   }, [fence, visible, status, invoke]);
 
-  // Incremental source sync while open: prune removed/changed specs and enqueue only new/changed keys.
   useEffect(() => {
     if (!visible || status !== "online") return;
     engineRef.current?.syncSources(sourceRows, sourceSpecByKey);
@@ -916,7 +880,6 @@ export function useMobileModelQuotas(
       quotas[quotaKey(targetDeviceId, providerId)],
     [quotas, quotaKey],
   );
-  /** Accounts of one provider for mixed balances; null device means the task's own computer. */
   const balancePoolOf = useCallback(
     (targetDeviceId: string | null, providerId: string) =>
       balancePoolOfValue(activeValues?.[quotaKey(targetDeviceId ?? deviceId, providerId)], now),
@@ -943,7 +906,6 @@ export function useMobileModelQuotas(
     [quotas, pluginEngineQuotas, now, quotaOf, poolsReady, balancePoolOf],
   );
 
-  // When hidden, return a stable object preserving `now` snapshot so callers see zero churn.
   const hiddenResultRef = useRef<{
     quotas: Record<string, PresentedQuotaValue>;
     pluginEngineQuotas: Readonly<Record<string, GhostHarnessUsage>>;
@@ -970,10 +932,6 @@ export function useMobileModelQuotas(
 
 const EMPTY_PLUGIN_QUOTAS: Readonly<Record<string, GhostHarnessUsage>> = {};
 
-/**
- * Reads account usage for selectable plugin engines that declare `reportsUsage: true`,
- * sharing the 1-minute `pluginUsageReader` cache with the session menu.
- */
 function useMobilePluginEngineQuotas(
   scope: string,
   visible: boolean,
@@ -982,10 +940,6 @@ function useMobilePluginEngineQuotas(
   const deviceId = useMemo(() => parseScopeDeviceId(scope), [scope]);
   const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
   const pluginCacheVersion = usePluginEngineCacheVersion();
-  // `maker:model-catalog:read` strips `reportsUsage` from remote engines so account usage is
-  // always read directly from the owning computer. Read each same-account computer's direct
-  // catalogue once (reusing the shared plugin-engine cache) to learn which engines report usage;
-  // shares never expose account usage.
   const unknownRemoteDevices = useMemo(() => {
     void pluginCacheVersion;
     if (!visible || !engines?.length) return "[]";

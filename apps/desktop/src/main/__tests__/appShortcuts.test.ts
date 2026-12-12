@@ -1,4 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+const shortcutBroadcast = vi.hoisted(() => vi.fn());
+vi.mock('electron', () => ({
+  app: { getPath: () => '' },
+  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: shortcutBroadcast } }] },
+  ipcMain: {},
+}));
+vi.mock('../app-shortcuts/AppShortcutStore.js', () => ({
+  APP_SHORTCUTS_FILE_NAME: 'unused.json',
+  AppShortcutStore: class { getOverrides() { return {}; } },
+}));
+import { setGlobalShortcutRegistrationFailures } from '../app-shortcuts';
 
 import {
   APP_SHORTCUT_DEFINITIONS,
@@ -14,11 +26,16 @@ import {
   getEffectiveAppShortcuts,
   isAppShortcutAvailableOnPlatform,
   isAppShortcutComboBindable,
+  isAppShortcutModifierCode,
+  matchesAppShortcutComboQuery,
+  matchesAppShortcutSearch,
   matchesElectronInput,
   matchesKeyboardEvent,
   normalizeAppShortcutCombo,
   normalizeAppShortcutOverrides,
   SWITCH_SESSION_SHORTCUT_IDS,
+  tokenizeAppShortcutCombo,
+  tokenizeAppShortcutModifiers,
   type AppShortcutCombo,
 } from '../../shared/appShortcuts';
 import { isMacReservedShortcut, isWindowsReservedShortcut } from '../../shared/keyboardReserved';
@@ -167,9 +184,6 @@ describe('overrides normalization and effective merge', () => {
   });
 
   it('drops stale overrides colliding with a non-rebindable default (mod+W)', () => {
-    // close-tab-or-window (不可改绑, 默认 mod+W) 引入前, 用户可能已把其它动作
-    // override 到同一组合。load 归一化必须丢弃这类撞键 override 自愈回默认值,
-    // 否则消费端各自的监听会与保留键动作并发触发。
     const win = normalizeAppShortcutOverrides(
       {
         'browser-reload': combo('KeyW', { ctrl: true }),
@@ -185,7 +199,6 @@ describe('overrides normalization and effective merge', () => {
       'darwin',
     );
     expect('open-terminal' in mac).toBe(false);
-    // 撞键 override 被丢弃后, 该 id 回落默认组合
     const effective = getEffectiveAppShortcuts(mac, 'darwin');
     expect(effective.get('open-terminal')!.length).toBeGreaterThan(0);
   });
@@ -204,7 +217,6 @@ describe('overrides normalization and effective merge', () => {
       'win32',
     );
     expect(effective.get('browser-reload')).toHaveLength(1);
-    // 未 override 的 id 保持默认多组合
     expect(effective.get('zoom-in')!.length).toBeGreaterThan(1);
   });
 
@@ -289,15 +301,12 @@ describe('shared reserved-shortcut tables (extracted from voice-input)', () => {
   });
 
   it('reserves mac native menu role accelerators (they fire before renderer keydown)', () => {
-    // ⌘Q 退出 / ⌘H 隐藏 / ⌘M 最小化 / ⌘W 关窗 / ⌘0 与 ⌘= 与 ⌘- 缩放
     for (const code of ['KeyQ', 'KeyH', 'KeyM', 'KeyW', 'Digit0', 'Equal', 'Minus']) {
       expect(isMacReservedShortcut({ code, meta: true, ctrl: false, alt: false, shift: false })).toBe(true);
     }
-    // ⇧⌘= 即 ⌘+ (zoomIn) / ⌥⌘H 隐藏其他 / ⌃⌘F 全屏
     expect(isMacReservedShortcut({ code: 'Equal', meta: true, ctrl: false, alt: false, shift: true })).toBe(true);
     expect(isMacReservedShortcut({ code: 'KeyH', meta: true, ctrl: false, alt: true, shift: false })).toBe(true);
     expect(isMacReservedShortcut({ code: 'KeyF', meta: true, ctrl: true, alt: false, shift: false })).toBe(true);
-    // ⌘F / ⌘J 等应用可自用的组合不受影响
     expect(isMacReservedShortcut({ code: 'KeyF', meta: true, ctrl: false, alt: false, shift: false })).toBe(false);
     expect(isMacReservedShortcut({ code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false })).toBe(false);
   });
@@ -352,10 +361,6 @@ describe('switch-session slots (mod+1..9)', () => {
     }
   });
 
-  // 升级路径:老版本用户把可改绑快捷键改绑到 mod+N(当时空闲、写入合法),
-  // 升级后与隐藏槽位默认撞键。冲突只在写入时校验、load 不重查,且隐藏条目
-  // 用户看不到也解不开 —— 生效表合并必须让用户 override 获胜,否则一次按键
-  // 双动作并发。
   it('stale user override wins over a hidden slot default (upgrade path)', () => {
     const stale = combo('Digit1', { meta: true });
     const effective = getEffectiveAppShortcuts({ 'toggle-sidebar': stale }, 'darwin');
@@ -368,14 +373,11 @@ describe('switch-session slots (mod+1..9)', () => {
     expect(findAppShortcutConflict('toggle-sidebar', combo('Digit1', { meta: true }), {}, 'darwin')).toBeNull();
   });
 
-  // registry 之外体系(语音输入)的历史键位同样让隐藏槽位默认让位 ——
-  // 消费端把语音快捷键转成 combo 后经 yieldToCombos 传入。
   it('hidden slot defaults yield to external combos (voice input shortcut)', () => {
     const voiceCombo = combo('Digit3', { ctrl: true });
     const effective = getEffectiveAppShortcuts({}, 'win32', [voiceCombo]);
     expect(effective.get('switch-session-3')).toEqual([]);
     expect(effective.get('switch-session-4')).toEqual([combo('Digit4', { ctrl: true })]);
-    // 可见条目不受 yieldToCombos 影响
     expect(effective.get('toggle-sidebar')).toEqual([combo('KeyB', { ctrl: true })]);
   });
 
@@ -385,24 +387,18 @@ describe('switch-session slots (mod+1..9)', () => {
     );
   });
 
-  // 让位范围严格限定 yieldsToUserBindings 槽位:save-file / open-settings 等
-  // 同样 hiddenInSettings 的惯例键不让位 —— 否则把别的键改绑到 ⌘S 会被放行,
-  // 用户静默失去保存快捷键(Codex review P2)。
   it('conventional hidden defaults (save-file / open-settings) neither yield nor stop conflicting', () => {
     const sCombo = combo('KeyS', { meta: true });
     expect(findAppShortcutConflict('find-in-page', sCombo, {}, 'darwin')).toBe('save-file');
     expect(findAppShortcutConflict('find-in-page', combo('Comma', { meta: true }), {}, 'darwin')).toBe(
       'open-settings',
     );
-    // 防御:即便异常写入了撞 ⌘S 的 override,save-file 的默认也不被过滤。
     const effective = getEffectiveAppShortcuts({ 'find-in-page': sCombo }, 'darwin');
     expect(effective.get('save-file')).toEqual([sCombo]);
   });
 });
 
 describe('session history defaults', () => {
-  // 老用户可能在新增这对默认键之前就把别的动作改绑到 ⌘[ / ⌘]：写入侧只校验
-  // 当时的规则，升级后两条默认会同时生效，一次按键既切侧栏又后退。
   it('yields ⌘[ / ⌘] to an existing user binding on the same combo', () => {
     const bracketLeft = combo('BracketLeft', { meta: true });
     const bracketRight = combo('BracketRight', { meta: true });
@@ -413,7 +409,6 @@ describe('session history defaults', () => {
 
     expect(effective.get('session-history-back')).toEqual([]);
     expect(effective.get('session-history-forward')).toEqual([]);
-    // 用户自己的改绑照常生效，没有被新默认抢走。
     expect(effective.get('toggle-sidebar')).toEqual([bracketLeft]);
     expect(effective.get('find-in-page')).toEqual([bracketRight]);
   });
@@ -422,6 +417,19 @@ describe('session history defaults', () => {
     const effective = getEffectiveAppShortcuts({}, 'darwin');
     expect(effective.get('session-history-back')).toEqual([combo('BracketLeft', { meta: true })]);
     expect(effective.get('session-history-forward')).toEqual([combo('BracketRight', { meta: true })]);
+  });
+});
+
+it('keeps each global registration failure until its own source clears it', () => {
+  setGlobalShortcutRegistrationFailures(['region-screenshot']);
+  setGlobalShortcutRegistrationFailures(['away-guard'], 'away-guard');
+  setGlobalShortcutRegistrationFailures([], 'away-guard');
+  expect(shortcutBroadcast).toHaveBeenLastCalledWith('app-shortcuts:changed', {
+    overrides: {}, globalFailures: ['region-screenshot'],
+  });
+  setGlobalShortcutRegistrationFailures([]);
+  expect(shortcutBroadcast).toHaveBeenLastCalledWith('app-shortcuts:changed', {
+    overrides: {}, globalFailures: [],
   });
 });
 
@@ -512,8 +520,6 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
 
   it('detects interactive conflicts against visible yielding defaults while reserving ⌥⌘D on macOS', () => {
     const cmdE = combo('KeyE', { meta: true });
-    // Non-interactive conflict allows overriding onto a yielding default (legacy upgrade behavior),
-    // while interactive conflict flags it so Settings UI can offer one-click Replace.
     expect(findAppShortcutConflict('toggle-sidebar', cmdE, {}, 'darwin')).toBeNull();
     expect(findInteractiveAppShortcutConflict('toggle-sidebar', cmdE, {}, 'darwin')).toBe(
       'archive-or-complete-task',
@@ -543,10 +549,61 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
       expect(formatAppShortcutCombo(winCombo!, 'win32')).toBe(winLabel);
     }
 
-    // Existing custom bindings on the newly claimed 2-key combos continue to win on upgrade.
     const cmdDot = combo('Period', { meta: true });
     const upgraded = getEffectiveAppShortcuts({ 'toggle-sidebar': cmdDot }, 'darwin');
     expect(upgraded.get('toggle-sidebar')).toEqual([cmdDot]);
     expect(upgraded.get('open-model-picker')).toEqual([]);
+  });
+
+  it('tokenizes combos into discrete keycaps and matches modifier/key queries without alias substring leaks', () => {
+    const macDelete = combo('Backspace', { meta: true, shift: true });
+    expect(tokenizeAppShortcutCombo(macDelete, 'darwin')).toEqual([
+      { label: '⇧', isSymbol: true },
+      { label: '⌘', isSymbol: true },
+      { label: '⌫', isSymbol: true },
+    ]);
+    expect(tokenizeAppShortcutCombo(combo('KeyP', { ctrl: true, shift: true }), 'win32')).toEqual([
+      { label: 'Ctrl', isSymbol: false },
+      { label: 'Shift', isSymbol: false },
+      { label: 'P', isSymbol: false },
+    ]);
+
+    const cmdK = combo('KeyK', { meta: true });
+    const cmdM = combo('KeyM', { meta: true });
+    const optUp = combo('ArrowUp', { alt: true });
+    const ctrlBackquote = combo('Backquote', { ctrl: true });
+    const ctrlSlash = combo('Slash', { ctrl: true });
+    const ctrlEqual = combo('Equal', { ctrl: true });
+    const ctrlHome = combo('Home', { ctrl: true });
+
+    expect(matchesAppShortcutComboQuery(cmdK, '⌘K', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd k', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'command+k', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd m', 'darwin')).toBe(false);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd c', 'darwin')).toBe(false);
+    expect(matchesAppShortcutComboQuery(cmdM, 'cmd m', 'darwin')).toBe(true);
+    expect(matchesAppShortcutSearch('cmd m', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(false);
+    expect(matchesAppShortcutSearch('cmd k', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(true);
+    expect(matchesAppShortcutSearch('command palette', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(true);
+
+    expect(matchesAppShortcutComboQuery(optUp, 'opt up', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(optUp, 'option arrowup', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlBackquote, 'ctrl backtick', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlSlash, 'ctrl + /', 'win32')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlEqual, 'ctrl + +', 'win32')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlHome, 'ctrl home', 'win32')).toBe(true);
+
+    expect(
+      tokenizeAppShortcutModifiers({ ctrl: true, alt: false, shift: true, meta: true }, 'darwin'),
+    ).toEqual([
+      { label: '⌃', isSymbol: true },
+      { label: '⇧', isSymbol: true },
+      { label: '⌘', isSymbol: true },
+    ]);
+
+    expect(isAppShortcutModifierCode('MetaLeft')).toBe(true);
+    expect(isAppShortcutModifierCode('ShiftRight')).toBe(true);
+    expect(isAppShortcutModifierCode('KeyK')).toBe(false);
   });
 });

@@ -60,15 +60,6 @@ type EnrollErrorKey =
   | 'microphone'
   | 'noAudio';
 
-/**
- * 「识别我的声音」(设置的二级页)。
- *
- * 开关第一次打开时下载识别模型;模型就绪后朗读三段文字录入声纹;录好后可调灵敏度。
- * 声纹只存在这台手机(系统钥匙串 / Keystore),按账号分开,不同步、不上传。
- * 任一条件不满足时语音输入照常工作,只是不过滤。
- *
- * SettingsGroup 按直接子元素画分隔线,所以每组的行都以带 key 的数组给出,不包 Fragment。
- */
 const liveServices = {
   cancelMobileSpeakerModelDownload, deleteMobileSpeakerProfile, downloadMobileSpeakerModels,
   enrollMobileSpeaker, getMobileSpeakerFilterSnapshot, hydrateMobileSpeakerFilter,
@@ -76,8 +67,6 @@ const liveServices = {
 };
 
 export default function VoiceSpeakerFilterRoute() {
-  // Explicit development fixture: real capture/UI, deterministic validation
-  // failures. Never loads models or writes voiceprints to a user's account.
   const services: typeof liveServices = __DEV__ && MOBILE_VISUAL_MOCK_ENABLED
     && process.env.EXPO_PUBLIC_CINDY_SPEAKER_ENROLLMENT_SCENARIO === '1'
     ? require('@/debug/speakerEnrollmentScenario').speakerEnrollmentScenario : liveServices;
@@ -93,8 +82,6 @@ export function VoiceSpeakerFilterScreen({ services = liveServices }: { services
   const router = useRouter();
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage || i18n.language;
-  // The model covers Chinese and English; other UI locales use English passages.
-  // Classical editions read their modern passages aloud.
   const modernLanguage = isClassicalLocale(language) ? modernLocaleOf(language) : language;
   const passageLanguage = modernLanguage === 'zh-CN' || modernLanguage === 'zh-TW' ? modernLanguage : 'en';
   const rowStyles = useSettingsRowStyles();
@@ -127,11 +114,8 @@ export function VoiceSpeakerFilterScreen({ services = liveServices }: { services
     void hydrateMobileSpeakerFilter();
   }, []);
 
-  // Never leave the microphone open behind a closed screen.
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Measure the committed native layout, including iOS's transparent navigation
-  // bar. Only move an off-screen passage; recording updates must not move it.
   const revealPassage = useCallback(() => {
     if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current);
     const generation = ++revealGeneration.current;
@@ -201,7 +185,6 @@ export function VoiceSpeakerFilterScreen({ services = liveServices }: { services
       if (nextEmpty !== undefined) setCurrent(nextEmpty);
     } catch (error) {
       if (abortRef.current !== controller || error instanceof MobileSpeakerEnrollmentAbortedError) return;
-      // A denied permission and a failing device both mean "check the microphone".
       setEnrollError({ key: error instanceof MobileSpeakerEnrollmentNoAudioError ? 'noAudio' : 'microphone' });
     } finally {
       if (abortRef.current === controller) {
@@ -351,7 +334,6 @@ export function VoiceSpeakerFilterScreen({ services = liveServices }: { services
     />,
   ];
 
-  // 录入时说明写在分组下方;未录入时提示「录入后才生效」,已录入时录入日期作为行右侧取值。
   const profileFooter = enrolling
     ? t('settings.voiceSpeakerFilter.enroll.description', {
       clips: SPEAKER_ENROLLMENT_CLIP_COUNT,
@@ -470,7 +452,6 @@ export function VoiceSpeakerFilterScreen({ services = liveServices }: { services
 function ModelGroup({ state }: { state: MobileSpeakerFilterSnapshot }) {
   const { t } = useTranslation();
   const total = formatMegabytes(state.totalBytes);
-  // 下载进度、所需大小与失败原因都写在分组下方;卡片里只留可点的动作行。
   if (state.modelState === 'downloading') {
     return (
       <SettingsGroup
@@ -560,7 +541,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   stepStatus: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, textAlign: 'center' },
   passageBlock: { gap: spacing.sm },
   passageTitle: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
-  // Reading content is not a flexing label in a horizontal settings row.
   passage: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.regular },
   status: { gap: spacing.xs },
 });

@@ -25,12 +25,10 @@ export default {
       const transfer = document.querySelector('[role="dialog"] li .break-words');
       return { message: measure(message), description: measure(description), details: measure(details), transfer: measure(transfer) };
     });
-    // 默认字号下的字号(text-13 / text-12);UI 字号 24 时按 24 / 14 缩放并取整。
     const base = { message: 13, description: 12, details: 12, transfer: 13 };
     for (const [part, { fontSize, lineHeight }] of Object.entries(metrics)) {
       const expectedFont = ui.case === 'ui-24' ? Math.round((base[part] * 24) / 14) : base[part];
       assert.equal(fontSize, expectedFont, `${part} font size`);
-      // 默认字号保持原来的 20px 行;放大后行高随字号等比增长,不再固定在 20px。
       const expectedLine = (20 * fontSize) / base[part];
       assert(Math.abs(lineHeight - expectedLine) <= 0.5, `${part}: ${lineHeight}px line for ${fontSize}px text, expected ≈${expectedLine.toFixed(1)}px`);
     }

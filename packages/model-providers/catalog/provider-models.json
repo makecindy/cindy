@@ -56221,7 +56221,6 @@
         "supportsImageInput": true,
         "reasoning": true,
         "efforts": [
-          "low",
           "high"
         ],
         "defaultEffort": "high",
@@ -56237,7 +56236,7 @@
             "thinkingLevelMap": {
               "off": "none",
               "minimal": null,
-              "low": "low",
+              "low": null,
               "medium": null,
               "high": "high",
               "xhigh": null,
@@ -56269,7 +56268,6 @@
         "supportsImageInput": false,
         "reasoning": true,
         "efforts": [
-          "low",
           "high"
         ],
         "defaultEffort": "high",
@@ -56285,7 +56283,7 @@
             "thinkingLevelMap": {
               "off": "none",
               "minimal": null,
-              "low": "low",
+              "low": null,
               "medium": null,
               "high": "high",
               "xhigh": null,
@@ -74353,12 +74351,9 @@
         "supportsImageInput": true,
         "reasoning": true,
         "efforts": [
-          "minimal",
-          "low",
-          "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "cost": {
           "input": 0.417,
           "output": 1.2505,
@@ -74370,6 +74365,14 @@
             "api": "anthropic-messages",
             "compat": {
               "allowEmptySignature": true
+            },
+            "thinkingLevelMap": {
+              "minimal": null,
+              "low": null,
+              "medium": null,
+              "high": "high",
+              "xhigh": null,
+              "max": null
             }
           }
         }
@@ -74391,12 +74394,9 @@
         "supportsImageInput": false,
         "reasoning": true,
         "efforts": [
-          "minimal",
-          "low",
-          "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "cost": {
           "input": 0.834,
           "output": 2.501,
@@ -74405,7 +74405,15 @@
         },
         "execution": {
           "pi": {
-            "api": "anthropic-messages"
+            "api": "anthropic-messages",
+            "thinkingLevelMap": {
+              "minimal": null,
+              "low": null,
+              "medium": null,
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            }
           }
         }
       },

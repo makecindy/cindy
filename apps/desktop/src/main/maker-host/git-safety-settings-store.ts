@@ -1,14 +1,4 @@
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
-/**
- * git-safety-settings-store —— Git safety workflow machine settings.
- *
- * File: <userData>/git-safety-settings.json
- *   { "mode": "existing-git" }
- *
- * New installs snapshot existing Git projects without initializing empty
- * folders. The override file stores only customized fields, so future default
- * changes can flow to users who never changed the setting.
- */
 
 import { getUserDataDir } from '../userDataPath.js';
 import path from 'node:path';
@@ -33,9 +23,7 @@ export function inspectGitSafetySettings() {
 
 export interface GitSafetySettings {
   mode: GitSafetyMode;
-  /** Derived compatibility field for existing snapshot consumers. */
   autoSnapshotEnabled: boolean;
-  /** Whether an empty local non-Git project may be bootstrapped. */
   autoInitProjectGit: boolean;
 }
 
@@ -90,8 +78,6 @@ function mergeOverrides({
 }): Record<string, unknown> {
   const updated = { ...overrides };
   if (Object.prototype.hasOwnProperty.call(patch, 'mode')) {
-    // Keep an explicit selection even when it matches today's default. This
-    // preserves the user's choice if the default changes in a later release.
     updated.mode = next.mode;
     delete updated.autoSnapshotEnabled;
   }
@@ -99,7 +85,6 @@ function mergeOverrides({
 }
 
 const store = createOverrideSettingsFile<PersistedGitSafetySettings>({
-  // Cloud settings reads only; ordinary writes are unchanged.
   validateOverrides: raw => validateAdditionalSettingsOverrides('gitSafety', raw),
   filePath: settingsFilePath,
   defaults: DEFAULTS,
@@ -133,7 +118,6 @@ export function writeGitSafetyMode(
   return readGitSafetySettingsState();
 }
 
-/** Compatibility for callers still sending the old boolean during migration. */
 export function writeGitSafetyAutoSnapshotEnabled(
   autoSnapshotEnabled: boolean,
 ): OverrideSettingsState<GitSafetySettings> {
@@ -146,7 +130,5 @@ export function resetGitSafetySettings(): GitSafetySettings {
 
 export const __testing = { mergeOverrides, normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const gitSafetyPortableSettings = portableOverrideSettings(store);
-/** Internal Host settings adapter; no new IPC or persistence location. */
 export function getGitSafetySettingsStore() { return store; }

@@ -126,7 +126,6 @@ describe('mobile Orca collaboration mutations', () => {
       listWorkers: vi.fn(async () => { throw new Error('[NOT_CONNECTED] offline'); }),
     } });
     await expect(archiveOrcaWorker(recheckFailed, 'lead-1', 'w-1')).rejects.toThrow('ORCA_ACTION_UNCONFIRMED');
-    // 非超时错误是权威失败:原样抛出,不回查。
     const listWorkers = vi.fn(async () => []);
     const rejected = fakeMaker({ orca: { archiveWorker: vi.fn(async () => { throw new Error('[WORKER_NOT_FOUND] x'); }), listWorkers } });
     await expect(archiveOrcaWorker(rejected, 'lead-1', 'w-1')).rejects.toThrow('WORKER_NOT_FOUND');
@@ -166,7 +165,6 @@ describe('mobile Orca collaboration mutations', () => {
     await expect(readOrcaCollabEntryStatus(maker, session, 'codex')).resolves.toBe('ineligible');
     expect(maker.getCapabilities).not.toHaveBeenCalled();
     expect(maker.orca.getCollabPolicy).not.toHaveBeenCalled();
-    // 与桌面一致：解除协同仍保留来源标记，不把历史 Worker 当作新的 Lead。
     expect(isOrcaCollabEligible({ ...session, orcaRemoteLead: { ...remoteLead, releasedAt: 1 } })).toBe(false);
     expect(isOrcaCollabEligible({ ...session, orcaRole: 'lead' })).toBe(false);
     expect(isOrcaCollabEligible({ ...session, orcaRemoteLead: null })).toBe(true);
@@ -210,7 +208,6 @@ describe('mobile Orca collaboration mutations', () => {
     }
   });
 
-  // 远程供应商与本机供应商一视同仁(2026-10-10)：Worker 的 Agent 可以放到另一台电脑或分享上。
   it('sends the Worker Agent location only to a host that declares support', async () => {
     const elsewhere = {
       ...form,
@@ -223,12 +220,10 @@ describe('mobile Orca collaboration mutations', () => {
     expect(supported.orca.createWorker).toHaveBeenCalledWith(expect.objectContaining({
       agent: 'pi', agentDeviceId: 'share:s1', model: 'spark/qwen', providerId: 'spark',
     }));
-    // Worker 的 Agent 不在被控电脑上：用 Lead 已注册的 Agent 查被控电脑的能力。
     expect(supported.getCapabilities).toHaveBeenCalledWith('codex');
     expect(buildOrcaEnableOptions({ ...form, agentDeviceId: null })).toMatchObject({ agentDeviceId: null });
     expect(buildOrcaEnableOptions(form)).not.toHaveProperty('agentDeviceId');
 
-    // 旧被控端会静默丢掉这个字段：表单展示后被控端降级时 fail-closed。
     const legacy = fakeMaker({});
     await expect(createOrcaWorker(legacy, 'lead-1', elsewhere, [])).rejects.toThrow('CHANNEL_NOT_ALLOWED');
     await expect(enableOrcaTeam(legacy, 'lead-1', buildOrcaEnableOptions(elsewhere))).rejects.toThrow('CHANNEL_NOT_ALLOWED');
@@ -242,6 +237,8 @@ describe('mobile Orca collaboration mutations', () => {
   });
 
   it('explains an unreachable Agent computer or share with the remote Agent wording', () => {
+    expect(describeOrcaError(new Error('IPC_ERROR [DEVICE_LINK_ACCESS_REVOKED] denied'), null))
+      .toBe('远程设备已取消你的访问权限');
     expect(describeOrcaError(new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] offline'), null))
       .toBe(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
     expect(describeOrcaError(new Error('IPC_ERROR [REMOTE_AGENT_SHARE_PAUSED] paused'), null))
@@ -340,7 +337,6 @@ describe('mobile Orca collaboration mutations', () => {
     });
     await expect(enableOrcaTeam(withWorker, 'lead-1', buildOrcaEnableOptions(form))).resolves.toEqual({ workerSessionId: 'worker-7' });
 
-    // 团队已建但首个 Worker 没落库:不能按成功处理。
     const teamOnly = fakeMaker({
       orca: {
         enable: vi.fn(async () => { throw new Error('[ALREADY_EXISTS] active team'); }),
@@ -364,7 +360,6 @@ describe('mobile Orca collaboration mutations', () => {
   });
 
   it('skips labels still held by archived Workers instead of re-deriving the same one', async () => {
-    // 已归档的 reviewer / reviewer-2 不在列表里,但 label 仍被占用。
     const createWorker = vi.fn()
       .mockRejectedValueOnce(new Error('[DUPLICATE_LABEL] taken'))
       .mockRejectedValueOnce(new Error('[DUPLICATE_LABEL] taken'))
@@ -444,7 +439,6 @@ describe('mobile Orca collaboration mutations', () => {
     await vi.runAllTimersAsync();
     await assertion;
     vi.useRealTimers();
-    // 20s 一次的探针在 30s 总时限内只来得及两次,不会跑满四次。
     expect(listWorkers.mock.calls.length).toBeLessThanOrEqual(2);
   });
 
@@ -453,20 +447,13 @@ describe('mobile Orca collaboration mutations', () => {
       id, name: id, agents: ['codex'], connected, routing: { codex: {} }, models: { codex: [{ id: 'gpt-5.5' }] },
     }) as unknown as ProviderView;
     const chosen = { ...form, agent: 'codex' as const, model: { id: 'gpt-5.5', providerId: 'a', effort: 'high', fast: false } };
-    // 来源 A 仍可路由 → 原样;A 断开、B 仍提供同名模型 → 清掉来源交给被控端默认路由。
     expect(narrowOrcaWorkerProvider(chosen, [provider('a'), provider('b')])).toBe(chosen);
     expect(narrowOrcaWorkerProvider(chosen, [provider('a', false), provider('b')]).model?.providerId).toBeNull();
-    // 完整手动路线恢复后不可因旧来源断开而换凭证；原用例只覆盖旧版无位置的偏好。
-    // unit：同模型另有可用来源时，创建边界仍收到用户原选来源并明确拒绝。
     const explicit = { ...chosen, modelSelectionExplicit: true };
     expect(narrowOrcaWorkerProvider(explicit, [provider('a', false), provider('b')])).toBe(explicit);
-    // 目录未就绪时不猜。
     expect(narrowOrcaWorkerProvider(chosen, null)).toBe(chosen);
   });
 
-  // 依据：手机端 Orca 进阶编排新增身份编辑 diff、置闲超时回查、UI 派单与团队摘要统计；
-  // 缺口：此前无测试覆盖 update/idle/dispatch 写路径及 DUPLICATE_LABEL/WORKER_STATE_CHANGED 文案；
-  // 最小失败输入：仅改 role 的编辑草稿、超时后已变 idle 的列表、含跨机与出错态的团队；tier: unit。
   it('submits minimal worker identity patches, recovers timed-out idle calls, and summarizes team state', async () => {
     expect(buildOrcaWorkerUpdatePatch(
       { role: 'developer', label: 'frontend' },
@@ -492,8 +479,6 @@ describe('mobile Orca collaboration mutations', () => {
     await dispatchOrcaWorkerTask(maker, 'lead-1', 'worker-s1', '  Run E2E suite  ', 4200);
     expect(maker.orca.dispatchUiAssignment).toHaveBeenCalledWith('lead-1', 'worker-s1', 'Run E2E suite', 4200, false);
 
-    // 派单快照时间必须覆盖 Lead 最近讨论（严格落在倒数第 9 条之后、倒数第 8 条起点之前）
-    // 且跨提交时刻/不同盐或连续派单不撞宿主机 runAssignmentOnce 永久去重键。
     const recentMsgs = Array.from({ length: 10 }, (_, idx) => ({
       role: idx % 2 === 0 ? 'user' : 'assistant',
       createdAt: new Date(10_000 + idx * 1_000).toISOString(),
@@ -503,10 +488,8 @@ describe('mobile Orca collaboration mutations', () => {
       nowMs: 50_000,
       salt: 1,
     });
-    // 10 条消息取倒数 8 条起点（index 2 = 12_000），严格落在 (index 1 = 11_000, 12_000] 安全区间内。
     expect(firstSnap).toBeGreaterThan(11_000);
     expect(firstSnap).toBeLessThanOrEqual(12_000);
-    // 模拟组件重挂或 App 重启（usedSnapshotMs 为空）：新盐或新时间必须算出不同去重键，且仍落同一安全窗口。
     const afterRemountSnap = resolveOrcaDispatchSnapshotBeforeMs({
       messages: recentMsgs,
       nowMs: 55_000,
@@ -515,7 +498,6 @@ describe('mobile Orca collaboration mutations', () => {
     expect(afterRemountSnap).toBeGreaterThan(11_000);
     expect(afterRemountSnap).toBeLessThanOrEqual(12_000);
     expect(afterRemountSnap).not.toBe(firstSnap);
-    // 同一 Worker 即使命中同盐/同时间，usedSnapshotMs 也能保证在安全窗口内避重。
     const collisionAvoidedSnap = resolveOrcaDispatchSnapshotBeforeMs({
       messages: recentMsgs,
       usedSnapshotMs: new Set([firstSnap]),
@@ -525,7 +507,6 @@ describe('mobile Orca collaboration mutations', () => {
     expect(collisionAvoidedSnap).toBeGreaterThan(11_000);
     expect(collisionAvoidedSnap).toBeLessThanOrEqual(12_000);
     expect(collisionAvoidedSnap).not.toBe(firstSnap);
-    // 无已加载消息时回退到 session 最近活动时间戳的紧凑 60s 区间（不向更早下探数小时）。
     const sessionAnchor = 20_000_000;
     const sessionFallback = resolveOrcaDispatchSnapshotBeforeMs({
       messages: [],
@@ -541,14 +522,11 @@ describe('mobile Orca collaboration mutations', () => {
     expect(sessionFallback).toBeGreaterThanOrEqual(sessionAnchor - 60_000 + 1);
     expect(sessionFallback).toBeLessThanOrEqual(sessionAnchor);
 
-    // 窗口前边界与窗口首条消息同毫秒或间距 < 1s 时，优先在最近 8 条窗口内向后取首个 >= 1s 的间隔，
-    // 严格排除更早历史（防止 60s 内 >8 条消息把最新讨论挤出 order="asc", limit=8 首屏）且保持跨重启去重分散。
     const denseMinuteMsgs = [
       ...Array.from({ length: 12 }, (_, idx) => ({
         role: idx % 2 === 0 ? 'user' : 'assistant',
-        createdAt: new Date(10_000_000 + idx * 2_000).toISOString(), // 0..11: 10_000_000 .. 10_022_000
+        createdAt: new Date(10_000_000 + idx * 2_000).toISOString(),
       })),
-      // index 12 (recent 8 首条) 仅晚于 index 11 500ms (< 1s)，后续 index 13..19 每隔 2s 一条
       { role: 'user', createdAt: new Date(10_022_500).toISOString() },
       ...Array.from({ length: 7 }, (_, offset) => ({
         role: offset % 2 === 0 ? 'assistant' : 'user',
@@ -565,14 +543,12 @@ describe('mobile Orca collaboration mutations', () => {
       nowMs: 10_050_000,
       salt: 29,
     });
-    // 落在 (index 12 = 10_022_500, index 13 = 10_024_500] 内，排除 index 0..11，首屏覆盖最新 7 条讨论。
     expect(denseSnapA).toBeGreaterThan(10_022_500);
     expect(denseSnapA).toBeLessThanOrEqual(10_024_500);
     expect(denseSnapB).toBeGreaterThan(10_022_500);
     expect(denseSnapB).toBeLessThanOrEqual(10_024_500);
     expect(denseSnapB).not.toBe(denseSnapA);
 
-    // 若最近窗口内间隔均为亚秒级（如 300ms >= 100ms），保留最宽窗口内间隔而非向更早放宽 60s。
     const rapidSubSecondMsgs = Array.from({ length: 12 }, (_, idx) => ({
       role: idx % 2 === 0 ? 'user' : 'assistant',
       createdAt: new Date(10_000_000 + idx * 300).toISOString(),
@@ -582,11 +558,9 @@ describe('mobile Orca collaboration mutations', () => {
       nowMs: 10_050_000,
       salt: 7,
     });
-    // index 3 = 10_000_900, index 4 = 10_001_200：落在 (10_000_900, 10_001_200] 内，保留全部最近 8 条。
     expect(rapidSnap).toBeGreaterThan(10_000_900);
     expect(rapidSnap).toBeLessThanOrEqual(10_001_200);
 
-    // 极端场景：整个最近窗口内所有消息全部同毫秒，退回 60s 紧凑分散区间避免跨重启塌缩成固定值。
     const allSameMsMsgs = Array.from({ length: 10 }, (_, idx) => ({
       role: idx % 2 === 0 ? 'user' : 'assistant',
       createdAt: new Date(10_000_000).toISOString(),
@@ -607,9 +581,6 @@ describe('mobile Orca collaboration mutations', () => {
     expect(burstSnapB).toBeLessThanOrEqual(10_000_000);
     expect(burstSnapB).not.toBe(burstSnapA);
 
-    // 短缓存截断（因载荷裁剪只缓存了 < 8 条消息，但宿主机存在更早历史）：
-    // 1) 缓存页有 >= 2 条消息且传 hasOlderMessages=true（或 session._count.messages > messages.length）时，
-    //    在缓存页内部间隔取点，绝不向更早开放窗口下探拉到截断前的旧历史；
     const truncatedShortMsgs = [
       { role: 'user', createdAt: new Date(80_000_000).toISOString() },
       { role: 'assistant', createdAt: new Date(80_005_000).toISOString() },
@@ -639,7 +610,6 @@ describe('mobile Orca collaboration mutations', () => {
     expect(truncatedByCount).toBeGreaterThan(80_000_000);
     expect(truncatedByCount).toBeLessThanOrEqual(80_005_000);
 
-    // 2) 仅缓存 1 条且截断（或完整短会话 <= 8 条），统一收敛在紧凑 60s 区间而非数小时开放窗口。
     const truncatedSingleMsg = resolveOrcaDispatchSnapshotBeforeMs({
       messages: [{ role: 'user', createdAt: new Date(80_000_000).toISOString() }],
       hasOlderMessages: true,
@@ -649,7 +619,6 @@ describe('mobile Orca collaboration mutations', () => {
     expect(truncatedSingleMsg).toBeGreaterThanOrEqual(80_000_000 - 60_000 + 1);
     expect(truncatedSingleMsg).toBeLessThanOrEqual(80_000_000);
 
-    // 未确认判定覆盖超时、in-flight DeviceLinkError、未知送达结果与全部传输层故障；宿主机明确拒绝返回 false。
     for (const err of [
       new Error('[INVOKE_TIMEOUT] timed out'),
       new Error('[ORCA_ACTION_UNCONFIRMED] unconfirmed'),
@@ -683,7 +652,6 @@ describe('mobile Orca collaboration mutations', () => {
       expect(isOrcaDispatchOutcomeUnconfirmed(new Error(msg))).toBe(false);
     }
 
-    // 置闲幂等：被控端返回 ALREADY_IDLE 时按成功收敛，不弹裸错误码。
     const idleAlreadyMaker = fakeMaker({
       orca: {
         idleWorker: vi.fn(async () => { throw new Error('[ALREADY_IDLE] worker w-1 is already idle'); }),
@@ -691,7 +659,6 @@ describe('mobile Orca collaboration mutations', () => {
     });
     await expect(idleOrcaWorker(idleAlreadyMaker, 'lead-1', 'w-1')).resolves.toBeUndefined();
 
-    // 置闲超时回查：列表已是 idle 即确认成功，不重试写操作。
     const idleTimeoutMaker = fakeMaker({
       orca: {
         idleWorker: vi.fn(async () => { throw new Error('[INVOKE_TIMEOUT] timed out'); }),
@@ -751,10 +718,8 @@ describe('mobile Orca collaboration mutations', () => {
       models: { codex: [{ id: 'gpt-5.5', efforts, defaultEffort: efforts[0] ?? null, supportsFastMode }] },
     }) as unknown as ProviderView;
     const chosen = { ...form, agent: 'codex' as const, model: { id: 'gpt-5.5', providerId: 'a', effort: 'xhigh', fast: true } };
-    // 拍平能力只有 low/high 且不支持 Fast:显式来源时不改 effort / Fast。
     const flat = { hasFastMode: true, availableModels: [{ id: 'gpt-5.5', efforts: ['low', 'high'], defaultEffort: 'low', supportsFastMode: false }] };
     expect(convergeOrcaWorkerModel(chosen.model, flat as never)).toEqual(chosen.model);
-    // 来源 A 支持 xhigh 与 Fast → 原样;来源 A 不支持时按 A 自己的默认收敛。
     expect(narrowOrcaWorkerProvider(chosen, [provider('a', ['high', 'xhigh'], true)])).toBe(chosen);
     expect(narrowOrcaWorkerProvider(chosen, [provider('a', ['medium'], false)]).model)
       .toMatchObject({ providerId: 'a', effort: 'medium', fast: false });
@@ -767,7 +732,6 @@ describe('mobile Orca collaboration mutations', () => {
     }) as unknown as ProviderView;
     const unpinned = { ...form, agent: 'codex' as const, model: { id: 'gpt-5.5', providerId: null, effort: 'xhigh', fast: true } };
     const result = narrowOrcaWorkerProvider(unpinned, [provider('only', ['low', 'medium'])]);
-    // 仍不钉来源(交给被控端路由),但 effort / Fast 按该默认来源的条目收敛。
     expect(result.model).toMatchObject({ providerId: null, effort: 'low', fast: false });
   });
 

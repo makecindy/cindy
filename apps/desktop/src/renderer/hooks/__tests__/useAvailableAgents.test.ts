@@ -67,8 +67,6 @@ describe('useAvailableAgents roster cache', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // PR #8950: distinguish an initial failure from a pending lookup so a creation
-  // consumer can fail open. Existing coverage started with a successful roster.
   it('finishes failed lookups without treating the unknown roster as authoritative', async () => {
     const pending = deferred<RuntimeAgentKind[]>();
     const { api, listeners } = installMakerApi();
@@ -125,7 +123,6 @@ describe('useAvailableAgents roster cache', () => {
     expect(api.invoke).toHaveBeenCalledExactlyOnceWith('device-1', 'maker:list-available-agents', []);
     view.rerender({ enabled: false });
     api.invoke.mockClear();
-    // A normal enabled picker refreshes its roster on focus after the 15s freshness window.
     const future = Date.now() + 16_000;
     const now = vi.spyOn(Date, 'now').mockReturnValue(future);
     try {
@@ -225,7 +222,7 @@ describe('useAvailableAgents roster cache', () => {
     const first = renderHook(() => useAvailableAgents('computer-a'));
     const second = renderHook(() => useAvailableAgents('computer-b'));
     await waitFor(() => expect(first.result.current.loaded && second.result.current.loaded).toBe(true));
-    first.unmount(); // Cached devices must still invalidate even without a listener.
+    first.unmount();
     api.invoke.mockClear();
     vi.mocked(prefetchDeviceCapabilities).mockClear();
 
@@ -246,7 +243,6 @@ describe('useAvailableAgents roster cache', () => {
     await waitFor(() => expect(remounted.result.current.loaded).toBe(true));
     expect(api.invoke).toHaveBeenCalledExactlyOnceWith('computer-a', 'maker:list-available-agents', []);
 
-    // The ignored phone must not enter the cache-key set and get probed on relay recovery either.
     await act(async () => {
       for (const listener of statusListeners) listener({ status: 'online' });
     });

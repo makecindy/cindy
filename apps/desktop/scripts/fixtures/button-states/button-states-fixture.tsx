@@ -15,7 +15,6 @@ const ROWS = [
   { id: 'primary', title: 'primary', props: { variant: 'primary' }, label: '编辑', hover: '--button-primary-hover', pressed: '--button-primary-pressed' },
 ] as const;
 
-// 亮度阈值 0.25 附近的底色，用真实浏览器计算规则表达式。
 const THRESHOLD_LIGHTNESS = [0.2495, 0.25, 0.2501, 0.2505, 0.2509, 0.251, 0.26];
 
 const forced = (token: string) =>

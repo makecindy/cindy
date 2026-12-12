@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit regression: use the real DeviceLinkProvider, registry and mirror so metadata stays current across owner release/background.
-// Generic mirror tests cannot detect Provider wiring errors. Minimal failure: home owns sessions while another
-// page releases session:task, or the last owner leaves/returns before the first alias response.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,9 +35,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}),
   getAllKeys: vi.fn(async () => []), multiRemove: vi.fn(async () => {}),
 } }));
-// Native WebView lifecycle has separate coverage; this suite exercises Provider subscriptions.
 vi.mock('@/device-link/DirectLinkTransport', () => ({ DirectLinkTransport: () => null }));
-// Exercise the existing V1/no-new-native-binary path without loading Expo's device runtime.
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
@@ -50,7 +45,6 @@ vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: vi.fn() }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
 vi.mock('@/debug/visualMock', () => ({ prepareVisualMockDeviceLinkContext: vi.fn() }));
 
-// Keep the actual Provider, registry, ACK table and alias mirror. Only the wire is fake.
 const transport = vi.hoisted(() => {
   class Client {
     invoke = vi.fn<(_device: string, request: InvokePayload) => Promise<InvokeResultPayload>>();
@@ -134,7 +128,6 @@ afterEach(async () => {
 });
 
 describe('project aliases follow the Provider sessions subscription lifetime', () => {
-  // The real React mirror subscription must update a mounted presentation without any session mutation.
   it('updates a mounted project heading on host rename and removal notifications', async () => {
     await act(async () => context.subscribe('home', 'host', ['sessions']));
     expect(container.textContent).toBe('app');
@@ -192,7 +185,6 @@ describe('project aliases follow the Provider sessions subscription lifetime', (
   });
 });
 
-// Settled reads matter: the existing in-flight test hides redundant requests behind coalescing.
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {
   await act(async () => context.subscribe('home', 'host', ['sessions']));
   await act(async () => aliasReads[0]('Current project'));
@@ -204,9 +196,6 @@ it('does not reread settled aliases when 20 conversation owners reuse an acknowl
   expect(currentAlias()).toBe('Current project');
 });
 
-// Unit regression: Inbox mode issues active + archived sessions:list back-to-back.
-// Passive list refreshes must reuse the accepted alias snapshot within the fresh window
-// while still honoring host change notifications immediately.
 it('reuses settled aliases across consecutive sessions:list invokes until host notifies a change', async () => {
   await act(async () => context.subscribe('home', 'host', ['sessions']));
   expect(aliasReads).toHaveLength(1);

@@ -107,8 +107,6 @@ describe('goal update IPC errors', () => {
     });
   });
 
-  // 2026-11-10: eager IPC preceded account-host startup. Existing tests only
-  // covered an already available/missing controller. Unit, controlled startup promise.
   it('keeps a cold-start status read pending and returns the persisted goal after startup', async () => {
     mocks.controllerAvailable = false;
     let release!: () => void;

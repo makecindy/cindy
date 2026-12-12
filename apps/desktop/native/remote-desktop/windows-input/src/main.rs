@@ -13,14 +13,20 @@ mod privacy;
 mod verify;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn input_batch(line: &[u8], desktop_changed: bool, input_held: bool) -> Option<Vec<Value>> {
+    let events: Vec<Value> = serde_json::from_slice(line).ok()?;
+    if events.len() > 64 || (desktop_changed && (input_held || !events.is_empty())) {
+        return None;
+    }
+    Some(events)
+}
+
 fn send(input: INPUT) -> bool {
     let ok = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 };
     if !ok {
         let status = unsafe { GetLastError() };
         if !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            // The parent treats any output line as "input failed" and stops
-            // reading, so the reason rides on the one line it already prints:
-            // which call failed and the Win32 status. No coordinates, no text.
             println!("error send_input {status}");
             io::stdout().flush().ok();
         }
@@ -188,7 +194,6 @@ fn main() {
             return;
         }
         Some("--away-guard") => { privacy::run(true); return; }
-        // `--verify-owner <window handle> <reason>`: fixed words only on stdout.
         Some("--verify-owner") => {
             let window = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok());
             let reason: String = std::env::args().nth(3).unwrap_or_default().chars().take(200).collect();
@@ -218,7 +223,6 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--clipboard-version") {
-        // The user-session clipboard must never masquerade as secure-desktop data.
         match clipboard_counter() {
             Ok(value) => println!("{value}"),
             Err(_) => std::process::exit(2),
@@ -233,8 +237,6 @@ fn main() {
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         loop {
-            // Bound allocation before reading, not after lines() has allocated
-            // an arbitrarily large attacker-controlled string.
             let mut line = Vec::new();
             match input.by_ref().take(32_769).read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
@@ -262,27 +264,19 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => break,
             Err(_) => break,
         };
-        match desktop.bind() {
-            Ok(true) => {
-                release(&mut keys, &mut buttons);
-                break;
-            }
-            Ok(false) => (),
+        let desktop_changed = match desktop.bind() {
+            Ok(changed) => changed,
             Err(status) => {
                 println!("error input_desktop {status}");
                 io::stdout().flush().ok();
                 break;
             }
-        }
-        let events: Vec<Value> = match serde_json::from_slice(&line) {
-            Ok(v) => v,
-            Err(_) => break,
         };
-        if events.len() > 64 {
+        let input_held = !keys.is_empty() || !buttons.is_empty();
+        let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
-        }
+        };
         for e in events {
-            // Never replay a queued batch on a newly active secure desktop.
             if desktop.bind() != Ok(false) {
                 break 'input;
             }
@@ -364,4 +358,19 @@ fn main() {
         io::stdout().flush().ok();
     }
     release(&mut keys, &mut buttons);
+}
+
+#[cfg(test)]
+mod input_batch_tests {
+    use super::input_batch;
+
+    #[test]
+    fn only_an_idle_heartbeat_can_cross_an_input_desktop_change() {
+        assert_eq!(input_batch(b"[]\n", true, false), Some(vec![]));
+        assert_eq!(input_batch(b"[]\n", true, true), None);
+        assert_eq!(input_batch(b"[{\"kind\":\"release\"}]\n", true, false), None);
+        let key = br#"[{"kind":"key","code":"KeyA","down":true}]"#;
+        assert_eq!(input_batch(key, true, false), None);
+        assert_eq!(input_batch(key, false, false).unwrap().len(), 1);
+    }
 }

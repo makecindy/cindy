@@ -153,8 +153,6 @@ describe('Feishu WebSocket conflict handling', () => {
     }
   });
 
-  // PR #7291: SDK can report a generic error after rejecting start or exhausting retries.
-  // Unit: the accepted retry must survive that later error, while stop/ready still cancel it.
   it('retries a rejected SDK start even after a later ordinary error', async () => {
     vi.useFakeTimers();
     mocks.start.mockRejectedValueOnce(new Error('network down'));
@@ -181,8 +179,6 @@ describe('Feishu WebSocket conflict handling', () => {
           : outcome === 'system-busy' ? 'pullConnectConfig failed: code=1, msg=system busy'
             : outcome === 'forbidden' ? 'pullConnectConfig failed: code=403, msg=forbidden'
               : 'WebSocket reconnect exhausted after 3 attempts'));
-      // A later socket error is itself retryable. Keep platform error cases
-      // isolated so this signal cannot hide a missing code=403 retry.
       if (outcome === 'recover' || outcome === 'stop') client.options.onError?.(new Error('socket closed'));
       await connecting;
       if (outcome === 'stop') await wsClient.stop({ announceOffline: false });
@@ -198,9 +194,6 @@ describe('Feishu WebSocket conflict handling', () => {
     }
   });
 
-  // Regression: the one-shot startup verdict used to pin the visible status to error.
-  // Unit tier: drive real start() with SDK callbacks and fake time; existing cases
-  // cover conflicts, but not a successful connection after the startup deadline.
   it.each(['onReady', 'onReconnected'] as const)(
     'recovers after startup timeout via %s and ignores callbacks after stop',
     async (callback) => {

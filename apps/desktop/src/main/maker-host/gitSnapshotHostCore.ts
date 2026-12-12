@@ -1,14 +1,3 @@
-/**
- * Host adapter for automatic Git snapshots.
- *
- * This file wires the pure GitSnapshotCoordinator to host main-process
- * dependencies: maker session metadata, repo detection, and local message
- * anchor lookup.
- *
- * Shared by Desktop (git-snapshot-host.ts) and the Node Host; it loads without
- * Electron.
- */
-
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import path from 'node:path';
 import { operationCheckpoint, operationWait } from '../utils/operationBudget';
@@ -36,7 +25,6 @@ interface LatestUserMessage {
   clientId: string;
 }
 
-/** Optional dependency overrides used by focused main-process unit tests. */
 export interface GitSnapshotCoordinatorHostDeps {
   recordTurnAttempt?: ConstructorParameters<typeof GitSnapshotCoordinator>[0]['recordTurnAttempt'];
   readAutoSnapshotEnabled?: () => boolean;
@@ -55,7 +43,25 @@ export interface GitSnapshotCoordinatorHostDeps {
   logger?: ConstructorParameters<typeof GitSnapshotCoordinator>[0]['logger'];
 }
 
-export type MakerForGitSnapshot = Pick<Maker, 'getSessionMeta'>;
+export type MakerForGitSnapshot = Pick<Maker, 'getSessionMeta'> & {
+  getSession?: (id: string) => { workDir: string; remoteHostId: string | null } | undefined;
+};
+
+function isIneligibleSnapshotTarget(
+  workDir: string | null | undefined,
+  remoteHostId: string | null | undefined,
+): boolean {
+  if (!workDir || remoteHostId) return true;
+  const userData = getUserDataDir();
+  const samePath = (a: string, b: string) =>
+    process.platform === 'win32'
+      ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+      : path.resolve(a) === path.resolve(b);
+  return (
+    isCindyMakeManagedWorktreePath(userData, workDir) ||
+    samePath(workDir, makeSourceCheckoutPath(userData))
+  );
+}
 
 async function defaultDetectRepoRoot(workingDir: string): Promise<string | null> {
   const info = await detectCwd(workingDir);
@@ -80,9 +86,6 @@ async function defaultGetLatestUserMessage(sessionId: string): Promise<LatestUse
   return { clientId: row.clientId };
 }
 
-/**
- * Constructs the automatic snapshot coordinator from real host deps.
- */
 export function createGitSnapshotCoordinator(
   maker: MakerForGitSnapshot,
   deps: GitSnapshotCoordinatorHostDeps = {},
@@ -91,20 +94,38 @@ export function createGitSnapshotCoordinator(
   const logger = deps.logger ?? log;
 
   return new GitSnapshotCoordinator({
-    recordTurnAttempt: deps.recordTurnAttempt ?? (async (sessionId) => {
-      // Capture the owner before any await; late work must not write to the next
-      // account's journal. The send boundary also rechecks the session lifetime.
+    shouldSkipDispatchIntent: (sessionId) => {
+      const live = maker.getSession?.(sessionId);
+      if (!live) return false;
+      return isIneligibleSnapshotTarget(live.workDir, live.remoteHostId);
+    },
+    recordTurnAttempt: deps.recordTurnAttempt ?? (async (sessionId, options, trace) => {
+      if (trace) trace.stage = 'owner-check';
       const owner = getActiveAppSession();
       if (!owner.dataOwnerId) throw new Error('Snapshot dispatch intent requires an active data owner');
       const store = new SnapshotAttemptStore(ownerScopedUserDataPath());
-      const message = await operationWait(getLatestUserMessage(sessionId));
+      const providedAnchor =
+        typeof options?.anchor === 'string' && options.anchor.length > 0 ? options.anchor : undefined;
+      let anchor = providedAnchor;
+      if (providedAnchor !== undefined) {
+        if (trace) trace.anchorSource = 'caller';
+      } else {
+        if (trace) {
+          trace.anchorSource = 'db';
+          trace.stage = 'anchor-lookup';
+        }
+        anchor = (await operationWait(getLatestUserMessage(sessionId)))?.clientId;
+      }
       operationCheckpoint();
       const isCurrentOwner = () => {
         const current = getActiveAppSession();
         return current.dataOwnerId === owner.dataOwnerId && current.generation === owner.generation;
       };
       if (!isCurrentOwner()) throw new Error('Snapshot dispatch owner changed');
-      const attempt = await store.record(sessionId, message?.clientId);
+      if (trace) trace.stage = 'attempt-write';
+      const attempt = await store.record(sessionId, anchor, (stage) => {
+        if (trace) trace.stage = stage;
+      });
       operationCheckpoint();
       if (!isCurrentOwner()) throw new Error('Snapshot dispatch owner changed');
       return { attemptId: attempt.id, anchor: attempt.anchor };
@@ -128,24 +149,12 @@ export function createGitSnapshotCoordinator(
         })),
     getSessionContext: async (sessionId) => {
       const meta = await maker.getSessionMeta(sessionId);
-      if (!meta?.workDir || meta.remoteHostId) return null;
-      // Cindy Make stores file trees itself. Generic savepoints create commit objects.
-      const userData = getUserDataDir();
-      const samePath = (a: string, b: string) =>
-        process.platform === 'win32'
-          ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
-          : path.resolve(a) === path.resolve(b);
-      if (
-        isCindyMakeManagedWorktreePath(userData, meta.workDir) ||
-        samePath(meta.workDir, makeSourceCheckoutPath(userData))
-      )
-        return null;
+      if (!meta || isIneligibleSnapshotTarget(meta.workDir, meta.remoteHostId)) return null;
       return {
         workingDir: meta.workDir,
         agentKind: meta.agentKind as AgentKind,
         workspaceKind: meta.workspaceKind,
         remoteHostId: meta.remoteHostId,
-        // Agent 在另一台电脑运行：文件回退统一走本机保存点链(含 Claude Code)。
         ...(meta.agentDeviceId ? { savepointRewind: true } : {}),
       };
     },

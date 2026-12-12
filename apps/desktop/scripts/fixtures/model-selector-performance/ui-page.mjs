@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 
-// Opt-in timings are component benchmarks, not an end-to-end application or GPU test.
-// Run with CINDY_MODEL_PERF_OUTPUT=<outside-repo JSONL path>, --engine electron --compare HEAD.
 export default {
   name: 'model-selector-performance', entry: './fixture.tsx',
   viewport: { width: 1100, height: 800 },
@@ -17,6 +15,7 @@ export default {
     large: { about: '200 models across two engines', data: { count: 200 } },
     stress: { about: '600 models across two engines', data: { count: 600 } },
     scale: { about: '2,000 models across two engines', data: { count: 2000 } },
+    'opening-click': { about: 'Click the same visible model coordinates across two opening frames', data: { count: 20 } },
     keyboard: { about: 'A selected model deep in a long list, keyboard traversal and Chinese search', data: { count: 200, keyboard: true } },
     threshold: { about: 'Favoriting from an open configuration keeps the anchor when crossing the virtualization threshold', data: { count: 79 } },
     'offline-favorites': { about: 'Tab reaches a selectable model below a viewport of unavailable remote favorites', data: { count: 200, offlineFavorites: true } },
@@ -28,6 +27,46 @@ export default {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => document.fonts.ready);
     const trigger = page.locator('[data-perf-trigger] button').first();
+    if (ui.case === 'opening-click') {
+      const point = await trigger.evaluate(button => new Promise((resolve, reject) => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => {
+          controller.abort();
+          reject(new Error('Model panel did not start its opening fade'));
+        }, 5000);
+        document.addEventListener('transitionrun', event => {
+          const panel = event.target;
+          if (!panel.matches('[data-morph-side][data-state="open"]') || event.propertyName !== 'opacity') return;
+          controller.abort();
+          clearTimeout(timeout);
+          try {
+            const transitions = panel.getAnimations({ subtree: true }).filter(a => a instanceof CSSTransition);
+            if (!transitions.some(a => a.effect.target === panel && a.transitionProperty === 'opacity')) {
+              throw new Error('Expected the opening fade to be active');
+            }
+            for (const animation of transitions) {
+              animation.pause();
+              animation.currentTime = 85;
+            }
+            const row = panel.querySelector('[role="option"][data-unified-anchor="model::openai::openai-model-1"]');
+            const rect = row.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
+            if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row is outside the visible menu');
+            for (const animation of transitions) animation.currentTime = 145;
+            if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row moved away from the click');
+            resolve({ x, y });
+          } catch (error) {
+            reject(error);
+          }
+        }, { signal: controller.signal });
+        button.click();
+      }));
+      await page.mouse.click(point.x, point.y);
+      await trigger.getByText('GPT Model 1 Coding', { exact: true }).waitFor();
+      await page.getByRole('listbox').waitFor({ state: 'hidden' });
+      return;
+    }
     if (ui.data.compactionSwitch) {
       const list = page.getByRole('listbox');
       const progress = ui.role === 'before' ? null
@@ -47,8 +86,6 @@ export default {
       await progress?.waitFor({ state: 'hidden' });
       return;
     }
-    // Browser regression for #11684: native Tab cannot enter the virtual list
-    // when the first viewport contains only disabled options and the next selectable row is offscreen.
     if (ui.data.offlineFavorites) {
       const list = page.getByRole('listbox');
       const scroller = page.locator('[data-model-list-scroll]');
@@ -77,7 +114,6 @@ export default {
         const favorite = list.locator(`[data-unified-anchor="${first}"]`);
         await scroller.evaluate(el => { el.scrollTop = 0; });
         await list.locator('[data-unified-anchor^="fav::"][aria-disabled="true"]').first().waitFor();
-        // Invoke the real remove action without moving focus away, as when another window removes the same item.
         await favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite'), exact: true }).evaluate(button => button.click());
         await favorite.waitFor({ state: 'detached' });
         assert.equal(await list.evaluate(el => el === document.activeElement), true, 'Focus moved to an offscreen model after removal');
@@ -167,7 +203,6 @@ export default {
       await assertFocused(row(98));
       await page.keyboard.press('Home');
       await assertFocused(row(0));
-      // Open on a mid-viewport row (row 0 is already flush with the top clamp now that search scrolls with the list).
       await page.keyboard.press('ArrowDown');
       await page.keyboard.press('ArrowDown');
       await page.keyboard.press('ArrowDown');
@@ -211,7 +246,6 @@ export default {
         await cell.waitFor();
         await cell.click();
         await page.getByText('Review', { exact: true }).waitFor();
-        // That computer's modes are edited on that computer: no favorite star, no manage entry.
         assert.equal(await page.locator('[data-model-group-favorite]').count(), 0);
         assert.equal(await page.locator('[data-model-groups-manage]').count(), 0);
       } else if (ui.case === 'groups-configured') {
@@ -243,7 +277,6 @@ export default {
         const timing = await trigger.evaluate(async el => {
           const start = performance.now();
           el.click();
-          // One boundary after the open geometry and the first selectable row mount.
           const visible = await new Promise((resolve, reject) => {
             let frameMs;
             let openingWidth;
@@ -272,16 +305,12 @@ export default {
           });
           return visible;
         });
-        await page.waitForTimeout(280); // Real animation/ResizeObserver settling; opt-in browser benchmark.
+        await page.waitForTimeout(280);
         const after = await metrics();
         allShape = await readShape();
-        // Browser regression: a deferred catalog used to open at the loading
-        // label’s intrinsic width and then expand a second time for the rows.
         assert.ok(Math.abs(timing.openingWidth - allShape.width) <= 1,
           `Opening targeted ${timing.openingWidth}px but the list settled at ${allShape.width}px`);
-        if (ui.data.count >= 80) {
-          assert.equal(timing.openingWidthInFlight, false, 'Large catalog mounted during the opening width transition');
-        }
+        assert.equal(timing.openingWidthInFlight, false, 'Selectable models moved during the opening transition');
         const filterBefore = await metrics();
         const filterFrameMs = await page.getByRole('button', { name: 'OpenAI', exact: true }).evaluate(async el => {
           const start = performance.now();
@@ -300,7 +329,6 @@ export default {
           filterLayoutCount: filterAfter.LayoutCount - filterBefore.LayoutCount,
           filterScriptMs: (filterAfter.ScriptDuration - filterBefore.ScriptDuration) * 1000 });
         if (i < rounds - 1) {
-          // Measure the full close path, including transition and unmount, on the All rail.
           await page.locator('[data-rail-item="all"]').click();
           await page.waitForTimeout(280);
           const closeBefore = await metrics();
@@ -330,10 +358,6 @@ export default {
       await ui.capture('all-models');
       await page.keyboard.press('Escape');
       await page.locator('[data-morph-side]').waitFor({ state: 'detached' });
-      // #9403: the old rail check compared widths only after the first expansion.
-      // Exercise the real ModelSelector from a fresh All view: the first query,
-      // an empty result and clearing the query must preserve its initial width.
-      // Browser-tier regression: jsdom cannot measure native scrollbar gutters.
       await trigger.click();
       await page.waitForTimeout(280);
       const initialWidth = (await readShape()).width;
@@ -348,7 +372,6 @@ export default {
       }
       assert.ok(Math.abs(shape.width - allShape.width) <= 1,
         `First provider filter changed width: ${allShape.width} -> ${shape.width}`);
-      // Empty-state guidance must wrap inside the model-sized panel, not widen it.
       await page.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.railFavorites'), exact: true }).click();
       await page.waitForTimeout(280);
       assert.ok(Math.abs((await readShape()).width - initialWidth) <= 1,
@@ -356,19 +379,15 @@ export default {
       await ui.capture('empty-favorites');
       await page.keyboard.press('Escape');
       await page.locator('[data-morph-side]').waitFor({ state: 'detached' });
-      // A faster reveal must still interpolate the real CSS width transition.
-      // This is outside the timed samples; jsdom cannot verify animation geometry.
-      // Observe from the click itself: large lists may finish the transition
-      // before a separate Playwright command starts looking for it.
       await trigger.evaluate(async el => {
         el.click();
         const start = performance.now();
         await new Promise((resolve, reject) => {
           const tick = () => {
             if (document.querySelector('[data-morph-side]')?.getAnimations()
-              .some(animation => animation.transitionProperty === 'width'
+              .some(animation => animation.transitionProperty === 'opacity'
                 && animation.playState === 'running')) { resolve(); return; }
-            if (performance.now() - start > 5000) { reject(new Error('No opening width transition')); return; }
+            if (performance.now() - start > 5000) { reject(new Error('No opening opacity transition')); return; }
             requestAnimationFrame(tick);
           };
           requestAnimationFrame(tick);
@@ -380,7 +399,7 @@ export default {
       await trigger.click();
       await page.locator('[data-morph-side][data-state="open"]').waitFor();
       assert.equal(await page.locator('[data-morph-side]').evaluate(el => el.getAnimations()
-        .some(animation => animation.transitionProperty === 'width')), false);
+        .some(animation => animation.transitionProperty === 'opacity' || animation.transitionProperty === 'width')), false);
       await page.keyboard.press('Escape');
       await page.locator('[data-morph-side]').waitFor({ state: 'detached' });
     } finally { await session.detach(); }

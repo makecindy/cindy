@@ -3,7 +3,6 @@ import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Windows 上 git 子进程明显更慢(每次 spawn 数百毫秒),多步 git 编排用例会超默认 5s。
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
@@ -21,7 +20,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-diff-', async (di
   await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: dir });
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-  // 测试内容显式用 LF 断言;屏蔽全局 autocrlf=true(Windows 默认)对 checkout/apply 的换行改写。
   await runGit(['config', 'core.autocrlf', 'false'], { cwd: dir });
   await fs.writeFile(path.join(dir, 'seed.txt'), 'seed\n');
   await runGit(['add', 'seed.txt'], { cwd: dir });
@@ -78,7 +76,6 @@ describe('git-review diffReader', () => {
     await fs.mkdir(path.join(repoPath, 'shared'));
     const workdir = path.join(alias, 'shared');
     const physicalRoot = await fs.realpath(repoPath);
-    // Recycled checkouts leave this historical path in the session row.
     const row = { id: 's1', workingDir: workdir, remoteHostId: null, worktreePath: path.join(repoPath, 'removed-worktree') };
     const read = () => withSessionReviewRowSnapshot(row, async () => {
       const resolved = await resolveReviewScope('s1');
@@ -178,7 +175,6 @@ describe('git-review diffReader', () => {
         isTooLarge: false,
       });
       expect(diff?.size).toBe(outsidePath.length);
-      // git 把 symlink 目标以 POSIX 分隔符写入 blob,Windows 路径按同规则规范化后比较。
       expect(diff?.rawPatch).toContain(`+${outsidePath.split(path.sep).join('/')}`);
     } finally {
       await fs.rm(outsidePath, { force: true });
@@ -344,7 +340,6 @@ describe('git-review diffReader', () => {
     });
   });
 
-  // NTFS 文件名不允许包含换行,这条只能在 POSIX 上跑。
   it.skipIf(process.platform === 'win32')('falls back to a single-path index size lookup for staged paths containing line breaks', async () => {
     const weirdPath = 'line\nbreak.txt';
     await fs.writeFile(path.join(repoPath, weirdPath), 'base\n');

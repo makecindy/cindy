@@ -18,11 +18,9 @@ import {
   reconcileGhostSkillLinks as reconcileGhostSkillLinksRaw,
 } from '../skillSlot';
 
-/** 规则 23:测试路径一律 os.tmpdir;伪 home + 伪 brainRoot,互不污染。 */
 let workDir: string;
 let homeDir: string;
 let brainRoot: string;
-/** 与 GhostManager 缺省状态根同名(`<安装根>-install-state`),判据口径一致。 */
 let approvalStateRoot: string;
 
 function packGhostDir(dir: string) {
@@ -37,8 +35,6 @@ beforeEach(async () => {
   approvalStateRoot = path.join(workDir, 'owners', 'aaa', 'cindy-brain-install-state');
   await fs.promises.mkdir(homeDir, { recursive: true });
   await fs.promises.mkdir(brainRoot, { recursive: true });
-  // Keep real mutation leases and settings inside this fixture too. The shared
-  // Electron stub root can retain another test/worktree's pending Skill lease.
   const getPath = app.getPath.bind(app);
   vi.spyOn(app, 'getPath').mockImplementation((name) =>
     name === 'appData' || name === 'userData' ? workDir : getPath(name));
@@ -53,10 +49,6 @@ const sharedDir = () => path.join(ghostSkillPluginRoot(approvalStateRoot), 'skil
 const legacySharedDir = () => path.join(homeDir, '.agents', 'skills');
 const claudeDir = () => path.join(homeDir, '.claude', 'skills');
 
-/**
- * 结构对账用例默认把夹具视为已经过完整快照摘要校验；摘要失配的安全回归单独
- * 调 raw reconciler，避免每个链接行为用例重复搭 receipt。
- */
 function reconcileGhostSkillLinks(
   options: Omit<
     Parameters<typeof reconcileGhostSkillLinksRaw>[0],
@@ -69,7 +61,6 @@ function reconcileGhostSkillLinks(
   });
 }
 
-/** reconciler 只消费 manifest 数据,不跑校验——手工拼最小清单即可。 */
 function ghost(
   id: string,
   skills: Array<{ dir: string; name: string; description?: string }>,
@@ -95,7 +86,6 @@ function ghost(
   };
 }
 
-/** 在 brainRoot 下造一个真实技能目录(含 SKILL.md)。 */
 async function writeSkillDir(ghostId: string, rel: string, name = 'skill'): Promise<string> {
   const dir = path.join(brainRoot, ghostId, ...rel.split('/'));
   await fs.promises.mkdir(dir, { recursive: true });
@@ -255,13 +245,11 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
     await reconcileGhostSkillLinks({ ghosts: enabled, brainRoot, approvalStateRoot, homeDir });
     const linkName = ghostSkillLinkName('my-ghost', 'foo');
 
-    // 停用:期望态清空 → 双侧链接消失
     const disabled = [ghost('my-ghost', [{ dir: 'skills/foo', name: 'foo' }], { enabled: false })];
     const result = await reconcileGhostSkillLinks({ ghosts: disabled, brainRoot, approvalStateRoot, homeDir });
     expect(result.changed).toBe(true);
     expect(fs.existsSync(path.join(sharedDir(), linkName))).toBe(false);
 
-    // 卸载(清单里没有它)语义相同:再建再收敛一次验证
     await reconcileGhostSkillLinks({ ghosts: enabled, brainRoot, approvalStateRoot, homeDir });
     const gone = await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
     expect(gone.changed).toBe(true);
@@ -272,7 +260,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
     await writeSkillDir('my-ghost', 'skills/foo', 'foo');
     const ghosts = [ghost('my-ghost', [{ dir: 'skills/foo', name: 'foo' }])];
     await reconcileGhostSkillLinks({ ghosts, brainRoot, approvalStateRoot, homeDir });
-    // 模拟崩溃残留:插件目录整个没了,链接悬空
     await fs.promises.rm(path.join(brainRoot, 'my-ghost'), { recursive: true, force: true });
     const result = await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
     await expect(
@@ -353,7 +340,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
       homeDir,
     });
     expect(result.warnings.some((w) => w.includes(linkName))).toBe(true);
-    // 真实目录原样保留,不是链接
     const st = await fs.promises.lstat(occupied);
     expect(st.isDirectory()).toBe(true);
     expect(st.isSymbolicLink()).toBe(false);
@@ -409,15 +395,12 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
     await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
     expect(fs.existsSync(foreignLink)).toBe(true);
 
-    // 变成断链(目标删除)也不碰:目标路径不含 cindy-brain 段
     await fs.promises.rm(foreignTarget, { recursive: true, force: true });
     await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
     expect(fs.lstatSync(foreignLink).isSymbolicLink()).toBe(true);
   });
 
   it('外来 skill-snapshots 目录下的断链不碰(判据要求状态根名相邻,不认通用目录名)', async () => {
-    // 用户自己在别处建的 `skill-snapshots/` —— 名字撞上我们的内部目录名,但不在
-    // 批准状态根下,回收判据不能只看这一段就删。
     const foreignTarget = path.join(workDir, 'my-notes', 'skill-snapshots', 'x', 'y');
     await fs.promises.mkdir(foreignTarget, { recursive: true });
     await fs.promises.mkdir(sharedDir(), { recursive: true });
@@ -432,7 +415,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
     await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
     expect(fs.lstatSync(foreignLink).isSymbolicLink()).toBe(true);
 
-    // 对照:真正落在批准状态根下的同形断链要回收。
     const managedLink = path.join(sharedDir(), 'managed--skill');
     await fs.promises.symlink(
       path.join(approvalStateRoot, 'skill-snapshots', 'managed', 'rev', 'skills', 'demo'),
@@ -515,9 +497,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
 
   it('用户自建悬空链接不因目标路径里恰有 cindy-brain 段而被删(布局 id 必须对上链接名)', async () => {
     await fs.promises.mkdir(sharedDir(), { recursive: true });
-    // 用户把自己项目目录(路径里恰好有一段叫 cindy-brain)链进技能根,随后目标没了。
-    // 链接名 `foo--notes` 拆出的 id 是 `foo`,与目标里 cindy-brain 后面的段(`missing`)
-    // 对不上 —— 不是我们铺的布局,绝不能删。
     const foreignLink = path.join(sharedDir(), 'foo--notes');
     await fs.promises.symlink(
       path.join(workDir, 'projects', 'cindy-brain', 'missing'),
@@ -527,8 +506,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
     await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
     expect(fs.lstatSync(foreignLink).isSymbolicLink()).toBe(true);
 
-    // 对照:同样悬空、但布局 id 与链接名对得上的旧模型链接(cindy-brain/<id>/...)
-    // 是我们自己的存量,要回收。
     const legacyLink = path.join(sharedDir(), 'my-ghost--foo');
     await fs.promises.symlink(
       path.join(workDir, 'anywhere', 'cindy-brain', 'my-ghost', 'skills', 'foo'),
@@ -540,7 +517,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
   });
 
   it('他 owner 的活链接不碰(多账号隔离);他 owner 的断链回收(防积尘)', async () => {
-    // 另一个 owner 的 brainRoot 与真实技能
     const otherBrainRoot = path.join(workDir, 'owners', 'bbb', 'cindy-brain');
     const otherSkill = path.join(otherBrainRoot, 'other-ghost', 'skills', 'foo');
     await fs.promises.mkdir(otherSkill, { recursive: true });
@@ -557,11 +533,11 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
     );
 
     await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
-    expect(fs.existsSync(liveLink)).toBe(true); // 活链保留
+    expect(fs.existsSync(liveLink)).toBe(true);
 
     await fs.promises.rm(path.join(otherBrainRoot, 'other-ghost'), { recursive: true, force: true });
     await reconcileGhostSkillLinks({ ghosts: [], brainRoot, approvalStateRoot, homeDir });
-    expect(fs.existsSync(liveLink)).toBe(false); // 断链回收(目标带 cindy-brain 段)
+    expect(fs.existsSync(liveLink)).toBe(false);
   });
 
   it('账号边界跳过非目录根后仍撤销其他根的 Cindy skill 投影,不删除外来链接', async () => {
@@ -637,8 +613,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
 
     const result = await removeGhostSkillLinksForRoots([brainRoot], homeDir);
 
-    // A non-directory ancestor can report ENOENT on Windows and ENOTDIR on POSIX.
-    // Both must preserve the file without hiding the later root's permission error.
     expect(result.blockers).toHaveLength(1);
     expect(result.blockers[0]).toContain(legacySharedDir());
     expect(result.blockers.some((blocker) => blocker.includes(codexRoot))).toBe(false);
@@ -838,7 +812,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
       await fs.promises.mkdir(path.dirname(ownerRoot), { recursive: true });
       await fs.promises.symlink(outside, ownerRoot, process.platform === 'win32' ? 'junction' : 'dir');
       const result = await removeGhostSkillLinksForRoots([ownerRoot], homeDir);
-      // 该根不进 resolvedRoots,既不跟随到外部,也不允许账号边界在清理不确定时继续。
       expect(result.warnings.some((w) => w.includes(ownerRoot))).toBe(true);
       expect(result.blockers.some((w) => w.includes(ownerRoot))).toBe(true);
     } finally {
@@ -848,7 +821,7 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
 
   it('目标缺 SKILL.md(如更新备份窗口)→ skip + warning,不建半截链', async () => {
     const bare = path.join(brainRoot, 'my-ghost', 'skills', 'foo');
-    await fs.promises.mkdir(bare, { recursive: true }); // 故意不放 SKILL.md
+    await fs.promises.mkdir(bare, { recursive: true });
     const result = await reconcileGhostSkillLinks({
       ghosts: [ghost('my-ghost', [{ dir: 'skills/foo', name: 'foo' }])],
       brainRoot,
@@ -863,7 +836,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
   it('撞名兜底:同一链接名两处声明 first-wins + warning(校验层已保证不可达,防御纵深)', async () => {
     await writeSkillDir('my-ghost', 'skills/a', 'dup');
     await writeSkillDir('my-ghost', 'skills/b', 'dup');
-    // 手工拼重复 name 的清单(合法清单被校验层拒,这里直测 reconciler 兜底)
     const result = await reconcileGhostSkillLinks({
       ghosts: [
         ghost('my-ghost', [
@@ -887,7 +859,6 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
 
 describe('skillSlot · 全链路(打包 → 装入 → 对账 → 双端可见)', () => {
   it('forge 打包的 skill 插件装入后,对账把技能链进 .agents 与 .claude;卸载即撤', async () => {
-    // 1) 源码目录 → packGhostDir
     const srcDir = path.join(workDir, 'src');
     const write = async (rel: string, content: string) => {
       const abs = path.join(srcDir, rel);
@@ -914,12 +885,10 @@ describe('skillSlot · 全链路(打包 → 装入 → 对账 → 双端可见)'
     expect(packed.ok, JSON.stringify(packed)).toBe(true);
     if (!packed.ok) return;
 
-    // 2) 装入(与真实链路同一 GhostManager.install)
     const manager = new GhostManager({ getRootDir: () => brainRoot });
     const installed = await manager.install(packed.cindyPath);
     expect('ghost' in installed, JSON.stringify(installed)).toBe(true);
 
-    // 3) 对账:共享根与 .claude 双端可见,realpath 落在批准快照目录
     await reconcileGhostSkillLinksRaw({
       ghosts: manager.list(),
       brainRoot,
@@ -933,7 +902,6 @@ describe('skillSlot · 全链路(打包 → 装入 → 对账 → 双端可见)'
     expect(approvedSkillRoot).toBeTruthy();
     const target = path.join(approvedSkillRoot!, 'skills', 'demo');
     expect(sameRealPath(path.join(sharedDir(), linkName), target)).toBe(true);
-    // 链接指向的 SKILL.md 就是包里那份
     expect(
       await fs.promises.readFile(path.join(sharedDir(), linkName, 'SKILL.md'), 'utf8'),
     ).toContain('演示技能');
@@ -945,8 +913,6 @@ describe('skillSlot · 全链路(打包 → 装入 → 对账 → 双端可见)'
       await fs.promises.readFile(path.join(sharedDir(), linkName, 'SKILL.md'), 'utf8'),
     ).not.toContain('篡改后的指令');
 
-    // 改写批准状态根里的快照正文，保持 frontmatter 不变。下一轮正常对账必须重算
-    // 整棵快照摘要并撤链，不能因链接目标没变而直接 kept。
     await fs.promises.writeFile(
       path.join(target, 'SKILL.md'),
       '---\nname: demo\ndescription: 演示技能\n---\n\n篡改批准快照\n',
@@ -962,7 +928,6 @@ describe('skillSlot · 全链路(打包 → 装入 → 对账 → 双端可见)'
     expect(tampered.warnings.some((warning) => warning.includes('字节不可信'))).toBe(true);
     expect(fs.existsSync(path.join(sharedDir(), linkName))).toBe(false);
 
-    // 4) 卸载 → 对账 → 双端链接消失
     const removed = await manager.uninstall('e2e-ghost');
     expect(removed).toMatchObject({ ok: true });
     await reconcileGhostSkillLinks({

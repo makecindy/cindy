@@ -1,15 +1,3 @@
-/**
- * Registry entries for owner-scoped custom MCP & duplicate-preference channels:
- * - `maker:mcp:custom:create`
- * - `maker:mcp:custom:delete`
- * - `maker:mcp:custom:list`
- * - `maker:mcp:custom:refresh`
- * - `maker:mcp:custom:update`
- * - `maker:mcp:duplicates:choose`
- * - `maker:mcp:duplicates:list`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const MCP_TRANSPORT: HostIpcSchema = { type: 'string', enum: ['http', 'sse'] };

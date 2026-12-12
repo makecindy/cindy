@@ -19,20 +19,15 @@ export interface NetworkRecord {
   pushTokens: Record<string, PushRegistration>;
   media: Record<string, MediaRecord>;
   sharingOrigins?: Record<string, SharingOrigins>;
-  /** Present only on a guest account's network hosted on a shared self-hosted relay. */
   tenant?: { accountName: string; createdAt: number };
 }
 export interface TenantRequestRecord { request: TenantJoinRequest; pollHash: string; createdAt: number; expiresAt: number; status: 'pending' | 'approved' | 'rejected'; }
 export interface State { schema: 1; networks: Record<string, NetworkRecord>; sharing?: SharingState; privateSharing?: SharingState; delegationRequests?: DelegationRequest[];
-  /** The self-hosted relay owner's network; only its owner devices administer tenants. */
   primaryNetworkId?: string;
-  /** Keyed by sha256(invite code); the code itself is never stored. */
   tenantInvites?: Record<string, { expiresAt: number; used: boolean }>;
   tenantRequests?: Record<string, TenantRequestRecord>; }
-/** Reads return snapshots; a transaction commits its draft atomically or not at all. */
 export interface RelayStore {
   network(id: string): NetworkRecord | undefined;
-  /** The live record, read-only, for checks on the per-datagram path (no deep copy); see `Store.peekNetwork`. */
   peekNetwork(id: string): Readonly<NetworkRecord> | undefined;
   networks(): NetworkRecord[];
   delegationRequests(): DelegationRequest[];
@@ -42,7 +37,6 @@ export interface RelayStore {
   transaction<T>(update: (state: State) => T | Promise<T>): Promise<T>;
   settled(): Promise<void>;
 }
-/** One relay process: the whole state in one atomically replaced file. */
 export class Store implements RelayStore {
   private state: State;
   private revision = 0;
@@ -80,11 +74,6 @@ export class Store implements RelayStore {
     return new Store(filename, state);
   }
   network(id: string): NetworkRecord | undefined { return Object.hasOwn(this.state.networks, id) ? structuredClone(this.state.networks[id]) : undefined; }
-  /**
-   * The live record, not a copy: only for read-only checks on the per-datagram path, where `network`'s deep clone ran
-   * three times per forwarded packet. Safe because `transaction` never mutates the current state — it edits a clone and
-   * swaps it in — so a reference taken here is a consistent snapshot. Callers must not modify it.
-   */
   peekNetwork(id: string): Readonly<NetworkRecord> | undefined { return Object.hasOwn(this.state.networks, id) ? this.state.networks[id] : undefined; }
   networks(): NetworkRecord[] { return Object.values(structuredClone(this.state.networks)); }
   delegationRequests(): DelegationRequest[] { return structuredClone(this.state.delegationRequests ?? []); }

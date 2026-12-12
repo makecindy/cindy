@@ -7,18 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { listMigrations, runMigrationReplay } from '../migrationRunner';
 
-/**
- * 伙伴那批表落在哪个迁移里 —— **按内容找,不写死文件名**。
- *
- * 写死过一次,代价是这组用例整个失效:合主干时迁移撞号,按规矩重新生成之后文件从
- * 一个名字变成另一个名字,而这里还指着那个已经不存在的文件 —— 用例全部 ENOENT,
- * 伙伴迁移链的回归保护静默归零。
- *
- * 撞号重排是这个仓库的常态(迁移号先到先得),所以判据得跟着内容走:含 `bot_profiles`
- * 建表语句的那一个就是它。裁剪后 Bot 与伙伴私聊相关表都在这一份迁移里一次性
- * 建立,不再是分多个迁移逐步长出来的旧形态。找不到直接抛,不静默跳过 —— 那等于
- * 又回到没有保护的状态；具体表数由后面的结构断言负责,不在注释里写死。
- */
 const ALL_MIGRATIONS = listMigrations(path.resolve(__dirname, '../../../..', 'drizzle'));
 const BOT_MIGRATION_FILES = ALL_MIGRATIONS.filter((migration) =>
   readFileSync(migration.sqlPath, 'utf8').includes('CREATE TABLE `bot_profiles`'),
@@ -27,7 +15,6 @@ if (BOT_MIGRATION_FILES.length === 0) {
   throw new Error('找不到建 bot_profiles 的迁移 —— 伙伴迁移链的回归用例失去依据');
 }
 const MIGRATIONS = BOT_MIGRATION_FILES.map((migration) => migration.fileName);
-/** 第一个含 Bot 表的迁移号；早于它的迁移代表「Bot 上线前」已发布主干的真实状态。 */
 const FIRST_BOT_SEQ = Math.min(...BOT_MIGRATION_FILES.map((migration) => migration.seq));
 
 const cleanups: Array<() => void> = [];
@@ -70,14 +57,10 @@ function sqliteVecFilename(): string {
   return process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib';
 }
 
-/** 回放 Bot 表上线前、已发布主干的完整迁移链(不含任何 Bot 表)。 */
 function createPreBotPublishedDb() {
   const desktopRoot = path.resolve(__dirname, '../../../..');
   const dir = mkdtempSync(path.join(tmpdir(), 'cindy-bot-pre-'));
   const db = createBetterSqliteDatabase(path.join(dir, 'bots-pre.db'));
-  // Each replayed migration commits once. Under Windows CI disk contention the
-  // default fsync + rollback-journal file per commit turned ~6s into >60s. These
-  // pragmas only change crash durability, never how migration SQL executes.
   db.pragma('journal_mode = MEMORY');
   db.pragma('synchronous = OFF');
   const stagedDir = mkdtempSync(path.join(tmpdir(), 'cindy-bot-pre-lineage-'));
@@ -285,8 +268,6 @@ describe('Bot release migrations', () => {
     expect(() => db.prepare(`INSERT INTO bot_session_links
       (id, bot_id, session_id, profile_version, role, created_at)
       VALUES ('canonical-2', 'bot-1', 'session-2', 1, 'canonical', 2)`).run()).toThrow();
-    // The retired delegation sidebar kind remains readable for old databases,
-    // but no longer owns a schema-level singleton or a live UI surface.
     expect(() => db.prepare(`INSERT INTO right_sidebar_tabs (id, session_id, kind)
       VALUES ('tab-2', 'session-1', 'bot-delegations')`).run()).not.toThrow();
     expect(() => db.prepare(`INSERT INTO right_sidebar_tabs (id, session_id, kind)
@@ -308,7 +289,6 @@ it('preserves existing private messages while allowing a remote peer without a l
       VALUES ('delivery', 'thread', 1, 'a', 'b', 'a-main', 'b-main', 'keep this message', 1);
   `);
   const migration = ALL_MIGRATIONS.find(row => readFileSync(row.sqlPath, 'utf8').includes('CREATE TABLE `__new_bot_direct_message_threads`'))!;
-  // The production runner also wraps SQL in a transaction with foreign keys ON.
   db.transaction(() => db.exec(readFileSync(migration.sqlPath, 'utf8')))();
   expect(db.prepare('SELECT content, sender_name FROM bot_direct_messages').get())
     .toEqual({ content: 'keep this message', sender_name: null });

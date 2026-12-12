@@ -43,11 +43,6 @@ import {
   referenceSpeechVoices,
 } from '../../shared/speechVoices.js';
 
-/**
- * Tier voice/speed preferences as the UI sees them, including the one-time
- * migration of a pre-tier cindy/realtime selection. Saving must start from
- * this view, otherwise the first update drops the not-yet-persisted values.
- */
 function resolvedRealtimeTierVoicePreferences(
   settings: VoiceInputSettings,
 ): RealtimeVoiceTierVoicePreferences {
@@ -164,13 +159,6 @@ export function updateGlobalRealtimeTierPreference(
   };
 }
 
-/**
- * Apply a recommended-tier preference update against the tier's current model
- * guide. A saved voice the guide no longer supports belongs to a previous
- * vendor, and its saved speed belongs to that model too. Rebuild such a stored
- * preference from the guide's defaults before merging this save, so a speed or
- * voice change applies cleanly; fields supplied by this save always win.
- */
 export function reconcileRealtimeTierVoicePreference(
   settings: VoiceInputSettings,
   tier: RealtimeVoiceTier | null,
@@ -210,10 +198,6 @@ export function updateGlobalRealtimePreference(
 ): Partial<VoiceInputSettings> {
   const legacyTier = legacyCindyRealtimeAliasTier(selection);
   if (selection && legacyTier) {
-    // Older clients still submit the transitional cindy/realtime* alias as a
-    // complete selection. Persist its voice/speed into the tier preference:
-    // a plain alias selection is dropped on read, and an existing tier
-    // preference would otherwise mask the user's edit.
     return updateGlobalRealtimeTierPreference(settings, legacyTier, {
       ...(selection.voice ? { voice: selection.voice } : {}),
       ...(selection.speed !== undefined ? { speed: selection.speed } : {}),
@@ -274,7 +258,6 @@ export function updateCompanionVoiceOverride(
   const normalized = override ? normalizeCompanionVoiceOverride(override) : undefined;
   if (normalized) {
     const previous = Object.hasOwn(overrides, botId) ? overrides[botId] : undefined;
-    // Older clients may resend the same voice without its model key.
     if (
       !normalized.realtimeModelKey && previous?.realtimeModelKey &&
       normalized.realtimeVoice === previous.realtimeVoice &&
@@ -291,8 +274,6 @@ export function updateCompanionVoiceOverride(
   } else {
     delete overrides[botId];
   }
-  // Clear legacy per-companion full selections for this botId so the simplified
-  // override is the single source of truth once edited.
   const realtimeSelections = normalizeRealtimeVoicePreferences(settings.realtimeSelections);
   const previousRealtimeSelections = normalizeRealtimeVoicePreferences(
     settings.previousRealtimeSelections,
@@ -367,8 +348,6 @@ export function updateRealtimeVoicePreference(
   if (!Object.hasOwn(overrides, botId)) {
     return { realtimeSelections: active, previousRealtimeSelections: previous };
   }
-  // A legacy full selection replaces the simplified settings for this companion.
-  // Otherwise its write would be persisted and returned but ignored by the resolver.
   delete overrides[botId];
   return {
     realtimeSelections: active,
@@ -394,15 +373,12 @@ export function updateSentencePlaybackPreference(
   return map;
 }
 
-/** Read the latest map in Main before changing one key; windows never overwrite each other. */
 export function updateCompanionVoicePreference(
   settings: VoiceInputSettings,
   botId: string,
   selection: VoiceConversationSelection | null,
 ): Record<string, VoiceConversationSelection | null> {
   const map = normalizeVoiceConversationPreferences(settings.conversationSelections);
-  // A null entry clears only this companion's legacy global selection. It stores
-  // no derived model/voice default; other companions retain their old preference.
   if (selection || settings.conversationSelection)
     Object.defineProperty(map, botId, {
       value: selection,
@@ -463,7 +439,6 @@ function isSpeechVoiceOverrideCompatible(
     return false;
   }
   const sameModel = !override.speechModelKey || override.speechModelKey === voiceModelKey(resolved.model);
-  // Without a recorded protocol, custom IDs are safe only on a fixed-protocol model.
   if (sameModel && (override.speechProtocol || resolved.model.protocolLocked)) return true;
   const refs =
     (resolved.model.providerId ?? 'xd') === 'xd'
@@ -502,9 +477,6 @@ function resolveCatalogRealtime(
   if (!candidate) return null;
   const protocol = candidate.protocol ?? 'openai-realtime';
   if (candidate.providerId === 'xd') {
-    // The selected tier may fall back to another tier's model. Use only the
-    // effective model's preference so the phone, desktop preview and dial all
-    // agree; the other tier's saved preference stays for when it returns.
     const effectiveTier = candidate.recommendedTier ?? tier;
     const tierPref = tierVoicePreferences?.[effectiveTier];
     const { voice, speed } = guidedRealtimeOutput(
@@ -539,13 +511,6 @@ function resolveCatalogRealtime(
   };
 }
 
-/**
- * Normalize a saved custom realtime selection before a settings surface shows
- * or edits it. Mirrors the tier path: a non-empty voice the current guide no
- * longer supports belongs to a previous vendor, so its speed resets as well.
- * A selection whose model is absent stays intact here; callers decide whether
- * it is still listed.
- */
 export function resolveSavedRealtimeSelection(
   saved: RealtimeVoiceSelection | null | undefined,
   models: readonly RealtimeVoiceModel[],
@@ -587,10 +552,6 @@ function resolveCatalogSpeech(
   return normalized ? { selection: normalized, model: selectedModel, protocol } : null;
 }
 
-/**
- * Single authoritative voice call configuration resolver used by Desktop,
- * RemoteVoiceCallBridge, and Mobile settings/probe/start flows.
- */
 export function resolveEffectiveVoiceCallConfig(input: {
   settings: VoiceInputSettings;
   botId?: string;

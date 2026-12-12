@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} kecocokan · {{files}} berkas",
     "contentSummaryTruncated": " · Dipotong karena mencapai batas",
     "indexing": "Membangun indeks berkas…",
+    "partialNameSearch": "Pencarian hanya mencakup {{n}} berkas pertama.",
+    "noPartialNameMatch": "Tidak ada nama berkas yang cocok di antara {{n}} berkas pertama yang diperiksa.",
     "noNameMatch": "Tidak ada nama berkas yang cocok.",
     "nameSearchPrompt": "Masukkan kata kunci untuk mencari menurut nama berkas.",
     "nameResultSummary": "{{n}} hasil · cocok menurut nama",

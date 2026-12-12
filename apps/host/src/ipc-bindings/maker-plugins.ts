@@ -1,14 +1,3 @@
-/**
- * Host IPC bindings for the `maker-plugins` registry family:
- * - `maker:plugin-setup:submit-inline`
- * - `maker:plugins:clear-enabled`
- * - `maker:plugins:clear-project-enabled`
- * - `maker:plugins:get-state`
- * - `maker:plugins:list`
- * - `maker:plugins:set-enabled`
- * - `maker:plugins:set-project-enabled`
- */
-
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotToolsetContext } from '../../../desktop/src/shared/botRemoteCapabilities.js';
 import {
@@ -45,6 +34,7 @@ export interface MakerPluginsDeps {
   isBotToolsetAvailable(input: BotToolsetContext & { toolsetId: string }): boolean;
   invalidatePiEnvironment(): void;
   refreshCodexMcpEnvironment(reason: string): Promise<{ codexMcpRefreshed: boolean }>;
+  syncLiveSessionsMcp?(reason: string): Promise<unknown>;
   getGhostSetupInteractionBridge(): Pick<GhostSetupInteractionBridge, 'submitInline'> | null;
   isOwnerCurrent(ingress: HostIpcOwnerStamp): boolean;
   assertWritable(): void;
@@ -121,13 +111,20 @@ export function makerPluginsIpcBindings(
     ingressOwner: HostIpcOwnerStamp,
   ): Promise<{ codexMcpRefreshed: boolean }> => {
     if (!GLOBAL_PLUGIN_IDS.has(id) && id !== 'browser') {
+      if (deps.isOwnerCurrent(ingressOwner)) {
+        await deps.syncLiveSessionsMcp?.('builtin-plugin').catch(() => {});
+      }
       return { codexMcpRefreshed: true };
     }
     if (!deps.isOwnerCurrent(ingressOwner)) {
       return { codexMcpRefreshed: false };
     }
     deps.invalidatePiEnvironment();
-    return deps.refreshCodexMcpEnvironment('Codex Browser capability routing changed');
+    const refreshed = await deps.refreshCodexMcpEnvironment('Codex Browser capability routing changed');
+    if (deps.isOwnerCurrent(ingressOwner)) {
+      await deps.syncLiveSessionsMcp?.('builtin-plugin').catch(() => {});
+    }
+    return refreshed;
   };
 
   return {
@@ -169,6 +166,7 @@ export function makerPluginsIpcBindings(
         throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
       }
       if (GLOBAL_PLUGIN_IDS.has(id)) await refreshGlobalToolEnvironments(id, ctx.owner);
+      else if (deps.isOwnerCurrent(ctx.owner)) await deps.syncLiveSessionsMcp?.('project-plugin-policy').catch(() => {});
       return undefined;
     },
 
@@ -232,6 +230,7 @@ export function makerPluginsIpcBindings(
         throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
       }
       if (GLOBAL_PLUGIN_IDS.has(id)) await refreshGlobalToolEnvironments(id, ctx.owner);
+      else if (deps.isOwnerCurrent(ctx.owner)) await deps.syncLiveSessionsMcp?.('project-plugin-policy').catch(() => {});
       return undefined;
     },
   };

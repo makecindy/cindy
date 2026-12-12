@@ -1,14 +1,3 @@
-// Builds Cindy's macOS desktop widgets (subscription quota and daily usage):
-//   - cindy-desktop-widgets.node: N-API addon the Electron main process loads to tell
-//     WidgetKit that new data was written and to learn whether any widget is on the desktop.
-//     WidgetKit only takes reloads from the containing app, so this cannot be a helper.
-//   - CindyDesktopWidgets.appex: WidgetKit extension that renders them, installed into
-//     <app>/Contents/PlugIns after packaging. Its views are the phone's widgets
-//     (apps/mobile/plugins/usage-widgets); MacWidgetSupport.swift holds the Mac parts.
-// The main process writes the data into a folder under Application Support named after the
-// app's bundle id; the extension's sandbox may only read that folder. The folder is written
-// into both Info.plists here, so an app without the extension never writes widget data.
-// Needs the macOS 14 SDK; otherwise every step is skipped. CINDY_DESKTOP_WIDGETS=0 skips on purpose.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +14,6 @@ const MIN_SYSTEM = '14.0';
 const MODULE_NAME = 'CindyDesktopWidgets';
 const EXTENSION_NAME = 'CindyDesktopWidgets';
 export const DESKTOP_WIDGETS_ADDON_RELATIVE_PATH = 'tools/desktop-widgets/cindy-desktop-widgets.node';
-/** The phone widget sources the Mac compiles; the phone's entry point and Live Activity stay out. */
 const SHARED_SOURCES = [
   'CindyUsageWidgets.swift',
   'UsageWidgetModel.swift',
@@ -35,7 +23,6 @@ const SHARED_SOURCES = [
   'SingleSourceViews.swift',
   'ComputerIntent.swift',
 ];
-/** Same number font as the menu bar panel and the phone widgets. */
 const FONTS = ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf'];
 const LOCALIZATIONS = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT', 'id'];
 
@@ -47,7 +34,6 @@ function triple(arch) {
   return `${arch === 'x64' ? 'x86_64' : 'arm64'}-apple-macos${MIN_SYSTEM}`;
 }
 
-/** Returns why the widgets cannot be built here, or null when they can. */
 export function desktopWidgetsBuildSkipReason(arch = process.arch) {
   if (process.platform !== 'darwin') return 'not macOS';
   if (process.env.CINDY_DESKTOP_WIDGETS === '0') return 'CINDY_DESKTOP_WIDGETS=0';
@@ -61,7 +47,6 @@ export function desktopWidgetsBuildSkipReason(arch = process.arch) {
   return null;
 }
 
-/** Home-relative folder the app writes and the extension reads. */
 export function desktopWidgetDataPath(appId) {
   return `Library/Application Support/${appId}/Widgets`;
 }
@@ -83,7 +68,6 @@ function swiftc(arch, args) {
   });
 }
 
-/** Builds the addon to `output`, or removes a stale one when the build is skipped. */
 export function buildDesktopWidgetsAddon(output, arch = process.arch) {
   const skip = desktopWidgetsBuildSkipReason(arch);
   if (skip) {
@@ -136,7 +120,6 @@ function xmlEscape(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** Provider logos only; the catalog also holds the phone's Live Activity artwork. */
 function compileAssets(resources) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-desktop-widgets-assets-'));
   try {
@@ -161,11 +144,6 @@ function compileAssets(resources) {
   }
 }
 
-/**
- * Installs the widget extension into a packaged `.app`. Local builds are ad-hoc signed;
- * release signing (`signMacAppWithIdentity` in scripts/ci/lib.mjs) re-signs every `.appex`
- * keeping the entitlements written here (App Sandbox and the read-only data folder).
- */
 export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
   const skip = desktopWidgetsBuildSkipReason(arch);
   if (skip) {
@@ -192,7 +170,6 @@ export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
     const toolchain = path.resolve(execFileSync('xcrun', ['--find', 'swiftc'], { encoding: 'utf8' }).trim(), '../../..');
     const constValues = path.join(work, 'widgets.swiftconstvalues');
     const protocols = path.join(work, 'protocols.json');
-    // Protocol conformances used by ComputerIntent.swift, including WidgetConfigurationIntent's AppIntent.
     fs.writeFileSync(protocols, JSON.stringify(['AppIntent', 'AppEntity', 'EntityQuery', 'AppEnum', 'DynamicOptionsProvider']));
     swiftc(arch, [
       '-parse-as-library', '-application-extension', '-whole-module-optimization',

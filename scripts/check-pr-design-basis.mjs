@@ -1,22 +1,8 @@
 #!/usr/bin/env node
-// PR 正文「设计依据」轻校验：当 PR 的变更命中 UI 路径时，要求正文「UI 变化」里的
-// 「引用的设计规范」字段已经填写——要么引用 docs/design-rules/ 下的具体规范
-// （如 DESIGN.md §某章节），要么写明「不涉及」并附理由（改动命中 UI 路径但确无
-// 视觉/交互/文案变化时）。只做锚点、非空与引用格式检查，内容质量仍由人工 review
-// 与内部 review-pr Skill 把关；本脚本不读取任何私有配置。
-//
-// CI 用法（由 .github/workflows/pr-design-basis.yml 调用）：
-//   GITHUB_EVENT_PATH  pull_request 事件 payload（取 PR body、仓库与编号）
-//   GITHUB_TOKEN       只读调用 GitHub API 拉取 PR 变更文件列表
-// 本地调试（不访问网络）：
-//   node scripts/check-pr-design-basis.mjs --body <body.md> --files <files.txt>
-//   files.txt 为每行一个变更文件路径的文本文件。
 
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-// UI 路径启发式白名单：命中即视为「涉及 UI」。这是轻校验的判定边界，
-// 有误报时作者可用「不涉及：<理由>」豁免；调整边界直接改这两个列表。
 const UI_PATH_PREFIXES = [
   'apps/desktop/src/renderer/',
   'apps/mobile/app/',
@@ -29,25 +15,13 @@ const UI_PATH_PREFIXES = [
   'apps/mobile/src/theme/',
 ];
 const UI_FILE_SUFFIXES = ['.css', '.scss', '.less'];
-// Mobile 界面不只在上面几个目录（插件、远程桌面、输入接力等也有界面），
-// src 下的 .tsx 一律视为 UI 文件。
 const MOBILE_UI_ROOT = 'apps/mobile/src/';
 
 const FIELD_LABEL = '引用的设计规范';
-// 设计规范文档引用特征：docs/design-rules/ 目录，或现行规范文档的确切文件名（区分大小写，
-// 不再让任意 `*-design.md` 因包含 "design.md" 而误过）。Mobile 文字规范在
-// apps/mobile/docs/mobile-design-guide.md，AGENTS.md 要求 Mobile 文字改动引用它。
 const DESIGN_DOC_PATTERN =
   /(docs\/design-rules\/|(?<![\w-])DESIGN\.md(?![\w-]|\.\w)|(?<![\w-])(?:cindy-design-system|token-decision-table|design-governance|ios-native-design|usage-history-charts|mobile-design-guide)(?:\.md)?(?![\w-]|\.\w)|(?<![\w-])(?:login-flow|message-link-clickability|container-transform|feature-introduction|wallpaper|macos-menu-bar-quota|attachment-preview|new-task-home|task-sidebar|provider-settings-ui|settings-pages|collaboration-worker|first-run-guide|chat-surfaces|remote-connection-v2|composer)\.md(?![\w-]|\.\w)|(?<![\w-])exceptions\/(?:color|typography|layout|motion|brand-surfaces)\.md(?![\w-]|\.\w))/;
-// 已删除的设计文档：只剔除它自己的名字或路径（可带 docs/design-rules/ 前缀和 .md 后缀）再判断，
-// 否则 `docs/design-rules/figma-component-spec.md §4` 仍会因目录前缀被当作有效依据。
-// 不能按整段非空白字符剔除：中文 Markdown 常把链接无空格连写，会连带删掉紧挨着的有效引用。
 const REMOVED_DESIGN_DOC_PATTERN = /(?:docs\/design-rules\/)?figma-component-spec(?:\.md)?/gi;
-// 「不涉及」豁免在去掉该词与标点后至少要剩这么多字符，才算附了理由
-// （放到 4 是为了让「纯逻辑重构」「无 UI 变化」这类最短合理理由能过）。
 const MIN_EXEMPT_REASON_CHARS = 4;
-// 任务清单行（如模板「提交前检查」的勾选项）不算字段锚点：其文案里同时含有
-// 字段标签与「不涉及」，若被当成字段内容会造成假通过。
 const CHECKLIST_LINE_PATTERN = /^\s*[-*+]\s*\[[ xX]\]/;
 
 export function isUiPath(path) {
@@ -55,14 +29,11 @@ export function isUiPath(path) {
     UI_PATH_PREFIXES.some((prefix) => path.startsWith(prefix)) ||
     UI_FILE_SUFFIXES.some((suffix) => path.endsWith(suffix)) ||
     (path.startsWith(MOBILE_UI_ROOT) && path.endsWith('.tsx')) ||
-    // 视觉辅助 .ts：平台 chrome / 玻璃按钮样式等直接返回外观修饰器的文件，以及 .ios.ts / .android.ts 平台文件。
     (path.startsWith(MOBILE_UI_ROOT) && (path.startsWith(`${MOBILE_UI_ROOT}platform/`) || /\.(?:ios|android)\.ts$/.test(path)))
   );
 }
 
-/** 提取「引用的设计规范」字段正文：从标签行到下一个 Markdown 标题为止。 */
 export function extractDesignBasis(body) {
-  // 先剥掉 HTML 注释，避免模板自带的填写说明（含规范文件名）造成假通过。
   const stripped = body.replace(/<!--[\s\S]*?-->/g, '');
   const lines = stripped.split(/\r?\n/);
   const labelIndex = lines.findIndex(
@@ -80,7 +51,6 @@ export function extractDesignBasis(body) {
   return parts.join('\n').trim();
 }
 
-/** 返回错误列表；空列表即通过。uiFiles 为命中 UI 路径的变更文件。 */
 export function validateDesignBasis(body, uiFiles) {
   if (uiFiles.length === 0) return [];
 
@@ -122,7 +92,6 @@ export function validateDesignBasis(body, uiFiles) {
 
 async function fetchChangedFiles(repo, prNumber, token) {
   const files = [];
-  // GitHub 列表 API 上限 3000 个文件，per_page=100 时最多 30 页。
   for (let page = 1; page <= 30; page += 1) {
     const url = `https://api.github.com/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`;
     const res = await fetch(url, {
@@ -189,7 +158,6 @@ async function main() {
   console.log(`设计依据校验通过（命中 UI 路径的变更文件 ${uiFiles.length} 个）。`);
 }
 
-// 仅作为入口执行时运行；被 import 时只导出纯函数，便于本地测试。
 const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isDirectRun) {
   main().catch((error) => {

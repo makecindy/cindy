@@ -41,25 +41,6 @@ import {
   type PluginModelPickerRoute,
 } from '@/../shared/pluginModelPicker';
 
-/**
- * GhostFormDialogHost —— form 槽的 renderer 落地(2026-11-23)。
- *
- * 插件经管子请主机弹表单(main:formSlot → ghostFormDialogBridge),这里用 Cindy 自己的
- * 弹窗外壳(.modal-scrim / .modal-panel)和标准表单组件把它画出来,遮罩盖住整个窗口。
- *
- * 版式(DESIGN.md §4 Dialog & Modal「Plugin form dialog」,用户裁决 2026-11-23):
- * - 弹窗固定高度,内容多了在正文里滚动,增删条目时弹窗不跟着变高;
- * - 字段是「左标签、右控件」的行,排得齐、占得少;
- * - 列表条目平时收成一行摘要(第一个文本字段作标题,下拉/分段的选中项作副标题),
- *   同时只展开一条编辑;新加的条目自动展开;
- * - 必填项不预留报错空位:点保存时才校验,展开第一条有问题的条目并就地提示。
- *
- * 信任边界(与确认弹窗同款):身份头(图标 + 名字)来自 main 的已装清单;插件给的文案都是
- * main 净化过的纯文本,只作文本节点渲染;点击才是答案,main 只认本窗口的回包并按原表单收口。
- * main 只投获得焦点的那个窗口、全局同时只有一个表单;dismissed = main 那边已按取消结算,这里直接收起。
- * 挂载点:App.tsx 的 ConfirmDialogProvider 内部(额外操作的二次确认要用 useConfirmDialog)。
- */
-
 interface FormRequest {
   requestId: string;
   ghostId: string;
@@ -72,7 +53,6 @@ async function sendAnswer(requestId: string, answer: GhostFormAnswer): Promise<v
   try {
     await window.electronAPI.ghosts?.resolveForm?.(requestId, answer);
   } catch {
-    // 回包失败(窗口正在关等):main 侧的窗口关闭监听与超时会按取消兜底。
   }
 }
 
@@ -80,14 +60,12 @@ export function GhostFormDialogHost() {
   const [current, setCurrent] = useState<FormRequest | null>(null);
   const currentRef = useRef<FormRequest | null>(null);
   currentRef.current = current;
-  /** 已回过答复的请求:同一请求只回一次,迟到的旧回调不再回包。 */
   const answered = useRef(new Set<string>());
 
   useEffect(() => {
     const api = window.electronAPI.ghosts;
     const offRequest = api?.onFormRequest?.((payload) => {
       if (!payload || typeof payload.requestId !== 'string' || !payload.spec || !Array.isArray(payload.spec.fields)) return;
-      // main 全局单飞,正常不会叠;万一叠了,旧的按取消回包,换成新的。
       const previous = currentRef.current;
       if (previous && previous.requestId !== payload.requestId) void sendAnswer(previous.requestId, { outcome: 'cancel' });
       setCurrent(payload);
@@ -113,7 +91,6 @@ export function GhostFormDialogHost() {
         if (answered.current.has(requestId)) return;
         answered.current.add(requestId);
         void sendAnswer(requestId, answer);
-        // 只收起自己这一份:旧表单的迟到回调不能关掉之后弹出的新表单。
         setCurrent((value) => (value && value.requestId === requestId ? null : value));
       }}
     />
@@ -153,7 +130,6 @@ function modelRouteSummary(
   return displayNameOfStoredModelId(route.model);
 }
 
-/** 条目摘要:第一个单行文本字段作标题;下拉、分段与已选模型的选中项(按字段顺序)作副标题。 */
 function itemSummary(
   field: GhostFormListField,
   item: GhostFormListItem,
@@ -179,7 +155,6 @@ function itemSummary(
   return { title, detail };
 }
 
-/** 表单里的模型字段:复用统一模型选择器,偏好只留在本弹窗的临时草稿里,不改用户的全局默认。 */
 function GhostFormModelFieldControl({
   control,
   field,
@@ -193,7 +168,6 @@ function GhostFormModelFieldControl({
   value: PluginModelPickerRoute | null;
   modelGroupsConfig: ModelGroupsConfig;
   onChange: (value: PluginModelPickerRoute | null) => void;
-  /** 由表单弹窗承载智能路由解析生命周期，列表条目收起或切换时不会丢弃待完成的选择。 */
   onResolveGroup: (
     selection: ModelGroupSelection,
     context?: { effort?: string; fastMode?: true | 'ultrafast' },
@@ -335,14 +309,8 @@ function GhostFormModelFieldControl({
   );
 }
 
-/** 多行字段随内容长高到这个高度(约 10 行),再多就在框里滚动;用户仍可往下拖大。 */
 const FORM_TEXTAREA_MAX_HEIGHT = 240;
 
-/**
- * 插件表单的多行字段:至少 2 行,随内容长高到 FORM_TEXTAREA_MAX_HEIGHT,超出后框内滚动。
- * 写法同 GhostCardForm 的 CardTextarea。弹窗宽度变化(换行数随之变化)时重新量;还没布局(宽度为 0)时不量,免得量成 0。
- * 用户拖过(内联高度不再是上次自动设的值)就保留拖出来的高度、不再自动改高,内容超出时框内滚动。
- */
 function FormTextarea(props: TextareaProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const autoHeight = useRef('');
@@ -379,7 +347,6 @@ function FormTextarea(props: TextareaProps) {
   return <Textarea {...props} textareaRef={ref} />;
 }
 
-/** 左标签、右控件的一行(FormField 保留 label / 说明 / 报错的关联;报错落在控件下方)。 */
 const ROW_CLASS =
   'grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 [&>div:first-child]:min-h-9 [&>div:first-child]:items-center [&>div:nth-child(3)]:col-start-2 max-[520px]:grid-cols-1 max-[520px]:[&>div:nth-child(3)]:col-start-1';
 
@@ -394,7 +361,6 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   const localPluginEngines = usePluginEngines(hasModelField);
   const baseId = useId();
   const [values, setValues] = useState<GhostFormValues>(() => structuredClone(spec.values));
-  // 列表条目的稳定 key(增删时其余条目不重建、焦点不乱跳)。
   const nextRowKey = useRef(0);
   const [rowKeys, setRowKeys] = useState<Record<string, number[]>>(() => {
     const keys: Record<string, number[]> = {};
@@ -407,7 +373,6 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   });
   const rowKeysRef = useRef(rowKeys);
   rowKeysRef.current = rowKeys;
-  // 每个列表同时只展开一条;只有一条时直接展开,插件要求先收起(collapsed)时一条也收成摘要行。
   const [expanded, setExpanded] = useState<Record<string, number | null>>(() => {
     const open: Record<string, number | null> = {};
     for (const field of spec.fields) {
@@ -419,13 +384,10 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   });
   const [showErrors, setShowErrors] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  // 表单级模型组选路生命周期:按字段槽位记序号与在途集合,列表条目收起/切换不会卸载中断选路,
-  // 删除条目或用户改选其他模型时立即取消旧选路并释放保存按钮。
   const resolveSeq = useRef(new Map<string, number>());
   const activeResolves = useRef(new Set<string>());
   const [pendingResolves, setPendingResolves] = useState(0);
   const resolving = pendingResolves > 0;
-  // 表单卸载(保存、取消、被 main 撤销)时取消还开着的二次确认,并拦住它的旧回调。
   const lifetime = useRef(new AbortController());
   useEffect(() => {
     const controller = lifetime.current;
@@ -568,7 +530,6 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
     if (!signal.aborted) onDone({ outcome: 'action' });
   };
 
-  /** 不走 FormField 的控件(分段、开关)也用同一行版式;label 用 id 关联。 */
   const plainRow = (id: string, label: string, control: ReactNode) => (
     <div key={id} className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3 max-[520px]:grid-cols-1 max-[520px]:gap-y-1">
       <span id={`${id}-label`} className="text-13 font-medium text-[var(--settings-section-title)]">{label}</span>
@@ -616,7 +577,6 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
             aria-label={field.label}
             value={typeof value === 'string' ? value : field.options[0].value}
             onValueChange={onChange}
-            // 第一个选项带字段 id,打开时若它是第一个字段就能聚焦到。
             options={field.options.map((option, index) => ({ value: option.value, label: option.label, ...(index === 0 ? { id } : {}) }))}
           />
         ));
@@ -727,10 +687,6 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
     );
   };
 
-  /**
-   * 打开时聚焦主要输入:先找顶层文字/下拉,再找展开条目里的第一项,最后才落到开关、分段或「添加」;
-   * 列表已加满(没有「添加」按钮)时落到第一条的摘要行,免得焦点留在弹窗外。
-   */
   const firstFocusable = () => {
     const isInput = (f: { type: string }) => f.type === 'text' || f.type === 'textarea' || f.type === 'select' || f.type === 'model';
     const topInput = spec.fields.find(isInput);
@@ -752,8 +708,6 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
-          // 打开期间可能再弹全局确认框(额外操作的二次确认),面板与遮罩同在 modal 层,按 DOM 顺序叠放。
-          // 固定高度:增删条目时弹窗不跟着变高,正文自己滚动。
           className="modal-panel fixed inset-0 z-modal m-auto flex h-[min(640px,85vh)] w-[min(600px,calc(100vw-32px))] flex-col outline-none [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-[var(--focus-ring)]"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -765,7 +719,6 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
           onPointerDownOutside={(event) => event.preventDefault()}
         >
           <div className="flex shrink-0 flex-col gap-1 p-4 pb-3">
-            {/* 身份头:来自已装清单,插件写不了 */}
             <span className="inline-flex min-w-0 items-center gap-1.5">
               {iconDataUrl && <img src={iconDataUrl} alt="" draggable={false} className="h-4 w-4 shrink-0 rounded-[4px] object-cover" />}
               <span className="truncate text-12 font-medium leading-snug text-[var(--text-tertiary)]">{ghostName}</span>
@@ -792,10 +745,8 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
                     (route) => writeLeaf(field.key, route),
                   ))}
           </div>
-          {/* 额外操作(如「删除关注」)不是提交表单:单独放在底部左侧,取消与保存留在右侧(DESIGN.md §4 Dialog & Modal) */}
           <div className="flex shrink-0 flex-wrap items-center gap-2.5 p-4">
             {spec.action && (spec.action.icon === 'trash' ? (
-              // 图标按钮:文案作为悬停提示与读屏名字(DESIGN.md §4 Buttons 的正方形用法)。
               <Tip text={spec.action.text}>
                 <Button variant="secondary" size="lg" palette="confirmation" tone={spec.action.danger ? 'danger' : 'default'}
                   className="w-9 shrink-0 px-0" aria-label={spec.action.text} disabled={confirming} onClick={() => void runAction()}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AppState, View, type StyleProp, type ViewStyle } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import {
@@ -44,13 +44,11 @@ export function RemoteMediaPlayerWebView({
   testID?: string;
   title?: string;
   url: string;
-  /** 所在页是否为当前可见页:失活(翻页/压栈)时暂停播放,回到本页不自动续播。缺省 true(消息卡片等无翻页场景)。 */
   visible?: boolean;
 }) {
   const { colors } = useTheme();
   const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
   const externalAudioControls = kind === 'audio' && audioControlsRef != null;
-  // Theme changes affect the visible controls, without reloading the audio document.
   const surface = externalAudioControls ? undefined : colors.surface;
   const chip = externalAudioControls ? undefined : colors.surfaceChip;
   const source = useMemo(() => ({
@@ -60,6 +58,10 @@ export function RemoteMediaPlayerWebView({
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   const mountedRef = useRef(true);
   const [reloadGeneration, setReloadGeneration] = useState(0);
+  const renderProcessRetried = useRef(false);
+  useLayoutEffect(() => {
+    renderProcessRetried.current = false;
+  }, [kind, url]);
   useEffect(() => registerMobileMessageWebView('media'), []);
   const lastLoggedStateRef = useRef<string | null>(null);
   const loggedAudioProgress = useRef(false);
@@ -91,7 +93,6 @@ export function RemoteMediaPlayerWebView({
     webViewRef.current?.stopLoading();
   }, [pausePlayback]);
 
-  // Swipe previews keep adjacent pages mounted, so pause explicitly when the page is hidden.
   useEffect(() => {
     if (lifecycleRef.current.onVisibilityChange(visible)) pausePlayback();
   }, [pausePlayback, visible]);
@@ -158,7 +159,6 @@ export function RemoteMediaPlayerWebView({
         mediaPlaybackRequiresUserAction={false}
         onLoadEnd={() => {
           lifecycleRef.current.onLoadEnd();
-          // A cached audio source can fire its ready events before the native bridge sees them.
           if (externalAudioControls) webViewRef.current?.postMessage(buildMediaPlayerWebViewCommand('status'));
         }}
         onLoadStart={() => {
@@ -176,10 +176,15 @@ export function RemoteMediaPlayerWebView({
           logPlayerFailure('media player process terminated', {});
           if (externalAudioControls) onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
-        onRenderProcessGone={externalAudioControls ? () => {
+        onRenderProcessGone={() => {
           logPlayerFailure('media player process terminated', {});
+          if (kind === 'video' && !renderProcessRetried.current) {
+            renderProcessRetried.current = true;
+            setReloadGeneration(generation => generation + 1);
+            return;
+          }
           onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-        } : undefined}
+        }}
         onMessage={handleMessage}
         originWhitelist={['*']}
         scrollEnabled={false}

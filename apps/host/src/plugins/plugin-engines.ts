@@ -1,12 +1,3 @@
-/**
- * Host IPC/service wiring for plugin-provided ACP task engines
- * (docs/dev-rules/protocol-compatibility/plugin-harnesses.md).
- *
- * Uses the shared registerPluginEnginesIpc body over Host's Electron-free
- * remote-provider-access, remote-model-access, prefs, and engine-account stores,
- * so Host's local API and Device Link controllers read and manage the exact same
- * owner-scoped plugin engine views as Desktop.
- */
 import { PLUGIN_ENGINES_CHANGED_CHANNEL } from '@cindy/device-link';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
@@ -64,7 +55,6 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
     handle: (channel, listener) => {
       handlers.set(channel, listener as PluginEnginesIpcHandler);
     },
-    // Host service routes authenticate the loopback token or Device Link context before calling in.
     assertTrusted: () => {},
     broadcast: (channel, payload) => deps.publish(channel, payload),
     notifyRemoteChanged: () => deps.publish(PLUGIN_ENGINES_CHANGED_CHANNEL, {}),

@@ -11,7 +11,6 @@ export interface DeviceNameSource {
   name?: string | null;
 }
 
-/** Presentation only: routing IDs must never become a computer's visible name. */
 export function deviceDisplayName(
   deviceId: string,
   name: string | null | undefined,
@@ -30,7 +29,6 @@ export function deviceDisplayName(
     const otherLabel = readable(device.deviceId, device.name) || unnamed;
     if (otherLabel.toLowerCase() === label.toLowerCase()) peers.add(device.deviceId);
   }
-  // Sorting identities keeps the suffix stable when a roster is reordered.
   return peers.size > 1 ? `${label} (${[...peers].sort().indexOf(deviceId) + 1})` : label;
 }
 
@@ -75,21 +73,14 @@ export function isControllableDevice(device: DeviceListDeviceLike): boolean {
   return device.online && device.remoteControlEnabled && !device.isSelf && isCindyApp(device.app) && !isMobilePlatform(device.platform);
 }
 
-/** Self-reported UX routing only. Missing App labels preserve legacy Cindy behavior. */
 export function isCindyApp(app: string | null | undefined): boolean {
   return app == null || app === 'cindy';
 }
 
-/**
- * Mobile clients can control desktop hosts, but they cannot be controlled as remote targets.
- */
 export function isMobilePlatform(platform: string | null | undefined): boolean {
   return platform === 'ios' || platform === 'android';
 }
 
-/**
- * Stable device identity ordering: name first, deviceId as deterministic tie-breaker.
- */
 export function compareDevicesByName(
   a: { name: string; deviceId: string },
   b: { name: string; deviceId: string },
@@ -276,7 +267,6 @@ function formatLastSeen(iso: string | null, now: number, localizer?: Presentatio
   return presentationText(localizer, 'devices.presentation.deviceList.lastSeen.onDate', `上次在线 ${date}`, { date });
 }
 
-/** The authenticated Model Access response supplies the public Console origin for this realm. */
 export function cloudComputerEntry(value: unknown, membershipId: string, organizationId: string) {
   if (!value || typeof value !== 'object') return null;
   const row = value as Record<string, unknown>;

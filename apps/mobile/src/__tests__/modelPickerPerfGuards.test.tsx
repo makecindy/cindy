@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * High-value unit regressions for Mobile model picker performance bleeding fixes (PR 1):
- * - Closed-state unmount gate on UnifiedModelPickerSheet (zero quota/prefs/view work while hidden)
- * - ComposerSheet.ios content unmount after dismissal
- * - iOS UnifiedModelPickerView search first-char preserves Form identity without .id() recreation
- * - useDeviceModelPricing / useDeviceApiKeyStatus enabled gate skips RPCs while disabled
- * - resolveThemedProviderSvgSource caches themed data URIs and handles large SVGs safely
- */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -243,23 +235,19 @@ describe('mobile model picker performance guards', () => {
       },
     };
 
-    // Closed initially: zero hooks executed, zero view renders.
     await act(async () => root.render(createElement(UnifiedModelPickerSheet, baseProps)));
     expect(h.quotasCalls).toBe(0);
     expect(h.prefsCalls).toBe(0);
     expect(h.viewCalls).toBe(0);
 
-    // Open: mounts body.
     await act(async () => root.render(createElement(UnifiedModelPickerSheet, { ...baseProps, visible: true })));
     expect(h.quotasCalls).toBeGreaterThan(0);
     expect(h.viewCalls).toBeGreaterThan(0);
 
-    // Close + dismissal finishes: body unmounts.
     await act(async () => root.render(createElement(UnifiedModelPickerSheet, { ...baseProps, visible: false })));
     await act(async () => { h.lastViewProps.onClosed(); });
     const callsAfterClose = { quotas: h.quotasCalls, prefs: h.prefsCalls, view: h.viewCalls };
 
-    // Simulate streaming parent re-renders while hidden: zero hook or view work.
     for (let i = 0; i < 5; i++) {
       await act(async () => root.render(createElement(UnifiedModelPickerSheet, { ...baseProps, visible: false, activeModelId: `m-${i}` })));
     }
@@ -291,7 +279,6 @@ describe('mobile model picker performance guards', () => {
     ));
     expect(container.querySelector('[data-testid="heavy-body"]')).not.toBeNull();
 
-    // Closing keeps content during exit transition until onDismiss fires.
     act(() => root.render(
       createElement(ComposerSheet, {
         visible: false,
@@ -345,7 +332,6 @@ describe('mobile model picker performance guards', () => {
       return modifiers.find((m: any) => 'id' in m)?.id;
     };
 
-    // Case 1: iOS 18+ at top — no scroll occurred, so entering search keeps Form identity stable (no .id() rebuild).
     act(() => root.render(createElement(IosModelPickerView, baseProps)));
     expect(formIdModifier()).toBeUndefined();
     expect(container.querySelector('[data-sf-symbol="chevron.down"]')).not.toBeNull();
@@ -358,8 +344,6 @@ describe('mobile model picker performance guards', () => {
     act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: false, groups: filteredGroups })));
     expect(formIdModifier()).toBeUndefined();
 
-    // Case 2: User scrolls down inside search, then clears search — waits for queryPending=false,
-    // then bumps Form-compatible .id() so SwiftUI Form reliably resets scroll to top.
     act(() => {
       h.onScrollPhaseChange?.('interacting', { contentOffsetY: 480 });
     });
@@ -368,14 +352,12 @@ describe('mobile model picker performance guards', () => {
     act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: '', queryPending: false })));
     expect(formIdModifier()).toBe('form-1');
 
-    // Case 3: User scrolls down and switches source filter — immediately bumps Form-compatible .id().
     act(() => {
       h.onScrollPhaseChange?.('interacting', { contentOffsetY: 320 });
     });
     act(() => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'anthropic' })));
     expect(formIdModifier()).toBe('form-2');
 
-    // Case 4: iOS < 18 (onScrollPhaseChange unavailable) — filter/search transitions always reset Form via .id() once settled.
     act(() => root.unmount());
     root = createRoot(container);
     h.iosVersion = '17.5';

@@ -13,7 +13,7 @@ describe('任务消息内存治理页面接线', () => {
   it('只有 focus 与 AppState active 同时成立时 enter，离场立即携 authority 撤权', () => {
     expect(screen).toContain('useFocusEffect(');
     expect(screen).toContain('messageScreenFocusedRef.current = true;');
-    expect(screen).toContain("const messageAppActiveRef = useRef(AppState.currentState === 'active');");
+    expect(screen).toContain("const messageAppActiveRef = useRef(getEffectiveAppState() === 'active');");
     expect(screen).toContain('remoteSessionStore.enterSessionMessageDetail(sessionId)');
     expect(screen).toContain("remoteSessionStore.leaveSessionMessageDetail(sessionId, 'detail-blur', authority)");
     expect(screen).toContain("remoteSessionStore.leaveSessionMessageDetail(sessionId, 'app-background', authority)");
@@ -43,7 +43,12 @@ describe('任务消息内存治理页面接线', () => {
     expect(authorityBlock).toContain('}, [deviceId, notificationResponse, sessionId]),');
 
     const subscriptionStart = screen.indexOf('return startFocusedTopicSubscription({');
-    const optimisticOlderStart = screen.indexOf('// 乐观点亮「加载更早」入口', subscriptionStart);
+    const optimisticOlderStart = screen.indexOf(
+      'if (isScheduleDetail) return;\n    const currentMessages = latestMessagesRef.current;',
+      subscriptionStart,
+    );
+    expect(subscriptionStart).toBeGreaterThanOrEqual(0);
+    expect(optimisticOlderStart).toBeGreaterThan(subscriptionStart);
     const subscriptionBlock = screen.slice(subscriptionStart, optimisticOlderStart);
     expect(subscriptionBlock).not.toContain('void load();');
   });
@@ -76,10 +81,7 @@ describe('任务消息内存治理页面接线', () => {
     expect(screen).toContain('{ authority: messageAuthority },\n        );');
     expect(screen).toMatch(/remoteSessionStore\.mergeEarlierMessages\(sessionId, pageList, \{\s*authority: messageAuthority,\s*before,\s*\}\)/);
     expect(screen).toContain('remoteSessionStore.mergeMessages(sessionIdAtStart, rows, { authority: messageAuthority });');
-    // First open and reopen now share the same authority-fenced history read.
     expect(screen).toContain('syncSessionMessageWindow({');
-    // 第 4 处是重连补读(bridgeLatestMessagePage)沿 before 的往前读,结果仍经同一 authority 的
-    // setLatestMessageWindow 提交。
     expect(screen.match(/maker\.listMessages\(/g)).toHaveLength(4);
   });
 
@@ -91,8 +93,6 @@ describe('任务消息内存治理页面接线', () => {
     expect(screen).toContain('enabled: appStateActive && remoteHistoryAvailable && !isScheduleDetail,');
     expect(screen).toContain('remoteSessionStore.acquireSessionMessageWork(sessionId, pageHasMessageWork)');
     const bridge = source('src/session/MobileOutboxBridge.tsx');
-    // Lease acquisition/release behavior is exercised through the production
-    // adapter in newSessionCreation.test.ts. This guard protects effect cleanup.
     expect(bridge).toContain('const messageLeases = createOutboxMessageLeases({');
     expect(bridge).toContain('store: remoteSessionStore,');
     expect(bridge).toContain('messageLeases.refresh();');
@@ -139,8 +139,8 @@ describe('任务消息内存治理页面接线', () => {
     expect(queueBlock).toContain('remoteMediaQueueRef.current = null;');
     expect(queueBlock).toContain('[releaseRemoteMediaQueue, sessionId]');
     expect(queueBlock).toContain('releaseRemoteMediaQueue();');
-    // 失焦或退后台时组件仍挂载且持有 resolved URL,不能提前 DELETE OSS。
     expect(queueBlock).not.toContain('useFocusEffect(');
     expect(queueBlock).not.toContain("AppState.addEventListener('change'");
+    expect(queueBlock).not.toContain('subscribeAppForegroundState(');
   });
 });

@@ -12,7 +12,6 @@ const exec = promisify(execFile);
 const requireFromMain = createRequire(__filename);
 const binaryName = 'cindy-windows-taskbar.node';
 
-/** Main-owned Windows shell bridge; no native handles or methods reach renderer. */
 export interface WindowsTaskbarNative extends WindowsDeepLinkNative {
   readBrowserManifest(key: string): string | null;
   setOverlayIcon(handle: Buffer, png: Buffer | null, description: string): void;
@@ -26,14 +25,12 @@ export interface WindowsTaskbarNative extends WindowsDeepLinkNative {
 
 let loading: Promise<WindowsTaskbarNative> | undefined;
 
-/** Synchronous only for the packaged second-instance handoff, before app.quit(). */
 export function loadPackagedWindowsShellNative(): WindowsTaskbarNative | null {
   if (process.platform !== 'win32' || !app.isPackaged) return null;
   return requireFromMain(path.join(process.resourcesPath, 'tools', 'windows-taskbar', binaryName)) as WindowsTaskbarNative;
 }
 
 export function loadWindowsTaskbarNative(): Promise<WindowsTaskbarNative> {
-  // A missing compiler/addon must not trigger another build on every count change.
   return (loading ??= resolveBinary().then(
     (binary) => requireFromMain(binary) as WindowsTaskbarNative,
   ));
@@ -61,7 +58,6 @@ async function resolveBinary(): Promise<string> {
     await fs.access(binary);
     return binary;
   } catch {
-    // Development only: compile this exact source version outside the checkout.
   }
   const buildDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-taskbar-build-'));
   try {
@@ -86,7 +82,6 @@ async function resolveBinary(): Promise<string> {
       { timeout: 180_000, windowsHide: true },
     );
     await fs.mkdir(directory, { recursive: true });
-    // Rename a complete copy; another dev instance may already have loaded its copy.
     const temporary = path.join(directory, `${binaryName}.${process.pid}.tmp`);
     try {
       await fs.copyFile(

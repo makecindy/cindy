@@ -1,6 +1,3 @@
-/** Unit: explicit V2 invitations pin an external relay/root/resource; the V1
- * configured-server restriction must not be widened. Minimal malformed inputs
- * cover credential URLs, scope confusion and ambiguous handoffs. No I/O. */
 import { expect, it, vi } from 'vitest';
 import { parseSharedTaskInvitation } from '@cindy/device-link';
 import { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, buildAgentNetSharingInvitation,
@@ -14,15 +11,11 @@ import { AgentNetSharingTransport } from '../sharingTransport.js';
 
 const receipt: AgentNetSharingInvitation = { v: 2, kind: 'shared-task', invitation: 'A'.repeat(43), networkId: 'private:unit-network',
   rootPublicKey: toBase64Url(new Uint8Array(32).fill(17)), resourceId: 'unit-resource', hostDeviceId: 'unit-host', region: 'global' };
-/** Identity-card shape the account service issues (JWT with iat/exp); the client never verifies its signature. */
 const unitCard = (iat: number, exp: number) => ['e30', toBase64Url(utf8(JSON.stringify({ iat, exp }))), 'unit-signature'].join('.');
 const issuedCard = (skewMs = 0, lifetimeSec = 300) => {
   const iat = Math.floor((Date.now() + skewMs) / 1000);
   return { card: unitCard(iat, iat + lifetimeSec), expiresAt: new Date((iat + lifetimeSec) * 1000).toISOString() };
 };
-// Unit: a same-account relay may return public endpoints, but cannot forge
-// another device's origin signature or substitute its root. The previous URL
-// parser tests do not cover origin recovery. Real keys, memory HTTP port.
 it('syncs only device-signed public origins from the pinned own-account network', async () => {
   const { identity, root, bootstrap } = createPrivateNetwork('Own network'), other = generateIdentity('other-device');
   const cert = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: other, role: 'member' });
@@ -41,10 +34,6 @@ it('syncs only device-signed public origins from the pinned own-account network'
     origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
   expect(found).toEqual([origin]); expect(request).toHaveBeenCalledTimes(2);
 });
-// Unit: sh-prod 15h logs showed ~1.7k 400 rejections on POST /sharing-origins.
-// syncAgentNetSharingOrigins previously posted duplicate origins without deduplicating, violating
-// sharingOriginsPolicyValid's `new Set(origins.map(JSON.stringify)).size === origins.length`.
-// Entry: syncAgentNetSharingOrigins(); minimal failing input: duplicate origins (including reordered keys).
 it('deduplicates published sharing origins deterministically while preserving first-seen order', async () => {
   const { identity, bootstrap } = createPrivateNetwork('Origin dedupe');
   const first = { server: 'https://alpha.example.test', networkId: 'private:alpha', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
@@ -59,16 +48,12 @@ it('deduplicates published sharing origins deterministically while preserving fi
   await syncAgentNetSharingOrigins({
     client: { certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey, request },
     signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
-    // >128 total entries that collapse to 2 unique valid origins must succeed without AGENT_NET_ORIGIN_LIMIT.
     origins: [first, invalid, second, ...Array.from({ length: 130 }, (_, i) => (i % 2 === 0 ? reorderedFirst : { ...second }))],
     assertCurrent() {}, verifyCertificate, verifySignature,
   });
   expect(sharingOriginsPolicyValid(posted)).toBe(true);
   expect((posted as { origins: unknown[] }).origins).toEqual([first, second]);
 });
-// Unit: a still-valid 50-second response is an old lease, not a fresh renewal.
-// Returning it caused repeated socket restarts once per second. Real host
-// signatures + fake HTTP/time isolate this untested lease boundary.
 it('waits for a fresh host signature instead of accepting the expiring lease again', async () => {
   vi.useFakeTimers();
   const { identity: host, bootstrap } = createPrivateNetwork('Lease fixture'), guest = generateIdentity('guest');
@@ -86,12 +71,6 @@ it('waits for a fresh host signature instead of accepting the expiring lease aga
   try { const pending = lease.acquire(); await vi.advanceTimersByTimeAsync(251); expect(await pending).toEqual(fresh); expect(calls).toBe(2); }
   finally { lease.close(); client.close(); vi.useRealTimers(); }
 });
-// Unit: 2026-11-26 a Windows device whose clock ran 15s slow rejected every
-// identity card locally (INVALID_AGENT_NET_IDENTITY_CARD): the issuer's absolute
-// expiry looked like 315s away. Share links and the roster export failed before
-// any request, and each retry fetched a new card until the account service
-// rate-limited it. Other tests issue cards on the test's own clock, so they
-// never cross the skew. Minimal input: issuer clock 15s ahead of this device.
 it('uses the card lifetime, not this clock, to accept, reuse and refresh identity cards', async () => {
   vi.useFakeTimers();
   const { identity, bootstrap } = createPrivateNetwork('Card fixture');
@@ -112,10 +91,8 @@ it('uses the card lifetime, not this clock, to accept, reuse and refresh identit
     await skewed.list(); await skewed.list();
     expect(skewed.cards).toHaveBeenCalledTimes(1); expect(skewed.sent).toHaveLength(2);
     expect(skewed.sent[1]).toBe(skewed.sent[0]);
-    // A card is renewed 30s before its own five minutes elapse here, whatever the issuer's clock says.
     vi.advanceTimersByTime(269_000); await skewed.list(); expect(skewed.cards).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(2_000); await skewed.list(); expect(skewed.cards).toHaveBeenCalledTimes(2);
-    // The relay rejects cards longer than five minutes and anything that is not a card; neither leaves this device.
     for (const card of [() => issuedCard(0, 301), () => ({ card: 'opaque-token', expiresAt: new Date(Date.now() + 300_000).toISOString() })]) {
       const rejected = make(card);
       await expect(rejected.list()).rejects.toThrow('INVALID_AGENT_NET_IDENTITY_CARD'); expect(rejected.sent).toEqual([]);

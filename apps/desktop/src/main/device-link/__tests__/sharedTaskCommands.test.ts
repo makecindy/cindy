@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SharedTaskApi, SharedTaskListItem } from '@cindy/device-link';
-import { executeSharedTaskAccountCommand } from '../sharedTaskCommands.js';
+import { executeSharedTaskAccountCommand, executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from '../sharedTaskCommands.js';
 
 function listItem(sharedTaskId: string, overrides: Partial<SharedTaskListItem> = {}): SharedTaskListItem {
   return {
@@ -58,5 +58,43 @@ describe('sharedTask account commands', () => {
   it('still rejects unknown account commands', async () => {
     await expect(executeSharedTaskAccountCommand({ action: 'nope' }, api([]), 'owner'))
       .rejects.toThrow('INVALID_PARAMS');
+  });
+});
+
+describe('sharedTask settings command', () => {
+  function store(initial = false) {
+    let value = initial;
+    return {
+      readGuestDelegation: () => value,
+      writeGuestDelegation: vi.fn(async (enabled: boolean) => { value = enabled; }),
+    };
+  }
+
+  it('recognizes only the settings action', () => {
+    expect(isSharedTaskSettingsCommand({ action: 'settings' })).toBe(true);
+    expect(isSharedTaskSettingsCommand({ action: 'owned' })).toBe(false);
+    expect(isSharedTaskSettingsCommand(null)).toBe(false);
+  });
+
+  it('keeps guest dispatch off by default and reads without writing', async () => {
+    const settings = store();
+    await expect(executeSharedTaskSettingsCommand({ action: 'settings' }, settings)).resolves.toEqual({ guestDelegation: false });
+    expect(settings.writeGuestDelegation).not.toHaveBeenCalled();
+  });
+
+  it('turns guest dispatch on and off and returns the stored value', async () => {
+    const settings = store();
+    await expect(executeSharedTaskSettingsCommand({ action: 'settings', guestDelegation: true }, settings))
+      .resolves.toEqual({ guestDelegation: true });
+    await expect(executeSharedTaskSettingsCommand({ action: 'settings', guestDelegation: false }, settings))
+      .resolves.toEqual({ guestDelegation: false });
+    expect(settings.writeGuestDelegation.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('rejects a non-boolean value without writing', async () => {
+    const settings = store();
+    await expect(executeSharedTaskSettingsCommand({ action: 'settings', guestDelegation: 'yes' }, settings))
+      .rejects.toThrow('INVALID_PARAMS');
+    expect(settings.writeGuestDelegation).not.toHaveBeenCalled();
   });
 });

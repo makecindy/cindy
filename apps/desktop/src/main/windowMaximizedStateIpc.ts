@@ -39,10 +39,6 @@ export function readWindowMaximizedState(
   return Boolean(win && !win.isDestroyed() && win.isMaximized());
 }
 
-/**
- * Watches a single BrowserWindow and pushes deduplicated maximized-state
- * transitions to its renderer when it is a trusted Cindy app window.
- */
 export function watchWindowMaximizedState(
   win: MaximizedStateWindow,
   isTrustedWindow: (window: MaximizedStateWindow) => boolean = (window) =>
@@ -83,11 +79,6 @@ export interface RegisterWindowMaximizedStateIpcDeps {
   isTrustedWindow?: (window: MaximizedStateWindow) => boolean;
 }
 
-/**
- * Registers the per-window maximized state query and push channel for all
- * existing and future BrowserWindows. Local window chrome only; never expose
- * through device-link.
- */
 export function registerWindowMaximizedStateIpc(
   deps: RegisterWindowMaximizedStateIpcDeps = {},
 ): void {

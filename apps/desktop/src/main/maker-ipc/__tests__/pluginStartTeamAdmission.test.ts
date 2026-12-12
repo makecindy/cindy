@@ -48,8 +48,6 @@ describe('plugin team active-task admission', () => {
     await expect(f.run()).resolves.toEqual({ ok: true, teamId: 'team' });
     expect(f.create).toHaveBeenCalledOnce();
   });
-  // Guard regression #7615: the real startTeam handler must admit an Auto task
-  // under either equal Auto or higher Full access defaults; hidden/equal coverage missed this input.
   it.each(['auto', 'bypassPermissions'])('starts an Auto task within %s defaults', async permissionMode => {
     const f = fixture('active', 'active', true, permissionMode);
     await expect(f.run()).resolves.toEqual({ ok: true, teamId: 'team' });
@@ -57,9 +55,6 @@ describe('plugin team active-task admission', () => {
   });
 });
 
-// Evaluation permission modes (2026-12-06): Full access coordinators may now start a team within the
-// plugin's Full access setting, and a team-only Worker permission never exceeds the coordinator. Before,
-// every non-Auto coordinator was rejected; minimal failing input: Full access task + Full access ceiling. Unit.
 describe('plugin team permission levels', () => {
   it.each([
     { taskMode: 'bypassPermissions', ceiling: 'bypassPermissions', worker: undefined, ok: true },
@@ -73,7 +68,6 @@ describe('plugin team permission levels', () => {
     const f = fixture('active', 'active', true, ceiling, taskMode, worker);
     if (ok) {
       await expect(f.run()).resolves.toEqual({ ok: true, teamId: 'team' });
-      // The team-only choice reaches the lifecycle and never rewrites the global Worker preference.
       expect(f.start).toHaveBeenCalledWith('task', worker, expect.any(Function), undefined, false);
     } else {
       await expect(f.run()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
@@ -148,10 +142,6 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
     await exercise(true, stage, change);
   });
 
-  // Evaluation permission modes (2026-12-06): through the real startTeam branch, helper, gate and
-  // lifecycle, a plugin's team-only Worker choice is stored on the team while the user's global
-  // Full access preference stays untouched, with no extra Worker confirmation. Gap: only the
-  // no-choice path was covered. Minimal failing input: workerPermissionMode 'auto', preference Full. Unit.
   it.each([
     { coordinator: 'auto', requested: 'auto', live: undefined, existing: false, downgrade: false },
     { coordinator: 'bypassPermissions', requested: 'auto', live: undefined, existing: false, downgrade: false },
@@ -213,8 +203,6 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
 
   async function exercise(existing: boolean, stage: typeof stages[number], change: typeof changes[number]) {
     let epoch = {}, unavailable = false, authorized = true, teamActive = existing;
-    // PR #7824: the real plugin startTeam + lifecycle must preserve a user's
-    // Full access default. Earlier Auto-only fixtures hid the global preference write (unit).
     let workerPreference: 'auto' | 'bypassPermissions' = 'bypassPermissions';
     const cfg = { permissionMode: 'auto', workingDir: '/answer' };
     let role: 'lead' | null = existing ? 'lead' : null;
@@ -234,7 +222,6 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
       if (change === 'disabled') authorized = false;
       if (change === 'revoked' || change === 'storage') unavailable = true;
       if (change === 'account') epoch = {};
-      // Status/permission checks must not rely on a test-provided revision change.
     };
     const service = { get: vi.fn(async () => {
       if (unavailable || task.status === 'deleted') throw new PluginTaskError('TASK_NOT_FOUND', 'Unavailable');

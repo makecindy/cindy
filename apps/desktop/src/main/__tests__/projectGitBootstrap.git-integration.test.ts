@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Windows 全量并发时，初始化临时 Git 仓库可能超过 Vitest 默认的 5 秒预算。
 vi.setConfig({ testTimeout: 30_000 });
 
 import {
@@ -14,7 +13,6 @@ import {
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
 
-// Full-suite concurrency makes Windows Git process startup substantially slower.
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 30_000 : 5_000 });
 
 const tempDirs: string[] = [];
@@ -27,7 +25,6 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
-/** Replaces host-level Git configuration with empty test-local files. */
 async function stubIsolatedGitConfig(): Promise<void> {
   const configDir = await makeTempDir();
   const globalConfig = path.join(configDir, 'global.gitconfig');
@@ -71,7 +68,6 @@ afterEach(async () => {
 });
 
 describe('projectGitBootstrap', () => {
-  // Windows strips trailing spaces in ordinary directory names; this identity fixture is POSIX-only.
   it.skipIf(process.platform === 'win32')('initializes only the exact whitespace-suffixed project', async () => {
     const parent = await makeTempDir();
     const plain = path.join(parent, 'project');

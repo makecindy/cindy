@@ -1,17 +1,8 @@
-/**
- * Filesystem path guards for git-review worktree reads.
- *
- * Git paths are repo-relative and validated at IPC/module boundaries. This
- * helper additionally resolves symlinks in intermediate path segments before
- * any worktree file content is read or opened.
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 export type RepoContainedPathErrorKind = 'missing' | 'outside';
 
-/** Error category used by callers to map path resolution failures to IPC/UI fallbacks. */
 export class RepoContainedPathError extends Error {
   readonly kind: RepoContainedPathErrorKind;
 

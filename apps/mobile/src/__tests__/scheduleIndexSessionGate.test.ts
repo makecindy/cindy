@@ -34,12 +34,9 @@ describe('task page schedule index gate', () => {
     const remote = maker();
     await loadSharedSessionScheduleIndex('mac', remote.maker);
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(false);
-    // Tasks an automation reuses (targetSessionId) and tasks with runs still load.
     expect(sessionMayHaveScheduleRuns('mac', 'pr-task', 'desktop')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'nightly-run', 'desktop')).toBe(true);
-    // Automation-created tasks always load, even before they appear in an index.
     expect(sessionMayHaveScheduleRuns('mac', 'brand-new-run', 'scheduler')).toBe(true);
-    // Knowledge is per device.
     expect(sessionMayHaveScheduleRuns('pc', 'ordinary', 'desktop')).toBe(true);
   });
 
@@ -49,12 +46,10 @@ describe('task page schedule index gate', () => {
     remoteScheduleEventStore.apply('mac', { type: 'completed', scheduleId: 'nightly', runId: 'r2', sessionId: 'nightly-run' });
     remoteScheduleEventStore.apply('mac', { type: 'read', scheduleId: 'nightly', runId: 'r2' });
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(false);
-    // A run that lands in a task the index did not know about makes that task load.
     remoteScheduleEventStore.apply('mac', { type: 'session-bound', scheduleId: 'nightly', runId: 'r3', sessionId: 'ordinary' });
     expect(isSessionBoundToScheduleInIndexCache('mac', 'ordinary')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'other', 'desktop')).toBe(false);
-    // Automation definitions changed (could rebind a task): unknown until the next index.
     remoteScheduleEventStore.apply('mac', { type: 'changed', scheduleId: 'heartbeat' });
     expect(isSessionBoundToScheduleInIndexCache('mac', 'ordinary')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'other', 'desktop')).toBe(true);
@@ -70,13 +65,13 @@ describe('task page schedule index gate', () => {
   it('treats a non-event reset after the index as unknown again', async () => {
     const remote = maker();
     await loadSharedSessionScheduleIndex('mac', remote.maker);
-    invalidateScheduleIndexForDevice('mac'); // link recovery / offline
+    invalidateScheduleIndexForDevice('mac');
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(true);
     expect(isSessionBoundToScheduleInIndexCache('mac', 'pr-task')).toBe(true);
 
     await loadSharedSessionScheduleIndex('mac', remote.maker);
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(false);
-    clearSessionScheduleIndexCache(); // account switch
+    clearSessionScheduleIndexCache();
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(true);
     expect(isSessionBoundToScheduleInIndexCache('mac', 'pr-task')).toBe(false);
   });
@@ -105,7 +100,7 @@ describe('task page schedule index gate', () => {
     });
     const oldAccountScan = loadSharedSessionScheduleIndex('mac', remote.maker);
     await vi.waitFor(() => expect(remote.listSidebarIndexRuns).toHaveBeenCalled());
-    clearSessionScheduleIndexCache(); // account switch: versions restart at 0
+    clearSessionScheduleIndexCache();
     release();
     await oldAccountScan;
     expect(sessionMayHaveScheduleRuns('mac', 'pr-task', 'desktop')).toBe(true);
@@ -126,7 +121,7 @@ describe('task page schedule index gate', () => {
     const f = maker();
     await loadSharedSessionScheduleIndex('mac', f.maker);
     for (const sessionId of ['ordinary', 'pr-task']) {
-      const bindings = { sessionMayHaveScheduleRuns, deviceId: 'mac', sessionId, sessionSourceForSchedule: undefined,
+      const bindings = { sessionMayHaveScheduleRuns, deviceId: 'mac', sessionId, sessionSourceForSchedule: undefined, sessionArchivedForSchedule: false,
         withTransientRemoteRetry: async (operation: () => unknown) => operation(), markSessionScheduleRunsRead, maker: f.maker,
         isActive: () => true, setScheduleFailure: vi.fn(), scheduleNoticeSource: 'test' };
       new Function(...Object.keys(bindings), `return (${effect.getText(tree)})();`)(...Object.values(bindings));

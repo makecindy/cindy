@@ -20,7 +20,6 @@ import { useProvidersPageSource } from './providersPageSource';
 
 type Choice = SpeechModelChoice & { model: ProviderRuntimeModelConfig };
 
-/** Additions-only: Main merges into the latest config under its existing provider queue. */
 export function AddSpeechModelsDialog({
   provider,
   onClose,
@@ -35,7 +34,6 @@ export function AddSpeechModelsDialog({
   const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const dialog = useDialogExit();
-  // Keep one connection snapshot for this dialog; a late provider refresh cannot reset choices.
   const [config] = useState(() => providerViewToCustomProviderConfig(provider));
   const [target] = useState(() => mode === 'realtime' ? providerRealtimeSetup(provider) : providerSpeechSetup(provider));
   const [choices, setChoices] = useState<Choice[]>(() => {
@@ -118,7 +116,6 @@ export function AddSpeechModelsDialog({
             for (const model of result.models ?? []) {
               const old = next.get(model.id);
               if (!(mode === 'realtime' ? isRealtimeModel(model, catalog?.modelRegistry) : isSpeechModel(model))) {
-                // An explicit non-TTS capability beats an offline reference. Saved membership stays intact.
                 if (old?.reference && model.discoveredMetadata?.mode && !old.saved)
                   next.delete(model.id);
                 continue;

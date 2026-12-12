@@ -103,8 +103,6 @@ describe('VoiceInputModelSelection', () => {
         'litellm-qwen3-asr-flash-realtime',
       ],
       asrProviderChainSource: 'default',
-      // BYOK refiner fallback is explicit opt-in: no configured chain means
-      // the selected primary runs alone.
       refinerProviderChain: ['litellm-qwen3.6-plus'],
       refinerProviderChainSource: 'default',
     });
@@ -210,8 +208,6 @@ describe('VoiceInputModelSelection', () => {
       'litellm-qwen3-asr-flash-realtime',
       'litellm-gpt-realtime-whisper',
     ]);
-    // BYOK refiner fallback is explicit opt-in (product decision 2026-07-23):
-    // without a configured chain there is no built-in default tail.
     expect(result.values.refinerProviderChain).toEqual(['codex-gpt-5.4-mini']);
   });
 
@@ -243,16 +239,13 @@ describe('VoiceInputModelSelection', () => {
       serviceMode: 'cindy',
       asrProvider: 'litellm-qwen3-asr-flash-realtime',
     }).values;
-    // The pick survives for the next BYOK session...
     expect(switchedBack.asrProvider).toBe('litellm-qwen3-asr-flash-realtime');
-    // ...but it must not pin the managed route away from our recommendation.
     expect(voiceInputAsrChainForServiceMode(switchedBack)).toEqual([
       'litellm-volcengine-sauc-asr',
       'litellm-qwen3-asr-flash-realtime',
       'litellm-gpt-realtime-whisper',
     ]);
 
-    // An explicitly configured chain is an operator override and still wins.
     const explicitManaged = resolveVoiceInputModelSelectionValues({
       serviceMode: 'cindy',
       asrProvider: 'litellm-gpt-realtime-whisper',

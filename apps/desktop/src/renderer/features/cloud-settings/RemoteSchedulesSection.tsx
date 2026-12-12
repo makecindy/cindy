@@ -1,13 +1,7 @@
-/**
- * RemoteSchedulesSection —— 在本机直接查看、启停和触发另一台设备上的定时任务。
- * ---------------------------------------------------------------------------
- * 走 Device Link 既有的 `maker:schedule:list` / `pause` / `resume` / `run-now`
- * 白名单通道，对 Mac / Windows / Linux 桌面、自建 Host 与云主机全设备通用。
- * 仅在页签激活且目标在线时读取一次，无后台轮询；操作完成后原地回读确认。
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Play, RefreshCw } from 'lucide-react';
+import { useInRouterContext, useNavigate } from 'react-router-dom';
+import { ExternalLink, Play, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -15,7 +9,25 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { scheduleDevicePath } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { toast } from '@/lib/toast';
+
+function OpenInAutomationsButton({ deviceId }: { deviceId: string }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      compact
+      onClick={() => navigate(scheduleDevicePath(deviceId))}
+    >
+      <ExternalLink size={12} aria-hidden />
+      {t('remoteDevice.schedules.manageInAutomations')}
+    </Button>
+  );
+}
 
 interface RemoteScheduleItem {
   id: string;
@@ -102,6 +114,7 @@ export function RemoteSchedulesSection({
   active: boolean;
 }) {
   const { t, i18n } = useTranslation();
+  const inRouter = useInRouterContext();
   const [schedules, setSchedules] = useState<RemoteScheduleItem[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -211,18 +224,21 @@ export function RemoteSchedulesSection({
       title={t('remoteDevice.schedules.title')}
       description={t('remoteDevice.schedules.description', { device: name })}
       action={
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          compact
-          loading={loading}
-          disabled={!online || loading}
-          onClick={() => void load()}
-        >
-          <RefreshCw size={12} />
-          {t('settings.devices.refresh')}
-        </Button>
+        <div className="flex items-center gap-2">
+          {inRouter && <OpenInAutomationsButton deviceId={deviceId} />}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            compact
+            loading={loading}
+            disabled={!online || loading}
+            onClick={() => void load()}
+          >
+            <RefreshCw size={12} />
+            {t('settings.devices.refresh')}
+          </Button>
+        </div>
       }
     >
       {error ? (

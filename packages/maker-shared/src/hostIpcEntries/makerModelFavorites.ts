@@ -1,8 +1,3 @@
-/**
- * Registry entries for `maker:model-favorites:*` (owner-scoped model favorites).
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const FAVORITE_FAST: HostIpcSchema = {

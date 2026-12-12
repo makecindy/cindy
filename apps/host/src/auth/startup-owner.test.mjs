@@ -1,19 +1,3 @@
-/*
- * Test value (docs/host/client-mode-account-switch.md §§3.3, 8.3, 9)
- * - Production entry: `resolveHostStartupOwner` (`apps/host/src/auth/startup-owner.ts`) with real
- *   `reconcileHostSkillProjectionOwner` (`apps/host/src/agent/skill-projection-owner.ts`) and real
- *   projection boundary files on disk.
- * - Rules:
- *   1. Startup always resolves owner from the committed session, regardless of whether 0, 1, or 2+
- *      `cindy-*.db` files exist on disk (two DBs pick session owner; one DB for A with session B picks B).
- *   2. Crash point (i) (session B written while boundary is `stable(A)` or `pending`) reconciles
- *      boundary to `stable(B)` via the §3.1 scoped capability and opens B.
- *   3. Tier 2(b) rollback crash (session A restored while boundary is `stable(B)` or `pending`)
- *      reconciles boundary back to `stable(A)` and opens A.
- *   4. Desktop coexistence hold skips boundary reconciliation (never touches shared projections while
- *      an embedded desktop owns the profile).
- * - Tier: unit/integration using temp dirs and real boundary files, no network or SQLite needed.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -89,7 +73,6 @@ test('crash point (i): session B on disk with boundary stable(A) or pending reco
   const dir = setupProfileDir(t);
   await reconcileHostSkillProjectionOwner({ userDataDir: dir, ownerId: 'owner-a' });
 
-  // Subcase 1: boundary is stable(A) while session is B
   const resolved1 = await resolveHostStartupOwner({
     userDataDir: dir,
     readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
@@ -102,7 +85,6 @@ test('crash point (i): session B on disk with boundary stable(A) or pending reco
   assert.equal(readGhostSkillProjectionBoundaryState(dir)?.ownerId, 'owner-b');
   assert.equal(readGhostSkillProjectionBoundaryState(dir)?.phase, 'stable');
 
-  // Subcase 2: boundary file is stuck in `pending` after crash during sweep
   const boundaryFile = path.join(dir, 'ghost-skill-projection-boundary.json');
   fs.writeFileSync(boundaryFile, JSON.stringify({
     version: 1,
@@ -167,4 +149,39 @@ test('desktop coexistence hold or scan failure refuses startup BEFORE refreshing
   assert.deepEqual(failedScan, { mode: 'blocked', realm: 'cn', desktops: [], scanErrorCode: 'EACCES' });
   assert.equal(resolveUserCalled, false, 'must fail closed on scan failure before refreshing shared credentials');
   assert.equal(reconcileCalled, false);
+});
+
+test('disconnected local startup retains the WAL commit and never consults cloud auth', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ownerDatabasePath } = await import('../../../desktop/src/main/localDb/modelDefaultsProfile.ts');
+  const { acquireHostAdmission } = await import('@cindy/maker-core/handover-gate');
+  const { configureHostOwner } = await import('../agent/claude-auth.mjs');
+  const { getActiveAppSession } = await import('../../../desktop/src/main/appSessionState.ts');
+  const { projectHostAuthState } = await import('../auth-state.ts');
+  const profile = fs.realpathSync(setupProfileDir(t));
+  const occupancy = await acquireHostAdmission(profile, { verifyRetirement: async () => {}, fenceDatabases: async () => {} }, true);
+  const db = new DatabaseSync(ownerDatabasePath(profile, 'local-v1'));
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE messages(text); INSERT INTO messages VALUES ('last offline write')");
+    const session = path.join(profile, 'app-session.json');
+    fs.writeFileSync(session, JSON.stringify({ activeMode: 'local' }));
+    const rejectCloud = () => assert.fail('offline mode contacted cloud auth');
+    const deps = { userDataDir: profile, localAdmission: occupancy.admission, readAdoptedSessionState: rejectCloud,
+      setAccountRealm: rejectCloud, resolveAccountUser: rejectCloud, scanDesktops: rejectCloud };
+    const result = await resolveHostStartupOwner(deps);
+    assert.deepEqual(result, { mode: 'local', ownerId: 'local-v1' });
+    configureHostOwner({ userDataDir: profile, ownerId: result.ownerId, mode: result.mode });
+    const active = getActiveAppSession();
+    const auth = projectHostAuthState({ account: { authenticated: false, realm: null }, accountUser: null,
+      owner: active.dataOwnerId, generation: active.generation, deviceId: null, mode: active.mode });
+    assert.deepEqual([auth.mode, auth.dataOwnerId, auth.canEnterApp, auth.isAuthenticated, auth.user], ['local', 'local-v1', true, false, null]);
+    const read = new DatabaseSync(ownerDatabasePath(profile, 'local-v1'), { readOnly: true });
+    try { assert.deepEqual(read.prepare('SELECT text FROM messages').all().map(row => row.text), ['last offline write']); }
+    finally { read.close(); }
+    fs.writeFileSync(session, JSON.stringify({ activeMode: 'signed-out' }));
+    assert.equal((await resolveHostStartupOwner({ ...deps, explicitOwner: 'local-v1' })).mode, 'signed-out');
+    const stale = projectHostAuthState({ mode: 'signed-out', account: { authenticated: true, realm: null },
+      accountUser: { id: 'old' }, owner: 'old', generation: 2, deviceId: null });
+    assert.deepEqual([stale.owner, stale.canEnterApp], [null, false]);
+  } finally { configureHostOwner({ userDataDir: profile, ownerId: null }); db.close(); occupancy.release(); }
 });

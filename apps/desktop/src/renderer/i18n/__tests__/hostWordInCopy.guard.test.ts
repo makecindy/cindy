@@ -1,22 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-/*
- * Guard (static contract over the locale catalogs). Rule: the user's decision of 2026-11-18, recorded in
- * the release table (docs/host/personal-migration-release-table.md, section 4): text shown to users never
- * calls the Cindy background service "Host"; it says 「Cindy 后台服务」 / "the Cindy background service".
- * What breaks without it: a new string names that service "Host" again, a word users do not understand.
- * Scope: every value of every locale file, the word "Host" standing alone (also inside compounds such as
- * "Host-Computer"). Not matched: lowercase words (localhost, hostname, ghost, the cindy-host command) and
- * longer words (Hosted, Hosts).
- * Known blind spot: a standalone lowercase "host" is not matched either, because English copy uses it
- * for SSH and remote machines far too often to scan every hit. So a string that calls the background
- * service "host" in lowercase gets past this guard.
- *
- * "Host" with another meaning is frozen below by locale and key, grouped by meaning. The list only
- * shrinks: a new hit fails, and an entry whose key is gone or no longer says "Host" fails too, so the list
- * is trimmed instead of rotting.
- */
 const HOST_WORD = /(?<![A-Za-z0-9_])Host(?![A-Za-z0-9_])/;
 
 const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<string, readonly string[]>> }> = [
@@ -195,7 +179,6 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
 
 const LOCALES_DIR = new URL('../locales/', import.meta.url);
 
-/** Every string value as `locale:namespace:key`. */
 function readCatalogStrings(dir: URL = LOCALES_DIR): Map<string, string> {
   const values = new Map<string, string>();
   const walk = (prefix: string, node: unknown): void => {
@@ -218,7 +201,6 @@ function allowed(): Set<string> {
     Object.entries(entries).flatMap(([locale, keys]) => keys.map(key => `${locale}:common:${key}`))));
 }
 
-/** Hits outside the allowlist, and allowlist entries that no longer say "Host" (or are gone). */
 function checkHostWord(values: ReadonlyMap<string, string>, allowlist: ReadonlySet<string>) {
   const unexpected = [...values].filter(([id, value]) => HOST_WORD.test(value) && !allowlist.has(id)).map(([id]) => id);
   const stale = [...allowlist].filter(id => !HOST_WORD.test(values.get(id) ?? ''));

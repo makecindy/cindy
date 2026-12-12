@@ -1,13 +1,3 @@
-/**
- * 手机远程的任务导入：通过现有远程资源机制提供与设置页同样的列表、导入与结果。
- *
- * - `scan`：可导入的任务（不含隐藏类），只给显示需要的字段：分组名、标题、来源、时间、大小；
- *   不发文件路径、来源内部定位信息（路径与凭证不出电脑），分组键换成不透明的摘要；
- * - `job:<requestId>` / `job:latest`：导入进度与逐项结果；
- * - 动作 `import`（input.keys）开始导入，`cancel`（input.requestId）停止。
- *   原文件夹不存在的任务需要在电脑上选新文件夹，手机上只提示。
- */
-
 import { createHash } from 'node:crypto';
 
 import {
@@ -15,13 +5,13 @@ import {
   RemoteResourceRegistryError,
   type RemoteResourceProvider,
 } from '../device-link/remoteResourceRegistry.js';
-import { cancelImport, importJob, latestImportJob, recoverInterruptedImports, startImport } from './executor.js';
+import { cancelImport, importJob, latestImportJob, beginImportRecovery, recoverInterruptedImports, startImport } from './executor.js';
 import { scanImportSources } from './scan.js';
+import { captureImportRequest } from './sessionImportOwnership.js';
 import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportSourceId } from './types.js';
 
 export const SESSION_IMPORT_COLLECTION = 'session-import';
 export const SESSION_IMPORT_PRIMITIVE = 'session-import';
-/** 声明此能力位的控制端支持全部扩展来源图标与 ACP 接手引擎名；旧端只收原有的 11 个来源以免缺图标报错。 */
 export const SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE = 'session-import-sources-v2';
 const LEGACY_MOBILE_SOURCES = new Set<ImportSourceId>([
   'claude', 'codex', 'pi', 'opencode', 'gemini', 'cursor',
@@ -86,7 +76,7 @@ export function createSessionImportRemoteProvider(): RemoteResourceProvider {
       const supportsExtended = request.client.primitives.includes(SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE);
       const id = request.ref.id;
       if (id === 'scan' || id === 'scan:force') {
-        void recoverInterruptedImports();
+        beginImportRecovery();
         const scan = await scanImportSources(id === 'scan:force');
         const visible = scan.candidates
           .filter((c) => !c.hidden && (supportsExtended || LEGACY_MOBILE_SOURCES.has(c.source)))
@@ -104,14 +94,16 @@ export function createSessionImportRemoteProvider(): RemoteResourceProvider {
             updatedAt: c.updatedAt,
             archived: c.archived,
             sizeBytes: c.sizeBytes,
-            missingDir: c.missingDir,
+            missingDir: c.missingDir === true,
             unsupported: !!c.unsupportedVersion,
           })),
           hiddenTotal: scan.hiddenCounts.cindy + scan.hiddenCounts.temp + scan.hiddenCounts.internal + scan.hiddenCounts.imported,
         });
       }
       if (id.startsWith('job:')) {
+        const captured = captureImportRequest();
         await recoverInterruptedImports();
+        captured.preSend();
         const requestId = id.slice('job:'.length);
         const job = requestId === 'latest' ? latestImportJob() : importJob(requestId);
         const visibleJob = job && (supportsExtended || job.items.some((it) => LEGACY_MOBILE_SOURCES.has(it.source)))

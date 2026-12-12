@@ -61,8 +61,6 @@ export function useComposerFolderTransfers(options: {
         target.insert(source, name);
         return;
       }
-      // Dropping the same folder again retries its failed copy without leaving
-      // an old rejection blocking Send.
       for (const previous of jobs.current.values()) {
         if (previous.source !== source) continue;
         if (!previous.failed) return;
@@ -77,8 +75,6 @@ export function useComposerFolderTransfers(options: {
         resolveCancellation = resolve;
       });
       const progress = observeFileTransferProgress((event) => {
-        // This card covers local preparation only. Sending the resulting archive
-        // uses the ordinary attachment upload.
         if (!isCurrent() || job.cancelled || event.phase !== 'pack') return;
         job.message = t('chat.remoteFile.folderPacking', { size: formatBytes(event.received) });
         refresh();
@@ -168,8 +164,6 @@ export function useComposerFolderTransfers(options: {
       if (!pending.length) return true;
       const results = await Promise.all(pending.map((job) => job.done));
       if (!results.every(Boolean)) return false;
-      // Outer chat drop zones can enqueue another folder while Send is waiting.
-      // Drain those jobs too before allowing the editor snapshot to be sent.
     }
     return false;
   }, []);

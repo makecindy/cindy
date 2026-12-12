@@ -6,7 +6,6 @@ const uninstall = 'skillhub:uninstall';
 const nativeSkills = new Set([uninstall, 'skillhub:retry-uninstall-cleanup',
   'skillhub:install', 'skillhub:cancel-install', 'skillhub:pick-destination', 'skillhub:pick-local', 'skillhub:import-local']);
 
-/** Keep native window identity and the settlement exception scoped to the native SkillHub bindings. */
 export function createSkillhubHostIpcRoute(deps: Parameters<typeof createHostIpcRoute>[0] & {
   allowOwnerDrainSettlement?(): boolean;
 }) {

@@ -151,12 +151,6 @@ describe('GhostMainViewHost', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // Production entry: ContentHeaderSlot + routed GhostMainViewHost. Electron uses
-  // WebkitAppRegion to register drag rectangles; a second band beneath a visible
-  // header reserves an unwanted blank row. Fullscreen needs no drag owner.
-  // The previous host test rendered without the shell and missed that visible-header case.
-  // Minimal unit matrix: mac expanded/hidden, Windows visible, mac collapsed or rail,
-  // mac with the right sidebar toggle keeping the header visible, and mac fullscreen.
   it.each([
     {
       name: 'mac expanded',
@@ -231,12 +225,10 @@ describe('GhostMainViewHost', () => {
       }
       if (band) {
         expect(band.getAttribute('aria-hidden')).toBe('true');
-        // The replacement reserves the same row height before the webview.
         expect(band.style.height).toBe(`${CONTENT_HEADER_HEIGHT_PX}px`);
         expect(band.nextElementSibling).toBe(screen.getByTestId('webview'));
       }
       if (dragOwner === 'none') {
-        // A fullscreen window cannot be dragged; the webview should reach the top.
         const webview = screen.getByTestId('webview');
         expect(webview.parentElement?.firstElementChild).toBe(webview);
       }
@@ -382,14 +374,6 @@ describe('GhostMainViewHost', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果:GhostMainViewHost 的单实例守卫;可观察的是进整页时该插件的侧栏
-//   页签被收掉、整页开着时页签出现则导航回主入口、声明 mainView.multiple 的插件两者并存。
-// - Bug / 规则依据:同一视图两份界面各自保存整份数据会互相覆盖(Mivo Canvas PR #1109 审查 P1);
-//   插件缺省单实例,自己处理好一致性的才声明 multiple。
-// - 现有覆盖缺口:整页与全局页签此前互不知晓。
-// - 最小失败输入:已有 g_workspace 页签时挂载整页。
-// - tier:unit(jsdom,localStorage 全局页签)。
 describe('GhostMainViewHost · 单实例视图守卫', () => {
   const ghostOf = () => mocks.routeCapable[0].installedGhost as InstalledGhost;
 
@@ -421,7 +405,6 @@ describe('GhostMainViewHost · 单实例视图守卫', () => {
 
   it('does not treat a docked panel tab on a different page as the main view', async () => {
     const { addGlobalPluginTab, getGlobalTabs } = await import('@/features/right-sidebar/globalTabs');
-    // panel.html ≠ mainView.html:两个页面是不同界面,可以并存,整页不收页签。
     const distinct = { ...manifest, panel: { html: 'panel.html' } };
     mocks.routeCapable = [
       { ...mocks.routeCapable[0], manifest: distinct, installedGhost: { ...ghostOf(), manifest: distinct } },

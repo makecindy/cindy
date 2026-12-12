@@ -3,9 +3,9 @@
   "status": "frozen",
   "profileId": "cindy-production-pi",
   "profileFile": "profile.example.json",
-  "profileFileSha256": "8a17baff9b0e6e4c8265bcb858155e8d9afb047f2fa518e8edf08b32a2015308",
-  "profileDigest": "ea7a2d5a567eea994f1cbc9b21ea3fb72f0987c746d8d82a8b5d9713fb53ca09",
-  "systemPromptDigest": "ddfbbfe6c9065cc837a09d605069ba39db28f40f1eb639385bb5ca9c41cda44e",
-  "agentBinaryVersion": "1.8.0",
+  "profileFileSha256": "90b240dfceea6440327ba9842fae59ca2b25fc696eb2902b8701c76cd467e90e",
+  "profileDigest": "a5cc145726daadff40dae01f9cba9aa009422cf3deddfa17cd80efa399525db0",
+  "systemPromptDigest": "38690078768efca83b18587291904acc8dadb0a614ed04b6ec38bd0c688d4afa",
+  "agentBinaryVersion": "1.9.1",
   "cindyUpstreamCommit": "fa3fc88d37d205ea993a67d85612fa9a5436fae5"
 }

@@ -112,7 +112,6 @@ it('search and arrangement never write preferences; bulk selection preserves adv
   });
   render(<UnifiedModelList provider={provider} />);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Gemini 0' } });
-  // Arrangement is a Select field beside the Manage menu.
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.models.manage.arrange' }), { key: 'ArrowDown' });
   fireEvent.click(
@@ -124,7 +123,6 @@ it('search and arrangement never write preferences; bulk selection preserves adv
   expect(enabled('codex')).toBe(true);
   expect(enabled('pi')).toBe(false);
   expect(enabled('pi', 1)).toBe(true);
-  // Clearing acts on all models in this source, even while a search is active.
   await command('hideAll');
   expect(enabled('codex')).toBe(false);
   expect(enabled('pi', 1)).toBe(false);
@@ -148,12 +146,29 @@ it('waits for the shared lock and reports asynchronous write failures', async ()
   } finally { vi.unstubAllGlobals(); }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实渲染 UnifiedModelList，断言设置页模型行是否显示价格档和折扣徽标。
-// - Bug／规则依据：本 PR 修复的 displayPricing 展示回归，规则正本为 model-catalog-maintenance.md 的 Gateway 复杂价目展示。
-// - 现有覆盖缺口：DisplayPricingDetails 和 ModelAdvancedDrawer 覆盖详情入口，但没有覆盖列表行的 displayPricing 分支。
-// - 最小失败输入：一个带 displayPricing + currency 的对话模型和一个同样带字段的图像模型，二者共享可用 token 报价。
-// - tier：unit，使用现有 jsdom 渲染 harness，不启动 Electron 或外部服务。
+it('shows the effective window for the current connection and every chat engine in a merged row', () => {
+  const model = { ...models[0], contextWindow: 272_000 };
+  const view = (id: string, codex?: number, pi?: number): ProviderView => ({
+    ...provider, id, source: 'user', agents: ['codex', 'pi'],
+    models: {
+      codex: [{ ...model, contextWindowOverride: codex }],
+      pi: [{ ...model, piApi: 'openai-responses', contextWindowOverride: pi }],
+    },
+  });
+  const list = render(<UnifiedModelList provider={view('relay')} />);
+  const cell = () => list.container.querySelector('[data-model-fact="context"]')!;
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000, 525_000)} />);
+  expect(cell().textContent).toBe('525,000');
+  list.rerender(<UnifiedModelList provider={view('other')} />);
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000)} />);
+  expect(cell().textContent).toBe('—');
+  expect(cell().getAttribute('title')).toBe('525,000 / 272,000');
+  list.rerender(<UnifiedModelList provider={view('relay')} />);
+  expect(cell().textContent).toBe('272,000');
+});
+
 it('keeps chat pricing marks and hides them for display-priced media rows', () => {
   const displayPricing = { items: [{ label: 'Output', price: 1, unit: 'token', quantity: 1_000_000 }] };
   const chatModel = {
@@ -199,12 +214,6 @@ it('keeps chat pricing marks and hides them for display-priced media rows', () =
   }
 });
 
-// Unit: real standalone entries have empty modalities and no defaultEnabled;
-// classification-only fixtures missed the absent switch and persisted OFF state.
-// Rule (configuration-and-overrides.md「功能型模型只有启用开关」): these models never appear in the
-// model picker, so their one switch is access, not picker visibility. Turning it off must reach
-// the main-side disable store; writing only the renderer visibility map would leave the model
-// callable by every feature that does not read that map.
 it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable switch that writes access', async mode => {
   const entry = { id: `example-${mode}`, name: 'Standalone model', mode,
     availability: 'available' as const, modalities: { input: [], output: [] } };
@@ -218,7 +227,6 @@ it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable
   const row = buildUnionRows(view)[0];
   expect(window.electronAPI.maker.setModelDisable).toHaveBeenLastCalledWith(
     { kind: 'model', providerId: 'xd', modelIds: [entry.id], disabled: true });
-  // The row stays where it was with the switch off; the old visibility record is not the store.
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('false');
   expect(isModelEnabled('claude-code', 'xd', row.byAgent['claude-code']!)).toBe(true);
   await act(async () => { fireEvent.click(screen.getByRole('switch', { name: entry.name })); });
@@ -227,10 +235,6 @@ it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
 });
 
-// PR #11565 review: with only an OpenAI image API key and no chat sign-in, the image channel
-// works while `provider.connected` is false. The switch could turn such a model off but then
-// refused to turn it back on, because re-enabling was tied to the chat connection. Minimal
-// input: a ready media model on a provider whose chat side is not connected. Tier: component.
 it('a function-type model can be switched back on when only its media channel is connected', async () => {
   const entry = { id: 'gpt-image-2', name: 'Standalone model', mode: 'image_generation' as const,
     modalities: { input: [], output: ['image'] } };
@@ -249,9 +253,6 @@ it('a function-type model can be switched back on when only its media channel is
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
 });
 
-// Upgrade path: before the single switch, image/decision/rerank models reused the visibility
-// record and "not shown" meant "features cannot use it". Such a model must still read as off
-// after upgrading, and switching it on must clear that old record.
 it('a function-type model turned off by the old visibility record stays off until switched on', async () => {
   const entry = { id: 'example-legacy', name: 'Standalone model', mode: 'rerank' as const,
     availability: 'available' as const, modalities: { input: [], output: [] } };

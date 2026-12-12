@@ -158,8 +158,6 @@ describe('live screen host', () => {
   });
 });
 
-// Physical instance addresses can survive namespace stamping. Provider-supplied
-// identity is ignored: only the installed record can attest source ownership.
 it('attests stamped logical identity while retaining the original routing key', async () => {
   const stamped = {
     ...ghost('helper', {

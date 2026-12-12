@@ -1,12 +1,3 @@
-/**
- * chatDownload.test.ts — 远程「下载到本地」编排(chat-download.ts)。
- * 锁:
- *  1. 文件复用取回链路后落到下载文件夹,重名加编号,不覆盖已有文件;
- *  2. 文件夹(device):旧被控端不声明 dirExport → REMOTE_UNSUPPORTED;新被控端轮询到
- *     done 后取回分段、解包,最终改名进下载文件夹,暂存目录不残留;
- *  3. 文件夹(ssh):远端 tar 流直接解包;tar 非零退出且一个字节都没收到 → 失败;
- *  4. 取回链路的失败 code 原样透传。
- */
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -155,7 +146,6 @@ describe('downloadChatEntry', () => {
       deviceOp: deviceOp as ChatDownloadDeps['deviceOp'],
       receivePart,
     });
-    // 已有同名文件夹 → 编号避让。
     await fsp.mkdir(path.join(downloads, 'Game.app'), { recursive: true });
 
     const res = await downloadChatEntry(
@@ -233,9 +223,6 @@ describe('downloadChatEntry', () => {
     expect(deps.fetchFile).not.toHaveBeenCalled();
   });
 
-  // Outside-workdir folder downloads: SSH verifies via statAbs (enforcing the
-  // sensitive blocklist before running remote tar); device stats parent+base
-  // and passes absDir with relPath='' to exportDirStart.
   it('workdir 外目录下载:SSH 先经 statAbs(命中黑名单返回 FORBIDDEN),合法目录走 sshTar', async () => {
     const archive = await buildTar();
     const sshTar = vi.fn(async () => {

@@ -1,15 +1,3 @@
-/**
- * @cindy/im logger
- * ---------------------------------------------------------------------------
- * Tiny logger interface; mirrors @cindy/mcps's LiziMcpLogger pattern. Hosts can
- * provide their own implementation via `IMHost.createLogger`; otherwise we fall
- * back to a console logger that prefixes the scope.
- *
- * Six levels (trace/debug/info/warn/error/fatal) follow the same shape used in
- * apps/desktop/src/main/logger.ts so that host adapters can pass-through with
- * zero ceremony.
- */
-
 export interface Logger {
   trace(...args: unknown[]): void;
   debug(...args: unknown[]): void;

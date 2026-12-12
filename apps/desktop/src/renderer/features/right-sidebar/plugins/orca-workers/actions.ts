@@ -1,10 +1,3 @@
-/**
- * 协同 tab 的宿主入口。
- *
- * ensure 只保证 singleton tab 存在,不改变侧栏展开状态,也不覆盖用户当前 tab；
- * reveal 在 ensure 之后显式展开右侧栏,用于用户主动开启协同和 deep link 入口。
- */
-
 import {
   addTab,
   closeTab,
@@ -26,7 +19,6 @@ import type {
 
 export interface OrcaWorkersState {
   focusWorkerSessionId?: string | null;
-  /** 显式 string/null intent 的单调版本；消费清 state 时不递增。 */
   focusWorkerHintRevision?: number;
   searchJump?: ConversationSearchJump | null;
 }
@@ -48,7 +40,6 @@ export function hydrateOrcaWorkersState(raw: unknown): OrcaWorkersState {
   ) {
     state.focusWorkerHintRevision = source.focusWorkerHintRevision;
   } else if (typeof state.focusWorkerSessionId === 'string') {
-    // 兼容 revision 引入前持久化的 string hint；赋 1 后首次消费即可正常 CAS 清理。
     state.focusWorkerHintRevision = 1;
   }
   if (Object.prototype.hasOwnProperty.call(source, 'searchJump')) {
@@ -74,7 +65,6 @@ function withWorkerOpenIntent(
   if (!hasFocusIntent && !hasSearchJump) return state;
 
   const next: OrcaWorkersState = { ...state };
-  // focus / search 都是同一个 worker-open intent；同次 patch 只递增一次。
   next.focusWorkerHintRevision = (state.focusWorkerHintRevision ?? 0) + 1;
   if (hasFocusIntent) {
     next.focusWorkerSessionId = opts.focusWorkerSessionId ?? null;
@@ -85,7 +75,6 @@ function withWorkerOpenIntent(
   }
   if (hasSearchJump) {
     next.searchJump = parseConversationSearchJump(opts.searchJump);
-    // searchJump 自带 worker session 身份；调用方只传消息定位时也必须形成完整选择意图。
     if (!hasFocusIntent && next.searchJump) {
       next.focusWorkerSessionId = next.searchJump.sessionId;
     }
@@ -177,11 +166,6 @@ export async function closeOrcaWorkersTabAfterTeamEnd(leadSessionId: string): Pr
   await closeTab(leadSessionId, tab.id, { skipBeforeClose: true });
 }
 
-/**
- * 在本 renderer 已有的协同 tab 上写入「打开这个 Worker」意图。
- * 分离窗合并回主窗前使用：意图随 tab 状态(SQLite 或交接快照)到主窗，由主窗协同 tab
- * 消费并选中该 Worker；不改 Team 级 focused worker。返回写入的意图 revision。
- */
 export async function writeOrcaWorkersFocusIntent(
   leadSessionId: string,
   tabId: string,
@@ -209,7 +193,6 @@ async function consumeOrcaWorkersIntent(
   });
 }
 
-/** 消费 hint 采用 revision CAS，旧视图的延迟清理不能覆盖更新的 external intent。 */
 export async function consumeOrcaWorkersFocusHint(
   leadSessionId: string,
   tabId: string,
@@ -222,7 +205,6 @@ export async function consumeOrcaWorkersFocusHint(
   }));
 }
 
-/** 消息定位也跟随同一 revision 消费，避免旧 worker 完成定位后清掉新跳转。 */
 export async function consumeOrcaWorkersSearchJump(
   leadSessionId: string,
   tabId: string,
@@ -235,7 +217,6 @@ export async function consumeOrcaWorkersSearchJump(
   }));
 }
 
-/** 用户主动切 Worker 时，同 revision 原子清掉 focus 与消息定位意图。 */
 export async function clearOrcaWorkersSelectionIntent(
   leadSessionId: string,
   tabId: string,

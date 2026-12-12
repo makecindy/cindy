@@ -11,7 +11,13 @@ import {
 } from "./ensure-deps.mjs";
 import { resolvePnpmInvocation } from "./shared/pnpm-invocation.mjs";
 import { extractFlakyRetriedLines } from "./shared/vitest-flaky-reporter.mjs";
-import { isVitestCiEnvironment } from "./shared/vitest-local-workers.mjs";
+import {
+	DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+	isVitestCiEnvironment,
+	resolveLocalVitestWorkerBudget,
+	resolveWorkspaceVitestWorkerCap,
+	VITEST_MAX_WORKERS_ENV,
+} from "./shared/vitest-local-workers.mjs";
 import {
 	acquireTestGateLock,
 	shouldUseTestGateLock,
@@ -40,8 +46,6 @@ const IGNORED_PARTS = new Set([
 	"coverage",
 	".git",
 	".cache",
-	// 会话工具临时产物（.gitignore 明确忽略 tmp/）。不忽略的话 readAllFiles
-	// 会递归进去，遇到沙箱/工具遗留的不可读子目录抛 EPERM 让整个门禁失败（#3353）。
 	"tmp",
 ]);
 const NESTED_NON_WORKSPACES = ["apps/desktop/cindy-updater", "tools"];
@@ -70,8 +74,6 @@ export function parseWorkspacePatterns(text) {
 			continue;
 		}
 		if (!line.trim() || /^\s*#/.test(line)) continue;
-		// Only the packages block defines workspaces; other pnpm settings also
-		// contain YAML sequences (for example supportedArchitectures.os).
 		if (/^\S/.test(line) && !/^-\s/.test(line)) break;
 		const pattern = line.trim().match(/^-\s+["']?([^"']+)["']?$/)?.[1];
 		if (pattern) patterns.push(pattern);
@@ -412,7 +414,6 @@ export function planRuns(manifestWorkspaces, options) {
 		)
 			continue;
 		if (
-			// desktop 的 package test 包含 DB/Electron 相关用例；unit tier 需要走显式 vitest exclude，避免 root unit 入口拖入重型测试。
 			workspace.cwd === "apps/desktop" &&
 			tier === "unit" &&
 			tierConfig.command?.type === "packageScript" &&
@@ -520,10 +521,6 @@ function undersizedVitestShardArgs(commandSpec, selectedFiles) {
 	)
 		return [];
 
-	// Vitest rejects every shard when there are fewer files than shards, before
-	// it assigns the files. Otherwise it slices ceil(files / count) files per
-	// shard, so trailing shards can still be empty (6 files over 4 shards gives
-	// 2, 2, 2, 0). Limit the compatibility flag to those two known cases.
 	const fileCount = selectedFiles.length;
 	if (fileCount < count) return ["--passWithNoTests"];
 	const shardStart = Math.ceil(fileCount / count) * (index - 1);
@@ -546,12 +543,6 @@ function vitestRelatedArgs(commandSpec) {
 	return ["related", "--run", ...rest];
 }
 
-/**
- * Resolves Vitest retry count for a tier.
- * Only applies to the `unit` tier: defaults to 3 in CI (`CI` / `GITHUB_ACTIONS`),
- * 0 locally, and honors `XDT_VITEST_RETRY` (`0` disables retries even in CI;
- * non-integer or negative values fail fast to avoid silent misconfiguration).
- */
 export function resolveVitestRetryCount({ tier, env = process.env } = {}) {
 	if (tier !== "unit") return 0;
 	const raw = env?.[VITEST_RETRY_ENV];
@@ -589,8 +580,6 @@ export function vitestRetryArgs({
 	const hasExplicitReporter = existingArgs.some(
 		(arg) => arg === "--reporter" || arg.startsWith("--reporter="),
 	);
-	// Desktop wires FileTimingReporter + VitestFlakyReporter in vitest.config.ts when
-	// XDT_VITEST_FILE_TIMINGS is set; passing CLI --reporter would override config reporters.
 	const desktopUsesConfigReporters =
 		normalizeRelPath(workspace?.cwd ?? "") === "apps/desktop" &&
 		Boolean(env?.[DESKTOP_FILE_TIMINGS_ENV]);
@@ -600,6 +589,49 @@ export function vitestRetryArgs({
 		args.push(`--reporter=${path.join(root, VITEST_FLAKY_REPORTER_REL_PATH)}`);
 	}
 	return args;
+}
+
+function resolveEffectiveVitestWorkers(configured, workerCap, execution) {
+	if (configured > workerCap) return workerCap;
+	if (
+		execution === "exclusive" &&
+		configured === DEFAULT_LOCAL_VITEST_MAX_WORKERS &&
+		workerCap > configured
+	) {
+		return workerCap;
+	}
+	return configured;
+}
+
+export function applyVitestWorkerCapArgs(
+	args,
+	{ workerCap, execution = "normal" } = {},
+) {
+	if (!Number.isSafeInteger(workerCap) || workerCap < 1) return [...args];
+	const updated = [...args];
+	for (let index = 0; index < updated.length; index += 1) {
+		const arg = updated[index];
+		if (arg.startsWith("--maxWorkers=")) {
+			const raw = arg.slice("--maxWorkers=".length);
+			if (/^[1-9]\d*$/.test(raw)) {
+				const configured = Number(raw);
+				updated[index] =
+					`--maxWorkers=${resolveEffectiveVitestWorkers(configured, workerCap, execution)}`;
+			}
+			continue;
+		}
+		if (arg === "--maxWorkers" && index + 1 < updated.length) {
+			const raw = updated[index + 1];
+			if (/^[1-9]\d*$/.test(raw)) {
+				const configured = Number(raw);
+				updated[index + 1] = String(
+					resolveEffectiveVitestWorkers(configured, workerCap, execution),
+				);
+			}
+			index += 1;
+		}
+	}
+	return updated;
 }
 
 export function buildPnpmArgs(
@@ -622,9 +654,16 @@ export function buildPnpmArgs(
 			: tierConfig.include?.length
 				? selectedFiles.map((file) => toWorkspaceRelativeFile(workspace, file))
 				: [];
-		const binArgs = useRelated
+		const rawBinArgs = useRelated
 			? vitestRelatedArgs(commandSpec)
 			: (commandSpec.args ?? []);
+		const binArgs =
+			commandSpec.bin === "vitest"
+				? applyVitestWorkerCapArgs(rawBinArgs, {
+						workerCap: options.workerCap,
+						execution: options.execution ?? tierConfig.execution ?? "normal",
+					})
+				: rawBinArgs;
 		const retryArgs = vitestRetryArgs({
 			root,
 			workspace,
@@ -662,9 +701,6 @@ export function resolveTestInvocation(pnpmArgs, options = {}) {
 	if (platform !== "win32" || pnpmArgs[2] !== "exec" || pnpmArgs[3] !== "vitest") {
 		return resolvePnpmInvocation(pnpmArgs, options);
 	}
-	// pnpm exec resolves vitest.cmd on Windows, which crosses cmd.exe's 8191
-	// character limit once the required guard exclusions grow. Start the same
-	// installed JS entry directly; preserve every selection/shard/exclusion arg.
 	const execPath = options.execPath ?? process.execPath;
 	const vitestEntry = options.vitestEntry ?? require.resolve("vitest/vitest.mjs");
 	const env = { ...(options.env ?? process.env) };
@@ -799,11 +835,6 @@ export function runCommand(command, args, options = {}) {
 	});
 }
 
-/**
- * Runs independent tasks with a fixed upper bound while preserving result order.
- * Workers pull the next task as soon as they finish, so one slow workspace does
- * not hold an entire batch open.
- */
 export async function mapWithConcurrency(items, concurrency, runItem) {
 	const limit = parseWorkspaceConcurrency(concurrency);
 	const results = new Array(items.length);
@@ -823,11 +854,6 @@ export async function mapWithConcurrency(items, concurrency, runItem) {
 	return results;
 }
 
-/**
- * Exclusive runs form barriers around normal runs. This keeps a heavyweight
- * workspace such as Desktop from multiplying its internal worker pool with the
- * outer workspace concurrency.
- */
 export async function runWithExclusiveBarriers(
 	runs,
 	concurrency,
@@ -837,8 +863,14 @@ export async function runWithExclusiveBarriers(
 	let normalSegment = [];
 	const flushNormalSegment = async () => {
 		if (normalSegment.length === 0) return;
+		const activeWorkspaces = Math.min(
+			parseWorkspaceConcurrency(concurrency),
+			normalSegment.length,
+		);
 		results.push(
-			...(await mapWithConcurrency(normalSegment, concurrency, runItem)),
+			...(await mapWithConcurrency(normalSegment, concurrency, (run, index) =>
+				runItem(run, { execution: "normal", activeWorkspaces, index }),
+			)),
 		);
 		normalSegment = [];
 	};
@@ -848,7 +880,9 @@ export async function runWithExclusiveBarriers(
 			continue;
 		}
 		await flushNormalSegment();
-		results.push(await runItem(run));
+		results.push(
+			await runItem(run, { execution: "exclusive", activeWorkspaces: 1, index: 0 }),
+		);
 	}
 	await flushNormalSegment();
 	return results;
@@ -859,10 +893,6 @@ function formatElapsed(durationMs) {
 	return `${(durationMs / 1_000).toFixed(1)}s`;
 }
 
-/**
- * Buffers each child command and flushes it as one block on completion. Parallel
- * workspaces remain observable without interleaving Vitest output line-by-line.
- */
 export function createWorkspaceRunReporter({
 	stdout = process.stdout,
 	now = Date.now,
@@ -875,9 +905,6 @@ export function createWorkspaceRunReporter({
 			stdout.write(`START ${run.workspace.cwd} ${run.tier}\n`);
 		},
 		onCommandComplete({ run, stage, commandResult }) {
-			// Successful Vitest workspaces can contain thousands of per-file lines.
-			// Keep passing output concise, except for tests that only passed on retry:
-			// surface their [flaky-retried] summary lines without failing the run.
 			if (commandResult.exitCode === 0) {
 				const flakyLines = extractFlakyRetriedLines(commandResult.output);
 				if (flakyLines.length === 0) return;
@@ -918,9 +945,6 @@ export function readAllFiles(root) {
 		try {
 			entries = fs.readdirSync(absDir, { withFileTypes: true });
 		} catch (error) {
-			// 不可读目录（沙箱/本地工具遗留的受限临时目录在 Windows 上抛 EPERM，
-			// 见 #3353）不应让整个测试门禁在收集阶段失败：忽略该子树，继续扫描
-			// 其余可读目录。已跟踪文件与未被忽略的源码不会落在这种目录里。
 			if (error && (error.code === "EPERM" || error.code === "EACCES" || error.code === "ENOENT")) {
 				return;
 			}
@@ -955,6 +979,8 @@ export async function runPlannedTests({
 	relatedFilesByWorkspace,
 	reporter,
 	env = process.env,
+	availableParallelism = os.availableParallelism(),
+	totalMemBytes = os.totalmem(),
 	now = Date.now,
 }) {
 	const manifestWorkspaces = manifest.workspaces;
@@ -978,7 +1004,12 @@ export async function runPlannedTests({
 	const tiers = all ? listConfiguredTiers(manifestWorkspaces) : [tier];
 	const results = [];
 	const concurrency =
-		workspaceConcurrency ?? defaultWorkspaceConcurrency();
+		workspaceConcurrency ?? defaultWorkspaceConcurrency(availableParallelism);
+	const totalWorkerBudget = resolveLocalVitestWorkerBudget({
+		env,
+		availableParallelism,
+		totalMemBytes,
+	});
 	for (const currentTier of tiers) {
 		const runs = filterRunsByWorkspace(
 			planRuns(manifestWorkspaces, {
@@ -995,7 +1026,7 @@ export async function runPlannedTests({
 		const tierResults = await runWithExclusiveBarriers(
 			runs,
 			concurrency,
-			async (run) => {
+			async (run, schedule) => {
 			const startedAt = now();
 			reporter?.onRunStart?.(run);
 			const fileCheck = checkTestFiles(
@@ -1051,6 +1082,13 @@ export async function runPlannedTests({
 					return result;
 				}
 			}
+			const execution = schedule?.execution ?? run.tierConfig.execution ?? "normal";
+			const activeWorkspaces = schedule?.activeWorkspaces ?? 1;
+			const workerCap = resolveWorkspaceVitestWorkerCap({
+				totalBudget: totalWorkerBudget,
+				activeWorkspaces,
+				execution,
+			});
 			const relatedFiles =
 				relatedFilesByWorkspace?.[normalizeRelPath(run.workspace.cwd)];
 			const pnpmArgs = buildPnpmArgs(
@@ -1060,15 +1098,18 @@ export async function runPlannedTests({
 				run.tierConfig,
 				fileCheck.selected,
 				Array.isArray(relatedFiles) ? relatedFiles : undefined,
-				{ tier: currentTier, env },
+				{ tier: currentTier, env, workerCap, execution },
 			);
-			const invocation = resolveTestInvocation(pnpmArgs, { env });
+			const testEnv = createChildTestEnv(undefined, env, {
+				vitestMaxWorkers: workerCap,
+			});
+			const invocation = resolveTestInvocation(pnpmArgs, { env: testEnv });
 			const commandResult = await runCommandImpl(
 				invocation.command,
 				invocation.args,
 				{
 					cwd,
-					env: createChildTestEnv(invocation.env, env),
+					env: createChildTestEnv(invocation.env, testEnv),
 					shell: invocation.shell,
 					windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 					stdout: reporter ? null : undefined,
@@ -1141,10 +1182,20 @@ export function createRepoGitRunner(root = ROOT) {
 		});
 }
 
-export function createChildTestEnv(extraEnv, baseEnv = process.env) {
+export function createChildTestEnv(
+	extraEnv,
+	baseEnv = process.env,
+	{ vitestMaxWorkers } = {},
+) {
 	const env = { ...baseEnv, ...extraEnv };
 	for (const key of Object.keys(env)) {
 		if (key.toUpperCase() === TEST_GATE_LOCK_ENV) delete env[key];
+	}
+	if (Number.isSafeInteger(vitestMaxWorkers) && vitestMaxWorkers >= 1) {
+		for (const key of Object.keys(env)) {
+			if (key.toUpperCase() === VITEST_MAX_WORKERS_ENV) delete env[key];
+		}
+		env[VITEST_MAX_WORKERS_ENV] = String(vitestMaxWorkers);
 	}
 	return env;
 }
@@ -1187,7 +1238,6 @@ function intersectRelatedRuns(runs, requested, manifestWorkspaces) {
 	});
 }
 
-// 只有选中 Desktop 时才需要 Electron；只跑其他 workspace 不应被桌面依赖拦住。
 export function selectionNeedsElectron(
 	manifestWorkspaces,
 	{ workspaces = [], excludeWorkspaces = [] } = {},
@@ -1203,15 +1253,6 @@ export function selectionNeedsElectron(
 	);
 }
 
-// 新 worktree 没装依赖、或 Electron 没解出 dist 时，vitest 会让几十个文件各自报错，
-// 极易被当成被测代码或「环境问题」放过。开跑前只读检查一次，直接给出处置命令。
-/**
- * Variables an Agent's shell may carry that change test results without being part of the code
- * under test. Each caused a false failure when the suite ran inside an agent session:
- * NODE_ENV / NODE_DEBUG (production or debug branches), CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL
- * (maker-core harness tests) and CINDY_INPUT_HANDOFF_ROUTE (a remotely controlled Cindy task's
- * route token; device-hosted guest tests assert it is absent). CI never sets them.
- */
 export const AGENT_ENV_TEST_POLLUTANTS = Object.freeze([
 	"NODE_ENV",
 	"NODE_DEBUG",
@@ -1219,7 +1260,6 @@ export const AGENT_ENV_TEST_POLLUTANTS = Object.freeze([
 	"CINDY_INPUT_HANDOFF_ROUTE",
 ]);
 
-/** Remove those variables before any test child starts; returns the names that were removed. */
 export function stripAgentEnvPollutants(env = process.env) {
 	const removed = AGENT_ENV_TEST_POLLUTANTS.filter((name) => env[name] !== undefined);
 	for (const name of removed) delete env[name];
@@ -1349,9 +1389,6 @@ async function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	// A supervising terminal/tool may close its output pipe while the workspace
-	// child keeps running. Keep later summary writes from crashing on EPIPE;
-	// unexpected stream failures remain fatal.
 	for (const stream of [process.stdout, process.stderr]) {
 		stream.on("error", (error) => {
 			if (error?.code !== "EPIPE") throw error;

@@ -10,9 +10,6 @@ import { ImageResizer } from '../../../../../../packages/maker-core/src/agents/s
 import { closeTestConnections, fetchOverTestConnections, listenOnAvailableLoopbackPort } from '../../../../../../packages/anthropic-compat-proxy/src/test-loopback-server.js';
 import { createInlineImagePreprocessor } from '../inlineImagePreprocessor.js';
 
-// Unit, PR 2 forwarding contract: real loopback proxy -> upstream bytes, default
-// request thresholds. Existing encoder tests cannot detect proxy early-return,
-// double-encode, or cache-bypasses-switch failures. No external service/credentials.
 const uri = (bytes: Buffer, mime: string) => `data:${mime};base64,${bytes.toString('base64')}`;
 const decode = (value: string) => {
   const [header, data] = value.split(',');
@@ -104,8 +101,6 @@ it.each([
   });
 });
 
-// Unit regression: an oversized JPEG used to cross the upstream HTTP boundary
-// unchanged on every tool turn. Exercise a repeated real request with EXIF rotation.
 it('forwards the same bounded, oriented JPEG preview on history replay', async () => {
   const photo = await sharp(seededPixels(1800, 200), { raw: { width: 1800, height: 200, channels: 3 } })
     .withMetadata({ orientation: 6 }).jpeg({ quality: 99, chromaSubsampling: '4:4:4' }).toBuffer();
@@ -120,8 +115,6 @@ it('forwards the same bounded, oriented JPEG preview on history replay', async (
     expect(meta.height).toBeLessThanOrEqual(1568);
     expect(meta.height!).toBeGreaterThan(meta.width!);
     expect((await send(body)).input).toEqual(first.input);
-    // The same bytes in a tool result retain their coordinate space even
-    // when the attachment version already has a cached preview.
     const toolOutput = { type: 'function_call_output', call_id: 'screenshot', output: body.input[0].content.slice(1) };
     const toolRequest = { ...body, input: [toolOutput] };
     expect(await send(toolRequest)).toEqual(toolRequest);
@@ -140,7 +133,7 @@ it('keeps resized JPEG bytes through the proxy without encoding a second time', 
     const body = bodyFor([uri(bytes, 'image/jpeg')]);
     await throughProxy({ providerId: 'openai', modelId: 'gpt-6-astra' }, async (send, encode, prepareCalls) => {
       expect(await send(body)).toEqual(body);
-      expect(prepareCalls()).toBe(1); // Reject a vacuous pass when proxy skips prepare.
+      expect(prepareCalls()).toBe(1);
       expect(encode).not.toHaveBeenCalled();
     });
   } finally { await fs.rm(root, { recursive: true, force: true }); }
@@ -170,18 +163,16 @@ it('honors enable -> disable -> enable through the real proxy and its cache', as
 });
 
 
-// Regression: the 400 retry must start from the original of only the image
-// still above the learned limit, not re-encode an already-small prepared image.
 it('retries only the still-oversized image from its original bytes and MIME', async () => {
   const raw = seededPixels(128, 96);
   const png = await sharp(raw, { raw: { width: 128, height: 96, channels: 3 } }).png({ compressionLevel: 0 }).toBuffer();
   const small = await sharp({ create: { width: 200, height: 120, channels: 3, background: '#572193' } }).png({ compressionLevel: 0 }).toBuffer();
   const limit = 8192;
-  expect(small.length).toBeGreaterThan(limit); // Raw size alone must not trigger tighten.
+  expect(small.length).toBeGreaterThan(limit);
   await throughProxy({ providerId: 'openai', modelId: 'gpt-6-astra' }, async (send, encode, _prepareCalls, allowRemovals) => {
     const forwarded = await send(bodyFor([uri(png, 'image/png'), uri(small, 'image/png')]));
-    expect(allowRemovals).toHaveLength(2); // Initial attempt plus the real upstream 400 retry.
-    expect(encode).toHaveBeenCalledTimes(3); // Two prepare encodes, exactly one tighten encode.
+    expect(allowRemovals).toHaveLength(2);
+    expect(encode).toHaveBeenCalledTimes(3);
     const largePrepared = await encode.mock.results[0].value;
     const smallPrepared = await encode.mock.results[1].value;
     expect(largePrepared.mimeType).toBe('image/webp');
@@ -217,9 +208,6 @@ it('still prepares images when request-size removal is disabled', async () => {
 });
 
 
-// PR 1 787ab1859b: scale only the configurable ingress limit to 32 KiB.
-// Keep request-size triggerBytes unchanged; exercise real legacy disk-backed
-// recovery, then compress only the image that remains inline.
 it('compresses the retained image after legacy ingress recovery with removal disabled', async () => {
   const previous = process.env.XDT_REQUEST_SIZE_CONTROL_DISABLE;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'image-legacy-recovery-'));
@@ -264,9 +252,6 @@ it('compresses the retained image after legacy ingress recovery with removal dis
   }
 });
 
-// Unit: regression for budgeting original bytes after prepare. Forty repeated
-// screenshots cross the real 32 MiB threshold before encoding; one cached encode
-// keeps this minimal fixture inexpensive without lowering production limits.
 it('budgets forty PNG images after real compression and preserves all of them', async () => {
   const png = await sharp({ create: { width: 512, height: 416, channels: 3, background: '#315678' } })
     .png({ compressionLevel: 0 }).toBuffer();
@@ -284,7 +269,5 @@ it('budgets forty PNG images after real compression and preserves all of them', 
   const images = (JSON.parse(result!.body.toString()) as Body).input[0].content.filter(item => item.type === 'input_image');
   expect(images).toHaveLength(40);
   for (const item of images) expect(decode(item.image_url!).mime).toBe('image/webp');
-  // Compare raw pixel bytes via Buffer.equals (native memcmp): Vitest deep toEqual
-  // iterates ~639 KiB element-by-element and can exceed 5000ms under Linux CI load.
   expect((await sharp(decode(images[0].image_url!).bytes).raw().toBuffer()).equals(await sharp(png).raw().toBuffer())).toBe(true);
 });

@@ -1,6 +1,3 @@
-// Integration tier. The deployed listener shares one TLS port between TURN,
-// large HTTP transfers and WSS. Plain HTTP relay tests cannot detect dropped
-// first bytes, a stuck shutdown, broken upgrades or stale TLS material.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -39,7 +36,6 @@ async function main() {
     ingress.server.listen(0, '127.0.0.1'); await once(ingress.server, 'listening');
     const port = (ingress.server.address() as { port: number }).port;
     const tls = { host: '127.0.0.1', port, servername: 'localhost', ca: initial.cert };
-    // Forwarding the socket must also start Node's HTTP header deadline.
     const partial = tlsConnect(tls);
     try {
       await once(partial, 'secureConnect');
@@ -55,7 +51,6 @@ async function main() {
     assert.deepEqual((await echo)[0], message);
     media.end(); await once(media, 'close');
     await new Promise<void>(resolve => backend.close(() => resolve()));
-    // Losing only the media service cannot prevent renewed HTTPS or WSS.
     ingress.server.setSecureContext(renewed);
     const client = new WebSocket(`wss://127.0.0.1:${port}`, { ...tls, ca: renewed.cert });
     await once(client, 'open');

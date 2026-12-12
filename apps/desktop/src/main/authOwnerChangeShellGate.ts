@@ -1,9 +1,3 @@
-/**
- * Coordinates login-page initialization with real auth owner transitions.
- * Nested transitions share one settled signal so callers cannot capture an
- * obsolete login epoch while logout or account replacement is still tearing
- * down the previous owner.
- */
 export class AuthOwnerChangeShellGate {
   private depth = 0;
   private pending: Promise<void> | null = null;
@@ -34,8 +28,6 @@ export class AuthOwnerChangeShellGate {
   }
 
   async waitForSettled(): Promise<void> {
-    // A second transition can start while a previous wait resumes. Re-read the
-    // active promise until there is no owner-change shell left to observe.
     while (this.pending) {
       await this.pending;
     }

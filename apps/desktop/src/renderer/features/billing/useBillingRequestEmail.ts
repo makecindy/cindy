@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 
-// Match the launch window used for the external billing portal.
 const LAUNCH_TIMEOUT_MS = 10_000;
 
 type LaunchResult = 'opened' | 'failed' | 'timed-out' | 'aborted';
@@ -49,7 +48,6 @@ export function useBillingRequestEmail() {
     setSending(true);
     try {
       let result = await launch(mailto, signal);
-      // A timeout does not tell us whether the OS already opened a mail draft.
       if (!signal.aborted && result === 'failed' && await confirmGmail(signal)) {
         result = await launch(gmailComposeUrl, signal);
       }

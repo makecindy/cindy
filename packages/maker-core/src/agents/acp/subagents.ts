@@ -33,8 +33,6 @@ function textOf(value: unknown): string {
   return block.type === 'text' && typeof block.text === 'string' ? block.text : '';
 }
 
-/** A connection owns one root. Only an announcement on a known parent may
- * register a child. A session content reference or permission request cannot. */
 export class AcpSubagents {
   private readonly children = new Map<string, Child>();
   constructor(
@@ -210,8 +208,6 @@ export class AcpSubagents {
         if ('content' in update) current.content = textOf(update.content);
       } else current.content += textOf(update.content);
       if (current.content.length > 131072) current.content = current.content.slice(0, 131071) + '…';
-      // Keep a bounded number of patchable message bodies per child. Evict only
-      // after pending snapshots have been handed to the durable writer.
       if (!child.messages.has(key) && child.messages.size >= 32) {
         this.flush(child);
         child.messages.delete(child.messages.keys().next().value!);

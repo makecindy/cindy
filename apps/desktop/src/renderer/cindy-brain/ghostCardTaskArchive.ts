@@ -1,7 +1,3 @@
-/**
- * 电脑端的卡片归档任务按钮状态(data-ghost-task-archive,见 ghostCardPrStatus)。约定与状态机在
- * maker-shared 的 ghostCardTaskArchive 里,与手机端共用;这里是电脑端自己的一份实例。
- */
 import { createGhostCardTaskAutoArchive, type GhostCardTaskAutoArchiveState } from '@cindy/maker-shared/ghost-card-task-archive';
 
 export type { GhostCardTaskAutoArchiveState };

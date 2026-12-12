@@ -13,8 +13,6 @@ import { ProcessDisclosureViewport } from './useProcessDisclosureViewport';
 const InspectProcess = createContext<(() => void) | null>(null);
 const ProcessRailEnd = createContext<((inset: number) => void) | null>(null);
 
-// A footer's visible line box ends before its 44pt touch target. Keep that extra
-// space tappable, but exclude it from the decorative guide (also at larger text sizes).
 function useProcessFooterInset(active: boolean, enabled = true) {
   const setInset = useContext(ProcessRailEnd);
   const [rowHeight, setRowHeight] = useState(44);
@@ -27,7 +25,6 @@ function useProcessFooterInset(active: boolean, enabled = true) {
   return { setRowHeight, setTextHeight };
 }
 
-/** A quiet entry into the original task, with the same touch target as disclosures. */
 export function TeammateProcessLink({ title, onPress }: { title: string; onPress(): void }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -39,22 +36,17 @@ export function TeammateProcessLink({ title, onPress }: { title: string; onPress
   </Pressable>;
 }
 
-/** One turn, one guide. Public notes remain selectable; only the header owns a gesture. */
 export function TeammateProcess({ id, title, titleContent, titleAccessory, running = false, children, secondary = false, compact = false, statusIcon, railFooter = false, autoExpand = true, expandable = true }: {
   id: string;
   title: string;
   titleContent?: ReactNode;
-  /** A bounded metadata column; the title uses the remaining single line. */
   titleAccessory?: ReactNode;
   running?: boolean;
   secondary?: boolean;
-  /** 群聊消息内嵌时收紧上下空白，同时用 hitSlop 维持 44pt 可点热区。 */
   compact?: boolean;
   statusIcon?: ReactNode;
   railFooter?: boolean;
-  /** Opens by itself while running; a group gives this to one row only (bot-group-chat.md「群里显示什么」第 3 条). */
   autoExpand?: boolean;
-  /** Nothing to show inside (another member's teammate): a plain status line, no disclosure. */
   expandable?: boolean;
   children: ReactNode | ((expanded: boolean) => ReactNode);
 }) {
@@ -94,9 +86,6 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
   const [mounted, setMounted] = useState(expanded);
   const [contentHeight, setContentHeight] = useState(0);
   const height = useRef(new Animated.Value(0)).current;
-  // A restored/live disclosure already starts open. Keep it in normal flow so
-  // initial measurement and later text wrapping cannot replay a height animation.
-  // Only a change of expansion state needs an explicit, animated height.
   const [disclosure, setDisclosure] = useState({ expanded, moving: false });
   if (disclosure.expanded !== expanded) setDisclosure({ expanded, moving: true });
   useLayoutEffect(() => {
@@ -155,14 +144,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   spinner: { transform: [{ scale: 0.7 }] },
   title: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
   secondary: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  // Icon center = 7; title origin = 14 + 8. Body and title share that origin.
   guide: { marginLeft: 7, paddingLeft: 7 + spacing.sm, gap: spacing.md, paddingBottom: spacing.xs },
   rail: { position: 'absolute', left: -0.5, top: 0, width: 1, backgroundColor: colors.border },
   records: { gap: spacing.xs, paddingLeft: 22 },
   segmentStatus: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 28 },
 });
 
-/** Shared visual for private/group work segments; no raw reasoning is rendered. */
 export function TeammateWorkSegment({ id, title, running, hasTools, children, last = false }: {
   id: string; title: string; running: boolean; hasTools: boolean; children?: ReactNode; last?: boolean;
 }) {

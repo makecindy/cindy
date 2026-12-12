@@ -3,6 +3,7 @@ import { WECHAT_CONTEXT_BATCH_SIZE, WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL } fro
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
+  WechatCommitPollBatchArgs,
   WechatCommitPollBatchResult,
   WechatCommitTerminalResult,
   WechatMarkOutboxDeliveredResult,
@@ -40,7 +41,6 @@ export interface WechatInboundTaskInput {
 }
 
 export interface WechatCommitBatchInput {
-  /** Set for a nonempty poll, including batches containing only interaction replies. */
   expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
@@ -75,7 +75,6 @@ export interface WechatOutboxRecord {
   text: string;
   mediaJson: string;
   createdAt: number;
-  /** Original platform message time, falling back to local ingestion for legacy rows. */
   receivedAt: number;
   taskPayloadJson: string;
   attempts: number;
@@ -86,7 +85,6 @@ export interface WechatActiveBinding {
   cursor: string;
 }
 
-/** Queue metadata is available even when policy prevents loading credentials. */
 export async function countQueuedWechatTasks(db: DbClient, bindingEpoch: string): Promise<number> {
   const row = await db.queryOne<{ count: number }>(
     `SELECT COUNT(*) AS count
@@ -132,12 +130,6 @@ export class WechatTaskStore {
     return row?.conversationEpoch ?? 0;
   }
 
-  /**
-   * Return the most recently received context for a peer. Context tokens are
-   * encrypted at rest and are intentionally only addressable through the
-   * currently active binding epoch, so proactive sends cannot target an
-   * arbitrary WeChat id or a stale binding.
-   */
   async getLatestPeerContext(args: {
     bindingEpoch: string;
     peerId: string;
@@ -223,8 +215,11 @@ export class WechatTaskStore {
     });
   }
 
-  commitPollBatch(input: WechatCommitBatchInput): Promise<WechatCommitPollBatchResult> {
-    return this.#db.tx('wechatCommitPollBatch', {
+  async commitPollBatch(
+    input: WechatCommitBatchInput,
+    guardedCommit?: (args: WechatCommitPollBatchArgs) => WechatCommitPollBatchResult,
+  ): Promise<WechatCommitPollBatchResult> {
+    const args: WechatCommitPollBatchArgs = {
       bindingEpoch: input.bindingEpoch,
       expectedCursor: input.expectedCursor,
       nextCursor: input.nextCursor,
@@ -253,7 +248,8 @@ export class WechatTaskStore {
       mediaRefs: input.mediaRefs ?? [],
       fileAttachments: input.fileAttachments ?? [],
       maxQueuedTasks: input.maxQueuedTasks,
-    });
+    };
+    return guardedCommit ? guardedCommit(args) : this.#db.tx('wechatCommitPollBatch', args);
   }
 
   async leaseNextTask(args: {
@@ -420,7 +416,6 @@ export class WechatTaskStore {
     );
   }
 
-  /** Read after claiming: a fresh inbound token may arrive during a previous send. */
   async getOutboxTarget(bindingEpoch: string, taskId: string): Promise<{ peerId: string; contextToken: string }> {
     const row = await this.#db.queryOne<{ peerId: string; nonce: string; ciphertext: string; tag: string }>(
       `SELECT peer_id AS peerId, context_nonce AS nonce, context_ciphertext AS ciphertext, context_tag AS tag

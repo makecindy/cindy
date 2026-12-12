@@ -1,4 +1,3 @@
-// WCAG relative luminance and sRGB alpha composition for rendered theme colors.
 export function hexToRgb(hex: string): [number, number, number] {
   const h = hex.replace('#', '');
   const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;

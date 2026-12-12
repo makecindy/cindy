@@ -31,7 +31,6 @@ const guideResponse = z.object({
 
 type Scope = { owner: string; catalog: object };
 
-/** One account/catalog generation. Nothing from a retired flight may enter the next one. */
 export function createRealtimeVoiceGuides(
   scope: () => Scope | undefined,
   fetch: (path: string, signal: AbortSignal) => Promise<unknown>,
@@ -61,12 +60,14 @@ export function createRealtimeVoiceGuides(
           if (synced() !== active) return;
           const parsed = guideResponse.safeParse(payload);
           if (parsed.success && parsed.data.modelId === modelId) {
-            const value = parsed.data.guide.realtimeVoice;
+            const value: RealtimeVoiceGuide = {
+              ...parsed.data.guide.realtimeVoice,
+              ...(parsed.data.guide.revision ? { revision: parsed.data.guide.revision } : {}),
+            };
             active.entries.get(modelId)!.value = value;
             return value;
           }
         } catch {
-          // Unavailable or unsupported guide: keep the model and use service defaults.
         }
       });
       const entry: Entry = { pending: true, flight };

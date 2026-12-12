@@ -23,7 +23,6 @@ describe('capToolResultTextForPersist', () => {
     expect(capped.startsWith('aaa')).toBe(true);
   });
 
-  // CU-008: flags can appear after the discarded body; inspect the original structured result.
   it('retains only bounded diagnostic fields before truncation', () => {
     const text = JSON.stringify({ body: 'x'.repeat(9000), ok: false, errorCode: 'STALE_SNAPSHOT', message: 'PRIVATE' });
     const capped = capToolResultTextForPersist(text);
@@ -56,8 +55,6 @@ describe('capToolResultTextForPersist', () => {
     expect(capped.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)).toBe(true);
   });
 
-  // Long HTML draft read-backs used to lose their trailing card ID at 8KB.
-  // Check the actual persistence entry point, including phone byte budgets.
   it('preserves card, turn-end, control flags, and media references as valid bounded JSON when the body is oversized', () => {
     const blob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const input = JSON.stringify({
@@ -85,7 +82,6 @@ describe('capToolResultTextForPersist', () => {
     expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(8192);
     expect(capToolResultTextForPersist(stored)).toBe(stored);
 
-    // Media-only oversized results (without xdt_card_id) also keep their references parseable.
     const mediaOnly = JSON.stringify({
       ok: true,
       result: { detail: 'x'.repeat(12000), xdt_media_produced: [blob] },

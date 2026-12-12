@@ -1,4 +1,3 @@
-/** Error metadata only: never include clipboard contents in diagnostics. */
 export function clipboardSyncErrorCode(error: unknown): string {
   const value = error instanceof Error ? error.message : String(error);
   const code =
@@ -15,7 +14,6 @@ export function clipboardSyncErrorCode(error: unknown): string {
 }
 export function clipboardSyncFailure(error: unknown, failures: number) {
   const code = clipboardSyncErrorCode(error);
-  // Android uses this exact code for temporary window-focus loss.
   if (
     code !== "CLIPBOARD_NOT_ALLOWED" &&
     /PERMISSION|DENIED|NOT_ALLOWED/.test(code)

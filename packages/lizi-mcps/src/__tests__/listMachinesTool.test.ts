@@ -41,8 +41,6 @@ describe('list_machines', () => {
     expect(await call('list_machines')).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
     expect(list).not.toHaveBeenCalled();
   });
-  // New pre-control entry: the real MCP surface must bind the caller identity and
-  // preserve a denial. Existing listing tests cannot cover this write-intent path (unit).
   it('lists the consent tool and returns the target decision without treating refusal as a grant', async () => {
     const list = vi.fn(async () => ({ ok: true as const, machines: {} }));
     const requestRemoteControl = vi.fn(async () => ({ ok: true as const, status: 'declined' }));
@@ -69,8 +67,6 @@ describe('list_machines', () => {
     expect(requestRemoteControl).not.toHaveBeenCalled();
   });
 
-  // Production entry: wake_machine via cindy_helper top-level MCP and devices.wol discovery.
-  // Rule basis: docs/product-rules/agent-user-parity.md & docs/product-rules/cindy-machines.md (unit).
   it('lists and discovers wake_machine via devices.wol and denies restricted tasks', async () => {
     const list = vi.fn(async () => ({ ok: true as const, machines: {} }));
     const wakeMachine = vi.fn(async () => ({

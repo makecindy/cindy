@@ -31,7 +31,6 @@ import {
   __resetStoreForTest,
 } from '../schedulesStore';
 
-// Minimal Schedule stand-ins — store 只持有引用,不读字段。
 const schedule1 = { id: 's1', name: 'one' } as unknown as Schedule;
 const schedule2 = { id: 's2', name: 'two' } as unknown as Schedule;
 const schedule3 = { id: 's3', name: 'three' } as unknown as Schedule;
@@ -52,8 +51,6 @@ function stubElectronAPI(): void {
       maker: {
         schedule: {
           list: listMock,
-          // store 模块顶部 wire 时会读 onEvent 注册 listener — 测试里不依赖它(直接
-          // 调 handleSchedulerEvent),给个 noop 让 wire 调用不抛错。
           onEvent: () => () => undefined,
         },
       },
@@ -63,7 +60,7 @@ function stubElectronAPI(): void {
 }
 
 beforeEach(() => {
-  listResponses = [[schedule1, schedule2]]; // 默认第一次返回 2 条
+  listResponses = [[schedule1, schedule2]];
   stubElectronAPI();
   __resetStoreForTest();
 });
@@ -135,18 +132,13 @@ describe('schedulesStore.forceRefresh()', () => {
   });
 
   it('keeps old snapshot visible during in-flight fetch (no blank frame, CLAUDE.md §12)', async () => {
-    // 不变量:forceRefresh 期间 getSnapshot() 必须保持旧数据(非 null),只有 IPC
-    // 返回后才 swap。否则 useSyncExternalStore 在刷新窗口里被任意重渲染读到 null,
-    // SchedulerPage 会闪一帧空列表(本次重构曾引入的回归,这条测试把它钉死)。
 
-    // 1) 先 seed cache
     listResponses = [[schedule1]];
     stubElectronAPI();
     __resetStoreForTest();
     await schedulesStore.ensure();
     expect(schedulesStore.getSnapshot()).toEqual([schedule1]);
 
-    // 2) 换成可控 deferred list,模拟 IPC 在途未返回
     let resolveList!: (v: Schedule[]) => void;
     const deferred = new Promise<Schedule[]>((res) => {
       resolveList = res;
@@ -159,11 +151,9 @@ describe('schedulesStore.forceRefresh()', () => {
       },
     });
 
-    // 3) forceRefresh 启动但不 await —— in-flight 期间 snapshot 必须仍是旧数据
     const p = schedulesStore.forceRefresh();
-    expect(schedulesStore.getSnapshot()).toEqual([schedule1]); // ← 关键:非 null
+    expect(schedulesStore.getSnapshot()).toEqual([schedule1]);
 
-    // 4) IPC 返回后才 swap
     resolveList([schedule2, schedule3]);
     await p;
     expect(schedulesStore.getSnapshot()).toEqual([schedule2, schedule3]);
@@ -176,7 +166,6 @@ describe('schedulesStore.forceRefresh()', () => {
     await schedulesStore.ensure();
     expect(schedulesStore.getSnapshot()).toEqual([schedule1]);
 
-    // 换成失败的 list
     const failingList = vi.fn(async () => {
       throw new Error('refresh boom');
     });
@@ -188,7 +177,6 @@ describe('schedulesStore.forceRefresh()', () => {
     });
 
     await expect(schedulesStore.forceRefresh()).rejects.toThrow('refresh boom');
-    // 刷新失败:lastError 更新,但旧 cache 保留(stale-if-error),不闪空
     expect(schedulesStore.getError()).toBe('refresh boom');
     expect(schedulesStore.getSnapshot()).toEqual([schedule1]);
   });
@@ -206,7 +194,6 @@ describe('schedulesStore.forceRefresh()', () => {
     await expect(schedulesStore.ensure()).rejects.toThrow();
     expect(schedulesStore.getError()).toBe('first call fails');
 
-    // 换成成功版本
     listMock = vi.fn(async () => [schedule1]);
     vi.stubGlobal('window', {
       electronAPI: {
@@ -231,20 +218,18 @@ describe('handleSchedulerEvent', () => {
     expect(listMock).toHaveBeenCalledTimes(1);
 
     handleSchedulerEvent({ type: 'changed', scheduleId: 'whatever' });
-    // forceRefresh 是 async,等下一个 microtask
     await new Promise((r) => setTimeout(r, 0));
     expect(listMock).toHaveBeenCalledTimes(2);
     expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
   });
 
   it('"ready" without prior reset is NO-OP (cold-start path)', async () => {
-    // 冷启动场景:ensure() 已经把 cache 填好,'ready' 不应该再触发 list
     await schedulesStore.ensure();
     expect(listMock).toHaveBeenCalledTimes(1);
 
     handleSchedulerEvent({ type: 'ready' });
     await new Promise((r) => setTimeout(r, 0));
-    expect(listMock).toHaveBeenCalledTimes(1); // 仍然只有一次
+    expect(listMock).toHaveBeenCalledTimes(1);
   });
 
   it('"ready" AFTER reset (logout) triggers background warmup', async () => {
@@ -252,15 +237,12 @@ describe('handleSchedulerEvent', () => {
     stubElectronAPI();
     __resetStoreForTest();
 
-    // 1) 初始 ensure
     await schedulesStore.ensure();
     expect(listMock).toHaveBeenCalledTimes(1);
 
-    // 2) logout → cache 清掉 + wasReset=true
     handleAuthStateChange({ isAuthenticated: false });
     expect(schedulesStore.getSnapshot()).toBeNull();
 
-    // 3) relogin → main 端发 'ready' → store 后台预热
     handleSchedulerEvent({ type: 'ready' });
     await new Promise((r) => setTimeout(r, 0));
     expect(listMock).toHaveBeenCalledTimes(2);
@@ -268,8 +250,6 @@ describe('handleSchedulerEvent', () => {
   });
 
   it('"ready" after a fetch error triggers self-heal (cold-start >30s timeout recovery)', async () => {
-    // 1) 首次 ensure 失败 —— scheduler 启动 >30s,main 端 readiness 超时报错。
-    //    没有登出过(wasReset=false),只有 lastError 置位。
     const failingList = vi.fn(async () => { throw new Error('scheduler not ready'); });
     vi.stubGlobal('window', {
       electronAPI: {
@@ -283,8 +263,6 @@ describe('handleSchedulerEvent', () => {
     expect(schedulesStore.getError()).toBe('scheduler not ready');
     expect(schedulesStore.getSnapshot()).toBeNull();
 
-    // 2) scheduler 终于就绪 → main 发 'ready'。wasReset=false 但 lastError 非空,
-    //    应该借 'ready' 自愈重拉(而非卡死在错误态)。
     const okList = vi.fn(async () => [schedule1, schedule2]);
     vi.stubGlobal('window', {
       electronAPI: {
@@ -313,7 +291,6 @@ describe('handleSchedulerEvent', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(listMock).toHaveBeenCalledTimes(2);
 
-    // 紧接的第二个 'ready' 不应该再触发预热(wasReset 已被第一次预热清掉)
     handleSchedulerEvent({ type: 'ready' });
     await new Promise((r) => setTimeout(r, 0));
     expect(listMock).toHaveBeenCalledTimes(2);
@@ -334,12 +311,6 @@ describe('handleSchedulerEvent', () => {
     expect(listMock).toHaveBeenCalledTimes(baseline);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：handleSchedulerEvent 处理周期任务的 skipped 事件时原位更新缓存时间戳且不触发 list IPC。
-  // - 规则依据：docs/dev-rules/engineering-conventions.md 高频状态刷新与缓存性能约束。
-  // - 现有覆盖缺口：此前周期 skipped 依赖紧随其后的 changed 全表重拉，未覆盖无 IPC 的原位时间戳更新。
-  // - 最小失败输入：带 lastFiredAt / lastFinishedAt / nextFireAt 的 skipped 事件。
-  // - tier：unit。
   it('"skipped" patches schedule timestamps in-place without extra list IPC', async () => {
     await schedulesStore.ensure();
     const baseline = listMock.mock.calls.length;
@@ -418,11 +389,7 @@ describe('handleAuthStateChange', () => {
   });
 
   it('cross-account: 账号 A 的 in-flight list 晚到,绝不能覆盖账号 B 的 cache ([阻断])', async () => {
-    // 这是 review bot 标阻断的跨账号串库竞态:logout 只断引用,断不掉已 await 在途
-    // 的 promise;A 的 list 在 logout 后才返回,旧实现会把 A 的数据写进 B 的 cache。
-    // epoch 机制让晚到的 A 请求在回写时校验失败 → 丢弃。
 
-    // 1) 账号 A 发起 ensure,list 用 deferred 模拟在途未返回
     let resolveA!: (v: Schedule[]) => void;
     const deferredA = new Promise<Schedule[]>((res) => {
       resolveA = res;
@@ -437,12 +404,10 @@ describe('handleAuthStateChange', () => {
     __resetStoreForTest();
 
     const pA = schedulesStore.ensure();
-    expect(schedulesStore.getSnapshot()).toBeNull(); // A 的请求还没回来
+    expect(schedulesStore.getSnapshot()).toBeNull();
 
-    // 2) 登出(epoch++,清 cache/inflight,但 pA 仍在途)
     handleAuthStateChange({ isAuthenticated: false });
 
-    // 3) 账号 B 登录 → 'ready' 后台预热 → 拉到 B 自己的数据
     const listB = vi.fn(async () => [schedule2]);
     vi.stubGlobal('window', {
       electronAPI: {
@@ -452,13 +417,12 @@ describe('handleAuthStateChange', () => {
     });
     handleSchedulerEvent({ type: 'ready' });
     await new Promise((r) => setTimeout(r, 0));
-    expect(schedulesStore.getSnapshot()).toEqual([schedule2]); // B 的数据已就位
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
 
-    // 4) 账号 A 的旧请求**现在才晚到** —— 绝不能覆盖 B 的 cache
     resolveA([schedule1]);
-    await pA.catch(() => undefined); // pA 返回 A 数据,但不得回写 cache
+    await pA.catch(() => undefined);
     await new Promise((r) => setTimeout(r, 0));
-    expect(schedulesStore.getSnapshot()).toEqual([schedule2]); // 仍是 B,不是 A
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
   });
 });
 
@@ -472,6 +436,6 @@ describe('subscribe / unsubscribe', () => {
 
     unsubscribe();
     await schedulesStore.forceRefresh();
-    expect(notifySpy).toHaveBeenCalledTimes(1); // 没新增
+    expect(notifySpy).toHaveBeenCalledTimes(1);
   });
 });

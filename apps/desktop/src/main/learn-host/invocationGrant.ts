@@ -24,7 +24,6 @@ interface LatestUserInvocation {
   grant: CindyLearnInvocationGrant | null;
 }
 
-/** Main-owned snapshot of the Skill winner captured for one accepted user turn. */
 export interface CindyLearnInvocationGrant {
   version: 1;
   sessionInstanceId: string;
@@ -43,8 +42,6 @@ type ConsumeUserInvocation = (
 
 const messageRowid = sql<number>`"messages"."rowid"`;
 
-/** Bot-owned plugins are absent from the global skill catalog, so their /learn
- * aliases cannot be attested there. Bot calls must use /cindy:learn explicitly. */
 export async function canGrantUnqualifiedClaudeLearnInvocation(sessionId: string): Promise<boolean> {
   const db = tryGetDbClient();
   if (!db) return false;
@@ -60,9 +57,6 @@ function normalizeInput(value: string): string {
 export function parseDirectLearnInvocation(
   text: string,
 ): Omit<StartSkillLearningParams, 'callerSessionId'> | null {
-  // Slash-skill dispatch resolves names case-insensitively. Keep the grant
-  // parser on the same rule so an invocation accepted as the Learn Skill is
-  // also accepted when that Skill calls the privileged host tool.
   const command = /^\/(?:(?:skill|cindy):)?learn(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!command) return null;
 
@@ -211,10 +205,6 @@ async function readLatestUserInvocation(
         eq(messages.role, 'user'),
         isNull(messages.rewindAt),
         sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`,
-        // Same-turn steering is persisted as a newer user row, but it does not
-        // start a new turn or replace the original turn's Learn authorization.
-        // Keep ordinary later turns as blockers so an old grant cannot leak
-        // across turn boundaries.
         sql`CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.delivery') END IS NOT 'steer'`,
         or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
       ),
@@ -236,10 +226,6 @@ async function consumeUserInvocation(
   sessionInstanceId: string,
   beforeCommit?: () => void,
 ): Promise<boolean> {
-  // Claim the exact persisted user message with one compare-and-update. Keeping
-  // the marker in agent_meta makes the one-shot grant survive app restarts;
-  // JSON object metadata is preserved, while malformed/non-object metadata
-  // fails closed instead of being overwritten.
   const result = await dbClient.exec(
     `UPDATE messages
         SET agent_meta = json_set(COALESCE(agent_meta, '{}'), '$.cindyLearnInvocationConsumed', 1)
@@ -274,7 +260,6 @@ export const consumeLearnInvocationGrant = createLearnInvocationGrantConsumer(
   (...args) => consumeUserInvocation(getLearnDatabase(), ...args),
 );
 
-/** Use the captured account database, with a fresh authority check at the SQL commit. */
 export function bindLearnInvocationGrantConsumer(dbClient: DbClient, assertCurrent: () => void) {
   return createLearnInvocationGrantConsumer(
     sessionId => {

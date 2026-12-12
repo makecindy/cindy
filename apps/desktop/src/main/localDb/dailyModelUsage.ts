@@ -51,13 +51,9 @@ export async function incrementDailyModelUsage(
   delta: DailyModelUsageDelta,
   ts: number = Date.now(),
 ): Promise<void> {
-  // 每 (天, agent, 模型, 币种) 一行,各币种各自累加。异币种金额不再被丢弃,也不再覆盖
-  // 当天该模型的已有累计 —— 账本币种会因为换号、跨租户、上游漏发币种而切换,那两种
-  // 做法都会静默丢账。
   const money = delta.money ? normalizeRegionalMoney(delta.money) : undefined;
   const ledgerCurrency = currentLedgerCurrency();
 
-  // An unpriced token row can use the default bucket. Priced rows use the quote currency.
   const rowCurrency = money?.currency ?? ledgerCurrency;
   const inputTokens = sanitizeTokens(delta.inputTokensDelta);
   const outputTokens = sanitizeTokens(delta.outputTokensDelta);

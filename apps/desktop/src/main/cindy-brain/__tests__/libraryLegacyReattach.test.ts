@@ -74,7 +74,7 @@ function plantDefaultPair(): void {
 function simulateDirectoryInodes(inode: (dir: string) => bigint | undefined, dev?: bigint): void {
   const lstat = fs.promises.lstat.bind(fs.promises);
   vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
-    const stat = await lstat(...args);
+    const stat = await lstat(args[0], { bigint: true });
     const ino = inode(String(args[0]));
     if (ino === undefined) return stat;
     return new Proxy(stat, {
@@ -141,7 +141,6 @@ describe('legacy library reattach', () => {
       const journal = await readLegacyLibraryReattachJournal(path.join(root, 'library-reattach.json'));
       if (journal) await finishLegacyLibraryReattach(journal, deps());
       if (stopAt <= 3) {
-        // Stopped before the journal was written: nothing moved.
         expect(journal).toBeNull();
         expect(fs.readFileSync(path.join(root, 'libraries', TO, 'marker.txt'), 'utf8')).toBe('new');
         return;
@@ -150,10 +149,6 @@ describe('legacy library reattach', () => {
     },
   );
 
-  // Production start/read/finish, unit tier: the Windows CI replacement regression
-  // also applies to staging. Native inode allocation here may stay within Number's
-  // safe range; model two distinct 64-bit IDs that round to the same Number while
-  // retaining real directory renames, journal I/O and recovery.
   it.each([
     ['libraries', 'native'], ['library-staging', 'native'],
     ['libraries', '64-bit'], ['library-staging', '64-bit'],
@@ -168,7 +163,6 @@ describe('legacy library reattach', () => {
         simulateDirectoryInodes((dir) => dir === current ? ino + (replaced ? 1n : 0n) : undefined);
       }
       await interruptBeforeMoves();
-      // Keep the original inode alive so the replacement cannot reuse it.
       fs.renameSync(current, path.join(root, 'moved-away'));
       replaced = true;
       plantLibrary(current, TO, 'replacement');
@@ -183,9 +177,6 @@ describe('legacy library reattach', () => {
     },
   );
 
-  // Compatibility gap: the existing crash matrix writes only the latest journal.
-  // Real start/read/finish with a v1 disk fixture must resume exact old numbers,
-  // retain ambiguous old data, and still finish already-completed moves (below).
   it.each(['exact', 'signed exact', 'rounded library', 'rounded staging'] as const)(
     'replays a v1 journal safely with %s identities', async (scenario) => {
       plantDefaultPair();
@@ -206,8 +197,8 @@ describe('legacy library reattach', () => {
       const { precise, ...envelope } = written;
       const legacy = {
         ...envelope,
-        newLibrary: { dev: Number(precise.newLibrary!.dev), ino: Number(precise.newLibrary!.ino) },
-        newStaging: { dev: Number(precise.newStaging!.dev), ino: Number(precise.newStaging!.ino) },
+        newLibrary: { dev: Number(precise.newLibrary!.dev), ino: Number.parseInt(precise.newLibrary!.ino, 10) },
+        newStaging: { dev: Number(precise.newStaging!.dev), ino: Number.parseInt(precise.newStaging!.ino, 10) },
       };
       const raw = JSON.stringify(legacy);
       fs.writeFileSync(file, raw);
@@ -227,17 +218,19 @@ describe('legacy library reattach', () => {
     },
   );
 
-  // Rollback contract, unit tier: the released v1 reader must recover the owner
-  // IDs before trying any moves. Its projection ignores unknown precise fields;
-  // null legacy identities prevent it from recycling either current directory.
-  // The new reader must then resume the same disk journal without data loss.
-  it.each([4, 5])('keeps the v1 rollback envelope usable after stopping at check %i', async (stopAt) => {
+  it.each(['before', 'after'] as const)('keeps the v1 rollback envelope usable %s the first library move', async phase => {
     plantDefaultPair();
-    let checks = 0;
+    const rename = fs.promises.rename.bind(fs.promises);
+    const firstMove = path.join(root, 'libraries', TO);
+    const fault = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (from !== firstMove) return rename(from, to);
+      if (phase === 'after') await rename(from, to);
+      throw new Error('stopped');
+    });
     await expect(startLegacyLibraryReattach(
-      { fromId: FROM, toId: TO, oldLocation: 'default', now: 7 },
-      deps({ assertCurrent: () => { if (++checks === stopAt) throw new Error('stopped'); } }),
+      { fromId: FROM, toId: TO, oldLocation: 'default', now: 7 }, deps(),
     )).rejects.toThrow('stopped');
+    fault.mockRestore();
     const file = path.join(root, 'library-reattach.json');
     const raw = fs.readFileSync(file, 'utf8');
     const journal = await readLegacyLibraryReattachJournal(file);
@@ -248,7 +241,7 @@ describe('legacy library reattach', () => {
       trashName: journal!.trashName, newLibrary: null, newStaging: null,
     };
     await expect(finishLegacyLibraryReattach(legacy, deps())).rejects.toThrow('destination already exists');
-    expect(fs.readFileSync(path.join(root, 'libraries', stopAt === 4 ? FROM : TO, 'marker.txt'), 'utf8')).toBe('old');
+    expect(fs.readFileSync(path.join(root, 'libraries', phase === 'before' ? FROM : TO, 'marker.txt'), 'utf8')).toBe('old');
     expect(fs.readFileSync(path.join(root, 'library-staging', FROM, 'marker.txt'), 'utf8')).toBe('old-staging');
     expect(fs.readFileSync(path.join(root, 'library-staging', TO, 'marker.txt'), 'utf8')).toBe('new-staging');
     expect(fs.existsSync(path.join(root, 'libraries-trash', `${TO}-7-replaced-staging`))).toBe(false);
@@ -257,9 +250,6 @@ describe('legacy library reattach', () => {
     expectReattached();
   });
 
-  // Node uses BigInt64Array for stat data: inode bit 63 can produce a negative
-  // bigint. Its own persisted journal must remain readable after interruption.
-  // Also retain the earlier v2 reader for interrupted pre-release upgrades.
   it.each([
     [1, 2n ** 60n + 1n], [1, BigInt.asIntN(64, 9223372036854776191n)],
     [2, 2n ** 60n + 1n], [2, BigInt.asIntN(64, 9223372036854776191n)],
@@ -380,13 +370,12 @@ describe('legacy library reattach', () => {
   it('treats an existing trash target as done, even with rounded v1 identities', async () => {
     plantDefaultPair();
     await startLegacyLibraryReattach({ fromId: FROM, toId: TO, oldLocation: 'default', now: 7 }, deps());
-    // Even ambiguous v1 identities need no comparison after both trash moves.
-    const stat = fs.lstatSync(path.join(root, 'libraries', TO));
-    const stagingStat = fs.lstatSync(path.join(root, 'library-staging', TO));
+    const stat = fs.lstatSync(path.join(root, 'libraries', TO), { bigint: true });
+    const stagingStat = fs.lstatSync(path.join(root, 'library-staging', TO), { bigint: true });
     await finishLegacyLibraryReattach({
       version: 1, fromId: FROM, toId: TO, oldLocation: 'default',
-      newLibrary: { dev: stat.dev, ino: Number(2n ** 60n) },
-      newStaging: { dev: stagingStat.dev, ino: Number(2n ** 60n) },
+      newLibrary: { dev: Number(stat.dev), ino: Number(2n ** 60n) },
+      newStaging: { dev: Number(stagingStat.dev), ino: Number(2n ** 60n) },
       trashName: `${TO}-7-replaced`,
     }, deps());
     expectReattached();

@@ -14,6 +14,8 @@ import { callCloudManagement } from '../host-settings/managementCalls.js';
 import { startCloudManagementMaintenance } from '../host-settings/managementRuntime.js';
 import { modelVisibilityRevision, setModelVisibility } from '../host-settings/modelPresentationDomains.js';
 import { manageAppPreferences } from '../app-settings/preferences.js';
+import { broadcastModelSettingsChanged } from '../app-settings/models.js';
+import { desktopModelGroupHandlers } from '../model-groups/ipc.js';
 import { commitPersonalization, currentSettingsOwner, readPersonalization } from '../host-settings/personalization.js';
 import { createLogger } from '../logger.js';
 import { getCustomProvider } from '../maker-host/custom-provider-store.js';
@@ -27,14 +29,9 @@ import { createProviderSettingsChannel } from './providerSettingsChannel.js';
 import { createPersonalizationChannel } from './personalizationChannel.js';
 import { createImSettingsChannel } from './imSettingsChannel.js';
 import { createStorageUsageChannel } from './storageUsageChannel.js';
+import { createModelGroupsChannel } from './modelGroupsChannel.js';
 import { createProviderSetup, setProviderSetup } from './providerSetup.js';
 
-/**
- * Registers remote device settings channels over Device Link on EVERY Desktop
- * (ordinary Mac/Windows/Linux desktop, cloud host, and legacy CIS cloud instance).
- * Same-account ownership, remote-control enablement and revocation are enforced
- * by Device Link dispatch before these handlers run.
- */
 export function registerRemoteDeviceSettings(): () => void {
   const instance = getInstanceConfig();
   const isInstanceOwner = instance
@@ -67,8 +64,6 @@ export function registerRemoteDeviceSettings(): () => void {
       projectRouting: projectRoutingForDisplay,
       resolveLogoKind: (providerId, routing) =>
         resolveProviderLogoKind(providerId, routing as ProviderLogoRouting | undefined),
-      // The window keeps per-model reasoning effort; this is the providers page's own setter.
-      // A window that does not answer leaves the efforts shown as defaults rather than failing the whole list.
       readEfforts: async () => {
         try { return (await manageAppPreferences('model-effort')).modelEfforts ?? {}; }
         catch { return {}; }
@@ -100,7 +95,6 @@ export function registerRemoteDeviceSettings(): () => void {
       },
     }),
   );
-  // The owner's remote settings page edits the target prompt like the local page (text stays on DeviceLink).
   setCloudPrivateInvokeHandler(
     createPersonalizationChannel({
       isInstanceOwner,
@@ -109,7 +103,15 @@ export function registerRemoteDeviceSettings(): () => void {
       commit: commitPersonalization,
     }),
   );
-  // The local IM settings handlers for the owner's remote IM cards.
+  setCloudPrivateInvokeHandler(
+    createModelGroupsChannel({
+      isInstanceOwner,
+      owner: currentSettingsOwner,
+      read: () => desktopModelGroupHandlers.readForSettings(),
+      save: (update, options) => desktopModelGroupHandlers.saveForSettings(update, options),
+      changed: broadcastModelSettingsChanged,
+    }),
+  );
   setCloudPrivateInvokeHandler(
     createImSettingsChannel({
       isInstanceOwner,
@@ -117,7 +119,6 @@ export function registerRemoteDeviceSettings(): () => void {
       call: (channel, args, execution) => callCloudManagement(channel, args, execution),
     }),
   );
-  // Read-only storage totals and target disk usage for the remote storage page.
   setCloudPrivateInvokeHandler(
     createStorageUsageChannel({
       isInstanceOwner,
@@ -137,7 +138,6 @@ export function registerRemoteDeviceSettings(): () => void {
   };
 }
 
-/** Managed CIS cloud instances only: portable handover preferences alongside CIS. */
 export function registerCloudProviderSettings(): () => void {
   const instance = getInstanceConfig();
   if (!instance) return () => {};

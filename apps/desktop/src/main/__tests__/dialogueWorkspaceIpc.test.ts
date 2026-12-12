@@ -32,7 +32,7 @@ describe('dialogue directory settings IPC', () => {
       const { deps, handlers } = setup(path.join(root, 'default'));
       await deps.write(directory);
       await fs.rename(mount, detached);
-      await fs.mkdir(mount); // An unmounted POSIX volume can leave a writable mount point.
+      await fs.mkdir(mount);
       await expect(handlers.open()).rejects.toMatchObject({ code: 'ENOENT' });
       expect(deps.openDirectory).not.toHaveBeenCalled();
       expect(await fs.readdir(mount)).toEqual([]);

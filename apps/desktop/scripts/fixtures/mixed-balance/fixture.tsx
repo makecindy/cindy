@@ -12,9 +12,6 @@ import { Popover, PopoverContent, PopoverTrigger } from '../../../src/renderer/c
 import type { RouteBalance } from '../../../src/renderer/features/model-groups/relationGraph';
 import type { SubscriptionAccountUsage } from '../../../src/shared/subscriptionAccounts';
 
-// 2026-11-30 用户要的体验页：选的是路由(或有几个账号的供应商)时，模型选择器左栏、列表分组标题、任务右下角各写什么，
-// 悬停各看到什么。每个情况给一份算好的混合余额(RouteBalance，线上由 relationGraph.tsx 算出)和任务正在用的那个账号，
-// 画的是线上同一套部件；右下角那一枚的外壳(悬停开合)在这里用一个简单的浮层代替。
 const HOUR = 3_600;
 const now = () => Math.floor(Date.now() / 1000);
 const claude = (fiveHourUsed: number, weekUsed: number, weekResetIn = 3 * 86_400): SubscriptionAccountUsage => ({ claude: {
@@ -37,10 +34,8 @@ interface Scenario {
   title: string;
   about: string;
   brand: 'openai' | 'anthropic';
-  /** 不是路由，是一个有几个账号的普通供应商(那一格没有路由的角标)。 */
   plain?: true;
   balance: RouteBalance | null;
-  /** 任务正在用的账号：名字、套餐、它各窗口的用量。 */
   current: { identity: string; plan: string; usage: SubscriptionAccountUsage };
 }
 
@@ -91,7 +86,6 @@ function currentCard(scenario: Scenario, t: ReturnType<typeof useTranslation>['t
   return { ...card, title: t('modelGroups.balance.current'), identity: scenario.current.identity, planLabel: scenario.current.plan };
 }
 
-/** 任务右下角那一枚：悬停打开卡片(线上是 TodaySpendChip 的浮层，开合逻辑不在这次改动里)。 */
 function Indicator({ scenario }: { scenario: Scenario }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -133,7 +127,6 @@ function Labelled({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ScenarioCard({ scenario }: { scenario: Scenario }) {
-  // 路由的那一格带路由的角标(品牌图形右上角的一颗星)；没建路由、只是有几个账号的供应商是普通的一格，没有角标。
   const id = scenario.plain ? `provider-${scenario.id}` : `sroute:${scenario.id}`;
   const providers = [provider(id, scenario.balance!.name, scenario.brand)];
   return (

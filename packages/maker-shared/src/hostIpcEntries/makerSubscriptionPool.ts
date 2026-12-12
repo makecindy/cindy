@@ -1,10 +1,3 @@
-/**
- * Registry entry for the subscription-pool quota query:
- * - `maker:subscription-pool:quota`
- * The result carries exactly one of the three branches the handler answers:
- * scheduling, per-model availability, or pool usage.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const QUOTA_RESULT: HostIpcSchema = {

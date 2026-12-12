@@ -8,7 +8,6 @@ afterEach(() => vi.useRealTimers());
 const question = { kind: 'ask_user_question' as const, requestId: 'question', delivery: 'async' as const,
   questions: [{ question: 'Which format?', options: [{ label: 'PDF' }, { label: 'Text' }] }] };
 
-// Production transport pairing + publisher: bounded completion and no duplicate questions.
 describe('Telegram async card delivery', () => {
   function fixture(acknowledge: boolean, onFrame?: (frame: Extract<HookMessage, { type: 'msg.op' }>, router: MsgOpResultRouter) => void) {
     const router = createMsgOpResultRouter();
@@ -36,9 +35,6 @@ describe('Telegram async card delivery', () => {
       replaceConnection: () => { currentSend = frame => send(frame); } };
   }
 
-  // Server #1433: unit through the production publisher + result router. Previous
-  // coverage only exercised unknown SEND; lost EDIT receipts must reconcile the
-  // exact same frame without reopening a keyboard or sending another question.
   it.each([false, true])('reconciles the same unknown edit, including closure=%s', async closed => {
     let edits = 0;
     const f = fixture(true, (frame, router) => queueMicrotask(() => {
@@ -116,7 +112,6 @@ describe('Telegram async card delivery', () => {
     const click = f.handlers.get(frame.payload.interactionId!)!;
     await click(frame.payload.action.buttons![0][0].token);
     expect(f.controls.answer).toHaveBeenCalledWith({ kind: 'ask_user_question', answers: { 'Which format?': 'PDF' } });
-    // Submission is not final until the existing App/pause gate resolves.
     expect(f.frames.at(-1)).not.toMatchObject({ payload: { interactionClosed: true } });
     f.settle(f.controls.answer.mock.calls[0][0]);
     await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ payload: {
@@ -140,8 +135,6 @@ describe('Telegram async card delivery', () => {
     await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ payload: { interactionClosed: true } }));
   });
 
-  // PR #10511: unit, production msg.op callback. Existing coverage stopped at
-  // a single text answer; quoted multi-select OK must submit, not overwrite it.
   it('submits multiple selections from quoted replies after the async turn ends', async () => {
     const f = fixture(true);
     await f.publisher.open({ ...question, questions: [{ ...question.questions[0], multiSelect: true }] }, f.controls);

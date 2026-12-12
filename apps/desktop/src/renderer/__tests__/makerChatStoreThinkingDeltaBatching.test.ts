@@ -1,18 +1,3 @@
-/**
- * makerChatStoreThinkingDeltaBatching.test.ts
- * ---------------------------------------------------------------------------
- * Regression (P0-4.3): `thinking` `stage: 'delta'` events must be coalesced on
- * the same 32ms batching path as `text` deltas while strictly preserving event
- * ordering against `thinking` `final`/`start`, `text` deltas, and `done`.
- *
- * Production entry: `makerChatStore.initGlobalListeners()` via `maker.onEvent`.
- * Coverage gap: `makerChatStoreTextDeltaBatching.test.ts` covered `text` deltas
- * only; `thinking` deltas bypassed batching and copied `state.messages` per token.
- * Minimal input: burst of `thinking` delta events within 32ms, followed by timer
- * flush, block switch, interleaved `text` delta, and `thinking` `final`.
- * Tier: unit.
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/messageService', () => ({
@@ -150,7 +135,6 @@ describe('makerChatStore thinking delta batching', () => {
         });
       }
 
-      // Not yet flushed before the 32ms batching tick.
       expect(listener).not.toHaveBeenCalled();
       expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]?.content).toBe('');
 
@@ -193,7 +177,6 @@ describe('makerChatStore thinking delta batching', () => {
         data: { stage: 'delta', blockId: 'think-a', text: 'part-2' },
       },
     });
-    // Interleaved text delta forces thinking batch to flush first, preserving order.
     onEvent?.({
       sessionId: SESSION_ID,
       persistId: 'assistant-1',
@@ -203,7 +186,6 @@ describe('makerChatStore thinking delta batching', () => {
         data: { text: 'Answer body', isFinal: false },
       },
     });
-    // Thinking final flushes buffered text first and settles authoritative content.
     onEvent?.({
       sessionId: SESSION_ID,
       event: {

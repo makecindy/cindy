@@ -42,7 +42,6 @@ import {
   type DocumentPreviewChromeProps,
 } from "./HtmlBrowserChrome.types";
 
-/** Android/web use opaque themed surfaces so arbitrary webpage colors cannot erase the controls. */
 export function HtmlBrowserChrome(p: HtmlBrowserChromeProps | DocumentPreviewChromeProps) {
   return p.document ? (
     <DocumentPreviewChrome {...p} />

@@ -236,7 +236,6 @@ export function formatPayloadToolUseSummary(toolName: string, input: unknown): s
     Bash: ['command'],
     Glob: ['pattern'],
     Grep: ['pattern'],
-    // pi 内置工具:名字全小写、文件参数为 path(见 toolUseDescriptor.ts 数据来源约定)。
     read: ['path'],
     edit: ['path'],
     write: ['path'],
@@ -272,14 +271,12 @@ export function buildPayloadToolDiff(toolName: string, input: unknown): PayloadT
     const newString = typeof inp.content === 'string' ? inp.content : '';
     return createPayloadToolDiff(filePath, [{ key: 'write:0', oldString: '', newString }]);
   }
-  // pi edit:两种入参形态由 piEditReplacements 统一归一化(edits[] + legacy 顶层单段)。
   if (toolName === 'edit') {
     const replacements = piEditReplacements(inp);
     return createPayloadToolDiff(filePath, replacements.map((edit, index) => ({
       key: `edit:${index}`,
       oldString: edit.oldText,
       newString: edit.newText,
-      // 单段时不标 1/1 —— 顶层 legacy 形态就是单段,标号只是噪音。
       ...(replacements.length > 1 ? { label: `Edit ${index + 1}/${replacements.length}` } : {}),
     })));
   }
@@ -347,9 +344,6 @@ export function buildAttachmentPayload(
   const mimeType = attachment.mimeType?.trim().toLowerCase().split(';', 1)[0] ?? '';
   const mediaKind =
     mimeType.startsWith('video/') ? 'video' : mimeType.startsWith('audio/') ? 'audio' : null;
-  // User-message persistence historically has only images[] and files[].
-  // Audio/video therefore remain files on disk, but a managed-media URL plus
-  // its MIME is enough to route mobile playback through remote-media fetch.
   if (mediaKind && isPayloadDesktopLocalMediaUrl(sourcePath)) {
     return buildMediaPayload(
       {
@@ -388,8 +382,6 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
     });
   };
 
-  // 图片/视频双协议:老 xdt-image/xdt-video(历史消息)+ 新 cindy-media(媒体总仓
-  // 迁移后 art/mivo/codex 生成产物的地址形态,字段名不变、值换协议)。
   const isManagedImageUrl = (url: string): boolean =>
     url.startsWith('xdt-image://') || url.startsWith('cindy-media://');
   const isManagedVideoUrl = (url: string): boolean =>
@@ -415,8 +407,6 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
     }
   }
 
-  // 音频双世界:老 _xdt_audio_tracks + xdt-audio://(退役 lizi_mivo MCP 历史消息)
-  // + 新 xdt_audio_tracks + cindy-media://(意识 xd-mivo 等,cindy-tools hoist 上提)。
   const isManagedAudioUrl = (url: string): boolean =>
     url.startsWith('xdt-audio://') || url.startsWith('cindy-media://');
   const rawAudioTracks = parsed.xdt_audio_tracks ?? parsed._xdt_audio_tracks;
@@ -434,8 +424,6 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
     }
   }
 
-  // A host-recorded fallback is also a delivery channel on Mobile. Never guess
-  // a local path or classify unknown blob extensions as pictures.
   if (Array.isArray(parsed.xdt_media_produced)) {
     for (const url of parsed.xdt_media_produced) {
       const kind = managedToolMediaKind(url);
@@ -451,7 +439,6 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
   });
 }
 
-/** Only unwrap the documented ghost_call envelope, never arbitrary nested tool data. */
 export function parseToolResultPayload(text: string): Record<string, unknown> | null {
   const outer = parsePayloadJsonObject(text);
   return outer ? projectToolResultPresentation(outer) : null;
@@ -470,7 +457,6 @@ export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' 
   return null;
 }
 
-/** Portable read-only card references; the Host resolves their content in the owning task. */
 export function extractPayloadToolCardIds(text: string): string[] {
   if (
     !text ||
@@ -484,7 +470,6 @@ export function extractPayloadToolCardIds(text: string): string[] {
     .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128))];
 }
 
-/** 声明排到本轮末尾的卡片 id(host 在 tool_result 里注入 xdt_card_turn_end: true)。 */
 export function extractPayloadTurnEndCardIds(text: string): string[] {
   const parsed = parseToolResultPayload(text);
   return parsed?.xdt_card_turn_end === true && typeof parsed.xdt_card_id === 'string'
@@ -493,19 +478,14 @@ export function extractPayloadTurnEndCardIds(text: string): string[] {
 
 export interface PayloadToolFile { url: string; title: string }
 
-// Preserve the legacy URL alphabet. Source delimiters are contextual; adding
-// filename punctuation here silently turns a valid reference into another path.
 const TOOL_FILE_URL_RE = /xdt-file:\/\/[^\s"<>\\)]+/g;
 
 function absoluteToolFilePath(url: string): string | null {
   try {
-    // Keep both legacy direct-path links and the query-based local/open URLs.
     let path: string;
     if (url.startsWith('xdt-file:///')) {
       path = url.slice('xdt-file://'.length);
-      // Legacy direct paths may contain a literal percent sign. Decode valid
-      // escapes once, but retain the original path if it is not URI-encoded.
-      try { path = decodeURIComponent(path); } catch { /* Keep the literal path. */ }
+      try { path = decodeURIComponent(path); } catch { }
     } else {
       path = new URL(url).searchParams.get('path') ?? '';
     }
@@ -518,13 +498,9 @@ function absoluteToolFilePath(url: string): string | null {
 function* sourceContextTokens(text: string): Generator<{
   start: number; end: number; comment: boolean; closed: boolean;
 }> {
-  // Always advance past a token, including unterminated strings/comments.
-  // An unanchored regex can retry every escaped quote or /* in a long result.
   let index = 0;
   const filePattern = new RegExp(TOOL_FILE_URL_RE.source, 'y');
   while (index < text.length) {
-    // Unquoted legacy paths may themselves contain // or /*. Consume the
-    // existing URL alphabet atomically so later deliveries are not commented out.
     if (text.startsWith('xdt-file://', index)) {
       filePattern.lastIndex = index;
       if (filePattern.exec(text)) {
@@ -535,8 +511,6 @@ function* sourceContextTokens(text: string): Generator<{
     const start = index;
     const quote = text[index];
     if (quote === '"' || quote === "'" || quote === '`') {
-      // Python triple quotes delimit one literal, including internal single or
-      // double quotes and newlines. Backticks retain their existing semantics.
       const delimiter = quote !== '`' && text.startsWith(quote.repeat(3), index) ? quote.repeat(3) : quote;
       index += delimiter.length;
       let closed = false;
@@ -567,8 +541,6 @@ function* sourceContextTokens(text: string): Generator<{
 }
 
 function withoutSourceComments(text: string): string {
-  // Skip string literals before recognizing comments, so URL schemes
-  // and comment-like file names inside strings remain part of the context.
   const parts: string[] = [];
   let end = 0;
   for (const token of sourceContextTokens(text)) {
@@ -582,9 +554,6 @@ function withoutSourceComments(text: string): string {
 
 function sourceLiteralPrefix(text: string, quoteIndex: number): string {
   const rawPrefix = text.slice(0, quoteIndex);
-  // Python/C# literal markers sit between the source operator and quote.
-  // Only unwrap a recognized, adjacent marker; still require source syntax
-  // before it, and never strip a suffix from an identifier such as "offer".
   const marker = text[quoteIndex] === '`' ? null : /(?:\b(?:br|rb|fr|rf|[rubf])|\$@|@\$|[$@])$/i.exec(rawPrefix);
   return (marker ? rawPrefix.slice(0, marker.index) : rawPrefix).trimEnd();
 }
@@ -593,29 +562,19 @@ function looksLikeQuotedSourceLiteral(text: string, index: number, end: number):
   const before = text[index - 1];
   const after = text[end];
   if (before !== '`' && before !== '\'' && before !== '"') return false;
-  // Quotes alone also occur in prose and inline Markdown. Require source syntax
-  // around the literal (assignment, collection entry, argument or conditional).
   const prefix = sourceLiteralPrefix(text, index - 1);
   return /(?:[=\[(,?]|=>|&&|\|\||\breturn)$/.test(prefix)
-    // A colon alone is also a prose label ("File:"). Require a preceding
-    // conditional, allowing indented continuation lines but not new prose.
     || (prefix.endsWith(':') && /\?(?:[^;\r\n]|\r?\n[ \t])*:$/.test(prefix))
     || /[{,]\s*(?:[\w$]+|["'][^"']+["'])\s*:$/.test(prefix)
     || (after === before && /^\s*;/.test(text.slice(end + 1)));
 }
 
 function* quotedSourceRanges(text: string): Generator<{ start: number; end: number }> {
-  // Classify the whole literal, not only URLs touching its opening quote.
-  // Comments and escaped quotes use the same token boundaries as source context.
   let previous: { end: number; source: boolean } | undefined;
   for (const token of sourceContextTokens(text)) {
     if (token.comment) continue;
     const start = token.start;
-    // Tool output may end mid-literal after the Host applies its byte budget.
     const end = token.end - (token.closed ? 1 : 0);
-    // Comments are already masked. Carry the established context across a list
-    // or concatenation, including prefixed literals, without treating prose +
-    // as source syntax by itself.
     const separator = previous ? sourceLiteralPrefix(text, start).slice(previous.end + 1).trim() : '';
     const continuesExpression = separator === ',' || separator === '+';
     const source: boolean = previous && continuesExpression
@@ -626,7 +585,6 @@ function* quotedSourceRanges(text: string): Generator<{ start: number; end: numb
   }
 }
 
-/** Existing 3D attachments and managed file references retain a usable file entry on Mobile. */
 export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
   if (
     !text ||
@@ -655,34 +613,25 @@ export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
     for (const raw of parsed._xdt_model_files) { const file = readPayloadRecord(raw); add(file?.url, file?.name); }
   }
   if (Array.isArray(parsed?.xdt_media_produced)) for (const url of parsed.xdt_media_produced) add(url);
-  // Decode arrays and scalar strings as well as the object/envelope above.
-  // JSON delimiters must not be mistaken for source literals. Keep declaration
-  // handling tied to the documented object envelope, as before.
   let content: unknown = parsed ?? text;
   if (!parsed) {
-    try { content = JSON.parse(text); } catch { /* Plain-text tool output. */ }
+    try { content = JSON.parse(text); } catch { }
   }
-  // Use a stack so deeply nested tool output cannot overflow the call stack.
   const pending: unknown[] = [content];
   while (pending.length) {
     const value = pending.pop();
     if (typeof value === 'string') {
       if (!value.includes('xdt-file://')) continue;
       const urlPattern = new RegExp(TOOL_FILE_URL_RE);
-      // Strip comments once; repeatedly lexing the prefix of every literal is
-      // quadratic for large source-file output. Offsets stay in the original text.
       const sourceContext = withoutSourceComments(value);
       const sourceRanges = quotedSourceRanges(sourceContext);
       let range = sourceRanges.next();
       let previous: { end: number; source: boolean } | undefined;
       for (let match; (match = urlPattern.exec(value));) {
         const start = match.index;
-        // Comment masking preserves offsets; extract URLs only outside it.
         if (sourceContext[start] !== value[start]) continue;
         while (!range.done && range.value.end < start) range = sourceRanges.next();
         if (!range.done && range.value.start < start && start < range.value.end) continue;
-        // Quotes/backticks may be filename characters. Treat one as a delimiter
-        // only when it matches the opening wrapper around this reference.
         const quote = value[start - 1];
         const closingQuote = quote === "'" || quote === '`'
           ? new RegExp(quote + '(?=[,.;:!?\\]}]*(?:["\'`]xdt-file://|$))').exec(match[0])
@@ -704,7 +653,6 @@ export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
       const entries = Object.entries(value);
       for (let i = entries.length - 1; i >= 0; i--) {
         const [key, child] = entries[i];
-        // Explicit declarations above already retain full URLs and display names.
         if (key !== '_xdt_model_files' && key !== 'xdt_media_produced') pending.push(child);
       }
     }
@@ -1047,8 +995,6 @@ const PAYLOAD_BYTE_UNITS = ['KB', 'MB'] as const;
 
 function formatPayloadByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  // 与 filePreview 的字节口吻同一个规则:档位按取整后的展示值选,约 1 MiB 的图片
-  // 不该显示成 "1024 KB" —— 那一档的合法最大值是 1023。
   let value = Math.round(bytes) / 1024;
   for (let unit = 0; ; unit += 1) {
     const text = value < 10 ? value.toFixed(1) : `${Math.round(value)}`;
@@ -1067,8 +1013,6 @@ export function isPayloadDesktopLocalMediaUrl(url: unknown): url is string {
       || url.startsWith('xdt-video://')
       || url.startsWith('xdt-file://')
       || url.startsWith('xdt-audio://')
-      // 媒体总仓内容寻址 blob(cindy-media://blobs/<指纹>.<ext>):desktop 的
-      // device-link mediaFetch 已支持按此协议解析取件,手机端同样走 resolver。
       || url.startsWith('cindy-media://')
     )
   );
@@ -1255,14 +1199,9 @@ function parsePayloadToolMediaActions(raw: unknown): ExtractedPayloadToolMediaAc
   return buttons.length > 0 ? { provider: 'mivo', jobId, buttons } : undefined;
 }
 
-/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
 const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
 
 function parsePayloadJsonObject(value: string): Record<string, unknown> | null {
-  // Only a JSON object yields a record, and it starts with `{` after optional
-  // whitespace. Most tool output is plain text (shell, file reads); letting
-  // JSON.parse throw on each one costs ~10µs, paid per tool result whenever a
-  // transcript is projected (ask-user context, mobile normalization).
   const first = FIRST_NON_JSON_WHITESPACE.exec(value);
   if (!first || value[first.index] !== '{') return null;
   try {
@@ -1296,7 +1235,6 @@ function createPayloadToolDiff(
 
 function countPayloadChangedLines(value: string): number {
   if (!value) return 0;
-  // 中间空行也是改动行；只去掉结尾换行切出的哨兵空段。
   const lines = value.split('\n');
   if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
   return lines.length;

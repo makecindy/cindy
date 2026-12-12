@@ -1,4 +1,3 @@
-/** Repository discovery shared by task opening and worktree management. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { currentOperationBudget, operationWait } from '../utils/operationBudget.js';
@@ -21,11 +20,8 @@ export { isPathEnvCwdIndependent };
 const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, signal }));
 type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory' | 'signal' | 'timeoutMs' | 'deadlineAtMs'>;
-// Read-only callers must never borrow a pending probe that can change global trust.
 const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }));
-// Host requests can name a checkout from another process. Leave Git metadata observation to
-// the bounded Git child and the Host's authorized reader, outside the desktop result cache.
 const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }, false));
 
@@ -34,22 +30,13 @@ export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promi
 }
 
 export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
-  // Automatic snapshots own cancellation. Never lend their abortable probe to
-  // an unrelated UI request (or borrow an unabortable pending UI probe).
   if (currentOperationBudget()) return operationWait(detectCwdOnce(cwd, opts));
   const scheduled = opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd : scheduledDetectCwd;
   return scheduled(cwd, opts?.signal, opts);
 }
 
-// Share the work budget across realpath and every Git query. Git's additional
-// 3s process-tree cleanup still leaves response headroom under Mobile's 15s wait.
 const CWD_PROBE_TIMEOUT_MS = 10_000;
 
-// Short-TTL negative cache for a missing local `git` binary (confirmed spawn
-// ENOENT). Backs off across consecutive misses up to 5 minutes so periodic
-// probes do not spawn-fail every minute, while still recovering promptly after
-// Git is installed (or immediately if PATH changes or another gitExec observes
-// a working binary). Never caches repository state or timeouts.
 const GIT_UNAVAILABLE_BACKOFF_MS = [60_000, 120_000, 300_000] as const;
 
 interface GitUnavailableCacheEntry {
@@ -126,8 +113,6 @@ function recordGitUnavailable(
   pathSnapshot: string,
   gitAvailableEpochAtStart: number,
 ): void {
-  // Never cache process-wide when PATH contains cwd-dependent entries, and
-  // ignore stale probes if Git became available or PATH changed in flight.
   if (
     !isPathEnvCwdIndependent(pathSnapshot) ||
     gitAvailabilityGeneration !== probeGeneration ||
@@ -144,7 +129,6 @@ function recordGitUnavailable(
     now >= gitUnavailableCache.cachedAt &&
     now < gitUnavailableCache.expiresAt
   ) {
-    // Another concurrent probe already recorded this miss; do not double-escalate.
     return;
   }
   consecutiveGitUnavailableCount = Math.min(
@@ -162,12 +146,6 @@ function recordGitUnavailable(
   detectCwdResultCache.clear();
 }
 
-// Stat-validated cache for completed `detectCwd` probes.
-// Eliminates repeated `git` spawns across focus / session-switch / draft-submit
-// flows (where Windows `CreateProcessW` synchronously blocks the main thread)
-// while validating cwd directory identity, `.git` stat/content + `HEAD` content
-// (or ancestor absence of `.git`) before every hit so `git checkout`,
-// `git worktree remove`, and `git init` are observed immediately with zero staleness.
 const DETECT_CWD_CACHE_TTL_MS = 60_000;
 const DETECT_CWD_CACHE_MAX_ENTRIES = 64;
 const DETECT_CWD_VALIDATION_TIMEOUT_MS = 500;
@@ -295,7 +273,6 @@ function runBoundedValidation<T>(
 ): Promise<T> {
   const remaining = Math.min(DETECT_CWD_VALIDATION_TIMEOUT_MS, Math.ceil(deadlineAtMs - performance.now()));
   if (remaining <= 0) return Promise.resolve(fallback);
-  // 复用共享 workdir-probe-host 并发池:超时后保留槽位直到 I/O 落定,避免卡死卷堆积线程。
   return runBoundedWorkdirOperation(dir, Symbol('detect-cwd-validation'), remaining, work).catch(
     () => fallback,
   );
@@ -500,7 +477,6 @@ function isUnbornHeadStderr(stderr: string): boolean {
   return /ambiguous argument ['`"]?HEAD['`"]?/i.test(stderr);
 }
 
-/** Test-only helper to clear the module-level missing-git negative cache and result cache. */
 export function resetDetectCwdGitAvailabilityCacheForTests(): void {
   gitAvailabilityGeneration = 0;
   consecutiveGitUnavailableCount = 0;
@@ -534,7 +510,6 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
   }
   const probeGeneration = gitAvailabilityGeneration;
   const cacheEpochAtStart = detectCwdCacheEpoch;
-  // First miss logs at info; subsequent TTL re-probes while still missing stay silent.
   const spawnEnoentDiagnosticLevel =
     consecutiveGitUnavailableCount > 0 ? 'silent' : 'info';
   const deadline = Math.min(performance.now() + CWD_PROBE_TIMEOUT_MS, opts?.deadlineAtMs ?? Number.POSITIVE_INFINITY);
@@ -551,12 +526,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       ? gitExec(args, dir, { ...budget, extraEnv: { LC_ALL: 'C' }, spawnEnoentDiagnosticLevel })
       : readOnlyGitExec(args, dir, budget, { spawnEnoentDiagnosticLevel });
   };
-  // Git resolves relative metadata paths from the physical process cwd. A
-  // symlink spelling can otherwise make an ordinary repo look like a linked
-  // worktree.
   let physicalCwd = await realpathWorkingDirectory(cwd).catch((err) => {
-    // Keep timeout/pool exhaustion unknown; falling back to a symlink spelling
-    // could recreate the false linked-worktree result we are trying to avoid.
     if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
     return cwd;
@@ -583,9 +553,6 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       currentOperationBudget()?.check();
       return cached;
     }
-    // One Git process returns the same snapshot that previously needed five.
-    // Unborn HEADs, older Git versions and newline-containing paths retain the
-    // individual-query fallback below rather than changing the IPC contract.
     try {
       const { stdout } = await probeGit(
         ['rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD', '--git-dir', '--git-common-dir'],
@@ -623,9 +590,6 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
     } catch (err) {
       if (err instanceof GitExecError && err.timedOut) throw err;
       if (isGitSpawnEnoent(err)) {
-        // On both Windows and POSIX, libuv surfaces ENOENT with the binary path
-        // whether `git` is missing or `cwd` vanished / is a regular file. Confirm
-        // `cwd` is still an existing directory before skipping `git --version`.
         currentOperationBudget()?.check();
         const cwdStatus = await confirmExistingDirectory(cwd);
         currentOperationBudget()?.check();
@@ -662,8 +626,6 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           return out;
         }
         if (err.exitCode === 128 && isUnbornHeadStderr(err.stderr)) {
-          // Unborn HEAD: omit `--abbrev-ref HEAD` so a single fallback spawn
-          // still resolves toplevel + git-dir + git-common-dir.
           try {
             const { stdout } = await probeGit(
               ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir'],
@@ -686,10 +648,8 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           }
         }
       }
-      // Preserve the existing partial results and error classification.
     }
   }
-  // 1. git --version 探测安装（若首轮 rev-parse 已观察到 git 正常退出则跳过冗余 spawn）
   if (!gitInstalledConfirmed) {
     try {
       await probeGit(['--version']);
@@ -700,16 +660,13 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
         recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
         return makeGitUnavailableResp();
       }
-      // 其他失败也视为不可用(极罕见)
       out.gitInstalled = false;
       return out;
     }
   }
 
-  // A missing or non-directory path can only answer the cwd-independent installation check.
   if (physicalCwd === null) return out;
 
-  // 2. rev-parse --show-toplevel: 拿 repo 根
   try {
     const { stdout } = await probeGit(['rev-parse', '--show-toplevel'], cwd);
     const toplevel = gitPathOutput(stdout);
@@ -724,23 +681,15 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
 
   if (!out.isGitRepo) return out;
 
-  // 3. 当前分支
   try {
     const { stdout } = await probeGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
     const branch = stdout.trim();
     if (branch && branch !== 'HEAD') out.currentBranch = branch;
   } catch (err) {
     if (err instanceof GitExecError && err.timedOut) throw err;
-    // ignore — 分支信息不影响主流程
   }
 
-  // 4. 是否在 linked worktree 内
-  // 权威判定: `git rev-parse --git-dir` 在 linked worktree 里指向 `.git/worktrees/<name>`,
-  // 而 `--git-common-dir` 始终指向主仓库的 `.git`。两者解析后的绝对路径不一致 → linked worktree。
-  // 这种判断是 git 自己用来区分主/linked worktree 的方式, 不依赖目录命名约定 ——
-  // 任何工具(CC Desktop / 手工 git worktree add 等) 创建的 worktree 都能被检出。
   try {
-    // 任一命令失败后仍等另一条完成清理，不能提前释放目录探测槽位。
     const results = await Promise.allSettled([
       probeGit(['rev-parse', '--git-dir'], cwd),
       probeGit(['rev-parse', '--git-common-dir'], cwd),
@@ -762,7 +711,6 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
     }
   } catch (err) {
     if (err instanceof GitExecError && err.timedOut) throw err;
-    // 解析失败 → 兜底走托管目录名启发式, 至少识别出 Cindy 自己创建的 worktree
     const normalizedRepoRoot = out.repoRoot?.replace(/\\/g, '/');
     if (normalizedRepoRoot && getManagedWorktreeBasePath(normalizedRepoRoot) != null) {
       out.isInsideWorktree = true;
