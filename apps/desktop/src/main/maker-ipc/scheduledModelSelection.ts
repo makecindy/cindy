@@ -14,7 +14,7 @@ export interface ScheduledModelSelection {
   agentDeviceId?: string | null;
   model: string;
   providerId: string | null;
-  accountId?: string;
+  accountId?: string | null;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
@@ -49,6 +49,12 @@ export function createScheduledModelScope(deps: {
   ownerEpoch?: () => string;
   prepareBaseline?: (sessionId: string) => Promise<void>;
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
+  resolveRestoreProfile?: (baseline: ScheduledModelBaseline) => ScheduledModelSelection;
+  restorePriorTaskAccounts?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    options?: { skipCurrentRowProvider?: boolean; restoredProfile?: ScheduledModelSelection },
+  ) => Promise<void>;
   onRestoreDeferred?: (sessionId: string, error: unknown) => void;
 }) {
   const assertOwner = (owner: string | undefined) => {
@@ -106,14 +112,16 @@ export function createScheduledModelScope(deps: {
       if (baseline.pendingBotProfileVersion) return;
       const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (choice?.kind === 'route' || choice?.kind === 'manual') return;
+      const restoreProfile = deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
       let restoredProfile: void | ScheduledModelSelection;
       try {
-        restoredProfile = await deps.apply(sessionId, baseline);
+        restoredProfile = await deps.apply(sessionId, restoreProfile);
       } catch (error) {
         assertOwner(owner);
         if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
           await deps.recoverUnavailableBaseline?.(sessionId, row!.baseline!)) {
           assertOwner(owner);
+          await deps.restorePriorTaskAccounts?.(sessionId, baseline, { skipCurrentRowProvider: true });
           return;
         }
         throw error;
@@ -122,6 +130,9 @@ export function createScheduledModelScope(deps: {
       const written = await deps.write(sessionId, null, row!.profileRevision, row!.baseline, restoredProfile || undefined);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
+      await deps.restorePriorTaskAccounts?.(sessionId, baseline, {
+        ...(restoredProfile ? { restoredProfile } : {}),
+      });
     },
     async restoreBeforeSend(sessionId: string): Promise<void> {
       const owner = deps.ownerEpoch?.();
@@ -178,7 +189,7 @@ export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
 interface ScheduledModelTarget {
   agentKind: EngineKind;
   providerId?: string | null;
-  accountId?: string;
+  accountId?: string | null;
   agentDeviceId?: string | null;
   status: string;
   source?: string | null;
@@ -351,9 +362,11 @@ export async function applyScheduledModelSelection(
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
+  const targetAccountId = target.accountId ?? null;
   const changesAccount = !resolved.agentDeviceId
-    && !!resolved.accountId
-    && (target.accountId !== resolved.accountId || (target.providerId ?? null) !== (resolved.providerId ?? null));
+    && resolved.accountId !== undefined
+    && ((target.providerId ?? null) !== (resolved.providerId ?? null)
+      || targetAccountId !== resolved.accountId);
   const needsSwitch = target.agentKind !== resolved.agentKind
     || changesDevice
     || changesPluginEngine

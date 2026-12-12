@@ -36,6 +36,7 @@ import { createSessionContextWindowBudgetReconcile } from './sessionContextWindo
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
 import {
   bindSessionSubscriptionAccount,
+  clearSessionSubscriptionAccount,
   readSessionBoundSubscriptionAccount,
   needsSubscriptionAccountHandoff,
   hasRestoredPooledCodexQuota,
@@ -61,6 +62,7 @@ import { readRemotePluginEngineAccount } from '../plugin-engine-accounts/runtime
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
 import {
   bindSessionPluginEngineAccount,
+  clearSessionPluginEngineAccount,
   listPluginEngineSeparateProviders,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
@@ -448,7 +450,11 @@ import {
   type ScheduledModelSelectionLease,
   writeScheduledModelBaselineIfProfileCurrent,
 } from './scheduledModelSelection';
-import { isScheduledBaselinePermissionMode, parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import {
+  isScheduledBaselinePermissionMode,
+  parseScheduledModelBaseline,
+  type ScheduledModelBaseline,
+} from '../../shared/scheduledModelBaseline';
 import { createColdPiRehydrationBinding } from './coldPiRehydrationBinding.js';
 import {
   createRecoverRemoteRuntimeAxisPersistence,
@@ -6803,6 +6809,91 @@ async function pinRoutedLocalAccount(sessionId: string, providerId: string, acco
       await bindSessionPluginEngineAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
     } else {
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
+    }
+  }
+}
+
+function localAccountBindingSlot(providerId: string | null | undefined): string | null {
+  if (!providerId) return null;
+  const pluginKey = pluginEngineKeyFromProviderId(providerId);
+  if (pluginKey) return `acp:${pluginKey}`;
+  const subRef = resolveSubscriptionPoolProviderRef(providerId);
+  return subRef ? `sub:${subRef.kind}` : null;
+}
+
+async function unpinRoutedLocalAccount(sessionId: string, providerId: string): Promise<void> {
+  if (pluginEngineKeyFromProviderId(providerId)) {
+    await clearSessionPluginEngineAccount(sessionId, providerId).catch(() => false);
+  } else {
+    await clearSessionSubscriptionAccount(sessionId, providerId).catch(() => false);
+  }
+}
+
+async function recordScheduledPriorTaskAccount(sessionId: string, providerId: string): Promise<void> {
+  const slot = localAccountBindingSlot(providerId);
+  if (!slot) return;
+  const db = getDbClient().drizzle;
+  const [row] = await db.select({ baseline: sessions.scheduledModelBaseline })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  const baseline = parseScheduledModelBaseline(row?.baseline);
+  if (!baseline || baseline.pendingBotProfileVersion) return;
+  const existing = baseline.priorTaskAccounts ?? {};
+  if (Object.keys(existing).some((key) => localAccountBindingSlot(key) === slot)) return;
+  const prior = readDesktopModelGroupTaskAccount(sessionId, providerId) ?? null;
+  const nextBaseline: ScheduledModelBaseline = {
+    ...baseline,
+    priorTaskAccounts: { ...existing, [providerId]: prior },
+  };
+  const updated = await db.update(sessions)
+    .set({ scheduledModelBaseline: JSON.stringify(nextBaseline) })
+    .where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row!.baseline!)))
+    .returning({ id: sessions.id });
+  if (!updated.length) {
+    throw new Error('Scheduled model baseline changed before recording prior task account');
+  }
+}
+
+function resolveScheduledBaselineRestoreProfile(baseline: ScheduledModelBaseline): ScheduledModelSelection {
+  if (!baseline.agentDeviceId && baseline.providerId && baseline.priorTaskAccounts) {
+    const baselineSlot = localAccountBindingSlot(baseline.providerId);
+    if (baselineSlot) {
+      const match = Object.entries(baseline.priorTaskAccounts).find(
+        ([providerId]) => localAccountBindingSlot(providerId) === baselineSlot,
+      );
+      if (match) {
+        return { ...baseline, accountId: match[1] };
+      }
+    }
+  }
+  return baseline;
+}
+
+async function restoreScheduledPriorTaskAccounts(
+  sessionId: string,
+  baseline: ScheduledModelBaseline,
+  restoreOptions?: { skipCurrentRowProvider?: boolean; restoredProfile?: ScheduledModelSelection },
+): Promise<void> {
+  const entries = baseline.priorTaskAccounts ? Object.entries(baseline.priorTaskAccounts) : [];
+  if (!entries.length) return;
+  let skipSlot: string | null = restoreOptions?.restoredProfile
+    && !restoreOptions.restoredProfile.agentDeviceId
+    && restoreOptions.restoredProfile.accountId !== undefined
+    ? localAccountBindingSlot(restoreOptions.restoredProfile.providerId)
+    : null;
+  if (restoreOptions?.skipCurrentRowProvider) {
+    const [row] = await getDbClient().drizzle.select({
+      providerId: sessions.providerId,
+      agentDeviceId: sessions.agentDeviceId,
+    }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    skipSlot = row && !row.agentDeviceId ? localAccountBindingSlot(row.providerId) : null;
+  }
+  for (const [providerId, priorAccountId] of entries) {
+    const slot = localAccountBindingSlot(providerId);
+    if (slot && slot === skipSlot) continue;
+    if (priorAccountId === null) {
+      await unpinRoutedLocalAccount(sessionId, providerId);
+    } else {
+      await pinRoutedLocalAccount(sessionId, providerId, priorAccountId, true);
     }
   }
 }
@@ -13584,7 +13675,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { ...target, ...route, agentDeviceId: route.agentDeviceId ?? null, effort: route.effort ?? '' };
   });
   const applyScheduledProfile = async (
-    sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal, assertModelCurrent?: () => void,
+    sessionId: string,
+    selection: ScheduledModelSelection,
+    signal?: AbortSignal,
+    assertModelCurrent?: () => void,
+    applyOptions?: { restoring?: boolean },
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
@@ -13640,7 +13735,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentKind: 'acp',
             agentDeviceId: deviceId,
             providerId: route.providerId,
-            ...(!deviceId && route.accountId ? { accountId: route.accountId } : {}),
+            ...(!deviceId && route.accountId !== undefined ? { accountId: route.accountId } : {}),
             model: admitted.model,
             effort: (admitted.effort || null) as ScheduledModelSelection['effort'],
             fastMode: false,
@@ -13659,8 +13754,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .select({ planMode: sessions.planModeEnabled }).from(sessions)
         .where(eq(sessions.id, sessionId)).limit(1);
       const localAccountId = !route.agentDeviceId && route.providerId ? route.accountId : undefined;
-      const localAccountMoves = !!localAccountId
-        && readDesktopModelGroupTaskAccount(sessionId, route.providerId!) !== localAccountId;
+      const currentAccountId = !route.agentDeviceId && route.providerId
+        ? readDesktopModelGroupTaskAccount(sessionId, route.providerId)
+        : undefined;
+      const localAccountMoves = localAccountId === null
+        ? currentAccountId !== undefined
+        : (typeof localAccountId === 'string' && currentAccountId !== localAccountId);
       const result = await performSessionAgentSwitch({
         ...agentSwitchDeps, pendingSwitches: undefined, onPendingSwitchChanged: undefined,
       }, {
@@ -13669,10 +13768,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId: route.providerId, effort: route.effort, fastMode: route.fastMode,
         ...(route.agentKind === 'pi' && route.thinking !== undefined ? { thinking: route.thinking } : {}),
         ...(route.permissionMode ? { permissionMode: route.permissionMode } : {}),
-        ...(localAccountId && route.providerId ? {
+        ...(localAccountId !== undefined && route.providerId ? {
           localSubscriptionAccount: {
             changes: localAccountMoves,
-            commit: () => pinRoutedLocalAccount(sessionId, route.providerId!, localAccountId, true),
+            commit: async () => {
+              if (localAccountId === null) {
+                await unpinRoutedLocalAccount(sessionId, route.providerId!);
+                return;
+              }
+              if (!applyOptions?.restoring) {
+                await recordScheduledPriorTaskAccount(sessionId, route.providerId!);
+              }
+              await pinRoutedLocalAccount(sessionId, route.providerId!, localAccountId, true);
+            },
           },
         } : {}),
         applyNow: true, configStaged: true, scheduledModelSwitch: true, signal,
@@ -13756,14 +13864,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const permanentAgentKind = savedBaseline && !savedBaseline.pendingBotProfileVersion
         ? makerToDbEngineKind(savedBaseline.agentKind)
         : row?.agentKind;
-      const boundAccountId = row && !row.agentDeviceId && row.providerId
-        ? readDesktopModelGroupTaskAccount(sessionId, row.providerId)
-        : undefined;
       return row?.status === 'active' && !(isPluginEngineKind(permanentAgentKind) && row.source === 'bot') ? { baseline: row.baseline,
         pendingModelChoice: row.pendingModelChoice,
         profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, profile: {
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId,
-        ...(boundAccountId ? { accountId: boundAccountId } : {}),
         agentDeviceId: row.agentDeviceId,
         effort: row.effort, fastMode: row.agentKind === 'acp' ? false : row.fastMode,
         ...(isScheduledBaselinePermissionMode(row.permissionMode) ? { permissionMode: row.permissionMode } : {}),
@@ -13806,13 +13910,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
-    apply: (sessionId, profile) => applyScheduledProfile(sessionId, profile),
+    resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
+    apply: (sessionId, profile) => applyScheduledProfile(sessionId, profile, undefined, undefined, { restoring: true }),
+    restorePriorTaskAccounts: restoreScheduledPriorTaskAccounts,
     recoverUnavailableBaseline: (sessionId, expectedBaseline) =>
       reconcileBotModelRoute.recoverUnavailableBaseline(sessionId, expectedBaseline),
   });
-  const updateScheduledPreference = createUpdateScheduledPreference({ broadcastSessionRuntimeProjection });
+  const updateScheduledPreference = createUpdateScheduledPreference({
+    broadcastSessionRuntimeProjection,
+    onBaselineCleared: (sessionId, baseline) =>
+      restoreScheduledPriorTaskAccounts(sessionId, baseline, { skipCurrentRowProvider: true }),
+  });
   const retireScheduledBaseline = createRetireScheduledBaseline({
     broadcastSessionRuntimeProjection,
+    onBaselineCleared: (sessionId, baseline) =>
+      restoreScheduledPriorTaskAccounts(sessionId, baseline, { skipCurrentRowProvider: true }),
     resolvePermissionMode: async (target, savedMode) => {
       const agent = dbToMakerEngineKind(target.agentKind);
       if (agent === 'acp') {

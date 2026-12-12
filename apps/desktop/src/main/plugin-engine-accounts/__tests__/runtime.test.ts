@@ -87,6 +87,8 @@ const {
   checkBoundPluginAccountForNetworkRecovery,
   refreshPluginEngineAccountForSend,
   checkLocalPluginEngineCandidateAvailable,
+  bindSessionPluginEngineAccount,
+  clearSessionPluginEngineAccount,
   listPluginEnginePoolSources,
   probeLocalPluginEngineCandidateAvailable,
   readLocalPluginAccountQuotaModels,
@@ -94,6 +96,7 @@ const {
   readPluginEnginePoolView,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
+  readSessionBoundPluginEngineAccount,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
@@ -2027,4 +2030,21 @@ it('tags paused and disconnected plugin engine dispatch errors with SUBSCRIPTION
   } finally {
     lease?.release();
   }
+});
+
+it('clears a session plugin-engine account binding without affecting other tasks', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+  }));
+  expect(await bindSessionPluginEngineAccount('sched-clear-1', PROVIDER, A, { replace: true })).toBe(true);
+  expect(await bindSessionPluginEngineAccount('sched-keep-2', PROVIDER, B, { replace: true })).toBe(true);
+  expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(A);
+  expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(true);
+  expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBeUndefined();
+  expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(false);
+  expect(readSessionBoundPluginEngineAccount('sched-keep-2', PROVIDER)).toBe(B);
 });

@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 
@@ -619,7 +620,8 @@ describe('MakerScheduleRunner model selection', () => {
         model: 'gpt-6.3-astra',
         agentDeviceId: null,
       });
-      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.3-astra', workDir: '/tmp' }, {
+      const hookWorkDir = tmpdir();
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.3-astra', workDir: hookWorkDir }, {
         modelGroupStart: picked(),
         resolveBoundModelGroup,
         sessionAlive: true,
@@ -627,13 +629,13 @@ describe('MakerScheduleRunner model selection', () => {
 
       const result = await harness.runner.fire(
         baseSchedule({
-          workingDir: '/tmp',
+          workingDir: hookWorkDir,
           agentKind: 'codex',
           modelAgentKind: 'codex',
           model: 'gpt-worker',
           modelGroup: 'worker',
           targetSessionId: h.session.id,
-          preRunHook: { command: 'exit 2' },
+          preRunHook: { command: 'node -e "process.exit(2)"' },
         }),
         { runId: 'run-skip', firedAt: Date.now(), signal: new AbortController().signal },
       );

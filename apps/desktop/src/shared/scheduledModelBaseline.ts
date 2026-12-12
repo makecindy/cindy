@@ -17,11 +17,26 @@ export interface ScheduledModelBaseline {
   agentDeviceId?: string | null;
   model: string;
   providerId: string | null;
-  accountId?: string;
+  accountId?: string | null;
+  priorTaskAccounts?: Record<string, string | null>;
   effort: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
   permissionMode?: ScheduledBaselinePermissionMode;
+}
+
+function parsePriorTaskAccounts(value: unknown): Record<string, string | null> | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const result: Record<string, string | null> = {};
+  for (const [providerId, accountId] of Object.entries(value)) {
+    if (!providerId || providerId === '__proto__' || providerId === 'constructor' || providerId === 'prototype') {
+      return null;
+    }
+    if (accountId !== null && (typeof accountId !== 'string' || !accountId)) return null;
+    result[providerId] = accountId;
+  }
+  return result;
 }
 
 export function parseScheduledModelBaseline(value: unknown): ScheduledModelBaseline | null {
@@ -31,12 +46,14 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
       effort: ScheduledModelBaseline['effort'] | '';
     };
     const effort = parsed?.effort === '' ? null : parsed?.effort;
+    const priorTaskAccounts = parsePriorTaskAccounts(parsed?.priorTaskAccounts);
     if (!parsed || typeof parsed.scopeId !== 'string' ||
       !['claude-code', 'codex', 'pi', 'acp'].includes(parsed.agentKind) ||
       (parsed.agentDeviceId !== undefined && parsed.agentDeviceId !== null && typeof parsed.agentDeviceId !== 'string') ||
       typeof parsed.model !== 'string' || !parsed.model ||
       (parsed.providerId !== null && typeof parsed.providerId !== 'string') ||
-      (parsed.accountId !== undefined && typeof parsed.accountId !== 'string') ||
+      (parsed.accountId !== undefined && parsed.accountId !== null && typeof parsed.accountId !== 'string') ||
+      priorTaskAccounts === null ||
       (parsed.agentKind === 'acp' && (!parsed.providerId || !parsed.providerId.startsWith('acp-plugin:') || parsed.providerId.length <= 'acp-plugin:'.length)) ||
       (effort !== null && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort)) ||
       (typeof parsed.fastMode !== 'boolean' && parsed.fastMode !== 'ultrafast') ||
@@ -44,7 +61,13 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
       (parsed.permissionMode !== undefined && !isScheduledBaselinePermissionMode(parsed.permissionMode))) return null;
     const agentKind = parsed.agentKind === 'claude-code' && isPluginEngineProviderIdShape(parsed.providerId)
       ? 'acp' : parsed.agentKind;
-    return { ...parsed, agentKind, effort, fastMode: agentKind === 'acp' ? false : parsed.fastMode };
+    return {
+      ...parsed,
+      ...(priorTaskAccounts !== undefined ? { priorTaskAccounts } : {}),
+      agentKind,
+      effort,
+      fastMode: agentKind === 'acp' ? false : parsed.fastMode,
+    };
   } catch {
     return null;
   }
