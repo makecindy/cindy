@@ -1031,6 +1031,30 @@ it('does not reapply a timed-out resize on reconnect or loop on the same window 
   expect(snapshot.fittedDisplay).toBeNull();
 });
 
+it('resumes a pending window resize only after a failed disconnect', async () => {
+  const pending = deferred<void>();
+  const f = await fixture(undefined, false, {
+    api: {
+      close: async () => {
+        await pending.promise;
+        throw new Error('DESKTOP_CLOSE_FAILED');
+      },
+    },
+  });
+  present();
+  await controller.followWindow();
+  const request = vi.spyOn(f.api, 'request');
+  resize(f.root, 1154, 711);
+  const closing = controller.close();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay')).toBe(false);
+  pending.resolve();
+  await expect(closing).rejects.toThrow('DESKTOP_CLOSE_FAILED');
+  await vi.advanceTimersByTimeAsync(600);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1154, height: 711 });
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+});
+
 it('keeps the saved resolution after a failed switch and retries on a new connection', async () => {
   const f = await fixture();
   present();
@@ -1041,12 +1065,14 @@ it('keeps the saved resolution after a failed switch and retries on a new connec
     return original(generation, r);
   });
   await expect(controller.fixedResolution({ width: 1920, height: 1080 })).rejects.toThrow();
+  expect(snapshot.displayChangeFailed).toBe(true);
   expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
   controller.retry();
   await vi.advanceTimersByTimeAsync(0);
   present();
   await vi.advanceTimersByTimeAsync(0);
   expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(2);
+  expect(snapshot.displayChangeFailed).toBe(false);
   expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
 });
 

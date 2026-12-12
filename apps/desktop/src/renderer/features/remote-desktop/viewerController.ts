@@ -660,6 +660,7 @@ export class DesktopViewerController {
     if (controlling === this.state.controlling) return;
     this.clipboardRevision++;
     if (!controlling) {
+      this.cancelWindowResize();
       this.pasteSync = null;
       if (this.copyTimer) clearTimeout(this.copyTimer);
       this.copyTimer = null;
@@ -800,12 +801,16 @@ export class DesktopViewerController {
   async close(): Promise<void> {
     if (this.state.closing) return;
     this.releaseInput();
+    this.cancelWindowResize();
     this.publish({ closing: true });
     const epoch = this.epoch;
     try {
       await this.api.close(this.scope.generation);
     } catch (error) {
-      if (epoch === this.epoch && !this.disposed) this.publish({ closing: false });
+      if (epoch === this.epoch && !this.disposed) {
+        this.publish({ closing: false });
+        this.scheduleWindowResize();
+      }
       throw error;
     }
   }
@@ -1030,21 +1035,23 @@ export class DesktopViewerController {
   private windowSize(): Size | null {
     return windowDisplaySize(this.root.clientWidth, this.root.clientHeight);
   }
+  private canResizeWindow(): boolean {
+    return (
+      !!this.state.fittedDisplay &&
+      !this.state.fittedDisplay.fixed &&
+      this.state.controlling &&
+      !this.state.controlPending &&
+      !this.state.closing &&
+      !this.hidden
+    );
+  }
   private scheduleWindowResize(): void {
     this.cancelWindowResize();
-    if (
-      !this.state.fittedDisplay ||
-      this.state.fittedDisplay.fixed ||
-      !this.state.controlling ||
-      this.hidden ||
-      this.state.closing
-    )
-      return;
     const lease = this.session.lease;
+    if (!lease?.controlling || !this.canResizeWindow()) return;
     this.windowResizeTimer = setTimeout(() => {
       this.windowResizeTimer = null;
-      if (!lease || this.session.lease !== lease || !this.state.fittedDisplay || this.hidden)
-        return;
+      if (this.session.lease !== lease || !lease.controlling || !this.canResizeWindow()) return;
       const size = this.windowSize();
       if (
         !size ||
@@ -1052,7 +1059,6 @@ export class DesktopViewerController {
           this.lastWindowRequest.height === size.height)
       )
         return;
-      this.lastWindowRequest = size;
       void this.changeDisplay({ kind: 'fit', ...size }).catch(() => {
         if (this.session.lease === lease) this.publish({ displayChangeFailed: true });
       });
@@ -1092,6 +1098,7 @@ export class DesktopViewerController {
     this.cancelWindowResize();
     const resizing =
       choice?.kind === 'fit' && this.state.fittedDisplay && !this.state.fittedDisplay.fixed;
+    if (resizing) this.lastWindowRequest = size;
     this.publish({ controlPending: true, displayChangeFailed: false });
     this.syncControl();
     const keepVideo = caps.liveDisplaySwitch === true;
@@ -1148,6 +1155,7 @@ export class DesktopViewerController {
         this.cancel(true);
         void this.connect({ skipResolution: true });
       }
+      if (choice?.kind === 'fixed') this.publish({ displayChangeFailed: true });
       throw error;
     } finally {
       if (this.session.lease === lease) {
