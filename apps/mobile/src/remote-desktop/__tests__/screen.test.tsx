@@ -5290,6 +5290,63 @@ describe("remote desktop controls", () => {
     ]);
     expect(requests().filter((item) => item.op === "start")).toHaveLength(1);
   });
+  it.each(["manual", "remembered"] as const)(
+    "turns off drag switching for a %s temporary resolution and re-enables it on another display",
+    async (selection) => {
+      fixture.platform = "android";
+      const second = { id: "second", width: 1600, height: 900 };
+      const resized = { id: display.id, width: 3840, height: 2160 };
+      const modes = [
+        { id: "current", width: display.width, height: display.height, current: true },
+        { id: "4k", width: resized.width, height: resized.height, current: false },
+      ];
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const [request] = args[2];
+        if (request.op === "capabilities") return {
+          ...(await original(...args)),
+          displays: [display, second],
+          dragDisplay: true,
+          displayModes: true,
+          resolutionRestore: true,
+        };
+        if (request.op === "displayModes") return modes;
+        if (request.op === "resolution") return { lease: "lease", display: resized, controlling: false };
+        if (request.op === "start" && request.displayId === second.id)
+          return { lease: "second-lease", display: second, controlling: false };
+        return original(...args);
+      });
+      if (selection === "remembered") {
+        await AsyncStorage.setItem(
+          "cindy.mobile.remote-desktop.resolution.v1.computer." + display.id,
+          JSON.stringify({ kind: "mode", modeId: "4k", width: resized.width, height: resized.height }),
+        );
+      }
+      act(() => root.render(<RemoteDesktopScreen />));
+      await connect();
+      const peripherals = () => sent().findLast((message) => message.type === "peripherals");
+      if (selection === "manual") {
+        expect(peripherals()).toMatchObject({ dragDisplay: true });
+        act(() => button("operations").click());
+        await act(async () => button("displaySettings").click());
+        act(() => button("resolution").click());
+        const mode = Array.from(host.querySelectorAll("button"))
+          .find((item) => item.textContent === "3840 × 2160")!;
+        await act(async () => mode.click());
+        act(() => button("close").click());
+      }
+      expect(requests()).toContainEqual(
+        expect.objectContaining({ op: "resolution", modeId: "4k", temporary: true }),
+      );
+      expect(peripherals()).toMatchObject({ epoch: "lease", multiple: true, dragDisplay: false });
+      const shortcut = { type: "hardwareAction", action: "next", x: 0.4, y: 0.4 };
+      await viewerMessage({ ...shortcut, id: 1, dragging: true, sequence: 2 });
+      expect(requests().some((request) => request.op === "dragDisplay")).toBe(false);
+      await viewerMessage({ ...shortcut, id: 2, dragging: false, sequence: 3 });
+      expect(requests()).toContainEqual(expect.objectContaining({ op: "start", displayId: second.id }));
+      expect(peripherals()).toMatchObject({ epoch: "second-lease", dragDisplay: true });
+    },
+  );
   it("restores Android hardware input only when the desktop owns focus", async () => {
     fixture.platform = "android";
     act(() => root.render(<RemoteDesktopScreen />));

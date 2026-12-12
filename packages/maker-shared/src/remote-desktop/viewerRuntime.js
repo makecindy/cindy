@@ -2005,7 +2005,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hardwareAction(button === 3 ? peripherals.back ?? "back" : peripherals.forward ?? "forward");
   }
   function handleShortcut(e) {
-    if (physicalKeys.get(e.code) === "" && !["NumpadAdd", "NumpadMultiply"].includes(e.code)) return true;
+    const numpadOperator = e.code === "NumpadAdd" ? "+" : e.code === "NumpadMultiply" ? "*" : null;
+    if (physicalKeys.get(e.code) === "" && !numpadOperator) return true;
     const consume = (run) => {
       if (!e.repeat) {
         physicalKeys.set(e.code, "");
@@ -2019,11 +2020,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (e.code === peripherals.hotkey && peripherals.action && peripherals.action !== "off")
         return consume(() => hardwareAction(peripherals.action));
     }
-    if (e.code === "NumpadAdd" || e.code === "NumpadMultiply") {
+    if (numpadOperator) {
       if (!e.repeat || physicalKeys.has(e.code)) {
         physicalKeys.set(e.code, "");
-        chord(e.code === "NumpadAdd" ? "Equal" : "Digit8",
-          ...[...hardwareKeys].filter((code) => isModifier(code) && code !== "ShiftLeft"), "ShiftLeft");
+        if (e.ctrlKey || e.altKey || e.metaKey) {
+          const modifiers = [...hardwareKeys].filter((code) => isModifier(code) && code !== "ShiftLeft");
+          chord(numpadOperator === "+" ? "Equal" : "Digit8", ...modifiers, "ShiftLeft");
+        } else {
+          withModifiers([], () => queue({ kind: "text", text: numpadOperator }));
+        }
       }
       return true;
     }

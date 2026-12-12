@@ -731,7 +731,9 @@ export function RemoteDesktopSession({
   const fullDesktop = androidDesktop && !handoff && !lease?.window && !lease?.screen;
   const allowLink = fullDesktop && Boolean(caps?.clipboardText || caps?.clipboardContent);
   const multiple = fullDesktop && (caps?.displays.length ?? 0) > 1;
-  const dragDisplay = multiple && caps?.dragDisplay === true && !fittedDisplay && !settingBusy;
+  const [temporaryResolutionLease, setTemporaryResolutionLease] = useState<string | null>(null);
+  const dragDisplay = multiple && caps?.dragDisplay === true && !fittedDisplay && !settingBusy &&
+    temporaryResolutionLease !== lease?.lease;
   const shortcutGeneration = useRef(0);
   const shortcutBusy = useRef<number | null>(null);
   useEffect(() => {
@@ -3165,6 +3167,8 @@ export function RemoteDesktopSession({
         caps?.autoControl === true,
       );
       if (active.current !== current) return;
+      if (modeId) setTemporaryResolutionLease(current.lease);
+      else if (restore) setTemporaryResolutionLease(null);
       recovery.current.displayId = sourceDisplayId;
       fitEdge.current =
         modeId || restore ? null : Math.max(size.width, size.height);
@@ -3313,6 +3317,7 @@ export function RemoteDesktopSession({
         hostCaps.autoControl === true,
       );
       if (!isCurrent()) return false;
+      if (modeId) setTemporaryResolutionLease(current.lease);
       rememberedResolutionLease.current = current.lease;
       if (fit) {
         fitEdge.current = Math.max(remembered.width, remembered.height);

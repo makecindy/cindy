@@ -470,18 +470,57 @@ describe("Android remote desktop hardware input", () => {
     v.key("keyup", "Numpad1", "1");
     key("NumpadDecimal", "Delete", ".");
     key("NumpadEnter", "Enter");
-    key("NumpadAdd", "+");
-    key("NumpadMultiply", "*");
     key("", "a");
     key("Unidentified", "7");
     const events = v.flushInput();
     expect(events.filter((e) => e.down).map((e) => e.code)).toEqual([
-      "Digit4", "ArrowLeft", "End", "Delete", "Enter", "ShiftLeft", "Equal", "ShiftLeft", "Digit8", "KeyA", "Digit7",
+      "Digit4", "ArrowLeft", "End", "Delete", "Enter", "KeyA", "Digit7",
     ]);
     for (const { code } of events)
       expect(events.filter((e) => e.code === code && e.down)).toHaveLength(
         events.filter((e) => e.code === code && !e.down).length,
       );
+  });
+
+  it("sends numpad plus and multiply as literal symbols on a non-US keyboard", () => {
+    const v = androidViewer();
+    v.send({ type: "peripherals", epoch: "android", mac: true });
+    v.key("keydown", "Equal", "´");
+    v.key("keyup", "Equal", "´");
+    v.key("keydown", "ShiftLeft", "Shift");
+    v.key("keydown", "Digit8", "(", { shiftKey: true });
+    v.key("keyup", "Digit8", "(", { shiftKey: true });
+    v.key("keyup", "ShiftLeft", "Shift");
+    const before = v.flushInput().length;
+
+    const numpad = { location: 3 };
+    v.key("keydown", "", "+", numpad);
+    v.key("keyup", "", "+", numpad);
+    v.key("keydown", "NumpadMultiply", "*");
+    v.key("keydown", "NumpadMultiply", "*", { repeat: true });
+    v.key("keyup", "NumpadMultiply", "*");
+    v.key("keydown", "NumpadMultiply", "*", { repeat: true });
+    expect(v.flushInput().slice(before)).toEqual([
+      { kind: "text", text: "+" },
+      { kind: "text", text: "*" },
+      { kind: "text", text: "*" },
+    ]);
+  });
+
+  it("keeps the existing modified numpad shortcut", () => {
+    const v = androidViewer();
+    v.key("keydown", "ControlLeft", "Control");
+    v.key("keydown", "NumpadAdd", "+", { ctrlKey: true });
+    v.key("keyup", "NumpadAdd", "+", { ctrlKey: true });
+    v.key("keyup", "ControlLeft", "Control");
+    expect(v.flushInput()).toEqual([
+      { kind: "key", code: "ControlLeft", down: true },
+      { kind: "key", code: "ShiftLeft", down: true },
+      { kind: "key", code: "Equal", down: true },
+      { kind: "key", code: "Equal", down: false },
+      { kind: "key", code: "ShiftLeft", down: false },
+      { kind: "key", code: "ControlLeft", down: false },
+    ]);
   });
 
   it("keeps linked clipboard actions ordered, ignores repeat and cancels on blur", () => {
