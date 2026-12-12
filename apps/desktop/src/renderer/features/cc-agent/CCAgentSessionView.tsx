@@ -3780,10 +3780,10 @@ function CCAgentSessionContent({
     }
   }, [canNavigateSession, collabSessionId, paneFocused, teamEnableRun, teamProgressViewId, viewVisible]);
 
-  const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
-    allowCollabToggle && !enableBusy && !collabEnabled && !readOnly && session?.status === 'active' && session.id === collabSessionId
-    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode,
-  );
+  const collabEnableEligible = allowCollabToggle && !enableBusy && !collabEnabled && !readOnly
+    && session?.status === 'active' && session.id === collabSessionId;
+  const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
+    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode;
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -7795,7 +7795,9 @@ function CCAgentSessionContent({
         taskTitle={session?.title && !isDefaultDraftSessionTitle(session.title) ? session.title : undefined}
         onSwitchToSingle={(activeLeadId) => {
           if (!activeLeadId) {
-            if (teamEnableEligible) setCreateWorkerOpen('single');
+            if (collabEnableEligible && collabPolicy.enabled && !collabPolicy.loading) {
+              setCreateWorkerOpen('single');
+            }
             return;
           }
           const owner = getDataOwnerGeneration();
