@@ -13,6 +13,7 @@ vi.mock('../recipe-socket.js', () => ({
 
 import { setBrowserRuntimeConfig } from '../shim/runtime-config-snapshot.js';
 import { createBrowserControlRuntime } from '../runtime.js';
+import type { BrowserControlRequest } from '../types.js';
 
 function makeSocket() {
   const dispose = vi.fn();
@@ -283,5 +284,92 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
     } finally {
       rt.dispose?.();
     }
+  });
+
+  it('reconciles act:batch close via GET /tabs so failed batches keep tabs alive and multi-tab batches reclaim every closed tab', async () => {
+    const tab1 = makeSocket();
+    const tab2 = makeSocket();
+    const tab3 = makeSocket();
+    openSocketMock
+      .mockResolvedValueOnce(tab1.socket)
+      .mockResolvedValueOnce(tab2.socket)
+      .mockResolvedValueOnce(tab3.socket);
+
+    let liveTabs = [
+      { targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/1' },
+      { targetId: 'tab-2', wsUrl: 'ws://127.0.0.1/2' },
+      { targetId: 'tab-3', wsUrl: 'ws://127.0.0.1/3' },
+    ];
+    let failBeforeClose = true;
+
+    dispatchMock.mockImplementation(async (req: { method: string; path: string }) => {
+      if (req.method === 'GET' && req.path === '/tabs') {
+        return { status: 200, body: { tabs: liveTabs } };
+      }
+      if (req.method === 'POST' && req.path === '/act') {
+        if (failBeforeClose) {
+          return {
+            status: 200,
+            body: { ok: true, targetId: 'tab-1', results: [{ ok: false, error: 'click failed' }] },
+          };
+        }
+        liveTabs = [{ targetId: 'tab-3', wsUrl: 'ws://127.0.0.1/3' }];
+        return {
+          status: 200,
+          body: { ok: true, targetId: 'tab-3', results: [{ ok: true }, { ok: true }] },
+        };
+      }
+      return { status: 200, body: { ok: true } };
+    });
+
+    const rt = createBrowserControlRuntime({ config: { browser: { defaultProfile: 'Cindy' } } });
+    try {
+      const s1 = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      const s2 = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      const s3 = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-3', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+
+      expect(
+        (
+          await rt.call({
+            action: 'act',
+            targetId: 'tab-1',
+            request: {
+              kind: 'batch',
+              actions: [
+                { kind: 'click', ref: 'e1' },
+                { kind: 'close', targetId: 'tab-1' },
+              ],
+            } as unknown as BrowserControlRequest['request'],
+          })
+        ).ok,
+      ).toBe(true);
+      expect(tab1.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: s1 } })).ok).toBe(true);
+
+      failBeforeClose = false;
+      expect(
+        (
+          await rt.call({
+            action: 'act',
+            request: {
+              kind: 'batch',
+              actions: [
+                { kind: 'close', targetId: 'tab-1' },
+                { kind: 'close', targetId: 'tab-2' },
+              ],
+            } as unknown as BrowserControlRequest['request'],
+          })
+        ).ok,
+      ).toBe(true);
+      expect(tab1.dispose).toHaveBeenCalledOnce();
+      expect(tab2.dispose).toHaveBeenCalledOnce();
+      expect(tab3.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: s1 } })).ok).toBe(false);
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'DOM.getDocument', sessionId: s2 } })).ok).toBe(false);
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-3', recipeCommand: { method: 'DOM.getDocument', sessionId: s3 } })).ok).toBe(true);
+    } finally {
+      rt.dispose?.();
+    }
+    expect(tab3.dispose).toHaveBeenCalledOnce();
   });
 });

@@ -336,4 +336,70 @@ describe('RsbWebviewNetwork', () => {
     expect(state.inFlight.has('round-3-req-199')).toBe(true);
     network.dispose();
   });
+
+  it('does not resolve waitForIdle early when a slow request ages out of the 500-item history ring or overflows inFlight', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = networkHarness();
+      const network = new RsbWebviewNetwork({ warn: vi.fn() });
+      await network.observe(harness.wc);
+
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: 'slow-aged-out',
+        type: 'XHR',
+        request: { method: 'GET', url: 'https://example.test/slow' },
+      });
+      for (let i = 0; i < 520; i += 1) {
+        const id = `fast-${i}`;
+        harness.emit('message', 'Network.requestWillBeSent', {
+          requestId: id,
+          type: 'Fetch',
+          request: { method: 'GET', url: `https://example.test/fast/${i}` },
+        });
+        harness.emit('message', 'Network.loadingFinished', { requestId: id });
+      }
+
+      let idleSettled = false;
+      const waitingHistoryRing = network
+        .waitForIdle(harness.wc, { timeoutMs: 2_000, idleMs: 100 })
+        .then(() => {
+          idleSettled = true;
+        });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(idleSettled).toBe(false);
+
+      harness.emit('message', 'Network.loadingFinished', { requestId: 'slow-aged-out' });
+      await vi.advanceTimersByTimeAsync(200);
+      await waitingHistoryRing;
+      expect(idleSettled).toBe(true);
+
+      for (let i = 0; i < 501; i += 1) {
+        harness.emit('message', 'Network.requestWillBeSent', {
+          requestId: `burst-${i}`,
+          type: 'Fetch',
+          request: { method: 'GET', url: `https://example.test/burst/${i}` },
+        });
+      }
+      for (let i = 1; i < 501; i += 1) {
+        harness.emit('message', 'Network.loadingFinished', { requestId: `burst-${i}` });
+      }
+
+      let overflowSettled = false;
+      const waitingOverflow = network
+        .waitForIdle(harness.wc, { timeoutMs: 2_000, idleMs: 100 })
+        .then(() => {
+          overflowSettled = true;
+        });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(overflowSettled).toBe(false);
+
+      harness.emit('message', 'Network.loadingFinished', { requestId: 'burst-0' });
+      await vi.advanceTimersByTimeAsync(200);
+      await waitingOverflow;
+      expect(overflowSettled).toBe(true);
+      network.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

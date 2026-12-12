@@ -264,6 +264,10 @@ function isBlockedByDialog(body: unknown): boolean {
   );
 }
 
+function isBatchActRequest(act: unknown): boolean {
+  return Boolean(act && typeof act === 'object' && (act as { kind?: unknown }).kind === 'batch');
+}
+
 function isCloseActRequest(act: unknown): boolean {
   if (!act || typeof act !== 'object') return false;
   const record = act as { kind?: unknown; actions?: unknown };
@@ -272,21 +276,6 @@ function isCloseActRequest(act: unknown): boolean {
     return record.actions.some((item) => isCloseActRequest(item));
   }
   return false;
-}
-
-function extractCloseActTargetId(act: unknown): string | undefined {
-  if (!act || typeof act !== 'object') return undefined;
-  const record = act as { kind?: unknown; targetId?: unknown; actions?: unknown };
-  if (record.kind === 'close') return normalizeNonEmptyString(record.targetId);
-  if (record.kind === 'batch' && Array.isArray(record.actions)) {
-    for (const item of record.actions) {
-      if (isCloseActRequest(item)) {
-        const nested = extractCloseActTargetId(item);
-        if (nested) return nested;
-      }
-    }
-  }
-  return undefined;
 }
 
 function recipeProfileMatches(
@@ -417,10 +406,13 @@ export function createBrowserControlRuntime(
             matchingTargetIds.add(sessionTargetId);
           }
           if (matchingTargetIds.size > 0) {
+            const isBatchAct = request.action === 'act' && isBatchActRequest(request.request);
             const requestedTargetId =
-              request.action === 'close'
-                ? normalizeNonEmptyString(request.targetId)
-                : extractCloseActTargetId(request.request) ?? normalizeNonEmptyString(request.targetId);
+              isBatchAct
+                ? undefined
+                : request.action === 'close'
+                  ? normalizeNonEmptyString(request.targetId)
+                  : normalizeNonEmptyString(request.request?.targetId ?? request.targetId);
             let targetsToEnd = new Set<string>();
             if (requestedTargetId !== undefined) {
               targetsToEnd = resolveClosedSessionTargetIds([...matchingTargetIds], requestedTargetId);

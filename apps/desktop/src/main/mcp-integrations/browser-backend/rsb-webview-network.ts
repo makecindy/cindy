@@ -40,6 +40,7 @@ interface MonitorState {
   byRequestId: Map<string, RequestRecord>;
   responses: Map<string, ResponseRecord>;
   inFlight: Set<string>;
+  inFlightOverflow: number;
   lastActivityAt: number;
   messageHandler: (...args: unknown[]) => void;
   detachHandler: (...args: unknown[]) => void;
@@ -107,7 +108,7 @@ function evictOneResponse(state: MonitorState): boolean {
   let oldestKey: string | undefined;
   for (const [id, entry] of state.responses) {
     if (oldestKey === undefined) oldestKey = id;
-    if (!state.byRequestId.has(id)) {
+    if (!state.byRequestId.has(id) && !state.inFlight.has(id)) {
       state.responses.delete(id);
       return true;
     }
@@ -242,7 +243,7 @@ export class RsbWebviewNetwork {
     for (;;) {
       this.assertActive(wc, state);
       const now = Date.now();
-      if (state.inFlight.size === 0 && now - state.lastActivityAt >= idleMs) return;
+      if (state.inFlight.size === 0 && state.inFlightOverflow === 0 && now - state.lastActivityAt >= idleMs) return;
       if (now >= deadline) throw new Error('network did not become idle before timeout');
       await new Promise((resolve) => setTimeout(resolve, 50));
       this.assertActive(wc, state);
@@ -270,6 +271,7 @@ export class RsbWebviewNetwork {
       byRequestId: new Map(),
       responses: new Map(),
       inFlight: new Set(),
+      inFlightOverflow: 0,
       lastActivityAt: Date.now(),
       messageHandler: () => {},
       detachHandler: () => {},
@@ -290,6 +292,8 @@ export class RsbWebviewNetwork {
     state.detachHandler = () => {
       state.enabled = false;
       state.ownedAttachment = false;
+      state.inFlight.clear();
+      state.inFlightOverflow = 0;
     };
     state.destroyedHandler = () => this.release(wc);
     electronDebugger.on('message', state.messageHandler);
@@ -334,8 +338,9 @@ export class RsbWebviewNetwork {
         for (const item of removed) {
           if (state.byRequestId.get(item.id) === item) {
             state.byRequestId.delete(item.id);
-            state.responses.delete(item.id);
-            state.inFlight.delete(item.id);
+            if (!state.inFlight.has(item.id)) {
+              state.responses.delete(item.id);
+            }
           }
         }
       }
@@ -343,6 +348,7 @@ export class RsbWebviewNetwork {
         const oldest = state.inFlight.values().next().value;
         if (oldest === undefined) break;
         state.inFlight.delete(oldest);
+        state.inFlightOverflow += 1;
       }
       return;
     }
@@ -373,7 +379,9 @@ export class RsbWebviewNetwork {
     if (method === 'Network.loadingFinished') {
       const response = state.responses.get(requestId);
       if (response) response.finished = true;
-      state.inFlight.delete(requestId);
+      if (!state.inFlight.delete(requestId) && state.inFlightOverflow > 0) {
+        state.inFlightOverflow -= 1;
+      }
       state.lastActivityAt = Date.now();
       return;
     }
@@ -383,7 +391,9 @@ export class RsbWebviewNetwork {
         request.ok = false;
         request.failureText = text(params.errorText) || 'request failed';
       }
-      state.inFlight.delete(requestId);
+      if (!state.inFlight.delete(requestId) && state.inFlightOverflow > 0) {
+        state.inFlightOverflow -= 1;
+      }
       state.lastActivityAt = Date.now();
     }
   }
