@@ -130,6 +130,67 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(decision.target).toMatchObject({ providerId: fast.providerId, fastMode: 'ultrafast' });
   });
 
+  it.each([true, false])('checks retained history before ranking automatic tiers (disabled=%s)', async disabled => {
+    const backup = { ...LOCAL_B, providerId: 'backup', tier: 'secondary' as const };
+    const fallback = { ...LOCAL_B, providerId: 'fallback', tier: 'fallback' as const };
+    const { deps } = setup(autoRoute('expiring', [{ ...LOCAL_A, off: disabled }, fallback, backup, LOCAL_B]), {
+      facts: candidate => ({
+        available: candidate.providerId !== LOCAL_A.providerId,
+        contextWindow: candidate.providerId === LOCAL_B.providerId ? 24_000 : 128_000,
+      }),
+    });
+    const routing = deps(modelGroupCandidateKey(LOCAL_A));
+    const retained = { ...CURRENT, sdkSessionId: 'history', lastTurnEndedAt: NOW - 1_000, contextTokens: 0 };
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'existing', retained)).target.providerId).toBe(backup.providerId);
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'new', CURRENT)).target.providerId).toBe(LOCAL_B.providerId);
+  });
+
+  it.each([0, null, undefined])('does not send retained history to a smaller source with usage %s', async (contextTokens) => {
+    const { deps, recordDecision } = setup(autoRoute('rotate', [{ ...LOCAL_A, off: true }, LOCAL_B]), {
+      facts: candidate => ({ contextWindow: candidate.providerId === LOCAL_A.providerId ? 128_000 : 24_000 }),
+    });
+    const routing = deps(modelGroupCandidateKey(LOCAL_A));
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens,
+    })).resolves.toEqual({ action: 'keep', reason: 'no-alternative' });
+    expect(recordDecision).not.toHaveBeenCalled();
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'new', {
+      ...CURRENT, contextTokens,
+    })).target.providerId).toBe(LOCAL_B.providerId);
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'known', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens: 75_000,
+    }))).toMatchObject({ target: { providerId: LOCAL_B.providerId }, requiresHandoffForWindow: true });
+  });
+
+  it('can fail over to a verified non-smaller window with missing usage', async () => {
+    const wide = { ...LOCAL_B, providerId: 'wide' };
+    const { deps } = setup(autoRoute('order', [LOCAL_A, LOCAL_B, wide]), {
+      facts: candidate => ({
+        available: candidate.providerId !== LOCAL_A.providerId,
+        contextWindow: candidate.providerId === LOCAL_B.providerId ? 24_000 : 128_000,
+      }),
+    });
+    const decision = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens: 0,
+    });
+    expect(decision).toMatchObject({
+      action: 'switch', cause: 'preflight-unavailable', target: { providerId: wide.providerId },
+    });
+  });
+
+  it.each([
+    [0, { action: 'keep', reason: 'no-alternative' }],
+    [128_000, { action: 'switch', cause: 'source-disabled', target: { providerId: LOCAL_B.providerId } }],
+  ])('checks a zero-usage task using its effective window of %s', async (contextWindow, expected) => {
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B]), {
+      facts: candidate => ({ contextWindow: candidate.providerId === LOCAL_A.providerId ? 1_000_000 : 128_000 }),
+    });
+    const decision = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens: 0, contextWindow,
+    });
+    expect(decision).toMatchObject(expected);
+  });
+
   it('switches away even when automatic switching is off', async () => {
     const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }));
     const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
@@ -352,9 +413,11 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     it('moves a task off the turned-off source and picks from the route the exception chose', async () => {
       const { deps } = setup(
         autoRoute('weighted', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false, exceptions: allDay }),
-        { routes: [night] },
+        { routes: [night], facts: () => ({ contextWindow: 128_000 }) },
       );
-      const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', warm));
+      const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+        ...warm, contextWindow: 128_000,
+      }));
       expect(decision).toMatchObject({
         cause: 'source-disabled',
         groupName: 'OpenAI Auto',

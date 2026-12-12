@@ -4,8 +4,13 @@ import {
   type ModelGroupResolveRequest,
   type ModelGroupRoute,
 } from '../../shared/modelGroups.js';
-import { quotaWindowsScheduleState } from '../provider-group/usage.js';
-import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupPick } from './pick.js';
+import { modelGroupFitsContext } from './alignmentCore.js';
+import {
+  modelGroupCandidateHasQuota,
+  pickModelGroupCandidate,
+  type ModelGroupCandidateFacts,
+  type ModelGroupPick,
+} from './pick.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
 type RecoverySource = Pick<ModelGroupCandidate, 'agentKind' | 'providerId'> & { agentDeviceId?: string | null };
@@ -30,10 +35,6 @@ export function isSameEngine(a: RecoverySource, b: RecoverySource): boolean {
   return a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
 }
 
-export function fitsRecoveryContext(fact: ModelGroupCandidateFacts | undefined, tokens?: number | null): boolean {
-  return !tokens || !Number.isFinite(tokens) || !fact?.contextWindow || fact.contextWindow >= Math.ceil(tokens * 1.1);
-}
-
 export function pickRecoveryCandidate(
   route: ModelGroupRoute,
   facts: readonly ModelGroupCandidateFacts[],
@@ -56,19 +57,18 @@ export function pickRecoveryCandidate(
     const cooldown = cooling.size && cooling.has(modelGroupCandidateKey(candidate)) ? 4 : 0;
     return cooldown + engine + location;
   };
-  let eligible = route.candidates.flatMap((candidate, index) => {
-    const fact = facts[index];
-    if (candidate.off || !fact?.available) return [];
-    const limited = fact.inner?.limited ?? (fact.windows && quotaWindowsScheduleState(fact.windows, now).limited);
-    return limited ? [] : [index];
-  });
+  let eligible = route.candidates.flatMap((candidate, index) =>
+    modelGroupCandidateHasQuota(candidate, facts[index], now) ? [index] : []);
   if (!eligible.length) return null;
   const prefer = (predicate: (index: number) => boolean) => {
     const preferred = eligible.filter(predicate);
     if (preferred.length) eligible = preferred;
   };
   if (context?.hasImages) prefer(index => facts[index].acceptsImage === true);
-  if (options.contextTokens) prefer(index => fitsRecoveryContext(facts[index], options.contextTokens));
+  const { contextTokens } = options;
+  if (contextTokens && Number.isFinite(contextTokens)) {
+    prefer(index => modelGroupFitsContext(contextTokens, facts[index].contextWindow));
+  }
   const pool = new Set(eligible);
   const candidates = route.candidates.map((candidate, index) =>
     candidate.off || pool.has(index) ? candidate : { ...candidate, off: true });
