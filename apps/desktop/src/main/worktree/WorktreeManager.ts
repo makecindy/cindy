@@ -783,23 +783,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
         }
         if (!multibox && snap.checkoutIncomplete) {
           if (snap.worktreeAddIncomplete) {
-            const dirExists = await pathExists(wp);
-            const registered = await isRegisteredWorktreePath(baseRepo, wp);
-            if (!dirExists && !registered) return true;
-            if (!registered && dirExists) {
-              if (await pathExists(path.join(wp, '.git'))) {
-                if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
-                if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
-              } else if ((await fs.readdir(wp)).length > 0) {
-                return false;
-              }
-              await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-              return !(await pathExists(wp));
-            }
-            if (registered && !dirExists) {
-              await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
-              return true;
-            }
+            return await cleanupIncompleteWorktreeTarget(baseRepo, wp, assertWriteAllowed);
           }
           if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
           if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
@@ -1961,13 +1945,55 @@ async function createWorktreeInner(
   }
 }
 
+async function isValidReservation(meta: WorktreeMeta): Promise<boolean> {
+  return await checkReservation(meta).then(() => true, () => false);
+}
+
+async function cleanupIncompleteWorktreeTarget(
+  baseRepo: string,
+  wp: string,
+  assertWriteAllowed?: () => void,
+): Promise<boolean> {
+  const dirExists = await pathExists(wp);
+  const registered = await isRegisteredWorktreePath(baseRepo, wp);
+  if (!dirExists && !registered) return true;
+  if (registered && dirExists) {
+    if (await pathExists(path.join(wp, '.git'))) {
+      await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
+      return !(await pathExists(wp)) && !(await isRegisteredWorktreePath(baseRepo, wp));
+    }
+    if ((await fs.readdir(wp)).length > 0) return false;
+    await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
+    return !(await pathExists(wp)) && !(await isRegisteredWorktreePath(baseRepo, wp));
+  }
+  if (!registered && dirExists) {
+    if (await pathExists(path.join(wp, '.git'))) {
+      if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
+      if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
+    } else if ((await fs.readdir(wp)).length > 0) {
+      return false;
+    }
+    await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    return !(await pathExists(wp));
+  }
+  await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
+  return !(await isRegisteredWorktreePath(baseRepo, wp));
+}
+
 export async function restoreReservation(meta: WorktreeMeta, guard: () => void): Promise<void> {
   if (!meta.pendingCommit || !meta.generation) throw new Error('Invalid worktree reservation');
   await withWorktreeResourceLock(meta.path, async () => {
     guard();
     const current = store.getForRead(meta.sessionId);
     if (!current || current.generation !== meta.generation || !current.pendingCommit) throw new Error('Reservation changed');
-    if (!(await pathExists(meta.path))) {
+    if (current.activatingBranch) {
+      if (!(await isValidReservation(current))) {
+        await cleanupIncompleteWorktreeTarget(current.baseRepo, current.path, guard);
+      }
+      await withdrawActivationBranchIfRecoverable(current);
+    }
+    if (!(await pathExists(current.path))) {
       await withdrawActivationBranchIfRecoverable(current);
       await reserveCheckout(current, guard);
     }
@@ -2274,9 +2300,17 @@ async function removeWorktreeForSessionInner(
   }
   if (meta.pendingCommit) {
     if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
-    if (await pathExists(meta.path)) {
+    const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
+    if (hasValidReservation) {
       await releaseCheckout(meta, () => assertWrite?.());
-    } else if (meta.activatingBranch && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
+    } else if (meta.activatingBranch) {
+      if (!(await cleanupIncompleteWorktreeTarget(meta.baseRepo, meta.path, () => assertWrite?.()))) {
+        throw new Error('Failed to clean up incomplete checkout reservation');
+      }
+    } else if (await pathExists(meta.path)) {
+      await releaseCheckout(meta, () => assertWrite?.());
+    }
+    if (meta.activatingBranch && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
       await withdrawCreatedBranch({
         baseRepo: meta.baseRepo,
         branch: meta.branch,

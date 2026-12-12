@@ -5121,11 +5121,15 @@ describe('ordinary task on-demand checkout', () => {
     return { storage, open, initial, next, query, read, write, start, maker };
   }
 
-  it('reads without checkout then upgrades once under the original task, with a single terminal event', async () => {
+  it('reads without checkout then upgrades once under the original task, with a single terminal event and preserved read-only usage', async () => {
     const f = fixture();
     const session = await f.open();
     const terminal: AgentEvent[] = [];
-    session.onEvent(event => { if (event.type === 'done') terminal.push(event); });
+    const events: AgentEvent[] = [];
+    session.onEvent(event => {
+      events.push({ ...event });
+      if (event.type === 'done' && event.turnContinuationId === undefined) terminal.push(event);
+    });
     try {
       await session.send('What changed?');
       expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
@@ -5135,14 +5139,30 @@ describe('ordinary task on-demand checkout', () => {
       expect(f.query.snapshot.activate).not.toHaveBeenCalled();
       await session.send('Fix it');
       f.query.requested = true;
-      f.read.push({ type: 'status', data: { isRunning: false } });
-      f.read.push({ type: 'done', data: {} });
+      const readOnlyUsage = { promptTokens: 120, completionTokens: 18 };
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      f.read.push({ type: 'done', source: 'codex', data: { usage: readOnlyUsage } });
       await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
       expect(f.start.mock.calls[1][0]).toMatchObject({
         workingDir: '/isolated', resumeSessionId: '1111', readOnlyTools: undefined, imProjectQuery: undefined,
       });
       expect(f.next.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Fix it') }), expect.anything());
       expect(terminal).toHaveLength(1);
+      expect(session.getObservedCurrentTurnTerminal().kind).toBe('none');
+      const continuationStatus = events.find(
+        event => event.type === 'status' && (event.data as { isRunning?: boolean } | null)?.isRunning === false && event.turnContinuationId !== undefined,
+      );
+      const continuationDone = events.find(
+        event => event.type === 'done' && event.turnContinuationId !== undefined,
+      );
+      expect(continuationStatus?.turnContinuationId).toEqual(expect.any(Number));
+      expect(continuationDone).toMatchObject({
+        type: 'done',
+        source: 'codex',
+        turnContinuationId: continuationStatus?.turnContinuationId,
+        data: { usage: readOnlyUsage },
+      });
+      expect(session.beginTurnContinuationWait(continuationDone?.turnContinuationId)).toBe('active');
       f.write.push({ type: 'done', data: {} });
       await vi.waitFor(() => expect(terminal).toHaveLength(2));
       await session.send('Thanks');
@@ -5299,7 +5319,7 @@ describe('ordinary task on-demand checkout', () => {
       });
       expect(retryNext.send).toHaveBeenCalledWith({ type: 'user', content: 'Retry after transient send failure' }, expect.anything());
       retryWrite.push({ type: 'done', data: {} });
-      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done' && event.turnContinuationId === undefined)).toBe(true));
     } finally { retryWrite.end(); await f.maker.shutdown(); }
   });
 

@@ -2931,6 +2931,72 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it('records usage across continuation-tagged idle status and done before final writable settlement', async () => {
+    const h = harness();
+    pricing(false);
+    const readSegment = {
+      id: 'codex:ro:1',
+      model: 'test-model',
+      modelConfirmed: true,
+      priceVariant: 'standard',
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 10,
+      cacheCreateTokens: 0,
+    };
+    const writeSegment = {
+      id: 'codex:rw:2',
+      model: 'test-model',
+      modelConfirmed: true,
+      priceVariant: 'standard',
+      inputTokens: 40,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+    };
+    effects.fn('codexUsageToTokens')
+      .mockReturnValueOnce({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 })
+      .mockReturnValueOnce({ inputTokens: 40, outputTokens: 5, cacheReadTokens: 0, cacheCreateTokens: 0 });
+    try {
+      h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+      h.emit(event('status', { isRunning: false }, { source: 'codex', turnContinuationId: 1_000_000 }));
+      expect(h.activity.isSessionInTurn('task')).toBe(true);
+      h.emit(event('done', {
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 100, completionTokens: 20, reasoningTokens: 0, cachedTokens: 10, cacheCreationTokens: 0,
+          segments: [readSegment],
+        },
+      }, { source: 'codex', turnContinuationId: 1_000_000 }));
+      expect(h.activity.isSessionInTurn('task')).toBe(true);
+      expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
+
+      h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+      h.emit(event('done', {
+        usage: {
+          execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'test-model' },
+          promptTokens: 40, completionTokens: 5, reasoningTokens: 0, cachedTokens: 0, cacheCreationTokens: 0,
+          segments: [writeSegment],
+        },
+      }, { source: 'codex' }));
+      await microtasks();
+      expect(h.activity.isSessionInTurn('task')).toBe(false);
+      expect(effects.fn('recordCodexTurnUsage')).toHaveBeenCalledTimes(2);
+      expect(effects.fn('recordSessionTurnTokens').mock.calls).toEqual([
+        ['task', 130],
+        ['task', 45],
+      ]);
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10 }),
+      );
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokensDelta: 40, outputTokensDelta: 5 }),
+      );
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('writes ACP turnUsageDetails with generation duration and trace onto the finished assistant message', async () => {
     const h = harness(undefined, 'acp');
     const trace = {

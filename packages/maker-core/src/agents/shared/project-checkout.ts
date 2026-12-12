@@ -1,4 +1,11 @@
-import { AUTO_REVIEW_SOURCE_CONTENT, type AgentSessionHandle, type SendOptions, type StartSessionOptions } from '../base-agent.js';
+import {
+  AUTO_REVIEW_SOURCE_CONTENT,
+  type AgentSessionHandle,
+  type SendOptions,
+  type StartSessionOptions,
+  type TurnContinuationCancellationReason,
+  type TurnContinuationState,
+} from '../base-agent.js';
 import type { UserMessage } from '../../types/common.js';
 import { ERROR_DRAIN_COMPLETE, isTerminalAgentErrorEvent, type AgentEvent, type InteractionResolver } from '../../types/events.js';
 
@@ -57,6 +64,39 @@ export function withProjectCheckout(
   let pendingWritableDirsArgs: unknown[] | undefined;
   let emittedId = initial.id;
   let lastSource: AgentEvent['source'] | undefined;
+  let nextContinuationId = 1_000_000;
+  let pendingContinuationId: number | undefined;
+  let activePromotionContinuationId: number | undefined;
+  const checkoutContinuations = new Map<
+    number,
+    { state: TurnContinuationState; reason?: TurnContinuationCancellationReason }
+  >();
+  const retiredContinuationByHandle = new Map<AgentSessionHandle, number>();
+  const checkoutContinuationListeners = new Set<
+    (continuationId: number, state: TurnContinuationState, reason?: TurnContinuationCancellationReason) => void
+  >();
+  function ensurePendingContinuationId(): number {
+    if (pendingContinuationId === undefined) {
+      pendingContinuationId = nextContinuationId++;
+      checkoutContinuations.set(pendingContinuationId, { state: 'active' });
+    }
+    return pendingContinuationId;
+  }
+  function clearPendingContinuation() {
+    if (pendingContinuationId === undefined) return;
+    checkoutContinuations.delete(pendingContinuationId);
+    pendingContinuationId = undefined;
+  }
+  function cancelContinuation(id: number | undefined, reason: TurnContinuationCancellationReason) {
+    if (id === undefined) return;
+    const entry = checkoutContinuations.get(id);
+    if (!entry || entry.state === 'cancelled') return;
+    entry.state = 'cancelled';
+    entry.reason = reason;
+    for (const listener of checkoutContinuationListeners) {
+      listener(id, 'cancelled', reason);
+    }
+  }
   function recordChange(key: string, args: unknown[]) {
     if (key === 'setPermissionMode') changes.permissionMode = args[0] as StartSessionOptions['permissionMode'];
     if (key === 'setPlanMode') changes.planMode = args[0] as boolean;
@@ -90,10 +130,21 @@ export function withProjectCheckout(
     updates.add(operation);
     return operation.finally(() => updates.delete(operation));
   }
+  const forwardedContinuationHandles = new WeakSet<AgentSessionHandle>();
+  function attachContinuationForwarder(targetHandle: AgentSessionHandle) {
+    if (forwardedContinuationHandles.has(targetHandle)) return;
+    forwardedContinuationHandles.add(targetHandle);
+    targetHandle.onTurnContinuationChange?.((continuationId, state, reason) => {
+      for (const listener of checkoutContinuationListeners) {
+        listener(continuationId, state, reason);
+      }
+    });
+  }
   let closed = false;
   const events = async function* (): AsyncGenerator<AgentEvent> {
     let loopHandle: AgentSessionHandle | null = activeInitial;
     while (loopHandle && !closed) {
+      attachContinuationForwarder(loopHandle);
       if (loopHandle.id && loopHandle.id !== emittedId && lastSource !== undefined) {
         emittedId = loopHandle.id;
         yield { type: 'session_id', data: loopHandle.id, source: lastSource };
@@ -101,27 +152,45 @@ export function withProjectCheckout(
       for await (const event of loopHandle.events()) {
         lastSource = event.source;
         const input = pending;
+        const data = event.data as { isRunning?: boolean } | null;
         if (!input || event.turnScope === 'background' || event.turnContinuationId !== undefined) {
+          if (!input && event.turnScope !== 'background' && event.turnContinuationId === undefined &&
+              event.type === 'status' && data?.isRunning === false && loopHandle !== current) {
+            const retiredId = retiredContinuationByHandle.get(loopHandle);
+            if (retiredId !== undefined) {
+              yield { ...event, turnContinuationId: retiredId };
+              continue;
+            }
+          }
           yield event;
           continue;
         }
         if (isTerminalAgentErrorEvent(event)) {
+          clearPendingContinuation();
           pending = undefined;
           query.requested = false;
         }
-        const data = event.data as { isRunning?: boolean } | null;
-        if (query.requested && event.type === 'status' && data?.isRunning === false) continue;
+        if (query.requested && event.type === 'status' && data?.isRunning === false) {
+          yield { ...event, turnContinuationId: ensurePendingContinuationId() };
+          continue;
+        }
         if (event.type !== 'done') {
           yield event;
           continue;
         }
         if (!query.requested || closed || input.abort.signal.aborted || input.opts?.signal?.aborted ||
             checkoutCancelled(data)) {
+          clearPendingContinuation();
           pending = undefined;
           query.requested = false;
           yield event;
           continue;
         }
+        const continuationId = ensurePendingContinuationId();
+        pendingContinuationId = undefined;
+        activePromotionContinuationId = continuationId;
+        retiredContinuationByHandle.set(loopHandle, continuationId);
+        yield { ...event, turnContinuationId: continuationId };
         switching = true;
         const abort = () => input.abort.abort();
         const signal = input.abort.signal;
@@ -173,6 +242,8 @@ export function withProjectCheckout(
             [AUTO_REVIEW_SOURCE_CONTENT]: input.opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? input.message.content,
           });
         } catch (error) {
+          retiredContinuationByHandle.delete(loopHandle);
+          activePromotionContinuationId = undefined;
           if (next) {
             currentClosed = true;
             await next.close({ reason: 'navigation' }).catch(() => undefined);
@@ -203,12 +274,15 @@ export function withProjectCheckout(
             parkedForRetry = true;
           }
         } finally {
+          clearPendingContinuation();
+          activePromotionContinuationId = undefined;
           pending = undefined;
           switching = false;
           input.opts?.signal?.removeEventListener('abort', abort);
         }
         if (parkedForRetry) break;
         if (!handleClosedForSwitch) continue;
+        attachContinuationForwarder(current);
         yield* current.events();
         return;
       }
@@ -294,6 +368,7 @@ export function withProjectCheckout(
           await target.send(message, opts);
           return;
         }
+        clearPendingContinuation();
         query.requested = false;
         pending = { message, opts, abort: new AbortController() };
         if (opts && !opts[AUTO_REVIEW_SOURCE_CONTENT]) Object.defineProperty(opts, AUTO_REVIEW_SOURCE_CONTENT, { value: message.content });
@@ -315,10 +390,34 @@ export function withProjectCheckout(
         activeReopenAbort?.abort();
         if (reopenMode === null && !currentClosed && (!switching || current !== activeInitial)) await current.abort();
       };
+      if (key === 'isTurnRunning') return () => switching || reopening || (reopenMode === null && !currentClosed && (current.isTurnRunning?.() ?? false));
+      if (key === 'beginTurnContinuationWait') return (continuationId?: number) => {
+        if (continuationId !== undefined) {
+          const entry = checkoutContinuations.get(continuationId);
+          if (entry) return entry.state;
+        }
+        return current.beginTurnContinuationWait?.(continuationId) ?? null;
+      };
+      if (key === 'getTurnContinuationCancellationReason') return (continuationId: number) => {
+        if (checkoutContinuations.has(continuationId)) return checkoutContinuations.get(continuationId)?.reason;
+        return current.getTurnContinuationCancellationReason?.(continuationId);
+      };
+      if (key === 'onTurnContinuationChange') return (
+        listener: (continuationId: number, state: TurnContinuationState, reason?: TurnContinuationCancellationReason) => void,
+      ) => {
+        attachContinuationForwarder(activeInitial);
+        attachContinuationForwarder(current);
+        checkoutContinuationListeners.add(listener);
+        return () => checkoutContinuationListeners.delete(listener);
+      };
       if (key === 'hasPendingHostOperation') return () => switching || reopening || (reopenMode === null && !currentClosed && !!current.hasPendingHostOperation?.());
       if (key === 'close' || (key === 'detach' && current.detach)) return async (...args: Parameters<AgentSessionHandle['close']>) => {
         closed = true;
         reopenMode = null;
+        cancelContinuation(pendingContinuationId, 'user_stop');
+        cancelContinuation(activePromotionContinuationId, 'user_stop');
+        clearPendingContinuation();
+        activePromotionContinuationId = undefined;
         pending?.abort.abort();
         activeReopenAbort?.abort();
         retryWaiter?.(null);

@@ -25,12 +25,14 @@ vi.mock('../../logger', () => ({
 
 const failure = vi.hoisted(() => ({
   onAdd: null as ((args: readonly string[], cwd: string) => void) | null,
+  onRemove: null as ((args: readonly string[], cwd: string) => void) | null,
   onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
 }));
 vi.mock('../gitExec', async (load) => {
   const actual = await load<typeof import('../gitExec')>();
   return { ...actual, gitExec: (...args: Parameters<typeof actual.gitExec>) => {
     if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.(args[0], args[1] ?? '');
+    if (args[0].includes('worktree') && args[0].includes('remove')) failure.onRemove?.(args[0], args[1] ?? '');
     if (args[0][0] === 'update-ref' && args[0][1] === '-d' && args[0][2]?.startsWith('refs/heads/')) {
       failure.onWithdrawBranch?.(args[0], args[1] ?? '');
     }
@@ -260,3 +262,83 @@ it('does not recreate reservation placeholder when created branch moved away fro
   expect(getForRead(id)).toBeNull();
   expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
 }, 30_000);
+
+it('rolls back partial registered checkout directory and restores reservation when git worktree add fails mid-checkout', async () => {
+  const { id, repo, meta, head, snapshot } = await reserve();
+  let seeded = false;
+  failure.onAdd = (_args, repoDir) => {
+    if (seeded) return;
+    seeded = true;
+    git(repoDir, 'worktree', 'add', '--no-checkout', '-b', meta.branch, meta.path, head);
+    fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'partial-checkout');
+    throw new Error('simulated mid-checkout failure');
+  };
+  try {
+    const direct = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(direct.ok).toBe(false);
+  } finally {
+    failure.onAdd = null;
+  }
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+  expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+  await checkReservation(meta);
+  expect(getForRead(id)?.activatingBranch).toBeUndefined();
+  await snapshot.activate(new AbortController().signal);
+  expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+  expect(getForRead(id)?.pendingCommit).toBeUndefined();
+}, 30_000);
+
+it.each(['restore-and-retry', 'remove'] as const)(
+  'handles a partial registered worktree left with activatingBranch during %s',
+  async (mode) => {
+    const { id, repo, meta, head } = await reserve();
+    let seeded = false;
+    failure.onAdd = (_args, repoDir) => {
+      if (seeded) return;
+      seeded = true;
+      git(repoDir, 'worktree', 'add', '--no-checkout', '-b', meta.branch, meta.path, head);
+      fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'partial-checkout');
+      throw new Error('simulated mid-checkout failure');
+    };
+    failure.onRemove = () => {
+      throw new Error('simulated transient worktree remove failure');
+    };
+    try {
+      const direct = await createWorktree({
+        sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+        recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+      }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+      expect(direct.ok).toBe(false);
+      expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+      expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(meta.name);
+      expect(await fs.stat(meta.path)).toBeTruthy();
+    } finally {
+      failure.onAdd = null;
+      failure.onRemove = null;
+    }
+    if (mode === 'restore-and-retry') {
+      await restoreReservation(meta, guard);
+      await checkReservation(meta);
+      expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+      expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+      expect(getForRead(id)?.activatingBranch).toBeUndefined();
+      const promoted = await createWorktree({
+        sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+        recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+      }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+      expect(promoted).toMatchObject({ ok: true, meta: { ownerStamp: { dataOwnerId: owner } } });
+      expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    } else {
+      await removeWorktreeForSession(id, { canRemove: async () => true });
+      expect(getForRead(id)).toBeNull();
+      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+      expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+      expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+    }
+  },
+  30_000,
+);
