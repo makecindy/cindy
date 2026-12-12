@@ -2217,6 +2217,92 @@ describe('composerDraftSyncBridge', () => {
     }
   });
 
+  describe('pending local spill snapshots', () => {
+    const sessionKey = 'pending-spill';
+    const firstUrl = 'cindy-media://blobs/' + '1'.repeat(64) + '.png';
+    const secondUrl = 'cindy-media://blobs/' + '2'.repeat(64) + '.png';
+    const first = { id: 'first', name: 'first.png', ext: '.png', mimeType: 'image/png', category: 'image' as const,
+      size: 9 * 1024 * 1024, stagedPath: '/staged/first.png', addedAt: 1000 };
+    const second = { ...first, id: 'second', name: 'second.png', stagedPath: '/staged/second.png', mediaUrl: secondUrl };
+    const text = plainTextToComposerDocument('caption');
+    type HostImage = typeof first & { mediaUrl?: string };
+    const push = (revision: number, attachments: HostImage[], op: 'addAttachment' | 'removeAttachment' = 'addAttachment') =>
+      localPushCb?.({ sessionKey, op, revision, updatedAt: 1000, draft: { sessionKey, revision, text: 'caption', updatedAt: 1000, attachments } });
+
+    async function spillFirst() {
+      Object.assign(window.electronAPI!, { cacheImageFromBuffer: async () => ({ url: firstUrl }) });
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      push(2, [second]);
+      saveDraft(sessionKey, { text, attachments: [{ ...first, path: first.stagedPath, base64: 'YWFh'.repeat(3 * 1024 * 1024) }, ...getDraft(sessionKey)!.attachments] });
+      await vi.waitFor(() => expect(getDraft(sessionKey)?.attachments[0]?.url).toBe(firstUrl));
+    }
+
+    function expectImageUrls(urls: string[]) {
+      const restored = getDraft(sessionKey)!.attachments;
+      expect(restored.map((file) => file.url)).toEqual(urls);
+      const refs = urls.map((url) => expect.objectContaining({ url }));
+      expect(buildUserMessageAttachmentPayload(restored)).toMatchObject({ imageAttachments: refs, persistImageRefs: refs });
+    }
+
+    afterEach(() => {
+      clearDraft(sessionKey);
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+    });
+
+    it('keeps an unconfirmed spill when a late path acknowledgment precedes removal of its confirmed neighbor', async () => {
+      let finishPath!: () => void;
+      let finishUrl!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.id === first.id) {
+          await new Promise<void>((resolve) => {
+            if (mutation.attachment.mediaUrl) finishUrl = resolve;
+            else finishPath = resolve;
+          });
+        }
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      await vi.waitFor(() => expect(finishUrl).toBeTypeOf('function'));
+      try {
+        push(4, [second]);
+        expectImageUrls([firstUrl, secondUrl]);
+        finishPath();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        push(5, [], 'removeAttachment');
+        expectImageUrls([firstUrl]);
+      } finally { finishUrl(); }
+    });
+
+    it('retains preview and send URLs across a same-ID staged-path echo and an applied but path-only acknowledgment', async () => {
+      localMutate.mockResolvedValue({ applied: true, revision: 3, draft: null, attachment: first });
+      await spillFirst();
+      push(4, [first, second]);
+      expectImageUrls([firstUrl, secondUrl]);
+      push(5, [second], 'removeAttachment');
+      expectImageUrls([secondUrl]);
+    });
+
+    it('restores and sends an omitted pending image before its confirmed neighbor without resurrecting a removal', async () => {
+      let finish!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.attachment.mediaUrl === firstUrl) await new Promise<void>((resolve) => { finish = resolve; });
+        return { applied: true, revision: 3, draft: null };
+      });
+      await spillFirst();
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      try {
+        push(4, [second]);
+        expectImageUrls([firstUrl, secondUrl]);
+        saveDraft(sessionKey, { text, attachments: getDraft(sessionKey)!.attachments.filter((file) => file.id !== first.id) });
+        push(5, [second, { ...first, mediaUrl: firstUrl }]);
+        expectImageUrls([secondUrl]);
+      } finally { finish(); }
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'removeAttachment', attachmentId: first.id })));
+    });
+  });
+
   it('compensates with removeAttachment and suppresses resurrection when an attachment is removed while its addAttachment is in flight', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();

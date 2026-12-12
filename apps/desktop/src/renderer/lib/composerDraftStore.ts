@@ -294,8 +294,11 @@ export function mergeIncomingAttachments(
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
     const prev = existingById.get(item.id);
-    if (!targetDeviceId && prev?.url && prev.url === item.url) unconfirmedSpills.delete(prev);
     if (!prev || prev.category !== 'image' || item.category !== 'image') return item;
+    if (!targetDeviceId && unconfirmedSpills.has(prev)) {
+      if (!item.url) return prev;
+      unconfirmedSpills.delete(prev);
+    }
     const keepLocalInlineImage = !targetDeviceId && !prev.remoteTargetDeviceId && !item.remoteTargetDeviceId
       && prev.base64 && !prev.url && !item.base64 && !item.url
       && item.path && prev.path === item.path
@@ -329,15 +332,33 @@ export function mergeIncomingAttachments(
     return merged;
   });
   const incomingIds = new Set(incoming.map((item) => item.id));
-  const localOnly = existing.filter((item) => {
-    if (incomingIds.has(item.id)) return false;
-    if (!targetDeviceId && unconfirmedSpills.has(item)) return true;
-    if (targetDeviceId && item.remoteTargetDeviceId === targetDeviceId) return false;
-    if (!targetDeviceId && item.url?.startsWith('cindy-media://blobs/')) return false;
-    if (!targetDeviceId && item.path && !item.path.startsWith('clipboard://')) return false;
-    return true;
-  });
-  return [...mergedIncoming, ...localOnly];
+  const beforeIncoming = new Map<string, AttachedFile[]>();
+  const localOnly: AttachedFile[] = [];
+  let nextIncoming: string | undefined;
+  for (let index = existing.length - 1; index >= 0; index--) {
+    const item = existing[index]!;
+    if (incomingIds.has(item.id)) {
+      nextIncoming = item.id;
+      continue;
+    }
+    if (!targetDeviceId && unconfirmedSpills.has(item)) {
+      if (nextIncoming !== undefined) {
+        const group = beforeIncoming.get(nextIncoming) ?? [];
+        group.push(item);
+        beforeIncoming.set(nextIncoming, group);
+        continue;
+      }
+    } else {
+      if (targetDeviceId && item.remoteTargetDeviceId === targetDeviceId) continue;
+      if (!targetDeviceId && item.url?.startsWith('cindy-media://blobs/')) continue;
+      if (!targetDeviceId && item.path && !item.path.startsWith('clipboard://')) continue;
+    }
+    localOnly.push(item);
+  }
+  const ordered = beforeIncoming.size
+    ? mergedIncoming.flatMap((item) => [...(beforeIncoming.get(item.id)?.reverse() ?? []), item])
+    : mergedIncoming;
+  return [...ordered, ...localOnly.reverse()];
 }
 
 const syncBridge = createComposerDraftSyncBridge({
