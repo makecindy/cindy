@@ -2799,7 +2799,6 @@ async function pasteTextToLinuxHyprlandTarget(
     (
       result.detail === 'hyprland_target_changed' ||
       result.detail === 'no_focused_window' ||
-      // 原剪贴板存不下来：不能再退回到写剪贴板的路径，否则同样会覆盖用户原内容。
       result.detail === CLIPBOARD_SNAPSHOT_UNSUPPORTED_DETAIL
     )
   ) {

@@ -3114,7 +3114,6 @@ describe('voice input global shortcut registration', () => {
         expect(mocks.hyprlandPasteVerified).not.toHaveBeenCalled();
         expect(unconfirmedResult).toMatchObject({ ok: false, errorCode: 'clipboardUnconfirmed' });
 
-        // 原剪贴板是文件等存不下来的格式：不写剪贴板、不退回复制路径，保留文字供手动复制。
         mocks.hyprlandPasteVerified.mockReset();
         mocks.waylandClipboardWriteAndVerify.mockReset();
         mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
@@ -3153,7 +3152,6 @@ describe('voice input global shortcut registration', () => {
         mocks.waylandCopiedHint.mockClear();
         const fallbackResult = await pasteHandler?.({}, { text: '降级到剪贴板' });
         expect(fallbackResult).toEqual({ ok: true });
-        // 自动输入没成功、退回复制时浮窗会收起，要靠系统通知告诉用户按 Ctrl+V。
         expect(mocks.waylandCopiedHint).toHaveBeenCalledTimes(1);
 
         mocks.hyprlandPasteVerified.mockReset();
