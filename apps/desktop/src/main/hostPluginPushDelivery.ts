@@ -36,6 +36,7 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
 }): number {
   const scopedRecentWorkdirs = input.channel === 'local-db:recent-workdirs:changed' && input.ownerStamp !== undefined;
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
+    || input.channel === 'maker:bot-group:outbox-changed'
     || input.channel === 'maker:bot-profile:changed' || scopedRecentWorkdirs)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';

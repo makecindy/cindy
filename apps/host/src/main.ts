@@ -5803,6 +5803,7 @@ const stop = () => {
       commitVolatileAppSession('signed-out', null, true);
       releaseOwnerBoundary();
       hostModelGroups.dispose();
+      hostBotGroupOutbox.dispose();
       workdirProbeHostClient.dispose();
       runtimeLease?.release();
     },

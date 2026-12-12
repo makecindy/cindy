@@ -86,6 +86,62 @@ it('Host policy preserves parent-format legacy rows byte-for-byte and only resub
   expect((await command(storage, sender, { action: 'snapshot' })).entries.find(row => row.input.clientId === 'legacy-sending')).toMatchObject({ status: 'sent' });
 });
 
+it('drops a rejected confirmed settlement in recoverConfirmed instead of projecting sent forever', async () => {
+  const storage = make(undefined, 'preserve');
+  const sender = windowSender().sender;
+  const row = draft('rejected-confirm');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+  let allowConfirm = false;
+  await storage.send(sender, row.input as unknown as BotGroupSendInput, execution, {
+    send: async (_saved, authority) => {
+      authority.acknowledge('msg-stale', () => {
+        if (!allowConfirm) throw new Error('DEFERRED');
+        return false;
+      });
+      boundary = true;
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  });
+  boundary = false;
+  allowConfirm = true;
+  await storage.recoverReceipts();
+  const after = (await command(storage, sender, { action: 'snapshot' })).entries.find(r => r.input.clientId === 'rejected-confirm');
+  expect(after).toMatchObject({ status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' });
+  const retried = await command(storage, sender, { action: 'retry', groupId: 'room', clientId: 'rejected-confirm', entryRevision: after!.entryRevision! });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  expect(retried.entry?.deliveryPending).toBeUndefined();
+});
+
+it('reports an unknown send result and requires manual retry after an embedded handoff', async () => {
+  const storage = make(undefined, 'preserve');
+  const { sender } = windowSender();
+  const row = draft('rejected-before-reply');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+
+  await expect(storage.send(sender, row.input, execution, {
+    send: async (_saved, authority) => {
+      authority.acknowledge('msg-stale', () => false);
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  })).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+  const snapshot = await command(storage, sender, { action: 'snapshot' });
+  const unconfirmed = { status: 'failed', retryable: true, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' };
+  expect(snapshot.entries).toMatchObject([unconfirmed]);
+
+  const embedded = make();
+  const { sender: window } = windowSender();
+  expect((await command(embedded, window, { action: 'snapshot' })).entries).toMatchObject([unconfirmed]);
+  await expect(claim(embedded, window, row)).rejects.toThrow('OUTBOX_NOT_CLAIMABLE');
+  const later = draft('later-in-same-room');
+  await enqueue(embedded, window, later);
+  await expect(claim(embedded, window, later)).resolves.toMatchObject({ clientId: later.input.clientId });
+  const retried = await command(embedded, window, { action: 'retry', ...row.input, entryRevision: snapshot.entries[0]!.entryRevision });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  await expect(claim(embedded, window, row)).resolves.toMatchObject({ clientId: row.input.clientId });
+});
+
 it('executes the production IPC adapters with actual sender ownership and legacy-send compatibility', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender;
   const ipc = createBotGroupOutboxIpc({ command: storage.command, send: storage.send, service: success,

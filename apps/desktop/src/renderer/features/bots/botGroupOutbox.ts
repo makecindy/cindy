@@ -5,7 +5,7 @@ import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from 
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { isExplicitBotGroupOutboxSubmission } from '../../../shared/botGroupOutboxStorage';
+import { isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry } from '../../../shared/botGroupOutboxStorage';
 import type { BotGroupOutboxStoredEntry, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution } from '../../../shared/botGroupOutboxStorage';
 import type {
   BotGroupAttachment,
@@ -158,7 +158,8 @@ const pauseAuthControls = (epochs: ReadonlyMap<OutboxAuthControl, number>): bool
 const resumeAuthControls = () => { for (const control of authControls) control.resume(); };
 
 const waitingForSend = (entry: BotGroupOutboxEntry) =>
-  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit;
+  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit
+  && !requiresBotGroupOutboxManualRetry(entry);
 
 function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = false): void {
   if (retiredInstances.has(result.instanceId)) return;
@@ -196,9 +197,9 @@ async function coordinate(request: BotGroupOutboxCommandRequest): Promise<BotGro
   return result;
 }
 
-async function refreshCoordinator(): Promise<void> {
+async function refreshCoordinator(force = false): Promise<void> {
   await coordinate({ action: 'snapshot', owner: getDataOwnerGeneration(),
-    ...(coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
+    ...(!force && coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
 }
 
 function persist(entry: BotGroupOutboxEntry): Promise<unknown> {
@@ -464,7 +465,10 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
     createdAt: Date.now(),
     after: group.latestSequence,
   };
-  group.entries = [...group.entries.filter((existing) => existing.input.clientId !== clientId), entry];
+  const previous = group.entries.find(existing => existing.input.clientId === clientId);
+  group.entries = previous && coordinator()
+    ? group.entries.map(row => row === previous ? entry : row)
+    : [...group.entries.filter(row => row !== previous), entry];
   preparing.delete(entryKey(groupId, clientId));
   emit();
   if (coordinator()) {
@@ -477,9 +481,11 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
       if (result.accepted !== true) throw new Error('OUTBOX_ENQUEUE_NOT_ACCEPTED');
     } catch (error) {
       if (isDataOwnerGenerationCurrent(owner)) {
-        group.entries = group.entries.filter(row => row !== entry);
+        group.entries = previous
+          ? group.entries.map(row => (row === entry ? previous : row))
+          : group.entries.filter(row => row !== entry);
         emit();
-        void refreshCoordinator().catch(() => undefined);
+        void refreshCoordinator(true).catch(() => undefined);
       }
       throw error;
     } finally { enqueuing.delete(key); }
@@ -531,7 +537,7 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
   }
   if (coordinator()) {
     preparing.delete(entryKey(groupId, clientId));
-    if ((hostOwnsOutbox || entry.retryAt !== undefined) && entry.entryRevision !== undefined) {
+    if ((hostOwnsOutbox || entry.retryAt !== undefined || requiresBotGroupOutboxManualRetry(entry)) && entry.entryRevision !== undefined) {
       void coordinate({ action: 'retry', owner: getDataOwnerGeneration(), groupId, clientId, entryRevision: entry.entryRevision })
         .then(() => { schedule(groupId, clientId); wakeCoordinator(); }).catch(() => undefined);
       return;
@@ -662,7 +668,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     const current = group.entries.find(row => row.input.clientId === clientId);
     if (current?.entryRevision !== execution.entryRevision || current.editHold) return false;
     if (result.ok) {
-      confirmSent(group, entry, result.messageId);
+      if (!hostOwnsOutbox || current.status !== 'failed') confirmSent(group, entry, result.messageId);
       resumeAuthControls();
     } else if (result.retryAt !== undefined && !isRecoverableOnAuthStateChange(result.errorCode)) {
       resumeAuthControls();
