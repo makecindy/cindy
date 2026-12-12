@@ -1,5 +1,5 @@
 import { runGit, GitRunError } from './gitRunner.js';
-import { parseGitDiff, parseGitDiffs } from './diffParser.js';
+import { findGitPatchStart, parseGitDiff, parseGitDiffs } from './diffParser.js';
 import {
   lstatReviewWorktreePath,
   readReviewWorktreeFile,
@@ -654,12 +654,6 @@ function rawDiffIsBinary(raw: string): boolean {
   return /\nBinary files .+ differ\n?/.test(raw) || /\nGIT binary patch\n/.test(raw);
 }
 
-function findCombinedDiffPatchStart(raw: string): number {
-  const nulBoundary = raw.indexOf('\0diff --git ');
-  if (nulBoundary >= 0) return nulBoundary + 1;
-  return raw.indexOf('diff --git ');
-}
-
 function parseRawDiffHeaderNumstat(raw: string, filePath: string, patchStart: number): ParsedNumstat | null {
   const prefix = patchStart >= 0 ? raw.slice(0, patchStart) : raw;
   const chunks = prefix.split('\0');
@@ -823,7 +817,7 @@ async function readCombinedTrackedSingleDiff(
   }
   try {
     const raw = await readRawDiff(repoRoot, source, file, options, true);
-    const patchStart = findCombinedDiffPatchStart(raw);
+    const patchStart = findGitPatchStart(raw);
     if (!raw.trim() || patchStart < 0) {
       return emptyDiff(source, file, { kind: 'text', size: classificationSize });
     }

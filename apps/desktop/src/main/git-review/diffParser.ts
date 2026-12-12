@@ -209,6 +209,13 @@ function makeFileId(source: FileDiff['source'], path: string, idPrefix?: string)
   return idPrefix ? `${source}:${idPrefix}:${path}` : `${source}:${path}`;
 }
 
+export function findGitPatchStart(raw: string): number {
+  if (raw.startsWith('diff --git ')) return 0;
+  const separator = raw.includes('\0') ? '\0\0' : '\n';
+  const boundary = raw.indexOf(`${separator}diff --git `);
+  return boundary < 0 ? -1 : boundary + separator.length;
+}
+
 export function parseGitDiff(raw: string, opts: {
   unifiedOnly?: boolean;
   source: FileDiff['source'];
@@ -221,7 +228,7 @@ export function parseGitDiff(raw: string, opts: {
   isUntracked?: boolean;
   error?: string | null;
 }): FileDiff {
-  const patchStart = opts.unifiedOnly ? -1 : raw.indexOf('diff --git ');
+  const patchStart = opts.unifiedOnly ? -1 : findGitPatchStart(raw);
   const rawPart = patchStart >= 0 ? raw.slice(0, patchStart) : '';
   const patch = patchStart >= 0 ? raw.slice(patchStart).replace(/\0/g, '') : raw.replace(/\0/g, '');
   const rawMeta = parseRawMeta(rawPart);
@@ -405,7 +412,7 @@ export function parseGitDiffs(raw: string, opts: {
   isUntracked?: boolean;
   error?: string | null;
 }): FileDiff[] {
-  const patchStart = raw.indexOf('diff --git ');
+  const patchStart = findGitPatchStart(raw);
   if (patchStart < 0) return [];
   const rawPart = raw.slice(0, patchStart);
   const rawMetas = parseRawMetas(rawPart);

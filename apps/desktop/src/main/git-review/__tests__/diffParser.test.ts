@@ -138,6 +138,32 @@ describe('git-review diffParser', () => {
     expect(diffs[1].index).toEqual({ oldOid: '3333333', newOid: '4444444' });
   });
 
+  it('keeps patch markers inside NUL-delimited paths out of single and bulk patches', () => {
+    const firstPath = 'a\ndiff --git example.txt';
+    const firstMeta = ':100644 100644 1111111 2222222 M\0' + firstPath + '\0';
+    const secondMeta = ':100644 100644 3333333 4444444 M\0diff --git next.txt\0';
+    const firstPatch =
+      'diff --git "a/a\\ndiff --git example.txt" "b/a\\ndiff --git example.txt"\n' +
+      'index 1111111..2222222 100644\n--- "a/a\\ndiff --git example.txt"\n+++ "b/a\\ndiff --git example.txt"\n@@ -1 +1 @@\n-old\n+new\n';
+    const secondPatch =
+      'diff --git a/diff --git next.txt b/diff --git next.txt\n' +
+      'index 3333333..4444444 100644\n--- a/diff --git next.txt\n+++ b/diff --git next.txt\n@@ -1 +1 @@\n-left\n+right\n';
+    const single = parseGitDiff(firstMeta + '\0' + firstPatch, { source: 'unstaged' });
+    const bulk = parseGitDiffs(firstMeta + secondMeta + '\0' + firstPatch + secondPatch, { source: 'unstaged' });
+
+    expect(single).toMatchObject({ path: firstPath, status: 'modified', rawPatch: firstPatch });
+    expect(bulk).toHaveLength(2);
+    expect(bulk[0]).toEqual(single);
+    expect(bulk[1]).toMatchObject({ path: 'diff --git next.txt', status: 'modified', rawPatch: secondPatch });
+  });
+
+  it('recognizes the actual header line after a text preamble containing a patch marker', () => {
+    const patch = 'diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-before\n+after\n';
+    const diff = parseGitDiff('Subject: explain diff --git output\n\n' + patch, { source: 'commit' });
+
+    expect(diff.rawPatch).toBe(patch);
+  });
+
   it('matches bulk raw metadata by order when an unquoted diff header is ambiguous', () => {
     const diffs = parseGitDiffs(
       ':100644 100644 1111111 2222222 M\0plan b/file.txt\0\0' +

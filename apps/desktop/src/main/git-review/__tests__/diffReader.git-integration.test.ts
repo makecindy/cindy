@@ -774,15 +774,16 @@ describe('git-review diffReader', () => {
   });
 
   it('rejects over-line-limit and over-line-byte combined single-file diffs before invoking parseGitDiff', async () => {
+    const manyLinesPath = 'diff --git staged-many.txt';
     const manyShortLines = 'x\n'.repeat(16_000);
-    await fs.writeFile(path.join(repoPath, 'staged-many.txt'), 'initial\n');
+    await fs.writeFile(path.join(repoPath, manyLinesPath), 'initial\n');
     await fs.writeFile(path.join(repoPath, 'deleted-many.txt'), manyShortLines);
     await fs.writeFile(path.join(repoPath, 'long-line.txt'), 'short\n');
     await runGit(['add', '-A'], { cwd: repoPath });
     await runGit(['commit', '--no-gpg-sign', '-m', 'many short lines fixtures'], { cwd: repoPath });
 
-    await fs.writeFile(path.join(repoPath, 'staged-many.txt'), manyShortLines);
-    await runGit(['add', 'staged-many.txt'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, manyLinesPath), manyShortLines);
+    await runGit(['add', manyLinesPath], { cwd: repoPath });
     await fs.rm(path.join(repoPath, 'deleted-many.txt'));
     await fs.writeFile(path.join(repoPath, 'long-line.txt'), `${'a'.repeat(1_100_000)}\n`);
     await runGit(['add', 'long-line.txt'], { cwd: repoPath });
@@ -796,14 +797,14 @@ describe('git-review diffReader', () => {
       (_cwd, args) => stagedDispatched.push([...args]),
       () => readReviewFileDiff('s1', {
         source: 'staged',
-        path: 'staged-many.txt',
+        path: manyLinesPath,
         oldPath: null,
         commitOid: null,
         branchBaseRef: null,
       }, deps),
     );
     expect(stagedMany.diff).toMatchObject({
-      path: 'staged-many.txt',
+      path: manyLinesPath,
       kind: 'too-large',
       isTooLarge: true,
     });
