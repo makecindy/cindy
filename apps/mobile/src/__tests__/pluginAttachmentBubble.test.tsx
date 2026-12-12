@@ -213,6 +213,20 @@ it('keeps dispatch request text separate from a compact, interactive Worker sent
   }
 });
 
+it('renders configured provider names on a same-model switch beside a legacy model-only card', () => {
+  const items = buildMobileMessageRenderItems([
+    msg('old', 'assistant', '', { agentMeta: { modelChange: { modelOnly: true, fromModel: 'previous-model', toModel: 'shared-luna' } } }),
+    msg('switch', 'assistant', '', { agentMeta: { modelChange: {
+      modelOnly: true, fromModel: 'shared-luna', toModel: 'shared-luna', fromProviderId: 'prova', toProviderId: 'provb',
+    } } }),
+  ]);
+  const html = renderToStaticMarkup(<MessageRenderer items={items} modelProviders={[
+    { id: 'provb', name: 'provB' }, { id: 'prova', name: 'provA' },
+  ]} />);
+  expect(html).toContain('provA · shared-luna → provB · shared-luna');
+  expect(html).toContain('previous-model → shared-luna');
+});
+
 it.each([false, true])('renders discovered action results once (child already anchored=%s)', anchored => {
   cardHarness.read.mockImplementation((...args: unknown[]) => args[2] === 'card-root'
     ? { blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'Parent card' }], spawnCallIds: ['card-root::sp1'] }

@@ -26,6 +26,16 @@ it('shows a model-only boundary without inventing a Harness change', () => {
   expect(screen.queryByText(/Claude Code/)).toBeNull();
 });
 
+it('resolves each side of a same-model switch again when the provider directory changes', () => {
+  const data = { fromProviderId: 'prova', toProviderId: 'provb', fromModel: 'shared-luna', toModel: 'shared-luna', modelOnly: true };
+  const a = { id: 'prova', name: 'provA' };
+  const b = { id: 'provb', name: 'provB' };
+  const { rerender } = render(<SystemCard cardType="agent-switch" providers={[b, a]} data={data} />);
+  expect(screen.getByRole('separator').getAttribute('aria-label')).toBe('provA · shared-luna → provB · shared-luna');
+  rerender(<SystemCard cardType="agent-switch" providers={[{ ...a, removed: true }]} data={data} />);
+  expect(screen.getByText('prova · shared-luna → provb · shared-luna')).toBeTruthy();
+});
+
 it('says why the task moved when the user switched accounts to use quota first', async () => {
   await i18n.changeLanguage('zh-CN');
   render(<SystemCard cardType="agent-switch" data={{

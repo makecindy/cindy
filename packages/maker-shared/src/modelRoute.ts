@@ -102,10 +102,18 @@ export interface TurnModelChange {
   modelOnly: true;
 }
 
-export function formatTurnModelChange(data: Record<string, unknown>): string {
+export interface TurnModelProvider {
+  id: string;
+  name?: string | null;
+  removed?: boolean;
+}
+
+export function formatTurnModelChange(data: Record<string, unknown>, providers?: readonly TurnModelProvider[]): string {
   function label(provider: unknown, model: unknown): string {
-    const name = typeof model === 'string' ? model : '';
-    return typeof provider === 'string' && provider ? `${provider} · ${name}` : name;
+    const modelName = typeof model === 'string' ? model : '';
+    if (typeof provider !== 'string' || !provider) return modelName;
+    const source = providers?.find(entry => entry.id === provider && !entry.removed);
+    return `${source?.name?.trim() || provider} · ${modelName}`;
   }
   return `${label(data.fromProviderId, data.fromModel)} → ${label(data.toProviderId, data.toModel)}`;
 }
