@@ -1,0 +1,36 @@
+# 多任务开发时的 Git、并发和内存排查
+
+## 工作树迟迟没有建好
+
+先区分排队、Git 对象读取和检出文件三个阶段。对象读取的加速不能直接换算为整个工作树的创建时间。比较两次检出时要固定提交、检出方式和目标磁盘，分开记录首次与重复运行。
+
+- 同一调用范围的相同分支状态请求可以共用正在进行的查询。关联工作树的改动数量仅在列表预览中复用 1 秒。连续超时后，预览探测会暂停 5 到 80 秒。缺失的计数表示未知。切换分支前仍重新验证状态。
+- 完整检出成功后，符合条件的仓库可以在后台刷新已有的 Git 多包索引。同一进程对同一仓库最多每 15 分钟检查一次。仅当索引文件数量比索引头中记录的包数至少多 128 时才考虑重建。遇到维护锁、位图、增量索引或显式禁用时跳过。操作不回收对象，也不改仓库配置。
+- 在桌面包目录运行 `pnpm db:validate` 验证历史迁移。每份基线用 `git ls-tree -rz` 列出对象，再用 `git cat-file --batch` 批量读取。核对输出中的冻结文件数量和摘要校验结果。
+
+## 多个任务同时测试和编译
+
+同一用户、同一临时目录下，接入调度的本机 Vitest、TS7、桌面打包、Host 构建和重型 Git 操作共享并发额度。上限取可用逻辑核数减一、每 2 GiB 内存一个额度和 14 三者的最小值，至少为一。高负载或低可用内存时，新申请按减半后的上限分配。额度大于一时为前台 Git 保留一个。已有任务继续执行，等待中的任务可在获得部分额度后启动。
+
+额度约束参与调度的入口。它不能代表操作系统的进程总数，也不限制未接入的外部命令。CI 沿用独立的并发配置。本机显式指定的编译器并发设置仍生效。
+
+在 `apps/desktop` 连续运行两次 `pnpm typecheck`。同一工作树同一分片只允许一个写入者。第二次未变的分片会报告复用结果。修改被检查的文件后，编译器重新判断受影响的项目。可执行以下测试验证缓存失效、取消等待和异常退出后的回收。
+
+```sh
+node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vitest-local-workers.test.mjs
+```
+
+## 哪部分内存还在增长
+
+在相同操作前后比较 `memory-usage` 日志。桌面开发模式每 30 秒采样，正式桌面和 Host 每 10 分钟采样。先看 `trackedWorkers` 和 `sampledWorkers`。工作线程已退出、不支持取样或在一秒内没有响应时，样本可能不完整。缺项不能按零计算。
+
+| 字段 | 含义 |
+| --- | --- |
+| `main.rss`、`main.heapUsed`、`main.external`、`main.arrayBuffers` | 进程常驻集、主线程已用堆、外部内存和其中的二进制缓冲，单位 MiB |
+| `processPrivateKiB`、`processSharedKiB` | Electron 可提供时记录进程私有与共享内存 |
+| `db`、`libraryDb`、`cliProxy`、`speaker` 前缀 | 按工作线程用途汇总。比较 `HeapUsedBytes`、`HeapPhysicalBytes`、`ExternalBytes` 和 `V8MallocBytes` 的变化 |
+| `dbRpcInFlight`、`dbRpcQueued` | 采样时正在处理和排队的数据库请求数 |
+| `dbRpcWindowReplies`、`dbRpcWindowQueryRows`、`dbRpcWindowTransferredBytes` | 上次采样以来的回复数、查询结果行数和显式移交给工作线程的缓冲区字节数。未估算结构化克隆大小 |
+| `remoteMediaPayloadBytes`、`remoteMediaBackingBytes` | 本地缓存有效载荷与按底层缓冲区去重后的容量。多个视图可以共享同一缓冲区 |
+
+RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。

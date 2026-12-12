@@ -478,7 +478,7 @@ import { createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
-import { clearLocalEntries } from './device-link/remoteMediaCacheStore';
+import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
   collectDatabaseSizeWarningStatus,
   type DatabaseSizeWarningStatus,
@@ -11173,8 +11173,13 @@ app.on('ready', async () => {
   });
   const stopMemoryLog = startMemoryLog({
     getMetrics: () => app.getAppMetrics(),
+    getProcessMemoryInfo: () => process.getProcessMemoryInfo(),
     memoryUsage: () => process.memoryUsage(),
-    counters: () => ({ mcpBridgeSessions: countLiveBridgeMcpSessions(), ...eventLoopDelay.counters() }),
+    counters: () => ({
+      mcpBridgeSessions: countLiveBridgeMcpSessions(),
+      ...remoteMediaMemoryCounters(),
+      ...eventLoopDelay.counters(),
+    }),
     log: createLogger('memory-usage'),
     intervalMs: app.isPackaged ? 10 * 60_000 : 30_000,
   });

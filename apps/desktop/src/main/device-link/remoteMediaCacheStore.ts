@@ -33,6 +33,23 @@ function keyOf(deviceId: string, origUrl: string): string {
   return createHash('sha256').update(`${activeOwnerScopeKey()}\0${deviceId}\0${origUrl}`).digest('hex');
 }
 
+export function remoteMediaMemoryCounters() {
+  const buffers = new Set<ArrayBufferLike>();
+  let remoteMediaPayloadBytes = 0;
+  let remoteMediaBackingBytes = 0;
+  let remoteMediaLocalEntries = 0;
+  for (const entry of entries.values()) {
+    if (entry.kind !== 'local') continue;
+    remoteMediaLocalEntries++;
+    remoteMediaPayloadBytes += entry.bytes.byteLength;
+    const backing = entry.bytes.buffer;
+    if (buffers.has(backing)) continue;
+    buffers.add(backing);
+    remoteMediaBackingBytes += backing.byteLength;
+  }
+  return { remoteMediaLocalEntries, remoteMediaPayloadBytes, remoteMediaBackingBytes };
+}
+
 export function clearLocalEntries(): void {
   for (const [key, entry] of entries) if (entry.kind === 'local') entries.delete(key);
 }

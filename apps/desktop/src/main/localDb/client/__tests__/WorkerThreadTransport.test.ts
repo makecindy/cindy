@@ -11,6 +11,7 @@ import {
   type VecStatusEvent,
 } from '../DbTransport.js';
 import { runAsBackgroundDbRpc } from '../rpcAdmission.js';
+import { sampleWorkerMemory } from '../../../process-monitor/worker-memory.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 
 describe('WorkerThreadTransport', () => {
@@ -85,6 +86,31 @@ describe('WorkerThreadTransport', () => {
       await transport.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('samples live worker and RPC pressure without extra database calls or retaining reply contents', async () => {
+    const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
+    try {
+      const buffer = new ArrayBuffer(12);
+      const reads = Promise.all([
+        transport.send('echoTransfer', { buffer }, [buffer]),
+        transport.send('query', { sql: "SELECT 'sensitive' UNION ALL SELECT 'private'" }),
+      ]);
+      const first = sampleWorkerMemory();
+      await reads;
+      const before = await first;
+      expect(before).toMatchObject({ dbWorkers: 1, dbRpcInFlight: 1, dbRpcQueued: 1, dbRpcWindowTransferredBytes: 12 });
+      const after = await sampleWorkerMemory();
+      expect(after).toMatchObject({
+        dbWorkers: 1, dbRpcInFlight: 0, dbRpcQueued: 0, dbRpcWindowReplies: 2,
+        dbRpcWindowQueryRows: 2, dbRpcWindowTransferredBytes: 0,
+      });
+      expect(JSON.stringify(after)).not.toContain('sensitive');
+      expect(await sampleWorkerMemory()).toMatchObject({ dbRpcWindowQueryRows: 0, dbRpcWindowReplies: 0 });
+    } finally {
+      await transport.close();
+    }
+    expect((await sampleWorkerMemory()).trackedWorkers).toBe(0);
   });
 
   it('round-trips RPC messages', async () => {

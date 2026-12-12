@@ -1,5 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { acquireLocalWorkBudget } from '../../../../../scripts/shared/local-work-budget.mjs';
+import { isLowPriorityGitScope } from './gitPriority.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('worktree-concurrency');
 
 export const MULTIBOX_MAX_CONCURRENCY = 2;
 
@@ -212,11 +217,26 @@ async function withHeavyQueue<T>(
     throw createAbortError(signal.reason);
   }
 
+  let lease: Awaited<ReturnType<typeof acquireLocalWorkBudget>> | undefined;
   try {
+    try {
+      lease = await acquireLocalWorkBudget({
+        label: 'git',
+        requested: 2,
+        interactive: !isLowPriorityGitScope(),
+        signal,
+        onWait: canAcquire ? options?.onQueueWaitStart : undefined,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw createAbortError(signal.reason);
+      log.warn('Shared local work budget unavailable, retaining Git queue limit', { code: (error as NodeJS.ErrnoException)?.code });
+    }
+    if (signal?.aborted) throw createAbortError(signal.reason);
     options?.onQueueAcquired?.();
     return await fn();
   } finally {
     release();
+    await lease?.release().catch(() => log.warn('Could not release shared Git work budget'));
   }
 }
 

@@ -1103,6 +1103,12 @@ export async function runPlannedTests({
 			const testEnv = createChildTestEnv(undefined, env, {
 				vitestMaxWorkers: workerCap,
 			});
+			if (pnpmArgs[2] === "exec" && pnpmArgs[3] === "vitest" && !isVitestCiEnvironment(testEnv)
+				&& !pnpmArgs.some(arg => arg === "-c" || arg === "--config" || arg.startsWith("--config="))
+				&& fs.existsSync(path.join(root, "scripts/shared/vitest-work-budget.mjs"))
+				&& !fs.readdirSync(cwd).some(file => /^(?:vitest|vite)\.config\.[cm]?[jt]s$/.test(file))) {
+				pnpmArgs.push("--config", path.join(root, "scripts/shared/vitest-work-budget.mjs"));
+			}
 			const invocation = resolveTestInvocation(pnpmArgs, { env: testEnv });
 			const commandResult = await runCommandImpl(
 				invocation.command,

@@ -10,6 +10,7 @@ vi.mock('../../logger', () => ({
 
 import {
   lookup,
+  remoteMediaMemoryCounters,
   recordLocal,
   recordStream,
   retainStream,
@@ -35,6 +36,19 @@ describe('lookup / record', () => {
     expect(lookup(D, 'xdt-image://s/a.png')).toBeUndefined();
     owner.key = 'owner:3';
     expect(lookup(D, 'xdt-image://s/a.png')).toBeUndefined();
+  });
+  it('counts cached payload and distinct backing stores without recording URLs or stream lengths', () => {
+    const page = Buffer.alloc(8192);
+    recordLocal(D, 'first', page.subarray(0, 3), 'image/png');
+    recordLocal(D, 'second', page.subarray(3, 5), 'image/png');
+    recordStream(D, 'remote', 'private', 'video/mp4', 9000);
+    expect(remoteMediaMemoryCounters()).toEqual({
+      remoteMediaLocalEntries: 2, remoteMediaPayloadBytes: 5, remoteMediaBackingBytes: 8192,
+    });
+    sweepIdleLocalEntries(Date.now() + __testing.STREAM_TTL_MS + 1);
+    expect(remoteMediaMemoryCounters()).toEqual({
+      remoteMediaLocalEntries: 0, remoteMediaPayloadBytes: 0, remoteMediaBackingBytes: 0,
+    });
   });
   it('recordLocal 后 lookup 命中(同 key),不同 origUrl 不串', () => {
     recordLocal(D, 'xdt-image://s/a.png', Buffer.from([1, 2, 3]), 'image/png');

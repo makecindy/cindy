@@ -66,6 +66,25 @@ function createFixture() {
   };
 }
 
+test('reads frozen objects by byte count including repeated blobs, UTF-8 names, CRLF and empty content', () => {
+  const fixture = createFixture();
+  try {
+    const dir = path.join(fixture.repo, 'apps', 'desktop', 'drizzle');
+    const files = ['0001_三.sql', '0002_space name.sql', '0003_empty.sql', '0004_tail.sql'];
+    const contents = ["SELECT '甲';\r\n", "SELECT '甲';\r\n", '', 'SELECT 2;'];
+    files.forEach((name, i) => fs.writeFileSync(path.join(dir, name), contents[i]));
+    git(fixture.repo, 'add', '.');
+    git(fixture.repo, 'commit', '-m', 'more migrations');
+    fs.writeFileSync(path.join(dir, files[0]), "SELECT '甲';\n");
+    fs.writeFileSync(path.join(dir, files[3]), 'SELECT 3;');
+    const result = findFrozenMigrationChanges(fixture.repo, 'HEAD');
+    assert.equal(result.migrationCount, 5);
+    assert.deepEqual(result.violations, [{ path: 'apps/desktop/drizzle/0004_tail.sql', kind: 'modified' }]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('fixed baseline allows new migrations while migrated SQL stays unchanged', () => {
   const fixture = createFixture();
   try {

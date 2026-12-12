@@ -26,6 +26,7 @@ import {
   safeDirectorySpellings,
   withWorktreeGitAdmission,
 } from './gitExec';
+import { refreshWorktreePackIndex } from './worktreePackIndexCore';
 import { gitPathOutput } from './gitPathOutput';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
@@ -1086,6 +1087,7 @@ export async function copyClaudeSiviDirs(
   worktreePath: string,
   options: CopyClaudeSiviDirsOptions = {},
 ): Promise<void> {
+  if (!(await pathExists(path.join(baseRepo, '.claude'))) && !(await pathExists(path.join(baseRepo, '.sivi')))) return;
   const tracked = await listProtectedClaudeSiviPaths(baseRepo, worktreePath);
   await copyDirIfExists(path.join(baseRepo, '.claude'), path.join(worktreePath, '.claude'), {
     excludeTopLevelDirs: CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS,
@@ -1410,20 +1412,19 @@ async function createWorktreeInner(
       }
     }
 
-    const { branches } = await timed('list branches', () => listBranches(baseRepo));
-    if (!branches.includes(sourceBranch)) {
-      try {
-        await gitExec(['rev-parse', '--verify', `${sourceBranch}^{commit}`], baseRepo);
-      } catch {
-        return {
-          ok: false,
-          error: {
-            kind: 'unknown',
-            message: `源分支 "${sourceBranch}" 不存在`,
-            hint: '请刷新分支列表或选择其他源分支',
-          },
-        };
-      }
+    try {
+      await timed('verify source', () =>
+        gitExec(['rev-parse', '--verify', '--end-of-options', `${sourceBranch}^{commit}`], baseRepo, { signal }));
+    } catch {
+      throwIfCreateAborted(signal);
+      return {
+        ok: false,
+        error: {
+          kind: 'unknown',
+          message: `源分支 "${sourceBranch}" 不存在`,
+          hint: '请刷新分支列表或选择其他源分支',
+        },
+      };
     }
 
     if (options?.refreshDefaultSource) {
@@ -1779,6 +1780,15 @@ async function createWorktreeInner(
         expectedGeneration: scopedReceipt ? generation : undefined,
       }));
 
+      if (owner.dataOwnerId && !useMultibox && !meta.backgroundCheckoutPending) {
+        void refreshWorktreePackIndex(baseRepo, () => {
+          assertPublish();
+          const current = store.captureOwnerStamp();
+          if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+            throw new Error('Worktree owner changed before pack index refresh');
+          }
+        });
+      }
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
     }, signal, assertWriteAllowed);

@@ -17,6 +17,7 @@ import {
 } from '../run-ts7-typecheck.mjs';
 import {
   HEAP_LIMIT_MB,
+  checkDesktopShard,
   memoryReport,
   parseMemoryUsedMb,
 } from '../../apps/desktop/scripts/typecheck-shard.mjs';
@@ -48,6 +49,8 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
     assert.equal(resolveLocalConcurrency({ CINDY_TYPECHECK_CONCURRENCY: '0' }, 64 * GiB), 0);
     assert.equal(resolveLocalConcurrency({ CINDY_TYPECHECK_CONCURRENCY: '3' }, 16 * GiB), 3);
     assert.equal(resolveLocalConcurrency({ CI: 'true' }, 16 * GiB), 0);
+    assert.equal(resolveLocalConcurrency({ CI: '1' }, 16 * GiB), 0);
+    assert.equal(resolveLocalConcurrency({ CI: 'false' }, 16 * GiB), 1);
     assert.equal(resolveLocalConcurrency({ GITHUB_ACTIONS: 'true' }, 64 * GiB), 0);
   });
 
@@ -223,6 +226,33 @@ describe('acquireConcurrencySlot', () => {
 });
 
 describe('desktop parallel typecheck shard runner', () => {
+  it('shares a local incremental project only within the same worktree and rechecks edits', async () => {
+    const env = { ...process.env, CI: 'false', GITHUB_ACTIONS: 'false', CINDY_TYPECHECK_CONCURRENCY: '1' };
+    const dir = makeTempDir();
+    const config = 'tsconfig.test.json';
+    fs.writeFileSync(path.join(dir, config), JSON.stringify({ files: ['src.ts'], compilerOptions: { types: [], skipLibCheck: true } }));
+    const input = path.join(dir, 'src.ts');
+    const check = () => checkDesktopShard(dir, config, env);
+    fs.writeFileSync(input, 'const answer: number = 42;');
+    assert.equal((await check()).status, 0);
+    assert.ok(fs.existsSync(path.join(dir, 'tsconfig.test.tsbuildinfo')));
+    const warm = await check();
+    assert.equal(warm.status, 0);
+    assert.match(warm.stdout, /^Files:\s+0\s*$/m);
+    const cache = path.join(dir, 'node_modules', '.cache', 'cindy-typecheck');
+    const [key] = fs.readdirSync(cache);
+    fs.writeFileSync(input, 'const answer: number = "wrong";');
+    const changed = await check();
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stdout, /TS2322/);
+    fs.writeFileSync(input, 'const answer: number = 47;');
+    assert.equal((await check()).status, 0);
+    const ci = await checkDesktopShard(dir, config, { ...env, CI: '1' });
+    assert.equal(ci.status, 0);
+    assert.doesNotMatch(ci.stdout, /^Files:\s+0\s*$/m);
+    assert.deepEqual(fs.readdirSync(path.join(cache, key)), []);
+  });
+
   it('covers every shard verified by check-typecheck-shards.mjs including tsconfig.main-tests-b.json', () => {
     const desktopDir = fileURLToPath(new URL('../../apps/desktop', import.meta.url));
     const checkRun = spawnSync(

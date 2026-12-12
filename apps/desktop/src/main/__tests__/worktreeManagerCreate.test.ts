@@ -336,6 +336,31 @@ describe('createWorktree naming authority', () => {
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', path.join(baseRepo, '.cindy-worktrees', 'switched')], baseRepo);
   });
 
+  it('checks the source directly and only lists branches for name collisions', async () => {
+    const result = await manager.createWorktree(
+      { sessionId: 'direct-source', baseRepo, name: 'direct', sourceBranch: 'main' },
+      { awaitFullCheckout: true },
+    );
+    expect(result.ok).toBe(true);
+    const commands = gitExecMock.mock.calls.map(([args]) => args);
+    expect(commands).toContainEqual(['rev-parse', '--verify', '--end-of-options', 'main^{commit}']);
+    expect(commands.filter(args => args[0] === 'branch')).toEqual([['branch', '--all', '--format=%(refname)']]);
+    expect(commands.some(args => args.includes('.sivi'))).toBe(false);
+    expect(commands).toContainEqual(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.']);
+  });
+
+  it('rejects a missing source before adding any worktree', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('missing^{commit}')) throw new Error('unknown commit');
+      return previousGit(args, ...rest);
+    });
+    await expect(manager.createWorktree({
+      sessionId: 'no-source', baseRepo, name: 'missing', sourceBranch: 'missing',
+    })).resolves.toMatchObject({ ok: false, error: { message: '源分支 "missing" 不存在' } });
+    expect(gitExecMock.mock.calls.some(([args]) => args.includes('add'))).toBe(false);
+  });
+
   it('awaitFullCheckout returns only after the full checkout, and fails with a rollback if it fails', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let enteredCheckout!: () => void;

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readSqliteMemoryLimits } from './memoryLimits.js';
 import type Database from 'better-sqlite3';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -68,7 +69,7 @@ export function createWorkerDatabase(
     events.postLog({
       level: 'info',
       scope: 'db-worker',
-      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath },
+      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath, ...readSqliteMemoryLimits(db) },
     });
     return db;
   } catch (err) {
