@@ -698,7 +698,7 @@ test('embeddedOnlyRegistrars detects embedded-only calls in real bootstrap-elect
 function virtualService(ts, root, files) {
   const slash = name => name.replaceAll('\\', '/');
   const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
-  const fileNames = [...map.keys()];
+  const fileNames = Object.keys(files);
   const require = createRequire(path.join(root, 'apps/desktop/package.json'));
   for (const dependency of ['electron/electron.d.ts', '@types/node/events.d.ts', 'typescript/lib/lib.es5.d.ts']) {
     const name = require.resolve(dependency);
@@ -1445,6 +1445,52 @@ function shardRepository(t) {
   const base = commit('cutover');
   return { root, git, rows, seed, write, commit, base, reconcile };
 }
+
+test('repairs only the shipped unsharded format with unchanged live rows and debt', t => {
+  const { root, write, commit } = shardRepository(t);
+  const readSeed = rel => fs.readFileSync(new URL('../../' + rel, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const document = readSeed(DOC_REL_PATH), seed = readSeed(DEBT_BASELINE_REL_PATH), format = readSeed(formatPath);
+  const original = JSON.stringify({
+    version: 2,
+    document: 'b253a40a81848f6940e8aea47ff5d1e9348add57da99d968bd8110d20a838b65',
+    debt: '83d10d2edc32a5cc8a7d693ee80095af7f539693613960dd061d96b8ea542715',
+    routing: '8f0089c7417e4d862606c6458f640a984670eb1249c6541aed23dd01f21716cc',
+  }, null, 2) + '\n';
+  const rows = new Map();
+  for (const line of document.split('\n')) {
+    const match = /^\| `([^`]+)` \| (invoke|event) \| /.exec(line);
+    if (match) rows.set(match[2] + ':' + match[1], line);
+  }
+  const debts = new Set(JSON.parse(seed).channels);
+  write(DOC_REL_PATH, document);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  write(formatPath, original + '\n');
+  const otherBase = commit('different historical format');
+  write(formatPath, original);
+  const base = commit('shipped format');
+  const check = (ref = base, current = rows, debt = debts) =>
+    reconcileShards(root, current, debt, { base: ref, checkOnly: false });
+  write(formatPath, format);
+  assert.deepEqual(check().channels, [...debts]);
+  assert.throws(() => check(otherBase), /Frozen/);
+  assert.throws(() => check(base, new Map(rows).set('invoke:extra', 'extra')), /Cutover/);
+  assert.throws(() => check(base, rows, new Set([...debts].slice(1))), /Cutover/);
+  assert.throws(() => check(base, rows, new Set([...debts, 'invoke:extra'])), /New or revived/);
+  write(DOC_REL_PATH, '\n' + document);
+  assert.throws(() => check(), /Frozen/);
+  write(DOC_REL_PATH, document);
+  write(formatPath, format + '\n');
+  assert.throws(() => check(), /Frozen/);
+  write(formatPath, format);
+  const shard = shardPath('invoke', 'extra');
+  write(shard, JSON.stringify({ kind: 'invoke', channel: 'extra', row: null, retiredDebt: false }));
+  assert.throws(() => check(), /Frozen/);
+  write(formatPath, original);
+  const shardedBase = commit('historical overlay');
+  fs.unlinkSync(path.join(root, shard));
+  write(formatPath, format);
+  assert.throws(() => check(shardedBase), /Frozen/);
+});
 
 test('read-only reconciliation detects new debt alongside unresolved registrations', t => {
   const { root, base } = shardRepository(t);
