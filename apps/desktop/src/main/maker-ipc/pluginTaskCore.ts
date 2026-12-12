@@ -48,9 +48,13 @@ export async function openPluginTask(
   return { opened: true, taskId };
 }
 
+type SessionContextWindowRow = Partial<Pick<typeof sessions.$inferSelect,
+  'contextWindow' | 'contextWindowRuntime' | 'contextTokens' | 'clearedAt'>>;
+
 type WorkerSessionRow = Pick<typeof sessions.$inferSelect,
   'createdAt' | 'activeTurnStartedAt' | 'lastTurnEndedAt' | 'totalTokenUsage' | 'totalCostCurrency' |
-  'totalCostAmount' | 'totalCostIsApproximate' | 'permissionMode' | 'providerId' | 'fastMode'>;
+  'totalCostAmount' | 'totalCostIsApproximate' | 'permissionMode' | 'providerId' | 'fastMode'> &
+  SessionContextWindowRow;
 
 type SessionCostRow = Pick<typeof sessions.$inferSelect,
   'totalCostCurrency' | 'totalCostAmount' | 'totalCostIsApproximate'>;
@@ -181,6 +185,49 @@ function maxRequestInputTokensFromDetails(details: Record<string, unknown>): num
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
+function verifiedSingleTurnContextWindowBound(
+  rows: readonly PluginSessionMessageRow[],
+  sessionContext?: SessionContextWindowRow | null,
+): number | undefined {
+  if (!sessionContext || sessionContext.clearedAt != null) return undefined;
+  const configured = sessionContext.contextWindow;
+  const runtime = sessionContext.contextWindowRuntime;
+  const observed = sessionContext.contextTokens;
+  if (
+    typeof configured !== 'number' ||
+    !Number.isSafeInteger(configured) ||
+    configured <= 0 ||
+    runtime !== configured ||
+    typeof observed !== 'number' ||
+    !Number.isFinite(observed) ||
+    observed < 0 ||
+    observed > configured
+  ) {
+    return undefined;
+  }
+  let userMessageCount = 0;
+  let usageTurnCount = 0;
+  let singleTurnFirstUserRound = false;
+  for (const row of rows) {
+    if (row.role === 'user') {
+      userMessageCount++;
+      if (userMessageCount > 1) return undefined;
+      continue;
+    }
+    if (row.role !== 'assistant') continue;
+    const meta = parseMetaObject(row.agentMeta);
+    const detailsRaw = meta.turnUsageDetails;
+    const details = detailsRaw && typeof detailsRaw === 'object' && !Array.isArray(detailsRaw)
+      ? (detailsRaw as Record<string, unknown>)
+      : null;
+    if (!details || turnUsageDetailsTokens(details) <= 0) continue;
+    usageTurnCount++;
+    if (usageTurnCount > 1) return undefined;
+    singleTurnFirstUserRound = details.firstUserRound === true;
+  }
+  return usageTurnCount === 1 && singleTurnFirstUserRound ? configured : undefined;
+}
+
 function referenceMoneyForTurnTokenEntries(
   entries: readonly TurnTokenEntry[],
   registry: ModelRegistry | null | undefined,
@@ -226,13 +273,15 @@ function fallbackReferenceMoneyForTurnDetails(
   details: Record<string, unknown>,
   registry: ModelRegistry | null | undefined,
   at: Date,
+  sessionMaxRequestInputTokens?: number,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const { entries, complete } = extractTurnTokenEntries(details);
   const resolved = referenceMoneyForTurnTokenEntries(
     entries,
     registry,
     at,
-    maxRequestInputTokensFromDetails(details),
+    maxRequestInputTokensFromDetails(details)
+      ?? (entries.length === 1 ? sessionMaxRequestInputTokens : undefined),
   );
   return { rows: resolved.rows, unpriced: !complete || resolved.unpriced };
 }
@@ -333,10 +382,12 @@ export function summarizePluginSessionMessages(
     registry?: ModelRegistry | null;
     usdToCny?: number;
     gatewayPricing?: ModelPricingCatalog | null;
+    sessionContext?: SessionContextWindowRow | null;
   } = {},
 ): PluginSessionMessageUsageSummary {
   const registry = options.registry !== undefined ? options.registry : getActiveCatalog().modelRegistry;
   const gatewayPricing = options.gatewayPricing;
+  const sessionMaxRequestInputTokens = verifiedSingleTurnContextWindowBound(rows, options.sessionContext);
   const catalogDiscounts = activeCatalogXdDiscounts();
   const rate = typeof options.usdToCny === 'number' && Number.isFinite(options.usdToCny) && options.usdToCny > 0
     ? options.usdToCny
@@ -362,12 +413,17 @@ export function summarizePluginSessionMessages(
     const costRows = messageUsageCostRows(meta, row.role);
     const at = new Date(row.createdAt);
     let monies: UsageCostMoney[] = costRows.map(entry => entry.money);
-    if (row.role === 'assistant' && details?.hasUnpricedUsage === true) {
-      hasUnpricedTurn = true;
-    } else if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
-      const fallback = fallbackReferenceMoneyForTurnDetails(details, registry, at);
+    if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+      const fallback = fallbackReferenceMoneyForTurnDetails(
+        details,
+        registry,
+        at,
+        sessionMaxRequestInputTokens,
+      );
       monies = fallback.rows;
       if (fallback.unpriced) hasUnpricedTurn = true;
+    } else if (row.role === 'assistant' && details?.hasUnpricedUsage === true) {
+      hasUnpricedTurn = true;
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
       if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);
@@ -573,7 +629,7 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
       .orderBy(asc(messages.createdAt)).limit(1);
     const msgSummary = summarizePluginSessionMessages(
       messageRowsBySession.get(worker.session_id) ?? [],
-      { gatewayPricing },
+      { gatewayPricing, sessionContext: row },
     );
     const cost = resolvePluginSessionCostUsage(row, msgSummary);
     return {
@@ -612,10 +668,14 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     totalCostCurrency: sessions.totalCostCurrency,
     totalCostAmount: sessions.totalCostAmount,
     totalCostIsApproximate: sessions.totalCostIsApproximate,
+    contextWindow: sessions.contextWindow,
+    contextWindowRuntime: sessions.contextWindowRuntime,
+    contextTokens: sessions.contextTokens,
+    clearedAt: sessions.clearedAt,
   }).from(sessions).where(eq(sessions.id, taskId)).limit(1);
   const leadSummary = summarizePluginSessionMessages(
     messageRowsBySession.get(taskId) ?? [],
-    { gatewayPricing },
+    { gatewayPricing, sessionContext: leadRow },
   );
   const leadCost = resolvePluginSessionCostUsage(leadRow, leadSummary);
   const reservations = team.workflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)

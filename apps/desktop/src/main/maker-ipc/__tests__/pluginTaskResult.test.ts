@@ -503,4 +503,194 @@ describe('collaboration results across the plugin task pipe', () => {
     }], { registry: BUNDLED_CATALOG.modelRegistry });
     expect(resolvePluginSessionCostUsage(null, uncoveredSubagentModel).costUSD).toBeNull();
   });
+
+  it('prices single-turn banded sessions using verified runtime contextWindow and guards against unsafe bounds', () => {
+    const at = Date.parse('2026-12-12T13:20:00Z');
+    const astraTurn = {
+      sessionId: 'astra-272k',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'openai',
+          billingSource: 'unknown',
+          model: 'gpt-6.3-astra',
+          inputTokens: 35_332,
+          outputTokens: 6_016,
+          cacheReadTokens: 396_160,
+          cacheCreateTokens: 0,
+          totalTokens: 437_508,
+          firstUserRound: true,
+        },
+      }),
+    };
+
+    const bounded = summarizePluginSessionMessages([astraTurn], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, bounded)).toEqual({
+      costUSD: 0.68176,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+
+    const unverifiedRuntime = summarizePluginSessionMessages([astraTurn], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: null, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, unverifiedRuntime).costUSD).toBeNull();
+
+    const mismatchedRuntime = summarizePluginSessionMessages([astraTurn], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 1_050_000, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, mismatchedRuntime).costUSD).toBeNull();
+
+    const overflowedContext = summarizePluginSessionMessages([astraTurn], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 280_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, overflowedContext).costUSD).toBeNull();
+
+    const clearedSession = summarizePluginSessionMessages([astraTurn], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 120_000, clearedAt: at - 1000 },
+    });
+    expect(resolvePluginSessionCostUsage(null, clearedSession).costUSD).toBeNull();
+
+    const multiTurnSession = summarizePluginSessionMessages([
+      astraTurn,
+      {
+        sessionId: 'astra-272k',
+        role: 'assistant',
+        createdAt: at + 1000,
+        agentMeta: JSON.stringify({
+          turnUsageDetails: {
+            model: 'gpt-6.3-astra',
+            inputTokens: 10_000,
+            outputTokens: 1_000,
+            cacheReadTokens: 0,
+            cacheCreateTokens: 0,
+            totalTokens: 11_000,
+          },
+        }),
+      },
+    ], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, multiTurnSession).costUSD).toBeNull();
+
+    const explicitOverBand = summarizePluginSessionMessages([{
+      sessionId: 'astra-explicit-over',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'gpt-6.3-astra',
+          inputTokens: 300_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 301_000,
+          maxRequestInputTokens: 280_000,
+          firstUserRound: true,
+        },
+      }),
+    }], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, explicitOverBand).costUSD).toBeNull();
+
+    const withSingleUserPrompt = summarizePluginSessionMessages([
+      { sessionId: 'astra-272k', role: 'user', createdAt: at - 1000, agentMeta: null },
+      astraTurn,
+    ], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, withSingleUserPrompt).costUSD).toBe(0.68176);
+
+    const multipleUserRounds = summarizePluginSessionMessages([
+      { sessionId: 'astra-272k', role: 'user', createdAt: at - 2000, agentMeta: null },
+      astraTurn,
+      { sessionId: 'astra-272k', role: 'user', createdAt: at + 1000, agentMeta: null },
+    ], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, multipleUserRounds).costUSD).toBeNull();
+
+    const multiModelSingleTurn = summarizePluginSessionMessages([{
+      sessionId: 'astra-multi-model',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          inputTokens: 310_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 311_000,
+          firstUserRound: true,
+          perModelTokens: [
+            { model: 'gpt-6.3-astra', inputTokens: 300_000, outputTokens: 500, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'gpt-6.2-sol', inputTokens: 10_000, outputTokens: 500, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+        },
+      }),
+    }], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: { contextWindow: 272_000, contextWindowRuntime: 272_000, contextTokens: 120_000, clearedAt: null },
+    });
+    expect(resolvePluginSessionCostUsage(null, multiModelSingleTurn).costUSD).toBeNull();
+  });
+
+  it('retries catalog reference pricing when a historical zero-receipt turn was marked hasUnpricedUsage', () => {
+    const at = Date.parse('2026-12-10T00:00:00Z');
+    const recovered = summarizePluginSessionMessages([{
+      sessionId: 'muse-backfill',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'xd',
+          model: 'muse-ember-1.1',
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 5_000_000,
+          cacheCreateTokens: 0,
+          totalTokens: 6_100_000,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, recovered)).toEqual({
+      costUSD: 0.115,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+
+    const stillUnknown = summarizePluginSessionMessages([{
+      sessionId: 'still-unknown',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'private-unlisted-model',
+          inputTokens: 100_000,
+          outputTokens: 10_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 110_000,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, stillUnknown).costUSD).toBeNull();
+  });
 });
