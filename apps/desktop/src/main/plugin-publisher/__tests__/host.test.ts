@@ -3,7 +3,7 @@ import type { PluginPublisherApiDeps } from '../api.js';
 import type { PluginPublisherOrchestratorDeps } from '../orchestrator.js';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), refresh: vi.fn(), authListener: vi.fn(),
+  broadcast: vi.fn(() => 0), auth: vi.fn(), refresh: vi.fn(), authListener: vi.fn(),
   owner: vi.fn(() => ({ dataOwnerId: 'member-1', ownerGeneration: 1 })),
   create: vi.fn(), start: vi.fn(() => ({ transferId: 'transfer-1', uploadId: null })),
   abort: vi.fn(), getToken: vi.fn(async () => 'connection-token'), invalidate: vi.fn(),
@@ -15,13 +15,13 @@ vi.mock('electron', () => ({ app: { getVersion: () => '1.0.0' } }));
 vi.mock('../../plugin-market/api.js', () => ({
   PluginMarketApi: class { catalog = mocks.catalog; },
 }));
-vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: mocks.owner }));
+vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: mocks.owner, isAppSessionBoundaryPending: () => false }));
 vi.mock('../../authManager.js', () => ({
   getAuthState: mocks.auth, refresh: mocks.refresh, onAuthStateChange: mocks.authListener,
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
   getConnectionTokenProvider: () => ({ getToken: mocks.getToken, invalidate: mocks.invalidate }),
-  getGhostManager: () => ({ inspect: mocks.inspect }), sendToTrustedAppWindows: () => 1,
+  getGhostManager: () => ({ inspect: mocks.inspect }), sendToTrustedAppWindows: mocks.broadcast,
 }));
 vi.mock('../../cindy-brain/connectionAudienceResolver.js', () => ({
   isReservedConnectionPluginSlug: () => false,
@@ -252,9 +252,12 @@ describe('publish targets reported to the Agent', () => {
 });
 
 describe('publishing an installed plugin to the organization from the UI', () => {
-  const requester = { id: 7, isDestroyed: () => false, send: vi.fn() } as unknown as import('electron').WebContents;
+  const destroyed = vi.fn(() => false);
+  const requester = { id: 7, isDestroyed: destroyed, mainFrame: {}, once: vi.fn(), on: vi.fn(), send: vi.fn() } as unknown as import('electron').WebContents;
   const entry = { filePath: '/tmp/prepared/demo.cindy', pinned: false };
   beforeEach(() => {
+    mocks.auth.mockReturnValue(member('acme'));
+    destroyed.mockReturnValue(false);
     entry.pinned = false;
     mocks.readInstallation.mockReturnValue({ source: { kind: 'local' } });
     mocks.prepareInstalled.mockResolvedValue({ preparedId: 'prepared-1', ghostId: 'demo', sha256: 'a'.repeat(64) });
@@ -288,6 +291,29 @@ describe('publishing an installed plugin to the organization from the UI', () =>
     expect(mocks.releasePrepared).not.toHaveBeenCalled();
     await extras.sourceBinding.onTerminal();
     expect(mocks.releasePrepared).toHaveBeenCalledWith('prepared-1');
+  });
+
+  it('requires reauthentication for an installed publish with a missing namespace', async () => {
+    mocks.auth.mockReturnValue(member());
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toMatchObject({ code: 'ACCOUNT_REAUTH_REQUIRED' });
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('keeps a closed requester out of confirmation and cleans the artifact once', async () => {
+    await (await host()).startInstalledPluginPublish('instance-1', undefined, requester);
+    const [, transfer] = mocks.start.mock.calls[0] as unknown as [string, {
+      confirm: NonNullable<PluginPublisherOrchestratorDeps['confirm']>;
+      sourceBinding: { onTerminal(): Promise<void> };
+    }];
+    destroyed.mockReturnValue(true);
+    await expect(transfer.confirm({ orgSlug: 'acme', orgName: 'Acme', ghostId: 'demo',
+      name: 'Demo', version: '1', sizeBytes: 1 }, new AbortController().signal))
+      .resolves.toMatchObject({ confirmed: false });
+    await Promise.all([transfer.sourceBinding.onTerminal(), transfer.sourceBinding.onTerminal()]);
+    expect(mocks.broadcast).not.toHaveBeenCalled();
+    expect(mocks.releasePrepared).toHaveBeenCalledExactlyOnceWith('prepared-1');
   });
 
   it('releases the prepared package when the transfer cannot start', async () => {
