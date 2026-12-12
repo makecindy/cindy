@@ -1466,18 +1466,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (fresh) autoContinuePlans(roomId);
   }
   function connect(): void {
-    if (!current()) return;
     if (roomOperation.getStore()) return roomOperation.exit(connect);
+    if (!current()) return;
     const url = new URL(`${config.baseUrl}/v1/ws`);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(url, { handshakeTimeout: CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS }); socket = ws;
     let liveness: ChatSocketLiveness | undefined;
-    ws.on('open', () => {
+    ws.on('open', () => roomOperation.exit(() => {
       if (!current() || socket !== ws) { ws.close(); return; }
       liveness = watchChatSocketLiveness(ws, { onDead: reason => deps.log?.warn('Chat realtime socket stopped responding; reconnecting', { reason }) });
       socketLiveness = liveness;
       ws.send(JSON.stringify({ type: 'auth', token: getAccessToken() }));
-    });
+    }));
     let frames = Promise.resolve();
     let listRetry: ReturnType<typeof setTimeout> | undefined;
     interface RoomReset { timer?: ReturnType<typeof setTimeout> }
@@ -1758,8 +1758,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         }
       } catch { ws.close(); }
     }).catch(() => ws.close()); }));
-    ws.on('error', () => ws.close());
-    ws.on('close', () => {
+    ws.on('error', () => roomOperation.exit(() => ws.close()));
+    ws.on('close', () => roomOperation.exit(() => {
       liveness?.dispose();
       if (socketLiveness === liveness) socketLiveness = undefined;
       clearTimeout(listRetry);
@@ -1772,9 +1772,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (wasConnected) for (const cache of histories.values()) cache.reconnect();
       reconnect = setTimeout(() => { reconnect = undefined; connect(); }, chatReconnectDelayMs(reconnectDelay));
       reconnectDelay = Math.min(reconnectDelay * 2, 15000);
-    });
+    }));
   }
-  function connectivityChanged() {
+  function connectivityChanged(): void {
+    if (roomOperation.getStore()) return roomOperation.exit(connectivityChanged);
     if (!current()) return;
     if (reconnect) {
       clearTimeout(reconnect);
@@ -2223,7 +2224,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) return 30_000;
     return ATTACHMENT_RETRY_BACKOFF_MS[Math.min(Math.max(0, failures - 1), ATTACHMENT_RETRY_BACKOFF_MS.length - 1)]!;
   };
-  const downloads = new Map<string, { value?: BotGroupAttachment; retryAt: number; generation: number; failures: number; cleanupRetries: number; imageCacheCleared?: boolean; permanent?: boolean }>();
+  const downloads = new Map<string, { value?: BotGroupAttachment; retryAt: number; generation: number; failures: number; cleanupRetries: number; imageCacheCleared?: boolean; permanent?: boolean; isCurrent?: () => boolean }>();
   const attachmentRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingAttachmentUpdates = new Map<string, Map<string, BotGroupAttachment>>();
   const attachmentCleanupRetries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2243,7 +2244,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
     }
   }
-  function scheduleCleanupRetry(roomId: string, mediaId: string, fallbackName: string, entry: { retryAt: number; generation: number; failures: number; cleanupRetries: number }) {
+  function scheduleCleanupRetry(roomId: string, mediaId: string, fallbackName: string, entry: { retryAt: number; generation: number; failures: number; cleanupRetries: number; isCurrent?: () => boolean }) {
     const key = `${roomId}:${mediaId}`;
     const existing = attachmentCleanupRetries.get(key);
     if (existing) clearTimeout(existing);
@@ -2252,7 +2253,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     entry.failures = 0;
     const timer = setTimeout(() => {
       attachmentCleanupRetries.delete(key);
-      if (!current() || downloads.get(key) !== entry) return;
+      if (downloads.get(key) !== entry) return;
+      if (!current()) {
+        downloads.delete(key);
+        return;
+      }
       entry.retryAt = 0;
       ensureAttachmentDownload(roomId, mediaId, fallbackName);
     }, ATTACHMENT_REFRESH_COALESCE_MS);
@@ -2288,16 +2293,25 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       bucket.set(settled.id, settled);
     }
     if (attachmentRefreshes.has(roomId)) return;
-    attachmentRefreshes.set(roomId, setTimeout(() => {
+    attachmentRefreshes.set(roomId, roomOperation.exit(() => setTimeout(() => {
       attachmentRefreshes.delete(roomId);
       const updates = pendingAttachmentUpdates.get(roomId) ?? new Map<string, BotGroupAttachment>();
       pendingAttachmentUpdates.delete(roomId);
       emitAttachments(roomId, updates);
-    }, ATTACHMENT_REFRESH_COALESCE_MS));
+    }, ATTACHMENT_REFRESH_COALESCE_MS)));
   }
-  function ensureAttachmentDownload(roomId: string, mediaId: string, fallbackName: string, forceRetry = false): BotGroupAttachment {
+  function ensureAttachmentDownload(roomId: string, mediaId: string, fallbackName: string, forceRetry = false, retriedStaleContext = false): BotGroupAttachment {
     const key = `${roomId}:${mediaId}`;
     let cached = downloads.get(key);
+    if (cached && !cached.value && cached.retryAt === Infinity && cached.isCurrent && !cached.isCurrent()) {
+      const pendingRetry = attachmentCleanupRetries.get(key);
+      if (pendingRetry) {
+        clearTimeout(pendingRetry);
+        attachmentCleanupRetries.delete(key);
+      }
+      downloads.delete(key);
+      cached = undefined;
+    }
     const priorCleanupRetries = forceRetry || cached?.value?.category === 'image' ? 0 : (cached?.cleanupRetries ?? 0);
     if (cached && cached.generation !== media.cacheGeneration
       && (cached.value?.category === 'image' || (cached.imageCacheCleared && cached.cleanupRetries < MAX_ATTACHMENT_CLEANUP_RETRIES))
@@ -2306,40 +2320,59 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       cached = undefined;
     }
     if (!cached || (!cached.value && !cached.permanent && Date.now() >= cached.retryAt)) {
+      if (!current()) return attachmentPlaceholder(mediaId, fallbackName, 'loading');
       const pendingRetry = attachmentCleanupRetries.get(key);
       if (pendingRetry) {
         clearTimeout(pendingRetry);
         attachmentCleanupRetries.delete(key);
       }
       const priorFailures = forceRetry ? 0 : (cached?.failures ?? 0);
-      cached = { retryAt: Infinity, generation: media.cacheGeneration, failures: priorFailures, cleanupRetries: priorCleanupRetries };
+      const operation = roomOperation.getStore();
+      const isCurrent = operation ? () => roomOperation.run(operation, current) : ownerCurrent;
+      cached = { retryAt: Infinity, generation: media.cacheGeneration, failures: priorFailures, cleanupRetries: priorCleanupRetries, isCurrent };
       downloads.set(key, cached);
       const entry = cached;
       void media.download(roomId, mediaId, forceRetry ? { forceRetry: true } : undefined).then(value => {
-        if (!current() || downloads.get(key) !== entry) return;
+        if (downloads.get(key) !== entry) return;
+        if (!current()) {
+          downloads.delete(key);
+          return;
+        }
         if (value.category === 'image' && entry.generation !== media.cacheGeneration) {
           if (entry.cleanupRetries < MAX_ATTACHMENT_CLEANUP_RETRIES) {
             scheduleCleanupRetry(roomId, mediaId, fallbackName, entry);
             attachmentsChanged(roomId, attachmentPlaceholder(mediaId, fallbackName, 'loading'));
           } else {
+            entry.isCurrent = undefined;
             entry.failures += 1;
             entry.retryAt = Date.now() + attachmentRetryDelayMs(new Error('REMOTE_MEDIA_CACHE_CLEARED'), entry.failures);
             attachmentsChanged(roomId, attachmentPlaceholder(mediaId, fallbackName, 'unavailable'));
           }
         } else {
+          entry.isCurrent = undefined;
           entry.value = value;
           entry.failures = 0;
           entry.cleanupRetries = 0;
           attachmentsChanged(roomId, value);
         }
       }).catch(error => {
-        if (!current() || downloads.get(key) !== entry) return;
+        if (downloads.get(key) !== entry) return;
+        if (!current()) {
+          downloads.delete(key);
+          return;
+        }
+        if (!retriedStaleContext && error instanceof Error && error.message === 'OWNER_CHANGED') {
+          downloads.delete(key);
+          ensureAttachmentDownload(roomId, mediaId, fallbackName, forceRetry, true);
+          return;
+        }
         entry.imageCacheCleared = error instanceof Error && error.message === 'REMOTE_MEDIA_CACHE_CLEARED';
         if (entry.imageCacheCleared && entry.generation !== media.cacheGeneration && entry.cleanupRetries < MAX_ATTACHMENT_CLEANUP_RETRIES) {
           scheduleCleanupRetry(roomId, mediaId, fallbackName, entry);
           attachmentsChanged(roomId, attachmentPlaceholder(mediaId, fallbackName, 'loading'));
           return;
         }
+        entry.isCurrent = undefined;
         entry.failures += 1;
         if (isPermanentMediaDownloadFailure(error)) {
           entry.permanent = true;

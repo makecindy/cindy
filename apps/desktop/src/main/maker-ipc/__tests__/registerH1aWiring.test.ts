@@ -18,7 +18,7 @@ let win: Electron.BrowserWindow;
 vi.mock('electron', () => ({
   app: Object.assign(new EventEmitter(), { getPath: () => userData, isPackaged: true, getVersion: () => '1.0.0' }),
   ipcMain: Object.assign(new EventEmitter(), { handle: (key: string, handler: Handler) => handlers.set(key, handler) }),
-  BrowserWindow: { getAllWindows: () => [win] }, net: {},
+  BrowserWindow: { getAllWindows: () => [win] }, net: { fetch: vi.fn() },
 }));
 vi.mock('../../authManager.js', () => ({ getActiveAuthRealm: () => realm, getAccessToken: () => 'fixture', getAuthState: () => ({}) }));
 
@@ -59,7 +59,7 @@ vi.mock('ws', async () => {
 });
 
 const { registerMakerDocuments, registerTaskWriteRecovery } = await import('../register.js');
-const { app, ipcMain } = await import('electron');
+const { app, ipcMain, net } = await import('electron');
 const { MAKER_SEND } = await import('../channels.js');
 const state = await import('../../appSessionState.js');
 const db = await import('../../localDb/client/current.js');
@@ -289,5 +289,116 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
       await expect(pending).rejects.toThrow(change === 'owner' || change === 'document' ? 'Document changed' : 'ROOM_ACCESS_REVOKED');
       expect(writes).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(['settled', 'in-flight'] as const)('clears stale %s attachment downloads after document navigation so fresh pages recover', async timing => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const schedule = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) =>
+      schedule(AsyncLocalStorage.bind(fn), delay)) as typeof setTimeout);
+    const { event, documents, navigate } = documentFixture();
+    const mediaId = '20000000-0000-4000-8000-000000000001';
+    const payload = Buffer.from('hello-attachment');
+    const onChanged = vi.fn();
+    let mediaCalls = 0;
+    const firstMediaEntered = Promise.withResolvers<void>();
+    const firstMediaRelease = Promise.withResolvers<void>();
+    const secondMediaEntered = Promise.withResolvers<void>();
+    const secondMediaRelease = Promise.withResolvers<void>();
+    request.mockImplementation(async ({ url }) => {
+      const route = url.pathname;
+      if (route.endsWith(`/media/${mediaId}`)) {
+        mediaCalls += 1;
+        if (mediaCalls === 1) {
+          firstMediaEntered.resolve();
+          await firstMediaRelease.promise;
+        } else if (mediaCalls === 2) {
+          secondMediaEntered.resolve();
+          await secondMediaRelease.promise;
+        }
+        return {
+          status: 200, headers: new Headers(),
+          body: Buffer.from(JSON.stringify({ name: 'note.txt', type: 'text/plain', size: payload.length, url: 'https://cdn.example.test/note.txt' })),
+        };
+      }
+      const message = {
+        id: '40000000-0000-4000-8000-000000000001', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' },
+        origin: 'user', deleted: false, threadRootId: null, createdAt: '2026-12-12T00:00:00Z',
+        content: [{ type: 'media', mediaId, caption: 'note.txt' }],
+      };
+      const body = route.endsWith('/me') ? { actor: { id: self } }
+        : route.endsWith('/snapshot') ? {
+          room: { id: roomId, name: 'Room', kind: 'group', archived: false, revision: 1, created_at: '2026-12-12T00:00:00Z', updated_at: '2026-12-12T00:00:00Z' },
+          members: [{ id: self, kind: 'human', name: 'Me', ownerActorId: self, role: 'owner', state: 'joined' }],
+          messages: [message], cursor: '1',
+        }
+        : route.includes('/messages') ? [message]
+        : [];
+      return { status: 200, headers: new Headers(), body: Buffer.from(JSON.stringify(body)) };
+    });
+    vi.mocked(net.fetch).mockImplementation(async () => new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } }));
+    const local = {
+      dispose: vi.fn(),
+      listGroups: async () => ({ ok: true, groups: [] }),
+      getGroup: async () => ({ ok: false, errorCode: 'NOT_FOUND', message: 'not local' }),
+    } as unknown as BotGroupChatService;
+    service = withChatServer(local, { onChanged, abortLane: vi.fn() } as unknown as BotGroupChatServiceDeps);
+    const first = await documents.room(event, roomId, () => service!.getGroup(roomId));
+    expect(first).toMatchObject({ ok: true });
+    await firstMediaEntered.promise;
+    navigate();
+    if (timing === 'settled') {
+      firstMediaRelease.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(250);
+      expect(onChanged.mock.calls.some(([change]) => change?.change === 'attachments')).toBe(false);
+    }
+    const second = await documents.room({ ...event }, roomId, () => service!.getGroup(roomId));
+    expect(second).toMatchObject({ ok: true });
+    await secondMediaEntered.promise;
+    expect(mediaCalls).toBe(2);
+    if (timing === 'in-flight') firstMediaRelease.resolve();
+    secondMediaRelease.resolve();
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+      expect(onChanged.mock.calls.some(([change]) => change?.change === 'attachments')).toBe(true);
+    });
+    const third = await documents.room({ ...event }, roomId, () => service!.getGroup(roomId));
+    const attachment = third.ok ? third.group.messages[0]?.attachments?.[0] : undefined;
+    expect(attachment).toMatchObject({ id: mediaId, category: 'file', path: expect.any(String) });
+    expect(readFileSync(attachment!.path!, 'utf8')).toBe('hello-attachment');
+  });
+
+  it.each(['revoked', 'document'] as const)('reconnects realtime socket when close fires inside an invalidated %s operation', async reason => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const schedule = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) =>
+      schedule(AsyncLocalStorage.bind(fn), delay)) as typeof setTimeout);
+    const { event, documents, navigate } = documentFixture();
+    request.mockImplementation(async ({ url }) => {
+      const body = url.pathname.endsWith('/me') ? { actor: { id: self } } : [];
+      return { status: 200, headers: new Headers(), body: Buffer.from(JSON.stringify(body)) };
+    });
+    const local = { dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService;
+    service = withChatServer(local, { onChanged: vi.fn(), abortLane: vi.fn() } as unknown as BotGroupChatServiceDeps);
+    await vi.advanceTimersByTimeAsync(2000);
+    const firstSocket = sockets[0]!;
+    expect(firstSocket).toBeDefined();
+    firstSocket.emit('open');
+    firstSocket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(documents.room(event, roomId, async () => {
+      await service!.chatServer!.status();
+      if (reason === 'revoked') {
+        firstSocket.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
+          changes: [{ type: 'membership.changed', entityId: roomId, data: { actorId: self, state: 'removed' } }] }));
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        navigate();
+      }
+      firstSocket.emit('close');
+    })).rejects.toThrow(reason === 'revoked' ? 'ROOM_ACCESS_REVOKED' : 'Document changed');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
   });
 });
