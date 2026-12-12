@@ -476,7 +476,7 @@ import { createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
-import { clearLocalEntries } from './device-link/remoteMediaCacheStore';
+import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
   collectDatabaseSizeWarningStatus,
   type DatabaseSizeWarningStatus,
@@ -8819,6 +8819,10 @@ const registerIpcHandlers = () => {
 
   {
     const appIconCache = new Map<string, string | null>();
+    const cacheAppIcon = (key: string, icon: string | null) => {
+      appIconCache.set(key, icon);
+      if (appIconCache.size > 256) appIconCache.delete(appIconCache.keys().next().value!);
+    };
     const getAppIcon = async (exePath: string): Promise<string | null> => {
       const key = exePath.toLowerCase();
       const cached = appIconCache.get(key);
@@ -8829,10 +8833,10 @@ const registerIpcHandlers = () => {
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
         ]);
         const dataUrl = icon && !icon.isEmpty() ? icon.toDataURL() : null;
-        appIconCache.set(key, dataUrl);
+        cacheAppIcon(key, dataUrl);
         return dataUrl;
       } catch {
-        appIconCache.set(key, null);
+        cacheAppIcon(key, null);
         return null;
       }
     };
@@ -10539,7 +10543,7 @@ app.on('ready', async () => {
       void deliverPendingAgentAppUpdateResult();
       if (dbClientTakeover.mode === 'unchanged') {
         if (dbClientTakeover.shouldReleaseMainDb && process.env.XDT_DB_INPROC !== 'true') {
-          localDbCloseDb({ preserveSchemaMigrationLease: true });
+          localDbCloseDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
           dbClientLog.info('[DbClient] duplicate owner ensure released reopened main db', {
             userId,
           });
@@ -10571,7 +10575,7 @@ app.on('ready', async () => {
       }
       logStartupPhase('pi-subagent-cleanup-recovery');
       if (dbClientTakeover.shouldReleaseMainDb && process.env.XDT_DB_INPROC !== 'true') {
-        localDbCloseDb({ preserveSchemaMigrationLease: true });
+        localDbCloseDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
         dbClientLog.info('[DbClient] main-side _db released after worker takeover');
       }
       const accountSwitchLog = createLogger('custom-mcp-account-switch');
@@ -11135,15 +11139,30 @@ app.on('ready', async () => {
   const eventLoopDelayHistogram = monitorEventLoopDelay({ resolution: 20 });
   eventLoopDelayHistogram.enable();
   const eventLoopDelay = createEventLoopDelayCounters(eventLoopDelayHistogram);
+  const stopDelaySuspend = onPowerMonitorEvent('suspend', () => eventLoopDelayHistogram.disable());
+  const stopDelayResume = onPowerMonitorEvent('resume', () => {
+    eventLoopDelayHistogram.reset();
+    eventLoopDelayHistogram.enable();
+  });
   const stopMemoryLog = startMemoryLog({
     getMetrics: () => app.getAppMetrics(),
+    getProcessMemoryInfo: () => process.getProcessMemoryInfo(),
     memoryUsage: () => process.memoryUsage(),
-    counters: () => ({ mcpBridgeSessions: countLiveBridgeMcpSessions(), ...eventLoopDelay.counters() }),
+    counters: () => ({
+      mcpBridgeSessions: countLiveBridgeMcpSessions(),
+      ...remoteMediaMemoryCounters(),
+      ...eventLoopDelay.counters(),
+    }),
     log: createLogger('memory-usage'),
     intervalMs: app.isPackaged ? 10 * 60_000 : 30_000,
   });
-  onQuit('memory-usage-log', () => { stopMemoryLog(); eventLoopDelay.stop(); }, 'sync');
-  if (!app.isPackaged && readMainHeapSamplingFlag(getLogDir())) {
+  onQuit('memory-usage-log', () => {
+    stopMemoryLog();
+    stopDelaySuspend();
+    stopDelayResume();
+    eventLoopDelay.stop();
+  }, 'sync');
+  if (readMainHeapSamplingFlag(getLogDir())) {
     const stopHeapSampling = startMainHeapSampling({
       dir: path.join(getLogDir(), 'heap-sampling'),
       intervalMs: 30 * 60_000,
