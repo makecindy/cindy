@@ -94,7 +94,7 @@ export interface HostCoordinatorContext {
   deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
-  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
+  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId' | 'modelFallbackAllowed'>;
   assertCurrent(): void;
   withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
@@ -382,7 +382,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
-    scheduledModelFallbackAllowed: undefined,
+    scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
     onSchedulerQueueHeadRetryClaim: undefined,
     onUserAction: (id) => {
       ctx.turnNotificationRegistry?.onUserAction(id);

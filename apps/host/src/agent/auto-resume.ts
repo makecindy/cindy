@@ -49,6 +49,7 @@ export interface HostAutoResumePorts {
   workerInputs?: { has(createOpts: object): boolean };
   maybeApplySessionRuntimeFallback?: InterruptedTurnAutoResumeHookPorts<Session>['maybeApplySessionRuntimeFallback'];
   pendingSessionRuntimeFallbackRebuilds?: InterruptedTurnAutoResumeHookPorts<Session>['pendingSessionRuntimeFallbackRebuilds'];
+  rearmScheduledModelPreparation: InterruptedTurnAutoResumeHookPorts<Session>['rearmScheduledModelPreparation'];
   readModelGroupInputMode?: (createOpts: object) => 'enabled' | 'disabled' | undefined;
   onTakeoverReleased?(sessionId: string, reason?: 'error-surfaced' | 'abandoned'): void;
   onSuppressedErrorSurfaced?(sessionId: string, detail?: unknown): void;
@@ -126,7 +127,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     resumeNetworkWait: undefined,
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
-    rearmScheduledModelPreparation: undefined,
+    rearmScheduledModelPreparation: ports.rearmScheduledModelPreparation,
     observeSleepDecision: undefined,
     sleepGate: OFF_SLEEP_WORK_GATE,
     isLocalSleepExecution: undefined,
