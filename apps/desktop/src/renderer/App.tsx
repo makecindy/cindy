@@ -100,6 +100,7 @@ import {
 } from '@/state/appDefaultModelMirror';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
+import { listenForSessionModelPreferences } from '@/state/sessionModelPreference';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
 import {
   snapshotForSeed,
@@ -448,22 +449,7 @@ export function App() {
         }
       },
     );
-    const offSession = window.electronAPI.onMakerSessionPrefApply(
-      ({ sessionId, agent, providerId, model, effort, fast }) => {
-        if (effort !== undefined) {
-          setProviderModelEffort(agent, providerId, model, effort as Effort);
-        }
-        if (fast !== undefined) setProviderModelFast(agent, providerId, model, fast);
-        window.electronAPI.syncSessionModelPref({
-          sessionId,
-          agent,
-          providerId,
-          model,
-          ...(effort !== undefined ? { effort } : {}),
-          ...(fast !== undefined ? { fast } : {}),
-        });
-      },
-    );
+    const offSession = listenForSessionModelPreferences(window.electronAPI);
     const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled }) => {
       setWorktreePreference(worktreeEnabled === true);
     });

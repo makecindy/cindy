@@ -1808,19 +1808,70 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.resumeGoals).not.toHaveBeenCalled();
     });
 
-    it('lets the running turn finish first and moves once the task is idle', async () => {
+    it('moves after the turn finishes even when the initiating IPC frame has changed', async () => {
       state.boundaryBusy = true;
       const info = await requestTaskMigration({ action: 'move-info', sessionId: 'fork' });
       expect(info.moveInfo).toMatchObject({ running: true, bindings: [] });
-      const waiting = await startMove({ autoContinue: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      const waiting = await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: true },
+      });
       expect(waiting).toMatchObject({ stage: 'preparing', waitingForTurn: true });
       expect(readTaskMoveState('fork')).toBeNull();
       await new Promise((resolve) => setImmediate(resolve));
       expect(state.snapshot).not.toHaveBeenCalled();
+      event.senderFrame = {};
       state.boundaryBusy = false;
       idle('fork');
+      await vi.waitFor(() => expect(state.snapshot).toHaveBeenCalledTimes(1));
       expect((await moved()).waitingForTurn).toBeUndefined();
-      expect(state.snapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('finishes a direct move when the initiating IPC frame changes during transfer', async () => {
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      state.archiveDownloadGate = vi.fn(async () => { event.senderFrame = {}; });
+
+      await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: false },
+      });
+
+      await vi.waitFor(
+        () => expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true }),
+        { timeout: process.platform === 'win32' ? 60_000 : 5_000 },
+      );
+      expect(state.archiveDownloadGate).toHaveBeenCalledOnce();
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
+    });
+
+    it('finishes status-triggered settlement when the polling IPC frame changes', async () => {
+      await startMove({ autoContinue: false });
+      await moved();
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({ running: false }),
+      );
+      const journal = migrationScope();
+      const record = journal.read('fork');
+      if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      journal.save({ ...record, finalized: undefined });
+      host.bindings.settle.mockClear();
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.writeDivider.mockImplementation(async (sessionId) => {
+        if (sessionId === 'fork') event.senderFrame = {};
+      });
+
+      await handler(event as never, null, { action: 'status', sessionId: 'fork' });
+
+      await vi.waitFor(() => expect(journal.read('fork')).toMatchObject({ finalized: true }));
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
     });
 
     it('keeps the task here when the user writes to it before the turn ends', async () => {
@@ -1896,6 +1947,25 @@ describe('resumable cross-computer copy', () => {
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
       expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
+    });
+
+    it('returns the completed move when the cancelling IPC frame changes during settlement', async () => {
+      state.loseReply = 'receive';
+      await startMove({ autoContinue: false });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.bindings.settle.mockImplementation(async () => {
+        event.senderFrame = {};
+        return { moved: [], paused: [] };
+      });
+
+      await expect(handler(event as never, null, { action: 'cancel', sessionId: 'fork' }))
+        .resolves.toMatchObject({ stage: 'complete', pausedBindings: [] });
+      expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true });
+      expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
     });
 
     it('only releases the source after a durable cancellation, never during receive or on a lost reply', async () => {

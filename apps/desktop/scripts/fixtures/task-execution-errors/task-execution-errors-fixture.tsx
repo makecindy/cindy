@@ -11,19 +11,46 @@ const reviewError = '[AUTO_REVIEW_NO_AVAILABLE_MODEL] No automatic review model 
 const catalogError = '[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.';
 const preRunError = 'pre-run hook failed with exit code 1: synthetic check failure';
 const timeoutError = '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write\nrequestedTarget=mock-peer; channel=maker:remote-agent';
+const safetyRefusalError = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.";
 
 function Fixture({ kind }: { kind: string }) {
   const [count, setCount] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const [chooseCount, setChooseCount] = useState(0);
+  const [switchModelCount, setSwitchModelCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
   const embedded = kind === 'embedded-schedule';
   return (
-    <div className="p-4" data-diagnosis-count={count} data-retry-count={retryCount} data-choose-count={chooseCount}>
-      {kind === 'moved-source-unavailable' ? (
+    <div
+      className="p-4"
+      data-diagnosis-count={count}
+      data-retry-count={retryCount}
+      data-choose-count={chooseCount}
+      data-switch-model-count={switchModelCount}
+    >
+      {kind === 'safety-refusal' || kind === 'safety-refusal-switched' ? (
+        <ErrorBanner
+          error={safetyRefusalError}
+          errorReason="provider-safety-refusal"
+          agentKind="codex"
+          retryText="Audit the firewall rules carefully."
+          onRetry={() => setRetryCount((value) => value + 1)}
+          onSwitchModelAndRetry={() => setSwitchModelCount((value) => value + 1)}
+          modelSwitchedSinceRefusal={kind === 'safety-refusal-switched'}
+          modelGroupSwitch={kind === 'safety-refusal'
+            ? { label: '换到 Claude Opus 4.6 继续', onSwitch: async () => true }
+            : undefined}
+          onCancel={() => {}}
+        />
+      ) : kind === 'moved-source-unavailable' ? (
         <ErrorBanner error="LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable"
           agentKind="pi" inputNotDispatched retryText="Continue the moved task"
           onRetry={() => setRetryCount(value => value + 1)} />
+      ) : kind === 'plugin-resume-timeout' ? (
+        <ErrorBanner error="LAZY_CREATE_FAILED: [PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/load did not answer within 60000 ms"
+          agentKind="acp" queuedSendRecovery inputNotDispatched retryText="Original queued message"
+          getRecoveryClientId={() => 'original-client'}
+          onRetry={(text, id) => { if (text === 'Original queued message' && id === 'original-client') setRetryCount(value => value + 1); }} />
       ) : kind === 'unsent-recovery' || kind === 'started-recovery' ? (
         <ErrorBanner error="[REHYDRATE_FAILED] Could not complete the project operation."
           agentKind="codex" inputNotDispatched={kind === 'unsent-recovery'} retryText="Original queued message"

@@ -1,0 +1,106 @@
+name: Packaged Linux upgrade
+on:
+  workflow_dispatch:
+    inputs:
+      round:
+        description: Upgrade round
+        required: true
+        type: choice
+        options: [install-failed, safe, continuity, updater-retry, manual-reopen]
+      pins:
+        description: 'JSON {"old": source, "next": source} of retained Desktop packages; next.commit must be this commit'
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          READY: ${{ vars.CINDY_LINUX_UPGRADE_READY }}
+          TRUSTED: ${{ github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' }}
+          PINS: ${{ inputs.pins }}
+        run: |
+          [[ "$TRUSTED" == true ]]
+          jq -e --arg sha "$GITHUB_SHA" '.next.commit == $sha and .old.commit != $sha and
+            all(.old, .next; (.runId | test("^[1-9][0-9]*$")) and (.artifactId | test("^[1-9][0-9]*$")))' <<< "$PINS" > /dev/null
+          if [[ "$READY" != 1 ]]; then
+            echo '{"result":{"status":"blocked","reason":"linux-upgrade-runner-unavailable"}}' > blocked.json
+            exit 4
+          fi
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: preflight
+          path: blocked.json
+          if-no-files-found: ignore
+  round:
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HOST_TARGET: linux-x64
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .nvmrc
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth dbus-daemon dbus-bin
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/ensure-agent-binaries.mjs --kinds=claude,codex,ripgrep,pi --platform=current
+      - run: pnpm --filter @cindy/host package:ci build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ fromJSON(inputs.pins).old.artifactId }}
+          run-id: ${{ fromJSON(inputs.pins).old.runId }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/old
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ fromJSON(inputs.pins).next.artifactId }}
+          run-id: ${{ fromJSON(inputs.pins).next.runId }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/next
+          merge-multiple: true
+      - name: Exercise one round
+        env:
+          ROUND: ${{ inputs.round }}
+          PINS: ${{ inputs.pins }}
+          CINDY_TEST_ALLOW_GUI: '1'
+        run: |
+          unset LC_ALL LC_CTYPE SSH_AUTH_SOCK NODE_DEBUG
+          printf '%s' "$PINS" > "$RUNNER_TEMP/pins.json"
+          for side in old next; do
+            jq --arg repo "$GITHUB_REPOSITORY" --arg side "$side" '.[$side] | {repository: $repo, workflow, runId, artifactId, channel}' \
+              "$RUNNER_TEMP/pins.json" > "$RUNNER_TEMP/$side/acquisition.json"
+          done
+          rc=0
+          xvfb-run -a -s '-nolisten tcp -screen 0 1280x1024x24' dbus-run-session -- node --import tsx scripts/packaged-attach/upgrade/linux-driver.ts \
+            --round "$ROUND" --pins "$RUNNER_TEMP/pins.json" --host "$RUNNER_TEMP/host-release" --old "$RUNNER_TEMP/old" --next "$RUNNER_TEMP/next" \
+            --run-dir "$RUNNER_TEMP/upgrade-run" --out "$RUNNER_TEMP/receipt.json" || rc=$?
+          jq -r '"\(.round): \(.result.status) \(.result.reason // "")"' "$RUNNER_TEMP/receipt.json" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: linux-upgrade-${{ inputs.round }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error

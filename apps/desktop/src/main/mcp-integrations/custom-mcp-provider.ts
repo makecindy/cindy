@@ -1,7 +1,8 @@
-import type {
-  CodexHttpMcpServerConfig,
-  McpProvider,
-  McpProviderContext,
+import {
+  canonicalMcpFingerprint,
+  type CodexHttpMcpServerConfig,
+  type McpProvider,
+  type McpProviderContext,
 } from '@cindy/maker-core';
 
 import type { CustomMcpConfig } from '../maker-host/custom-mcp-store.desktop.js';
@@ -86,6 +87,17 @@ export class CustomMcpProvider implements McpProvider {
       headers: this.buildHeaders(config),
       ...(generation === undefined ? {} : { generation }),
     };
+  }
+
+  getConfigFingerprint(_context: McpProviderContext): string {
+    return canonicalMcpFingerprint({
+      id: this.config.id,
+      name: this.displayName,
+      url: this.config.url,
+      transport: this.config.transport,
+      headers: this.buildHeaders() ?? null,
+      supportsApps: this.supportsApps,
+    });
   }
 
   private buildHeaders(config: CustomMcpConfig = this.currentConfig() ?? this.config): Record<string, string> | undefined {

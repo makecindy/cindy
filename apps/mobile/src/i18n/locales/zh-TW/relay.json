@@ -10,7 +10,13 @@
     "refused": "Agent-Net 拒絕了這台手機，現在先不用 Agent-Net 連線。重新加入後會再連 Agent-Net。",
     "rejoin": "重新加入 Agent-Net",
     "rejoining": "正在重新加入 Agent-Net…",
-    "rejoinFailed": "無法重新加入 Agent-Net，請檢查網路後再試一次。"
+    "rejoinFailed": "無法重新加入 Agent-Net，請檢查網路後再試一次。",
+    "refusedNeedsApproval": "這台手機的 Agent-Net 身分與雲端紀錄不一致，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。請點下方按鈕重新加入；若提示需要先移除，請在其他裝置的「我的裝置」中先移除本機，再回來點「重新加入 Agent-Net」。",
+    "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。",
+    "bannerTitle": "Agent-Net 身分未通過驗證",
+    "bannerHint": "其他裝置可能會拒絕連線，前往設定重新加入 Agent-Net",
+    "bannerNeedsApprovalHint": "與雲端紀錄不一致，前往設定重新加入或先移除舊裝置",
+    "openSettings": "前往設定"
   },
   "settings": {
     "sectionTitle": "中繼服務",

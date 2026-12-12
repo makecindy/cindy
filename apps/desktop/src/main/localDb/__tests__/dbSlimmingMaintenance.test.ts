@@ -1,3 +1,4 @@
+import * as childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,11 @@ import {
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
 } from '../maintenanceStore';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof childProcess>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
 const REQUEST_ID = '9c5c7e99-6a6a-4d21-9152-4034a4959490';
 
@@ -263,6 +269,65 @@ function readMarker(filePath: string): string {
 }
 
 describe('runDbSlimmingMaintenance', () => {
+  it.each(['unavailable', 'malformed', 'available'])(
+    'requires a Linux free-space measurement before slimming (%s)',
+    async (measurement) => {
+      createCleanupFixture();
+      const original = fs.readFileSync(dbFilePath);
+      const beforeReplacement = vi.fn();
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      try {
+        const execFileText: (
+          file: string, args: readonly string[], options: childProcess.ExecFileSyncOptionsWithStringEncoding,
+        ) => string = childProcess.execFileSync;
+        const stat = vi.mocked(execFileText).mockImplementationOnce(() => {
+          if (measurement === 'unavailable') throw new Error('stat failed');
+          return measurement === 'malformed' ? 'unexpected output' : '4096 1000000';
+        });
+
+        const outcome = await runDbSlimmingMaintenance({
+          userDataDir: tmpDir, dbFilePath, request: request(), log, beforeReplacement,
+        });
+
+        expect(stat).toHaveBeenCalledWith('/usr/bin/stat', ['-f', '-c', '%S %a', '--', tmpDir], expect.anything());
+        if (measurement === 'available') {
+          expect(outcome.result.status).toBe('completed');
+          expect(beforeReplacement).toHaveBeenCalledOnce();
+        } else {
+          expect(outcome).toMatchObject({
+            originalDatabaseReady: true,
+            result: { status: 'failed', reason: 'cleanup-failed' },
+          });
+          expect(beforeReplacement).not.toHaveBeenCalled();
+          expect(fs.readFileSync(dbFilePath).equals(original)).toBe(true);
+        }
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+      }
+    },
+  );
+
+  it.each(['unchanged', 'replaced', 'redirected'])('binds a selected backup directory through restart (%s)', async mode => {
+    createCleanupFixture();
+    const directory = path.join(tmpDir, 'selected');
+    const other = path.join(tmpDir, 'another');
+    fs.mkdirSync(directory);
+    fs.mkdirSync(other);
+    const stat = fs.statSync(directory, { bigint: true });
+    const pending = request({ backupEnabled: true, backupDirectory: directory, backupDirectoryIdentity: stat.dev + ':' + stat.ino });
+    if (mode !== 'unchanged') {
+      fs.renameSync(directory, directory + '-original');
+      if (mode === 'redirected') fs.symlinkSync(other, directory, 'junction');
+      else fs.mkdirSync(directory);
+    }
+    const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+    expect(outcome.result.status).toBe(mode === 'unchanged' ? 'completed' : 'failed');
+    expect(fs.readdirSync(other)).toEqual([]);
+    if (mode === 'replaced') expect(fs.readdirSync(directory)).toEqual([]);
+    if (mode === 'unchanged') expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
+  });
+
   it('cleans only messages and their derived indexes in the frozen inactive-task scope', async () => {
     createCleanupFixture();
     const beforeBytes = estimateDbFilesBytes(dbFilePath);
@@ -1059,6 +1124,68 @@ describe('runDbSlimmingMaintenance', () => {
     });
     expect(readMarker(dbFilePath)).toBe('compacted-replacement');
   });
+
+  it.each(['offline', 'legacy'] as const)('recovers a committed database with an unavailable custom backup (%s)', async mode => {
+    createMarkerDatabase(dbFilePath, 'kept');
+    const directory = path.join(tmpDir, 'backup');
+    fs.mkdirSync(directory);
+    const { dev, ino } = fs.statSync(directory, { bigint: true });
+    const pending = request({
+      phase: 'committed',
+      backupEnabled: true,
+      backupDirectory: directory,
+      backupDirectoryIdentity: mode === 'legacy' ? undefined : dev + ':' + ino,
+    });
+    if (mode === 'offline') fs.rmdirSync(directory);
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    createMarkerDatabase(rollback, 'old');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir, dbFilePath, request: readDbSlimmingRequest(tmpDir)!, log,
+    });
+
+    expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(readMarker(dbFilePath)).toBe('kept');
+    expect(fs.existsSync(rollback)).toBe(false);
+    if (mode === 'legacy') expect(fs.readdirSync(directory)).toEqual([]);
+    else expect(fs.existsSync(directory)).toBe(false);
+  });
+
+  it('rolls back an installed replacement locally when the backup volume is offline', async () => {
+    createMarkerDatabase(dbFilePath, 'replacement');
+    const pending = request({
+      phase: 'replacement-installed', backupEnabled: true,
+      backupDirectory: path.join(tmpDir, 'offline'), backupDirectoryIdentity: '1:1',
+    });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    createMarkerDatabase(rollback, 'original');
+    writeDbSlimmingRequest(tmpDir, pending);
+    const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+    expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
+  it.each(['swap-prepared', 'replacement-installed'] as const)(
+    'recovers a legacy database-directory backup from %s without authorizing custom writes',
+    async (phase) => {
+      const pending = request({ phase, backupEnabled: true, backupDirectory: tmpDir });
+      const backup = dbFilePath + '.slimming-backup';
+      const previous = backup + '.' + pending.id + '.previous';
+      const work = dbFilePath + '.slimming-' + pending.id + '.work';
+      createMarkerDatabase(backup, 'original');
+      createMarkerDatabase(previous, 'previous-backup');
+      createMarkerDatabase(phase === 'swap-prepared' ? work : dbFilePath, 'replacement');
+      writeDbSlimmingRequest(tmpDir, pending);
+      const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+      expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+      expect(readMarker(dbFilePath)).toBe('original');
+      expect(readMarker(backup)).toBe('previous-backup');
+      expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    },
+  );
 
   it('rebuilds a missing result after the commit marker is durable', async () => {
     createMarkerDatabase(dbFilePath, 'committed-replacement');

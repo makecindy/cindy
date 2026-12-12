@@ -59,6 +59,7 @@ type Props = {
   surface?: HTMLElement | null;
   controlsRef?: RefObject<VoiceCallControls | null>;
   onPresentation?(presentation: VoicePresentation): void;
+  onLevel?(level: number): void;
   onSend(text: string, onCreated: (id: string) => void, isCurrent: () => boolean): Promise<boolean>;
 };
 
@@ -221,8 +222,21 @@ export function CompanionVoicePanel(props: Props) {
   const presentation = useRef(liveFrame);
   if (props.open) presentation.current = liveFrame;
   const frame = presentation.current;
-  const { onPresentation } = props;
+  const levelSource = useMemo(
+    () => ({
+      getLevel: controller.getLevel,
+      subscribe: controller.subscribeLevel,
+    }),
+    [controller],
+  );
+  const { onPresentation, onLevel } = props;
   useEffect(() => onPresentation?.(frame), [onPresentation, frame]);
+  useEffect(() => {
+    if (!props.open || !onLevel) return undefined;
+    const unsubscribe = controller.subscribeLevel(() => onLevel(controller.getLevel()));
+    onLevel(controller.getLevel());
+    return unsubscribe;
+  }, [controller, props.open, onLevel]);
   const actions = {
     resume: () => void start(),
     mute: () => void controller.toggleMute(),
@@ -250,6 +264,7 @@ export function CompanionVoicePanel(props: Props) {
         callOpen={props.open}
         bot={props.bot}
         {...frame}
+        levelSource={levelSource}
         questionElsewhere={props.questionElsewhere}
         titleRef={titleRef}
         onResume={actions.resume}

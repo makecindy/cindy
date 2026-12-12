@@ -37,6 +37,7 @@ export interface AppServerConfig {
     trust: string;
     installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
     assetPage(uri: string): { file: string; assetRoot: string } | undefined;
+    isLocalOnly?(uri: string): boolean;
     browserFeatures(uri: string): readonly import('@cindy/plugin-protocol').GhostUiBrowserFeature[] | undefined;
     domains: string[];
     assertCurrent(sessionId?: string): void;

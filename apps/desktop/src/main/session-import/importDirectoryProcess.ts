@@ -2,7 +2,7 @@ import { promises as fs, statSync } from 'node:fs';
 import path from 'node:path';
 
 export interface DirectoryInfo {
-  exists: boolean;
+  exists: boolean | null;
   worktreeRoot: string | null;
 }
 
@@ -21,9 +21,12 @@ export function* gitMarkers(cwd: string, platform: NodeJS.Platform): Generator<s
   }
 }
 
-export async function inspectDirectory(cwd: string): Promise<DirectoryInfo> {
-  const directory = await fs.stat(cwd).catch(() => null);
-  const exists = directory?.isDirectory() ?? false;
+export async function inspectDirectory(cwd: string, onChecked?: (info: DirectoryInfo) => void): Promise<DirectoryInfo> {
+  const exists = await fs.stat(cwd).then(
+    stat => stat.isDirectory(),
+    (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : null,
+  );
+  onChecked?.({ exists, worktreeRoot: null });
   for (const marker of gitMarkers(cwd, process.platform)) {
     const stat = await fs.stat(marker).catch(() => null);
     if (!stat) continue;
@@ -71,8 +74,16 @@ export function decodeDashedPath(name: string): string | null {
   return best;
 }
 
+async function respond(data: unknown, send: (value: unknown) => void) {
+  if (data && typeof data === 'object' && 'encodedProject' in data && typeof data.encodedProject === 'string') {
+    send(decodeDashedPath(data.encodedProject));
+  } else if (typeof data === 'string') {
+    send(await inspectDirectory(data, partial => send({ partial })));
+  }
+}
+
 const port = process.parentPort;
-port?.on('message', async ({ data }) => {
-  if (typeof data?.encodedProject === 'string') port.postMessage(decodeDashedPath(data.encodedProject));
-  else if (typeof data === 'string') port.postMessage(await inspectDirectory(data));
-});
+if (port) port.on('message', ({ data }) => void respond(data, value => port.postMessage(value)));
+else if (process.send && process.env.CINDY_SESSION_IMPORT_PROBE === '1') {
+  process.on('message', data => void respond(data, value => process.send!(value as import('node:child_process').Serializable)));
+}
