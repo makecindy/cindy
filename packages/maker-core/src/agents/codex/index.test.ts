@@ -38832,6 +38832,12 @@ describe('live review app-server transport', () => {
     }));
 
     try {
+      let listedCount = 0;
+      expect(await agent.refreshLocalModels({
+        providerId: 'provider-utility',
+        onModelsListed: (models) => { listedCount = models.length; },
+      })).toBe(true);
+      expect(listedCount).toBe(1);
       expect(await agent.refreshLocalModels({ providerId: 'provider-other', credentialMode: 'gateway-key' })).toBe(true);
 
       const sendClip = async (sessionId: string, providerId: string) => {
