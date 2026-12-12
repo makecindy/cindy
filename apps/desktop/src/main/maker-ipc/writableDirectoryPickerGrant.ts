@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/project-root-identity';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { assertDisjointProjectPaths } from '../projectDirectoryValidation.js';
 import { promises as fs } from 'node:fs';

@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./at-resources": "./src/agents/shared/palette-scanner.ts",
+    "./project-root-identity": "./src/agents/shared/project-root-identity.ts",
     "./events": "./src/types/events.ts",
     "./background-command-kind": "./src/agents/claude-code/background-command-kind.ts",
     "./image-compressor": "./src/agents/shared/image-compressor.ts",

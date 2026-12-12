@@ -189,3 +189,54 @@ test('native HTTP forwards the picker proof while browser-origin HTTP cannot sub
   proxy.retireDocument(doc.id);
   assert.equal((await retired.promise).status, 200);
 });
+
+test('navigation still retires a Host lock after renewal replies are dropped past the local expiry estimate', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture(t, true);
+  let renewDelivered = 0;
+  let retireDelivered = 0;
+  let openedTicket = '';
+  const retired = Promise.withResolvers();
+  const proxy = createHostIpcProxy({ baseUrl: 'http://localhost', instanceId: 'host', token: 'picker-fixture',
+    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    async fetch(url, init) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      if (pathname.endsWith('ipc-manifest')) {
+        return Response.json({ protocol: 1, instanceId: 'host',
+          entries: f.entries.map(item => ({ channel: item.channel, fingerprint: hostIpcFingerprint(item) })) });
+      }
+      const channel = pathname.slice(pathname.indexOf('/api/ipc/') + '/api/ipc/'.length);
+      const body = JSON.parse(String(init.body));
+      const headers = Object.fromEntries(new Headers(init.headers).entries());
+      const reply = await f.route.handle({
+        channel, caller: 'local-api:host', trustedNativeClient: true, headers, body,
+      });
+      if (channel === DOCUMENT_LIFETIME_CONTROL && body.operation === 'open') openedTicket = reply.body.result;
+      if (channel === DOCUMENT_LIFETIME_CONTROL && body.operation === 'renew') {
+        renewDelivered += 1;
+        throw new Error('dropped renew reply');
+      }
+      if (channel === DOCUMENT_LIFETIME_CONTROL && body.operation === 'retire') {
+        retireDelivered += 1;
+        retired.resolve(reply);
+      }
+      return Response.json(reply.body, { status: reply.status });
+    } });
+  const doc = { id: 'dropped-renew-page', signal: new AbortController().signal };
+  const { directory, selection } = await picked(t, doc.id);
+  await proxy.invoke(f.entries[1], ['edit-lock', true], doc);
+  assert.equal(f.held.has('edit-lock'), true);
+  for (let elapsed = 0; elapsed < DOCUMENT_LIFETIME_MS + 1_000; elapsed += 1_000) {
+    t.mock.timers.tick(1_000);
+    await new Promise(resolve => queueMicrotask(resolve));
+  }
+  assert.ok(renewDelivered > 1);
+  assert.equal(f.held.has('edit-lock'), true);
+  proxy.retireDocument(doc.id);
+  assert.equal((await retired.promise).status, 200);
+  assert.equal(retireDelivered, 1);
+  assert.equal(f.held.has('edit-lock'), false);
+  const lateWrite = await f.use(doc.id, openedTicket, selection, [directory]);
+  assert.equal(lateWrite.status, 403);
+  assert.equal(f.effects.length, 0);
+});

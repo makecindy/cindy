@@ -3,10 +3,10 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../host-ipc-proxy.js';
-import { DOCUMENT_LIFETIME_CONTROL, recordClientDirectorySelection, takeClientDirectorySelections } from '../writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../writableDirectoryPickerGrant.js';
 
 const owner = { dataOwnerId: 'account', ownerGeneration: 3, canEnterApp: true };
 const entry: HostIpcEntry = { channel: 'maker:set-writable-dirs', contractVersion: 1, access: 'write',
@@ -71,4 +71,170 @@ it('drops a picker result for a retired document and isolates grants across docu
   expect(takeClientDirectorySelections({ ...scope, owner: { ...owner, ownerGeneration: 4 } }, other.signal, [dir])).toEqual([]);
   expect(takeClientDirectorySelections(scope, other.signal, [dir])).toHaveLength(1);
   expect(takeClientDirectorySelections(scope, other.signal, [dir])).toEqual([]);
+});
+
+it('retries transient document renewal failures within lifetime and resumes normal cadence', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let renewCalls = 0;
+  const operations: string[] = [];
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
+      operations.push(body.operation ?? 'write');
+      if (body.operation === 'open') return Response.json({ ok: true, result: 'ticket-1' });
+      if (body.operation === 'renew') {
+        renewCalls += 1;
+        if (renewCalls === 1) throw new Error('ECONNRESET');
+        if (renewCalls === 2) return Response.json({ ok: false }, { status: 503 });
+        return Response.json({ ok: true, result: true });
+      }
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const doc = { id: 'renew-recover', signal: new AbortController().signal };
+  onTestFinished(() => { proxy.retireDocument?.(doc.id); });
+  await proxy.invoke(entry, ['task', []], doc);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(1);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 12);
+  expect(renewCalls).toBe(2);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 12);
+  expect(renewCalls).toBe(3);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(4);
+  await proxy.invoke(entry, ['task', []], doc);
+  expect(operations.filter(op => op === 'open')).toHaveLength(1);
+  proxy.retireDocument?.(doc.id);
+  const countAtRetire = renewCalls;
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(renewCalls).toBe(countAtRetire);
+});
+
+it('stops retrying and evicts the cached lease after a definitive renewal rejection', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let openCalls = 0;
+  let renewCalls = 0;
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
+      if (body.operation === 'open') {
+        openCalls += 1;
+        return openCalls === 1
+          ? Response.json({ ok: true, result: 'ticket-1' })
+          : Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'retired' } }, { status: 403 });
+      }
+      if (body.operation === 'renew') {
+        renewCalls += 1;
+        return Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'expired' } }, { status: 403 });
+      }
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const doc = { id: 'renew-rejected', signal: new AbortController().signal };
+  onTestFinished(() => { proxy.retireDocument?.(doc.id); });
+  await proxy.invoke(entry, ['task', []], doc);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(1);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(renewCalls).toBe(1);
+  await expect(proxy.invoke(entry, ['task', []], doc)).rejects.toThrow(/lifetime|PERMISSION_DENIED/i);
+  expect(openCalls).toBe(2);
+});
+
+it('stops bounded retries, evicts the cached lease on expiry, and still retires on navigation', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let openCalls = 0;
+  let renewCalls = 0;
+  let retireCalls = 0;
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
+      if (body.operation === 'open') {
+        openCalls += 1;
+        return openCalls === 1
+          ? Response.json({ ok: true, result: 'ticket-1' })
+          : Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'expired' } }, { status: 403 });
+      }
+      if (body.operation === 'renew') {
+        renewCalls += 1;
+        throw new Error('ETIMEDOUT');
+      }
+      if (body.operation === 'retire') {
+        retireCalls += 1;
+        return Response.json({ ok: true, result: true });
+      }
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const doc = { id: 'renew-expired', signal: new AbortController().signal };
+  onTestFinished(() => { proxy.retireDocument?.(doc.id); });
+  await proxy.invoke(entry, ['task', []], doc);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(renewCalls).toBeGreaterThan(1);
+  const countAtExpiry = renewCalls;
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(renewCalls).toBe(countAtExpiry);
+  await expect(proxy.invoke(entry, ['task', []], doc)).rejects.toThrow(/lifetime|PERMISSION_DENIED/i);
+  expect(openCalls).toBe(2);
+  proxy.retireDocument?.(doc.id);
+  proxy.retireDocument?.(doc.id);
+  await Promise.resolve();
+  expect(retireCalls).toBe(1);
+});
+
+it('skips sending an expired renewal after clock jump and does not retry non-transient statuses like 204', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let renewCalls = 0;
+  let retireCalls = 0;
+  let mode: 'sleep' | '204' = 'sleep';
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
+      if (body.operation === 'open') return Response.json({ ok: true, result: 'ticket-1' });
+      if (body.operation === 'renew') {
+        renewCalls += 1;
+        return mode === '204' ? new Response(null, { status: 204 }) : Response.json({ ok: true, result: true });
+      }
+      if (body.operation === 'retire') {
+        retireCalls += 1;
+        return Response.json({ ok: true, result: true });
+      }
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const slept = { id: 'renew-slept', signal: new AbortController().signal };
+  await proxy.invoke(entry, ['task', []], slept);
+  vi.setSystemTime(Date.now() + DOCUMENT_LIFETIME_MS + 50_000);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(0);
+  proxy.retireDocument?.(slept.id);
+  await Promise.resolve();
+  expect(retireCalls).toBe(1);
+
+  mode = '204';
+  const unexpectedStatus = { id: 'renew-204', signal: new AbortController().signal };
+  await proxy.invoke(entry, ['task', []], unexpectedStatus);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(1);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(renewCalls).toBe(1);
+  proxy.retireDocument?.(unexpectedStatus.id);
+  await Promise.resolve();
+  expect(retireCalls).toBe(2);
 });
