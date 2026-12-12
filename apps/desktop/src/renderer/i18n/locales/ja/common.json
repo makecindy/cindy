@@ -3650,7 +3650,14 @@
           "recordingFailed": "ショートカットの記録を開始できませんでした: {{error}}",
           "listenerUnavailable": "ショートカット監視を開始できませんでした。Cindy を再起動してから再試行してください",
           "pendingInputMonitoring": "ショートカットを保存しました。ショートカット監視を許可すると有効になります"
-        }
+        },
+        "waylandPortalUnavailable": "この Wayland デスクトップは GlobalShortcuts ポータルを提供していないため、グローバル音声ショートカットを利用できません。ログイン時に X11 (Xorg) デスクトップを選択するか、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。",
+        "waylandPortalHyprlandAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Hyprland では認識されたテキストがアクティブなアプリに自動で貼り付けられ、自動貼り付けが利用できない場合はクリップボードにコピーされます。",
+        "waylandPortalAppIdRequired": "システムが Cindy を識別できなかったため、GlobalShortcuts でグローバル音声ショートカットを登録できません。アプリケーションメニューからインストール版の Cindy を起動するか、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalHelperDependencyMissing": "Wayland でのグローバル音声ショートカットには PyGObject が必要ですが、このシステムにはインストールされていません。インストール後に Cindy を再起動するか（Ubuntu/Debian: sudo apt install python3-gi / Arch: sudo pacman -S python-gobject / Fedora: sudo dnf install python3-gobject）、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalBound": "バインド済み",
+        "waylandPortalHyprlandHint": "Hyprland に登録済みです。Hyprland の設定でキーを {{shortcutId}} に割り当ててください。例：{{legacyBind}}、または Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "許可済み",
@@ -9736,7 +9743,10 @@
       "resetAllConfirm": {
         "heading": "すべてのショートカットをデフォルトに戻しますか？",
         "message": "カスタマイズした {{count}} 件のショートカットが初期設定に戻ります。"
-      }
+      },
+      "waylandPortalConfigure": "システムショートカットを設定",
+      "waylandUnsupportedBadge": "非対応",
+      "waylandScreenshotUnavailable": "範囲スクリーンショットは Wayland ではまだ利用できません。使用するにはログイン時に X11 (Xorg) デスクトップを選択してください。"
     },
     "ghosts": {
       "title": "プラグイン",
@@ -18191,7 +18201,9 @@
       "inputFailed": "入力に失敗しました",
       "transcriptKept": "認識したテキストは保持しています",
       "permissionRequired": "権限が必要です",
-      "error": "音声入力に失敗しました"
+      "error": "音声入力に失敗しました",
+      "copiedToClipboard": "クリップボードにコピーしました",
+      "clipboardUnconfirmed": "手動でコピーしてください"
     },
     "hint": "もう一度ショートカットで入力",
     "placeholder": "話し始めてください…",
@@ -18202,7 +18214,9 @@
       "unconfirmed": "自動入力が成功したか確認できません。必要に応じて認識テキストをコピーしてください。",
       "permission": "現在のアプリへ音声入力するにはアクセシビリティ権限が必要です。権限を許可してから再試行してください。",
       "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「System & App Protection Override」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
-      "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。"
+      "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。",
+      "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。",
+      "clipboardUnconfirmed": "システムのクリップボードが更新されたか確認できませんでした。コピーをクリックして手動でコピーしてください。"
     },
     "permissionPrompts": {
       "microphone": {

@@ -6,6 +6,12 @@ import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from './src/shared/fileTypes';
 
 export const LINUX_FILE_MIME_TYPES = [CINDY_MIME_TYPE, SHARE_MIME_TYPE] as const;
 
+export const LINUX_DEB_RECOMMENDS = ['python3-gi'] as const;
+
+export function linuxDebRecommends(): string[] {
+  return [...LINUX_DEB_RECOMMENDS];
+}
+
 export function linuxDesktopMimeTypes(schemes: readonly string[]): string[] {
   return [...schemes.map((scheme) => `x-scheme-handler/${scheme}`), ...LINUX_FILE_MIME_TYPES];
 }
@@ -33,7 +39,8 @@ export interface CindyMakerDebConfig extends MakerDebConfig {
 type DebianInstallerInstance = {
   readonly stagingDir: string;
   readonly appIdentifier: string;
-  readonly options: { packagePaths: string[] };
+  readonly defaults?: { recommends?: string[] };
+  readonly options: { packagePaths: string[]; depends?: string[]; recommends?: string[] };
   generateDefaults(): Promise<unknown>;
   generateOptions(): unknown;
   createStagingDir(): Promise<unknown>;
@@ -54,14 +61,16 @@ export class CindyMakerDeb extends MakerDeb {
       sharedMimeInfoXml ?? path.join(__dirname, 'resources', 'linux', 'cindy-mime.xml');
   }
 
-  override async make({ dir, makeDir, targetArch }: MakerOptions): Promise<string[]> {
+  createInstaller(
+    dir: string,
+    outDir: string,
+    targetArch: MakerOptions['targetArch'],
+  ): DebianInstallerInstance {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const debianInstaller = require('electron-installer-debian') as {
       Installer: DebianInstallerConstructor;
     };
-    const outDir = path.resolve(makeDir, 'deb', targetArch);
-    await this.ensureDirectory(outDir);
-    const installer = new debianInstaller.Installer({
+    return new debianInstaller.Installer({
       options: {},
       ...this.config,
       arch: debianArch(targetArch),
@@ -74,6 +83,12 @@ export class CindyMakerDeb extends MakerDeb {
         ),
       logger: () => undefined,
     });
+  }
+
+  override async make({ dir, makeDir, targetArch }: MakerOptions): Promise<string[]> {
+    const outDir = path.resolve(makeDir, 'deb', targetArch);
+    await this.ensureDirectory(outDir);
+    const installer = this.createInstaller(dir, outDir, targetArch);
     await installer.generateDefaults();
     installer.generateOptions();
     await installer.createStagingDir();

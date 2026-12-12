@@ -108,7 +108,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '窗口快捷键的本机注册、设置与通知',
-    channel: /^app-shortcuts:(set-override|clear-override|reset-all)$/,
+    channel: /^app-shortcuts:(set-override|clear-override|reset-all|configure-wayland-global)$/,
   },
   {
     owner: 'B',

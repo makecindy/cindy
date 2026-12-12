@@ -269,6 +269,8 @@ describe('voice input shortcut recording helpers', () => {
     { label: 'Linux X11 without XDG_SESSION_TYPE', platform: 'linux', env: { DISPLAY: ':147' }, x11: true, supported: true },
     { label: 'Linux Wayland session', platform: 'linux', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }, x11: false, supported: false },
     { label: 'Linux XWayland via WAYLAND_DISPLAY', platform: 'linux', env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, x11: false, supported: false },
+    { label: 'Linux Wayland via WAYLAND_SOCKET', platform: 'linux', env: { DISPLAY: ':0', WAYLAND_SOCKET: '3' }, x11: false, supported: false },
+    { label: 'Linux XWayland via XWAYLAND_DISPLAY', platform: 'linux', env: { DISPLAY: ':0', XWAYLAND_DISPLAY: ':0' }, x11: false, supported: false },
     { label: 'Linux headless (no DISPLAY)', platform: 'linux', env: {}, x11: false, supported: false },
     { label: 'macOS', platform: 'darwin', env: {}, x11: false, supported: true },
     { label: 'Windows', platform: 'win32', env: {}, x11: false, supported: true },
