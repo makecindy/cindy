@@ -558,10 +558,11 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   for (const [command, condition] of Object.entries(hostAcceptanceShards)) {
     assert.deepEqual(runs.filter(run => run.command === command).map(run => run.condition), [condition], command);
   }
-  const jobAddon = host.steps.findIndex(step => step.name === 'Build Windows process job addon for Host acceptance');
-  const schedulerAcceptance = host.steps.findIndex(step => step.run === 'pnpm --filter @cindy/host test:scheduler');
-  assert.ok(jobAddon >= 0 && jobAddon < schedulerAcceptance);
-  assert.equal(host.steps[jobAddon].if, `runner.os == 'Windows' && ${host.steps[schedulerAcceptance].if}`);
+  const jobAddon = host.steps.findIndex(step => step.name === 'Build Windows process job addon for Host tests');
+  const regressions = host.steps.findIndex(step => step.name === 'Run Host regressions');
+  assert.ok(jobAddon >= 0 && jobAddon < regressions);
+  assert.equal(host.steps[jobAddon].if, "runner.os == 'Windows'");
+  assert.match(host.steps[jobAddon].run, /rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc/);
   assert.match(host.steps[jobAddon].run, /node apps\/desktop\/native\/windows-process-job\/build\.mjs x64/);
   const windows=workflow.jobs['windows-unit'];
   assert.equal(windows.name,'Windows unit tests');

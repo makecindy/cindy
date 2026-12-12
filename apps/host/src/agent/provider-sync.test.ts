@@ -252,7 +252,7 @@ test('asks the chat server the way the shared core expects', async () => {
 });
 
 test('records what this Host has once it is started, and again when something here changes', async t => {
-  const p = profile(t);
+  const p = profile(t, true, true);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { use, sync } = p.recording();
   p.local.changed();

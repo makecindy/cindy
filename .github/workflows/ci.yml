@@ -819,6 +819,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
+      - name: Build Windows process job addon for Host tests
+        if: runner.os == 'Windows'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          node apps/desktop/native/windows-process-job/build.mjs x64
       - name: Run Host regressions
         run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4
       # Split acceptance work between shards. Each step still runs once on every
@@ -840,13 +847,6 @@ jobs:
         if: matrix.shard == 3
         working-directory: apps/host
         run: node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs
-      - name: Build Windows process job addon for Host acceptance
-        if: runner.os == 'Windows' && matrix.shard == 3
-        env:
-          RUSTUP_TOOLCHAIN: stable
-        run: |
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
-          node apps/desktop/native/windows-process-job/build.mjs x64
       - name: Host acceptance - scheduler runtime
         if: matrix.shard == 3
         run: pnpm --filter @cindy/host test:scheduler

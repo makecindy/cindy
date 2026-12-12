@@ -5994,7 +5994,7 @@ describe('Scheduler', () => {
     expect(local.scheduler.hasFreeSlot()).toBe(true);
     load.resolve();
     await persisted.promise;
-    const attempts = [...(local.scheduler as any).inflightAttempts.values()] as Array<any>;
+    const attempts = [...(local.scheduler as unknown as { inflightAttempts: Map<string, unknown> }).inflightAttempts.values()];
     expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({ scheduleAttributed: true, targetSessionId: 'target', workingDir: '/project' });
     expect(local.scheduler.hasFreeSlot()).toBe(false);
@@ -6017,10 +6017,10 @@ describe('Scheduler', () => {
     const sch = await local.scheduler.create({ ...baseInput });
     const running = local.scheduler.runNow(sch.id);
     await vi.waitFor(() => expect(release).toBeDefined());
-    vi.spyOn(local.scheduler as any, 'waitForRunSettlement').mockResolvedValue(1);
+    vi.spyOn(local.scheduler as unknown as { waitForRunSettlement: (pendingCount: () => number) => Promise<number> }, 'waitForRunSettlement').mockResolvedValue(1);
     const update = local.scheduler.update(sch.id, { preRunHook: { command: 'echo new' } });
     await update;
-    expect((local.scheduler as any).claimTeardownAbortedRunIds.size).toBe(1);
+    expect((local.scheduler as unknown as { claimTeardownAbortedRunIds: Set<string> }).claimTeardownAbortedRunIds.size).toBe(1);
     release();
     await running;
     expect(local.runner.fire).not.toHaveBeenCalled();
@@ -6035,7 +6035,7 @@ describe('Scheduler', () => {
     const running = local.scheduler.runNow(sch.id);
     await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
     let releaseWait!: () => void;
-    vi.spyOn(local.scheduler as any, 'waitForRunSettlement').mockImplementation(async () => {
+    vi.spyOn(local.scheduler as unknown as { waitForRunSettlement: (pendingCount: () => number) => Promise<number> }, 'waitForRunSettlement').mockImplementation(async () => {
       await new Promise<void>(resolve => { releaseWait = resolve; });
       return 1;
     });
@@ -13089,7 +13089,7 @@ describe('resident lifecycle (持续运行)', () => {
     const running = h.scheduler.runNow(s.id);
     await yieldUntil(() => updateEntered);
     const pausing = h.scheduler.pause(s.id);
-    await vi.waitFor(() => expect((h.scheduler as any).claimTeardownAbortedRunIds.size).toBe(1));
+    await vi.waitFor(() => expect((h.scheduler as unknown as { claimTeardownAbortedRunIds: Set<string> }).claimTeardownAbortedRunIds.size).toBe(1));
     releaseUpdate();
     await Promise.all([running, pausing]);
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
@@ -13360,7 +13360,7 @@ describe('resident lifecycle (持续运行)', () => {
     const pending = h.scheduler.runNow(s.id);
     await yieldUntil(() => typeof releaseGet === 'function');
     const deleting = h.scheduler.delete(s.id);
-    await vi.waitFor(() => expect((h.scheduler as any).claimTeardownAbortedRunIds.size).toBe(1));
+    await vi.waitFor(() => expect((h.scheduler as unknown as { claimTeardownAbortedRunIds: Set<string> }).claimTeardownAbortedRunIds.size).toBe(1));
     releaseGet!();
     const result = await pending;
     await yieldUntil(() => releaseCalls >= 1);
