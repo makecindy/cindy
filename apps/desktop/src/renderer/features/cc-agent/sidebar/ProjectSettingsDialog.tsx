@@ -154,8 +154,12 @@ export function ProjectSettingsDialog({
     setError(null);
   };
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
+  const isBrowserHostClient =
+    typeof window !== 'undefined' && window.electronAPI?.hostConnection?.client === 'browser';
   const supportsAsyncImport =
-    create && (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT;
+    create &&
+    (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT &&
+    (Boolean(project.deviceLinkDeviceId) || !isBrowserHostClient);
   const automaticDirectory = repositoryCreation && !directory;
   const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
   const formEpoch = useRef(0);

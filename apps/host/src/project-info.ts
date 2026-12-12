@@ -1,16 +1,7 @@
 import { holdError, type ProfileHold } from './agent/profile-hold.js';
 import { updateProjectInfo } from '../../desktop/src/main/projectInfoCore.js';
-import {
-  abortAllProjectImports,
-  cancelProjectImport,
-  dismissProjectImport,
-  listProjectImports,
-  subscribeProjectImportRegistered,
-  subscribeProjectImportsChanged,
-} from '../../desktop/src/main/projectImportCore.js';
 import type { ProjectInfoAuthorization } from '../../desktop/src/main/projectInfoAuthorization.js';
 import type { createPlatformClientBridge } from './platform/client-bridge.js';
-import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 
 export function createHostProjectInfoUpdate(deps: {
   platform(): ReturnType<typeof createPlatformClientBridge> | null;
@@ -44,31 +35,5 @@ export function createHostProjectInfoUpdate(deps: {
       deps.changed(!!result.createdProjectKey);
     }
     return result;
-  };
-}
-
-export function createHostProjectImports(deps: {
-  publish: (event: Record<string, unknown>) => void;
-}) {
-  const unsubscribeChanged = subscribeProjectImportsChanged(({ ownerStamp, jobs }) => {
-    deps.publish({
-      type: 'plugin_push',
-      channel: PROJECT_IMPORTS_CHANGED_CHANNEL,
-      payload: { jobs },
-      ownerStamp,
-    });
-  });
-  const unsubscribeRegistered = subscribeProjectImportRegistered(() => {
-    deps.publish({ type: 'project_aliases_changed', catalogChanged: true });
-  });
-  return {
-    listProjectImports: async () => listProjectImports(),
-    cancelProjectImport: async (input: unknown) => cancelProjectImport(input),
-    dismissProjectImport: async (input: unknown) => dismissProjectImport(input),
-    close: async () => {
-      unsubscribeChanged();
-      unsubscribeRegistered();
-      await abortAllProjectImports();
-    },
   };
 }

@@ -71,14 +71,54 @@ function isSyncRepositoryCloneHostRequest(path: string, body: unknown): boolean 
   return candidate.create === true && typeof candidate.repositoryUrl === 'string' && candidate.repositoryUrl.trim().length > 0 && candidate.asyncImport !== true;
 }
 
+function abortSignalError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const error = new Error(
+    typeof signal.reason === 'string' && signal.reason
+      ? signal.reason
+      : 'The operation was aborted',
+  );
+  error.name = 'AbortError';
+  return error;
+}
+
 function postLongRunningHostJson(
   urlText: string,
   headers: Record<string, string>,
   payload: string,
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; status: number; text: string }> {
+  if (signal?.aborted) {
+    return Promise.reject(abortSignalError(signal));
+  }
   return new Promise((resolve, reject) => {
-    const url = new URL(urlText);
+    let settled = false;
+    let onAbort: (() => void) | null = null;
+    const detachAbort = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      }
+    };
+    const finishResolve = (value: { ok: boolean; status: number; text: string }) => {
+      if (settled) return;
+      settled = true;
+      detachAbort();
+      resolve(value);
+    };
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      detachAbort();
+      reject(error);
+    };
+    let url: URL;
+    try {
+      url = new URL(urlText);
+    } catch (error) {
+      finishReject(error);
+      return;
+    }
     const req = http.request(
       {
         protocol: url.protocol,
@@ -94,27 +134,34 @@ function postLongRunningHostJson(
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
         res.on('end', () => {
           const status = res.statusCode ?? 0;
-          resolve({
+          finishResolve({
             ok: status >= 200 && status < 300,
             status,
             text: Buffer.concat(chunks).toString('utf8'),
           });
         });
-        res.on('error', reject);
+        res.on('error', finishReject);
+        res.on('aborted', () => {
+          finishReject(
+            signal?.aborted ? abortSignalError(signal) : new Error('Host response aborted'),
+          );
+        });
       },
     );
-    const onAbort = () => {
-      req.destroy(signal?.reason instanceof Error ? signal.reason : new Error('Aborted'));
-    };
+    req.on('error', finishReject);
     if (signal) {
+      onAbort = () => {
+        const error = abortSignalError(signal);
+        req.destroy(error);
+        finishReject(error);
+      };
       if (signal.aborted) {
         onAbort();
         return;
       }
       signal.addEventListener('abort', onAbort, { once: true });
-      req.once('close', () => signal.removeEventListener('abort', onAbort));
+      req.once('close', detachAbort);
     }
-    req.on('error', reject);
     req.end(payload);
   });
 }

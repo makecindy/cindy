@@ -710,9 +710,9 @@ export function ProjectsSection({
     );
   }, [allProjectImports, selectedMachineId]);
 
-  const deviceSections = useMemo<MainListDeviceSection[]>(() => {
+  const baseDeviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive) return [{ deviceId: null, entries: [...visibleMixedEntries] }];
-    const sections = splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
+    return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
       projectKeyScope: localPlatform,
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
@@ -720,14 +720,6 @@ export function ProjectsSection({
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
     });
-    const present = new Set(sections.map((section) => section.deviceId));
-    const missing: MainListDeviceSection[] = [];
-    for (const item of visibleProjectImports) {
-      if (present.has(item.deviceId)) continue;
-      present.add(item.deviceId);
-      missing.push({ deviceId: item.deviceId, entries: [] });
-    }
-    return missing.length > 0 ? [...missing, ...sections] : sections;
   }, [
     deviceGroupingActive,
     visibleMixedEntries,
@@ -739,8 +731,18 @@ export function ProjectsSection({
     displayedProjectOrder.manualProjectOrder,
     localPlatform,
     priorityContext,
-    visibleProjectImports,
   ]);
+  const deviceSections = useMemo<MainListDeviceSection[]>(() => {
+    if (!deviceGroupingActive || visibleProjectImports.length === 0) return baseDeviceSections;
+    const present = new Set(baseDeviceSections.map((section) => section.deviceId));
+    const missing: MainListDeviceSection[] = [];
+    for (const item of visibleProjectImports) {
+      if (present.has(item.deviceId)) continue;
+      present.add(item.deviceId);
+      missing.push({ deviceId: item.deviceId, entries: [] });
+    }
+    return missing.length > 0 ? [...missing, ...baseDeviceSections] : baseDeviceSections;
+  }, [deviceGroupingActive, baseDeviceSections, visibleProjectImports]);
   const deviceNameSources = useMemo(() => deviceSections.flatMap((section) => section.deviceId ? [{
     deviceId: section.deviceId,
     name: remoteDeviceIndex?.get(section.deviceId)?.name ?? cachedDeviceNames.get(section.deviceId),
@@ -932,7 +934,10 @@ export function ProjectsSection({
       const ownerStamp = ownerStampForImport(deviceId);
       if (!ownerStamp) return;
       try {
-        await cancelProjectImportJob(deviceId, importId, ownerStamp);
+        const cancelled = await cancelProjectImportJob(deviceId, importId, ownerStamp);
+        if (!cancelled) {
+          toast.error(t('projectSettings.importActions.cancelFailed'));
+        }
       } catch {
         toast.error(t('projectSettings.importActions.cancelFailed'));
       }
@@ -945,7 +950,10 @@ export function ProjectsSection({
       const ownerStamp = ownerStampForImport(deviceId);
       if (!ownerStamp) return;
       try {
-        await dismissProjectImportJob(deviceId, importId, ownerStamp);
+        const dismissed = await dismissProjectImportJob(deviceId, importId, ownerStamp);
+        if (!dismissed) {
+          toast.error(t('projectSettings.failed'));
+        }
       } catch {
         toast.error(t('projectSettings.failed'));
       }
@@ -958,7 +966,10 @@ export function ProjectsSection({
       const ownerStamp = ownerStampForImport(deviceId);
       if (!ownerStamp) return;
       try {
-        await retryProjectImportJob(deviceId, job, ownerStamp);
+        const retried = await retryProjectImportJob(deviceId, job, ownerStamp);
+        if (!retried) {
+          toast.error(t('projectSettings.createFailed'));
+        }
       } catch (error) {
         if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED') {
           toast.error(t('projectSettings.createFailed'));

@@ -7,7 +7,6 @@ import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
 import { assembleProjectAliases } from './assembly/project-aliases.js';
-import { createHostProjectImports } from './project-info.js';
 import { readProjectIconImage, readProjectInfo } from '../../desktop/src/main/projectInfoCore.js';
 import { bindHostProfileServices } from './agent/profile-services.js';
 import { reconcileDeletedTaskViewState } from '../../desktop/src/main/mcp-apps/viewStateStore.js';
@@ -3653,10 +3652,6 @@ const hostRelaunchActivity = createHostRelaunchActivity({
   logInfo: (message, fields) => hostLog.info(message, fields),
 });
 
-const hostProjectImports = createHostProjectImports({
-  publish: event => eventHub.publish(event),
-});
-
 const serverDeps = {
   migrationProgress, isStartupSettled: () => startupSettled,
   runtimePluginSettings,
@@ -3932,9 +3927,6 @@ const serverDeps = {
     platform: () => platformClient,
     changed: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
   }),
-  listProjectImports: () => hostProjectImports.listProjectImports(),
-  cancelProjectImport: (body: unknown) => hostProjectImports.cancelProjectImport(body),
-  dismissProjectImport: (body: unknown) => hostProjectImports.dismissProjectImport(body),
   ...assembleProjectAliases(() => eventHub.publish({ type: 'project_aliases_changed' })),
   listRecentWorkdirs: async () => {
     const { listRecentWorkdirs } = await import('../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts');
@@ -4352,7 +4344,6 @@ async function disposeOwnerRuntime(): Promise<void> {
     await attempt(() => platformTools?.close());
     await attempt(closeCliProxyBridge);
     await attempt(() => makerMemory?.dispose());
-    await attempt(() => hostProjectImports.close());
     await attempt(() => drainedPlugins);
     await attempt(() => drainedApps);
     pluginManager?.disposeNotificationIndex();

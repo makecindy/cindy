@@ -1,8 +1,19 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-vi.mock('../projectCreation.js', () => ({
-  projectCreationRoot: async () => '/Projects',
-  prepareNewProject: vi.fn(async () => ({ directory: '/Projects/Created', cleanup: vi.fn() })),
-}));
+vi.mock('../projectCreation.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../projectCreation.js')>();
+  return {
+    ...actual,
+    projectCreationRoot: async () => '/Projects',
+    prepareNewProject: vi.fn(async () => ({ directory: '/Projects/Created', cleanup: vi.fn() })),
+    reserveNewProject: vi.fn(async () => ({
+      directory: '/Projects/Created',
+      repository: { url: 'https://github.com/org/repo.git', name: 'repo' },
+      owned: true,
+      cleanup: vi.fn(),
+    })),
+    runReservedRepositoryClone: vi.fn(async () => {}),
+  };
+});
 const h = vi.hoisted(() => ({
   stamp: { dataOwnerId: 'a', ownerGeneration: 1 },
   pending: false,
@@ -75,8 +86,19 @@ vi.mock('../localDb/ipc/projectAliasesCore.js', () => ({
 }));
 vi.mock('../localDb/client/current.js', () => ({ getDbClient: () => ({}) }));
 import { readProjectIconImage, readProjectInfo, updateProjectInfo } from '../projectInfoCore';
-import { prepareNewProject } from '../projectCreation.js';
+import {
+  prepareNewProject,
+  reserveNewProject,
+  runReservedRepositoryClone,
+} from '../projectCreation.js';
+import {
+  abortAllProjectImports,
+  listProjectImports,
+  resetProjectImportsForTests,
+} from '../projectImportCore';
+import { GitRunError } from '../git-review/gitRunner';
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { projectDirectoryGrantScope, projectRendererAuthorization } from '../projectInfoAuthorization';
 import {
@@ -560,4 +582,98 @@ it('toggles notificationsMuted directly and rolls back profile mute changes if a
     ['local:/repo', true],
     ['local:/repo', false],
   ]);
+});
+
+it('reauthorizes failed local async import with explicit folder on retry without fresh picker grants', async () => {
+  const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-info-retry-')));
+  const chosenDir = path.join(tmpRoot, 'chosen');
+  const extraDir = path.join(tmpRoot, 'extra');
+  await fs.mkdir(chosenDir);
+  await fs.mkdir(extraDir);
+  try {
+    resetProjectImportsForTests();
+    const confirm = vi.fn();
+    const initialAuth = projectRendererAuthorization(7, 'create-form', h.stamp, confirm, () => {});
+    const retryAuth = projectRendererAuthorization(7, 'retry-form', h.stamp, confirm, () => {});
+
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'create-form'),
+      senderId: 7,
+      directory: chosenDir,
+    });
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'create-form'),
+      senderId: 7,
+      directory: extraDir,
+    });
+
+    vi.mocked(reserveNewProject).mockImplementation(async ({ directory, confirmImport, repositoryUrl }) => {
+      const target = directory || chosenDir;
+      await confirmImport?.('https://gitlab.com/team/demo.git', target);
+      return {
+        directory: target,
+        repository: { url: repositoryUrl?.endsWith('.git') ? repositoryUrl : `${repositoryUrl}.git`, name: 'demo' },
+        owned: false,
+        gitArgs: [],
+        markCloneStarted: vi.fn(),
+        cleanup: vi.fn(async () => {}),
+      };
+    });
+    vi.mocked(runReservedRepositoryClone)
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const first = await updateProjectInfo(
+      {
+        ...h.stamp,
+        create: true,
+        asyncImport: true,
+        projectKey: `local:${chosenDir}`,
+        repositoryUrl: 'https://gitlab.com/team/demo',
+        field: 'profile',
+        value: {
+          name: 'Demo',
+          directories: [{ path: extraDir, access: 'write' }],
+        },
+      },
+      initialAuth,
+    );
+    expect(first.importJob?.id).toBeTruthy();
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+
+    const retried = await updateProjectInfo(
+      {
+        ...h.stamp,
+        create: true,
+        asyncImport: true,
+        replaceImportId: first.importJob!.id,
+        projectKey: `local:${chosenDir}`,
+        repositoryUrl: 'https://gitlab.com/team/demo.git',
+        field: 'profile',
+        value: {
+          name: 'Demo',
+          directories: [{ path: extraDir, access: 'write' }],
+        },
+      },
+      retryAuth,
+    );
+    expect(retried.importJob?.id).toBeTruthy();
+    expect(retried.importJob?.id).not.toBe(first.importJob!.id);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('completed'));
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
 });

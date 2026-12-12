@@ -7,6 +7,8 @@ import {
   classifyCloneError,
   inspectProjectFolder,
   prepareNewProject,
+  reserveNewProject,
+  runReservedRepositoryClone,
   sanitizeCloneDiagnosticText,
 } from '../projectCreation';
 import {
@@ -280,4 +282,80 @@ it('classifies clone errors and sanitizes credentials in diagnostics', () => {
     ).reason,
   ).toBe('disk_full');
   expect(sanitizeCloneDiagnosticText('https://user:ghp_secret@github.com/a/b.git')).not.toContain('ghp_secret');
+});
+
+it('cleans partial checkout inside an explicit user-chosen empty folder on failure so retry succeeds', async () => {
+  const chosen = path.join(root, 'user-chosen');
+  await mkdir(chosen);
+  const env = deps();
+  env.git.mockImplementationOnce(async (args) => {
+    await mkdir(path.join(chosen, '.git'), { recursive: true });
+    await writeFile(path.join(chosen, 'partial.txt'), 'half-cloned');
+    throw new GitRunError({
+      args,
+      exitCode: 128,
+      stdout: '',
+      stderr: 'fatal: early EOF',
+    });
+  });
+
+  const reserved = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  expect(reserved.owned).toBe(false);
+  await expect(
+    runReservedRepositoryClone(reserved, { assertCurrent: () => {} }, env),
+  ).rejects.toThrow();
+  await reserved.cleanup();
+
+  expect(await readdir(chosen)).toEqual([]);
+
+  const retryReserved = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  await runReservedRepositoryClone(retryReserved, { assertCurrent: () => {} }, env);
+  expect(env.git).toHaveBeenCalledTimes(2);
+});
+
+it('preserves user files in an explicit chosen folder if it becomes non-empty before clone or git rejects non-empty', async () => {
+  const chosen = path.join(root, 'user-filled');
+  await mkdir(chosen);
+  const env = deps();
+
+  const reservedBeforeClone = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  await writeFile(path.join(chosen, 'keep-me.txt'), 'important');
+  await expect(
+    runReservedRepositoryClone(reservedBeforeClone, { assertCurrent: () => {} }, env),
+  ).rejects.toThrow(/empty directory/);
+  await reservedBeforeClone.cleanup();
+  expect(await readFile(path.join(chosen, 'keep-me.txt'), 'utf8')).toBe('important');
+
+  await rm(path.join(chosen, 'keep-me.txt'));
+  env.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(chosen, 'concurrent.txt'), 'external');
+    throw new GitRunError({
+      args,
+      exitCode: 128,
+      stdout: '',
+      stderr: `fatal: destination path '${chosen}' already exists and is not an empty directory.`,
+    });
+  });
+  const reservedRace = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  await expect(
+    runReservedRepositoryClone(reservedRace, { assertCurrent: () => {} }, env),
+  ).rejects.toThrow();
+  await reservedRace.cleanup();
+  expect(await readFile(path.join(chosen, 'concurrent.txt'), 'utf8')).toBe('external');
 });

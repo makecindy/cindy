@@ -8,12 +8,15 @@ import { reserveNewProject } from '../projectCreation';
 import {
   abortAllProjectImports,
   cancelProjectImport,
+  captureAuthorizedImportDirectories,
   dismissProjectImport,
+  hasActiveProjectImports,
   listProjectImports,
   resetProjectImportsForTests,
   startAsyncProjectImport,
   subscribeProjectImportRegistered,
   subscribeProjectImportsChanged,
+  verifyProjectImportRetryAuthorization,
 } from '../projectImportCore';
 
 let currentOwner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
@@ -267,5 +270,200 @@ describe('projectImportCore', () => {
       }),
     ).toThrow(/Too many repository imports/);
     await sixth.cleanup();
+  });
+
+  it('tracks active imports via hasActiveProjectImports until cleanup settles', async () => {
+    expect(hasActiveProjectImports()).toBe(false);
+    const reserved = await reserveNewProject(
+      { name: 'ActiveTrack', repositoryUrl: 'https://github.com/org/active' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const git = vi.fn(async (args: readonly string[], options?: { signal?: AbortSignal }) => {
+      await writeFile(path.join(reserved.directory, 'partial.tmp'), 'data');
+      return new Promise<never>((_resolve, reject) => {
+        const onAbort = () =>
+          reject(new GitRunError({ args, aborted: true, exitCode: null, stdout: '', stderr: '' }));
+        if (options?.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        options?.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+
+    startAsyncProjectImport({
+      owner: currentOwner,
+      reserved,
+      name: 'ActiveTrack',
+      assertBackgroundCurrent: () => {},
+      finalize: async () => ({}),
+      deps: { git: git as never },
+    });
+
+    expect(hasActiveProjectImports()).toBe(true);
+    await vi.waitFor(() => expect(git).toHaveBeenCalledTimes(1));
+
+    await abortAllProjectImports();
+    expect(hasActiveProjectImports()).toBe(false);
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it('reauthorizes unchanged explicit directories on retry and blocks tampering or double-retry', async () => {
+    const chosen = path.join(root, 'chosen');
+    const extra = path.join(root, 'extra');
+    const foreign = path.join(root, 'foreign');
+    await mkdir(chosen);
+    await mkdir(extra);
+    await mkdir(foreign);
+
+    const reserved = await reserveNewProject(
+      { directory: chosen, repositoryUrl: 'https://github.com/org/retry-auth' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const authorizedDirectories = await captureAuthorizedImportDirectories([
+      { path: chosen, access: 'write' },
+      { path: extra, access: 'read' },
+    ]);
+
+    const failedJob = startAsyncProjectImport({
+      owner: currentOwner,
+      reserved,
+      name: 'RetryAuth',
+      explicitDirectory: chosen,
+      directories: [{ path: extra, access: 'read' }],
+      authorizedDirectories,
+      assertBackgroundCurrent: () => {},
+      finalize: async () => ({}),
+      deps: {
+        git: vi.fn(async (args: readonly string[]) => {
+          await writeFile(path.join(chosen, 'partial'), 'x');
+          throw new GitRunError({
+            args,
+            exitCode: 128,
+            stdout: '',
+            stderr: 'fatal: unable to access',
+          });
+        }) as never,
+      },
+    });
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(await readdir(chosen)).toEqual([]);
+
+    expect(
+      await verifyProjectImportRetryAuthorization({
+        importId: failedJob.id,
+        owner: currentOwner,
+        repositoryUrl: 'https://github.com/org/retry-auth.git',
+        requested: [
+          { path: chosen, access: 'write' },
+          { path: extra, access: 'read' },
+        ],
+        projectPaths: [chosen, extra],
+      }),
+    ).toBe(true);
+
+    expect(
+      await verifyProjectImportRetryAuthorization({
+        importId: failedJob.id,
+        owner: currentOwner,
+        repositoryUrl: 'https://github.com/org/other.git',
+        requested: [{ path: chosen, access: 'write' }],
+        projectPaths: [chosen],
+      }),
+    ).toBe(false);
+    expect(
+      await verifyProjectImportRetryAuthorization({
+        importId: failedJob.id,
+        owner: currentOwner,
+        repositoryUrl: 'https://github.com/org/retry-auth.git',
+        requested: [
+          { path: chosen, access: 'write' },
+          { path: foreign, access: 'read' },
+        ],
+        projectPaths: [chosen, foreign],
+      }),
+    ).toBe(false);
+    expect(
+      await verifyProjectImportRetryAuthorization({
+        importId: failedJob.id,
+        owner: currentOwner,
+        repositoryUrl: 'https://github.com/org/retry-auth.git',
+        requested: [
+          { path: chosen, access: 'write' },
+          { path: extra, access: 'write' },
+        ],
+        projectPaths: [chosen, extra],
+      }),
+    ).toBe(false);
+
+    await rm(extra, { recursive: true, force: true });
+    await expect(
+      verifyProjectImportRetryAuthorization({
+        importId: failedJob.id,
+        owner: currentOwner,
+        repositoryUrl: 'https://github.com/org/retry-auth.git',
+        requested: [
+          { path: chosen, access: 'write' },
+          { path: extra, access: 'read' },
+        ],
+        projectPaths: [chosen, extra],
+      }),
+    ).rejects.toThrow(/WRITABLE_DIRECTORY_UNAVAILABLE/);
+    await mkdir(extra);
+    await expect(
+      verifyProjectImportRetryAuthorization({
+        importId: failedJob.id,
+        owner: currentOwner,
+        repositoryUrl: 'https://github.com/org/retry-auth.git',
+        requested: [
+          { path: chosen, access: 'write' },
+          { path: extra, access: 'read' },
+        ],
+        projectPaths: [chosen, extra],
+      }),
+    ).rejects.toThrow(/WRITABLE_DIRECTORY_TARGET_CHANGED/);
+
+    const retryReserved1 = await reserveNewProject(
+      { directory: chosen, repositoryUrl: 'https://github.com/org/retry-auth' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const gate = deferred<{ stdout: string; stderr: string; exitCode: number }>();
+    startAsyncProjectImport({
+      owner: currentOwner,
+      reserved: retryReserved1,
+      name: 'RetryAuth',
+      explicitDirectory: chosen,
+      authorizedDirectories,
+      replaceImportId: failedJob.id,
+      requireReplaceFailed: true,
+      assertBackgroundCurrent: () => {},
+      finalize: async () => ({}),
+      deps: {
+        git: vi.fn((args: readonly string[], options?: { signal?: AbortSignal }) => new Promise((res, rej) => {
+          options?.signal?.addEventListener('abort', () => rej(new GitRunError({ args, aborted: true, exitCode: null, stdout: '', stderr: '' })));
+          void gate.promise.then(res, rej);
+        })) as never,
+      },
+    });
+    const retryReserved2 = await reserveNewProject(
+      { name: 'Second', repositoryUrl: 'https://github.com/org/retry-auth' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    expect(() =>
+      startAsyncProjectImport({
+        owner: currentOwner,
+        reserved: retryReserved2,
+        name: 'RetryAuth',
+        replaceImportId: failedJob.id,
+        requireReplaceFailed: true,
+        assertBackgroundCurrent: () => {},
+        finalize: async () => ({}),
+      }),
+    ).toThrow(/WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED/);
+    await retryReserved2.cleanup();
   });
 });

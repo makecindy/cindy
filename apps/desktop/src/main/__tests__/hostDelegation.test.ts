@@ -1165,3 +1165,47 @@ it('uses long-running node:http transport instead of undici fetch for synchronou
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+it('rejects cleanly without unhandled errors when a long-running sync clone request signal is already aborted or aborts in flight', async () => {
+  let requestsSeen = 0;
+  const openResponses: http.ServerResponse[] = [];
+  const server = http.createServer((_req, res) => {
+    requestsSeen += 1;
+    openResponses.push(res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const client = createHostClient({ baseUrl: `http://127.0.0.1:${port}`, token: 'tok', instanceId: 'inst-abort' });
+  const body = {
+    input: {
+      create: true,
+      repositoryUrl: 'https://github.com/makecindy/cindy',
+      projectKey: 'local:',
+      field: 'profile',
+      value: { name: 'Cindy' },
+    },
+  };
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('already cancelled'));
+    await expect(client.request('/api/project-info/desktop-set', body, preAborted.signal)).rejects.toThrow('already cancelled');
+    expect(requestsSeen).toBe(0);
+
+    const preAbortedDefault = new AbortController();
+    preAbortedDefault.abort();
+    await expect(client.request('/api/project-info/desktop-set', body, preAbortedDefault.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requestsSeen).toBe(0);
+
+    const midFlight = new AbortController();
+    const pending = client.request('/api/project-info/desktop-set', body, midFlight.signal);
+    await vi.waitFor(() => expect(requestsSeen).toBe(1));
+    midFlight.abort(new Error('aborted mid flight'));
+    await expect(pending).rejects.toThrow('aborted mid flight');
+  } finally {
+    for (const res of openResponses) {
+      if (!res.writableEnded) res.destroy();
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

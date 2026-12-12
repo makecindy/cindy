@@ -812,7 +812,7 @@ import {
   WritableDirectoryPickerGrantError,
 } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
-import { abortAllProjectImports } from './projectImportCore.js';
+import { abortAllProjectImports, hasActiveProjectImports } from './projectImportCore.js';
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
 import {
   initDeviceLinkService,
@@ -4814,9 +4814,36 @@ const linuxClosePromptFallback = createCloseBehaviorPromptFallbackController(
   CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS,
 );
 
-app.on('before-quit', () => {
+let projectImportQuitCleanupDone = false;
+let projectImportQuitCleanupInFlight = false;
+let quitResourcesDisposed = false;
+const PROJECT_IMPORT_QUIT_CLEANUP_TIMEOUT_MS = 5_000;
+
+app.on('before-quit', (event) => {
   isQuitting = true;
-  void abortAllProjectImports();
+  if (
+    !projectImportQuitCleanupDone &&
+    (projectImportQuitCleanupInFlight || hasActiveProjectImports())
+  ) {
+    event.preventDefault();
+    if (!projectImportQuitCleanupInFlight) {
+      projectImportQuitCleanupInFlight = true;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, PROJECT_IMPORT_QUIT_CLEANUP_TIMEOUT_MS);
+        timer.unref();
+      });
+      void Promise.race([abortAllProjectImports(), timeout]).finally(() => {
+        if (timer) clearTimeout(timer);
+        projectImportQuitCleanupDone = true;
+        projectImportQuitCleanupInFlight = false;
+        app.quit();
+      });
+    }
+    return;
+  }
+  if (quitResourcesDisposed) return;
+  quitResourcesDisposed = true;
   disposePiRuntimeRecovery?.();
   retryPiRuntimeAfterNetworkRecovery = null;
   disposePiRuntimeRecovery = null;

@@ -1,4 +1,4 @@
-import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
+import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
@@ -224,9 +224,10 @@ import {
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
+import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import {
+  pruneRemoteDeviceProjectImports,
   refreshProjectImports,
-  removeRemoteDeviceProjectImports,
   startProjectImportsSubscription,
   subscribeProjectImportCompletion,
 } from './lib/projectImportStore';
@@ -2850,22 +2851,65 @@ function ExpandedView({
     };
   }, [filter, t]);
 
-  const onlineRemoteImportKey = switcherDevices
-    .filter((device) => device.online)
-    .map((device) => device.deviceId)
-    .sort()
-    .join(',');
+  const onlineRemoteDeviceIds = useMemo(
+    () =>
+      switcherDevices
+        .filter((device) => device.online)
+        .map((device) => device.deviceId)
+        .sort(),
+    [switcherDevices],
+  );
+  const onlineRemoteImportKey = onlineRemoteDeviceIds.join(',');
+  const remoteAliasSnapshots = useSyncExternalStore(
+    remoteProjectAliases.subscribe,
+    remoteProjectAliases.getSnapshot,
+  );
+  const readyRemoteImportKey = useMemo(
+    () =>
+      onlineRemoteDeviceIds
+        .filter(
+          (deviceId) =>
+            (remoteAliasSnapshots.get(deviceId)?.settingsVersion ?? 0) >=
+            HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+        )
+        .join(','),
+    [onlineRemoteDeviceIds, remoteAliasSnapshots],
+  );
+  const remoteImportsOwnerKey = `${sidebarSettingsSnapshot.dataOwnerId ?? ''}:${sidebarSettingsSnapshot.ownerGeneration}`;
+  const hydratedRemoteImportsRef = useRef<Set<string>>(new Set());
+  const hydratedRemoteImportsOwnerRef = useRef(remoteImportsOwnerKey);
   useEffect(() => {
     const onlineIds = new Set(onlineRemoteImportKey ? onlineRemoteImportKey.split(',') : []);
-    for (const device of switcherDevices) {
-      if (onlineIds.has(device.deviceId)) {
-        void refreshProjectImports(device.deviceId);
-      } else {
-        removeRemoteDeviceProjectImports(device.deviceId);
+    pruneRemoteDeviceProjectImports(onlineIds);
+    for (const deviceId of [...hydratedRemoteImportsRef.current]) {
+      if (!onlineIds.has(deviceId)) {
+        hydratedRemoteImportsRef.current.delete(deviceId);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- onlineRemoteImportKey captures online device membership changes
   }, [onlineRemoteImportKey]);
+  useEffect(() => {
+    if (hydratedRemoteImportsOwnerRef.current !== remoteImportsOwnerKey) {
+      hydratedRemoteImportsOwnerRef.current = remoteImportsOwnerKey;
+      hydratedRemoteImportsRef.current.clear();
+    }
+    if (!sidebarSettingsSnapshot.dataOwnerId) return;
+    const readyIds = new Set(readyRemoteImportKey ? readyRemoteImportKey.split(',') : []);
+    for (const deviceId of [...hydratedRemoteImportsRef.current]) {
+      if (!readyIds.has(deviceId)) {
+        hydratedRemoteImportsRef.current.delete(deviceId);
+      }
+    }
+    for (const deviceId of readyIds) {
+      if (hydratedRemoteImportsRef.current.has(deviceId)) continue;
+      hydratedRemoteImportsRef.current.add(deviceId);
+      const ownerKeyAtStart = remoteImportsOwnerKey;
+      void refreshProjectImports(deviceId).then((loaded) => {
+        if (!loaded && hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
+          hydratedRemoteImportsRef.current.delete(deviceId);
+        }
+      });
+    }
+  }, [readyRemoteImportKey, remoteImportsOwnerKey, sidebarSettingsSnapshot.dataOwnerId]);
 
   const handleCreateDialogue = useStableCallback((deviceTarget?: DialogueDeviceTarget | null) => {
       let target: DialogueDeviceTarget | null;

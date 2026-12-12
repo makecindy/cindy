@@ -67,6 +67,9 @@ export function testAssemblyContext(sources = {}) {
       onHold() {},
       onOwnerStop() {},
     },
+    projectImports: {
+      onOwnerStop() {},
+    },
     get profile() { return createHostProfile({
       account: () => null,
       readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),

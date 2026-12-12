@@ -965,7 +965,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             'maker:session-credential-switch-failed': 'maker.onSessionCredentialSwitchFailed',
             'maker:draft-pref:apply': 'onMakerDraftPrefApply',
             'local-db:recent-workdirs:changed': 'localDb.recentWorkdirs.onChanged',
-            'sidebar-settings:project-imports-changed': 'localDb.projectAliases.onImportsChanged',
           }[parsed.channel];
           if (subscriber) emit(subscriber, parsed.payload);
         } else if (parsed.type === 'settings_changed') {

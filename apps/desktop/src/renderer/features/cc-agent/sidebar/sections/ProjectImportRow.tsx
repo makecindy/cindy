@@ -105,8 +105,9 @@ export const ProjectImportRow = memo(function ProjectImportRow({
             {percent !== undefined ? (
               <div
                 className={cn(
-                  'h-full rounded-full bg-[var(--accent-emphasis)]',
-                  !reducedMotion && 'transition-[width] duration-200',
+                  'h-full rounded-full bg-[var(--accent-emphasis)] motion-reduce:transition-none',
+                  !reducedMotion &&
+                    'transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)]',
                 )}
                 style={{ width: `${Math.max(4, Math.min(100, percent))}%` }}
               />

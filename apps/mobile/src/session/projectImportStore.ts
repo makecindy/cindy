@@ -39,11 +39,18 @@ export type MobileProjectImportInvoke = (
 
 let activeOwner: MobileAuthOwnerGeneration | null = null;
 const jobsByDevice = new Map<string, ProjectImportJob[]>();
+const deviceVersions = new Map<string, number>();
 const announcedCompletions = new Set<string>();
 const listeners = new Set<() => void>();
 const completionListeners = new Set<(event: MobileProjectImportCompletedEvent) => void>();
 let cachedAllJobs: readonly ScopedMobileProjectImportJob[] = [];
 const EMPTY_JOBS: readonly ScopedMobileProjectImportJob[] = [];
+
+function bumpDeviceVersion(deviceId: string): number {
+  const next = (deviceVersions.get(deviceId) ?? 0) + 1;
+  deviceVersions.set(deviceId, next);
+  return next;
+}
 
 function rebuildAllSnapshot(): void {
   const next: ScopedMobileProjectImportJob[] = [];
@@ -71,6 +78,7 @@ function ensureOwner(owner = getMobileAuthOwner()): boolean {
   if (!owner.accountKey) {
     if (jobsByDevice.size > 0 || activeOwner !== null) {
       jobsByDevice.clear();
+      deviceVersions.clear();
       announcedCompletions.clear();
       activeOwner = null;
       notify();
@@ -79,6 +87,7 @@ function ensureOwner(owner = getMobileAuthOwner()): boolean {
   }
   if (!activeOwner || !isMobileAuthOwnerCurrent(activeOwner)) {
     jobsByDevice.clear();
+    deviceVersions.clear();
     announcedCompletions.clear();
     activeOwner = owner;
     notify();
@@ -126,6 +135,7 @@ export function subscribeMobileProjectImportCompletion(
 
 export function upsertMobileProjectImport(deviceId: string, job: ProjectImportJob): void {
   if (!deviceId || !ensureOwner()) return;
+  bumpDeviceVersion(deviceId);
   const existing = jobsByDevice.get(deviceId) ?? [];
   jobsByDevice.set(deviceId, [job, ...existing.filter((item) => item.id !== job.id)]);
   notify();
@@ -133,6 +143,7 @@ export function upsertMobileProjectImport(deviceId: string, job: ProjectImportJo
 
 export function applyMobileProjectImportsSnapshot(deviceId: string, rawJobs: unknown): void {
   if (!deviceId || !ensureOwner()) return;
+  bumpDeviceVersion(deviceId);
   const previous = jobsByDevice.get(deviceId) ?? [];
   const parsed = parseProjectImportJobs(rawJobs);
   emitCompletions(deviceId, previous, parsed);
@@ -143,6 +154,7 @@ export function applyMobileProjectImportsSnapshot(deviceId: string, rawJobs: unk
 
 export function removeMobileDeviceProjectImports(deviceId: string): void {
   if (!jobsByDevice.has(deviceId)) return;
+  bumpDeviceVersion(deviceId);
   jobsByDevice.delete(deviceId);
   notify();
 }
@@ -150,18 +162,20 @@ export function removeMobileDeviceProjectImports(deviceId: string): void {
 export async function refreshMobileProjectImports(
   deviceId: string,
   invoke: MobileProjectImportInvoke,
-): Promise<void> {
+): Promise<boolean> {
   const owner = getMobileAuthOwner();
-  if (!deviceId || !owner.accountKey) return;
+  if (!deviceId || !owner.accountKey) return false;
   const snapshot = remoteProjectAliasesSnapshot().get(deviceId);
   if ((snapshot?.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT) {
-    return;
+    return false;
   }
   try {
     const raw = await invoke(deviceId, PROJECT_IMPORTS_LIST_CHANNEL, [], { background: true });
-    if (!isMobileAuthOwnerCurrent(owner)) return;
+    if (!isMobileAuthOwnerCurrent(owner)) return false;
     applyMobileProjectImportsSnapshot(deviceId, raw);
+    return true;
   } catch {
+    return false;
   }
 }
 
@@ -171,21 +185,59 @@ export async function cancelMobileProjectImportJob(
   invoke: MobileProjectImportInvoke,
   ownerStamp: { dataOwnerId: string | null; ownerGeneration: number },
 ): Promise<boolean> {
-  if (!deviceId || !ensureOwner() || !ownerStamp.dataOwnerId) return false;
+  const owner = getMobileAuthOwner();
+  if (!deviceId || !ensureOwner(owner) || !ownerStamp.dataOwnerId) return false;
+  const versionAtStart = deviceVersions.get(deviceId) ?? 0;
   const current = jobsByDevice.get(deviceId) ?? [];
-  jobsByDevice.set(
-    deviceId,
-    current.map((job) =>
-      job.id === importId && job.status === 'cloning'
-        ? { ...job, status: 'cancelling', updatedAt: Date.now() }
-        : job,
-    ),
-  );
-  notify();
-  const reply = (await invoke(deviceId, PROJECT_IMPORTS_CANCEL_CHANNEL, [
-    { importId, ...ownerStamp },
-  ])) as { ok?: boolean } | undefined;
-  return reply?.ok === true;
+  const previousJob = current.find((job) => job.id === importId);
+  const optimisticallyUpdated = previousJob?.status === 'cloning';
+  if (optimisticallyUpdated) {
+    jobsByDevice.set(
+      deviceId,
+      current.map((job) =>
+        job.id === importId && job.status === 'cloning'
+          ? { ...job, status: 'cancelling', updatedAt: Date.now() }
+          : job,
+      ),
+    );
+    notify();
+  }
+
+  const restoreIfUnchanged = () => {
+    if (
+      !optimisticallyUpdated ||
+      !previousJob ||
+      !isMobileAuthOwnerCurrent(owner) ||
+      (deviceVersions.get(deviceId) ?? 0) !== versionAtStart
+    ) {
+      return;
+    }
+    const list = jobsByDevice.get(deviceId) ?? [];
+    jobsByDevice.set(
+      deviceId,
+      list.map((job) => (job.id === importId ? previousJob : job)),
+    );
+    notify();
+  };
+
+  try {
+    const reply = (await invoke(deviceId, PROJECT_IMPORTS_CANCEL_CHANNEL, [
+      { importId, ...ownerStamp },
+    ])) as { ok?: boolean } | undefined;
+    if (!isMobileAuthOwnerCurrent(owner)) return false;
+    if (reply?.ok === true) return true;
+    if ((deviceVersions.get(deviceId) ?? 0) === versionAtStart) {
+      await refreshMobileProjectImports(deviceId, invoke);
+      restoreIfUnchanged();
+    }
+    return false;
+  } catch (error) {
+    restoreIfUnchanged();
+    if (isMobileAuthOwnerCurrent(owner)) {
+      void refreshMobileProjectImports(deviceId, invoke);
+    }
+    throw error;
+  }
 }
 
 export async function dismissMobileProjectImportJob(
@@ -194,16 +246,54 @@ export async function dismissMobileProjectImportJob(
   invoke: MobileProjectImportInvoke,
   ownerStamp: { dataOwnerId: string | null; ownerGeneration: number },
 ): Promise<boolean> {
-  if (!deviceId || !ensureOwner() || !ownerStamp.dataOwnerId) return false;
+  const owner = getMobileAuthOwner();
+  if (!deviceId || !ensureOwner(owner) || !ownerStamp.dataOwnerId) return false;
+  const versionAtStart = deviceVersions.get(deviceId) ?? 0;
   const current = jobsByDevice.get(deviceId) ?? [];
-  const next = current.filter((job) => job.id !== importId);
-  if (next.length === 0) jobsByDevice.delete(deviceId);
-  else jobsByDevice.set(deviceId, next);
-  notify();
-  const reply = (await invoke(deviceId, PROJECT_IMPORTS_DISMISS_CHANNEL, [
-    { importId, ...ownerStamp },
-  ])) as { ok?: boolean } | undefined;
-  return reply?.ok === true;
+  const previousJob = current.find((job) => job.id === importId);
+  if (previousJob) {
+    const next = current.filter((job) => job.id !== importId);
+    if (next.length === 0) jobsByDevice.delete(deviceId);
+    else jobsByDevice.set(deviceId, next);
+    notify();
+  }
+
+  const restoreIfUnchanged = () => {
+    if (
+      !previousJob ||
+      !isMobileAuthOwnerCurrent(owner) ||
+      (deviceVersions.get(deviceId) ?? 0) !== versionAtStart
+    ) {
+      return;
+    }
+    const list = jobsByDevice.get(deviceId) ?? [];
+    if (!list.some((job) => job.id === importId)) {
+      jobsByDevice.set(
+        deviceId,
+        [previousJob, ...list].sort((a, b) => b.startedAt - a.startedAt),
+      );
+      notify();
+    }
+  };
+
+  try {
+    const reply = (await invoke(deviceId, PROJECT_IMPORTS_DISMISS_CHANNEL, [
+      { importId, ...ownerStamp },
+    ])) as { ok?: boolean } | undefined;
+    if (!isMobileAuthOwnerCurrent(owner)) return false;
+    if (reply?.ok === true) return true;
+    if ((deviceVersions.get(deviceId) ?? 0) === versionAtStart) {
+      await refreshMobileProjectImports(deviceId, invoke);
+      restoreIfUnchanged();
+    }
+    return false;
+  } catch (error) {
+    restoreIfUnchanged();
+    if (isMobileAuthOwnerCurrent(owner)) {
+      void refreshMobileProjectImports(deviceId, invoke);
+    }
+    throw error;
+  }
 }
 
 export async function retryMobileProjectImportJob(
@@ -236,6 +326,7 @@ export async function retryMobileProjectImportJob(
     | undefined;
   if (!isMobileAuthOwnerCurrent(owner)) return null;
   if (reply?.importJob) {
+    bumpDeviceVersion(deviceId);
     const current = jobsByDevice.get(deviceId) ?? [];
     jobsByDevice.set(deviceId, [
       reply.importJob,
@@ -319,6 +410,7 @@ export function formatMobileProjectImportFailure(
 
 export function resetMobileProjectImportStoreForTests(): void {
   jobsByDevice.clear();
+  deviceVersions.clear();
   announcedCompletions.clear();
   activeOwner = null;
   cachedAllJobs = [];

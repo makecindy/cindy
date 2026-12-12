@@ -192,4 +192,73 @@ describe('mobile projectImportStore', () => {
       'settings.projectInfo.importErrors.unknown',
     );
   });
+
+  it('rolls back optimistic cancel and dismiss on { ok: false } or errors without clobbering newer pushes', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    let observed: readonly ScopedMobileProjectImportJob[] = [];
+    function Harness() {
+      observed = useMobileProjectImports('dev-new');
+      return null;
+    }
+    const invoke = vi.fn();
+    h.snapshots.set('dev-new', { settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT });
+
+    try {
+      act(() => {
+        root.render(createElement(Harness));
+      });
+
+      act(() => {
+        upsertMobileProjectImport('dev-new', makeJob({ id: 'mob-cancel', status: 'cloning' }));
+      });
+      invoke.mockResolvedValueOnce({ ok: false });
+      invoke.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => {
+        expect(await cancelMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP)).toBe(false);
+      });
+      expect(observed[0]?.job.status).toBe('cloning');
+
+      let resolveCancel!: (value: { ok: boolean }) => void;
+      invoke.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            resolveCancel = resolve;
+          }),
+      );
+      let pendingCancel!: Promise<boolean>;
+      act(() => {
+        pendingCancel = cancelMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP);
+      });
+      expect(observed[0]?.job.status).toBe('cancelling');
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [
+          makeJob({ id: 'mob-cancel', status: 'failed', errorCode: 'auth_failed' }),
+        ]);
+      });
+      await act(async () => {
+        resolveCancel({ ok: false });
+        expect(await pendingCancel).toBe(false);
+      });
+      expect(observed[0]?.job).toMatchObject({ status: 'failed', errorCode: 'auth_failed' });
+
+      invoke.mockResolvedValueOnce({ ok: false });
+      invoke.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => {
+        expect(await dismissMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP)).toBe(false);
+      });
+      expect(observed.map((e) => e.job.id)).toEqual(['mob-cancel']);
+
+      invoke.mockRejectedValueOnce(new Error('network down'));
+      invoke.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => {
+        await expect(
+          dismissMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP),
+        ).rejects.toThrow('network down');
+      });
+      expect(observed.map((e) => e.job.id)).toEqual(['mob-cancel']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

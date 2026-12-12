@@ -4,7 +4,11 @@ import {
   projectCreationRoot,
   reserveNewProject,
 } from './projectCreation.js';
-import { startAsyncProjectImport } from './projectImportCore.js';
+import {
+  captureAuthorizedImportDirectories,
+  startAsyncProjectImport,
+  verifyProjectImportRetryAuthorization,
+} from './projectImportCore.js';
 import {
   validateLocalProjectDirectory,
   validateExistingLocalProjectDirectory,
@@ -19,7 +23,9 @@ import { readProjectDirectoryIdentities, readProjectDirectories, setProjectDirec
 import {
   projectAliasComparisonKey,
   parseProjectDirectories,
+  parseProjectRepository,
   resolveProjectDirectories,
+  type ProjectDirectory,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
   requireCanonicalProjectDirectory,
@@ -211,19 +217,54 @@ async function writeProjectInfo(
     requireCanonicalProjectDirectory(lexical.workingDir, physical.workingDir);
   }
   if (automaticCreation) {
-    const checkSelection = (checkOnly: boolean) =>
-      authorizeProjectDirectoryChanges({
+    const requestedSelection: ProjectDirectory[] = [
+      ...(projectKey !== 'local:'
+        ? [{ path: projectKey.slice(6), access: 'write' as const }]
+        : []),
+      ...(directories ?? []),
+    ];
+    const replaceImportId =
+      body.asyncImport === true &&
+      typeof body.replaceImportId === 'string' &&
+      body.replaceImportId.trim()
+        ? body.replaceImportId.trim()
+        : undefined;
+    const parsedRepository =
+      typeof body.repositoryUrl === 'string'
+        ? parseProjectRepository(body.repositoryUrl)
+        : null;
+    let usedRetryAuthorization = false;
+    const checkSelection = async (checkOnly: boolean) => {
+      if (
+        replaceImportId &&
+        parsedRepository &&
+        authorization?.kind === 'renderer' &&
+        requestedSelection.length > 0
+      ) {
+        const retryAuthorized = await verifyProjectImportRetryAuthorization({
+          importId: replaceImportId,
+          owner,
+          repositoryUrl: parsedRepository.url,
+          requested: requestedSelection,
+          projectPaths: [
+            ...(projectKey === 'local:' ? [] : [projectKey.slice(6)]),
+            ...requestedSelection.map((item) => item.path),
+          ],
+        });
+        if (retryAuthorized) {
+          usedRetryAuthorization = true;
+          return;
+        }
+      }
+      usedRetryAuthorization = false;
+      await authorizeProjectDirectoryChanges({
         projectKey,
         authorization,
         previous: [],
         checkOnly,
-        requested: [
-          ...(projectKey !== 'local:'
-            ? [{ path: projectKey.slice(6), access: 'write' as const }]
-            : []),
-          ...(directories ?? []),
-        ],
+        requested: requestedSelection,
       });
+    };
     const confirmImport =
       authorization?.kind === 'renderer' && body.repositoryUrl
         ? async (url: string, directory: string) => {
@@ -247,10 +288,15 @@ async function writeProjectInfo(
         },
         assertCurrent,
       );
+      let authorizedDirectories;
       try {
         assertCurrent();
         if (directories?.length)
           await validateProjectDirectories(`local:${reserved.directory}`, directories);
+        authorizedDirectories =
+          requestedSelection.length > 0
+            ? await captureAuthorizedImportDirectories(requestedSelection)
+            : [];
       } catch (error) {
         await reserved.cleanup();
         throw error;
@@ -285,13 +331,14 @@ async function writeProjectInfo(
               : null,
           explicitDirectory,
           directories,
+          authorizedDirectories,
           notificationsMuted:
             'notificationsMuted' in changes && typeof changes.notificationsMuted === 'boolean'
               ? changes.notificationsMuted
               : undefined,
           shallow: body.shallow === true,
-          replaceImportId:
-            typeof body.replaceImportId === 'string' ? body.replaceImportId : undefined,
+          replaceImportId,
+          requireReplaceFailed: usedRetryAuthorization,
           assertBackgroundCurrent: () => {
             backgroundAssert?.();
           },

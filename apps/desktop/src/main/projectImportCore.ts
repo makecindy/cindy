@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   type ProjectCloneProgress,
   type ProjectDirectory,
@@ -15,6 +17,10 @@ import {
   type ProjectCreationDeps,
   type ReservedProjectImport,
 } from './projectCreation.js';
+import {
+  assertDisjointProjectPaths,
+  sameProjectDirectory,
+} from './projectDirectoryValidation.js';
 import { GitRunError, runGit } from './git-review/gitRunner.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 
@@ -25,6 +31,15 @@ const MAX_STORED_JOBS = 24;
 const PROGRESS_THROTTLE_MS = 250;
 const COMPLETED_JOB_TTL_MS = 60_000;
 
+export interface AuthorizedProjectImportDirectory {
+  readonly path: string;
+  readonly access: ProjectDirectory['access'];
+  readonly realPath: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly birthtimeNs: bigint;
+}
+
 interface InternalImportEntry {
   owner: DataOwnerPushStamp;
   job: ProjectImportJob;
@@ -32,6 +47,7 @@ interface InternalImportEntry {
   cleanup: (() => Promise<void>) | null;
   lastProgressEmitAt: number;
   completionPromise: Promise<void> | null;
+  authorizedDirectories: readonly AuthorizedProjectImportDirectory[];
 }
 
 export interface ProjectImportChangeEvent {
@@ -190,6 +206,15 @@ export function dismissProjectImport(input: unknown): { ok: boolean } {
   return { ok: true };
 }
 
+export function hasActiveProjectImports(): boolean {
+  for (const entry of entries.values()) {
+    if (entry.controller !== null || entry.completionPromise !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function abortAllProjectImports(): Promise<void> {
   const pending: Promise<void>[] = [];
   for (const entry of entries.values()) {
@@ -203,6 +228,93 @@ export async function abortAllProjectImports(): Promise<void> {
   if (pending.length) {
     await Promise.allSettled(pending);
   }
+}
+
+export async function captureAuthorizedImportDirectories(
+  directories: readonly ProjectDirectory[],
+): Promise<AuthorizedProjectImportDirectory[]> {
+  const captured: AuthorizedProjectImportDirectory[] = [];
+  for (const dir of directories) {
+    const lexicalPath = path.resolve(dir.path);
+    const realPath = await fs.realpath(lexicalPath).catch(() => null);
+    if (realPath === null) {
+      throwIpcError('WRITABLE_DIRECTORY_UNAVAILABLE', 'Writable directory is unavailable');
+    }
+    const stat = await fs.lstat(realPath, { bigint: true }).catch(() => null);
+    if (!stat || !stat.isDirectory()) {
+      throwIpcError('WRITABLE_DIRECTORY_UNAVAILABLE', 'Writable directory is unavailable');
+    }
+    const existingIndex = captured.findIndex((item) =>
+      sameProjectDirectory(item.path, lexicalPath, false),
+    );
+    const record: AuthorizedProjectImportDirectory = {
+      path: lexicalPath,
+      access: dir.access,
+      realPath,
+      dev: stat.dev,
+      ino: stat.ino,
+      birthtimeNs: stat.birthtimeNs,
+    };
+    if (existingIndex >= 0) {
+      if (captured[existingIndex]!.access !== 'write' && dir.access === 'write') {
+        captured[existingIndex] = record;
+      }
+    } else {
+      captured.push(record);
+    }
+  }
+  return captured;
+}
+
+export async function verifyProjectImportRetryAuthorization(input: {
+  importId: string;
+  owner: DataOwnerPushStamp;
+  repositoryUrl: string;
+  requested: readonly ProjectDirectory[];
+  projectPaths: readonly string[];
+}): Promise<boolean> {
+  const entry = entries.get(input.importId);
+  if (
+    !entry ||
+    !sameOwner(entry.owner, input.owner) ||
+    entry.job.status !== 'failed' ||
+    entry.job.repositoryUrl !== input.repositoryUrl ||
+    entry.authorizedDirectories.length === 0
+  ) {
+    return false;
+  }
+  for (const requested of input.requested) {
+    const lexicalPath = path.resolve(requested.path);
+    const grant = entry.authorizedDirectories.find(
+      (item) =>
+        sameProjectDirectory(item.path, lexicalPath, false) &&
+        (item.access === 'write' || requested.access === 'read'),
+    );
+    if (!grant) return false;
+    const currentRealPath = await fs.realpath(lexicalPath).catch(() => null);
+    if (currentRealPath === null) {
+      throwIpcError('WRITABLE_DIRECTORY_UNAVAILABLE', 'Writable directory is unavailable');
+    }
+    const stat = await fs.lstat(currentRealPath, { bigint: true }).catch(() => null);
+    if (
+      !stat ||
+      !stat.isDirectory() ||
+      currentRealPath !== grant.realPath ||
+      stat.dev !== grant.dev ||
+      stat.ino !== grant.ino ||
+      stat.birthtimeNs !== grant.birthtimeNs
+    ) {
+      throwIpcError(
+        'WRITABLE_DIRECTORY_TARGET_CHANGED',
+        'Writable directory changed after it was selected',
+      );
+    }
+  }
+  const selections = [...new Set(input.projectPaths.map((dir) => path.resolve(dir)))].map(
+    (dir) => [dir],
+  );
+  assertDisjointProjectPaths(selections, false);
+  return true;
 }
 
 export function resetProjectImportsForTests(): void {
@@ -219,9 +331,11 @@ export interface StartAsyncProjectImportInput {
   icon?: string | null;
   explicitDirectory?: string;
   directories?: readonly ProjectDirectory[];
+  authorizedDirectories?: readonly AuthorizedProjectImportDirectory[];
   notificationsMuted?: boolean;
   shallow?: boolean;
   replaceImportId?: string;
+  requireReplaceFailed?: boolean;
   assertBackgroundCurrent: () => void;
   finalize: () => Promise<{ createdProjectKey?: string }>;
   deps?: Pick<ProjectCreationDeps, 'git'>;
@@ -242,7 +356,15 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
   }
   if (input.replaceImportId) {
     const previous = entries.get(input.replaceImportId);
-    if (
+    if (input.requireReplaceFailed) {
+      if (!previous || !sameOwner(previous.owner, owner) || previous.job.status !== 'failed') {
+        throwIpcError(
+          'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED',
+          'Select the project directory again.',
+        );
+      }
+      entries.delete(input.replaceImportId);
+    } else if (
       previous &&
       sameOwner(previous.owner, owner) &&
       previous.job.status !== 'cloning' &&
@@ -250,6 +372,11 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     ) {
       entries.delete(input.replaceImportId);
     }
+  } else if (input.requireReplaceFailed) {
+    throwIpcError(
+      'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED',
+      'Select the project directory again.',
+    );
   }
 
   const now = Date.now();
@@ -281,6 +408,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     cleanup: reserved.cleanup,
     lastProgressEmitAt: 0,
     completionPromise: null,
+    authorizedDirectories: input.authorizedDirectories ?? [],
   };
   entries.set(id, entry);
   pruneOverflowForOwner(owner);
@@ -386,6 +514,8 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
         finishedAt,
       };
       emitChanged(owner);
+    } finally {
+      entry.completionPromise = null;
     }
   };
 

@@ -523,9 +523,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   { desktopChannel: 'sidebar-settings:get-project-icon-image', webPath: 'localDb.projectAliases.iconImage', hostPath: '/api/project-info/image', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: ([input]) => input ?? null },
   { desktopChannel: 'sidebar-settings:set-project-info', webPath: 'localDb.projectAliases.updateInfo', hostPath: '/api/project-info/set', body: ([input]) => input ?? {}, trustedRenderer: true },
-  { desktopChannel: 'sidebar-settings:list-project-imports', webPath: 'localDb.projectAliases.listImports', hostPath: '/api/project-imports/list', body: () => null },
-  { desktopChannel: 'sidebar-settings:cancel-project-import', webPath: 'localDb.projectAliases.cancelImport', hostPath: '/api/project-imports/cancel', body: ([input]) => input ?? {}, trustedRenderer: true },
-  { desktopChannel: 'sidebar-settings:dismiss-project-import', webPath: 'localDb.projectAliases.dismissImport', hostPath: '/api/project-imports/dismiss', body: ([input]) => input ?? {}, trustedRenderer: true },
   {
     desktopChannel: 'local-db:project-aliases:list',
     webPath: 'localDb.projectAliases.list',

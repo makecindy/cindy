@@ -91,7 +91,10 @@ function ProjectImportBannerRow({
     if (busy || !isCloning || !ownerStamp) return;
     setBusy(true);
     try {
-      await cancelMobileProjectImportJob(deviceId, job.id, invoke, ownerStamp);
+      const cancelled = await cancelMobileProjectImportJob(deviceId, job.id, invoke, ownerStamp);
+      if (!cancelled) {
+        Alert.alert(t('settings.projectInfo.importActions.cancelFailed'));
+      }
     } catch {
       Alert.alert(t('settings.projectInfo.importActions.cancelFailed'));
     } finally {
@@ -103,8 +106,12 @@ function ProjectImportBannerRow({
     if (busy || !isFailed || !ownerStamp) return;
     setBusy(true);
     try {
-      await dismissMobileProjectImportJob(deviceId, job.id, invoke, ownerStamp);
+      const dismissed = await dismissMobileProjectImportJob(deviceId, job.id, invoke, ownerStamp);
+      if (!dismissed) {
+        Alert.alert(t('settings.projectInfo.failed'));
+      }
     } catch {
+      Alert.alert(t('settings.projectInfo.failed'));
     } finally {
       setBusy(false);
     }
@@ -114,7 +121,10 @@ function ProjectImportBannerRow({
     if (busy || !isFailed || !ownerStamp) return;
     setBusy(true);
     try {
-      await retryMobileProjectImportJob(deviceId, job, invoke, ownerStamp);
+      const retried = await retryMobileProjectImportJob(deviceId, job, invoke, ownerStamp);
+      if (!retried) {
+        Alert.alert(t('settings.projectInfo.createFailed'));
+      }
     } catch {
       Alert.alert(t('settings.projectInfo.createFailed'));
     } finally {
@@ -311,11 +321,11 @@ const styles = StyleSheet.create({
   },
   progressTrack: {
     height: 2,
-    borderRadius: 1,
+    borderRadius: radius.pill,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-    borderRadius: 1,
+    borderRadius: radius.pill,
   },
 });
