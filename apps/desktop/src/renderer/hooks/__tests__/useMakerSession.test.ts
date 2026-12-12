@@ -99,6 +99,41 @@ it('delivers each dispatched Host creation when different directories overlap in
   expect(sessionStorage.getItem('maker.experimental.pending-create')).toBeNull();
 });
 
+it('reuses a dispatched creation after another directory starts', async () => {
+  const create = sessionCreateIntent<string>({
+    storage: sessionStorage,
+    scope: () => 'scope-a',
+    newId: vi.fn().mockReturnValueOnce('task-a').mockReturnValueOnce('task-b'),
+    workspaceKind: async () => 'project',
+    digest: async value => value,
+  });
+  const firstDispatched = Promise.withResolvers<void>();
+  const secondDispatched = Promise.withResolvers<void>();
+  const firstReply = Promise.withResolvers<void>();
+  const secondReply = Promise.withResolvers<void>();
+  const sendFirst = vi.fn(async (id: string) => {
+    firstDispatched.resolve();
+    await firstReply.promise;
+    return id;
+  });
+  const sendSecond = vi.fn(async (id: string) => {
+    secondDispatched.resolve();
+    await secondReply.promise;
+    return id;
+  });
+  const first = create({ workingDir: '/first' }, sendFirst);
+  await firstDispatched.promise;
+  const second = create({ workingDir: '/second' }, sendSecond);
+  await secondDispatched.promise;
+  const repeatedFirst = create({ workingDir: '/first' }, sendFirst);
+  firstReply.resolve();
+  secondReply.resolve();
+  await Promise.allSettled([first, second, repeatedFirst]);
+  expect(repeatedFirst).toBe(first);
+  expect(sendFirst).toHaveBeenCalledExactlyOnceWith('task-a', expect.any(Number), 'project');
+  expect(sendSecond).toHaveBeenCalledExactlyOnceWith('task-b', expect.any(Number), 'project');
+});
+
 it('reuses all fields from the old single-entry format', async () => {
   const params = { workingDir: '/legacy' };
   const newId = vi.fn(() => 'unexpected');
@@ -137,7 +172,7 @@ it('evicts by first dispatch and keeps the replacement when an evicted reply arr
   await dispatched.promise;
   for (let index = 1; index <= 8; index++) {
     await expect(create({ workingDir: '/project-' + index }, loseReply)).rejects.toThrow('lost reply');
-    if (index === 1) await expect(create(oldest, loseReply)).rejects.toThrow('lost reply');
+    if (index === 1) expect(create(oldest, loseReply)).toBe(inFlight);
   }
   const key = 'maker.experimental.pending-create';
   const savedIds = () => JSON.parse(sessionStorage.getItem(key)!).map((entry: { id: string }) => entry.id);

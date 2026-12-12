@@ -17,7 +17,14 @@ export function sessionCreateIntent<T>(ports: {
   workspaceKind(workingDir: string): Promise<NonNullable<CreateIntent['workspaceKind']>>;
   digest(value: string): Promise<string>;
 }) {
-  let pending: { isScopeCurrent: () => boolean; params: string; promise: Promise<T> } | undefined;
+  type Request = {
+    isScopeCurrent: () => boolean;
+    params: string;
+    promise: Promise<T>;
+    intent?: Pick<CreateIntent, 'scope' | 'digest' | 'id'>;
+  };
+  let pending: Request | undefined;
+  const inFlight = new Map<string, Request>();
 
   function read(): CreateIntent[] {
     try {
@@ -31,6 +38,11 @@ export function sessionCreateIntent<T>(ports: {
   function write(entries: CreateIntent[]) {
     if (entries.length) ports.storage.setItem(storageKey, JSON.stringify(entries));
     else ports.storage.removeItem(storageKey);
+    for (const [key, request] of inFlight) {
+      const intent = request.intent;
+      if (intent && !entries.some(entry =>
+        entry.scope === intent.scope && entry.digest === intent.digest && entry.id === intent.id)) inFlight.delete(key);
+    }
   }
 
   return (params: { workingDir: string }, send: (id: string, startedAt: number, workspaceKind: CreateIntent['workspaceKind']) => Promise<T>): Promise<T> => {
@@ -38,6 +50,13 @@ export function sessionCreateIntent<T>(ports: {
     const isValid = ports.captureValidity?.();
     const isScopeCurrent = () => ports.scope() === scope && (isValid?.() ?? true);
     const serialized = JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)));
+    const requestKey = JSON.stringify([scope, serialized]);
+    const dispatched = inFlight.get(requestKey);
+    if (dispatched?.isScopeCurrent()) {
+      pending = dispatched;
+      return dispatched.promise;
+    }
+    if (dispatched) inFlight.delete(requestKey);
     if (pending?.params === serialized && pending.isScopeCurrent()) return pending.promise;
     const assertScope = () => {
       if (!isScopeCurrent()) throw new Error('[OWNER_CHANGED] Task creation scope changed');
@@ -54,7 +73,9 @@ export function sessionCreateIntent<T>(ports: {
       const startedAt = saved?.startedAt ?? Date.now();
       const workspaceKind = saved ? saved.workspaceKind : await ports.workspaceKind(params.workingDir);
       assertCurrent();
+      request.intent = { scope, digest, id };
       if (!saved) write([...read(), { scope, digest, id, startedAt, workspaceKind }].slice(-maxPendingIntents));
+      inFlight.set(requestKey, request);
       const result = await send(id, startedAt, workspaceKind);
       assertScope();
       const entries = read();
@@ -63,8 +84,10 @@ export function sessionCreateIntent<T>(ports: {
       return result;
     }).finally(() => {
       if (pending?.promise === promise) pending = undefined;
+      if (inFlight.get(requestKey)?.promise === promise) inFlight.delete(requestKey);
     });
-    pending = { isScopeCurrent, params: serialized, promise };
+    const request: Request = { isScopeCurrent, params: serialized, promise };
+    pending = request;
     return promise;
   };
 }
