@@ -129,11 +129,13 @@ export function registerRtcTraffic(
     host.registered(event);
   });
   ipcMain.handle(channels.TRAFFIC, (event, sent: unknown, received: unknown) => {
+    if (host.retiringSender(event)) return;
     host.assertSender(event);
     ingress.traffic(event.sender, 'deviceLink', sent, received);
   });
   if (channels.AGENT_NET_TRAFFIC) {
     ipcMain.handle(channels.AGENT_NET_TRAFFIC, (event, sent: unknown, received: unknown) => {
+      if (host.retiringSender(event)) return;
       host.assertSender(event);
       ingress.traffic(event.sender, 'agentNet', sent, received);
     });

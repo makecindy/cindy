@@ -34,8 +34,8 @@ import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 import {
   Profiler,
   useCallback,
-  useId,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -198,6 +198,8 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
+import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { requestNewWorkerWhenPanelVisible } from './lib/newWorkerShortcut';
 import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
@@ -282,7 +284,7 @@ import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
 import { ChatDisplaySnapshotProvider } from '@/components/chat/ChatDisplaySnapshotContext';
-import { useCCAgentChat, useLiveChatHeavySnapshot } from '@/hooks/useCCAgentChat';
+import { useCCAgentChat, useLiveChatHeavySnapshot, useLiveSessionTelemetry } from '@/hooks/useCCAgentChat';
 import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
 import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
 import { useCCSessionActions, useCCSessionById } from '@/hooks/useCCSessions';
@@ -3477,7 +3479,7 @@ function CCAgentSessionContent({
   const [collabWorker, setCollabWorker] = useState<CollabWorkerKind>('codex');
   const [enableBusy, setEnableBusy] = useState(false);
   const [requestEnableOrcaMember] = useState(createOrcaEnableRequest);
-  const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
+  const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'single'>(false);
   const collabEnabled = isOrcaLeadSessionView;
   const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;
   const leadAgentKind = normalizeOrcaDisplayAgentKind(session?.agentKind);
@@ -3786,10 +3788,10 @@ function CCAgentSessionContent({
     }
   }, [canNavigateSession, collabSessionId, paneFocused, teamEnableRun, teamProgressViewId, viewVisible]);
 
-  const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
-    allowCollabToggle && !enableBusy && !collabEnabled && !readOnly && session?.status === 'active' && session.id === collabSessionId
-    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode,
-  );
+  const collabEnableEligible = allowCollabToggle && !enableBusy && !collabEnabled && !readOnly
+    && session?.status === 'active' && session.id === collabSessionId;
+  const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
+    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode;
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -5110,9 +5112,15 @@ function CCAgentSessionContent({
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
+      const waitForAssignedCodex = deliveryMode !== 'steer' && authVendor === 'codex' &&
+        !!session?.agentDeviceId && session.agentDeviceId === authCatalogDeviceId &&
+        !agentSwitchIntent && !session.runtimePending && !session.remoteHostId &&
+        dbToMakerAgentKind(session.agentKind) === authAgentKind &&
+        model === session.model && (opts?.providerId ?? null) === (session.providerId ?? null);
       const passesVendorAuthGate = async () => pluginEngineRoute || managedNextTurn || (await vendorAuthGate.checkAndConfirm(authVendor, {
         ...(authCatalogDeviceId ? { deviceId: authCatalogDeviceId } : {}),
         existingSessionRoute: true,
+        ...(waitForAssignedCodex ? { allowRemoteRestartWait: true } : {}),
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       })).proceed;
       const deferVendorAuthGate = Boolean(session?.workingDir) && !opts?.builtInSkillIntent &&
@@ -7074,8 +7082,10 @@ function CCAgentSessionContent({
               style={{ width: inputWidth }}
             >
               {!pendingPlanReview ? (
-                <RunningStatusBar
+                <SessionRunningStatusBar
                   key={sessionId}
+                  liveSessionId={confirmedSessionId}
+                  waitingRemoteStart={waitingRemoteStart}
                   sessionKey={sessionId ?? null}
                   clockDeviceId={turnActiveDeviceId}
                   clockOnline={viewVisible && (remoteConn === 'local' || remoteConn === 'connected')}
@@ -7085,11 +7095,6 @@ function CCAgentSessionContent({
                   reconnectStatus={reconnectStatus}
                   preparing={waitingRemoteStart || queuedWaiting}
                   queuedWaiting={queuedWaiting}
-                  tokenUsage={waitingRemoteStart ? 0 : agentStatus.tokenUsage}
-                  outputTokens={waitingRemoteStart ? 0 : agentStatus.outputTokens ?? 0}
-                  generationDurationMs={waitingRemoteStart ? 0 : agentStatus.generationDurationMs ?? 0}
-                  generationReliable={!waitingRemoteStart && (agentStatus.generationReliable ?? true)}
-                  tokenSpeed={waitingRemoteStart ? undefined : agentStatus.tokenSpeed}
                   startedAt={waitingRemoteStart ? null : agentStatus.startedAt}
                   visible={composerRuntimeVisible}
                   inputWidth={inputWidth}
@@ -7792,7 +7797,21 @@ function CCAgentSessionContent({
         viewId={teamProgressViewId}
         viewVisible={viewVisible}
         eligible={teamEnableEligible}
-        leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
+        leadName={botChatIdentity?.name || leadPaneLabel}
+        taskTitle={session?.title && !isDefaultDraftSessionTitle(session.title) ? session.title : undefined}
+        onSwitchToSingle={(activeLeadId) => {
+          if (!activeLeadId) {
+            if (collabEnableEligible && collabPolicy.enabled && !collabPolicy.loading) {
+              setCreateWorkerOpen('single');
+            }
+            return;
+          }
+          const owner = getDataOwnerGeneration();
+          const isCurrent = () => mountedTeamLead.current === collabSessionId && isDataOwnerGenerationCurrent(owner);
+          void revealOrcaWorkersTab(activeLeadId).then(route => {
+            if (route === 'attached' && isCurrent()) return requestNewWorkerWhenPanelVisible(activeLeadId, isCurrent);
+          }).catch(error => log.warn('Could not open the single Worker form', error));
+        }}
         enableFirst={enableTeamFirst}
         onFirstCreated={onTeamFirstCreated}
         companionDraftKey={botChatIdentity ? composerDraftKey ?? undefined : undefined}
@@ -7802,7 +7821,8 @@ function CCAgentSessionContent({
           leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
           leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
         } : undefined}
-        open={createWorkerOpen}
+        open={Boolean(createWorkerOpen)}
+        openInSingleMode={createWorkerOpen === 'single'}
         onClose={() => setCreateWorkerOpen(false)}
         onCreate={form => {
           if (!collabSessionId) return;
@@ -7929,6 +7949,32 @@ function ComposerCenterGroup({ children }: { children: ReactNode }) {
     className="pointer-events-none relative z-raised col-span-full row-start-1 flex max-w-full -translate-y-1 items-center justify-center gap-2 empty:hidden group-has-[[data-header-control]:not(:empty)]/composer-status:translate-y-0">
     {children}
   </div>;
+}
+
+type SessionRunningStatusBarProps = Omit<
+  React.ComponentProps<typeof RunningStatusBar>,
+  'tokenUsage' | 'outputTokens' | 'generationDurationMs' | 'generationReliable' | 'tokenSpeed'
+> & {
+  liveSessionId?: string;
+  waitingRemoteStart: boolean;
+};
+
+function SessionRunningStatusBar({
+  liveSessionId,
+  waitingRemoteStart,
+  ...restProps
+}: SessionRunningStatusBarProps) {
+  const telemetry = useLiveSessionTelemetry(liveSessionId, restProps.viewVisible !== false);
+  return (
+    <RunningStatusBar
+      {...restProps}
+      tokenUsage={waitingRemoteStart ? 0 : telemetry.tokenUsage}
+      outputTokens={waitingRemoteStart ? 0 : telemetry.outputTokens ?? 0}
+      generationDurationMs={waitingRemoteStart ? 0 : telemetry.generationDurationMs ?? 0}
+      generationReliable={!waitingRemoteStart && (telemetry.generationReliable ?? true)}
+      tokenSpeed={waitingRemoteStart ? undefined : telemetry.tokenSpeed}
+    />
+  );
 }
 
 export function RunningStatusBar({

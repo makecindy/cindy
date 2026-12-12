@@ -184,7 +184,16 @@ describe('RipgrepSearcher fatal exit handling', () => {
     });
   }
 
-  it('matches supported file extensions case-insensitively even for case-sensitive searches', async () => {
+  function expandBraceGlob(pattern: string): string[] {
+    const open = pattern.indexOf('{');
+    const close = pattern.lastIndexOf('}');
+    if (open < 0 || close <= open) return [pattern];
+    const prefix = pattern.slice(0, open);
+    const suffix = pattern.slice(close + 1);
+    return pattern.slice(open + 1, close).split(',').map((item) => `${prefix}${item}${suffix}`);
+  }
+
+  it('matches supported file extensions case-insensitively with compact brace globs even for case-sensitive searches', async () => {
     let args: readonly string[] = [];
     spawnHandler = (_command, actualArgs) => {
       args = actualArgs ?? [];
@@ -195,9 +204,49 @@ describe('RipgrepSearcher fatal exit handling', () => {
     const id = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: true, maxMatches: 100 });
     await waitForSearch(searcher, id);
     const globs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--iglob');
-    expect(globs).toEqual(expect.arrayContaining(['*.txt', '*.md', '*.props', '*.axaml', '*.csproj.user', '*.razor', '*.graphqls', '*.thrift']));
-    expect(args).not.toContain('*.nupkg');
+    expect(globs).toHaveLength(2);
+    expect(globs[0]).toMatch(/^\*\.\{[^}]+\}$/);
+    expect(globs[1]).toMatch(/^\{[^}]+\}$/);
+    const expanded = globs.flatMap(expandBraceGlob);
+    expect(expanded).toEqual(expect.arrayContaining([
+      '*.txt',
+      '*.md',
+      '*.props',
+      '*.axaml',
+      '*.csproj.user',
+      '*.razor',
+      '*.graphqls',
+      '*.thrift',
+      '*.gitignore',
+      '*.env.local',
+      'dockerfile',
+      'makefile',
+    ]));
+    expect(expanded).not.toContain('*.nupkg');
     expect(args).not.toContain('-i');
+  });
+
+  it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {
+    const { buildTextFileGlobArgs } = await import('../search/RipgrepSearcher.js');
+
+    expect(buildTextFileGlobArgs([], [])).toEqual([]);
+    expect(buildTextFileGlobArgs(['.ts'], ['dockerfile'])).toEqual([
+      '--iglob', '*.ts',
+      '--iglob', 'dockerfile',
+    ]);
+    expect(buildTextFileGlobArgs(['.ts', '.js', '.ts', '.a,b', 'rawext'], ['dockerfile', 'makefile', 'weird{name}'])).toEqual([
+      '--iglob', '*.{ts,js}',
+      '--iglob', '*.a,b',
+      '--iglob', '*rawext',
+      '--iglob', '{dockerfile,makefile}',
+      '--iglob', 'weird{name}',
+    ]);
+
+    const chunked = buildTextFileGlobArgs(['.alpha', '.bravo', '.charlie', '.delta'], [], 18);
+    const globs = chunked.filter((_arg, index) => index > 0 && chunked[index - 1] === '--iglob');
+    expect(globs.length).toBeGreaterThan(1);
+    expect(globs.every((glob) => glob.length <= 18)).toBe(true);
+    expect(globs.flatMap(expandBraceGlob)).toEqual(['*.alpha', '*.bravo', '*.charlie', '*.delta']);
   });
 
   it('emits type:error when rg exits with code 2', async () => {

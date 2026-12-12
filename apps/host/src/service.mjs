@@ -418,9 +418,33 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/model-groups/settings-save') {
         if (typeof body?.revision !== 'string' || !body.revision) return { status: 400, body: { error: 'invalid_model_groups_revision' } };
+        const ingressOwner = deps.readOwnerStamp?.() ?? null;
+        const ingressHoldGeneration = deps.profileHoldGeneration?.();
+        const assertCurrent = () => {
+          const currentHold = deps.profileHold?.();
+          if (currentHold) throw holdError(currentHold);
+          if (ingressHoldGeneration !== undefined && deps.profileHoldGeneration?.() !== ingressHoldGeneration) {
+            throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed during smart routing save');
+          }
+          if (ingressOwner) {
+            const currentOwner = deps.readOwnerStamp?.() ?? null;
+            if (
+              !currentOwner
+              || currentOwner.dataOwnerId !== ingressOwner.dataOwnerId
+              || currentOwner.ownerGeneration !== ingressOwner.ownerGeneration
+            ) {
+              throwIpcError('OWNER_CHANGED', 'the instance account changed');
+            }
+          }
+          if (deps.isOwnerReady && !deps.isOwnerReady()) {
+            throwIpcError('OWNER_CHANGED', 'the instance account is changing');
+          }
+          context.assertCurrent?.();
+        };
+        assertCurrent();
         return { status: 200, body: await deps.modelGroups.saveForSettings(body.update, {
           expectedRevision: body.revision,
-          assertCurrent: () => {},
+          assertCurrent,
         }) };
     }
     if (url.pathname === '/api/model-groups/resolve') {
@@ -446,6 +470,18 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/model-groups/decisions') {
         return { status: 200, body: await deps.modelGroups.decisions() };
+    }
+    if (url.pathname === '/api/model-groups/alignment-plan') {
+        return { status: 200, body: await deps.modelGroups.alignmentPlan(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-apply') {
+        return { status: 200, body: await deps.modelGroups.alignmentApply(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-undo') {
+        return { status: 200, body: await deps.modelGroups.alignmentUndo(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-pending') {
+        return { status: 200, body: await deps.modelGroups.alignmentPending(body) };
     }
     if (url.pathname === '/api/agents') {
         return { status: 200, body: await deps.agents() };

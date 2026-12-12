@@ -3602,6 +3602,34 @@ test("applyVitestWorkerCapArgs scales exclusive default workers and caps paralle
 	);
 });
 
+test("local Vitest uses a shared budget config only for workspaces without a config", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-workspace-budget-"));
+	try {
+		const cwd = "packages/sample";
+		const config = path.join(root, "scripts/shared/vitest-work-budget.mjs");
+		fs.mkdirSync(path.dirname(config), { recursive: true });
+		fs.writeFileSync(config, "");
+		fs.mkdirSync(path.join(root, cwd), { recursive: true });
+		const run = async (env = {}, args = ["run"]) => {
+			const command = { type: "packageBin", bin: "vitest", args };
+			const workspace = { name: "sample", status: "required", cwd, tiers: { unit: { status: "required", command } } };
+			const [result] = await runPlannedTests({
+				root, manifest: { workspaces: [workspace] }, workspaceCwds: [cwd], env,
+				allFiles: [cwd + "/src/sample.test.ts"], tier: "unit",
+				runCommandImpl: async () => ({ exitCode: 0, output: "ok" }),
+			});
+			return result.args;
+		};
+		assert.deepEqual((await run()).slice(-2), ["--config", config]);
+		assert.ok(!(await run({ CI: "true" })).includes(config));
+		assert.ok(!(await run({}, ["run", "--config=custom.ts"])).includes(config));
+		fs.writeFileSync(path.join(root, cwd, "vite.config.mts"), "");
+		assert.ok(!(await run()).includes(config));
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("runPlannedTests coordinates local Vitest worker budgets across concurrent and exclusive workspaces", async () => {
 	const makeWorkspace = (name, cwd, args, execution) => ({
 		name,

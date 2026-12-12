@@ -131,6 +131,7 @@ import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
 import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
+import { renderHtmlScreenshot } from '../doc-tools/htmlScreenshotRenderer.js';
 import { writeDocsOutput } from '../doc-tools/docsOutputWriter.js';
 import { inspectPdf } from '../doc-tools/pdfInspector.js';
 import { getAndroidMcpDeps } from './android.js';
@@ -240,6 +241,7 @@ import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
 import { captureSessionAgentRequest } from '../maker-ipc/register';
+import { verifiedReplyInput } from '../im/shared/replyInput';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
@@ -763,13 +765,29 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     return result;
   };
 
+  const writeHostOutput: typeof writeDocsOutput = (input) => {
+    const plugin = getPluginHostToolCaller();
+    if (!plugin) return writeDocsOutput(input);
+    const current = input.isCurrent;
+    return writeDocsOutput({
+      ...input,
+      isCurrent: () => {
+        try { plugin.assertCurrent(); return current?.() !== false; } catch { return false; }
+      },
+    });
+  };
+
   const providers = createLiziMcpProviders({
     enabled: BUILTIN_LIZI_MCP_IDS,
     android: getAndroidMcpDeps({
       isAndroidAutomationEnabled: (context) =>
         context?.agentKind === 'codex' || deps.pluginRegistry.isEnabled('android'),
     }),
-    browser: getBrowserMcpDeps(),
+    browser: {
+      ...getBrowserMcpDeps(),
+      renderHtmlScreenshot,
+      writeRenderOutput: writeHostOutput,
+    },
     computer: getComputerMcpDeps({
       isComputerUseEnabled: (context) =>
         context?.agentKind === 'codex' || deps.pluginRegistry.isEnabled('computer'),
@@ -921,7 +939,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const lane = readChannelToolScope({ sessionId, sessionInstanceId: getTaskActionSession(sessionId)?.instanceId });
         const topicInput = lane?.channel === 'feishu' && lane.threadId ? { clientId: lane.inputClientId } : undefined;
         const captured = await captureSessionAgentRequest(sessionId, '', { sessionId });
-        const request = channelReplyRequestFor(captured.autoReviewUserText);
+        const request = await verifiedReplyInput(channelReplyRequestFor(captured.autoReviewUserText));
         return withScheduleReplyOrigin({ targetSessionId: sessionId,
           ...(request?.sessionId === sessionId ? { request } : {}) }, work, topicInput);
       },
@@ -1131,14 +1149,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     },
     docs: {
       logger: createLogger('mcp/cindy_docs'),
-      writeDocsOutput: input => {
-        const plugin = getPluginHostToolCaller();
-        if (!plugin) return writeDocsOutput(input);
-        const current = input.isCurrent;
-        return writeDocsOutput({ ...input, isCurrent: () => {
-          try { plugin.assertCurrent(); return current?.() !== false; } catch { return false; }
-        } });
-      },
+      writeDocsOutput: writeHostOutput,
       renderHtmlToPdf,
       inspectPdf,
     },
