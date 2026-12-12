@@ -148,6 +148,12 @@ describe('diagnostic redaction', () => {
     '\\\\server\\private-project\\customer-file.ts',
     'file:///Users/sample/private-project/customer-file.ts',
     '/Users/John Smith/private project/customer file.ts',
+    "/Users/O'Connor/private-project/customer-file.ts",
+    "D:\\Users\\O'Connor\\private-project\\customer-file.ts",
+    "file:///Users/O'Connor/private-project/customer-file.ts",
+    '/tmp/private"project/customer"file.ts',
+    '/tmp/private`project/customer`file.ts',
+    '/tmp/private<project>/customer|file.ts',
     './private-project/customer-file.ts',
     '../private-project/customer-file.ts',
     '~/private-project/customer-file.ts',
@@ -527,8 +533,8 @@ describe('StructuredDiagnosticsReporter', () => {
     await reporter.start();
     reporter.record({
       level: 'error', category, code: 'RENDERER_ERROR',
-      message: "ENOENT '/Users/sample/private-project/customer-file.ts'",
-      stack: 'Error: ENOENT\n    at load (D:\\work\\private-project\\customer-file.ts:12:3)',
+      message: "ENOENT '/Users/O'Connor/private-project/customer-file.ts'",
+      stack: "Error: ENOENT\n    at load (D:\\Users\\O'Connor\\private-project\\customer-file.ts:12:3)",
       meta: { reason: '/home/sample/private-project/customer-file.ts' },
     });
     await reporter.whenPersisted();
