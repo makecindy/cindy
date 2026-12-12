@@ -187,6 +187,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: sessions.sdkSessionId,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
+      contextWindow: sessions.contextWindow,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
       permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
@@ -203,6 +204,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      contextWindow: row.contextWindow,
       scheduledModelBaseline: row.scheduledModelBaseline,
       permissionMode: row.permissionMode,
     };
