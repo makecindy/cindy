@@ -2768,7 +2768,6 @@ describe('voice input global shortcut registration', () => {
         const pending = pasteHandler?.({}, { text: '上一轮的识别结果' });
         await vi.waitFor(() => expect(mocks.waylandClipboardWriteAndVerify).toHaveBeenCalledOnce());
 
-        // 用户点 × 关掉浮窗，随即按快捷键开始新一轮录音。
         await mocks.handlers.get('voice-input:global-overlay-close')?.({}, {});
         mocks.waylandPortalHandlers.onActivated?.(30);
         const currentOverlay = mocks.createdOverlayWindows.at(-1) as

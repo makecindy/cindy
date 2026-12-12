@@ -20,6 +20,7 @@ import { recognizeLinuxDebDesktopName } from '../linuxDesktopName.js';
 import {
   linuxUserDesktopName,
   recognizeLinuxUserInstallation,
+  type LinuxUserInstallation,
 } from '../linuxInstallation.js';
 import { createLogger } from '../logger.js';
 
@@ -81,6 +82,7 @@ export interface ResolveLinuxPortalAppIdOptions {
   uid?: number;
   region?: CindyRegion;
   resolveRealpath?: (target: string) => string;
+  recognizeUserInstallation?: (exePath: string, home: string, uid: number) => LinuxUserInstallation | null;
 }
 
 export interface WaylandGlobalShortcutsServiceDeps {
@@ -163,7 +165,8 @@ export function resolveLinuxPortalAppId(
     if (exePath) {
       const home = options.home ?? os.homedir();
       const uid = options.uid ?? (process.getuid?.() ?? -1);
-      const userInstall = recognizeLinuxUserInstallation(exePath, home, uid);
+      const recognizeUserInstallation = options.recognizeUserInstallation ?? recognizeLinuxUserInstallation;
+      const userInstall = recognizeUserInstallation(exePath, home, uid);
       if (userInstall) {
         const userAppId = linuxUserDesktopName(userInstall.prefix).replace(/\.desktop$/, '');
         if (isValidPortalAppId(userAppId)) return userAppId;

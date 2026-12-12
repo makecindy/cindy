@@ -2471,7 +2471,6 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
 async function copyTextToWaylandClipboard(
   text: string,
 ): Promise<'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
-  // 写入与回读期间用户可能点 × 并开始新一轮录音；只有浮窗仍是发起复制的那一轮时才隐藏它。
   const presentationSeq = overlayPresentationSeq;
   const writeResult = await waylandVoiceClipboard.writeAndVerifyText(text);
   const failureMeta = writeResult.dataControlFailureReason
