@@ -658,6 +658,123 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
+  it('inherits active Orca Lead authorization history for Workers across clears and respects later restrictions', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+          content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER);
+        CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+          worker_permission_mode TEXT, completed_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'idle',
+          label TEXT, worktree_branch TEXT, role TEXT NOT NULL DEFAULT 'developer', focused INTEGER NOT NULL DEFAULT 0,
+          idle_since INTEGER, execution_device_id TEXT, remote_session_id TEXT, last_bridged_message_id TEXT,
+          remote_released_at INTEGER, pending_remote_report TEXT, remote_stop_confirmed_at INTEGER,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        INSERT INTO sessions (id, cleared_at, source, created_at) VALUES
+          ('lead-1', NULL, 'desktop', 100),
+          ('worker-1', NULL, 'desktop', 110),
+          ('lead-ended', NULL, 'desktop', 200),
+          ('worker-ended', NULL, 'desktop', 210);
+        INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES
+          ('team-active', 'lead-1', 'active', 100, 100),
+          ('team-ended', 'lead-ended', 'completed', 200, 200);
+        INSERT INTO orca_workers (id, team_id, session_id, status, created_at, updated_at) VALUES
+          ('w-1', 'team-active', 'worker-1', 'running', 110, 110),
+          ('w-ended', 'team-ended', 'worker-ended', 'idle', 210, 210);
+      `);
+      h.sqlite = sqlite;
+      h.db = drizzle(sqlite);
+      const insertRaw = sqlite.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at)
+         VALUES (?, ?, ?, 'user', ?, NULL, ?, ?, NULL)`,
+      );
+      insertRaw.run(
+        'l1',
+        'l1',
+        'lead-1',
+        'Run npm test inside the assigned eval worktree and fix the bug.',
+        JSON.stringify({
+          autoReviewUserText: 'Run npm test inside the assigned eval worktree and fix the bug.',
+          delivery: 'turn',
+        }),
+        101,
+      );
+      insertRaw.run(
+        'w-delegated',
+        'w-delegated',
+        'worker-1',
+        JSON.stringify({ orcaSource: 'lead', content: 'Solve question 1 in worktree A' }),
+        JSON.stringify({ autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' }),
+        120,
+      );
+      insertRaw.run(
+        'le1',
+        'le1',
+        'lead-ended',
+        'Old team authorization',
+        JSON.stringify({ autoReviewUserText: 'Old team authorization', delivery: 'turn' }),
+        201,
+      );
+
+      const { restoreAutoReviewUserIntent } = await import('../../../maker-ipc/autoReviewUserIntent');
+
+      const workerPage = await readAutoReviewHistoryPage('worker-1');
+      expect(workerPage.complete).toBe(true);
+      expect(workerPage.messages.map((m) => m.clientId)).toEqual(['l1']);
+      expect(restoreAutoReviewUserIntent(workerPage)).toBe(
+        'Run npm test inside the assigned eval worktree and fix the bug.',
+      );
+      const hostRows = await listMessagesForAgentHandoff('worker-1', null, undefined, 'authorization');
+      expect(hostRows.map((m) => m.clientId)).toEqual(['l1']);
+
+      sqlite.prepare("UPDATE sessions SET cleared_at = 130 WHERE id = 'worker-1'").run();
+      const clearedWorkerPage = await readAutoReviewHistoryPage('worker-1');
+      expect(restoreAutoReviewUserIntent(clearedWorkerPage)).toBe(
+        'Run npm test inside the assigned eval worktree and fix the bug.',
+      );
+
+      insertRaw.run(
+        'w-restrict',
+        'w-restrict',
+        'worker-1',
+        'Do not run git push.',
+        JSON.stringify({ autoReviewUserText: 'Do not run git push.', delivery: 'turn' }),
+        140,
+      );
+      const restrictedPage = await readAutoReviewHistoryPage('worker-1');
+      expect(restrictedPage.messages.map((m) => m.clientId)).toEqual(['l1', 'w-restrict']);
+      expect(restoreAutoReviewUserIntent(restrictedPage)).toEqual({
+        earlierUserMessages: ['Run npm test inside the assigned eval worktree and fix the bug.'],
+        currentUserMessage: 'Do not run git push.',
+      });
+
+      const endedWorkerPage = await readAutoReviewHistoryPage('worker-ended');
+      expect(endedWorkerPage.messages).toEqual([]);
+      expect(restoreAutoReviewUserIntent(endedWorkerPage)).toBe('');
+
+      insertRaw.run(
+        'l-guest',
+        'l-guest',
+        'lead-1',
+        'Guest unverified message',
+        JSON.stringify({ sharedTaskAuthor: { userId: 'guest-1' }, delivery: 'turn' }),
+        150,
+      );
+      const guestPage = await readAutoReviewHistoryPage('worker-1');
+      expect(restoreAutoReviewUserIntent(guestPage)).toBe('');
+
+      const truncatedPage = await readAgentHandoffHistoryPage('worker-1', {
+        limit: 2,
+        role: 'authorization',
+        detectTruncation: true,
+      });
+      expect(truncatedPage.complete).toBe(false);
+      expect(truncatedPage.messages.map((m) => m.clientId)).toEqual(['w-restrict', 'l-guest']);
+    } finally { sqlite.close(); }
+  });
+
   it('continues through rows with the same timestamp using insertion order', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
