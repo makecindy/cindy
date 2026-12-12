@@ -26,6 +26,7 @@ const detachedStreams = new Map<string, () => void>();
 const nativeTransitions = new Map<string, Promise<TerminalCreateResult>>();
 export const XTERM_WRITE_HIGH_WATERMARK_CHARS = 256 * 1024;
 export const XTERM_WRITE_FALLBACK_DELAY_MS = 8;
+export const XTERM_WRITE_RAF_FALLBACK_DELAY_MS = 50;
 
 export interface XtermWriteBatcher {
   write(chunk: string): void;
@@ -41,22 +42,25 @@ export function createXtermWriteBatcher(
 ): XtermWriteBatcher {
   let chunks: string[] = [];
   let bufferedChars = 0;
-  let scheduledKind: 'raf' | 'timeout' | null = null;
-  let scheduledId: ReturnType<typeof setTimeout> | number | null = null;
+  let scheduled = false;
+  let rafId: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let flushToken = 0;
   let disposed = false;
 
   const cancelScheduled = (): void => {
     flushToken += 1;
-    if (scheduledKind === 'raf' && scheduledId !== null) {
+    if (rafId !== null) {
       if (typeof globalThis.cancelAnimationFrame === 'function') {
-        globalThis.cancelAnimationFrame(scheduledId as number);
+        globalThis.cancelAnimationFrame(rafId);
       }
-    } else if (scheduledKind === 'timeout' && scheduledId !== null) {
-      clearTimeout(scheduledId as ReturnType<typeof setTimeout>);
+      rafId = null;
     }
-    scheduledKind = null;
-    scheduledId = null;
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    scheduled = false;
   };
 
   const flush = (): void => {
@@ -69,31 +73,34 @@ export function createXtermWriteBatcher(
   };
 
   const schedule = (): void => {
-    if (scheduledKind !== null) return;
+    if (scheduled) return;
+    scheduled = true;
     const token = ++flushToken;
     if (typeof globalThis.requestAnimationFrame === 'function') {
-      scheduledKind = 'raf';
-      const id = globalThis.requestAnimationFrame(() => {
+      try {
+        const id = globalThis.requestAnimationFrame(() => {
+          if (flushToken !== token) return;
+          rafId = null;
+          flush();
+        });
         if (flushToken !== token) return;
-        scheduledKind = null;
-        scheduledId = null;
-        flush();
-      });
-      if (flushToken === token && scheduledKind === 'raf') {
-        scheduledId = id;
+        rafId = id;
+      } catch {
+        if (flushToken !== token) return;
+        rafId = null;
       }
+    }
+    const delayMs = rafId !== null ? XTERM_WRITE_RAF_FALLBACK_DELAY_MS : XTERM_WRITE_FALLBACK_DELAY_MS;
+    const timerId = setTimeout(() => {
+      if (flushToken !== token) return;
+      timeoutId = null;
+      flush();
+    }, delayMs);
+    if (flushToken !== token) {
+      clearTimeout(timerId);
       return;
     }
-    scheduledKind = 'timeout';
-    const id = setTimeout(() => {
-      if (flushToken !== token) return;
-      scheduledKind = null;
-      scheduledId = null;
-      flush();
-    }, XTERM_WRITE_FALLBACK_DELAY_MS);
-    if (flushToken === token && scheduledKind === 'timeout') {
-      scheduledId = id;
-    }
+    timeoutId = timerId;
   };
 
   return {

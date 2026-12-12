@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalBridge, TerminalReplayPage } from '@/../shared/terminal-bridge';
 
-import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, receiveXtermExit, isCurrentXtermExit, recoverHostXterm, restoreHostXterm, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, flushXtermWrites, createXtermWriteBatcher, XTERM_WRITE_HIGH_WATERMARK_CHARS, XTERM_WRITE_FALLBACK_DELAY_MS, __resetPoolForTesting } from '../xtermPool';
+import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, receiveXtermExit, isCurrentXtermExit, recoverHostXterm, restoreHostXterm, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, flushXtermWrites, createXtermWriteBatcher, XTERM_WRITE_HIGH_WATERMARK_CHARS, XTERM_WRITE_FALLBACK_DELAY_MS, XTERM_WRITE_RAF_FALLBACK_DELAY_MS, __resetPoolForTesting } from '../xtermPool';
 
 import { markPtyDetached } from '../xtermEntries';
 
@@ -552,7 +552,8 @@ describe('openTerminalExternalLink', () => {
     });
   });
 
-  it('batches 50x4KB single-frame fragments into one terminal.write with byte-exact payload', () => {
+  it('batches 50x4KB single-frame fragments into one terminal.write with byte-exact payload and cancels fallback timer', () => {
+    vi.useFakeTimers();
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
       frames.push(cb);
@@ -571,15 +572,60 @@ describe('openTerminalExternalLink', () => {
       }
       expect(write).not.toHaveBeenCalled();
       expect(frames).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
       frames[0]!(16);
       expect(write).toHaveBeenCalledTimes(1);
       expect(write.mock.calls[0]?.[0]).toBe(expectedParts.join(''));
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
+      expect(write).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 
-  it('flushes immediately upon reaching the high-watermark threshold and cancels scheduled frame', () => {
+  it('flushes via bounded timer fallback when requestAnimationFrame is paused and cancels pending animation frame', () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    const cancelRaf = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+    try {
+      const write = vi.fn();
+      const batcher = createXtermWriteBatcher({ write });
+      batcher.write('\u001b[6n');
+      expect(frames).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS - 1);
+      expect(write).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith('\u001b[6n');
+      expect(cancelRaf).toHaveBeenCalledWith(1);
+      expect(batcher.pendingChars).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      frames[0]!(100);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      batcher.write('next-frame');
+      expect(frames).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(1);
+      frames[1]!(116);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenLastCalledWith('next-frame');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes immediately upon reaching the high-watermark threshold and cancels scheduled frame and fallback timer', () => {
+    vi.useFakeTimers();
     const cancelRaf = vi.fn();
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
@@ -594,15 +640,19 @@ describe('openTerminalExternalLink', () => {
       const count = Math.ceil(XTERM_WRITE_HIGH_WATERMARK_CHARS / chunk.length);
       for (let i = 0; i < count - 1; i += 1) batcher.write(chunk);
       expect(write).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
       batcher.write(chunk);
       expect(write).toHaveBeenCalledTimes(1);
       expect(write.mock.calls[0]?.[0]).toHaveLength(count * chunk.length);
-      expect(cancelRaf).toHaveBeenCalled();
+      expect(cancelRaf).toHaveBeenCalledWith(1);
+      expect(vi.getTimerCount()).toBe(0);
       expect(batcher.pendingChars).toBe(0);
       frames[0]?.(16);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 
@@ -641,7 +691,8 @@ describe('openTerminalExternalLink', () => {
     }
   });
 
-  it('cancels pending frame on disposeXterm and never writes to a disposed terminal', () => {
+  it('cancels pending frame and fallback timer on disposeXterm and never writes to a disposed terminal', () => {
+    vi.useFakeTimers();
     const frames: FrameRequestCallback[] = [];
     const cancelRaf = vi.fn();
     vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
@@ -654,12 +705,16 @@ describe('openTerminalExternalLink', () => {
       const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
       receiveXtermData(entry, { id: 'dispose-pending', chunk: 'pending-data' });
       expect(frames).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
       disposeXterm('dispose-pending');
       expect(cancelRaf).toHaveBeenCalledWith(1);
+      expect(vi.getTimerCount()).toBe(0);
       frames[0]!(16);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
       expect(write).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 });

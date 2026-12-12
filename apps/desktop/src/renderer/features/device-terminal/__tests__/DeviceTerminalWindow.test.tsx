@@ -3,7 +3,10 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeviceTerminalExit, DeviceTerminalSnapshot } from '@/../shared/deviceTerminal';
-import { XTERM_WRITE_HIGH_WATERMARK_CHARS } from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
+import {
+  XTERM_WRITE_HIGH_WATERMARK_CHARS,
+  XTERM_WRITE_RAF_FALLBACK_DELAY_MS,
+} from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
 
 const terminalMocks = vi.hoisted(() => ({
   instances: [] as Array<{
@@ -102,6 +105,7 @@ describe('DeviceTerminalWindow frame write batching', () => {
   let cancelRaf: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     terminalMocks.instances.length = 0;
     onDataListener = undefined;
     onExitListener = undefined;
@@ -156,6 +160,7 @@ describe('DeviceTerminalWindow frame write batching', () => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('batches 50x4KB single-frame chunks into one terminal.write with byte-exact content', async () => {
@@ -171,10 +176,35 @@ describe('DeviceTerminalWindow frame write batching', () => {
     }
     expect(term.write).not.toHaveBeenCalled();
     expect(rafQueue).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
     const frame = rafQueue.shift()!;
     frame.cb(16);
     expect(term.write).toHaveBeenCalledTimes(1);
     expect(term.write).toHaveBeenCalledWith(expected.join(''));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
+    expect(term.write).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes buffered output via bounded timer fallback when animation frames pause', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const term = terminalMocks.instances[0]!;
+    onDataListener?.({ generation: 1, chunk: '\u001b[6n' });
+    expect(term.write).not.toHaveBeenCalled();
+    expect(rafQueue).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    const staleFrame = rafQueue[0]!;
+    vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS - 1);
+    expect(term.write).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(term.write).toHaveBeenCalledTimes(1);
+    expect(term.write).toHaveBeenCalledWith('\u001b[6n');
+    expect(cancelRaf).toHaveBeenCalledWith(staleFrame.id);
+    expect(rafQueue).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    staleFrame.cb(100);
+    expect(term.write).toHaveBeenCalledTimes(1);
   });
 
   it('flushes immediately at high-watermark, clears pending bytes before reset, flushes on exit, and cancels on unmount', async () => {
@@ -189,16 +219,19 @@ describe('DeviceTerminalWindow frame write batching', () => {
     }
     expect(term.write).toHaveBeenCalledTimes(1);
     expect(term.write.mock.calls[0]?.[0]).toHaveLength(needed * block.length);
+    expect(vi.getTimerCount()).toBe(0);
     term.write.mockClear();
 
     onDataListener?.({ generation: 1, chunk: 'stale-gen-1' });
     expect(rafQueue).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
     await act(async () => {
       onActiveListener?.(makeSnapshot(2));
     });
     expect(term.reset).toHaveBeenCalledTimes(2);
     expect(cancelRaf).toHaveBeenCalled();
     expect(rafQueue).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
     expect(term.write).not.toHaveBeenCalled();
 
     onDataListener?.({ generation: 2, chunk: 'final-tail-bytes' });
@@ -208,15 +241,19 @@ describe('DeviceTerminalWindow frame write batching', () => {
     });
     expect(term.write).toHaveBeenCalledTimes(1);
     expect(term.write).toHaveBeenCalledWith('final-tail-bytes');
+    expect(vi.getTimerCount()).toBe(0);
     term.write.mockClear();
 
     onDataListener?.({ generation: 2, chunk: 'before-unmount' });
     const pendingFrame = rafQueue[0];
     expect(pendingFrame).toBeDefined();
+    expect(vi.getTimerCount()).toBe(1);
     view.unmount();
     expect(term.dispose).toHaveBeenCalledTimes(1);
     expect(rafQueue).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
     pendingFrame?.cb(32);
+    vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
     expect(term.write).not.toHaveBeenCalled();
   });
 });
