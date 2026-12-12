@@ -505,6 +505,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('holds one display blocker while active and releases its exact ID on retirement', async () => {
+  const { powerSaveBlocker } = await import('electron');
+  const start = vi.spyOn(powerSaveBlocker, 'start').mockReturnValue(73);
+  const stop = vi.mocked(powerSaveBlocker.stop);
+  stop.mockClear();
+  h.controllerState = { peer: 'phone', controlling: false };
+  try {
+    h.deps.changed();
+    h.deps.changed();
+    expect(start.mock.calls).toEqual([['prevent-display-sleep']]);
+    expect(stop).not.toHaveBeenCalled();
+  } finally {
+    h.controllerState = null;
+    h.deps.changed();
+  }
+  h.deps.changed();
+  expect(stop.mock.calls).toEqual([[73]]);
+});
+
 it.each([
   [false, false, 0, 0],
   [true, false, 1, 0],

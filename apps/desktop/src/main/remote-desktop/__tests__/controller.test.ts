@@ -117,6 +117,39 @@ it.each([
   expect(diagnosticLog.mock.calls[0][1].reason).toBe(reason);
 });
 
+it.each(['stopInput', 'stopVideo'] as const)(
+  'publishes the retired lease even when %s fails during remote stop',
+  async (step) => {
+    const h = harness();
+    const observed: (string | null)[] = [];
+    h.deps.changed = () => observed.push(h.controller.leaseId);
+    const { lease } = await h.start();
+    const failure = new Error('native cleanup failed');
+    vi.mocked(h.deps[step]).mockImplementationOnce(() => {
+      throw failure;
+    });
+    await expect(h.controller.request('phone', { op: 'stop', lease })).rejects.toBe(failure);
+    expect(observed).toEqual([lease, null]);
+  },
+);
+
+it('publishes lease retirement before pending cleanup can overlap a new lease', async () => {
+  const h = harness();
+  const observed: (string | null)[] = [];
+  h.deps.changed = () => observed.push(h.controller.leaseId);
+  const first = await h.start();
+  let finish!: () => void;
+  h.deps.stopHostMute = () => new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const stopping = h.controller.request('phone', { op: 'stop', lease: first.lease });
+  const next = await h.start();
+  finish();
+  await stopping;
+  expect(observed).toEqual([first.lease, null, next.lease]);
+  expect(h.controller.leaseId).toBe(next.lease);
+});
+
 it('keeps the original stop reason through lock completion and tolerates a failed logger', async () => {
   diagnosticLog.mockClear();
   const h = harness();
