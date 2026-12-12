@@ -278,6 +278,7 @@ describe('one Cindy entry across devices', () => {
       expect(container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
       const toggle = screen.getByTestId('bot-nested-toggle');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('bot-nested-task-row')).toBeNull();
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       const row = screen.getByTestId('bot-nested-task-row');
