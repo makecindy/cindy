@@ -127,6 +127,7 @@ export interface MenubarSubscriptionInput {
   };
   credits: number | null;
   creditsUnlimited: boolean;
+  creditsObservedAtMs?: number | null;
   prepaidUsd: number | null;
   updatedAtMs: number | null;
   accountKeys?: readonly string[];

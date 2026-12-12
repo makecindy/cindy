@@ -599,8 +599,9 @@ export function codexSource(
     ...(onlyExpired ? { quotaReadStatus: 'stale' as const } : {}),
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
+    ...(credits ? { creditsObservedAtMs: creditsSource?.updatedAt ?? null } : {}),
     prepaidUsd: null,
-    updatedAtMs: (credits ? creditsSource?.updatedAt : bucket?.updatedAt ?? full?.updatedAt) ?? null,
+    updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null,
     accountKeys: identityKeys('codex', provider, ['id', (full as { accountId?: unknown } | null)?.accountId]),
   };
 }

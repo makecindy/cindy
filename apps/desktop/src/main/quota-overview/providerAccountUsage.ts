@@ -5,10 +5,12 @@ import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js
 import { isLiveQuotaWindow, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput } from '../menubar/snapshot.js';
 
 function quotaObservationTimes(source: MenubarSubscriptionInput, liveWindows: readonly MenubarWindowInput[]) {
-  if (source.family !== 'codex' || !liveWindows.length) return [source.updatedAtMs];
+  if (source.family !== 'codex') return [source.updatedAtMs];
   const times = liveWindows.map(window => window.observedAtMs === undefined ? source.updatedAtMs : window.observedAtMs);
-  if (source.credits !== null || source.creditsUnlimited) times.push(source.updatedAtMs);
-  return times;
+  if (source.credits !== null || source.creditsUnlimited) {
+    times.push(source.creditsObservedAtMs === undefined ? source.updatedAtMs : source.creditsObservedAtMs);
+  }
+  return times.length ? times : [source.updatedAtMs];
 }
 
 export function projectProviderAccountUsage(

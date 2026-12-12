@@ -917,11 +917,11 @@ describe('collectMenubarInputs', () => {
   };
 
   it.each([
-    { balance: '0', unlimited: false, amount: 0 },
-    { balance: '21', unlimited: false, amount: 21 },
-    { balance: null, unlimited: true, amount: null },
-  ])('retains pooled Codex credits observed at their original time after reset ($balance, unlimited=$unlimited)', ({ balance, unlimited, amount }) => {
-    const creditsAt = NOW - 600_000;
+    { balance: '0', unlimited: false, amount: 0, creditsAt: NOW - 600_000 },
+    { balance: '21', unlimited: false, amount: 21, creditsAt: NOW - 600_000 },
+    { balance: null, unlimited: true, amount: null, creditsAt: NOW - 600_000 },
+    { balance: '0', unlimited: false, amount: 0, creditsAt: undefined },
+  ])('retains pooled Codex credits after reset ($balance, unlimited=$unlimited, observed=$creditsAt)', ({ balance, unlimited, amount, creditsAt }) => {
     const account = pool.accounts[1];
     const usage = { codex: {
       credits: { hasCredits: balance !== '0', unlimited, balance },
@@ -931,9 +931,10 @@ describe('collectMenubarInputs', () => {
     const sources = subscriptionPoolSources(provider({ id: pool.providerId }), {
       ...pool, accounts: [{ ...account, usage, usageUpdatedAt: creditsAt }],
     }, NOW);
-    expect(projectProviderAccountUsage(sources, pool.providerId, NOW + 1000)).toMatchObject({
-      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: creditsAt, credits: amount, creditsUnlimited: unlimited, windows: [] }],
-    });
+    expect(sources[0].updatedAtMs).toBe(NOW);
+    const result = projectProviderAccountUsage(sources, pool.providerId, NOW + 1000);
+    expect(result.accounts[0]).toMatchObject({ updatedAtMs: creditsAt ?? null, credits: amount, creditsUnlimited: unlimited, windows: [] });
+    if (creditsAt !== undefined) expect(result).toMatchObject({ status: 'stale', accounts: [{ status: 'stale' }] });
   });
 
   it.each(['disabled members', 'removed model', 'removed merged provider'] as const)(
