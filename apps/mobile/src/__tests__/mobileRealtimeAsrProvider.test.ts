@@ -1001,6 +1001,7 @@ describe('mobileRealtimeAsrProvider', () => {
     });
     const events: string[] = [];
     provider.onEvent((event) => {
+      if (event.type === 'connected') events.push('connected');
       if (event.type === 'partial') events.push(`partial:${event.text}`);
     });
 
@@ -1028,7 +1029,7 @@ describe('mobileRealtimeAsrProvider', () => {
         sample_rate: 16000,
       },
     });
-    expect(events).toEqual(['partial:fallback text']);
+    expect(events).toEqual(['connected', 'partial:fallback text']);
   });
 
   it('uses the websocket close status when a generic RN connect error is followed by 403', async () => {
