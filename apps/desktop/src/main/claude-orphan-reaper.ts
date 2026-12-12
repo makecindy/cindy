@@ -185,7 +185,31 @@ function isParentAlive(ppid: number): boolean {
   }
 }
 
-function killWindowsProcessTree(pid: number): void {
+type WindowsProcessIdentity = import('./process-monitor/codex-process-registry.js').RegisteredProcessIdentity;
+
+function killWindowsProcessTree(pid: number, original?: WindowsProcessIdentity): void {
+  if (original) {
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !/^\d+$/.test(original.start)) throw new Error('Invalid process identity');
+    const script = [
+      "$ErrorActionPreference='Stop'",
+      '$p=Get-Process -Id ' + pid,
+      'try { $null=$p.Handle',
+      'if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks.ToString() -ne $env:CINDY_EXPECTED_START) { exit 1 }',
+      'if ($p.MainModule.FileName -ne $env:CINDY_EXPECTED_EXECUTABLE) { exit 1 }',
+      '$info=New-Object System.Diagnostics.ProcessStartInfo',
+      '$info.FileName=[IO.Path]::Combine([Environment]::SystemDirectory,"taskkill.exe")',
+      '$info.Arguments="/T /F /PID " + $p.Id',
+      '$info.UseShellExecute=$false; $info.CreateNoWindow=$true',
+      '$worker=[Diagnostics.Process]::Start($info)',
+      'try { if (-not $worker.WaitForExit(1000)) { $worker.Kill(); $worker.WaitForExit(); exit 1 }; exit $worker.ExitCode }',
+      'finally { $worker.Dispose() }',
+      '} finally { $p.Dispose() }',
+    ].join('\n');
+    execFileSync((process.env.SystemRoot ?? 'C:\\Windows') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, stdio: 'ignore',
+        env: { ...process.env, CINDY_EXPECTED_START: original.start, CINDY_EXPECTED_EXECUTABLE: original.executable } });
+    return;
+  }
   execFileSync(
     'taskkill',
     ['/T', '/F', '/PID', String(pid)],
@@ -219,10 +243,10 @@ function killPosixProcessTree(pid: number, childrenByParent: Map<number, number[
   if (result.error) throw result.error;
 }
 
-export function killProcessTree(pid: number, childrenByParent: Map<number, number[]>): boolean {
+export function killProcessTree(pid: number, childrenByParent: Map<number, number[]>, original?: WindowsProcessIdentity): boolean {
   try {
     if (process.platform === 'win32') {
-      killWindowsProcessTree(pid);
+      killWindowsProcessTree(pid, original);
     } else {
       killPosixProcessTree(pid, childrenByParent);
     }

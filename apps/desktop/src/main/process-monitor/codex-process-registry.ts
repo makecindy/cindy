@@ -1,8 +1,58 @@
-import { ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { ChildProcess, execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { readFileSync, readlinkSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
 import type { MonitoredAgentKind } from './agent-scan.js';
+
+export interface RegisteredProcessIdentity {
+  start: string;
+  executable: string;
+  commandHash: string;
+}
+
+export function readRegisteredProcessIdentity(pid: number): RegisteredProcessIdentity | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  try {
+    if (process.platform === 'win32') {
+      const program = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const script = [
+        "$ErrorActionPreference='Stop'",
+        '$p=Get-Process -Id ' + pid,
+        'try { $null=$p.Handle',
+        "$r=Get-CimInstance Win32_Process -Filter 'ProcessId = " + pid + "'",
+        'if ($p.HasExited) { exit 1 }',
+        '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
+        '@{ start=$p.StartTime.ToUniversalTime().Ticks.ToString(); executable=$r.ExecutablePath; command=$r.CommandLine } | ConvertTo-Json -Compress',
+        '} finally { $p.Dispose() }',
+      ].join('\n');
+      const info = JSON.parse(execFileSync(program, ['-NoProfile', '-NonInteractive', '-Command', script],
+        { encoding: 'utf8', timeout: 5000, windowsHide: true }));
+      if (!/^\d+$/.test(info.start) || !info.executable || !info.command) return null;
+      return { start: info.start, executable: info.executable, commandHash: digest(info.command) };
+    }
+    if (process.platform === 'linux') {
+      const dir = '/proc/' + pid;
+      const birth = () => {
+        const fields = readFileSync(dir + '/stat', 'utf8');
+        return fields.slice(fields.lastIndexOf(')') + 2).split(' ')[19];
+      };
+      const start = birth();
+      const executable = readlinkSync(dir + '/exe');
+      const commandHash = createHash('sha256').update(readFileSync(dir + '/cmdline')).digest('hex');
+      return start && start === birth() ? { start, executable, commandHash } : null;
+    }
+    const query = (column: string) => execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', column],
+      { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } }).trim();
+    const command = query('lstart=,command=');
+    const start = /^(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+/.exec(command)?.[1];
+    const executable = query('comm=');
+    if (!start || !executable || query('lstart=,command=') !== command) return null;
+    return { start, executable, commandHash: digest(command) };
+  } catch { return null; }
+}
 
 interface Registration {
   kind: MonitoredAgentKind;
@@ -11,6 +61,7 @@ interface Registration {
   label: string | null;
   instanceId: string;
   identity: symbol;
+  osIdentity: RegisteredProcessIdentity | null;
   codexChild?: ChildProcess;
 }
 
@@ -21,6 +72,7 @@ export interface AgentProcessRegistration {
   role: AgentProcessRole;
   sessionId: string | null;
   label?: string | null;
+  osIdentity?: RegisteredProcessIdentity | null;
   instanceId: string;
 }
 
@@ -46,6 +98,7 @@ export function registerAgentProcess(
     label: normalizeProcessLabel(label),
     instanceId: randomUUID(),
     identity,
+    osIdentity: role === 'task-host' ? readRegisteredProcessIdentity(pid) : null,
     codexChild,
   });
   let disposed = false;
@@ -69,6 +122,7 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
     sessionId: registration.sessionId,
     ...(registration.label ? { label: registration.label } : {}),
     instanceId: registration.instanceId,
+    osIdentity: registration.osIdentity && { ...registration.osIdentity },
   };
 }
 

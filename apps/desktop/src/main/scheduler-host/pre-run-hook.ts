@@ -1,3 +1,4 @@
+import { captureExecutionPath } from '../commands/shellCommandExecutor.js';
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
@@ -38,6 +39,7 @@ export interface PreRunHookStdinPayload {
 
 export interface PreRunHookInput {
   assertCurrent?: () => void;
+  executionPaths?: { cwd: string; scripts: readonly string[] };
   command: string;
   timeoutMs?: number;
   cwd?: string;
@@ -394,6 +396,21 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const env = input.env ?? process.env;
   const legacy = usesLegacyNode(input.command);
   const nodeScript = parseCindyNodeScriptPath(input.command);
+  const pins = input.executionPaths;
+  if (pins && (!input.cwd || pins.cwd !== input.cwd || !input.assertCurrent))
+    throw new Error('Hook execution scope is unavailable');
+  const paths: ReturnType<typeof captureExecutionPath>[] = [];
+  if (pins) {
+    paths.push(captureExecutionPath(pins.cwd, 'directory'));
+    const scripts = new Set(pins.scripts.map(script => path.resolve(pins.cwd, script)));
+    if (nodeScript) scripts.add(path.resolve(pins.cwd, nodeScript));
+    for (const script of scripts) paths.push(captureExecutionPath(script, 'file'));
+  }
+  const beforeSpawn = () => {
+    input.assertCurrent?.();
+    for (const item of paths) item.assertCurrent();
+  };
+  if (pins) beforeSpawn();
   const syntaxError = nodeScript
     ? undefined
     : await findShellSyntaxError(resolved, {
@@ -538,7 +555,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       try {
-        input.assertCurrent?.();
+        beforeSpawn();
       } catch (error) {
         settled = true;
         cancelTimeout();
