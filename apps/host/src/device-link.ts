@@ -47,7 +47,8 @@ import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
 import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
-import { createHostSshAccessTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
+import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
+import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
 import { createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -248,6 +249,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   projectInteractionRequestForRemote: 'read',
   remoteWorkingDirRejectionToIpcError: 'read',
   sshAccessTarget: 'refused-at-entry',
+  sshTunnel: 'refused-at-entry',
   remoteVoiceCall: 'unbound',
   remoteTerminal: 'unbound',
 } as const satisfies Record<keyof InboundDispatchPorts, 'read' | 'service-gate' | 'refused-at-entry' | 'unbound'>);
@@ -285,7 +287,7 @@ export interface HostDeviceLinkPorts {
   };
   discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
-  invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  invoke(path: string, body?: any, context?: { caller?: string; assertCurrent?: () => void }): Promise<ServiceResult>;
   invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
   inboxCompletion?: HostInboxCompletionPorts;
@@ -432,11 +434,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const assertCurrent = () => { if (!current()) throw new Error('[NOT_FOUND] Host account changed'); };
   const controllerAllowed = (peer: string) => current() && deps.canRegister() && !isScopedPeer(peer)
     && settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(peer);
-  const call = async (path: string, body?: any) => {
+  const call = async (path: string, body?: any, extraContext?: { assertCurrent?: () => void }) => {
     assertCurrent();
     const source = getDeviceLinkInvokeContext();
-    const context = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
-    if (context) appCallers.add(source!.controllerDeviceId);
+    const baseContext = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
+    if (baseContext) appCallers.add(source!.controllerDeviceId);
+    const context = extraContext ? { ...baseContext, ...extraContext } : baseContext;
     const result = await deps.invoke(path, body, context);
     assertCurrent();
     if (result.status >= 400) throw new Error(result.body?.message ?? result.body?.error ?? 'Host operation failed');
@@ -1692,6 +1695,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const unboundPorts = Object.fromEntries(Object.entries(HOST_DISPATCH_PORTS_WHILE_HELD)
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
   let sshAccess: SshAccessTarget | null = null;
+  let sshTunnel: SshTunnelTarget | null = null;
   const onlinePeers = new Map<string, string | null>();
   const presenceDisabledPeers = new Set<string>();
   const remotePlugins = deps.remotePlugins;
@@ -1796,6 +1800,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     projectInteractionDismissedForRemote,
     RECOVERY_CHECKPOINT_MARKER, remoteWorkingDirRejectionToIpcError,
     sshAccessTarget: () => (current() ? sshAccess : null),
+    sshTunnel: () => (current() && !deps.profileHold?.() ? sshTunnel : null),
   });
   assertDispatchPortsClassified(dispatchPorts);
   const dispatch = createInboundDispatch(dispatchPorts);
@@ -2011,7 +2016,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       read: async () => (await call('/api/model-groups/settings-read')) ?? null,
       async save(update, options) {
         options.assertCurrent();
-        const saved = await call('/api/model-groups/settings-save', { update, revision: options.expectedRevision });
+        const saved = await call(
+          '/api/model-groups/settings-save',
+          { update, revision: options.expectedRevision },
+          { assertCurrent: options.assertCurrent },
+        );
         options.assertCurrent();
         return saved;
       },
@@ -2561,6 +2570,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     readDeviceDirectory: async () => (current() && deps.deviceDirectory ? deps.deviceDirectory() : null),
     canWrite: () => current() && !deps.profileHold?.(),
   }) : null;
+  sshTunnel = sshAccess && deps.sshAccessMachine ? createHostSshTunnelTarget(sshAccess, deps.sshAccessMachine) : null;
   async function revoke(deviceId: string) {
     assertCurrent();
     refuseHostSettingWrite();
@@ -2956,7 +2966,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async stop() {
       if (closed) return;
-      closed = true; cancelPluginOauth(); sshAccess?.deactivate();
+      closed = true; cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
       usageAndPlugins.dispose();
       deps.companionEntry?.dispose();
       groupEntry?.dispose?.();

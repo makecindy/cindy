@@ -1554,6 +1554,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('model-groups:unbind-session', request),
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
+    alignmentPlan: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView> =>
+      ipcRenderer.invoke('model-groups:alignment-plan', request),
+    alignmentApply: (request: { routeId: string; planId: string }): Promise<{ planId: string; pending: number }> =>
+      ipcRenderer.invoke('model-groups:alignment-apply', request),
+    alignmentUndo: (request: { routeId: string; planId: string }): Promise<{ undone: number }> =>
+      ipcRenderer.invoke('model-groups:alignment-undo', request),
+    alignmentPending: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]> =>
+      ipcRenderer.invoke('model-groups:alignment-pending', request),
     switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
       ipcRenderer.invoke('model-groups:switch-offer', request),
     applySwitchOffer: (request: {
@@ -8883,7 +8891,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:schedule:update', id, patch),
       delete: (id: string): Promise<void> => ipcRenderer.invoke('maker:schedule:delete', id),
       pause: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:pause', id),
-      resume: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:resume', id),
+      resume: (id: string, expected?: unknown): Promise<unknown> => expected === undefined
+        ? ipcRenderer.invoke('maker:schedule:resume', id)
+        : ipcRenderer.invoke('maker:schedule:resume', id, expected),
       runNow: (id: string): Promise<{ runId: string }> =>
         ipcRenderer.invoke('maker:schedule:run-now', id),
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>

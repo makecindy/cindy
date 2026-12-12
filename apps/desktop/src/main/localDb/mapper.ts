@@ -1,3 +1,4 @@
+import { isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { normalizePrTrigger } from '@cindy/maker-scheduler/pr-trigger';
 import { projectHandoffPreview } from '../maker-ipc/agentHandoff.js';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -269,6 +270,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     snoozedAt: msToIso(row.snoozedAt),
     archivedAt: msToIso(row.archivedAt),
     inboxHandledAt: msToIso(row.inboxHandledAt),
+    ...(isBoundInboxSession(row) ? { imInboxBound: true } : {}),
     hiddenAt: msToIso(row.hiddenAt),
     notificationsMuted: !!row.notificationsMuted,
     userSendAt: msToIso(row.userSendAt),
@@ -470,7 +472,7 @@ export function sessionPatchToRow(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
-    inboxHandled?: string | null;
+    inboxHandled?: string | null | { reopen: string };
     status?: SessionStatus;
     orcaRole?: OrcaRole | null;
     extraDirs?: string[];
@@ -511,7 +513,7 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
-  if (patch.inboxHandled !== undefined) out.inboxHandledAt = Date.now();
+  if (patch.inboxHandled !== undefined) out.inboxHandledAt = patch.inboxHandled && typeof patch.inboxHandled === 'object' ? null : Date.now();
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;

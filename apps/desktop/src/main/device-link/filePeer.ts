@@ -828,12 +828,14 @@ export function registerFilePeerIpc() {
   });
   finishDataTraffic = registerRtcTraffic(host, FILE_PEER_LOCAL);
   ipcMain.handle(FILE_PEER_LOCAL.CLOSED, (e, id: unknown, reason: unknown) => {
+    if (host.retiringSender(e)) return;
     host.assertSender(e);
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('FILE_PEER_CLOSED');
     stopConnection(id, reason === 'failed' || reason === 'closed' || reason === 'disconnect-timeout'
       ? `transport-${reason}` : 'transport-closed');
   });
   ipcMain.handle(FILE_PEER_LOCAL.REPLY, (e, id: unknown, ok: unknown, value: unknown) => {
+    if (host.retiringSender(e)) return;
     host.assertSender(e);
     settlePeerReply(replies, id, ok, value);
   });

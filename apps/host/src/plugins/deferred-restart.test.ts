@@ -7,6 +7,7 @@ import syncFs, { type PathLike } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
@@ -453,6 +454,7 @@ for (const change of ['approval revoked', 'installation removed'] as const) {
   test(`a deferred worker stops when its record changes: ${change}`, bounded, async t => {
     const f = await fixture(t);
     const v1 = await f.started();
+    assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
     f.engineTurn();
     const v2 = await f.update('2.0.0', { node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } });
     await f.runtime.reconcile();
@@ -1210,20 +1212,31 @@ test('an approved legacy market installation keeps its worker, receipt and setti
     await Promise.race([once(holder, 'message'), closed.then(() => { throw new Error('Lock holder exited'); })]);
     const siblingsBefore = await fs.readdir(path.dirname(marketFile));
     const stops = t.mock.method(f.runtime.node, 'stopAndWait');
+    const lockContended = Promise.withResolvers<void>();
+    const exec = DatabaseSync.prototype.exec;
+    const observeLock = t.mock.method(DatabaseSync.prototype, 'exec', function(this: DatabaseSync, sql: string) {
+      try {
+        return exec.call(this, sql);
+      } catch (error) {
+        if (sql === 'BEGIN IMMEDIATE' && (error as { errcode?: number }).errcode === 5) lockContended.resolve();
+        throw error;
+      }
+    });
     const start = performance.now();
-    let last = start;
-    let largestGap = 0;
-    const sample = () => { const now = performance.now(); largestGap = Math.max(largestGap, now - last); last = now; };
-    const pulse = setInterval(sample, 5);
     try {
-      await assert.rejects(uninstall(), /market ledger is busy/);
-      sample();
-    } finally { clearInterval(pulse); }
-    t.diagnostic(`contention ${Math.round(last - start)} ms, largest Host event-loop gap ${largestGap.toFixed(2)} ms`);
-    assert.ok(last - start >= 3000);
+      const refused = assert.rejects(uninstall(), /market ledger is busy/);
+      const [answer] = await Promise.all([
+        Promise.race([
+          lockContended.promise.then(() => f.request('identity')),
+          refused.then(() => null),
+        ]),
+        refused,
+      ]);
+      assert.deepEqual(answer, identity, 'Sibling worker should respond while Host is waiting for the market ledger lock');
+      assert.ok(performance.now() - start >= 3000);
+    } finally { observeLock.mock.restore(); }
     assert.equal(stops.mock.callCount(), 0);
     assert.deepEqual((await fs.readdir(path.dirname(marketFile))).sort(), siblingsBefore.sort());
-    assert.ok(largestGap < 50, `Host event-loop delay ${largestGap} ms`);
     assert.ok((await fs.stat(other.ghost.dir)).isDirectory());
     assert.equal(await fs.readFile(marketFile, 'utf8'), initial);
     assert.equal(ledger.isDefaultInstallSuppressed(LOCAL_DATA_OWNER_ID, rows[1]!.pluginId), false);

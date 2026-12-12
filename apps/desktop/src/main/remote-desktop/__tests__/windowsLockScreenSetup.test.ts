@@ -28,6 +28,7 @@ import {
   configureWindowsDesktopSupport,
   readWindowsDesktopDetail,
   readWindowsDesktopSupport,
+  resolveWindowsCargoExecutable,
   windowsCargoTarget,
   WindowsDesktopSetupError,
 } from '../windowsHost';
@@ -58,6 +59,34 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(windowsCargoTarget('x64')).toBe('x86_64-pc-windows-msvc');
     expect(windowsCargoTarget('arm64')).toBe('aarch64-pc-windows-msvc');
     expect(() => windowsCargoTarget('ia32')).toThrow('Unsupported Windows desktop architecture');
+  });
+
+  it('resolves cargo.exe from USERPROFILE or home before falling back to PATH', async () => {
+    const profileCargo = path.join('C:\\Users\\profile', '.cargo', 'bin', 'cargo.exe');
+    const homeCargo = path.join('C:\\Users\\home', '.cargo', 'bin', 'cargo.exe');
+    await expect(
+      resolveWindowsCargoExecutable(
+        'C:\\Users\\home',
+        { USERPROFILE: 'C:\\Users\\profile' },
+        async (candidate) => {
+          if (candidate !== profileCargo) throw new Error('ENOENT');
+        },
+      ),
+    ).resolves.toBe(profileCargo);
+    await expect(
+      resolveWindowsCargoExecutable(
+        'C:\\Users\\home',
+        { USERPROFILE: 'C:\\Users\\profile' },
+        async (candidate) => {
+          if (candidate !== homeCargo) throw new Error('ENOENT');
+        },
+      ),
+    ).resolves.toBe(homeCargo);
+    await expect(
+      resolveWindowsCargoExecutable('C:\\Users\\home', {}, async () => {
+        throw new Error('ENOENT');
+      }),
+    ).resolves.toBe('cargo');
   });
 
   it('reads the failed step from a status line and from an error line', () => {
