@@ -252,6 +252,12 @@ describe('offline workspace relocation', () => {
     expect(await fs.realpath(source)).toBe(await fs.realpath(target));
   });
 
+  async function sameReceipt(candidate: string, journal: string) {
+    if (path.basename(candidate) !== path.basename(journal)) return false;
+    const [actual, expected] = await Promise.all([candidate, journal].map(file => fs.stat(path.dirname(file), { bigint: true })));
+    return actual.dev === expected.dev && actual.ino === expected.ino;
+  }
+
   it.each(['other', 'default'] as const)('restores the last committed location when committing %s fails', async (destination) => {
     await moveTo(target);
     const nextTarget = destination === 'default' ? source : path.join(path.dirname(target), 'second-move');
@@ -260,7 +266,7 @@ describe('offline workspace relocation', () => {
     const journal = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === journal.file) {
+      if (await sameReceipt(String(to), journal.file)) {
         const value = JSON.parse(await fs.readFile(from, 'utf8'));
         if (value.phase === 'completed') throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       }
@@ -328,7 +334,7 @@ describe('offline workspace relocation', () => {
     const { file } = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === file) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      if (await sameReceipt(String(to), file)) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       return rename(from, to);
     });
     await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
@@ -366,7 +372,7 @@ describe('offline workspace relocation', () => {
       const { file } = await receipt();
       const rename = fs.rename.bind(fs);
       vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (String(to) === file) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        if (await sameReceipt(String(to), file)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
         return rename(from, to);
       });
       await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
@@ -394,7 +400,7 @@ describe('offline workspace relocation', () => {
     const { file } = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === file && JSON.parse(await fs.readFile(from, 'utf8')).phase === 'completed')
+      if (await sameReceipt(String(to), file) && JSON.parse(await fs.readFile(from, 'utf8')).phase === 'completed')
         throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       return rename(from, to);
     });

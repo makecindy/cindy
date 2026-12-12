@@ -36,6 +36,7 @@ import {
 } from '@/session/useNewSessionVoiceDictation';
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { buildOutboxItem, createOutboxClientId, outboxItemAttachments, outboxItemRetrying, outboxItemWithUpload, outboxItemWithUploadFailure } from '@/session/sessionOutbox';
 import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreationDraft';
@@ -888,6 +889,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
     pluginEngineDraftEligible,
     pluginPushRefreshActive,
+    connectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (
@@ -936,7 +938,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [pinnedSourceDeviceId, setPinnedSourceDeviceId] = useState<string | null>(null);
   const sourcePinned = !!selectedDeviceId && pinnedSourceDeviceId === selectedDeviceId;
   const { payload: hostModelGroupsPayload, unsupported: hostModelGroupsUnsupported } =
-    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible);
+    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible, connectionEpoch);
   const hostModelGroups = hostModelGroupsPayload?.groups ?? null;
   const activeHostModelGroup = useMemo(
     () => (modelGroupChoice && modelGroupChoice.controlledDeviceId === selectedDeviceId
@@ -2266,7 +2268,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const composerAtQuery = composerTrigger.kind === 'at' ? composerTrigger.query : '';
   const visibleSlashCommands = useMemo(
     () => composerTrigger.kind === 'slash'
-      ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 5)
+      ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 'all')
       : [],
     [composerTrigger, slashCommands, t],
   );
@@ -5543,6 +5545,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             releaseUploadedSources(latestReady.map((a) => a.id));
             return saved;
           },
+          undefined,
+          (saved) => saved ? (localId) => {
+            const slot = saved.item.slotByLocalId[localId];
+            if (slot === undefined) return null;
+            return {
+              key: outboxUploadAdoptionKey(saved, slot),
+              prefix: outboxUploadAdoptionPrefix(saved),
+            };
+          } : undefined,
         );
         if (!savedRecord || !isCurrentOwner() || !ensureDeviceAlive()) return;
         const optimisticSession = {
@@ -5836,9 +5847,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           }
           applyGuard(guardResult);
         }
-        if (useDurableCreation && effectiveDraft.workspaceKind === 'dialogue'
-          && !effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine
-          && !collabDraft && !resolveModelRoute && sendAttachments.length === 0) {
+        if (useDurableCreation) {
           endBackgroundDelivery = beginNewSessionBackgroundDelivery(
             authOwnerAtCreate, deviceIdSnapshot, sessionId, firstMessageClientId, holdBackgroundConnection,
           );
@@ -6003,7 +6012,23 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     const reserved = await reserveNewSessionCreation(input);
                     if (!reserved || !active() || !ensureDeviceAlive()) throw new Error(t('session.screen.createFailedDefault'));
                     return reserved;
-                  }, legacyPlan ? finishPickerUpload : undefined);
+                  }, legacyPlan ? finishPickerUpload : undefined, (reserved) => {
+                    if (legacyPlan || !reserved) return undefined;
+                    const saved = getCurrentMobileOutboxRecords().find(
+                      (r) => r.deviceId === reserved.deviceIdSnapshot
+                        && r.item.sessionId === reserved.sessionId
+                        && r.item.clientId === reserved.firstMessageClientId,
+                    );
+                    if (!saved) return undefined;
+                    return (localId) => {
+                      const slot = saved.item.slotByLocalId[localId];
+                      if (slot === undefined) return null;
+                      return {
+                        key: outboxUploadAdoptionKey(saved, slot),
+                        prefix: outboxUploadAdoptionPrefix(saved),
+                      };
+                    };
+                  });
                 } finally {
                   creationLeases.durable?.();
                 }
@@ -6968,7 +6993,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           ) : null}
 
           <View ref={workspacePickerHostRef} collapsable={false} onLayout={measureWorkspacePicker} style={{ flex: 1 }}>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.bottomCluster, composerDock.enabled && { paddingBottom: 0 }]}
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.bottomCluster}
             onScrollBeginDrag={() => setWorkspacePickerOpen(false)}
             keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.selectorStack}>

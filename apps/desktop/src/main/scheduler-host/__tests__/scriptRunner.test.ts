@@ -284,6 +284,27 @@ describe('ScriptScheduleRunner', () => {
     expect(pause).not.toHaveBeenCalled();
   });
 
+  it('skips without restoring files or pausing when a managed script owner becomes archived while acquiring its route lock', async () => {
+    const workingDir = '/repo/.cindy-worktrees/task';
+    const owner = { status: 'active', workingDir };
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
+    getSessionRowSnapshotStrict.mockResolvedValue({ status: 'archived', workingDir });
+    const pause = vi.fn();
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause } as never });
+    await expect(runner.fire({ ...schedule(), targetSessionId: 'owner', preRunHook: { command: 'idle' } }, {
+      runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
+    })).resolves.toEqual({
+      sessionId: 'owner',
+      skipped: true,
+      resultText: 'Scheduled target archived during preparation',
+    });
+    expect(pause).not.toHaveBeenCalled();
+    expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
+    expect(executePreRunHookMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it('pre-run hook exit 2 skips without creating a session or spawning the script', async () => {
     executePreRunHookMock.mockResolvedValue({
       decision: 'skip',

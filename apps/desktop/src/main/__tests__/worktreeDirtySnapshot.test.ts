@@ -454,6 +454,81 @@ describe('inspectWorktreeStatus and Git operation state classification', () => {
     );
   });
 
+  it.each(['2.38.0', '2.50.1.windows.1', '2.54.0 (Apple Git-157)'])(
+    'reuses a running builtin fsmonitor without recursing into submodules on Git %s',
+    async (version) => {
+      gitExecMock
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: `git version ${version}\n`, stderr: '' })
+        .mockResolvedValueOnce({ stdout: '100644\n100755\n', stderr: '' })
+        .mockResolvedValueOnce({ stdout: ' M src/index.ts\n', stderr: '' });
+      await expect(
+        inspectWorktreeStatus(WT, { repairSafeDirectory: false, reuseRunningFsMonitor: true }),
+      ).resolves.toEqual({ status: 'dirty' });
+      expect(gitExecMock.mock.calls.map((call) => call[0])).toEqual([
+        ['fsmonitor--daemon', 'status'],
+        ['--version'],
+        ['ls-files', '--format=%(objectmode)'],
+        ['status', '--porcelain', '--ignore-submodules=dirty'],
+      ]);
+      for (const call of gitExecMock.mock.calls.slice(0, 3)) {
+        expect(call[2]).toMatchObject({ disableFsMonitor: true, repairSafeDirectory: false });
+      }
+      expect(gitExecMock.mock.calls[3][2]).toMatchObject({ reuseBuiltinFsMonitor: true, repairSafeDirectory: false });
+      expect(gitExecMock.mock.calls[3][2]).not.toHaveProperty('disableFsMonitor');
+      expect(gitExecMock.mock.calls[3][2]).not.toHaveProperty('reuseRunningFsMonitor');
+    },
+  );
+
+  it.each(['git version 2.35.1', 'git version 2.37.5', 'git version 2.38.0-rc0', 'unknown'])(
+    'keeps fsmonitor disabled when the Git version is not supported: %s',
+    async (version) => {
+      gitExecMock
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: version, stderr: '' })
+        .mockResolvedValueOnce({ stdout: ' M tracked.txt\n', stderr: '' });
+
+      await expect(inspectWorktreeStatus(WT, { reuseRunningFsMonitor: true })).resolves.toEqual({ status: 'dirty' });
+      expect(gitExecMock).toHaveBeenCalledTimes(3);
+      expect(gitExecMock).toHaveBeenLastCalledWith(['status', '--porcelain'], WT, expect.objectContaining({ disableFsMonitor: true }));
+    },
+  );
+
+  it.each(['100644\n160000\n100755\n', null])('checks submodule dirtiness without fsmonitor when index modes are %s', async (indexModes) => {
+    gitExecMock
+      .mockResolvedValueOnce({ stdout: '', stderr: '' })
+      .mockResolvedValueOnce({ stdout: 'git version 2.50.1\n', stderr: '' });
+    if (indexModes === null) {
+      gitExecMock.mockRejectedValueOnce(new Error('cannot read index modes'));
+    } else {
+      gitExecMock.mockResolvedValueOnce({ stdout: indexModes, stderr: '' });
+    }
+    gitExecMock.mockResolvedValueOnce({ stdout: ' M submodule\n', stderr: '' });
+
+    await expect(inspectWorktreeStatus(WT, { reuseRunningFsMonitor: true })).resolves.toEqual({ status: 'dirty' });
+    expect(gitExecMock).toHaveBeenLastCalledWith(['status', '--porcelain'], WT, expect.objectContaining({ disableFsMonitor: true }));
+  });
+
+  it('keeps fsmonitor disabled when no daemon is watching so a cold worktree never starts one', async () => {
+    gitExecMock
+      .mockRejectedValueOnce(Object.assign(new Error('fsmonitor-daemon is not watching'), { exitCode: 1 }))
+      .mockResolvedValueOnce({ stdout: '', stderr: '' });
+    await expect(
+      inspectWorktreeStatus(WT, { repairSafeDirectory: false, reuseRunningFsMonitor: true }),
+    ).resolves.toEqual({ status: 'clean' });
+    expect(gitExecMock.mock.calls[1][0]).toEqual(['status', '--porcelain']);
+    expect(gitExecMock.mock.calls[1][2]).toMatchObject({ disableFsMonitor: true });
+    expect(gitExecMock.mock.calls[1][2]).not.toHaveProperty('reuseBuiltinFsMonitor');
+  });
+
+  it('reports timed-out without running status when the daemon probe exhausts the budget', async () => {
+    gitExecMock.mockRejectedValueOnce(new SnapshotOperationDeadlineError());
+    await expect(
+      inspectWorktreeStatus(WT, { repairSafeDirectory: false, reuseRunningFsMonitor: true }),
+    ).resolves.toEqual({ status: 'timed-out' });
+    expect(gitExecMock).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['empty gitdir', [], [], 'none', false, false],
     ['orphan REBASE_HEAD only', ['REBASE_HEAD'], [], 'orphan-rebase-head', false, true],

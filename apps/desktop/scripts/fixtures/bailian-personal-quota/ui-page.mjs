@@ -16,12 +16,13 @@ export default {
   cases: {
     default: { about: 'Bailian monthly remaining quota', data: {} },
     narrow: { about: 'Monthly quota at 320px', viewport: { width: 320, height: 740 }, data: {} },
+    multi: { about: 'Two independent monthly quotas and no quota for an unbound connection', viewport: { width: 320, height: 1040 }, data: { multi: true } },
     unavailable: { about: 'No quota when sign-in fails', data: { error: true } },
     expired: { about: 'No stale number after reset', data: { expired: true } },
   },
-  async ready(page) { await page.getByTestId('provider-usage-module').waitFor(); },
+  async ready(page) { await page.getByTestId('provider-usage-module').first().waitFor(); },
   async check(page, ui) {
-    const settings = page.getByTestId('provider-usage-module');
+    const settings = page.getByTestId('bailian-first').getByTestId('provider-usage-module');
     const chip = page.getByTestId('bailian-task-chip');
     const absent = ui.case === 'unavailable' || ui.case === 'expired';
     if (absent) {
@@ -32,6 +33,14 @@ export default {
       await settings.getByText('80%', { exact: true }).waitFor();
       await chip.getByText(/80%/).waitFor();
       assert.equal(await settings.getByRole('progressbar').count(), 1);
+      if (ui.case === 'multi') {
+        const second = page.getByTestId('bailian-second');
+        const unbound = page.getByTestId('bailian-unbound');
+        await second.getByText('35%', { exact: true }).waitFor();
+        await unbound.getByRole('button', { name: await ui.t('providerAccountUsage.bailian.connect'), exact: true }).waitFor();
+        assert.equal(await unbound.getByRole('progressbar').count(), 0);
+        assert.ok(!(await second.textContent()).includes('80%'));
+      }
     }
   },
 };

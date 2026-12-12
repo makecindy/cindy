@@ -17,6 +17,157 @@ import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
 import { legacyCodexAccountHome } from './codex-account-path.js';
 
+function regularFileIdentity(stat: fs.BigIntStats, allowHardLinks = false): string | false {
+  return stat.isFile() && (allowHardLinks || stat.nlink === 1n) ? `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}` : false;
+}
+
+type CredentialSnapshot = { identity: string; bytes: Buffer };
+
+function snapshotCredentialFile(file: string): CredentialSnapshot | null | false {
+  const identity = credentialFileIdentity(file);
+  if (typeof identity !== 'string') return identity;
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    if (!matchesCredentialFile(file, fd, identity)) return false;
+    const bytes = fs.readFileSync(fd);
+    return matchesCredentialFile(file, fd, identity) ? { identity, bytes } : false;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function credentialFileIdentity(file: string, allowHardLinks = false): string | null | false {
+  try {
+    return regularFileIdentity(fs.lstatSync(file, { bigint: true }), allowHardLinks);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function matchesCredentialFile(file: string, fd: number, identity: string): boolean {
+  return regularFileIdentity(fs.fstatSync(fd, { bigint: true })) === identity && credentialFileIdentity(file) === identity;
+}
+
+function writeCredentialBytes(file: string, bytes: Buffer, identity: string | null): boolean {
+  if (identity === null) {
+    fs.writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });
+    return true;
+  }
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    if (!matchesCredentialFile(file, fd, identity)) return false;
+    fs.writeFileSync(fd, bytes);
+    fs.ftruncateSync(fd, bytes.length);
+    return true;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function physicalDirectoryIdentity(dir: string, trustedRoot: string): string | null {
+  try {
+    const resolved = path.resolve(dir);
+    const root = path.resolve(trustedRoot);
+    const relative = path.relative(root, resolved);
+    if (relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+      let current = root;
+      for (const segment of relative.split(path.sep)) {
+        current = path.join(current, segment);
+        if (!fs.lstatSync(current, { bigint: true }).isDirectory()) return null;
+      }
+    } else if (fs.realpathSync.native(path.dirname(resolved)) !== path.dirname(resolved)) {
+      return null;
+    }
+    const stat = fs.lstatSync(resolved, { bigint: true });
+    return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : null;
+  } catch {
+    return null;
+  }
+}
+
+function closeQuietly(fd: number): boolean {
+  try {
+    fs.closeSync(fd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnedRegularFile(dir: string, trustedRoot: string, dirIdentity: string | null, name: string): Buffer | null {
+  if (dirIdentity === null) return null;
+  const file = path.join(dir, name);
+  let linkStat: fs.BigIntStats;
+  try {
+    linkStat = fs.lstatSync(file, { bigint: true });
+  } catch {
+    return null;
+  }
+  if (!linkStat.isFile()) return null;
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch {
+    return null;
+  }
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== linkStat.dev || opened.ino !== linkStat.ino) return null;
+    if (physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return null;
+    const bytes = fs.readFileSync(fd);
+    return physicalDirectoryIdentity(dir, trustedRoot) === dirIdentity ? bytes : null;
+  } catch {
+    return null;
+  } finally {
+    closeQuietly(fd);
+  }
+}
+
+function restoreOwnedFileIfAbsent(dir: string, trustedRoot: string, dirIdentity: string | null, name: string, bytes: Buffer): void {
+  if (dirIdentity === null || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return;
+  const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
+  const staged = path.join(dir, `.${name}.${randomUUID()}.tmp`);
+  let opened: fs.BigIntStats | undefined;
+  const ownsStagedFile = () => {
+    if (!opened?.isFile() || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return false;
+    const current = fs.lstatSync(staged, { bigint: true });
+    return current.isFile() && current.dev === opened.dev && current.ino === opened.ino;
+  };
+  try {
+    const fd = fs.openSync(staged, O_WRONLY | O_CREAT | O_EXCL | (O_NOFOLLOW ?? 0), 0o600);
+    let closed: boolean;
+    try {
+      opened = fs.fstatSync(fd, { bigint: true });
+      if (!ownsStagedFile()) return;
+      fs.writeFileSync(fd, bytes);
+    } finally {
+      closed = closeQuietly(fd);
+    }
+    if (closed && ownsStagedFile()) fs.linkSync(staged, path.join(dir, name));
+  } catch {
+  } finally {
+    try {
+      if (ownsStagedFile()) fs.unlinkSync(staged);
+    } catch {
+    }
+  }
+}
+
+function removeOwnedEntry(dir: string, trustedRoot: string, dirIdentity: string | null, name: string): boolean {
+  if (dirIdentity === null || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return false;
+  const file = path.join(dir, name);
+  let stat: fs.BigIntStats;
+  try {
+    stat = fs.lstatSync(file, { bigint: true });
+  } catch {
+    return false;
+  }
+  if (!stat.isFile() && !stat.isSymbolicLink()) return false;
+  fs.rmSync(file, { force: true });
+  return true;
+}
+
 export function createCodexAccountAuth(ports: {
   getUserDataDir(): string;
   getCodexBinary(): string | null;
@@ -240,33 +391,85 @@ async function loginCodexAccount(
     const raw = await fsp.readFile(path.join(staging, 'auth.json'), 'utf8');
     const identity = parseCodexAccountIdentity(raw);
     if (!identity) return { ok: false, reason: 'invalid_account' };
-    let previous: AccountIdentity | null = null;
-    try {
-      previous = JSON.parse(await fsp.readFile(path.join(home, 'account.json'), 'utf8'));
-    } catch {
-    }
     broadcastCodexAccountAuthStarted(providerId);
     accountAuthTransitionStarted = true;
     await retireAccount(providerId);
     if (!current()) return { ok: false, reason: 'login_cancelled' };
-    const identityChanged = previous?.principal !== identity.principal;
-    const files = ['auth.json', 'account.json', 'config.toml', 'disconnected', 'invalidated', 'models_cache.json'];
-    const before = files.map((file) => {
+    const files = ['auth.json', 'account.json', 'config.toml', 'disconnected', 'invalidated'];
+    const before = new Map<string, CredentialSnapshot | null>();
+    for (const file of files) {
+      const snapshot = snapshotCredentialFile(path.join(home, file));
+      if (snapshot === false) return { ok: false, reason: 'invalid_account' };
+      before.set(file, snapshot);
+    }
+    let previous: AccountIdentity | null = null;
+    const previousAccount = before.get('account.json');
+    if (previousAccount) {
       try {
-        return fs.readFileSync(path.join(home, file));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw error;
+        previous = JSON.parse(previousAccount.bytes.toString('utf8'));
+      } catch {
       }
-    });
+    }
+    const identityChanged = previous?.principal !== identity.principal;
+    const trustedRoot = ports.getUserDataDir();
+    const homeIdentity = physicalDirectoryIdentity(home, trustedRoot);
+    const previousModelCache = identityChanged ? readOwnedRegularFile(home, trustedRoot, homeIdentity, 'models_cache.json') : null;
+    let cacheRemoved = false;
+    const published = new Map<string, string | null>();
+    const publish = (file: string, source?: string) => {
+      const target = path.join(home, file);
+      const expected = before.get(file)?.identity ?? null;
+      const written = source === undefined ? null : credentialFileIdentity(source);
+      if (written === false || (source !== undefined && written === null) || credentialFileIdentity(target) !== expected) {
+        throw new Error('Codex credential file changed before publication');
+      }
+      if (source !== undefined) fs.renameSync(source, target);
+      else if (expected !== null) fs.rmSync(target);
+      published.set(file, written);
+    };
+    const ownsPublication = () => [...published].every(([file, identity]) => credentialFileIdentity(path.join(home, file)) === identity);
+    const restorePublication = (phase: 'interrupted' | 'completed') => {
+      if (!published.size && !cacheRemoved) return true;
+      const identityFiles = ['auth.json', 'account.json'];
+      const interrupted = phase === 'interrupted';
+      try {
+        for (const file of identityFiles) {
+          const target = path.join(home, file);
+          const expected = published.get(file) ?? before.get(file)?.identity ?? null;
+          if (credentialFileIdentity(target, interrupted) === expected) continue;
+          if (!interrupted || published.has(file)) return false;
+          const previous = before.get(file);
+          const snapshot = snapshotCredentialFile(target);
+          if (!previous || !snapshot || !snapshot.bytes.equals(previous.bytes)) return false;
+        }
+      } catch {
+        return false;
+      }
+      let restored = true;
+      for (const [file, identity] of [...published].reverse()) {
+        const previous = before.get(file);
+        if (!previous && identity === null) continue;
+        const target = path.join(home, file);
+        const replaceEntry = interrupted && identityFiles.includes(file);
+        try {
+          if (credentialFileIdentity(target, replaceEntry) !== identity) restored = false;
+          else if (!previous) fs.rmSync(target);
+          else if (replaceEntry) {
+            const staged = path.join(staging, 'restore-' + file);
+            fs.writeFileSync(staged, previous.bytes, { flag: 'wx', mode: 0o600 });
+            if (credentialFileIdentity(target, true) === identity) fs.renameSync(staged, target);
+            else restored = false;
+          } else if (!writeCredentialBytes(target, previous.bytes, identity)) restored = false;
+        } catch {
+          restored = false;
+        }
+      }
+      if (cacheRemoved && previousModelCache !== null) restoreOwnedFileIfAbsent(home, trustedRoot, homeIdentity, 'models_cache.json', previousModelCache);
+      return restored;
+    };
     const rollbackCredentials = () => {
       try {
-        if (fs.readFileSync(path.join(home, 'auth.json'), 'utf8') !== raw) return false;
-        files.forEach((file, index) => {
-          const previous = before[index];
-          if (previous === null) fs.rmSync(path.join(home, file), { force: true });
-          else fs.writeFileSync(path.join(home, file), previous, { mode: 0o600 });
-        });
+        if (!ownsPublication() || !restorePublication('completed')) return false;
         if (getActiveAppSession().generation === owner.generation) {
           broadcastCodexAccountAuthStarted(providerId);
           broadcastCodexAccountAuthReady(providerId);
@@ -276,14 +479,22 @@ async function loginCodexAccount(
         return false;
       }
     };
-    if (identityChanged) fs.rmSync(path.join(home, 'models_cache.json'), { force: true });
-    fs.writeFileSync(path.join(home, 'account.json'), JSON.stringify(identity), { mode: 0o600 });
-    fs.writeFileSync(path.join(home, 'config.toml'), 'cli_auth_credentials_store = "file"\n', {
-      mode: 0o600,
-    });
-    fs.renameSync(path.join(staging, 'auth.json'), path.join(home, 'auth.json'));
-    fs.rmSync(path.join(home, 'disconnected'), { force: true });
-    fs.rmSync(path.join(home, 'invalidated'), { force: true });
+    const stagedAccount = path.join(staging, 'publish-account.json');
+    const stagedConfig = path.join(staging, 'publish-config.toml');
+    fs.writeFileSync(stagedAccount, JSON.stringify(identity), { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(stagedConfig, 'cli_auth_credentials_store = "file"\n', { flag: 'wx', mode: 0o600 });
+    try {
+      if (identityChanged) cacheRemoved = removeOwnedEntry(home, trustedRoot, homeIdentity, 'models_cache.json');
+      publish('account.json', stagedAccount);
+      publish('config.toml', stagedConfig);
+      publish('auth.json', path.join(staging, 'auth.json'));
+      publish('disconnected');
+      publish('invalidated');
+      if (!ownsPublication()) throw new Error('Codex credential publication no longer owns the files');
+    } catch (error) {
+      if (!restorePublication('interrupted')) throw new Error('Codex credential publication failed and could not be fully restored', { cause: error });
+      throw error;
+    }
     broadcastCodexAccountAuthReady(providerId);
     accountAuthReadySent = true;
     return { ok: true, firstLogin: previous === null, previousIdentity: previous?.label, identityChanged, rollbackCredentials };

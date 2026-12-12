@@ -8132,14 +8132,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await localRunner.disposeAllSessions();
     });
 
-    it('switches sibling account inside send lock on non-overload quota limit and aborts when switch returns false', async () => {
+    it.each([
+      ['acp', 'acp-plugin:_root__cindy-antigravity-acp:agy', 'claude-opus-5-5', 'acp-request-failed', 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.'],
+      ['codex', 'openai', 'gpt-6-astra', 'request_budget_exceeded', 'This request exceeds the available budget.'],
+    ] as const)('switches sibling account inside send lock for %s and aborts when switch returns false', async (agentKind, providerId, model, reason, message) => {
       vi.useFakeTimers();
       try {
-        const quotaError = {
-          message: 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.',
-          reason: 'acp-request-failed',
-          isTerminal: true,
-        };
+        const quotaError = { message, reason, isTerminal: true };
         const sentMessages: unknown[] = [];
         const callOrder: string[] = [];
         const firstHarness = createSessionHarness(async (msg) => {
@@ -8150,6 +8149,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           sentMessages.push(msg);
           return { accepted: true };
         }, SESSION_ID);
+        Object.assign(firstHarness.session, { agentKind });
+        Object.assign(secondHarness.session, { agentKind });
         let activeSession = firstHarness.session;
         mocks.getMaker.mockReturnValue({
           getSession: vi.fn(() => activeSession),
@@ -8165,13 +8166,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         mocks.desktopSessionRows.mockResolvedValue([{
           id: SESSION_ID,
           status: 'active',
-          agentKind: 'acp',
+          agentKind,
           workingDir: '/tmp/workspace',
-          model: 'claude-opus-5-5',
+          model,
           effort: 'high',
           permissionMode: 'default',
           fastMode: false,
-          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          providerId,
           agentDeviceId: null,
           sdkSessionId: null,
         }]);

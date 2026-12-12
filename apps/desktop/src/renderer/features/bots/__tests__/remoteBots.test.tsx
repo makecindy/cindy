@@ -6,12 +6,13 @@ const h = vi.hoisted(() => ({
   devices: [] as any[],
   invoke: vi.fn(),
   cloudEnabled: false,
+  actors: [] as Array<{ externalId: string; homeDeviceId: string | null }>,
   copies: vi.fn(),
   status: null as any,
   push: null as any,
 }));
 vi.mock('../companionCloudStore', () => ({
-  useCompanionCloud: () => ({ enabled: h.cloudEnabled, actors: [] }),
+  useCompanionCloud: () => ({ enabled: h.cloudEnabled, actors: h.actors }),
   companionCloudApi: () => ({ listCindyCopies: h.copies }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
@@ -64,6 +65,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   resetBotReadStateForTests();
   h.cloudEnabled = false;
+  h.actors = [];
   h.copies.mockReset();
   h.owner = `owner-${Math.random()}`;
   setDataOwnerGeneration(h.owner);
@@ -774,4 +776,29 @@ it('exposes known Cindy IDs before an offline home provides its roster and clear
   h.cloudEnabled = false;
   rerender();
   expect(result.current.ids.size).toBe(0);
+});
+
+it('refreshes an online home roster when cloud actors assign a moved companion to it', async () => {
+  h.devices = [host('new-mini')];
+  h.cloudEnabled = true;
+  h.actors = [{ externalId: 'same-bot', homeDeviceId: 'old-mac' }];
+  h.copies.mockResolvedValue([]);
+  let moved = false;
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === REMOTE_RESOURCE_LIST_CHANNEL) return moved ? collection('Moved Writer') : { collectionId: 'teammates', items: [] };
+    return { ok: true, delegations: [] };
+  });
+  const { result, rerender } = renderHook(useRoster);
+  await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('new-mini', REMOTE_RESOURCE_LIST_CHANNEL, [expect.anything()]));
+  expect(result.current).toEqual([]);
+
+  moved = true;
+  h.actors = [{ externalId: 'same-bot', homeDeviceId: 'new-mini' }];
+  rerender();
+  await waitFor(() => expect(result.current).toEqual([expect.objectContaining({
+    deviceId: 'new-mini',
+    id: 'same-bot',
+    name: 'Moved Writer',
+    online: true,
+  })]));
 });

@@ -1284,7 +1284,7 @@ SECTION 2: npm packages (603 packages)
 - balanced-match@4.0.4 — MIT — https://github.com/juliangruber/balanced-match
 - barcode-detector@3.2.5 — MIT — https://github.com/Sec-ant/barcode-detector
 - base64-js@1.5.1 — MIT — https://github.com/beatgammit/base64-js
-- baseline-browser-mapping@2.10.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
+- baseline-browser-mapping@2.11.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
 - big-integer@1.6.52 — Unlicense — https://github.com/peterolson/BigInteger.js
 - bonjour-service@1.4.4 — MIT — https://github.com/onlxltd/bonjour-service
 - boolbase@1.0.0 — ISC — https://github.com/fb55/boolbase
@@ -1317,7 +1317,7 @@ SECTION 2: npm packages (603 packages)
 - commander@2.20.3 — MIT — https://github.com/tj/commander.js
 - commander@7.2.0 — MIT — https://github.com/tj/commander.js
 - compressible@2.0.18 — MIT — https://github.com/jshttp/compressible
-- compression@1.8.1 — MIT — https://github.com/expressjs/compression
+- compression@1.8.2 — MIT — https://github.com/expressjs/compression
 - connect@3.7.0 — MIT — https://github.com/senchalabs/connect
 - convert-source-map@2.0.0 — MIT — https://github.com/thlorenz/convert-source-map
 - core-js-compat@3.49.0 — MIT — https://github.com/zloirock/core-js
@@ -1426,7 +1426,7 @@ SECTION 2: npm packages (603 packages)
 - gensync@1.0.0-beta.2 — MIT — https://github.com/loganfsmyth/gensync
 - get-caller-file@2.0.5 — ISC — https://github.com/stefanpenner/get-caller-file
 - getenv@2.0.0 — MIT — https://github.com/ctavan/node-getenv
-- glob@13.0.6 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
+- glob@13.0.7 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
 - graceful-fs@4.2.11 — ISC — https://github.com/isaacs/node-graceful-fs
 - has-flag@3.0.0 — MIT — https://github.com/sindresorhus/has-flag
 - has-flag@4.0.0 — MIT — https://github.com/sindresorhus/has-flag
@@ -1622,7 +1622,7 @@ SECTION 2: npm packages (603 packages)
 - slugify@1.6.9 — MIT — https://github.com/simov/slugify
 - source-map@0.5.7 — BSD-3-Clause — http://github.com/mozilla/source-map
 - source-map@0.6.1 — BSD-3-Clause — http://github.com/mozilla/source-map
-- source-map-js@1.2.1 — BSD-3-Clause — https://github.com/7rulnik/source-map-js
+- source-map-js@1.3.0 — BSD-3-Clause — https://github.com/7rulnik/source-map-js
 - source-map-support@0.5.21 — MIT — https://github.com/evanw/node-source-map-support
 - stackframe@1.3.4 — MIT — https://github.com/stacktracejs/stackframe
 - stacktrace-parser@0.1.11 — MIT — https://github.com/errwischt/stacktrace-parser
@@ -1686,7 +1686,7 @@ SECTION 2: npm packages (603 packages)
 - yallist@3.1.1 — ISC — https://github.com/isaacs/yallist
 - yargs@17.7.3 — MIT — https://github.com/yargs/yargs
 - yargs-parser@21.1.1 — ISC — https://github.com/yargs/yargs-parser
-- zod@4.3.6 — MIT — https://github.com/colinhacks/zod
+- zod@4.6.7 — MIT — https://github.com/colinhacks/zod
 - zxing-wasm@3.1.8 — MIT — https://github.com/Sec-ant/zxing-wasm
 
 ==============================================================================
@@ -3135,7 +3135,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[50] Applies to: npm:baseline-browser-mapping@2.10.43, npm:xcode@4.0.0
+[50] Applies to: npm:baseline-browser-mapping@2.11.43, npm:xcode@4.0.0
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -4172,7 +4172,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[70] Applies to: npm:compression@1.8.1
+[70] Applies to: npm:compression@1.8.2
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -5465,7 +5465,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[111] Applies to: npm:glob@13.0.6
+[111] Applies to: npm:glob@13.0.7
 ------------------------------------------------------------------------------
 All packages under `src/` are licensed according to the terms in
 their respective `LICENSE` or `LICENSE.md` files.
@@ -8721,7 +8721,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[207] Applies to: npm:source-map@0.5.7, npm:source-map@0.6.1, npm:source-map-js@1.2.1
+[207] Applies to: npm:source-map@0.5.7, npm:source-map@0.6.1, npm:source-map-js@1.3.0
 ------------------------------------------------------------------------------
 Copyright (c) 2009-2011, Mozilla Foundation and contributors
 All rights reserved.
@@ -9643,7 +9643,7 @@ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[247] Applies to: npm:zod@4.3.6
+[247] Applies to: npm:zod@4.6.7
 ------------------------------------------------------------------------------
 MIT License
 
