@@ -135,12 +135,101 @@ function ProviderTaskRowFrame({ sessionId, readIntent, children }: { sessionId: 
   return <div className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">{children}</div>;
 }
 
+export function ProviderTaskListRow({ row, fallback, statusText, onClose, renderRoutingLabel }: {
+  row: Omit<ProviderTaskRow, 'session' | 'filterModel' | 'currentModel'> & Partial<Pick<ProviderTaskRow, 'session' | 'currentModel'>> & { modelName?: string };
+  fallback?: { sessionId: string; title: string; model: string };
+  statusText?: string;
+  onClose: () => void;
+  renderRoutingLabel?: (routeId?: string) => ReactNode;
+}) {
+    const { t } = useTranslation();
+    const navigate = useNavigate();
+    const shown = useWindowShown();
+    const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
+    const id = session?.id ?? fallback!.sessionId;
+    const route = session?.runtimeEffective ?? session ?? { model: fallback!.model };
+    const modelName = row.currentModel?.modelName ?? row.modelName ?? route.model;
+    const project = (session ? sessionTaskProjectIconDirectory(session) : undefined)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    const open = () => void resolveSessionRoute(id, session).then(route => { onClose(); navigate(route); });
+    const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
+    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
+    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
+    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
+      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
+    }) : undefined;
+    return <ProviderTaskRowFrame sessionId={id} readIntent={shown && !!session && !session.remoteHostId}>
+      <div className="flex min-h-14 items-center gap-2">
+        <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{session ? getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t) : fallback?.title || t('ccAgent.common.unnamedSession')}</span>
+            <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{statusText ?? t(`${key}.status.${status}`)}{!statusText && project ? ` · ${project}` : ''}</span>
+          </span>
+        </button>
+        <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
+          <div className="flex max-w-full items-center gap-1.5">
+            <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
+            {row.currentModel?.routing && renderRoutingLabel?.(row.currentModel.routing.routeId)}
+          </div>
+          <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
+            <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
+              <VendorIcon vendor={agentKind} iconDataUrl={pluginEngine?.iconDataUrl} colorClassName="text-[var(--text-tertiary)]" />
+              <span className="truncate">{engineName}</span>
+            </span>
+            <span className="shrink-0">{formatSidebarTime(activityAt, t)}</span>
+          </div>
+        </div>
+      </div>
+      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
+        <span className="min-w-0 break-words">{nextTurnText}</span>
+        {nextTurn?.routing && renderRoutingLabel?.(nextTurn.routing.routeId)}
+      </div>}
+    </ProviderTaskRowFrame>;
+  }
+
+export function ProviderTaskListPanel({ title, description, children, controls, footer, onClose, returnFocus, attachScrollNode, scrollFocusRef, contentRef }: {
+  title: ReactNode; description: ReactNode; children: ReactNode; controls?: ReactNode; footer: ReactNode;
+  onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
+  attachScrollNode?: (node: HTMLDivElement | null) => void;
+  scrollFocusRef?: RefObject<HTMLDivElement | null>;
+  contentRef?: (node: HTMLDivElement | null) => void;
+}) {
+  const { t } = useTranslation();
+  const localScroll = useRef<HTMLDivElement>(null);
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+      <Dialog.Content ref={contentRef} onPointerDownOutside={event => event.preventDefault()} onOpenAutoFocus={event => {
+        event.preventDefault();
+        (scrollFocusRef?.current ?? localScroll.current)?.focus({ preventScroll: true });
+      }} onCloseAutoFocus={event => {
+        event.preventDefault();
+        returnFocus.current?.focus();
+      }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
+        <div className="flex shrink-0 items-start gap-3 px-5 py-4">
+          <div className="min-w-0 flex-1">
+            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{title}</Dialog.Title>
+            <Dialog.Description className="mt-1 text-12 leading-[1.333] text-[var(--text-secondary)]">{description}</Dialog.Description>
+          </div>
+          <Dialog.Close asChild><Button data-settings-search-action="Closes the task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
+        </div>
+        {controls}
+        <div ref={attachScrollNode ?? localScroll} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">
+          {children}
+        </div>
+        {footer}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
 export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false }: {
   providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
   routeScoped?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t, i18n } = useTranslation();
-  const navigate = useNavigate();
   const shown = useWindowShown();
   const [searchParams, setSearchParams] = useSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
@@ -209,129 +298,75 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
       : <span className={className}>{label}</span>;
   }
 
-  function renderRow(row: ProviderTaskRow) {
-    const { session, status, activityAt, agentKind, pluginEngine, currentModel, nextTurn } = row;
-    const route = session.runtimeEffective ?? session;
-    const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-    const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
-    const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
-    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
-    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
-    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
-      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
-    }) : undefined;
-    return <ProviderTaskRowFrame key={session.id} sessionId={session.id} readIntent={shown && !session.remoteHostId}>
-      <div className="flex min-h-14 items-center gap-2">
-        <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
-          <span className="flex size-4 shrink-0 items-center justify-center">
-            {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
-            <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
-          </span>
-        </button>
-        <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
-          <div className="flex max-w-full items-center gap-1.5">
-            <span className="truncate" title={route.model}>{localizedModelName(currentModel.modelName, t)}</span>
-            {currentModel.routing && renderRoutingLabel(currentModel.routing.routeId)}
-          </div>
-          <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
-            <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
-              <VendorIcon vendor={agentKind} iconDataUrl={pluginEngine?.iconDataUrl} colorClassName="text-[var(--text-tertiary)]" />
-              <span className="truncate">{engineName}</span>
-            </span>
-            <span className="shrink-0">{formatSidebarTime(activityAt, t)}</span>
-          </div>
-        </div>
-      </div>
-      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
-        <span className="min-w-0 break-words">{nextTurnText}</span>
-        {nextTurn?.routing && renderRoutingLabel(nextTurn.routing.routeId)}
-      </div>}
-    </ProviderTaskRowFrame>;
-  }
   function group(title: string, count: number, items: readonly ProviderTaskRow[]) {
     if (!items.length) return null;
     return <section className="mt-2 first:mt-0">
       <h3 className="sticky top-0 z-10 bg-[var(--confirm-bg)] px-3 py-2 text-12 font-medium text-[var(--text-secondary)]">
         <Trans i18nKey={summary.truncated ? `${title}AtLeast` : title} count={summary.truncated ? undefined : count} values={{ amount: count }} components={{ qty: <span className="font-normal text-[var(--text-tertiary)]" /> }} />
       </h3>
-      {items.map(renderRow)}
+      {items.map(row => <ProviderTaskListRow key={row.session.id} row={row} onClose={onClose} renderRoutingLabel={renderRoutingLabel} />)}
     </section>;
   }
 
-  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-      <Dialog.Content ref={setDialogNode} onPointerDownOutside={event => event.preventDefault()} onOpenAutoFocus={event => {
-        event.preventDefault();
-        scrollFocusRef.current?.focus({ preventScroll: true });
-      }} onCloseAutoFocus={event => {
-        event.preventDefault();
-        returnFocus.current?.focus();
-      }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
-        <div className="flex shrink-0 items-start gap-3 px-5 py-4">
-          <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}</Dialog.Title>
-            <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
-              {matchingSummary.status !== 'idle' && <><TaskStatusLabel summary={matchingSummary} /><span aria-hidden>·</span></>}
-              <span className="tabular-nums">{selectedModel
-                ? t(`${key}.modelFilterTotal`, { shown: countLabel(matchingSummary.total), total: countLabel(summary.total) })
-                : summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
-            </Dialog.Description>
-          </div>
-          <Dialog.Close asChild><Button data-settings-search-action="Closes the provider task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
-        </div>
-        {modelOptions.length > 1 && (
-          <div className="flex shrink-0 px-5 pb-3 text-12">
-            <SelectParts.Root value={selectedModel ? selectedModel.value : ALL_MODELS} onValueChange={value => {
-              setModelFilter(value);
-              setLimit(BATCH_SIZE);
-              if (scrollNode) scrollNode.scrollTop = 0;
-            }}>
-              <SelectParts.Trigger asChild>
-                <Button data-settings-search-action="Filters tasks by model in this dialog without changing settings"
-                  size="xs" variant="secondary" pressFeedback={false} aria-label={t(`${key}.modelFilter`)}
-                  title={selectedModel ? selectedModel.name : t(`${key}.modelFilterAll`)}
-                  className="min-w-0 max-w-full justify-between gap-2 px-2 text-12 font-normal">
-                  <SelectParts.Value asChild>
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate">{selectedModel ? selectedModel.name : t(`${key}.modelFilterAll`)}</span>
-                      {selectedModel && selectedModel.routed && renderRoutingLabel()}
-                    </span>
-                  </SelectParts.Value>
-                  <SelectParts.Icon asChild><ChevronDown size={12} aria-hidden="true" /></SelectParts.Icon>
-                </Button>
-              </SelectParts.Trigger>
-              <SelectParts.Portal>
-                <SelectParts.Content align="start" collisionBoundary={dialogNode ?? undefined}
-                  className="w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(22rem,calc(var(--radix-select-content-available-width)-1.25rem))] border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)]">
-                  <SelectParts.ScrollUpButton className="flex h-6 items-center justify-center"><ChevronUp size={14} aria-hidden="true" /></SelectParts.ScrollUpButton>
-                  <SelectParts.Viewport className="max-h-64 min-w-0">
-                    {[{ value: ALL_MODELS, name: t(`${key}.modelFilterAll`), routed: false, count: undefined }, ...modelOptions].map(option => (
-                      <SelectParts.Item key={option.value} value={option.value} title={option.name}
-                        className="flex min-h-8 cursor-pointer select-none items-center gap-1.5 rounded-lg py-1 pl-2 pr-6 outline-none">
-                        <SelectParts.ItemText asChild><span className="min-w-0 truncate">{option.name}</span></SelectParts.ItemText>
-                        {option.routed && renderRoutingLabel()}
-                        {option.count !== undefined && <span className="shrink-0 px-0.5 tabular-nums text-[var(--text-tertiary)]">{countLabel(option.count)}</span>}
-                        <SelectParts.ItemIndicator className="absolute right-1 flex"><Check size={14} aria-hidden="true" /></SelectParts.ItemIndicator>
-                      </SelectParts.Item>
-                    ))}
-                  </SelectParts.Viewport>
-                  <SelectParts.ScrollDownButton className="flex h-6 items-center justify-center"><ChevronDown size={14} aria-hidden="true" /></SelectParts.ScrollDownButton>
-                </SelectParts.Content>
-              </SelectParts.Portal>
-            </SelectParts.Root>
-          </div>
-        )}
-        <div ref={attachScrollNode} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">
-          {group(`${key}.activeGroup`, activeCount, visible.filter(row => row.status !== 'idle'))}
-          {group(`${key}.idleGroup`, matchingSummary.counts.idle, visible.filter(row => row.status === 'idle'))}
-          {limit < matchingRows.length ? <div ref={setSentinelNode} className="h-1" /> : (summary.truncated || matchingRows.length > BATCH_SIZE) ? <p className="py-3 text-center text-12 text-[var(--text-tertiary)]">{t(summary.truncated ? `${key}.recentShown` : `${key}.allShown`, { count: matchingRows.length })}</p> : null}
-        </div>
-        <p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>;
+  return <ProviderTaskListPanel
+    title={t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}
+    description={<span className="flex items-center gap-1 text-[var(--text-tertiary)]">
+      {matchingSummary.status !== 'idle' && <><TaskStatusLabel summary={matchingSummary} /><span aria-hidden>·</span></>}
+      <span className="tabular-nums">{selectedModel
+        ? t(`${key}.modelFilterTotal`, { shown: countLabel(matchingSummary.total), total: countLabel(summary.total) })
+        : summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
+    </span>}
+    controls={modelOptions.length > 1 && (
+      <div className="flex shrink-0 px-5 pb-3 text-12">
+        <SelectParts.Root value={selectedModel ? selectedModel.value : ALL_MODELS} onValueChange={value => {
+          setModelFilter(value);
+          setLimit(BATCH_SIZE);
+          if (scrollNode) scrollNode.scrollTop = 0;
+        }}>
+          <SelectParts.Trigger asChild>
+            <Button data-settings-search-action="Filters tasks by model in this dialog without changing settings"
+              size="xs" variant="secondary" pressFeedback={false} aria-label={t(`${key}.modelFilter`)}
+              title={selectedModel ? selectedModel.name : t(`${key}.modelFilterAll`)}
+              className="min-w-0 max-w-full justify-between gap-2 px-2 text-12 font-normal">
+              <SelectParts.Value asChild>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate">{selectedModel ? selectedModel.name : t(`${key}.modelFilterAll`)}</span>
+                  {selectedModel && selectedModel.routed && renderRoutingLabel()}
+                </span>
+              </SelectParts.Value>
+              <SelectParts.Icon asChild><ChevronDown size={12} aria-hidden="true" /></SelectParts.Icon>
+            </Button>
+          </SelectParts.Trigger>
+          <SelectParts.Portal>
+            <SelectParts.Content align="start" collisionBoundary={dialogNode ?? undefined}
+              className="w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(22rem,calc(var(--radix-select-content-available-width)-1.25rem))] border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)]">
+              <SelectParts.ScrollUpButton className="flex h-6 items-center justify-center"><ChevronUp size={14} aria-hidden="true" /></SelectParts.ScrollUpButton>
+              <SelectParts.Viewport className="max-h-64 min-w-0">
+                {[{ value: ALL_MODELS, name: t(`${key}.modelFilterAll`), routed: false, count: undefined }, ...modelOptions].map(option => (
+                  <SelectParts.Item key={option.value} value={option.value} title={option.name}
+                    className="flex min-h-8 cursor-pointer select-none items-center gap-1.5 rounded-lg py-1 pl-2 pr-6 outline-none">
+                    <SelectParts.ItemText asChild><span className="min-w-0 truncate">{option.name}</span></SelectParts.ItemText>
+                    {option.routed && renderRoutingLabel()}
+                    {option.count !== undefined && <span className="shrink-0 px-0.5 tabular-nums text-[var(--text-tertiary)]">{countLabel(option.count)}</span>}
+                    <SelectParts.ItemIndicator className="absolute right-1 flex"><Check size={14} aria-hidden="true" /></SelectParts.ItemIndicator>
+                  </SelectParts.Item>
+                ))}
+              </SelectParts.Viewport>
+              <SelectParts.ScrollDownButton className="flex h-6 items-center justify-center"><ChevronDown size={14} aria-hidden="true" /></SelectParts.ScrollDownButton>
+            </SelectParts.Content>
+          </SelectParts.Portal>
+        </SelectParts.Root>
+      </div>
+    )}
+    footer={<p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>}
+    onClose={onClose}
+    returnFocus={returnFocus}
+    attachScrollNode={attachScrollNode}
+    scrollFocusRef={scrollFocusRef}
+    contentRef={setDialogNode}
+  >
+    {group(`${key}.activeGroup`, activeCount, visible.filter(row => row.status !== 'idle'))}
+    {group(`${key}.idleGroup`, matchingSummary.counts.idle, visible.filter(row => row.status === 'idle'))}
+    {limit < matchingRows.length ? <div ref={setSentinelNode} className="h-1" /> : (summary.truncated || matchingRows.length > BATCH_SIZE) ? <p className="py-3 text-center text-12 text-[var(--text-tertiary)]">{t(summary.truncated ? `${key}.recentShown` : `${key}.allShown`, { count: matchingRows.length })}</p> : null}
+  </ProviderTaskListPanel>;
 }

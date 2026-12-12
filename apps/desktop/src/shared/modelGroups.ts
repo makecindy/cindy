@@ -76,6 +76,34 @@ export interface ModelGroupAlignmentPlanView {
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
   blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'recently-aligned' | 'pending')[];
+  details?: ModelGroupAlignmentDetails;
+}
+
+export type ModelGroupAlignmentStayReason = 'running' | 'at-target' | 'recently-aligned' | 'pending' | 'unassigned' | 'context' | 'unavailable' | 'engine' | 'not-needed';
+export type ModelGroupAlignmentMoveReason = 'cache-expired' | 'shorter' | 'account-only';
+
+export interface ModelGroupAlignmentTaskView {
+  sessionId: string;
+  title: string;
+  model: string;
+  agentKind: ModelGroupAgentKind;
+  activeAt: number;
+  running: boolean;
+  providerId?: string;
+  destination?: { source: string; model: string; providerId?: string };
+  reasons?: ModelGroupAlignmentMoveReason[];
+  stayReason?: ModelGroupAlignmentStayReason;
+}
+
+export interface ModelGroupAlignmentDetails {
+  older: number;
+  actualRatio: number[];
+  targetRatio: number[];
+  pending: (ModelGroupAlignmentTaskView & { planId: string })[];
+  proposed: ModelGroupAlignmentTaskView[];
+  unchanged: ModelGroupAlignmentTaskView[];
+  unchangedCounts: { reason: ModelGroupAlignmentStayReason; count: number }[];
+  sources: { key: string; actual: number; projected: number; target: number | null }[];
 }
 
 export interface ModelGroupAlignmentPendingView {

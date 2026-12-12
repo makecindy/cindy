@@ -22,10 +22,55 @@ export default {
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
+    'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
+    'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
+    'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case.startsWith('alignment-')) {
+      const entry = page.locator('[data-model-group-alignment-entry]');
+      await entry.waitFor();
+      if (ui.case === 'alignment-preview') await ui.capture('entry');
+      await entry.click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { ratio: '1 : 3' }) }).waitFor();
+      if (ui.case === 'alignment-blocked') {
+        await dialog.locator('[data-alignment-blocked]').waitFor();
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).isDisabled(), true);
+        const unchanged = dialog.getByRole('button', { name: /不动的 8 个/ });
+        await unchanged.waitFor();
+        await unchanged.click();
+        assert.equal(await dialog.getByText('目标来源放不下', { exact: true }).count(), 3);
+        await unchanged.click();
+        await ui.capture('blocked');
+      } else if (ui.case === 'alignment-pending') {
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
+        const pending = page.locator('[data-model-group-alignment-entry="pending"]');
+        await pending.waitFor();
+        await ui.capture('pending-entry');
+        await pending.click();
+        await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.pendingTitle') }).waitFor();
+        await ui.capture('pending');
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.undo') }).click();
+        await page.locator('[data-model-group-alignment-entry="deviation"]').waitFor();
+      } else {
+        assert.equal(await dialog.locator('[data-provider-task-next-turn="pendingSwitch"]').count(), 3);
+        assert.equal(await dialog.getByText('GPT-6.2-Sol', { exact: true }).count(), 3);
+        assert.equal(await dialog.locator('[data-provider-task-next-turn="pendingSwitch"]').filter({ hasText: 'GPT-6.2-Sol' }).count(), 3);
+        await dialog.getByText('· 目标 2', { exact: true }).waitFor();
+        const staying = dialog.locator('button[aria-expanded=false]');
+        assert.equal(await dialog.getByText('检查跨端消息').count(), 0);
+        await staying.click();
+        await dialog.getByText('检查跨端消息').waitFor();
+        await staying.count();
+        await dialog.locator('button[aria-expanded=true]').click();
+        await ui.capture('confirmation');
+      }
+      return;
+    }
+
     if (ui.case === 'credits-quota-ready') {
       const label = await ui.t('modelGroups.settings.allowCredits');
       const checkbox = page.locator('[data-source-route-member="1"]').getByRole('checkbox', { name: label });
@@ -125,7 +170,7 @@ export default {
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'hidden' });
       assert.equal(await dialog.isVisible(), true);
-      assert.equal(await select.evaluate(node => node === document.activeElement), true);
+      await select.and(page.locator(':focus')).waitFor();
       await openMenu();
       await options.nth(1).click();
       await dialog.getByText(await ui.t('settings.providers.tasksInUse.modelFilterTotal', { shown: '2', total: '4' }), { exact: true }).waitFor();
