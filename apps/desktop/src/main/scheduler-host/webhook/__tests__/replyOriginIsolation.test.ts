@@ -134,6 +134,17 @@ function createReplyOriginGuardedStorage() {
     async listRuns(scheduleId) {
       return [...runs.values()].filter((run) => run.scheduleId === scheduleId).map((run) => structuredClone(run));
     },
+    async getRun(id) {
+      const run = runs.get(id);
+      return run ? structuredClone(run) : null;
+    },
+    async markRunRead(runId) {
+      const row = runs.get(runId);
+      if (!row || row.readAt != null) return null;
+      if (!['success', 'failed', 'aborted', 'interrupted'].includes(row.status)) return null;
+      row.readAt = Date.now();
+      return row.scheduleId;
+    },
     async deleteRun(runId) {
       const current = runs.get(runId) ?? null;
       runs.delete(runId);

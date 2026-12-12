@@ -140,6 +140,8 @@ const SCHEDULER_CROSS_DEVICE_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'schedule_pause',
   'schedule_resume',
   'schedule_delete',
+  'schedule_delete_run',
+  'schedule_mark_run_read',
   'schedule_run_now',
 ]);
 
@@ -295,6 +297,7 @@ export function getDesktopMcpToolApprovalPolicy(
     }
   }
   if (serverName === 'cindy_scheduler' && (toolName === 'schedule_delete' ||
+    toolName === 'schedule_delete_run' ||
     toolName === 'schedule_webhook_release' || toolName === 'schedule_webhook_restore')) return 'prompt-each-time';
   if (serverName === 'cindy_scheduler' && (toolName === 'call_tool' || !toolName)) {
     const params = readJsonObject(toolParams);
@@ -302,7 +305,7 @@ export function getDesktopMcpToolApprovalPolicy(
     const args = readJsonObject(params?.args);
     if (!toolName && (!params || !innerName || !args ||
       Object.keys(params).some((key) => key !== 'name' && key !== 'args'))) return 'prompt-each-time';
-    if (innerName === 'schedule_delete' ||
+    if (innerName === 'schedule_delete' || innerName === 'schedule_delete_run' ||
       innerName === 'schedule_webhook_release' || innerName === 'schedule_webhook_restore') return 'prompt-each-time';
     if (SCHEDULER_CROSS_DEVICE_WRITE_TOOLS.has(innerName) && targetsAnotherComputer(args?.device)) {
       return 'prompt-each-time';

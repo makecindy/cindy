@@ -1718,6 +1718,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     });
   }
 
+  async getRun(id: string): Promise<ScheduleRun | null> {
+    const [row] = await this.getDb().select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
+    return row ? scheduleRunToCamel(row) : null;
+  }
+
   async deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null> {
     const db = this.getDb();
     const condition = and(

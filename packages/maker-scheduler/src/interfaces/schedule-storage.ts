@@ -16,7 +16,13 @@ export interface ScheduleStorage {
   insertRun(run: ScheduleRun): Promise<ScheduleRun>;
   updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null>;
   listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]>;
-  claimInterruptedRun?(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<ScheduleRun | null>;
+  getRun(id: string): Promise<ScheduleRun | null>;
+  markRunRead(runId: string): Promise<string | null>;
+  claimInterruptedRun?(
+    sessionId: string,
+    heartbeatAt: number,
+    expectedRunId?: string,
+  ): Promise<ScheduleRun | null>;
   deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null>;
 
   markRunningAsInterrupted(

@@ -68,6 +68,17 @@ class InMemoryStorage implements ScheduleStorage {
   async listRuns(scheduleId: string): Promise<ScheduleRun[]> {
     return [...this.runs.values()].filter((r) => r.scheduleId === scheduleId);
   }
+  async getRun(id: string): Promise<ScheduleRun | null> {
+    const ex = this.runs.get(id);
+    return ex ? { ...ex } : null;
+  }
+  async markRunRead(runId: string): Promise<string | null> {
+    const row = this.runs.get(runId);
+    if (!row || row.readAt != null) return null;
+    if (!['success', 'failed', 'aborted', 'interrupted'].includes(row.status)) return null;
+    row.readAt = Date.now();
+    return row.scheduleId;
+  }
   async deleteRun(id: string): Promise<ScheduleRun | null> {
     const ex = this.runs.get(id);
     if (!ex) return null;
@@ -328,7 +339,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     };
     expect(payload.ok).toBe(true);
     expect(payload.categories).toEqual([
-      { name: 'scheduler', tool_count: 11, description: expect.stringMatching(/各自的电脑.*schedule_create.*只在本机/) },
+      { name: 'scheduler', tool_count: 13, description: expect.stringMatching(/各自的电脑.*schedule_create.*只在本机/) },
     ]);
     expect(payload.categories[0].description).toMatch(/Webhook[^。；]*触发配置[^。；]*可指定电脑/);
     expect(payload.categories[0].description).toMatch(/密钥.*更换地址.*用户.*详情/);
@@ -362,7 +373,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     } finally { await h.cleanup(); }
   });
 
-  it('list_tools(category=scheduler) lists all 11 tools by name', async () => {
+  it('list_tools(category=scheduler) lists all 13 tools by name', async () => {
     const result = await h.client.callTool({
       name: 'list_tools',
       arguments: { category: 'scheduler' },
@@ -377,9 +388,11 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(names).toEqual([
       'schedule_create',
       'schedule_delete',
+      'schedule_delete_run',
       'schedule_get',
       'schedule_list',
       'schedule_list_runs',
+      'schedule_mark_run_read',
       'schedule_notify_current_run',
       'schedule_pause',
       'schedule_resume',
@@ -898,6 +911,104 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(env).toMatchObject({ ok: false, code: 'NOT_FOUND' });
     if (env.ok) throw new Error('unreachable');
     expect(env.message).toMatch(/not found/i);
+    await h.cleanup();
+  });
+
+  it('marks one finished run read and deletes only that record', async () => {
+    const created = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_create', args: baseCreate as unknown as Record<string, unknown> },
+    });
+    const createdEnv = parseToolResult(created as { content: unknown[]; isError?: boolean }).envelope;
+    if (!createdEnv.ok) throw new Error('create failed');
+    const scheduleId = (createdEnv.data as Schedule).id;
+    await h.storage.insertRun({
+      id: 'run-finished',
+      scheduleId,
+      firedAt: 1,
+      status: 'success',
+    });
+    await h.storage.insertRun({
+      id: 'run-live',
+      scheduleId,
+      firedAt: 2,
+      status: 'running',
+    });
+    await h.storage.insertRun({
+      id: 'legacy-session:old',
+      scheduleId,
+      firedAt: 3,
+      status: 'failed',
+    });
+    const marked = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_mark_run_read', args: { runId: 'run-finished' } },
+    });
+    expect(parseToolResult(marked as { content: unknown[] }).envelope).toEqual({
+      ok: true,
+      data: { scheduleId, marked: true },
+    });
+    const again = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_mark_run_read', args: { runId: 'run-finished' } },
+    });
+    expect(parseToolResult(again as { content: unknown[] }).envelope).toEqual({
+      ok: true,
+      data: { scheduleId, marked: false, reason: 'already-read' },
+    });
+    const live = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_mark_run_read', args: { runId: 'run-live' } },
+    });
+    expect(parseToolResult(live as { content: unknown[] }).envelope).toEqual({
+      ok: true,
+      data: { scheduleId, marked: false, reason: 'not-terminal' },
+    });
+    const removed = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_delete_run', args: { runId: 'run-finished' } },
+    });
+    expect(parseToolResult(removed as { content: unknown[] }).envelope).toEqual({
+      ok: true,
+      data: { deleted: 'run-finished' },
+    });
+    const blocked = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_delete_run', args: { runId: 'run-live' } },
+    });
+    expect(parseToolResult(blocked as { content: unknown[] }).envelope).toMatchObject({
+      ok: false,
+      code: 'INVALID_PARAMS',
+    });
+    const legacy = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_delete_run', args: { runId: 'legacy-session:old' } },
+    });
+    expect(parseToolResult(legacy as { content: unknown[] }).envelope).toMatchObject({
+      ok: false,
+      code: 'INVALID_PARAMS',
+    });
+    expect((await h.storage.listRuns(scheduleId)).map((run) => run.id).sort()).toEqual([
+      'legacy-session:old',
+      'run-live',
+    ]);
+    const secondDelete = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_delete_run', args: { runId: 'run-finished' } },
+    });
+    expect(parseToolResult(secondDelete as { content: unknown[] }).envelope).toMatchObject({
+      ok: false,
+      code: 'NOT_FOUND',
+    });
+    const markMissing = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_mark_run_read', args: { runId: 'run-finished' } },
+    });
+    expect(parseToolResult(markMissing as { content: unknown[] }).envelope).toEqual({
+      ok: true,
+      data: { marked: false, reason: 'not-found' },
+    });
+    expect(await h.storage.get(scheduleId)).toMatchObject({ id: scheduleId });
     await h.cleanup();
   });
 

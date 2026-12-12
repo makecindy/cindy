@@ -33,6 +33,8 @@ function memoryStorage() {
       return updated;
     },
     listRuns: async (id: string) => [...runs.values()].filter(run => run.scheduleId === id),
+    getRun: async (id: string) => runs.get(id) ?? null,
+    markRunRead: async () => null,
     deleteRun: async () => null,
     markRunningAsInterrupted: async () => [],
     touchRunHeartbeats: async () => {},

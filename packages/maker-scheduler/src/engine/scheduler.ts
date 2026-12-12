@@ -2440,6 +2440,13 @@ export class Scheduler extends EventEmitter {
     return this.storage.listRuns(scheduleId, limit);
   }
 
+  async getRun(runId: string): Promise<ScheduleRun | null> {
+    const run = await this.storage.getRun(runId);
+    if (!run) return null;
+    if ((await this.storage.get(run.scheduleId))?.source === 'bot') return null;
+    return run;
+  }
+
   async deleteRun(runId: string): Promise<void> {
     const target = await this.storage.deleteRun(runId, { excludeBotSchedules: true });
     if (!target) throw new Error(`Schedule run not found: ${runId}`);
@@ -2447,6 +2454,35 @@ export class Scheduler extends EventEmitter {
       this.logger?.warn?.('deleteRun removed a running row', { runId, scheduleId: target.scheduleId });
     }
     this.emitEvent({ type: 'changed', scheduleId: target.scheduleId });
+  }
+
+  async markRunRead(runId: string): Promise<{
+    scheduleId?: string;
+    marked: boolean;
+    reason?: 'already-read' | 'not-terminal' | 'not-found';
+  }> {
+    const terminal = new Set(['success', 'failed', 'aborted', 'interrupted']);
+    const classify = (run: ScheduleRun): {
+      scheduleId: string;
+      marked: boolean;
+      reason?: 'already-read' | 'not-terminal';
+    } | null => {
+      if (run.readAt != null) return { scheduleId: run.scheduleId, marked: false, reason: 'already-read' };
+      if (!terminal.has(run.status)) return { scheduleId: run.scheduleId, marked: false, reason: 'not-terminal' };
+      return null;
+    };
+    const current = await this.storage.getRun(runId);
+    if (!current) return { marked: false, reason: 'not-found' };
+    const unchanged = classify(current);
+    if (unchanged) return unchanged;
+    const scheduleId = await this.storage.markRunRead(runId);
+    if (!scheduleId) {
+      const again = await this.storage.getRun(runId);
+      if (!again) return { marked: false, reason: 'not-found' };
+      return classify(again) ?? { scheduleId: again.scheduleId, marked: false, reason: 'already-read' };
+    }
+    this.emitEvent({ type: 'read', scheduleId });
+    return { scheduleId, marked: true };
   }
 
   async create(input: CreateScheduleInput): Promise<Schedule> {
@@ -3635,6 +3671,7 @@ export class Scheduler extends EventEmitter {
   on(event: 'changed', listener: (
     event: Extract<SchedulerEvent, { type: 'changed' }>, projectDirs?: readonly string[],
   ) => void): this;
+  on(event: 'read', listener: (e: Extract<SchedulerEvent, { type: 'read' }>) => void): this;
   on(event: 'runtime-state', listener: (e: Extract<SchedulerEvent, { type: 'runtime-state' }>) => void): this;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string | symbol, listener: (...args: any[]) => void): this {
