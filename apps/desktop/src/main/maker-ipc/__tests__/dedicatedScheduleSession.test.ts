@@ -587,6 +587,44 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(createdBaseRepos).toEqual([nestedPlugins]);
   });
 
+  it('keeps searching when the first matching checkout is not a usable project', async () => {
+    const clientRepo = path.join(tmpDir, 'cindy');
+    const hiddenPlugins = path.join(tmpDir, 'plugins-hidden');
+    const visiblePlugins = path.join(tmpDir, 'plugins-visible');
+    await seedSourceSession('src-skip', { projectDir: clientRepo, workingDir: clientRepo });
+    await seedSourceSession('hidden-plugins', { projectDir: hiddenPlugins, workingDir: hiddenPlugins });
+    await seedSourceSession('visible-plugins', { projectDir: visiblePlugins, workingDir: visiblePlugins });
+    const createdBaseRepos: string[] = [];
+    const h = makeHarness({
+      resolveSessionProject: async ({ projectDir }) =>
+        projectDir === hiddenPlugins
+          ? { ok: false as const, errorCode: 'INVALID_ARGS', message: 'hidden' }
+          : { ok: true as const, projectDir: projectDir ?? clientRepo },
+      resolveGitHubRepos: async (dir) => {
+        if (dir === clientRepo) return new Set(['makecindy/cindy']);
+        if (dir === hiddenPlugins || dir === visiblePlugins) return new Set(['makecindy/cindy-official-plugins']);
+        return new Set();
+      },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-skip',
+      title: '#602 feat(slack)',
+      useWorktree: 'auto',
+      expectedRepo: 'makecindy/cindy-official-plugins',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdBaseRepos).toEqual([visiblePlugins]);
+  });
+
   it('falls back to a dialogue workspace with skipped-repo-mismatch when no local checkout matches expectedRepo', async () => {
     const clientRepo = path.join(tmpDir, 'cindy');
     await seedSourceSession('src-client-only', {

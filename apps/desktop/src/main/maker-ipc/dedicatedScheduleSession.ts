@@ -292,7 +292,7 @@ export function createDedicatedScheduleSessionProvisioner(
           }
         } catch {
         }
-        let matchedDir: string | undefined;
+        let matched: { dir: string; project: Extract<typeof project, { ok: true }> } | undefined;
         let checked = 0;
         for (const candidate of candidates) {
           if (checked >= MAX_CANDIDATE_REPO_CHECKS) break;
@@ -300,34 +300,25 @@ export function createDedicatedScheduleSessionProvisioner(
           checked += 1;
           const repos = await resolveGitHubRepos(candidate);
           await checkCurrent();
-          if (repos.has(wantRepo)) {
-            const validated = await validateDir(candidate);
-            await checkCurrent();
-            if (validated.ok) {
-              matchedDir = validated.dir;
-              break;
-            }
-          }
-        }
-        if (matchedDir) {
-          const matchedProject = await resolveProject({
+          if (!repos.has(wantRepo)) continue;
+          const validated = await validateDir(candidate);
+          await checkCurrent();
+          if (!validated.ok) continue;
+          const candidateProject = await resolveProject({
             callerSessionId: sourceRow.id,
-            projectDir: matchedDir,
-            workingDir: matchedDir,
+            projectDir: validated.dir,
+            workingDir: validated.dir,
           });
           await checkCurrent();
-          if (matchedProject.ok) {
-            project = matchedProject;
-            workspaceKind = matchedProject.projectDir === null ? 'dialogue' : 'project';
-            resolvedWorkingDir = matchedDir;
-            effectiveDispatcherId = undefined;
-          } else {
-            resolvedWorkingDir = undefined;
-            effectiveDispatcherId = undefined;
-            workspaceKind = 'dialogue';
-            project = { ok: true, projectDir: null };
-            skippedRepoMismatch = true;
-          }
+          if (!candidateProject.ok) continue;
+          matched = { dir: validated.dir, project: candidateProject };
+          break;
+        }
+        if (matched) {
+          project = matched.project;
+          workspaceKind = matched.project.projectDir === null ? 'dialogue' : 'project';
+          resolvedWorkingDir = matched.dir;
+          effectiveDispatcherId = undefined;
         } else {
           resolvedWorkingDir = undefined;
           effectiveDispatcherId = undefined;
