@@ -126,6 +126,103 @@ describe('Session close lifecycle', () => {
     expect(recovered).toHaveLength(1);
   });
 
+  it('leaves a background-busy soft retirement to the idle-release channel without refusing new messages', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let backgroundTasks: unknown[] = [];
+    (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
+    await session.send('kick off work');
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    backgroundTasks = [{ id: 'bg-1' }];
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(session.getStatus()).not.toBe('closed');
+    expect(handle.close).not.toHaveBeenCalled();
+    await session.send('follow-up');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    idle();
+    backgroundTasks = [];
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a soft retirement pending while provider-native work is live (codex probe)', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let providerBusy = true;
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork =
+      async () => providerBusy;
+    await session.send('kick off work');
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.getStatus()).not.toBe('closed');
+    expect(handle.close).not.toHaveBeenCalled();
+    providerBusy = false;
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalled();
+  });
+
+  it('lets a message racing the retirement probe win, then retires at the next settle', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let releaseProbe: (busy: boolean) => void = () => {};
+    let probeCalls = 0;
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork = () => {
+      probeCalls += 1;
+      if (probeCalls === 1) return new Promise<boolean>((resolve) => { releaseProbe = resolve; });
+      return Promise.resolve(false);
+    };
+    await session.send('work');
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    idle();
+    await session.send('follow-up');
+    releaseProbe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handle.close).not.toHaveBeenCalled();
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    idle();
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+    expect(handle.close).toHaveBeenCalled();
+  });
+
+  it('re-checks occupancy via closeIfIdle after the immediate-path probe window', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let releaseProbe: (busy: boolean) => void = () => {};
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork = () =>
+      new Promise<boolean>((resolve) => { releaseProbe = resolve; });
+    await session.send('work');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    const retirement = session.closeAfterCurrentTurn({ soft: true });
+    idle();
+    await session.send('follow-up');
+    releaseProbe(false);
+    expect(await retirement).toBe('deferred');
+    expect(handle.close).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  it('defers an immediate retirement when only background work is running (no turn guard to rely on)', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let backgroundTasks: unknown[] = [{ id: 'bg-cross-turn' }];
+    (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
+    await session.send('turn that already ended');
+    idle();
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    expect(handle.close).not.toHaveBeenCalled();
+    backgroundTasks = [];
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalledOnce();
+  });
+
   it('keeps a failed tool caller alive until its reply and product terminal are consumed', async () => {
     const { session, handle, queue, seen, idle } = liveTurn();
     await session.send('update and report', { turnAttemptToken: 7 });

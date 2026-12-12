@@ -62,6 +62,22 @@ export interface SessionBeforeStartContext {
   remoteHostId?: string;
 }
 
+function consumesStartupUserPrompt(kind: EngineKind): boolean {
+  switch (kind) {
+    case 'claude-code':
+    case 'codex':
+    case 'pi':
+      return true;
+    case 'acp':
+      return false;
+    default: {
+      const exhaustive: never = kind;
+      void exhaustive;
+      return true;
+    }
+  }
+}
+
 export interface SessionStartFailureContext {
   sessionId: string;
   options: CreateSessionOptions;
@@ -423,6 +439,7 @@ export class Maker {
   protected readonly logger: Logger;
   protected readonly lifecycleHooks: SessionLifecycleHooks;
   protected readonly activeSessions = new Map<string, Session>();
+  private readonly isolatedBotSessionIds = new Set<string>();
   protected readonly listeners = new Set<MakerEventListener>();
   private readonly inFlightSessionCreations = new Map<
     string,
@@ -432,6 +449,8 @@ export class Maker {
   private readonly localAgentSessions = new Set<Session>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
+  private localUserPromptRuntimeGeneration = 0;
+  onStaleStartupPromptRetired?: (session: Session) => void;
   private mcpHotMountGeneration = 0;
   private readonly failedHandleCleanups = new Map<string, FailedHandleCleanup>();
   private readonly activeCodexThreadClaims = new Map<string, CodexThreadClaimOwner>();
@@ -627,6 +646,21 @@ export class Maker {
     const localPiPackageGeneration = (
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
+    const localUserPromptGeneration = (
+      consumesStartupUserPrompt(opts.agentKind)
+      && opts.consumesStartupUserPrompt !== false
+      && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
+    ) ? (typeof opts.startupUserPromptGeneration === 'number'
+      ? opts.startupUserPromptGeneration
+      : this.localUserPromptRuntimeGeneration)
+    : null;
+    const staleLocalStartupCause = (): 'pi-package' | null => {
+      if (
+        localPiPackageGeneration !== null
+        && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
+      ) return 'pi-package';
+      return null;
+    };
 
     this.logger.debug('createSession ↓', {
       localSessionId: id,
@@ -881,10 +915,8 @@ export class Maker {
       elapsedMs: Date.now() - startedAt,
     });
 
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
+    const staleCauseAtStart = staleLocalStartupCause();
+    if (staleCauseAtStart) {
       let cleanupFailed = false;
       try {
         await handle.close({ reason: 'navigation' });
@@ -900,7 +932,9 @@ export class Maker {
           error: String(closeError),
         });
       }
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('agent-start', error, cleanupFailed);
       throw error;
     }
@@ -990,7 +1024,9 @@ export class Maker {
         await this.storage.compareAndClearSdkSessionId(id, handle.id, nativeOwner);
       }
     };
-    const rejectStaleLocalPiAfterPersistence = async (): Promise<never> => {
+    const rejectStaleLocalPiAfterPersistence = async (
+      cause: 'pi-package' | 'user-prompt' = 'pi-package',
+    ): Promise<never> => {
       try {
         await rollbackStaleLocalPiMetadata();
       } catch (error) {
@@ -1014,15 +1050,15 @@ export class Maker {
           error: String(closeError),
         });
       }
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('storage', error, cleanupFailed);
       throw error;
     };
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseAfterPersistence = staleLocalStartupCause();
+    if (staleCauseAfterPersistence) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseAfterPersistence);
     }
 
     const delivery = handle.codexProductPromptDelivery;
@@ -1060,11 +1096,9 @@ export class Maker {
       }
     }
 
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseBeforePublish = staleLocalStartupCause();
+    if (staleCauseBeforePublish) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseBeforePublish);
     }
 
     if (signal?.aborted) return rejectCancelledStartup();
@@ -1101,6 +1135,7 @@ export class Maker {
       agentDeviceId: startOpts.agentDeviceId || null,
       toolLoopReviewer: this.toolLoopReviewer,
       isHostShuttingDown: () => this.shutdownStarted,
+      startupUserPromptGeneration: localUserPromptGeneration,
     });
 
     const deferredSdkSessionCommit: DeferredSdkSessionCommit | undefined =
@@ -1150,6 +1185,7 @@ export class Maker {
         if (deferredSdkSessionCommit) void this.discardDeferredSdkSessionId(meta.id, deferredSdkSessionCommit);
         codexThreadClaim?.release();
         this.activeSessions.delete(meta.id);
+        this.isolatedBotSessionIds.delete(meta.id);
         const close = this.getSessionCloseFacts(session);
         this.emit({
           type: 'session:closed',
@@ -1172,8 +1208,30 @@ export class Maker {
     });
 
     this.activeSessions.set(meta.id, session);
+    if (isolatedBotProfile(opts.botRuntimeProfile)) this.isolatedBotSessionIds.add(meta.id);
+    else this.isolatedBotSessionIds.delete(meta.id);
     this.emit({ type: 'session:created', session });
     observer?.onCreated?.(session);
+    if (
+      localUserPromptGeneration !== null
+      && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
+      && !isolatedBotProfile(startOpts.botRuntimeProfile)
+    ) {
+      try {
+        this.onStaleStartupPromptRetired?.(session);
+      } catch {
+      }
+      void this.closeSessionIfCurrent(session, 'runtime-refresh', {
+        afterCurrentTurn: true,
+        soft: true,
+      })
+        .catch((error) => {
+          this.logger.warn('failed to retire runtime after a custom prompt change', {
+            sessionId: meta.id,
+            error: String(error),
+          });
+        });
+    }
     return session;
   }
 
@@ -1267,6 +1325,10 @@ export class Maker {
     return this.activeSessions.get(id);
   }
 
+  isIsolatedBotSession(id: string): boolean {
+    return this.isolatedBotSessionIds.has(id);
+  }
+
   getSessionRuntimeCapabilities(id: string): PiRuntimeCapabilityManifest | undefined {
     return this.activeSessions.get(id)?.getRuntimeCapabilities();
   }
@@ -1289,6 +1351,36 @@ export class Maker {
 
   advanceLocalPiPackageRuntimeGeneration(): void {
     this.localPiPackageRuntimeGeneration += 1;
+  }
+
+  advanceLocalUserPromptRuntimeGeneration(): void {
+    this.localUserPromptRuntimeGeneration += 1;
+  }
+
+  readLocalStartupUserPromptGeneration(): number {
+    return this.localUserPromptRuntimeGeneration;
+  }
+
+  /**
+   * @preserve 同边界读取最新启动提示词并捕获启动代数：先取代数再读值（中间的保存只会
+   * 触发发布后退役，不会漏接）。读取器失败不 reject —— 返回 undefined 值并
+   * 保留已捕获的代数。契约：调用方只在读到正文时安装该代数，读取失败则
+   * 保留早读代数（与旧正文绑定），否则旧值配新代数会漏过发布点栅栏
+   * （makerSendTransaction / hook / IM 直发共用该语义）。
+   */
+  async readLatestStartupUserPrompt(
+    read: () => string | undefined | Promise<string | undefined>,
+  ): Promise<
+    | { status: 'ok'; userPrompt: string | undefined; generation: number }
+    | { status: 'read-failed'; generation: number }
+  > {
+    const generation = this.localUserPromptRuntimeGeneration;
+    try {
+      const userPrompt = await read();
+      return { status: 'ok', userPrompt, generation };
+    } catch {
+      return { status: 'read-failed', generation };
+    }
   }
 
   async syncLiveSessionsMcp(opts?: { reason?: string }): Promise<McpHotMountSummary> {
@@ -1389,7 +1481,12 @@ export class Maker {
   async closeSessionIfCurrent(
     session: Session,
     reason: SessionCloseRequest = 'requested',
-    opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
+    opts?: {
+    afterCurrentTurn?: boolean;
+    soft?: boolean;
+    failureEvent?: () => AgentEvent;
+    onlyIfIdle?: boolean;
+  },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
     let idleClose: Promise<boolean> | undefined;

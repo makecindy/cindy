@@ -23,6 +23,7 @@ import type {
 } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import type {
   CollabDispatchFailureOutcome,
   CollabDispatchQueuedOutcome,
@@ -96,6 +97,8 @@ interface PersistedUserMessageSession {
   agentKind?: EngineKind;
   isTurnRunning?: () => boolean;
   getTurnGeneration?: () => number;
+  hasPendingSoftRetirement?: () => boolean;
+  closeAfterCurrentTurn?: (opts?: { soft?: boolean }) => Promise<'closed' | 'deferred'>;
   capabilities?: { sameTurnSteer: { supported: boolean } };
   remoteHostId?: string | null;
   send: (
@@ -732,6 +735,16 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         const live = deps.getLiveSession(params.targetSessionId);
         if (!live) return null;
         if (await deps.recycleProjectResourceRuntime?.(params.targetSessionId) === true) {
+          return null;
+        }
+        await whenUserPromptInvalidationSettled();
+        if (
+          live.hasPendingSoftRetirement?.()
+          && (await live.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+        ) {
+          log.info('orca inter-agent: startup prompt retired before direct send, deferring to lazy rebuild', {
+            targetSessionId: params.targetSessionId,
+          });
           return null;
         }
         const origin = await resolveOrigin();

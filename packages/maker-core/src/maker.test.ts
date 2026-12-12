@@ -785,6 +785,179 @@ describe('Maker local Pi package generation fence', () => {
   });
 });
 
+describe('Maker user prompt generation fence', () => {
+  it('retires a published local codex startup after the user-prompt generation advances mid-flight', async () => {
+    const started = createDeferred<AgentSessionHandle>();
+    const handle = createHandle({ id: 'cx-thread', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const startSession = vi.fn(async () => started.promise);
+    const storage = createStorage();
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession, 'codex') },
+      storage,
+      logger: createLogger(),
+    });
+    const creating = maker.createSession({
+      id: 'local-cx',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+    });
+    await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    started.resolve(handle);
+
+    const session = await creating;
+    expect(session.id).toBe('local-cx');
+    await vi.waitFor(() =>
+      expect(storage.get('local-cx')).resolves.toMatchObject({ sdkSessionId: 'cx-thread' }));
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
+    await vi.waitFor(() => expect(maker.listActiveSessions()).toEqual([]));
+  });
+
+  it('notifies the host when the fence retires a stale startup so engine cleanup can run', async () => {
+    const handle = createHandle({ id: 'cx-stale-hook', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const onStaleStartupPromptRetired = vi.fn();
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.onStaleStartupPromptRetired = onStaleStartupPromptRetired;
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const session = await maker.createSession({
+      id: 'local-cx-stale-hook',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      startupUserPromptGeneration: 0,
+    });
+    expect(session.id).toBe('local-cx-stale-hook');
+    await vi.waitFor(() => expect(onStaleStartupPromptRetired).toHaveBeenCalledWith(session));
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
+  });
+
+  it('keeps prompt-independent bot starts out of the user-prompt fence', async () => {
+    const handle = createHandle({ id: 'bot-thread', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const session = await maker.createSession({
+      id: 'local-bot',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      botRuntimeProfile: {} as never,
+    });
+    expect(session.id).toBe('local-bot');
+    await vi.waitFor(() => expect(session.getStatus()).toBe('active'));
+    expect(handle.close).not.toHaveBeenCalled();
+    expect(maker.isIsolatedBotSession('local-bot')).toBe(true);
+    session.close();
+    await vi.waitFor(() => expect(maker.isIsolatedBotSession('local-bot')).toBe(false));
+  });
+
+  it('marks ordinary sessions as non-isolated-bot for the retirement sweep', async () => {
+    const handle = createHandle({ id: 'cx-plain', agentKind: 'codex' });
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    const session = await maker.createSession({
+      id: 'local-plain',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+    });
+    await vi.waitFor(() => expect(session.getStatus()).toBe('active'));
+    expect(maker.isIsolatedBotSession('local-plain')).toBe(false);
+    expect(maker.isIsolatedBotSession('unknown-id')).toBe(false);
+  });
+
+  it('publishes a local codex startup when the user-prompt generation stays unchanged', async () => {
+    const handle = createHandle({ id: 'cx-thread-ok', agentKind: 'codex' });
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const session = await maker.createSession({
+      id: 'local-cx-ok',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+    });
+    expect(session.id).toBe('local-cx-ok');
+  });
+
+  it('fails closed on the startup-prompt fence for unknown agent kinds', async () => {
+    const handle = createHandle({ id: 'cx-unknown-kind', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    await expect(maker.createSession({
+      id: 'local-unknown-kind',
+      agentKind: 'future-engine',
+      workingDir: '/repo',
+      model: 'm',
+    } as unknown as Parameters<typeof maker.createSession>[0])).rejects.toThrow();
+    expect(maker.listActiveSessions()).toEqual([]);
+  });
+
+  it('reports read failures as a dedicated status with the live generation', async () => {
+    const handle = createHandle({ id: 'cx-readfail', agentKind: 'codex' });
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const latest = await maker.readLatestStartupUserPrompt(() => {
+      throw new Error('bridge unavailable');
+    });
+    expect(latest.status).toBe('read-failed');
+    if (latest.status === 'read-failed') {
+      expect(latest.generation).toBe(1);
+    }
+  });
+
+  it('retires a startup whose snapshot predates a save made during preflight via startupUserPromptGeneration', async () => {
+    const handle = createHandle({ id: 'cx-preflight', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    const latest = await maker.readLatestStartupUserPrompt(() => 'stale preflight snapshot');
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    expect(latest.status === 'ok' && latest.generation).toBe(0);
+    const session = await maker.createSession({
+      id: 'local-cx-preflight',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      userPrompt: latest.status === 'ok' ? latest.userPrompt : undefined,
+      startupUserPromptGeneration: latest.status === 'ok' ? latest.generation : undefined,
+    });
+    expect(session.id).toBe('local-cx-preflight');
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
+    await vi.waitFor(() => expect(maker.listActiveSessions()).toEqual([]));
+  });
+});
+
 describe('Maker initial plan persistence', () => {
   it.each(['xd', null, undefined])('stores initial provider %s with the new task', async (providerId) => {
     const storage = createStorage();

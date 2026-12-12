@@ -54,6 +54,8 @@ import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context
 import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization.js';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { whenColdCodexMarkerSweepSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
+import { manageAppPreferences } from '../app-settings/preferences.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
@@ -132,6 +134,11 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       modelGroupStart: modelGroupSessionStart,
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
+      readCurrentUserPrompt: async () => {
+        const prefs = await manageAppPreferences('user-prompt');
+        return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
+      },
+      waitForStartupPromptSweep: whenColdCodexMarkerSweepSettled,
       bootstrapSession: bootstrapScheduledSession,
       getDb: deps.getDb,
       notifier,

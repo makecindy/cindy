@@ -45,6 +45,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     makerMemoryEnabled: false,
     makerMemorySwitchOwned: true,
     title: 'Global Memory & Skill Tidy',
+    consumesStartupUserPrompt: false,
   };
   const session = resources.assertCurrent
     ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })

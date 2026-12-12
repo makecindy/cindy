@@ -102,6 +102,9 @@ export interface SessionLike {
   ): Promise<SessionSendResult>;
   onEvent(listener: (event: AgentEvent) => void): () => void;
   getStatus?(): SessionStatus;
+  hasPendingSoftRetirement?(): boolean;
+  hasStartedClosing?(): boolean;
+  closeAfterCurrentTurn?(opts?: { soft?: boolean }): Promise<'closed' | 'deferred'>;
   getTurnGeneration?(): number;
   isTurnRunning(): boolean;
   abort(): Promise<void>;

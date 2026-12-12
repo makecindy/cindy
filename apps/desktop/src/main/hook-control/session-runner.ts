@@ -152,6 +152,11 @@ import {
 } from './interactions.js';
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
+import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
+import {
+  whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
+} from '../maker-host/user-prompt-runtime-invalidation.js';
 import { imText } from '../im/shared/imText.js';
 import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
@@ -1489,6 +1494,25 @@ export function createMakerHookSessionRunner(
           sessionProviderId = rowProviderId;
           createOpts.providerId = rowProviderId;
         }
+        if (!req.isNew) {
+          await whenUserPromptInvalidationSettled();
+          const existing = readImRuntimePorts().maker().getSession(req.sessionId);
+          if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
+            await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+          }
+          await whenColdCodexMarkerSweepSettled();
+          const resolved = await readImRuntimePorts()
+            .maker()
+            .readLatestStartupUserPrompt(readWindowUserPrompt);
+          if (resolved.status === 'read-failed') {
+            throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
+          }
+          if (typeof resolved.userPrompt === 'string') {
+            (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
+            (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+              resolved.generation;
+          }
+        }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
               sessionProviderId = admitted.providerId;
@@ -1542,6 +1566,56 @@ export function createMakerHookSessionRunner(
         }
       }
 
+      let fenceRetired = false;
+      if (session.hasStartedClosing?.()) {
+        fenceRetired = true;
+      } else if ((session.hasPendingSoftRetirement?.() ?? false) && !session.isTurnRunning()) {
+        const retired = await session
+          .closeAfterCurrentTurn({ soft: true })
+          .catch(() => undefined);
+        fenceRetired = retired === 'closed';
+      }
+      if (fenceRetired) {
+        try {
+          const refreshed = await readImRuntimePorts()
+            .maker()
+            .readLatestStartupUserPrompt(readWindowUserPrompt);
+          if (refreshed.status === 'read-failed') {
+            throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
+          }
+          if (typeof refreshed.userPrompt === 'string') {
+            (createOpts as { userPrompt?: string }).userPrompt = refreshed.userPrompt;
+            (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+              refreshed.generation;
+          } else {
+            delete (createOpts as { userPrompt?: string }).userPrompt;
+            delete (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message.startsWith('HOOK_STARTUP_PROMPT_READ_FAILED')) throw err;
+        }
+        try {
+          session = req.isNew
+            ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
+                sessionProviderId = admitted.providerId;
+                return startSession({
+                  ...createOpts,
+                  model: admitted.model,
+                  ...(admitted.providerId !== null ? { providerId: admitted.providerId } : {}),
+                  ...(admitted.effort !== undefined ? { effort: admitted.effort || undefined } : {}),
+                });
+              }, assertAccount)
+            : await startSession(createOpts);
+        } catch (err) {
+          if (req.isNew && ports.getWorktree(req.sessionId)) {
+            void ports.removeWorktree(req.sessionId).catch(() => undefined);
+          }
+          return fail(err instanceof Error ? err.message : String(err));
+        }
+        if (session.hasStartedClosing?.()) {
+          return fail(imText('imBot.text.hook.run.rebuiltButRetired'));
+        }
+      }
       if (session.agentKind !== 'acp') {
         if (req.isNew) {
           if (sessionProviderId && accountStillCurrent()) {

@@ -88,6 +88,7 @@ import {
   hydrateSessionProvider,
 } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import {
   CredentialModeSwitchBusyError,
   crossesCodexSessionCustomProviderIdentity,
@@ -300,6 +301,8 @@ export interface MakerScheduleRunnerDeps {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
+  readCurrentUserPrompt?: () => Promise<string | undefined>;
+  waitForStartupPromptSweep?: () => Promise<void>;
   bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt?: boolean) => ReturnType<Maker['createSession']>;
   getDb: () => SchedulerDrizzleDb;
   notifier: Notifier;
@@ -540,6 +543,38 @@ export class MakerScheduleRunner implements ScheduleRunner {
     private readonly deps: MakerScheduleRunnerDeps,
     private readonly runtime: SchedulerRunnerRuntime,
   ) {}
+
+  private async readStartupPromptPatch(): Promise<{
+    userPrompt?: string;
+    startupUserPromptGeneration?: number;
+  }> {
+    const reader = this.deps.readCurrentUserPrompt;
+    if (!reader) return {};
+    let first: string | undefined;
+    try {
+      first = await reader();
+    } catch (err) {
+      throw new Error(
+        `SCHEDULE_STARTUP_PROMPT_READ_FAILED: preference read rejected (${err instanceof Error ? err.message : String(err)}); deferring fire`,
+        { cause: err },
+      );
+    }
+    if (first === undefined) {
+      return {};
+    }
+    const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+    if (latest.status === 'read-failed') {
+      throw new Error(
+        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped preference read rejected; deferring fire',
+      );
+    }
+    if (typeof latest.userPrompt !== 'string') {
+      throw new Error(
+        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped read lost a prior non-empty prompt; deferring fire',
+      );
+    }
+    return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
+  }
 
   private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt = false): ReturnType<Maker['createSession']> {
     signal?.throwIfAborted();
@@ -2232,7 +2267,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
+    let promptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
+    if (this.deps.readCurrentUserPrompt) {
+      await this.deps.waitForStartupPromptSweep?.();
+      try {
+        promptPatch = await this.readStartupPromptPatch();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'SCHEDULE_STARTUP_PROMPT_READ_EMPTY';
+        await this.notifyFailureSilent(schedule, ctx, message);
+        throw error;
+      }
+    }
     const createSessionOpts = {
+      ...promptPatch,
       ...membership,
       id: sessionId,
       agentKind: effectiveAgentKind,
@@ -2548,6 +2595,26 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }, ctx.signal, holder.assertOwner);
         }
         setSessionProvider(session.id, verdict.providerId);
+      }
+    }
+
+    await whenUserPromptInvalidationSettled();
+    if (session.hasPendingSoftRetirement?.() || session.hasStartedClosing?.()) {
+      if (
+        session.hasStartedClosing?.()
+        || (await session.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+      ) {
+        this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
+        await this.deps.waitForStartupPromptSweep?.();
+        const refreshedPromptPatch = await this.readStartupPromptPatch();
+        session = await this.createSession({
+          ...createSessionOpts,
+          ...refreshedPromptPatch,
+          ...(typeof refreshedPromptPatch.userPrompt !== 'string'
+            ? { userPrompt: undefined, startupUserPromptGeneration: undefined }
+            : {}),
+        }, ctx.signal, holder.assertOwner);
+        this.runtime.wireSessionToIpc(session);
       }
     }
 

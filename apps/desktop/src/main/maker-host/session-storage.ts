@@ -68,6 +68,17 @@ export async function writeCodexHistoryHasProductPrompt(
     .where(eq(sessions.id, id));
 }
 
+export async function listCodexSessionsWithProductPromptMarker(): Promise<string[]> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(and(
+      eq(sessions.agentKind, 'codex'),
+      eq(sessions.codexHistoryHasProductPrompt, true),
+    ));
+  return rows.map((row) => row.id);
+}
 export async function readSessionWorkingDirFromDb(id: string): Promise<string | null> {
   const db = getDbClient().drizzle;
   const rows = await db

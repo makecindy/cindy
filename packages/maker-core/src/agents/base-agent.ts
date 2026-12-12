@@ -1271,6 +1271,13 @@ export interface StartSessionOptions {
   }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
   thinkingEnabled?: boolean;
   userPrompt?: string;
+  /**
+   * @preserve Desktop only：桌面 main 在读取 userPrompt 的同一启动边界捕获的
+   * localUserPromptRuntimeGeneration 快照。冷启动预检（本地模型就绪等）可能
+   * 横跨一次保存；携带旧代数的启动在发布点命中栅栏 → 发布后延迟退役，保证
+   * 「重建必读新值」对预检窗口同样成立。缺省 → 捕获调用时的当前代数。
+   */
+  startupUserPromptGeneration?: number;
   pluginEngineBriefing?: string;
   bindPluginEngineOrcaDiscoveryBriefing?: (
     opened: { nativeId: string; fresh: boolean; hasOrca: boolean },
@@ -1289,6 +1296,7 @@ export interface StartSessionOptions {
   makerMemoryProjectDir?: string;
   ghostRosterSnapshot?: string;
   reviewMode?: true;
+  consumesStartupUserPrompt?: false;
   readOnlyTools?: true;
   reviewReadPaths?: string[];
   permissionMode?: PermissionMode;

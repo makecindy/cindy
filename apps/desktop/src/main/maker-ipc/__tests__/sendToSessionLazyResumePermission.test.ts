@@ -371,6 +371,7 @@ function botTaskDispatchHarness(
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
     tagDirectSessionBotFallbackInput: asyncNoop,
+    whenUserPromptInvalidationSettled: async () => undefined,
     getSelectedAppDefaultRoute, getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
     refreshAutoModelGroupRoutes: asyncNoop,
     handoffSourceResolvers,

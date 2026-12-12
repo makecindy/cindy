@@ -39,9 +39,15 @@ export function getUserPrompt(): string {
 }
 
 export function setUserPrompt(next: string): void {
+  let stored = false;
+  const previous = getUserPrompt();
   try {
     localStorage.setItem(storageKey(), next);
+    stored = true;
   } catch {
+  }
+  if (stored && next !== previous) {
+    void window.electronAPI?.userPromptRuntime?.mutated().catch(() => {});
   }
   subscribers.forEach((cb) => cb(next));
 }

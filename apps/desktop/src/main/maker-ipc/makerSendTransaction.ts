@@ -124,6 +124,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type A
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -310,6 +311,8 @@ export interface MakerSendTransactionSession {
   isTurnRunning(): boolean;
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
+  hasPendingSoftRetirement?(): boolean;
+  closeAfterCurrentTurn?(opts?: { soft?: boolean }): Promise<'closed' | 'deferred'>;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
 }
 
@@ -1418,6 +1421,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.closeSessionIfCurrent(sessionId);
         deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
         sess = undefined;
+      }
+      await whenUserPromptInvalidationSettled();
+      if (createOpts && sess?.hasPendingSoftRetirement?.()) {
+        if (await sess.closeAfterCurrentTurn?.({ soft: true }) === 'closed') {
+          deps.log.info('send: startup prompt retired, rebuilding runtime before dispatch', { sessionId });
+          sess = undefined;
+        }
       }
       if (sess?.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
