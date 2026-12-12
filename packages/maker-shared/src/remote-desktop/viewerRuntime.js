@@ -1355,10 +1355,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function handleHardwareMouse(e) {
     const first = e.type === "pointerdown";
     if (first) e.preventDefault();
-    if (!control || !hardwareInputEnabled || (hardwareMouse && hardwareMouse.id !== e.pointerId))
+    if (!control || !hardwareInputEnabled || pointers.size || (hardwareMouse && hardwareMouse.id !== e.pointerId))
       return;
     if (e.type === "pointermove" && !e.buttons && !hardwareMouse) {
-      if (pointers.size || heldMouse.size || wheelY) return;
+      if (heldMouse.size || wheelY) return;
       const local = desktopPoint(e);
       const nearRight = activity === "edge" ? Math.max(84, toolbarWidth + 8) : 24;
       const nearBottom = activity === "edge" ? Math.max(84, viewportBottom() + 8) : 24;
@@ -1569,6 +1569,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       d: Math.hypot(a.x - b.x, a.y - b.y),
     };
   }
+  function beginPair() {
+    const p = pair();
+    multi = {
+      ...p,
+      lastX: p.x,
+      lastY: p.y,
+      zoom,
+      anchor: point(p, false),
+      kind: null,
+    };
+  }
   function movePair() {
     gestureFrame = null;
     if (pointers.size < 2 || !multi) return;
@@ -1712,6 +1723,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       start = { x: e.clientX, y: e.clientY, revealing };
       last = start;
       moved = false;
+      if (revealing) return;
       hold = setTimeout(() => {
         if (
           control &&
@@ -1737,15 +1749,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       else endTouchDrag();
       drag = false;
       start = null;
-      const p = pair();
-      multi = {
-        ...p,
-        lastX: p.x,
-        lastY: p.y,
-        zoom,
-        anchor: point(p, false),
-        kind: null,
-      };
+      if (pointers.size === 2 || !androidHardwareInput) beginPair();
     }
   });
   listen(stage, "pointermove", (e) => {
@@ -1781,8 +1785,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (gestureFrame === null) gestureFrame = requestAnimationFrame(movePair);
       return;
     }
+    moveSingle(e);
+  });
+  function moveSingle(e) {
     if (!start || !last) return;
-    if (start.revealing && !drag && !moved &&
+    if ((start.revealing || start.panning) && !drag && !moved &&
         Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 6) return;
     const now = { x: e.clientX, y: e.clientY },
       dx = now.x - last.x,
@@ -1793,6 +1800,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       clearTimeout(hold);
     }
     if (
+      start.panning ||
       !control ||
       mode === "pan" ||
       (mode === "touch" && !drag && !heldMouse.size)
@@ -1809,7 +1817,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     queue({ kind: "move", x: cx, y: cy });
     render();
-  });
+  }
+  function isExtraContact(id) {
+    return androidHardwareInput && pointers.size > 2 &&
+      ![...pointers.keys()].slice(0, 2).includes(id);
+  }
+  function resumeTouchGesture() {
+    start = last = null;
+    if (!pointers.size) multi = null;
+    else if (androidHardwareInput && pointers.size >= 2) beginPair();
+    else if (androidHardwareInput && multi?.kind === "pinch") {
+      last = pointers.values().next().value;
+      start = { ...last, panning: true };
+      moved = false;
+    }
+  }
   function up(e) {
     if (deviceTouch) return deviceTouchInput(e);
     if (hardwareMouseEvent(e)) return handleHardwareMouse(e);
@@ -1829,18 +1851,27 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     if (!pointers.has(e.pointerId)) return;
     clearTimeout(hold);
+    if (isExtraContact(e.pointerId)) {
+      pointers.delete(e.pointerId);
+      return;
+    }
     if (pointers.size >= 2 && multi) {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
       movePair();
       if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
       gestureFrame = null;
+    } else if (androidHardwareInput && start && last &&
+        (e.clientX !== last.x || e.clientY !== last.y) &&
+        (drag || moved || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6)) {
+      moveSingle(e);
     }
     pointers.delete(e.pointerId);
     if (drag) endTouchDrag();
     else if (
       start &&
       !start.revealing &&
+      !start.panning &&
       !moved &&
       control &&
       mode !== "pan" &&
@@ -1856,22 +1887,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       click();
     }
-    start = null;
-    last = null;
     const endedPinch = multi?.kind === "pinch";
-    if (!pointers.size) multi = null;
+    resumeTouchGesture();
     render();
     if (!pointers.size && manualViewMoved) settlePan(true, endedPinch);
   }
   listen(stage, "pointerup", up);
   function cancelTouchGesture(e) {
-    if (!pointers.delete(e.pointerId)) return;
+    const extra = isExtraContact(e.pointerId);
+    if (!pointers.delete(e.pointerId) || extra) return;
     clearTimeout(hold);
     if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
     gestureFrame = null;
     endTouchDrag();
-    start = last = multi = null;
-    settlePan();
+    resumeTouchGesture();
+    if (!pointers.size) settlePan();
   }
   listen(stage, "pointercancel", (e) => {
     if (deviceTouch) return deviceTouchInput(e);
@@ -1894,7 +1924,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       "wheel",
       (e) => {
         if (config.desktop) e.preventDefault();
-        const p = androidHardwareInput && control && hardwareInputEnabled && !deviceTouch
+        const p = androidHardwareInput && control && hardwareInputEnabled && !deviceTouch && !pointers.size
           ? hardwareMousePoint(e, false)
           : null;
         if (!control || (androidHardwareInput && !p)) {
@@ -1952,6 +1982,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     ["NumpadEnter", "Enter"], ["NumpadSubtract", "Minus"], ["NumpadDivide", "Slash"],
     ["NumpadDecimal", "Period"], ["NumpadComma", "Comma"], ["NumpadEqual", "Equal"],
     ["IntlBackslash", "Backslash"],
+  ]);
+  const numpadSymbols = new Map([
+    ["NumpadAdd", "+"], ["NumpadMultiply", "*"], ["NumpadSubtract", "-"],
+    ["NumpadDivide", "/"], ["NumpadEqual", "="], ["NumpadComma", ","],
+  ]);
+  const numpadBySymbol = new Map([...numpadSymbols].map(([code, symbol]) => [symbol, code]));
+  numpadBySymbol.set(".", "NumpadDecimal");
+  const numpadByKeyCode = new Map([
+    [106, "NumpadMultiply"], [107, "NumpadAdd"], [109, "NumpadSubtract"],
+    [110, "NumpadDecimal"], [111, "NumpadDivide"],
   ]);
   function hardwareCode(e) {
     if (/^Numpad[0-9]$/.test(e.code) || e.code === "NumpadDecimal") {
@@ -2012,6 +2052,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   let lastSide = null;
   function sideButton(button, native = false) {
+    if (pointers.size) return;
     const now = performance.now();
     if (lastSide?.button === button && lastSide.native !== native && now - lastSide.at < 120) {
       lastSide = null;
@@ -2021,7 +2062,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hardwareAction(button === 3 ? peripherals.back ?? "back" : peripherals.forward ?? "forward");
   }
   function handleShortcut(e) {
-    const numpadOperator = e.code === "NumpadAdd" ? "+" : e.code === "NumpadMultiply" ? "*" : null;
+    if (physicalKeys.get(e.code)) return false;
+    const numpadOperator = e.code === "NumpadDecimal" && (e.key === "." || e.key === ",")
+      ? e.key : numpadSymbols.get(e.code);
     if (physicalKeys.get(e.code) === "" && !numpadOperator) return true;
     const consume = (run) => {
       if (!e.repeat) {
@@ -2038,9 +2081,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         return consume(() => hardwareAction(peripherals.action));
     }
     if (numpadOperator) {
+      const modified = e.ctrlKey || e.altKey || e.metaKey;
+      if (modified && numpadOperator !== "+" && numpadOperator !== "*")
+        return physicalKeys.has(e.code);
       if (!e.repeat || physicalKeys.has(e.code)) {
         physicalKeys.set(e.code, "");
-        if (e.ctrlKey || e.altKey || e.metaKey) {
+        if (modified) {
           const modifiers = [...hardwareKeys].filter((code) => isModifier(code) && code !== "ShiftLeft");
           chord(numpadOperator === "+" ? "Equal" : "Digit8", ...modifiers, "ShiftLeft");
         } else {
@@ -2137,15 +2183,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     composing || e.isComposing || e.keyCode === 229 || e.key === "Process";
   function physicalKey(e) {
     if (e.code && e.code !== "Unidentified") return e.code;
+    const keypad = numpadByKeyCode.get(e.keyCode);
+    if (keypad) return keypad;
     if (/^(Control|Shift|Alt|Meta)$/.test(e.key))
       return e.key + (e.location === 2 ? "Right" : "Left");
     if (/^[a-zA-Z]$/.test(e.key)) return "Key" + e.key.toUpperCase();
     if (/^[0-9]$/.test(e.key)) return (e.location === 3 ? "Numpad" : "Digit") + e.key;
     if (e.key === " ") return "Space";
-    if (e.location === 3) {
-      const pad = { "+": "Add", "-": "Subtract", "*": "Multiply", "/": "Divide", ".": "Decimal", Enter: "Enter" };
-      if (Object.prototype.hasOwnProperty.call(pad, e.key)) return "Numpad" + pad[e.key];
-    }
+    if (e.location === 3 && e.key === "Enter") return "NumpadEnter";
+    if ((e.location === 3 || !e.keyCode) && numpadBySymbol.has(e.key))
+      return numpadBySymbol.get(e.key);
     return validKeys.has(e.key) ? e.key : "";
   }
   listen(document, "keydown", (e) => {

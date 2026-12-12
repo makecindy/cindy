@@ -696,6 +696,83 @@ describe("remote desktop controls", () => {
     await select("b", "home");
     expect(latest.options).toMatchObject({ linked: false, forward: "forward", speed: 1, hotkey: "KeyK" });
   });
+  it("preserves untouched settings when the user edits before the saved preferences arrive", async () => {
+    const key = 'cindy.mobile.remote-desktop.peripherals.v1.["slow","work"]';
+    let latest!: ReturnType<typeof useRemotePeripherals>;
+    const send = vi.fn();
+    function Preferences() {
+      latest = useRemotePeripherals("slow", "work", undefined, false, send);
+      return null;
+    }
+    const saved = JSON.stringify({ speed: 2, forward: "undo", autoHide: false, linked: true });
+    let resolve!: (value: string) => void;
+    const read = new Promise<string>((done) => { resolve = done; });
+    const original = storage.getItem;
+    const spy = vi.spyOn(storage, "getItem").mockImplementation((id) => id === key ? read : original(id));
+    try {
+      await act(async () => root.render(<Preferences />));
+      expect(spy).toHaveBeenCalledWith(key);
+      await act(async () => {
+        latest.change({ speed: 0.5, reverse: true });
+        latest.change({ linked: false });
+      });
+      expect(latest.options).toMatchObject({ speed: 0.5, reverse: true, linked: false });
+      await act(async () => resolve(saved));
+      const expected = { speed: 0.5, reverse: true, linked: false, forward: "undo", autoHide: false };
+      expect(latest.options).toMatchObject(expected);
+      expect(JSON.parse((await original(key))!)).toMatchObject(expected);
+    } finally {
+      resolve(saved);
+      spy.mockRestore();
+    }
+  });
+
+  it.each([1, 2])("recovers saved peripheral settings after %i failed reads", async (failures) => {
+    const key = 'cindy.mobile.remote-desktop.peripherals.v1.["retry","work"]';
+    await AsyncStorage.setItem(key, JSON.stringify({ autoHide: false, speed: 1.5 }));
+    let latest!: ReturnType<typeof useRemotePeripherals>;
+    const send = vi.fn();
+    function Preferences() {
+      latest = useRemotePeripherals("retry", "work", undefined, false, send);
+      return null;
+    }
+    const original = storage.getItem;
+    let remaining = failures;
+    const spy = vi.spyOn(storage, "getItem").mockImplementation(async (id) => {
+      if (id === key && remaining > 0) {
+        remaining--;
+        throw new Error("Storage unavailable");
+      }
+      return original(id);
+    });
+    try {
+      await act(async () => root.render(<Preferences />));
+      if (failures === 1) expect(latest.options).toMatchObject({ autoHide: false, speed: 1.5 });
+      await act(async () => latest.change({ reverse: true }));
+      const expected = { autoHide: false, speed: 1.5, reverse: true };
+      expect(latest.options).toMatchObject(expected);
+      expect(JSON.parse((await original(key))!)).toMatchObject(expected);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ignores an old settings callback after switching computers", async () => {
+    let latest!: ReturnType<typeof useRemotePeripherals>;
+    const send = vi.fn();
+    function Preferences({ device }: { device: string }) {
+      latest = useRemotePeripherals("switch", device, undefined, false, send);
+      return null;
+    }
+    await act(async () => root.render(<Preferences device="old" />));
+    const stale = latest.change;
+    await act(async () => root.render(<Preferences device="new" />));
+    await act(async () => latest.change({ reverse: true }));
+    await act(async () => stale({ linked: true }));
+    expect(latest.options).toMatchObject({ reverse: true, linked: false });
+    expect(await AsyncStorage.getItem('cindy.mobile.remote-desktop.peripherals.v1.["switch","old"]')).toBeNull();
+  });
+
   it("guides a disabled host and checks again before connecting", async () => {
     let enabled = false;
     const original = fixture.invoke.getMockImplementation()!;

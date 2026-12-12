@@ -141,6 +141,7 @@ function viewer(
   )["image"].naturalHeight = 1080;
   Object.assign(elements.image, { complete: true });
   const intervals: Array<() => void> = [];
+  const timers = new Map<number, { at: number; run: () => void }>();
   const frames = new Map<number, (time: number) => void>();
   const videoFrames = new Map<number, () => void>();
   let id = 0;
@@ -210,8 +211,11 @@ function viewer(
     },
     setInterval: (fn: () => void) => intervals.push(fn),
     clearInterval() {},
-    setTimeout: () => 1,
-    clearTimeout() {},
+    setTimeout: (run: () => void, delay: number) => {
+      timers.set(++id, { at: now + delay, run });
+      return id;
+    },
+    clearTimeout: (key: number) => timers.delete(key),
     requestAnimationFrame: (fn: (time: number) => void) => {
       frames.set(++id, fn);
       return id;
@@ -243,6 +247,12 @@ function viewer(
     send: (message: object) =>
       windowListeners.message({ data: JSON.stringify(message) }),
     flush: () => intervals.forEach((fn) => fn()),
+    advanceTimers: (elapsed: number) => {
+      now += elapsed;
+      for (const [key, timer] of [...timers]) {
+        if (timer.at <= now && timers.delete(key)) timer.run();
+      }
+    },
     frame: (elapsed = 16) => {
       now += elapsed;
       const pending = [...frames.values()];
@@ -504,6 +514,54 @@ describe("Android remote desktop hardware input", () => {
       { kind: "text", text: "+" },
       { kind: "text", text: "*" },
       { kind: "text", text: "*" },
+    ]);
+  });
+
+  it("types keypad punctuation literally across layouts, including keys without scan codes", () => {
+    const v = androidViewer();
+    for (const [code, key] of [
+      ["NumpadSubtract", "-"], ["NumpadDivide", "/"], ["NumpadEqual", "="],
+      ["NumpadDecimal", ","], ["NumpadDecimal", "."], ["NumpadComma", ","],
+      ["Unidentified", ","], ["", "="],
+    ]) {
+      v.key("keydown", code, key, { location: 3 });
+      v.key("keyup", code, key, { location: 3 });
+    }
+    expect(v.flushInput()).toEqual(["-", "/", "=", ",", ".", ",", ",", "="]
+      .map((text) => ({ kind: "text", text })));
+  });
+
+  it("accepts Android WebView keypad events without a code or numpad location", () => {
+    const v = androidViewer();
+    for (const [key, keyCode] of [
+      ["-", 109], ["/", 111], ["=", 0], [",", 0], [".", 110], ["*", 106], ["+", 107],
+    ] as const) {
+      v.key("keydown", "", key, { keyCode, location: 0 });
+      v.key("keyup", "", key, { keyCode, location: 0 });
+    }
+    expect(v.flushInput()).toEqual(["-", "/", "=", ",", ".", "*", "+"]
+      .map((text) => ({ kind: "text", text })));
+    v.key("keydown", "ControlLeft", "Control");
+    v.key("keydown", "", "Unidentified", { keyCode: 110, ctrlKey: true });
+    v.key("keyup", "", ".", { keyCode: 110 });
+    v.key("keyup", "ControlLeft", "Control");
+    expect(v.flushInput().slice(7).map((e) => [e.code, e.down])).toEqual([
+      ["ControlLeft", true], ["Period", true], ["Period", false], ["ControlLeft", false],
+    ]);
+  });
+
+  it("keeps keypad navigation held across Num Lock changes and forwards modified divide", () => {
+    const v = androidViewer();
+    v.key("keydown", "NumpadDecimal", "Delete");
+    v.key("keydown", "NumpadDecimal", ".", { repeat: true });
+    v.key("keyup", "NumpadDecimal", ".");
+    v.key("keydown", "ControlLeft", "Control");
+    v.key("keydown", "NumpadDivide", "/", { ctrlKey: true });
+    v.key("keyup", "NumpadDivide", "/");
+    v.key("keyup", "ControlLeft", "Control");
+    expect(v.flushInput().map((e) => [e.code, e.down])).toEqual([
+      ["Delete", true], ["Delete", true], ["Delete", false],
+      ["ControlLeft", true], ["Slash", true], ["Slash", false], ["ControlLeft", false],
     ]);
   });
 
@@ -863,6 +921,94 @@ describe("Android remote desktop hardware input", () => {
       ]);
     },
   );
+
+  it.each(["pointer", "touch"])("does not start a drag when holding to reveal the toolbar in %s mode", (mode) => {
+    const v = androidViewer(mode);
+    v.send({ type: "mouseButtons", enabled: false, revealOnTouch: true });
+    v.pointer("pointerdown", 1, 200, 300);
+    v.send({ type: "mouseButtons", enabled: true, revealOnTouch: false });
+    v.advanceTimers(500);
+    v.pointer("pointerup", 1, 200, 300);
+    expect(v.flushInput()).toEqual([]);
+    v.pointer("pointerdown", 2, 200, 300);
+    v.advanceTimers(500);
+    v.pointer("pointerup", 2, 200, 300);
+    expect(v.flushInput().map((e) => [e.kind, e.down])).toEqual([
+      ["button", true], ["button", false],
+    ]);
+  });
+
+  it.each(["pointer", "touch"])("does not turn a fast swipe into a click when Android sends only the end position in %s mode", (mode) => {
+    const v = androidViewer(mode);
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointerup", 1, 160, 300);
+    expect(v.flushInput()).toEqual(mode === "touch" ? [] : [{ kind: "move", x: 0.65, y: 0.5 }]);
+    expect(v.messages.some((m) => m.fieldTap)).toBe(false);
+  });
+
+  it("drops a touch drag at the finger's final position, ignoring the mouse until release", () => {
+    const v = androidViewer("touch");
+    v.pointer("pointerdown", 1, 100, 300);
+    v.advanceTimers(405);
+    v.send({ type: "sideButton", button: 3, epoch: "android" });
+    v.mousePointer("pointerdown", 300, 300, 2, 2);
+    v.mousePointer("pointerup", 300, 300, 2, 0);
+    v.wheel(340, 300, 0, 120);
+    v.pointer("pointermove", 1, 180, 300);
+    v.pointer("pointerup", 1, 220, 300);
+    expect(v.flushInput()).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+      { kind: "move", x: 0.55, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: 0.55, y: 0.5 },
+    ]);
+    v.mousePointer("pointermove", 320, 300, -1, 0);
+    expect(v.flushInput().at(-1)).toEqual({ kind: "move", x: 0.8, y: 0.5 });
+  });
+
+  it.each([
+    ["pointer", "pointerup"], ["touch", "pointerup"],
+    ["pointer", "pointercancel"], ["touch", "lostpointercapture"],
+  ])("continues panning locally in %s mode after a pinch ends with %s", (mode, end) => {
+    const v = androidViewer(mode);
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointerdown", 2, 300, 300);
+    v.pointer("pointermove", 1, 50, 300);
+    v.pointer("pointermove", 2, 350, 300);
+    v.frame();
+    v.frame(45);
+    v.pointer(end, 2, 350, 300);
+    const left = () => parseFloat(v.elements.image.style.left);
+    const before = left();
+    v.pointer("pointermove", 1, 51, 300);
+    expect(left()).toBeCloseTo(before);
+    v.pointer("pointermove", 1, 90, 300);
+    v.pointer("pointerup", 1, 90, 300);
+    expect(left()).toBeCloseTo(before + 40);
+    expect(v.flushInput()).toEqual([]);
+  });
+
+  it.each(["pointerup", "pointercancel"])("rebases a pinch when a third finger replaces a contact after %s", (end) => {
+    const v = androidViewer("touch");
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointerdown", 2, 300, 300);
+    v.pointer("pointermove", 1, 50, 300);
+    v.pointer("pointermove", 2, 350, 300);
+    v.frame();
+    v.frame(45);
+    v.pointer("pointerdown", 3, 190, 300);
+    v.pointer(end, 2, 350, 300);
+    v.pointer("pointermove", 3, 191, 300);
+    v.frame();
+    v.frame(45);
+    expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(600);
+    v.pointer("pointermove", 3, 225, 300);
+    v.frame();
+    v.frame(45);
+    expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(750);
+    v.pointer("pointerup", 3, 225, 300);
+    v.pointer("pointerup", 1, 50, 300);
+    expect(v.flushInput()).toEqual([]);
+  });
 
   it("keeps a touchpad swipe responsive when revealing controls and ignores incidental mouse hover", () => {
     const v = androidViewer();

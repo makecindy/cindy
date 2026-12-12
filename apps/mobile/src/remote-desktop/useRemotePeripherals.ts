@@ -51,27 +51,44 @@ export function useRemotePeripherals(
     ? "cindy.mobile.remote-desktop.peripherals.v1." + JSON.stringify([account, device])
     : "";
   const [settings, setSettings] = useState({ key, options: defaults });
-  const current = useRef(settings);
+  const current = useRef<{
+    key: string;
+    edits: Partial<PeripheralOptions>;
+    saved: Promise<PeripheralOptions | null>;
+  } | null>(null);
   const options = settings.key === key ? settings.options : defaults;
   useEffect(() => {
-    const initial = { key, options: defaults };
-    current.current = initial;
-    setSettings(initial);
-    if (!key) return;
-    let valid = true;
-    void writes.then(() => AsyncStorage.getItem(key)).then((raw) => {
-      if (!valid || current.current !== initial || !raw) return;
-      current.current = { key, options: readPeripheralOptions(raw) };
-      setSettings(current.current);
-    }).catch(() => {});
-    return () => { valid = false; };
+    const read = () => AsyncStorage.getItem(key);
+    const saved = key
+      ? writes.then(read).catch(read).then(readPeripheralOptions).catch(() => null)
+      : Promise.resolve(defaults);
+    const session = { key, edits: {}, saved };
+    current.current = session;
+    setSettings({ key, options: defaults });
+    void saved.then((base) => {
+      if (current.current === session && base && base !== defaults)
+        setSettings({ key, options: { ...base, ...session.edits } });
+    });
+    return () => { current.current = null; };
   }, [key]);
   const change = useCallback((patch: Partial<PeripheralOptions>) => {
-    const base = current.current.key === key ? current.current.options : defaults;
-    const next = { ...base, ...patch };
-    current.current = { key, options: next };
-    setSettings(current.current);
-    if (key) writes = writes.then(() => AsyncStorage.setItem(key, JSON.stringify(next))).catch(() => {});
+    const session = current.current;
+    if (!session || session.key !== key) return;
+    const edits = { ...session.edits, ...patch };
+    session.edits = edits;
+    setSettings((previous) => ({
+      key, options: { ...(previous.key === key ? previous.options : defaults), ...patch },
+    }));
+    if (key) writes = writes.then(async () => {
+      let base = await session.saved;
+      if (!base) {
+        base = readPeripheralOptions(await AsyncStorage.getItem(key));
+        session.saved = Promise.resolve(base);
+        if (current.current === session)
+          setSettings({ key, options: { ...base, ...session.edits } });
+      }
+      await AsyncStorage.setItem(key, JSON.stringify({ ...base, ...edits }));
+    }).catch(() => {});
   }, [key]);
   const [keyboard, setKeyboard] = useState(false);
   const [pointer, setPointer] = useState(false);
