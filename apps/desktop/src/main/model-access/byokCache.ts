@@ -70,11 +70,12 @@ export function sha256Hex(input: string): string {
 }
 
 export interface ByokCache {
-  load(owner: ByokOwner): { catalog: ByokProvidersResponse; connections: ByokConnection[] } | null;
+  load(owner: ByokOwner): { catalog: ByokProvidersResponse; connections: ByokConnection[]; capabilities?: string[] } | null;
   save(
     owner: ByokOwner,
     catalog: ByokProvidersResponse,
     connections: readonly ByokConnection[],
+    capabilities?: readonly string[],
   ): void;
 }
 export const byokCacheKey = (owner: ByokOwner) =>
@@ -90,7 +91,8 @@ export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
     saved.savedAt > now()
   )
     return null;
-  const catalog = parseByokProvidersResponse(saved.catalog);
+  const capabilities = Array.isArray(saved.capabilities) && saved.capabilities.every((item: unknown) => typeof item === "string") ? saved.capabilities as string[] : [];
+  const catalog = parseByokProvidersResponse(saved.catalog, capabilities, true);
   const credentials = parseByokCredentialsResponse(saved.credentials);
   if (
     !catalog.ok ||
@@ -107,7 +109,7 @@ export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
     );
     return credential?.status === 'ready' ? [{ provider, credential }] : [];
   });
-  return { catalog: catalog.value, connections, expiresAt: saved.savedAt + 86400000 };
+  return { catalog: catalog.value, connections, capabilities, expiresAt: saved.savedAt + 86400000 };
 }
 
 export function createByokCache(
@@ -121,12 +123,12 @@ export function createByokCache(
         const raw = io.read(byokCacheKey(owner));
         if (!raw) return null;
         const saved = parseByokCache(owner, raw, now);
-        return saved && { catalog: saved.catalog, connections: saved.connections };
+        return saved && { catalog: saved.catalog, connections: saved.connections, capabilities: saved.capabilities };
       } catch {
         return null;
       }
     },
-    save(owner, catalog, connections) {
+    save(owner, catalog, connections, capabilities = []) {
       if (!owner.cacheScope) return;
       try {
         io.write(
@@ -136,6 +138,7 @@ export function createByokCache(
             organizationId: owner.organizationId,
             savedAt: now(),
             catalog,
+            capabilities,
             credentials: {
               schemaVersion: 1,
               organizationId: owner.organizationId,

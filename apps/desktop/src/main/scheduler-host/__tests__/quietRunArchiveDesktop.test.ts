@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   busy: false, pending: false, action: 0, used: false, dirty: false,
   row: {} as Record<string, unknown>, query: vi.fn(), patch: vi.fn(), flushSnapshots: vi.fn(),
@@ -18,10 +18,16 @@ vi.mock('../../maker-ipc/register.js', () => ({
   hasPendingSchedulerTargetInput: () => h.pending,
   isSchedulerTargetSessionBusy: () => h.busy,
 }));
-import { archiveQuietScheduledTarget, archiveQuietSilentTask, deleteUnusedScheduledTask } from '../quietRunArchive.desktop';
+import {
+  archiveQuietScheduledTarget,
+  archiveQuietSilentTask,
+  deleteUnusedScheduledTask,
+  setInflightScheduledRunProbe,
+} from '../quietRunArchive.desktop';
 beforeEach(() => {
   h.busy = false; h.pending = false; h.action = 0; h.used = false; h.dirty = false;
   h.row = { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: null };
+  setInflightScheduledRunProbe(null);
   h.isWorktreeDirty.mockReset().mockImplementation(async () => h.dirty);
   h.query.mockReset().mockImplementation(async (sql: string) => {
     if (sql.includes('active_turn_started_at IS NOT NULL')) return h.used ? { hit: 1 } : null;
@@ -29,6 +35,9 @@ beforeEach(() => {
   });
   h.flushSnapshots.mockReset().mockResolvedValue(undefined);
   h.patch.mockReset().mockImplementation(async (_id, _patch, options) => options.beforeWrite());
+});
+afterEach(() => {
+  setInflightScheduledRunProbe(null);
 });
 it('archives an untouched task but preserves explicit snooze, pins and queued input', async () => {
   await archiveQuietScheduledTarget('task', 1000, 500);
@@ -125,4 +134,40 @@ it('archiveQuietSilentTask archives clean tasks, excludes silentInput from owner
   h.isWorktreeDirty.mockRejectedValueOnce(new Error('git failed'));
   await archiveQuietSilentTask('silent-task', 1000, null);
   expect(h.patch).not.toHaveBeenCalled();
+});
+
+it('skips quiet archival and unused cleanup when another scheduled run is in-flight for the task', async () => {
+  const inflight = new Set<string>(['run-active']);
+  setInflightScheduledRunProbe((sessionId, excludeRunId) =>
+    sessionId === 'task' && [...inflight].some(runId => runId !== excludeRunId),
+  );
+
+  h.busy = true;
+  await archiveQuietSilentTask('task', 1000, null);
+  expect(h.patch).not.toHaveBeenCalled();
+
+  h.busy = false;
+  await archiveQuietScheduledTarget('task', 1000, null, 'run-other');
+  expect(h.patch).not.toHaveBeenCalled();
+
+  await deleteUnusedScheduledTask('task', 1000, 'run-other');
+  expect(h.patch).not.toHaveBeenCalled();
+
+  await archiveQuietScheduledTarget('task', 1000, 500, 'run-active');
+  expect(h.patch).toHaveBeenCalledWith(
+    'task',
+    { status: 'archived' },
+    expect.objectContaining({ archivedAt: 500 }),
+  );
+
+  h.patch.mockClear();
+  inflight.clear();
+  let wrote = false;
+  h.patch.mockImplementationOnce(async (_id, _patch, options) => {
+    inflight.add('run-raced');
+    options.beforeWrite();
+    wrote = true;
+  });
+  await archiveQuietSilentTask('task', 1000, null);
+  expect(wrote).toBe(false);
 });

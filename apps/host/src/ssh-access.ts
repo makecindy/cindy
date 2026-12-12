@@ -27,7 +27,7 @@ export interface HostSshAccessPorts {
   writeEnabledOverride(value: boolean | undefined): Promise<void>;
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void>;
+  revokeDevice(deviceId: string): Promise<void | string>;
   deviceName(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
   canWrite(): boolean;

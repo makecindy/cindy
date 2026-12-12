@@ -462,6 +462,26 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
 });
 
 describe("cindy_ghosts · ghost_manual(随包手册按需读取)", () => {
+  it("publishes a compact schema and forwards a cross-plugin query without a ghost id", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const readGhostManual = vi.fn(fakeDeps().readGhostManual);
+    const server = createCindyGhostsMcpServer(fakeDeps({ readGhostManual }));
+    const client = new Client({ name: "manual-budget", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const { tools } = await client.listTools();
+      const { name, description, inputSchema } = tools.find(tool => tool.name === "ghost_manual")!;
+      const baselineBytes = 2164;
+      expect(Buffer.byteLength(JSON.stringify({ name, description, inputSchema }), "utf8") - baselineBytes).toBeLessThanOrEqual(600);
+      await client.callTool({ name, arguments: { query: "one、(two)?", offset: 0, limit: 3 } });
+      expect(readGhostManual).toHaveBeenCalledWith({ ghostId: undefined, query: "one、(two)?", offset: 0, limit: 3 });
+    } finally {
+      await client.close();
+    }
+  });
   it("根索引与正文都使用固定信封", async () => {
     expect(
       parsePayload(await handleGhostManual(fakeDeps(), { ghost_id: "art" })),

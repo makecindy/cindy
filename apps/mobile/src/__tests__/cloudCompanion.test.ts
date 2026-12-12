@@ -34,7 +34,7 @@ describe('cloud companion rows', () => {
       .toEqual(['mac-b:cindy', 'mac-a:ada', 'mac-a:dash', 'mac-c:lizi', 'mac-c:mia']);
     expect(rows.find(item => item.item.ref.id === 'dash')?.host.deviceName).toBe('Studio');
     const mia = rows.find(item => item.item.ref.id === 'mia')!;
-    expect(mia.host).toEqual({ deviceId: 'mac-c', deviceName: 'another computer' });
+    expect(mia.host).toEqual({ deviceId: 'mac-c', deviceName: 'Unnamed computer' });
     expect(mia.item.display).toMatchObject({ title: 'mia', avatar: { kind: 'emoji', value: '🦊' } });
     expect(cloudActorForRow(actors, mia)?.id).toBe(id(5));
     expect(cloudCompanionRows(items, []).map(item => item.key)).toEqual(items.map(item => item.key));

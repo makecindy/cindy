@@ -326,14 +326,18 @@ it('keeps the composer document when cancellation begins during the native input
   let finishFlush!: (document: object) => void;
   const input = { flushDocument: vi.fn(() => new Promise<object>(resolve => { finishFlush = resolve; })) };
   let records: object[] = [];
-  const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn();
+  const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
     hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    canUseComposer: true, currentSession: { id: 'task' }, status: 'online',
+    holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
+    beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend), createOutboxClientId: () => 'follow-up',
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
     sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => handoff,
     composerInputRef: { current: input }, queueEditingRef: { current: null },
+    params: {}, readRouteParam: () => undefined,
     outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' },
   };
   const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
@@ -342,6 +346,7 @@ it('keeps the composer document when cancellation begins during the native input
   records = [{ deviceId: 'host', item: { sessionId: 'task' }, state: 'confirming', cancelRequested: true, creation: {} }];
   finishFlush({ version: 1, nodes: [{ type: 'text', text: 'Keep this input' }] });
   await expect(sending).resolves.toBeUndefined();
+  expect(releaseBackgroundSend).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
   expect(setSending).toHaveBeenLastCalledWith(false);
   expect(scope.sendInFlightRef.current).toBe(false);
@@ -359,7 +364,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
   let finishHydration!: (document: object) => void;
   const hydrate = vi.fn(() => new Promise<object>(resolve => { finishHydration = resolve; }));
   let records: object[] = [];
-  const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn();
+  const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
     hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
@@ -367,11 +372,14 @@ it('does not save or clear a follow-up when cancellation starts during message r
     sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
     composerInputRef: { current: { blur: vi.fn() } }, queueEditingRef: { current: null },
-    outboxSessionAliveRef: { current: 'task' }, slashCommandsRef: { current: [] },
+    outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' }, slashCommandsRef: { current: [] },
+    params: {}, readRouteParam: () => undefined,
     composerDocumentProjectedText: () => 'Keep this quoted follow-up',
     serializeComposerDocument: () => ({ text: 'Keep this quoted follow-up' }),
     voiceDictationScope: () => 'scope', voiceDictationMarks: { has: () => false }, canUseComposer: true,
     attachments: [], pendingUploads: [], currentSession: { id: 'task', permissionMode: 'auto' },
+    status: 'online', holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
+    beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend),
     outboxConnectionBlockedNow: () => true, invalidateHistoryRecoveryNavigation: vi.fn(),
     getPendingCompanionReplyQuote: () => null, pendingReplyScope: 'scope', getPendingUploadCount: () => 0,
     attachmentsRef: { current: [] }, pendingSkillSelectionRef: { current: null },
@@ -393,6 +401,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
   await expect(sending).resolves.toBeUndefined();
   expect(add).not.toHaveBeenCalled();
   expect(applyComposerDocument).not.toHaveBeenCalled();
+  expect(releaseBackgroundSend).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
   expect(scope.sendInFlightRef.current).toBe(false);
 });

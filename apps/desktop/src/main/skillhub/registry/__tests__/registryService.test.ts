@@ -86,6 +86,34 @@ function expectInstall(entry: StoredInstall | null | undefined): StoredInstall {
 }
 
 describe('addInstall', () => {
+  it.each(['legacy manifest', 'backup manifest'])('does not publish a %s repair when a guarded import expires during the read', async (source) => {
+    const skillName = 'my-skill';
+    const existing = createSkillDir(skillName);
+    const primary = manifestPath(skillName);
+    const backup = backupManifestPath(skillName);
+    const selected = source === 'legacy manifest' ? primary : backup;
+    const raw = JSON.stringify({ schemaVersion: 1, skillName, installs: { [existing]: makeEntry() } });
+    fs.mkdirSync(path.dirname(selected), { recursive: true });
+    fs.writeFileSync(selected, raw);
+    const readFile = fs.promises.readFile;
+    const expired = new Error('account changed');
+    let current = true;
+    const spy = vi.spyOn(fs.promises, 'readFile').mockImplementation(async (file, options) => {
+      const result = await readFile.call(fs.promises, file, options);
+      if (file === selected) current = false;
+      return result;
+    });
+    try {
+      await expect(addInstall(skillName, globalPath, makeEntry(), { check: () => {
+        if (!current) throw expired;
+      } })).rejects.toBe(expired);
+      expect(fs.readFileSync(selected, 'utf8')).toBe(raw);
+      expect(fs.existsSync(source === 'legacy manifest' ? backup : primary)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('新建文件 + 读回一致', async () => {
     const entry = makeEntry();
     await addInstall('my-skill', globalPath, entry);
