@@ -180,3 +180,99 @@ describe('attachment read failure keeps its own reason', () => {
     expect(read).toHaveBeenCalledOnce();
   });
 });
+
+describe('concurrent recovery for aliases of the same source file', () => {
+  const source = '/private/wechat/shared.png';
+  const alias = '/private/wechat/./shared.png';
+  const deniedFor = (file: string) => Object.assign(new Error('source denied'), { code: 'EPERM', syscall: 'open', path: file });
+
+  it('prompts once and lets queued and late-failing pre-grant reads retry and succeed', async () => {
+    let authorized = false;
+    const dialog = Promise.withResolvers<string | null>();
+    const lateFailureGate = Promise.withResolvers<void>();
+    const selectFile = vi.fn(async () => {
+      const chosen = await dialog.promise;
+      if (chosen) authorized = true;
+      return chosen;
+    });
+    const readA = vi.fn(async () => {
+      if (!authorized) throw deniedFor(source);
+      return 'a-ok';
+    });
+    const readB = vi.fn(async () => {
+      if (!authorized) throw deniedFor(alias);
+      return 'b-ok';
+    });
+    let lateStarted = false;
+    const readC = vi.fn(async () => {
+      if (!lateStarted) {
+        lateStarted = true;
+        await lateFailureGate.promise;
+        throw deniedFor(source);
+      }
+      return 'c-ok';
+    });
+
+    const pending = withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.all([
+      readWithSourceFileAccessRecovery(source, readA),
+      readWithSourceFileAccessRecovery(alias, readB),
+      readWithSourceFileAccessRecovery(source, readC),
+    ]));
+
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    dialog.resolve(source);
+    await vi.waitFor(() => expect(readA).toHaveBeenCalledTimes(2));
+    lateFailureGate.resolve();
+
+    await expect(pending).resolves.toEqual(['a-ok', 'b-ok', 'c-ok']);
+    expect(selectFile).toHaveBeenCalledTimes(1);
+    expect(readB).toHaveBeenCalledTimes(2);
+    expect(readC).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not re-prompt or retry when a read started after authorization still fails with EPERM', async () => {
+    let firstPass = true;
+    const selectFile = vi.fn(async () => source);
+    const readFirst = vi.fn(async () => {
+      if (firstPass) {
+        firstPass = false;
+        throw deniedFor(source);
+      }
+      return 'first-ok';
+    });
+    const postGrantError = deniedFor(source);
+    const readAfter = vi.fn(async () => { throw postGrantError; });
+
+    await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, async () => {
+      await expect(readWithSourceFileAccessRecovery(source, readFirst)).resolves.toBe('first-ok');
+      await expect(readWithSourceFileAccessRecovery(source, readAfter)).rejects.toBe(postGrantError);
+    });
+    expect(selectFile).toHaveBeenCalledTimes(1);
+    expect(readAfter).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects all concurrent aliases without re-prompting when the first dialog is cancelled', async () => {
+    const dialog = Promise.withResolvers<string | null>();
+    const selectFile = vi.fn(async () => dialog.promise);
+    const readA = vi.fn(async () => { throw deniedFor(source); });
+    const readB = vi.fn(async () => { throw deniedFor(source); });
+
+    const pending = withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.allSettled([
+      readWithSourceFileAccessRecovery(source, readA),
+      readWithSourceFileAccessRecovery(source, readB),
+    ]));
+
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    dialog.resolve(null);
+
+    const results = await pending;
+    expect(results).toHaveLength(2);
+    for (const entry of results) {
+      expect(entry.status).toBe('rejected');
+      if (entry.status === 'rejected') {
+        expect(entry.reason).toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+      }
+    }
+    expect(selectFile).toHaveBeenCalledTimes(1);
+  });
+});

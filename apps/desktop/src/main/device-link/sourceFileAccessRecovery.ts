@@ -10,6 +10,7 @@ interface SourceFileAccessRecovery {
 }
 interface SourceFileAccessRecoveryScope extends SourceFileAccessRecovery {
   attempted: Set<string>;
+  authorized: Set<string>;
   discard: Set<() => void>;
   selectChain: Promise<void>;
   selectFailed: boolean;
@@ -24,7 +25,7 @@ export function withSourceFileAccessRecovery<T>(recovery: SourceFileAccessRecove
   };
   recovery.signal?.addEventListener('abort', discardUploads, { once: true });
   return recoveryContext.run(
-    { ...recovery, attempted: new Set(), discard, selectChain: Promise.resolve(), selectFailed: false },
+    { ...recovery, attempted: new Set(), authorized: new Set(), discard, selectChain: Promise.resolve(), selectFailed: false },
     async () => {
     try {
       return await operation();
@@ -119,9 +120,16 @@ async function isSelectedSource(source: string, selected: string): Promise<boole
   }
 }
 
+function normalizeSourceKey(source: string): string {
+  return process.platform === 'win32'
+    ? path.win32.normalize(source).toLowerCase()
+    : path.normalize(source);
+}
+
 async function confirmSourceAccessSerialized(
   scope: SourceFileAccessRecoveryScope,
   source: string,
+  sourceKey: string,
   originalError: unknown,
   batchSignal?: AbortSignal,
 ): Promise<void> {
@@ -141,8 +149,9 @@ async function confirmSourceAccessSerialized(
     }
     if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
     if (scope.selectFailed) throw createSourceFileAccessError();
-    if (scope.attempted.has(source)) throw originalError;
-    scope.attempted.add(source);
+    if (scope.authorized.has(sourceKey)) return;
+    if (scope.attempted.has(sourceKey)) throw originalError;
+    scope.attempted.add(sourceKey);
     let selected: string | null;
     try {
       selected = await scope.selectFile(source);
@@ -156,6 +165,7 @@ async function confirmSourceAccessSerialized(
       scope.selectFailed = true;
       throw createSourceFileAccessError();
     }
+    scope.authorized.add(sourceKey);
   } finally {
     release();
   }
@@ -168,14 +178,16 @@ export async function readWithSourceFileAccessRecovery<T>(
 ): Promise<T> {
   const scope = recoveryContext.getStore();
   scope?.assertCurrent();
+  const sourceKey = normalizeSourceKey(source);
+  const alreadyAuthorizedBeforeRead = scope?.authorized.has(sourceKey) === true;
   try {
     const result = await read();
     scope?.assertCurrent();
     return result;
   } catch (error) {
     if (!scope || !isSourceFileAccessError(error, source)
-      || !(process.platform === 'win32' ? path.win32 : path).isAbsolute(source) || scope.attempted.has(source)) throw error;
-    await confirmSourceAccessSerialized(scope, source, error, batchSignal);
+      || !(process.platform === 'win32' ? path.win32 : path).isAbsolute(source) || alreadyAuthorizedBeforeRead) throw error;
+    await confirmSourceAccessSerialized(scope, source, sourceKey, error, batchSignal);
     scope.assertCurrent();
     const result = await read();
     scope.assertCurrent();

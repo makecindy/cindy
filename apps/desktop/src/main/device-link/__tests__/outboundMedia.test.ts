@@ -871,9 +871,10 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
 
   it('并发批次任一附件失败时中止兄弟上传、清理已上传对象且不启动剩余排队项', async () => {
     let siblingAborted = false;
-    const siblingStarted = Promise.withResolvers<void>();
+    const allSlotsFilled = Promise.withResolvers<void>();
     const failGate = Promise.withResolvers<void>();
     const started: string[] = [];
+    let waitingSiblings = 0;
     uploadLocalFile.mockImplementation(async (file: string, opts?: { signal?: AbortSignal }) => {
       started.push(file);
       if (file === '/fail/a.txt') {
@@ -883,8 +884,9 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
         await failGate.promise;
         throw new Error('network boom');
       }
-      if (file === '/fail/c.txt' || file === '/fail/d.txt') {
-        siblingStarted.resolve();
+      if (file === '/fail/c.txt' || file === '/fail/d.txt' || file === '/fail/e.txt') {
+        waitingSiblings += 1;
+        if (waitingSiblings === 3 && started.includes('/fail/b.txt')) allSlotsFilled.resolve();
         await new Promise<void>((_, reject) => {
           const onAbort = () => {
             siblingAborted = true;
@@ -897,20 +899,21 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
       return { key: `uploaded-${path.basename(file)}`, size: 1, contentType: 'text/plain', sha256: SHA256 };
     });
 
-    const content = ['a', 'b', 'c', 'd', 'e'].map((name) => ({
+    const content = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({
       type: 'file',
       path: `/fail/${name}.txt`,
+      size: 1,
     }));
 
     const pending = withSourceFileAccessRecovery(
       { selectFile: async () => null, assertCurrent: () => {} },
       () => rewriteOutboundMedia('maker:send', ['sess', { type: 'user', content }]),
     );
-    await siblingStarted.promise;
+    await allSlotsFilled.promise;
     failGate.resolve();
     await expect(pending).rejects.toThrow('network boom');
     expect(siblingAborted).toBe(true);
-    expect(started).not.toContain('/fail/e.txt');
+    expect(started).not.toContain('/fail/f.txt');
     expect(removeRemote).toHaveBeenCalledExactlyOnceWith('uploaded-a');
   });
 
@@ -977,5 +980,49 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
     dialogGates.get(prompted[0]!)!.resolve(null);
     await expect(cancelled).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
     expect(selectFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('同批次不同 sourceRefKey 指向同一文件时并发遇 EPERM 只弹一次授权框且两个附件都成功上传', async () => {
+    const absPath = '/private/cache/shared-photo.png';
+    const xdtUrl = 'xdt-image://shared-photo.png';
+    resolveSafe.mockReturnValue({ absPath, mimeType: 'image/png' });
+    let authorized = false;
+    const bothFailedFirstRead = Promise.withResolvers<void>();
+    let failedAttempts = 0;
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      if (!authorized) {
+        failedAttempts += 1;
+        if (failedAttempts === 2) bothFailedFirstRead.resolve();
+        throw Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file });
+      }
+      return { key: 'cindy/device-link/u/shared-photo.png', size: 12, contentType: 'image/png', sha256: SHA256 };
+    });
+
+    const dialog = Promise.withResolvers<string | null>();
+    const selectFile = vi.fn(async () => {
+      const chosen = await dialog.promise;
+      if (chosen) authorized = true;
+      return chosen;
+    });
+
+    const pending = withSourceFileAccessRecovery(
+      { selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', {
+        type: 'user',
+        content: [
+          { type: 'image', url: xdtUrl, mimeType: 'image/png', size: 12 },
+          { type: 'file', path: absPath, size: 12 },
+        ],
+      }]),
+    );
+
+    await bothFailedFirstRead.promise;
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    dialog.resolve(absPath);
+
+    const rewritten = await pending as [string, { content: Array<{ path?: string }> }];
+    expect(selectFile).toHaveBeenCalledTimes(1);
+    expect(parseAttachmentOssRef(rewritten[1].content[0]?.path ?? '')?.ossKey).toBe('cindy/device-link/u/shared-photo.png');
+    expect(parseAttachmentOssRef(rewritten[1].content[1]?.path ?? '')?.ossKey).toBe('cindy/device-link/u/shared-photo.png');
   });
 });
