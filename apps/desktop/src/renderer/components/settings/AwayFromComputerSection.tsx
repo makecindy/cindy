@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from 'react';
+import { useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -72,6 +73,8 @@ export function AwayFromComputerSection() {
   const { t } = useTranslation();
   const { keepAwake, setKeepAwake } = useKeepAwakeSetting();
   const awayGuard = useAwayGuardSetting();
+  const modeChangePending = useRef(false);
+  const [changingMode, setChangingMode] = useState(false);
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
   const canPreview = platform !== 'linux';
@@ -137,11 +140,23 @@ export function AwayFromComputerSection() {
 
   const modeAvailable = awayGuard.available || awayGuard.readFailed;
   const mode: AwayMode = privacyOn ? 'privacy' : keepAwake ? 'awake' : 'system';
+  const modeBusy = changingMode || awayGuard.busy;
   const chooseMode = async (next: AwayMode) => {
-    if (next === 'privacy') return awayGuard.setEnabled(true);
-    if (next === 'awake' && !keepAwake && !(await setKeepAwake(true, { announce: false }))) return;
-    if (next === 'system' && keepAwake && !(await setKeepAwake(false, { announce: false }))) return;
-    if (privacyOn) await awayGuard.setEnabled(false);
+    if (modeChangePending.current || awayGuard.busy) return;
+    modeChangePending.current = true;
+    setChangingMode(true);
+    try {
+      if (next === 'privacy') {
+        await awayGuard.setEnabled(true);
+        return;
+      }
+      if (next === 'awake' && !keepAwake && !(await setKeepAwake(true, { announce: false }))) return;
+      if (next === 'system' && keepAwake && !(await setKeepAwake(false, { announce: false }))) return;
+      if (privacyOn) await awayGuard.setEnabled(false);
+    } finally {
+      modeChangePending.current = false;
+      setChangingMode(false);
+    }
   };
   const privacyHint = t(
     platform === 'win32'
@@ -230,6 +245,7 @@ export function AwayFromComputerSection() {
             id={awayFromComputerSettings.awayModeSystem.targetId}
             data-setting-id={awayFromComputerSettings.awayModeSystem.id}
             selected={mode === 'system'}
+            disabled={modeBusy}
             title={t(awayFromComputerSettings.awayModeSystem.titleKey)}
             hint={t(awayFromComputerSettings.awayModeSystem.descriptionKey)}
             onSelect={() => void chooseMode('system')}
@@ -238,6 +254,7 @@ export function AwayFromComputerSection() {
             id={awayFromComputerSettings.devicesKeepAwake.targetId}
             data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
             selected={mode === 'awake'}
+            disabled={modeBusy}
             title={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
             hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
             onSelect={() => void chooseMode('awake')}
@@ -246,7 +263,7 @@ export function AwayFromComputerSection() {
             id={awayFromComputerSettings.awayGuard.targetId}
             data-setting-id={awayFromComputerSettings.awayGuard.id}
             selected={mode === 'privacy'}
-            disabled={awayGuard.busy || !awayGuard.available}
+            disabled={modeBusy || !awayGuard.available}
             title={t(awayFromComputerSettings.awayGuard.titleKey)}
             hint={privacyHint}
             onSelect={() => void chooseMode('privacy')}
