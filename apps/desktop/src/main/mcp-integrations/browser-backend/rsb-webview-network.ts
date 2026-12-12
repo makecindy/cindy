@@ -314,6 +314,7 @@ export class RsbWebviewNetwork {
         for (const item of removed) {
           state.byRequestId.delete(item.id);
           state.responses.delete(item.id);
+          state.inFlight.delete(item.id);
         }
       }
       return;
@@ -328,6 +329,7 @@ export class RsbWebviewNetwork {
         request.status = status;
         request.ok = status !== undefined ? status >= 200 && status < 400 : undefined;
       }
+      state.responses.delete(requestId);
       state.responses.set(requestId, {
         requestId,
         url: safeUrl(text(response.url) || request?.url || ''),
@@ -335,6 +337,11 @@ export class RsbWebviewNetwork {
         headers: safeHeaders(response.headers),
         finished: false,
       });
+      while (state.responses.size > MAX_REQUESTS) {
+        const oldest = state.responses.keys().next().value;
+        if (oldest === undefined) break;
+        state.responses.delete(oldest);
+      }
       state.lastActivityAt = Date.now();
       return;
     }

@@ -434,6 +434,7 @@ export class McpAppsHost {
     const config = source.config;
     if (!config?.plugin) throw new Error('MCP_PLUGIN_UNAVAILABLE');
     const connection = this.deps.connection?.(config) ?? sharedPluginConnection(config, owner);
+    if (!this.deps.connection) this.registerConnection(connection, owner);
     const target = (await connection.tools(signal)).find(tool => tool.name === name && toolVisibleTo(tool, 'app'));
     if (!target) throw new Error('MCP_APP_TOOL_NOT_VISIBLE');
     await assertCurrent();

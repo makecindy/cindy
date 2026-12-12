@@ -90,6 +90,7 @@ interface DispatchOpts {
   maxRequestBodyBytes: number;
   prepareOwnedTransportSlot?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => boolean;
   onTransportInitialized?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
+  onTransportClosed?: () => void;
   onTransportRequestSettled?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => void;
 }
 
@@ -235,10 +236,28 @@ async function startCodexHttpBridge(
     activeReceiptBucket(receiptBucketKey(sessionId, sessionInstanceId))
     ?? (sessionInstanceId ? activeReceiptBucket(sessionId) : undefined);
 
+  let orphanSweepTimer: NodeJS.Timeout | undefined;
+  let shuttingDown = false;
+  let sweepOrphanTransports = (): void => {};
+
+  const syncOrphanSweepTimer = (): void => {
+    const hasTransports = !shuttingDown && countTransports(transportsByServer) > 0;
+    if (hasTransports) {
+      if (!orphanSweepTimer) {
+        orphanSweepTimer = setInterval(() => sweepOrphanTransports(), sweepIntervalMs);
+        orphanSweepTimer.unref?.();
+      }
+    } else if (orphanSweepTimer) {
+      clearInterval(orphanSweepTimer);
+      orphanSweepTimer = undefined;
+    }
+  };
+
   const closeTransport = (transports: Map<string, SessionTransport>, sessionId: string): void => {
     const entry = transports.get(sessionId);
     if (!entry) return;
     transports.delete(sessionId);
+    syncOrphanSweepTimer();
     void entry.transport.close().catch((e: unknown) => {
       log.warn('transport close threw', { message: (e as Error).message });
     });
@@ -354,7 +373,7 @@ async function startCodexHttpBridge(
     }
   };
 
-  const sweepOrphanTransports = (): void => {
+  sweepOrphanTransports = (): void => {
     const now = Date.now();
     pruneOrphanTransports(now, true);
     for (const transports of transportsByServer.values()) {
@@ -367,8 +386,8 @@ async function startCodexHttpBridge(
         pruneOwnedTransportsForOwner(transports, ownerKey, now, true);
       }
     }
+    syncOrphanSweepTimer();
   };
-  let orphanSweepTimer: NodeJS.Timeout | undefined;
 
   const httpServer = http.createServer((req, res) => runTaskActionRequest(async () => {
     res.setHeader('Server', SERVER_HEADER);
@@ -533,10 +552,13 @@ async function startCodexHttpBridge(
           onTransportInitialized: (serverTransports, ownerKey, sessionId) => {
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, Date.now(), false);
             else pruneOrphanTransports(Date.now(), false, sessionId);
+            syncOrphanSweepTimer();
           },
+          onTransportClosed: syncOrphanSweepTimer,
           onTransportRequestSettled: (serverTransports, ownerKey) => {
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, Date.now(), false);
             else pruneOrphanTransports(Date.now(), false);
+            syncOrphanSweepTimer();
           },
           onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
             const alsCtx = getLiziMcpSessionContext();
@@ -613,8 +635,6 @@ async function startCodexHttpBridge(
 
   const addr = httpServer.address() as AddressInfo;
   const port = addr.port;
-  orphanSweepTimer = setInterval(sweepOrphanTransports, sweepIntervalMs);
-  orphanSweepTimer.unref?.();
 
   log.info('http bridge listening', {
     port,
@@ -639,7 +659,10 @@ async function startCodexHttpBridge(
         });
       }
     }
-    if (closed > 0) log.info('closed MCP sessions of ended session', { session: prefixId(sessionId), closed });
+    if (closed > 0) {
+      syncOrphanSweepTimer();
+      log.info('closed MCP sessions of ended session', { session: prefixId(sessionId), closed });
+    }
   };
 
   const closeSessionInstance = (sessionInstanceId: string): void => {
@@ -656,14 +679,21 @@ async function startCodexHttpBridge(
         });
       }
     }
-    if (closed > 0) log.info('closed MCP sessions of ended Agent instance', {
-      instance: prefixId(sessionInstanceId), closed,
-    });
+    if (closed > 0) {
+      syncOrphanSweepTimer();
+      log.info('closed MCP sessions of ended Agent instance', {
+        instance: prefixId(sessionInstanceId), closed,
+      });
+    }
   };
 
   const shutdown = async (): Promise<void> => {
+    shuttingDown = true;
     liveBridges.delete(bridge);
-    if (orphanSweepTimer) clearInterval(orphanSweepTimer);
+    if (orphanSweepTimer) {
+      clearInterval(orphanSweepTimer);
+      orphanSweepTimer = undefined;
+    }
     log.info('shutting down http bridge', {
       activeSockets: liveSockets.size,
       activeTransports: countTransports(transportsByServer),
@@ -1094,6 +1124,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
+      opts.onTransportClosed?.();
       log.debug('mcp session closed', { serverName, sessionId: transport.sessionId });
     }
   };
@@ -1104,6 +1135,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     const ownerGone = ownerSessionId !== undefined && isOwnerLive && !isOwnerLive(ownerSessionId);
     if (transport.sessionId && (ownerGone || isInstanceGenerationCurrent?.() === false)) {
       transports.delete(transport.sessionId);
+      opts.onTransportClosed?.();
       void transport.close().catch((e: unknown) => {
         log.warn('transport close threw', { message: (e as Error).message });
       });

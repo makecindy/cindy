@@ -146,7 +146,9 @@ export class ExternalChromeBackend implements BrowserBackend {
         return this.handleCall(request, options);
       }),
     );
-    this.linkHandoff?.ensure();
+    if (!this.quiescing && request.action !== 'stop') {
+      this.linkHandoff?.ensure();
+    }
     return this.withBackendIdentity(request, result);
   }
 
@@ -174,8 +176,8 @@ export class ExternalChromeBackend implements BrowserBackend {
   async dispose(): Promise<void> {
     this.linkHandoff?.dispose();
     return this.enqueue(async () => {
-      if (!this.used) return;
       try {
+        if (!this.used) return;
         const stopped = await this.stopBrowser({ action: 'stop' });
         if (!stopped.ok) {
           this.logger.warn('managed browser stop during dispose failed', {
@@ -186,6 +188,8 @@ export class ExternalChromeBackend implements BrowserBackend {
       } catch (err) {
         this.routeBlocked = true;
         this.logger.warn('managed browser stop during dispose threw', redactBrowserProxyText(err));
+      } finally {
+        this.runtime.dispose?.();
       }
     });
   }
@@ -414,6 +418,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     let started: BrowserControlResult;
     let refusedError: unknown;
     const forgetRefusedRuntime = () => {
+      if (nextRuntime !== previousRuntime) nextRuntime.dispose?.();
       this.runtime = previousRuntime;
       this.runtimeRoute = previousRuntimeRoute;
       this.runtimeOwnsNextLaunch = false;
@@ -501,6 +506,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       this.auth = coordinator;
     }
 
+    if (nextRuntime !== previousRuntime) previousRuntime.dispose?.();
     this.route = requested;
     return actionWithProxy(started, requested);
   }
@@ -658,6 +664,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     if (!stoppedSafely) {
       stoppedSafely = await this.terminateManagedPortOwner();
     }
+    runtime.dispose?.();
     if (this.runtime === runtime) {
       if (stoppedSafely) {
         this.resetStoppedRuntime(true);
@@ -671,6 +678,8 @@ export class ExternalChromeBackend implements BrowserBackend {
   }
 
   private resetStoppedRuntime(forceDirect = false): void {
+    this.linkHandoff?.dispose();
+    this.runtime.dispose?.();
     const replaceWithDirect =
       forceDirect || this.forceDirectOnReset || this.route?.mode === 'proxied';
     this.route = undefined;

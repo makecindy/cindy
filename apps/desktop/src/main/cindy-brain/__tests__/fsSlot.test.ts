@@ -1159,4 +1159,58 @@ describe('GhostFsSlot', () => {
     expect((denied as { message: string }).message).toContain('仅授权写入');
     expect(fs.existsSync(path.join(workdir, 'src', 'evil.ts'))).toBe(false);
   });
+
+  it('data:batched dirUsage quota scan accurately accounts for nested files and enforces byte quota', async () => {
+    const { slot } = makeHarness(dataRoot);
+    const ghostDir = path.join(dataRoot, GHOST_ID);
+    const subA = path.join(ghostDir, 'batch-a');
+    const subB = path.join(ghostDir, 'batch-b');
+    await fs.promises.mkdir(subA, { recursive: true });
+    await fs.promises.mkdir(subB, { recursive: true });
+    for (let i = 0; i < 40; i += 1) {
+      const targetDir = i % 2 === 0 ? subA : subB;
+      await fs.promises.writeFile(path.join(targetDir, `f-${i}.txt`), 'x'.repeat(100));
+    }
+
+    const ok = await slot.handleFsRequest(GHOST_ID, {
+      type: 'fs-request',
+      op: 'write',
+      root: 'data',
+      path: 'batch-a/extra.txt',
+      content: 'hello',
+    });
+    expect(ok).toMatchObject({ ok: true, op: 'write', path: 'batch-a/extra.txt', bytes: 5 });
+
+    const listed = await slot.handleFsRequest(GHOST_ID, {
+      type: 'fs-request',
+      op: 'list',
+      root: 'data',
+    });
+    expect(listed).toMatchObject({ ok: true, op: 'list' });
+    expect((listed as { entries: unknown[] }).entries).toHaveLength(41);
+
+    const origStat = fs.promises.stat.bind(fs.promises);
+    const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(async (targetPath, options) => {
+      const actual = await origStat(targetPath, options as never);
+      if (String(targetPath).includes('batch-')) {
+        return Object.assign(Object.create(Object.getPrototypeOf(actual)), actual, {
+          size: 8 * 1024 * 1024,
+        });
+      }
+      return actual;
+    });
+    try {
+      const overQuota = await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        op: 'write',
+        root: 'data',
+        path: 'overflow.txt',
+        content: 'overflow',
+      });
+      expect(overQuota).toMatchObject({ ok: false });
+      expect((overQuota as { message: string }).message).toContain('容量已达上限');
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
 });

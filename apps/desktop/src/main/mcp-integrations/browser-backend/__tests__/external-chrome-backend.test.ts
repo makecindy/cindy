@@ -1582,4 +1582,49 @@ describe('ExternalChromeBackend external link handoff', () => {
       vi.useRealTimers();
     }
   });
+
+  it('disposes the runtime and linkHandoff on stop and backend dispose without re-ensuring handoff on stop', async () => {
+    const initialDispose = vi.fn();
+    const proxiedDispose = vi.fn();
+    const initialRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: true,
+        action: req.action,
+        status: 200,
+        data: { running: req.action === 'start' },
+      })),
+      dispose: initialDispose,
+    };
+    const proxiedRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: true,
+        action: req.action,
+        status: 200,
+        data: { running: req.action === 'start' },
+      })),
+      dispose: proxiedDispose,
+    };
+    const handoff = { ensure: vi.fn(), dispose: vi.fn() };
+    const backend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      createRuntime: (route) => (route.mode === 'proxied' ? proxiedRuntime : initialRuntime),
+      createProxyAuth: () => ({ start: vi.fn(async () => {}), dispose: vi.fn(async () => {}) }),
+      isBrowserGone: vi.fn(async () => true),
+      createLinkHandoff: () => handoff,
+    });
+
+    expect(handoff.ensure).toHaveBeenCalledTimes(1);
+    const ensureCountBeforeStop = handoff.ensure.mock.calls.length;
+    await backend.call({ action: 'stop' });
+    expect(handoff.ensure).toHaveBeenCalledTimes(ensureCountBeforeStop);
+    expect(handoff.dispose).toHaveBeenCalledTimes(1);
+    expect(initialDispose).toHaveBeenCalledTimes(1);
+
+    const started = await backend.call({ action: 'start', proxyServer: 'http://proxy-a.test:8080' });
+    expect(started.ok).toBe(true);
+    expect(initialDispose).toHaveBeenCalledTimes(2);
+    const disposeCountBeforeBackendDispose = handoff.dispose.mock.calls.length;
+    await backend.dispose();
+    expect(proxiedDispose).toHaveBeenCalledTimes(1);
+    expect(handoff.dispose.mock.calls.length).toBeGreaterThan(disposeCountBeforeBackendDispose);
+  });
 });

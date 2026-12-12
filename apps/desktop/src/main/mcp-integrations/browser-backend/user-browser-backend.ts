@@ -546,17 +546,41 @@ export class UserBrowserBackend implements BrowserBackend {
     return clients;
   }
 
+  private endRecipeSessionsForTargets(targetIds: ReadonlySet<string>): void {
+    if (targetIds.size === 0) return;
+    this.recipeSessions.endMatching((scope) => {
+      try {
+        const parsed = JSON.parse(scope);
+        return Array.isArray(parsed) && typeof parsed[2] === 'string' && targetIds.has(parsed[2]);
+      } catch {
+        return false;
+      }
+    });
+  }
+
   private forgetRestartedBrowsers(clients: readonly BrowserExtensionClientInfo[]): void {
+    const forgottenTargets = new Set<string>();
     for (const client of clients) {
       if (!client.boot) continue;
       const known = this.clientBoots.get(client.id);
       this.clientBoots.set(client.id, client.boot);
       if (known === undefined || known === client.boot) continue;
-      for (const [targetId, record] of this.targets)
-        if (record.clientId === client.id) this.targets.delete(targetId);
-      for (const tabs of this.sessionTabs.values())
-        for (const [targetId, tab] of tabs) if (tab.clientId === client.id) tabs.delete(targetId);
+      for (const [targetId, record] of this.targets) {
+        if (record.clientId === client.id) {
+          this.targets.delete(targetId);
+          forgottenTargets.add(targetId);
+        }
+      }
+      for (const tabs of this.sessionTabs.values()) {
+        for (const [targetId, tab] of tabs) {
+          if (tab.clientId === client.id) {
+            tabs.delete(targetId);
+            forgottenTargets.add(targetId);
+          }
+        }
+      }
     }
+    this.endRecipeSessionsForTargets(forgottenTargets);
   }
 
   private parity(control: UserBrowserPageControl, clientId: string): boolean {
@@ -1531,6 +1555,7 @@ export class UserBrowserBackend implements BrowserBackend {
     switch (req.action) {
       case 'close':
         this.targets.delete(record.targetId);
+        this.endRecipeSessionsForTargets(new Set([record.targetId]));
         return actionOk(req.action, base);
       case 'focus':
         return actionOk(req.action, {

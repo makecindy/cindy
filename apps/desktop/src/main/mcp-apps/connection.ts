@@ -87,6 +87,14 @@ export class AppConnection {
   private client?: Client;
   private connecting?: Promise<Client>;
   private closed = false;
+  private toolsVersion = 0;
+  private cachedTools?: { client: Client; tools: readonly Tool[] };
+  private toolsInFlight?: {
+    client: Client;
+    promise: Promise<Tool[]>;
+    controller: AbortController;
+    waiters: Set<symbol>;
+  };
   private readonly listeners = new Set<(message: AppServerNotification) => void>();
   get isClosed(): boolean {
     return this.closed;
@@ -98,7 +106,23 @@ export class AppConnection {
       capabilities(): ClientCapabilities;
       request: NonNullable<Client['fallbackRequestHandler']>;
     },
+    private onClosed?: () => void,
   ) {}
+
+  private invalidateTools(abortInFlight?: Error): void {
+    this.toolsVersion += 1;
+    this.cachedTools = undefined;
+    const inFlight = this.toolsInFlight;
+    this.toolsInFlight = undefined;
+    if (abortInFlight && inFlight && !inFlight.controller.signal.aborted) {
+      inFlight.controller.abort(abortInFlight);
+    }
+  }
+
+  private canCacheTools(client: Client): boolean {
+    if (this.config.plugin) return true;
+    return client.getServerCapabilities?.()?.tools?.listChanged === true;
+  }
 
   async getClient(signal?: AbortSignal): Promise<Client> {
     this.config.plugin?.assertCurrent();
@@ -123,6 +147,7 @@ export class AppConnection {
         if (this.client !== client) return;
         this.client = undefined;
         this.connecting = undefined;
+        this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
       };
       client.onclose = retire;
       this.connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
@@ -136,6 +161,9 @@ export class AppConnection {
           TaskStatusNotificationSchema,
         ]) {
           client.setNotificationHandler(schema, (message) => {
+            if (schema === ToolListChangedNotificationSchema) {
+              this.invalidateTools();
+            }
             this.listeners.forEach((listener) => listener(message));
           });
         }
@@ -171,8 +199,7 @@ export class AppConnection {
     });
   }
 
-  async tools(signal?: AbortSignal): Promise<Tool[]> {
-    const client = await this.getClient(signal);
+  private async fetchTools(client: Client, signal: AbortSignal): Promise<Tool[]> {
     const tools: Tool[] = [];
     let cursor: string | undefined;
     const seen = new Set<string>();
@@ -187,9 +214,104 @@ export class AppConnection {
     return tools;
   }
 
+  async tools(signal?: AbortSignal): Promise<Tool[]> {
+    const client = await this.getClient(signal);
+    this.config.plugin?.assertCurrent();
+    signal?.throwIfAborted();
+    if (this.closed || (this.client !== undefined && this.client !== client)) {
+      throw new Error('MCP_APP_CONNECTION_CLOSED');
+    }
+    if (this.cachedTools && this.cachedTools.client === client) {
+      return this.cachedTools.tools.slice();
+    }
+    let flight = this.toolsInFlight;
+    if (!flight || flight.client !== client) {
+      const version = this.toolsVersion;
+      const controller = new AbortController();
+      const waiters = new Set<symbol>();
+      const promise = this.fetchTools(client, controller.signal)
+        .then((tools) => {
+          if (
+            !this.closed &&
+            (this.client === undefined || this.client === client) &&
+            this.toolsVersion === version &&
+            this.canCacheTools(client)
+          ) {
+            this.cachedTools = { client, tools };
+          }
+          return tools;
+        })
+        .finally(() => {
+          if (this.toolsInFlight?.promise === promise) {
+            this.toolsInFlight = undefined;
+          }
+        });
+      flight = { client, promise, controller, waiters };
+      this.toolsInFlight = flight;
+    }
+    const token = Symbol('tools-waiter');
+    const activeFlight = flight;
+    activeFlight.waiters.add(token);
+    const leaveWaiter = (abortUpstreamIfLast: boolean) => {
+      activeFlight.waiters.delete(token);
+      if (abortUpstreamIfLast && activeFlight.waiters.size === 0 && !activeFlight.controller.signal.aborted) {
+        if (this.toolsInFlight === activeFlight) {
+          this.toolsInFlight = undefined;
+        }
+        activeFlight.controller.abort(signal?.reason);
+      }
+    };
+    if (!signal) {
+      try {
+        const tools = await activeFlight.promise;
+        this.config.plugin?.assertCurrent();
+        return tools.slice();
+      } finally {
+        leaveWaiter(false);
+      }
+    }
+    return new Promise<Tool[]>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        leaveWaiter(true);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      activeFlight.promise.then(
+        (tools) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          leaveWaiter(false);
+          try {
+            this.config.plugin?.assertCurrent();
+            resolve(tools.slice());
+          } catch (error) {
+            reject(error);
+          }
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          leaveWaiter(false);
+          reject(error);
+        },
+      );
+      if (signal.aborted) onAbort();
+    });
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.listeners.clear();
+    this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
+    const onClosed = this.onClosed;
+    this.onClosed = undefined;
+    onClosed?.();
     await this.client?.close();
   }
 
@@ -227,6 +349,22 @@ export function sharedPluginConnection(config: AppServerConfig, owner: object): 
   if (!entries) pluginConnections.set(owner, entries = new Map());
   const key = JSON.stringify([config.id, config.plugin?.revision, config.plugin?.packageSha256, config.plugin?.directory]);
   let connection = entries.get(key);
-  if (!connection || connection.isClosed) entries.set(key, connection = new AppConnection(config));
+  if (!connection || connection.isClosed) {
+    const ownerEntries = entries;
+    const created = new AppConnection(config, undefined, () => {
+      if (ownerEntries.get(key) === created) {
+        ownerEntries.delete(key);
+        if (ownerEntries.size === 0 && pluginConnections.get(owner) === ownerEntries) {
+          pluginConnections.delete(owner);
+        }
+      }
+    });
+    ownerEntries.set(key, created);
+    connection = created;
+  }
   return connection;
+}
+
+export function sharedPluginConnectionCount(owner: object): number {
+  return pluginConnections.get(owner)?.size ?? 0;
 }

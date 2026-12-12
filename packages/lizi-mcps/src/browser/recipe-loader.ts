@@ -163,7 +163,11 @@ export function mergeSiteGuides(
   return out;
 }
 
-export function loadRecipes(): Map<string, Recipe> {
+let cachedBuiltinRecipes: ReadonlyMap<string, Recipe> | null = null;
+let cachedBuiltinSiteGuides: ReadonlyMap<string, SiteGuide> | null = null;
+
+function resolveBuiltinRecipes(): ReadonlyMap<string, Recipe> {
+  if (cachedBuiltinRecipes) return cachedBuiltinRecipes;
   const mods = import.meta.glob(['./recipes/*/recipe.json', './cindy-recipes/*/*.recipe.json'], {
     query: '?raw',
     import: 'default',
@@ -181,18 +185,25 @@ export function loadRecipes(): Map<string, Recipe> {
       }])),
     });
   }
+  cachedBuiltinRecipes = recipes;
   return recipes;
 }
 
+export function loadRecipes(): Map<string, Recipe> {
+  return new Map(resolveBuiltinRecipes());
+}
+
 export function loadSiteGuides(): Map<string, SiteGuide> {
+  if (cachedBuiltinSiteGuides) return new Map(cachedBuiltinSiteGuides);
   const mods = import.meta.glob(['./recipes/*/siteguide.json', './cindy-recipes/*/siteguide.json'], {
     query: '?raw',
     import: 'default',
     eager: true,
   }) as Record<string, string>;
   const guides = parseSiteGuides(mods);
+  const recipes = resolveBuiltinRecipes();
   const siteKeys = new Map<string, string>();
-  for (const recipe of loadRecipes().values()) {
+  for (const recipe of recipes.values()) {
     if (recipe.id.startsWith('opencli:') || !recipe.adapter) continue;
     const host = recipe.match?.find(host => guides.has(host));
     if (host) siteKeys.set(recipe.adapter.split('/')[0], host);
@@ -209,7 +220,7 @@ export function loadSiteGuides(): Map<string, SiteGuide> {
     guide.aliases = [...new Set([...aliases, entry.site, ...(entry.domain ? [entry.domain] : [])])];
     guides.set(site, guide);
   }
-  for (const recipe of loadRecipes().values()) {
+  for (const recipe of recipes.values()) {
     if (recipe.adapter) continue;
     for (const host of recipe.match ?? []) {
       const guide = guides.get(host) ?? { site: host, recipes: [] };
@@ -217,5 +228,6 @@ export function loadSiteGuides(): Map<string, SiteGuide> {
       guides.set(host, guide);
     }
   }
-  return guides;
+  cachedBuiltinSiteGuides = guides;
+  return new Map(guides);
 }

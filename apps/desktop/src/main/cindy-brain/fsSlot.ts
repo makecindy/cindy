@@ -162,10 +162,13 @@ function decodeContent(
   return { bytes };
 }
 
+const DIR_USAGE_STAT_CONCURRENCY = 16;
+
 async function dirUsage(root: string): Promise<{ files: number; bytes: number; tripped: boolean }> {
   let files = 0;
   let bytes = 0;
   const stack = [root];
+  const filePaths: string[] = [];
   const FUSE = GHOST_FS_DATA_MAX_FILES * 4;
   let visited = 0;
   while (stack.length > 0) {
@@ -182,12 +185,16 @@ async function dirUsage(root: string): Promise<{ files: number; bytes: number; t
       if (entry.isDirectory()) stack.push(full);
       else if (entry.isFile()) {
         files += 1;
-        try {
-          bytes += (await fs.promises.stat(full)).size;
-        } catch {
-        }
+        filePaths.push(full);
       }
     }
+  }
+  for (let index = 0; index < filePaths.length; index += DIR_USAGE_STAT_CONCURRENCY) {
+    const batch = filePaths.slice(index, index + DIR_USAGE_STAT_CONCURRENCY);
+    const sizes = await Promise.all(
+      batch.map((filePath) => fs.promises.stat(filePath).then((st) => st.size).catch(() => 0)),
+    );
+    for (const size of sizes) bytes += size;
   }
   return { files, bytes, tripped: false };
 }

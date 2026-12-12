@@ -191,7 +191,21 @@ export class RecipeBrowserSessions {
     session.capture?.entries.clear();
     session.transport.dispose();
   }
+  get size(): number {
+    return this.sessions.size;
+  }
+
+  endMatching(predicate: (scope: string) => boolean): number {
+    let ended = 0;
+    for (const [id, session] of [...this.sessions]) {
+      if (!predicate(session.scope)) continue;
+      this.end(id);
+      ended += 1;
+    }
+    return ended;
+  }
+
   dispose(): void {
-    for (const id of this.sessions.keys()) this.end(id);
+    for (const id of [...this.sessions.keys()]) this.end(id);
   }
 }

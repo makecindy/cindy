@@ -696,6 +696,14 @@ export class RsbWebviewBackend implements BrowserBackend {
     );
     if (!result.ok) return actionFailed(req.action, result.error);
     this.automation.forgetTab(tabId);
+    this.recipeSessions.endMatching((scope) => {
+      try {
+        const parsed = JSON.parse(scope);
+        return Array.isArray(parsed) && parsed[0] === sessionId && parsed[2] === tabId;
+      } catch {
+        return false;
+      }
+    });
     return actionOk(req.action, { tabId });
   }
 

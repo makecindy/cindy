@@ -1740,4 +1740,52 @@ describe('automatic browser startup', () => {
       expect('taskId' in (match?.[1] ?? {})).toBe(false);
     }
   });
+
+  it('reclaims active recipe sessions when a tab is closed or the browser boot changes', async () => {
+    const fake = fakeControl({
+      version: '0.4.68',
+      tabs: {
+        'client-aaaaaaaa': [
+          { id: 7, url: 'https://example.test/a', title: 'A', active: true },
+          { id: 8, url: 'https://example.test/b', title: 'B', active: false },
+        ],
+      },
+    });
+    let currentBoot = 'boot-1';
+    const origConnected = fake.control.bridge.connectedClients.bind(fake.control.bridge);
+    fake.control.bridge.connectedClients = () =>
+      origConnected().map((c) => ({ ...c, boot: currentBoot }));
+    fake.responses.set('cdp', () => ({ ok: true }));
+    fake.responses.set('close', () => ({ ok: true }));
+
+    const b = backend(fake.control);
+    const internals = b as unknown as {
+      recipePumps: Map<string, unknown>;
+    };
+    try {
+      await call(b, { action: 'tabs' });
+      const b1 = await call(b, {
+        action: 'recipeCommand',
+        targetId: 't1',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      const b2 = await call(b, {
+        action: 'recipeCommand',
+        targetId: 't2',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      expect(b1.ok && b2.ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(2);
+
+      expect((await call(b, { action: 'close', targetId: 't1' })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(1);
+      expect(fake.jobs.some(([action, payload]) => action === 'cdp' && payload.op === 'end')).toBe(true);
+
+      currentBoot = 'boot-2';
+      expect((await call(b, { action: 'tabs' })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(0);
+    } finally {
+      await b.dispose();
+    }
+  });
 });

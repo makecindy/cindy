@@ -231,4 +231,39 @@ describe('RsbWebviewNetwork', () => {
       vi.useRealTimers();
     }
   });
+
+  it('bounds inFlight and responses maps to MAX_REQUESTS under high volume of unfinished requests and orphan responses', async () => {
+    const harness = networkHarness();
+    const network = new RsbWebviewNetwork({ warn: vi.fn() });
+    await network.observe(harness.wc);
+
+    for (let i = 0; i < 1500; i += 1) {
+      harness.emit('message', 'Network.requestWillBeSent', {
+        requestId: `unfinished-${i}`,
+        type: 'XHR',
+        request: { method: 'GET', url: `https://example.test/stream/${i}` },
+      });
+    }
+    for (let i = 0; i < 1000; i += 1) {
+      harness.emit('message', 'Network.responseReceived', {
+        requestId: `orphan-${i}`,
+        response: { url: `https://example.test/orphan/${i}`, status: 200 },
+      });
+    }
+
+    const states = (network as unknown as {
+      states: Map<unknown, { requests: unknown[]; byRequestId: Map<string, unknown>; inFlight: Set<string>; responses: Map<string, unknown> }>;
+    }).states;
+    const state = states.get(harness.wc);
+    expect(state).toBeDefined();
+    expect(state!.requests).toHaveLength(500);
+    expect(state!.byRequestId.size).toBe(500);
+    expect(state!.inFlight.size).toBe(500);
+    expect(state!.inFlight.has('unfinished-0')).toBe(false);
+    expect(state!.inFlight.has('unfinished-1499')).toBe(true);
+    expect(state!.responses.size).toBe(500);
+    expect(state!.responses.has('orphan-0')).toBe(false);
+    expect(state!.responses.has('orphan-999')).toBe(true);
+    network.dispose();
+  });
 });

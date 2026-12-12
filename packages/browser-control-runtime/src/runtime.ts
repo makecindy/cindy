@@ -228,6 +228,22 @@ export interface CreateBrowserControlRuntimeOptions {
   logSink?: LogSink;
 }
 
+function parseRecipeScope(scope: string): [string, string] | null {
+  try {
+    const parsed = JSON.parse(scope);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === 'string' &&
+      typeof parsed[1] === 'string'
+    ) {
+      return [parsed[0], parsed[1]];
+    }
+  } catch {
+  }
+  return null;
+}
+
 export function createBrowserControlRuntime(
   options: CreateBrowserControlRuntimeOptions = {},
 ): BrowserControlRuntime {
@@ -236,6 +252,9 @@ export function createBrowserControlRuntime(
   const recipeSessions = new RecipeBrowserSessions();
 
   return {
+    dispose(): void {
+      recipeSessions.dispose();
+    },
     async call(
       request: BrowserControlRequest,
       options?: BrowserControlCallOptions,
@@ -290,6 +309,28 @@ export function createBrowserControlRuntime(
         });
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
+        if (ok && request.action === 'stop') {
+          if (request.profile) {
+            const stoppedProfile = request.profile;
+            recipeSessions.endMatching((scope) => {
+              const parsed = parseRecipeScope(scope);
+              return parsed !== null && (parsed[0] === '' || parsed[0] === stoppedProfile);
+            });
+          } else {
+            recipeSessions.dispose();
+          }
+        }
+        if (ok && request.action === 'close' && request.targetId) {
+          const closedProfile = request.profile ?? '';
+          const closedTargetId = request.targetId;
+          recipeSessions.endMatching((scope) => {
+            const parsed = parseRecipeScope(scope);
+            if (!parsed) return false;
+            const [sessionProfile, sessionTargetId] = parsed;
+            if (closedProfile && sessionProfile && sessionProfile !== closedProfile) return false;
+            return sessionTargetId === closedTargetId || sessionTargetId.startsWith(closedTargetId);
+          });
+        }
         let body = res.body;
         if (ok && request.action === 'act' && request.request?.kind === 'scroll'
           && body && typeof body === 'object' && 'result' in body) {

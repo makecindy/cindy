@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { AppConnection } from '../connection.js';
+import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  AppConnection,
+  sharedPluginConnection,
+  sharedPluginConnectionCount,
+  type AppServerConfig,
+} from '../connection.js';
 
 afterEach(() => vi.restoreAllMocks());
 const config = { id: 'example', url: 'https://mcp.example.invalid', transport: 'http' as const };
@@ -102,5 +108,144 @@ describe.each(['http', 'sse'] as const)('MCP App %s discovery cancellation', (tr
       await Promise.allSettled([pending, peer]);
       await connection.close();
     }
+  });
+});
+
+describe('MCP App tool list caching, coalescing and plugin connection reclamation', () => {
+  it('caches tools for listChanged servers and invalidates before listeners and on disconnect', async () => {
+    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'getServerCapabilities').mockReturnValue({ tools: { listChanged: true } });
+    const handlers = new Map<unknown, (message: unknown) => void>();
+    vi.spyOn(Client.prototype, 'setNotificationHandler').mockImplementation(function (this: Client, schema, handler) {
+      handlers.set(schema, handler as (message: unknown) => void);
+    });
+    const listTools = vi.spyOn(Client.prototype, 'listTools')
+      .mockResolvedValueOnce({ tools: [{ name: 'v1', inputSchema: { type: 'object' } }] })
+      .mockResolvedValueOnce({ tools: [{ name: 'v2', inputSchema: { type: 'object' } }] })
+      .mockResolvedValueOnce({ tools: [{ name: 'v3', inputSchema: { type: 'object' } }] });
+
+    const connection = new AppConnection(config);
+    try {
+      const first = await connection.tools();
+      expect(first.map((t) => t.name)).toEqual(['v1']);
+      first.push({ name: 'mutated', inputSchema: { type: 'object' } });
+      const cached = await connection.tools();
+      expect(cached.map((t) => t.name)).toEqual(['v1']);
+      expect(listTools).toHaveBeenCalledTimes(1);
+
+      let refreshedFromListener: Promise<string[]> | undefined;
+      connection.listen((message) => {
+        if (message.method === 'notifications/tools/list_changed') {
+          refreshedFromListener = connection.tools().then((items) => items.map((t) => t.name));
+        }
+      });
+      handlers.get(ToolListChangedNotificationSchema)?.({ method: 'notifications/tools/list_changed' });
+      expect(await refreshedFromListener).toEqual(['v2']);
+      expect(listTools).toHaveBeenCalledTimes(2);
+
+      const client = await connection.getClient();
+      client.onclose?.();
+      expect((await connection.tools()).map((t) => t.name)).toEqual(['v3']);
+      expect(listTools).toHaveBeenCalledTimes(3);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('coalesces concurrent tools() without cross-call caching on non-listChanged servers and only aborts upstream when the last waiter aborts', async () => {
+    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'getServerCapabilities').mockReturnValue({});
+    let resolveFirst!: (value: { tools: Array<{ name: string; inputSchema: { type: 'object' } }> }) => void;
+    let firstSignal: AbortSignal | undefined;
+    let secondSignal: AbortSignal | undefined;
+    const listTools = vi.spyOn(Client.prototype, 'listTools')
+      .mockImplementationOnce((_params, options) => {
+        firstSignal = options?.signal;
+        return new Promise((resolve) => { resolveFirst = resolve; });
+      })
+      .mockResolvedValueOnce({ tools: [{ name: 'fresh', inputSchema: { type: 'object' } }] })
+      .mockImplementationOnce((_params, options) => {
+        secondSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+        });
+      });
+
+    const connection = new AppConnection(config);
+    try {
+      const c1 = new AbortController();
+      const c2 = new AbortController();
+      const reason1 = new Error('waiter-1-cancelled');
+      const p1 = connection.tools(c1.signal);
+      const p2 = connection.tools(c2.signal);
+      await vi.waitFor(() => expect(listTools).toHaveBeenCalledTimes(1));
+
+      c1.abort(reason1);
+      await expect(p1).rejects.toBe(reason1);
+      expect(firstSignal?.aborted).toBe(false);
+
+      resolveFirst({ tools: [{ name: 'shared', inputSchema: { type: 'object' } }] });
+      expect((await p2).map((t) => t.name)).toEqual(['shared']);
+
+      expect((await connection.tools()).map((t) => t.name)).toEqual(['fresh']);
+      expect(listTools).toHaveBeenCalledTimes(2);
+
+      const sole = new AbortController();
+      const soleReason = new Error('sole-waiter-cancelled');
+      const p3 = connection.tools(sole.signal);
+      await vi.waitFor(() => expect(listTools).toHaveBeenCalledTimes(3));
+      sole.abort(soleReason);
+      await expect(p3).rejects.toBe(soleReason);
+      expect(secondSignal?.aborted).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('caches immutable plugin tools while enforcing assertCurrent and evicts closed sharedPluginConnection', async () => {
+    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
+    const listTools = vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+      tools: [{ name: 'plugin_tool', inputSchema: { type: 'object' } }],
+    });
+    const owner = {};
+    let current = true;
+    const assertCurrent = vi.fn(() => {
+      if (!current) throw new Error('MCP_APP_SERVER_CHANGED');
+    });
+    const pluginConfig: AppServerConfig = {
+      id: 'plugin-cache-test',
+      url: '',
+      transport: 'in-process',
+      plugin: {
+        instance: 'demo',
+        revision: 'r1',
+        packageSha256: 'sha',
+        directory: '/tmp/demo',
+        title: 'Demo',
+        trust: 'approved',
+        assetPage: () => undefined,
+        browserFeatures: () => undefined,
+        domains: [],
+        assertCurrent,
+        createTransport: () => ({ start: async () => {}, send: async () => {}, close: async () => {} }),
+      },
+    };
+
+    const conn = sharedPluginConnection(pluginConfig, owner);
+    expect(sharedPluginConnectionCount(owner)).toBe(1);
+    expect((await conn.tools()).map((t) => t.name)).toEqual(['plugin_tool']);
+    expect((await conn.tools()).map((t) => t.name)).toEqual(['plugin_tool']);
+    expect(listTools).toHaveBeenCalledTimes(1);
+    const checksBeforeRevoke = assertCurrent.mock.calls.length;
+
+    current = false;
+    await expect(conn.tools()).rejects.toThrow('MCP_APP_SERVER_CHANGED');
+    expect(assertCurrent.mock.calls.length).toBeGreaterThan(checksBeforeRevoke);
+
+    await conn.close();
+    expect(sharedPluginConnectionCount(owner)).toBe(0);
   });
 });
