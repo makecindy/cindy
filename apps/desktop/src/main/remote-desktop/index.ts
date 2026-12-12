@@ -187,6 +187,11 @@ const permissions = new RemoteDesktopPermissionsService({
     return access.status;
   },
   request: async (permission, isCurrent, signal) => {
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+      const access = await service.desktopPermissions().catch(() => null);
+      if (!isCurrent() || signal.aborted || !access || !access.capture || !access.control) return false;
+    }
     if (permission === 'accessibility') return requestDesktopInputPermission(isCurrent, signal, 'postEvents');
     await enumerateDesktopSources(
       () =>
@@ -2114,6 +2119,8 @@ export function registerRemoteDesktopIpc(
           screenRecording: access.capture ? 'granted' : 'missing',
           accessibility: access.control ? 'granted' : 'missing',
           appBundlePath: path.join(app.getPath('userData'), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
+          permissionAppName: 'Cindy Remote Daemon',
+          separateWindowRetries: permissions.separateWindowRetries,
         };
       }
     }

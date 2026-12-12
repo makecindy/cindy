@@ -87,6 +87,7 @@ export type DesktopHostReply =
 export type WindowsDesktopSupport = 'ready' | 'missing' | 'installRequired' | 'unavailable';
 export type LocalDesktopPermissions = RemoteDesktopPermissions & {
   appBundlePath?: string;
+  permissionAppName?: string;
   separateWindowRetries?: DesktopPermission[];
   accessibilityChosenAppsOnly?: true;
 };

@@ -46,6 +46,7 @@ const h = vi.hoisted(() => ({
   windows: [] as any[],
   deps: null as any,
   permissionDeps: null as any,
+  daemonBridge: vi.fn(),
   screenPermission: 'granted',
   lease: 'lease',
   background: false,
@@ -360,6 +361,9 @@ vi.mock('../awayGuardService', async (original) => {
       h.coverDesktopLockFailure(...args),
   };
 });
+vi.mock('../../remote-daemon-bridge/index.desktop.js', () => ({
+  getActiveRemoteDaemonBridge: h.daemonBridge,
+}));
 vi.mock('../permissions', () => ({
   RemoteDesktopPermissionsService: class {
     constructor(deps: any) {
@@ -619,6 +623,15 @@ it('joins resolution restoration through the shared asynchronous quit phase', as
   expect(cleanup.fn()).toBe(restoration);
   finish();
   await restoration;
+});
+
+it.each(['screenRecording', 'accessibility'])('opens system settings for missing service access even with main app access (%s)', async permission => {
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: false, control: false });
+  h.daemonBridge.mockReturnValueOnce({ isDesktopStandby: true, desktopPermissions });
+  h.screenPermission = 'granted';
+  h.source = Promise.resolve([]);
+  await expect(h.permissionDeps.request(permission, () => true, new AbortController().signal)).resolves.toBe(false);
+  expect(desktopPermissions).toHaveBeenCalledOnce();
 });
 
 it.each(['granted', 'denied'])(

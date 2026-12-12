@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RemoteDesktopPermissions } from '../RemoteDesktopPermissions';
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const t = vi.hoisted(() => vi.fn((key: string) => key));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -42,6 +43,18 @@ it('offers a separate system window only for the pane the host could not finish'
   fireEvent.click(await screen.findByRole('button', { name: /remoteDesktop.accessibility\s*remoteDesktop.openPermissionInNewWindow/ }));
   await act(async () => {});
   expect(openPermission).toHaveBeenCalledExactlyOnceWith('accessibility');
+});
+
+it('names the independent service in both permission instructions when the main app is already authorized', async () => {
+  const app = 'Cindy Remote Daemon';
+  Object.assign(window, { electronAPI: { platform: 'darwin', osRelease: '27.3.0', macPermissionAppName: 'Cindy', remoteDesktop: {
+    permissions: vi.fn().mockResolvedValue({ screenRecording: 'missing', accessibility: 'missing', permissionAppName: app }),
+  } } });
+  render(<RemoteDesktopPermissions />);
+  await screen.findByText('macControlPermission.reviewWholeMac');
+  expect(t).toHaveBeenCalledWith('remoteDesktop.permissionsIntro', { app });
+  expect(t).toHaveBeenCalledWith('remoteDesktop.screenRecordingHelp', { app });
+  expect(t).toHaveBeenCalledWith('macControlPermission.reviewWholeMac', { app });
 });
 
 it('reveals the exact local installation only when requested', async () => {
