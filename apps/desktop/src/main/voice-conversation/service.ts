@@ -65,6 +65,7 @@ export type VoiceCallSender = number | string;
 export type VoiceCallStartOptions = {
   skipLocalAudioGate?: boolean;
   locale?: string;
+  allowProviderShare?: boolean;
 };
 
 type Call = {
@@ -356,7 +357,7 @@ export class VoiceConversationService {
       if (this.call !== call || this.deps.owner() !== owner) throw new Error('call_ended');
     };
     try {
-      const allowProviderShare = typeof sender === 'number';
+      const allowProviderShare = typeof sender === 'number' || options?.allowProviderShare === true;
       await this.assertTarget(selection.botId, selection.sessionId, allowProviderShare);
       assertCurrent();
       call.dialogue = this.deps.createDialogue?.(
