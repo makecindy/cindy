@@ -35,7 +35,7 @@ test('Desktop and Host stage only the POSIX launcher at the shared resource path
   assert.match(forge, /base\.push\('resources\/posix-scope-launcher'\)/);
   assert.match(forge, /resources\/posix-scope-launcher', `\$\{platform\}-\$\{arch\}`, 'cindy-posix-scope-launcher'/);
   const hostScripts = JSON.parse(read('apps/host/package.json')).scripts;
-  assert.equal(hostScripts.prestart, 'node ../desktop/native/posix-scope-launcher/build.mjs');
+  assert.equal(hostScripts.prestart, 'node ../desktop/native/windows-process-job/build.mjs && node ../desktop/native/posix-scope-launcher/build.mjs');
   const host = read('apps/host/scripts/build.mjs');
   assert.match(host, /process\.platform === 'linux' \|\| process\.platform === 'darwin'[\s\S]*?native\/posix-scope-launcher\/build\.mjs/);
   assert.match(host, /'posix-scope-launcher', platformKey, 'cindy-posix-scope-launcher'/);
