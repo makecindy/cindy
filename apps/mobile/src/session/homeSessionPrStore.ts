@@ -139,11 +139,10 @@ function samePrStatus(a: PrStatusResult | null | undefined, b: PrStatusResult | 
 }
 
 function isStaleByObservedAt(prev: PrStatusResult | null | undefined, next: PrStatusResult): boolean {
-  if (prev?.ok !== true || next.ok !== true) return false;
-  if (prev.status === 'merged' && next.status !== 'merged') return true;
-  if (prev.status !== 'merged' && next.status === 'merged') return false;
   return (
-    typeof prev.observedAt === 'number'
+    prev?.ok === true
+    && next.ok === true
+    && typeof prev.observedAt === 'number'
     && typeof next.observedAt === 'number'
     && next.observedAt < prev.observedAt
   );
@@ -373,7 +372,7 @@ function isStaleAgainstTrackedEntries(
   prKey: string,
   status: PrStatusResult,
 ): boolean {
-  if (!status.ok) return false;
+  if (!status.ok || typeof status.observedAt !== 'number') return false;
   const latest = latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
   if (isStaleByObservedAt(latest?.status, status)) return true;
   for (const [entryKey, entry] of entries) {
@@ -397,14 +396,8 @@ export function applyHomeSessionPrStatus(
   if (!status.ok && status.reason !== 'not-found') return false;
   const prKey = prStatusKey(status);
   const fromPush = options?.source !== 'card';
-  if (!fromPush) {
-    const latest = latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
-    const isForwardMerge =
-      latest?.status.ok === true
-      && latest.status.status !== 'merged'
-      && status.ok
-      && status.status === 'merged';
-    if (latest?.fromPush && !isForwardMerge) return false;
+  if (!fromPush && latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey))?.fromPush) {
+    return false;
   }
   if (isStaleAgainstTrackedEntries(scope, deviceId, prKey, status)) return false;
   const changed = updateEntriesWithStatus(scope, deviceId, status, {

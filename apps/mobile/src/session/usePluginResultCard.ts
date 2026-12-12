@@ -81,11 +81,8 @@ function cardNeedsReloadForPrStatus(
         }
         const current = parsePushedPrStatusResult(record.status);
         if (!current) return true;
-        const incomingIsForwardMerge =
-          incoming.ok && incoming.status === 'merged' && current.ok && current.status !== 'merged';
         if (
           !options?.ignoreObservedAt
-          && !incomingIsForwardMerge
           && current.ok
           && incoming.ok
           && typeof current.observedAt === 'number'
@@ -465,7 +462,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       ? subscribeDevicePrStatusChanges(String(accountGeneration), deviceId, (nextStatus) => {
           if (disposed) return;
           activeInFlightPushes?.set(prStatusKey(nextStatus), nextStatus);
-          if (!cardNeedsReloadForPrStatus(currentBlocks, nextStatus)) return;
+          if (!cardNeedsReloadForPrStatus(currentBlocks, nextStatus, { ignoreObservedAt: true })) return;
           scheduleReloadForPrStatuses([nextStatus]);
         })
       : () => undefined;

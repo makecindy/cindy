@@ -461,7 +461,34 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
     ]);
     const rowsAfterCardMerge = readHomeSessionPr(stripKey);
     const byNumAfterCardMerge = new Map([rowsAfterCardMerge!, ...(rowsAfterCardMerge?.additional ?? [])].map((row) => [row.ref.prNumber, row.status]));
-    expect(byNumAfterCardMerge.get(137)).toEqual(merged137);
+    expect(byNumAfterCardMerge.get(137)).toEqual(reopened137);
+
+    const ref138 = makeRef(138, 30);
+    const staleMerged138 = makeStatus(138, 'merged', { observedAt: 1000 });
+    const newerOpen138 = makeStatus(138, 'open', { observedAt: 2000 });
+    const stripKey138 = `${homeSessionPrCacheKey('1', 'mac', 's-card-recover')}:strip`;
+    refreshHomeSessionPr(
+      stripKey138,
+      () => Promise.resolve({ ref: ref138, status: staleMerged138, additional: [] }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    await flush();
+    expect(readHomeSessionPr(stripKey138)?.status).toEqual(staleMerged138);
+
+    applyHomeSessionPrStatus('1', 'mac', newerOpen138);
+    expect(readHomeSessionPr(stripKey138)?.status).toEqual(newerOpen138);
+
+    syncPluginCardPrStatuses('1', 'mac', 's-card-recover', [
+      {
+        id: 'actions',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          prStatus: [{ key: 'makecindy/cindy#138', status: makeStatus(138, 'merged', { observedAt: 1500 }) }],
+        },
+      },
+    ]);
+    expect(readHomeSessionPr(stripKey138)?.status).toEqual(newerOpen138);
   });
 
   it('deduplicates card invalidation per PR so sibling untracked cards do not alternate loops', async () => {
