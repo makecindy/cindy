@@ -647,6 +647,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       (retiredRemoteText || !attachmentEvent || localText.richKey !== JSON.stringify(update.text))
     ) {
       persistRemoteSnapshot(key, localKey, remoteDeviceId, record.sessionKey, update.text, record.updatedAt);
+      retireRemoteLegacyDraft(key, localKey, remoteDeviceId);
     }
   }
 
@@ -948,6 +949,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         adapter.applySyncedState(localKey, { op: 'setText', text: localText.text, targetDeviceId: deviceId });
       }
       persistRemoteSnapshot(key, localKey, deviceId, sessionKey);
+      retireRemoteLegacyDraft(key, localKey, deviceId);
       return;
     }
     lastRevisionByKey.set(revKey, response.revision);
@@ -994,6 +996,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     rememberSyncedText(revKey, revision, text.plain, text.richKey);
     if (retireConfirmedRemoteText(key, text)) {
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey);
+      retireRemoteLegacyDraft(key, localKey, target.deviceId);
     }
   }
 
@@ -1403,6 +1406,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         sessionKey: target.sessionKey,
       });
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, textDoc, edit.updatedAt);
+      if (plain.trim().length === 0) retireRemoteLegacyDraft(key, localKey, target.deviceId);
     } else {
       if (unchangedRetained && retained?.richKey === richKey) return;
       if (inFlightTextByKey.has(key)) {
@@ -1461,8 +1465,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
       if (!res) return;
       if (target.kind === 'remote') {
+        if (res.draft && res.draft.sessionKey !== target.sessionKey) return;
         inFlightTextByKey.delete(key);
         applyRemoteTextResponse(localKey, target, edit, res);
+        if (res.applied) retireRemoteLegacyDraft(key, localKey, target.deviceId);
         return;
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
