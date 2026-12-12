@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { BackgroundJobExitEvent } from '../../controller/backgroundJobWakeup';
 import { runOnce, ShellSession } from '../shell';
 
 let root: string;
@@ -29,15 +30,22 @@ describe('shell 输出截断处的 UTF-8 字符边界', () => {
   });
 
   it('readBackground 分页读取不把多字节字符切在页边界', async () => {
-    const session = new ShellSession({ workingDir: root, isAllowedCwd: () => true, tempDir: path.join(root, 'bg') });
-    const count = 1398103;
-    const started = await session.startBackground(emitCJK(0), root);
-    expect(started.isError).toBeFalsy();
-    const id = /bash_[0-9a-f]{8}/.exec(started.text)![0]!;
-    fs.writeFileSync(session.findBackgroundTaskOutputFile(id)!, Buffer.from('中'.repeat(count), 'utf8'));
+    const exited = Promise.withResolvers<BackgroundJobExitEvent>();
+    const session = new ShellSession({
+      workingDir: root,
+      isAllowedCwd: () => true,
+      tempDir: path.join(root, 'bg'),
+      onBackgroundJobExit: exited.resolve,
+    });
     try {
+      const count = Math.floor(4 * 1024 * 1024 / 3) + 2;
+      const started = await session.startBackground(emitCJK(count), root);
+      expect(started.isError).toBeFalsy();
+      const id = /bash_[0-9a-f]{8}/.exec(started.text)![0]!;
+      await expect(exited.promise).resolves.toMatchObject({ id, exitCode: 0, errored: false });
       const first = await session.readBackground(id);
       const second = await session.readBackground(id);
+      expect(first.text).toContain('<status>completed</status>');
       expect(first.text).not.toContain('\uFFFD');
       expect(second.text).toMatch(/<output>\n中中\n<\/output>/);
     } finally {

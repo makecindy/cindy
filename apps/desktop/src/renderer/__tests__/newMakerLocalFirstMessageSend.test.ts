@@ -126,9 +126,13 @@ describe('NewMakerDraftRoute local first-message send', () => {
     const classificationSource = source.slice(classification, optimisticBranch);
     expect(classificationSource).toContain('.test(message)');
     expect(classificationSource).toContain("capabilityAgentKind === 'pi' && !!leadingSlashInvocation(message)");
-    expect(sessionViewSource).toContain('const pendingConsumedRef = useRef(false);');
-    expect(sessionViewSource).toContain('if (pendingConsumedRef.current) return;');
-    expect(sessionViewSource).toContain('const pending = consumePending(sessionId);');
+    const guard = sessionViewSource.indexOf('const pendingConsumedRef = useSessionConsumedGuard(sessionId);');
+    const check = sessionViewSource.indexOf('if (pendingConsumedRef.current) return;');
+    const consume = sessionViewSource.indexOf('const pending = consumePending(sessionId);');
+    expect(guard).toBeGreaterThan(-1);
+    expect(check).toBeGreaterThan(guard);
+    expect(consume).toBeGreaterThan(check);
+    expect(sessionViewSource.indexOf('pendingConsumedRef.current = true;', consume)).toBeGreaterThan(consume);
     expect(sessionViewSource).toContain('maybeDispatchDesktopSlashCommand');
     expect(sessionViewSource).toContain('leadingSlashInvocation(message)');
   });
