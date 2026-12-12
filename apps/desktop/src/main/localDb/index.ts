@@ -18,7 +18,7 @@ import {
   pruneMigrationBackupsToBudget,
   runMigrations,
 } from './migrate';
-import { tryRestoreWithFallback, backupDb, restrictLegacyBackupPermissions } from './backup';
+import { recoverInterruptedRestore, tryRestoreWithFallback, backupDb, restrictLegacyBackupPermissions } from './backup';
 import { detectSchemaDrift } from './schemaDriftDetector';
 import { repairSchemaDriftWithBackup } from './schemaDriftRepair';
 import { reconcileKnownEquivalentMigrationHashes } from './schemaDriftCompatibility';
@@ -194,6 +194,16 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
       exists: fs.existsSync(filePath),
     }),
   );
+
+  try {
+    recoverInterruptedRestore(filePath, startupLease.kind === 'writer');
+  } catch (error) {
+    releaseSchemaLeasesAfterFailure();
+    const message = localDbText('localDbFatal.initFailed.description');
+    log.error('[localDb] interrupted restore blocked startup', error);
+    showFatalDialog(localDbText('localDbFatal.initFailed.title'), message, 'DB_INIT_FAILED');
+    return { ready: false, error: { code: 'DB_INIT_FAILED', message } };
+  }
 
   try {
     await recoverDesktopWorkspaceMoves(ownerScopedPath(userDataPath(), userId), filePath, startupLease.kind === 'writer');
@@ -390,7 +400,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     }
   } catch (err) {
     if (runtimeCorruptFiles.has(filePath)) {
-      closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
+      closeQuarantinedDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
       throw runtimeCorruptFiles.get(filePath);
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -461,7 +471,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   const corruption = runOptimize(0x10002);
   if (corruption) {
     markRuntimeDbCorrupt(userId, corruption);
-    closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
+    closeQuarantinedDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
     throw corruption;
   }
   startOptimizeSchedule();
@@ -565,6 +575,14 @@ export function closeDb(options: CloseDbOptions = {}): void {
     schemaMigrationReaderLeaseLifecycle.closeConnection(false);
   }
   resetSqliteVecState();
+}
+
+function closeQuarantinedDb(options: CloseDbOptions): void {
+  try {
+    closeDb(options);
+  } catch (closeError) {
+    log.error('localDb quarantined close failed', closeError);
+  }
 }
 
 async function handleSchemaDrift(filePath: string): Promise<void> {

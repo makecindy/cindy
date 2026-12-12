@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
 
 import {
   cleanupFailedBackupArtifacts,
+  recoverInterruptedRestore,
   estimateDbSizeBytes,
   getFreeDiskBytes,
   isoBackupTotalBudgetBytes,
@@ -136,6 +138,83 @@ describe('tryRestoreWithFallback', () => {
 
     expect(tryRestoreWithFallback(dbFilePath)).toBeNull();
     expect(fs.existsSync(dbFilePath)).toBe(false);
+  });
+
+  it.each(['invalid', 'empty', 'rename'])('恢复失败时保留原库和配套日志 (%s)', (failure) => {
+    const backup = `${dbFilePath}.bak.clean`;
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      fs.writeFileSync(dbFilePath + suffix, 'original' + suffix);
+    }
+    if (failure === 'rename') {
+      const snapshot = new Database(backup);
+      snapshot.exec('CREATE TABLE t(id INTEGER PRIMARY KEY)');
+      snapshot.close();
+    } else {
+      fs.writeFileSync(backup, failure === 'invalid' ? 'invalid snapshot' : '');
+    }
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (target === dbFilePath) throw new Error('destination locked');
+      rename(source, target);
+    });
+    try {
+      expect(tryRestoreWithFallback(dbFilePath)).toBeNull();
+      if (failure === 'rename') expect(spy).toHaveBeenCalledWith(expect.any(String), dbFilePath);
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        expect(fs.readFileSync(dbFilePath + suffix, 'utf8')).toBe('original' + suffix);
+      }
+      expect(fs.readdirSync(tmpDir).some((file) => file.includes('.restore-pending'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('重启时按主库是否已替换处理暂存日志 (committed=%s)', (committed) => {
+    const staging = `${dbFilePath}.restore-pending`;
+    fs.mkdirSync(staging);
+    const db = new Database(dbFilePath);
+    db.pragma('journal_mode = WAL');
+    db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY)');
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    const candidate = path.join(staging, 'candidate.db');
+    fs.copyFileSync(dbFilePath, candidate);
+    db.exec('INSERT INTO t VALUES (1)');
+    fs.copyFileSync(dbFilePath + '-wal', path.join(staging, 'previous-wal'));
+    db.close();
+    fs.copyFileSync(candidate, dbFilePath);
+    if (committed) fs.renameSync(candidate, dbFilePath);
+    expect(() => recoverInterruptedRestore(dbFilePath, false)).toThrow('exclusive');
+    expect(fs.existsSync(path.join(staging, 'previous-wal'))).toBe(true);
+    recoverInterruptedRestore(dbFilePath, true);
+    recoverInterruptedRestore(dbFilePath, true);
+    expect(fs.existsSync(staging)).toBe(false);
+    const restored = new Database(dbFilePath);
+    try {
+      expect(restored.prepare('SELECT count(*) AS n FROM t').get()).toEqual({ n: committed ? 0 : 1 });
+    } finally {
+      restored.close();
+    }
+  });
+
+  it('恢复前清掉旧库遗留的 -wal/-shm，残留 WAL 帧不会叠加到备份上', () => {
+    const old = new Database(dbFilePath);
+    old.pragma('journal_mode = WAL');
+    old.exec('CREATE TABLE t(id INTEGER PRIMARY KEY)');
+    old.pragma('wal_checkpoint(TRUNCATE)');
+    fs.copyFileSync(dbFilePath, `${dbFilePath}.bak.clean`);
+    old.exec('INSERT INTO t VALUES (1)');
+    const staleWal = fs.readFileSync(`${dbFilePath}-wal`);
+    old.close();
+    fs.writeFileSync(`${dbFilePath}-wal`, staleWal);
+
+    expect(tryRestoreWithFallback(dbFilePath)).toMatchObject({ source: 'clean' });
+
+    const restored = new Database(dbFilePath);
+    try {
+      expect(restored.prepare('SELECT count(*) AS n FROM t').get()).toEqual({ n: 0 });
+    } finally {
+      restored.close();
+    }
   });
 });
 
