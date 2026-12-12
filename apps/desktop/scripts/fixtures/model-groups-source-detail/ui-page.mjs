@@ -170,7 +170,7 @@ export default {
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'hidden' });
       assert.equal(await dialog.isVisible(), true);
-      assert.equal(await select.evaluate(node => node === document.activeElement), true);
+      await select.and(page.locator(':focus')).waitFor();
       await openMenu();
       await options.nth(1).click();
       await dialog.getByText(await ui.t('settings.providers.tasksInUse.modelFilterTotal', { shown: '2', total: '4' }), { exact: true }).waitFor();

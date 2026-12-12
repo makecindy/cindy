@@ -10,7 +10,7 @@ vi.mock('@/contexts/dataOwnerGeneration', async (original) => ({ ...await origin
 vi.mock('react-i18next', async (original) => ({ ...(await original<typeof import('react-i18next')>()), useTranslation: () => ({ t: (key: string, args?: { from?: string; count?: number }) => args ? key + ' ' + (args.from ?? args.count) : key }) }));
 vi.mock('@/components/chat/GhostCardForm', () => ({ GhostCardForm: ({ fields, readOnly }: { fields: GhostCardFormField[]; readOnly?: boolean }) => <div data-testid="body" data-readonly={readOnly}>{fields.find(f => f.name === 'body')?.value}</div> }));
 vi.mock('@/components/chat/GhostToolCard', () => ({ MailCardEditor: ({ html, callId }: { html: string; callId: string }) => <div data-testid="editor" data-call-id={callId}>{readMailCard(html)?.fields.find(f => f.name === 'body')?.value}</div> }));
-import { MailPreviewBody } from './index';
+import { MailPreviewBody } from './MailPreviewTabBody';
 import { MailCardBody } from './MailCardBody';
 import { renderMailCard } from '../../../../../main/cindy-brain/mailCards';
 import { readMailCard } from '@cindy/maker-shared/ghost-card-form';

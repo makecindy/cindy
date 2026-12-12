@@ -114,7 +114,7 @@ import {
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
-import { telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
+import { guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { ChannelReplyUnavailableError, isRelayedChannelTurnSource, type ChannelReplyRequest, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {
@@ -2160,8 +2160,7 @@ export function createTurnRunner(
       failureSource = 'session.send';
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
-        origin: channel === 'telegram' && ownsChannelOutput(state) && !item.turn.notificationReply
-          ? telegramOriginForTurn(state, userId, item.turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy) : { kind: 'user', surface: 'im' },
+        origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -2841,6 +2840,26 @@ export function createTurnRunner(
     }
   }
 
+  function sendOriginForTurn(
+    state: SessionState,
+    item: QueuedSend,
+    userId: string,
+    scopeKey: string | undefined,
+    notificationReply: boolean | undefined,
+    policy?: TurnPermissionPolicy,
+  ): { kind: 'user'; surface: 'im' } {
+    const turnRequesterIsOwner = item.channelToolScope
+      ? item.channelToolScope.requesterIsOwner
+      : item.requesterIsOwner === true;
+    if (channel === 'telegram' && ownsChannelOutput(state) && !notificationReply) {
+      return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
+    }
+    if (!turnRequesterIsOwner) {
+      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
+    }
+    return { kind: 'user', surface: 'im' };
+  }
+
   function telegramOriginForTurn(state: SessionState, userId: string, scopeKey: string | undefined, requesterIsOwner: boolean, policy?: TurnPermissionPolicy) {
     const session = state.makerSession;
     const account = captureImAccountGeneration();
@@ -2854,7 +2873,7 @@ export function createTurnRunner(
       state.replyRequesterIsOwner = requesterIsOwner;
       state.relayedTurn = true;
       updateReplyMediaScope(state);
-    }, policy ? { session, policy } : undefined);
+    }, policy ? { session, policy } : undefined, { guest: !requesterIsOwner });
   }
 
   function ownsChannelOutput(state: SessionState): boolean {
@@ -5176,9 +5195,7 @@ export function createTurnRunner(
       );
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
-        origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
-          ? telegramOriginForTurn(state, userId, turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy)
-          : { kind: 'user', surface: 'im' },
+        origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
