@@ -87,7 +87,7 @@ const Harness: FunctionComponent<{
     visible,
     buddySetId,
     buddySets: state,
-    candidates,
+    getCandidates: () => candidates,
     onChange: (change: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => {
       h.changes.push(change);
       const next = typeof change === 'function' ? change(live.current) : change;
@@ -99,6 +99,28 @@ const Harness: FunctionComponent<{
   });
 };
 
+it('derives member labels only while the sheet content is mounted and picks up roster changes', async () => {
+  const initial = vi.fn(() => [{ id: 'buddy', name: 'Mimi' }]);
+  const renamed = vi.fn(() => [{ id: 'buddy', name: 'Nori' }]);
+  const renderPicker = (visible: boolean, getCandidates: typeof initial) =>
+    act(async () => root!.render(el(BuddySetSheet, {
+      visible, buddySetId: null, buddySets: emptyBuddySets(), getCandidates,
+      onChange: vi.fn(), onClose: vi.fn(),
+    })));
+  const member = () => node.querySelector('[data-testid="buddySet.member.buddy"]');
+
+  await renderPicker(false, initial);
+  expect(initial).not.toHaveBeenCalled();
+  await renderPicker(true, initial);
+  expect(member()?.getAttribute('aria-label')).toBe('Mimi');
+
+  await renderPicker(true, renamed);
+  expect(member()?.getAttribute('aria-label')).toBe('Nori');
+  renamed.mockClear();
+  await renderPicker(false, renamed);
+  expect(renamed).not.toHaveBeenCalled();
+});
+
 it.each([
   { action: 'creating', existingName: '' },
   { action: 'renaming', existingName: 'Writers' },
@@ -109,7 +131,7 @@ it.each([
     visible: true,
     buddySetId,
     buddySets: buddySetId ? createBuddySet(empty, buddySetId, existingName) : empty,
-    candidates: [],
+    getCandidates: () => [],
     onChange: vi.fn(),
     onClose: vi.fn(),
   })));

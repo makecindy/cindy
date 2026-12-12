@@ -678,11 +678,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const displayedChats = collapsed ? attentionChats : showAllChats ? visibleChats : previewChats;
   const buddySetsActive = buddySetsAvailable && !collapsed && buddySets.sets.length > 0;
   const buddyRoster = useMemo(() => displayedChats.map(toBuddySetRosterItem), [displayedChats]);
-  const buddyCandidates = useMemo(() => labelBuddySetCandidates(
+  const getBuddyCandidates = () => labelBuddySetCandidates(
     visibleChats.map(toBuddySetRosterItem),
     bots,
     (device) => botDeviceLabel(device, rosterDevices),
-  ), [visibleChats, bots, rosterDevices]);
+  );
   const buddyPartition = useMemo(() => partitionBuddyRoster(buddySetsActive ? buddyRoster : [], buddySets), [buddyRoster, buddySets, buddySetsActive]);
   const buddySetMemberIds = useMemo(() => new Set(
     buddySetsActive ? buddyPartition.groups.flatMap((group) => group.rows.map((item) => item.id)) : [],
@@ -2038,7 +2038,7 @@ const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind ===
         {buddySetsActive && buddyPartition.groups.length > 0 ? <div className="flex flex-col gap-0.5">
           <BuddySetGroups
             groups={buddyPartition.groups}
-            candidates={buddyCandidates}
+            getCandidates={getBuddyCandidates}
             buddySets={buddySets}
             renderEntry={renderChatEntry}
             onChange={updateBuddySets}

@@ -154,7 +154,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     () => cindyTeammateIds ?? new Set(cloud.cindyIds ?? []),
     [cloud.cindyIds, cindyTeammateIds],
   );
-  const buddySetCandidates = useMemo<BuddySetCandidate[]>(() => {
+  const getBuddySetCandidates = useCallback((): BuddySetCandidate[] => {
     const bots = entries.flatMap((entry) => {
       const { id, kind } = toBuddySetRosterRow(entry, effectiveCindyIds);
       if (kind !== 'buddy') return [];
@@ -739,7 +739,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       <HiddenChatGroupsSheet visible={hiddenGroupsOpen} onClose={closeHiddenGroups} refresh={groups.refresh} />
       {creator.sheets}
       <BuddySetSheet visible={buddySetEdit.visible} buddySetId={buddySetEdit.buddySetId}
-        buddySets={buddySets} candidates={buddySetCandidates} onChange={updateBuddySets}
+        buddySets={buddySets} getCandidates={getBuddySetCandidates} onChange={updateBuddySets}
         onClose={() => setBuddySetEdit({ visible: false, buddySetId: null })} />
     </>
   );

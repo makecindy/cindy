@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Check, Trash2 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -17,11 +17,11 @@ import { mobileBuddySetCopy, type BuddySetCandidate } from './buddySetCopy';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 
-export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onChange, onClose }: {
+export function BuddySetSheet({ visible, buddySetId, buddySets, getCandidates, onChange, onClose }: {
   visible: boolean;
   buddySetId: string | null;
   buddySets: BuddySetsState;
-  candidates: readonly BuddySetCandidate[];
+  getCandidates: () => readonly BuddySetCandidate[];
   onChange: (next: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => BuddySetsState | null;
   onClose: () => void;
 }) {
@@ -58,7 +58,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     submitted.current = true;
     const newId = `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const targetId = buddySetId ?? newId;
-    const candidateIds = candidates.map((candidate) => candidate.id);
+    const candidateIds = getCandidates().map((candidate) => candidate.id);
     let memberLimitReached = false;
     const updated = onChange((state) => {
       const next = buddySetId
@@ -108,25 +108,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
       </View>
       <View style={styles.field}>
         <Text style={styles.label}>{copy.membersLabel}</Text>
-        <View style={styles.group}>
-          {candidates.map((candidate, index) => {
-            const checked = selected.includes(candidate.id);
-            const label = [candidate.name, candidate.device].filter(Boolean).join(' · ');
-            return <Pressable key={candidate.id} accessibilityRole="checkbox" accessibilityLabel={label}
-              accessibilityState={{ checked }} onPress={() => toggle(candidate.id)}
-              style={({ pressed }) => [styles.row, index === candidates.length - 1 && styles.lastRow, pressed && mobileInteractionStyles.pressed]}
-              testID={`buddySet.member.${candidate.id}`}>
-              <View style={styles.rowCopy}>
-                <Text numberOfLines={1} style={styles.rowTitle}>{candidate.name}</Text>
-                {candidate.device ? <Text numberOfLines={1} testID={`buddySet.memberDevice.${candidate.id}`}
-                  style={styles.rowDevice}>{candidate.device}</Text> : null}
-              </View>
-              <View style={[styles.check, checked && styles.checked, candidate.device ? styles.checkTop : undefined]}>
-                {checked ? <Check size={iconSize.xs} color={colors.ctaText} strokeWidth={iconStroke.bold} /> : null}
-              </View>
-            </Pressable>;
-          })}
-        </View>
+        <BuddySetMemberRows getCandidates={getCandidates} selected={selected} onToggle={toggle} styles={styles} />
       </View>
       {current ? <Pressable accessibilityRole="button" disabled={!visible} onPress={remove}
         style={({ pressed }) => [styles.deleteRow, pressed && mobileInteractionStyles.pressed]} testID="buddySet.delete">
@@ -135,6 +117,35 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
       </Pressable> : null}
     </ScrollView>
   </FormSheet>;
+}
+
+function BuddySetMemberRows({ getCandidates, selected, onToggle, styles }: {
+  getCandidates: () => readonly BuddySetCandidate[];
+  selected: readonly string[];
+  onToggle: (id: string) => void;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const candidates = useMemo(() => getCandidates(), [getCandidates]);
+  const { colors } = useTheme();
+  return <View style={styles.group}>
+    {candidates.map((candidate, index) => {
+      const checked = selected.includes(candidate.id);
+      const label = [candidate.name, candidate.device].filter(Boolean).join(' · ');
+      return <Pressable key={candidate.id} accessibilityRole="checkbox" accessibilityLabel={label}
+        accessibilityState={{ checked }} onPress={() => onToggle(candidate.id)}
+        style={({ pressed }) => [styles.row, index === candidates.length - 1 && styles.lastRow, pressed && mobileInteractionStyles.pressed]}
+        testID={`buddySet.member.${candidate.id}`}>
+        <View style={styles.rowCopy}>
+          <Text numberOfLines={1} style={styles.rowTitle}>{candidate.name}</Text>
+          {candidate.device ? <Text numberOfLines={1} testID={`buddySet.memberDevice.${candidate.id}`}
+            style={styles.rowDevice}>{candidate.device}</Text> : null}
+        </View>
+        <View style={[styles.check, checked && styles.checked, candidate.device ? styles.checkTop : undefined]}>
+          {checked ? <Check size={iconSize.xs} color={colors.ctaText} strokeWidth={iconStroke.bold} /> : null}
+        </View>
+      </Pressable>;
+    })}
+  </View>;
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({

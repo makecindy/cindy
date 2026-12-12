@@ -148,7 +148,7 @@ vi.mock('@/session/TeammateCreateController', () => ({ useTeammateCreateControll
   };
 } }));
 vi.mock('@/session/BuddySetSheet', () => ({ BuddySetSheet: (props: any) => {
-  h.buddySetCandidates = props.candidates;
+  h.buddySetCandidates = props.visible ? props.getCandidates() : [];
   return null;
 } }));
 vi.mock('@/session/TeammateList', () => ({
@@ -539,6 +539,7 @@ it('keeps Cindy identities out of the picker and visible despite stale buddy-set
     expect(Array.from(node.querySelectorAll('[data-testid="row.bot"]'), entry => entry.textContent)).toEqual([
       'Built-in Cindy', 'Cloud Cindy',
     ]);
+    await act(async () => h.createOptions.onNewBuddySet());
     expect(h.buddySetCandidates).toEqual([{ id: 'bot:host:bot', name: 'Cindy' }]);
   } finally { roster.items = original; }
 });
@@ -556,6 +557,7 @@ it('distinguishes same-name buddy-set candidates within and across computers', a
   ];
   try {
     await render(0);
+    await act(async () => h.createOptions.onNewBuddySet());
     expect(h.buddySetCandidates.map(({ id, name, device }) => ({ id, name, device }))).toEqual([
       { id: 'bot:mac:mimi-2', name: 'Ｍｉｍｉ · 2', device: 'Mac (1)' },
       { id: 'bot:studio:mimi', name: 'Mimi', device: 'Mac (2)' },

@@ -19,25 +19,69 @@ vi.mock('lucide-react', () => ({
 }));
 vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/sidebar/SectionCollapse', () => ({ SectionCollapse: ({ children }: { children: ReactNode }) => <>{children}</> }));
-vi.mock('@/components/ui/dropdown-menu', () => ({
-  DropdownMenu: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuSub: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuSubTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuSubContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuCheckboxItem: ({ checked, disabled, onCheckedChange, textValue, children, ...props }: any) => (
-    <button type="button" role="menuitemcheckbox" aria-checked={checked} aria-label={props['aria-label']} data-text-value={textValue}
-      disabled={disabled} onClick={() => onCheckedChange(!checked)}>{children}</button>
-  ),
-  DropdownMenuItem: ({ children, onSelect, disabled }: any) => (
-    <button type="button" role="menuitem" disabled={disabled} onClick={onSelect}>{children}</button>
-  ),
-  DropdownMenuSeparator: () => <hr />,
-}));
+vi.mock('@/components/ui/dropdown-menu', async () => {
+  const { createContext, useContext, useState } = await import('react');
+  const SubMenuContext = createContext({ open: false, toggle: () => {} });
+  return {
+    DropdownMenu: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DropdownMenuSub: ({ children }: { children: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <SubMenuContext.Provider value={{ open, toggle: () => setOpen((value) => !value) }}>{children}</SubMenuContext.Provider>;
+    },
+    DropdownMenuSubTrigger: ({ children }: { children: ReactNode }) => {
+      const { toggle } = useContext(SubMenuContext);
+      return <button type="button" onClick={toggle}>{children}</button>;
+    },
+    DropdownMenuSubContent: ({ children }: { children: ReactNode }) => useContext(SubMenuContext).open ? <div>{children}</div> : null,
+    DropdownMenuCheckboxItem: ({ checked, disabled, onCheckedChange, textValue, children, ...props }: any) => (
+      <button type="button" role="menuitemcheckbox" aria-checked={checked} aria-label={props['aria-label']} data-text-value={textValue}
+        disabled={disabled} onClick={() => onCheckedChange(!checked)}>{children}</button>
+    ),
+    DropdownMenuItem: ({ children, onSelect, disabled }: any) => (
+      <button type="button" role="menuitem" disabled={disabled} onClick={onSelect}>{children}</button>
+    ),
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
 
 import { BuddySetGroups, BuddySetNameDialog, labelBuddySetCandidates, toBuddySetRosterItem, type BuddySetChatEntry } from '../BuddySetGroups';
 import { parseRemoteBots } from '../remoteBotRoster';
+
+const toggleMemberMenu = () => fireEvent.click(screen.getByRole('button', { name: 'bots.buddySets.addBuddy' }));
+
+it('does not label members while the submenu is closed and reads current names when open', () => {
+  const state = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
+  const candidatesNamed = (name: string) => [toBuddySetRosterItem<BuddySetChatEntry>({
+    kind: 'bot', bot: { id: 'buddy-a', name },
+  })];
+  const initial = vi.fn(() => candidatesNamed('Mimi'));
+  const renamed = vi.fn(() => candidatesNamed('Nori'));
+  const renderGroups = (getCandidates: typeof initial) => <BuddySetGroups
+    groups={[{ set: state.sets[0]!, rows: [] }]}
+    getCandidates={getCandidates}
+    buddySets={state}
+    renderEntry={() => null}
+    onChange={() => {}}
+    onNewSet={() => {}}
+    onRename={() => {}}
+  />;
+  const { rerender } = render(renderGroups(initial));
+  rerender(renderGroups(renamed));
+  expect(initial).not.toHaveBeenCalled();
+  expect(renamed).not.toHaveBeenCalled();
+
+  toggleMemberMenu();
+  expect(screen.getByRole('menuitemcheckbox', { name: 'Nori' })).toBeTruthy();
+  rerender(renderGroups(initial));
+  expect(screen.getByRole('menuitemcheckbox', { name: 'Mimi' })).toBeTruthy();
+
+  toggleMemberMenu();
+  renamed.mockClear();
+  rerender(renderGroups(renamed));
+  expect(renamed).not.toHaveBeenCalled();
+});
 
 it('exposes buddy-set membership through controlled checkbox menu items', () => {
   let state: BuddySetsState = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
@@ -48,7 +92,7 @@ it('exposes buddy-set membership through controlled checkbox menu items', () => 
 
   render(<BuddySetGroups
     groups={[{ set: state.sets[0]!, rows: [buddyA] }] as any}
-    candidates={[buddyA, buddyB] as any}
+    getCandidates={() => [buddyA, buddyB] as any}
     buddySets={state}
     renderEntry={() => null}
     onChange={onChange}
@@ -56,6 +100,7 @@ it('exposes buddy-set membership through controlled checkbox menu items', () => 
     onRename={() => {}}
   />);
 
+  toggleMemberMenu();
   const rows = screen.getAllByRole('menuitemcheckbox');
   expect(rows).toHaveLength(2);
   expect(rows[0]!.getAttribute('aria-checked')).toBe('true');
@@ -89,7 +134,7 @@ it('only allows removals until a full set has room for another buddy', () => {
   const onChange = vi.fn();
   const groups = (next: BuddySetsState) => <BuddySetGroups
     groups={[{ set: next.sets[0]!, rows: [] }]}
-    candidates={candidates}
+    getCandidates={() => candidates}
     buddySets={next}
     renderEntry={() => null}
     onChange={onChange}
@@ -98,6 +143,7 @@ it('only allows removals until a full set has room for another buddy', () => {
   />;
   const { rerender } = render(groups(state));
 
+  toggleMemberMenu();
   const add = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Incoming' });
   const remove = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Current' });
   expect(add.disabled).toBe(true);
@@ -137,7 +183,7 @@ it('distinguishes members on the same computer and preserves sidebar ordinals fo
 
   render(<BuddySetGroups
     groups={[{ set: state.sets[0]!, rows: [] }]}
-    candidates={candidates}
+    getCandidates={() => candidates}
     buddySets={state}
     renderEntry={() => null}
     onChange={onChange}
@@ -145,6 +191,7 @@ it('distinguishes members on the same computer and preserves sidebar ordinals fo
     onRename={() => {}}
   />);
 
+  toggleMemberMenu();
   const rows = screen.getAllByRole('menuitemcheckbox');
   const labels = ['Mimi · 3', 'Ｍｉｍｉ · 2', 'Mimi · 2 · Mac', 'Mimi · 1 · Mac', 'Mimi · Studio', 'Nori'];
   expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(labels);
@@ -178,7 +225,7 @@ it.each([
   const onChange = vi.fn<(change: (current: BuddySetsState) => BuddySetsState) => void>();
   render(<BuddySetGroups
     groups={groups}
-    candidates={candidates}
+    getCandidates={() => candidates}
     buddySets={state}
     renderEntry={() => null}
     onChange={onChange}
@@ -186,6 +233,7 @@ it.each([
     onRename={() => {}}
   />);
 
+  toggleMemberMenu();
   const customCindy = screen.getByRole('menuitemcheckbox', { name: 'Cindy' });
   expect(screen.getAllByRole('menuitemcheckbox')).toEqual([customCindy]);
   fireEvent.click(customCindy);
