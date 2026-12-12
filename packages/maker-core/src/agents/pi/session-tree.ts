@@ -294,13 +294,19 @@ export function activePiHistoryFromTree(
   let nativePlanActive = false;
   for (const entryId of snapshot.activePathIds) {
     const entry = entries.get(entryId);
-    if (!entry || entry.type !== 'message') continue;
-    const message = recordOf(entry.message);
-    if (message?.role === 'custom') {
-      if (message.customType === 'plan-mode-execute') nativePlanActive = true;
-      if (message.customType === 'plan-complete') nativePlanActive = false;
+    if (!entry) continue;
+    if (entry.type === 'custom_message') {
+      if (entry.customType === 'plan-mode-execute') nativePlanActive = true;
+      if (entry.customType === 'plan-complete') nativePlanActive = false;
       continue;
     }
+    if (entry.type === 'custom' && entry.customType === 'plan-mode') {
+      const data = recordOf(entry.data);
+      if (typeof data?.executing === 'boolean') nativePlanActive = data.executing;
+      continue;
+    }
+    if (entry.type !== 'message') continue;
+    const message = recordOf(entry.message);
     if (message?.role === 'assistant' && Array.isArray(message.content)) {
       for (let index = 0; index < message.content.length; index += 1) {
         const block = recordOf(message.content[index]);
@@ -382,7 +388,8 @@ export function activePiHistoryFromTree(
           const owned = rawName === 'TodoWrite' ? Array.isArray(outcome?.details?.cindyTodos)
             : rawName === 'update_plan' ? Array.isArray(outcome?.details?.cindyPlan)
               : false;
-          const neutral = owned && (outcome?.isError === true || suppressed);
+          const neutral = (rawName === 'TodoWrite' || rawName === 'update_plan')
+            && (outcome?.isError === true || (owned && suppressed));
           let toolName = rawName;
           if (neutral && rawName === 'TodoWrite') toolName = 'pi:todo_write';
           if (neutral && rawName === 'update_plan') toolName = 'pi:update_plan';

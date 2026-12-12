@@ -202,6 +202,15 @@ describe('pi session tree adapter', () => {
         toolName: name, input: executed,
       });
     }
+    const denied = structuredClone(treeData);
+    const deniedBlock = denied.tree[0].children[0].entry.message.content[2];
+    Object.assign(deniedBlock, { name: 'TodoWrite', arguments: { todos: [{ content: 'Denied', status: 'pending' }] } });
+    const deniedResult = denied.tree[0].children[0].children[0].entry.message;
+    Object.assign(deniedResult, { toolName: 'TodoWrite', isError: true, details: undefined });
+    const restored = activePiHistoryFromTree(denied, normalizePiSessionTree(denied));
+    expect(restored.find(message => message.role === 'tool_use')?.content).toMatchObject({
+      toolName: 'pi:todo_write', input: { todos: [{ content: 'Denied', status: 'pending' }] },
+    });
   });
 
   it('pairs reused tool call ids with their own results', () => {
@@ -242,7 +251,7 @@ describe('pi session tree adapter', () => {
 
   it('keeps native-plan-owned plan calls out of the restored plan surface', () => {
     type Node = {
-      entry: { type: string; id: string; parentId: string | null; timestamp: string; message: unknown };
+      entry: { type: string; id: string; parentId: string | null; timestamp: string; message?: unknown; customType?: string };
       children: Node[];
     };
     const node = (id: string, parentId: string | null, message: unknown): Node => ({
@@ -258,8 +267,9 @@ describe('pi session tree adapter', () => {
       details: { cindyTodos: [{ content: text, status: 'completed' }] },
       content: [{ type: 'text', text: 'ok' }],
     });
-    const custom = (id: string, parentId: string, customType: string) => node(id, parentId, {
-      role: 'custom', customType, content: 'x', display: true,
+    const custom = (id: string, parentId: string, customType: string): Node => ({
+      entry: { type: 'custom_message', id, parentId, timestamp: '2026-12-07T00:00:00.000Z', customType },
+      children: [],
     });
     const user = node('u', null, { role: 'user', content: 'go' });
     const execute = custom('e', 'u', 'plan-mode-execute');
