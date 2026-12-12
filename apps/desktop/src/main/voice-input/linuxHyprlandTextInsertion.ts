@@ -596,6 +596,8 @@ export type HyprlandSystemClipboardPort = Pick<
   'captureSystemSnapshot' | 'writeAndVerifyText' | 'restoreSystemSnapshot'
 >;
 
+export const CLIPBOARD_SNAPSHOT_UNSUPPORTED_DETAIL = 'clipboard_snapshot_unsupported';
+
 export async function executeLinuxHyprlandGuardedPaste(params: {
   text: string;
   target: LinuxHyprlandPasteTarget | null;
@@ -618,6 +620,17 @@ export async function executeLinuxHyprlandGuardedPaste(params: {
   }
 
   const snapshot = await clipboard.captureSystemSnapshot();
+  // 原剪贴板里有文件、应用专有格式等存不下来的内容时，临时写入后无法恢复，会让用户丢掉原内容。
+  // 此时不碰剪贴板、不自动输入，由浮窗保留识别文字供手动复制。读不到剪贴板（没有 wl-paste）
+  // 时无从判断，仍按原有路径处理。
+  if (snapshot.kind === 'unsupported' && snapshot.reason !== 'wl_paste_unavailable') {
+    return {
+      ok: false,
+      code: 'unavailable',
+      message: 'The clipboard holds content that cannot be restored, so automatic input was skipped to keep it.',
+      detail: CLIPBOARD_SNAPSHOT_UNSUPPORTED_DETAIL,
+    };
+  }
   const writeResult = await clipboard.writeAndVerifyText(text, {
     allowElectronFallback: false,
   });

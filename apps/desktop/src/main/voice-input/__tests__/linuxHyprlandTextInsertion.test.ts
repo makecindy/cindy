@@ -19,6 +19,7 @@ import {
   LinuxHyprlandTextInsertionClient,
   buildHyprlandHelperEnv,
   buildHyprlandPasteKeyBatch,
+  CLIPBOARD_SNAPSHOT_UNSUPPORTED_DETAIL,
   executeLinuxHyprlandGuardedPaste,
   isHyprlandVoiceAutoPasteEnvironment,
   parseHyprlandActiveWindow,
@@ -330,6 +331,40 @@ describe('linuxHyprlandTextInsertion', () => {
     expect(beforePaste).not.toHaveBeenCalled();
     expect(scheduleRestore).not.toHaveBeenCalled();
   });
+
+  it.each(['unsupported_format', 'incomplete_snapshot', 'snapshot_read_failed'])(
+    'leaves an unrestorable clipboard (%s) untouched and skips automatic input',
+    async (reason) => {
+      const clipboardPort = {
+        captureSystemSnapshot: vi.fn(async () => ({ kind: 'unsupported' as const, reason })),
+        writeAndVerifyText: vi.fn(async () => ({ ok: true as const, verified: true as const, backend: 'data-control' as const })),
+        restoreSystemSnapshot: vi.fn(async () => 'restored' as const),
+      };
+      const pasteVerified = vi.fn();
+      const beforePaste = vi.fn(async () => {});
+      const scheduleRestore = vi.fn();
+
+      const result = await executeLinuxHyprlandGuardedPaste({
+        text: 'dictated text',
+        target: { processName: 'kwrite', bundleId: 'kwrite', hyprAddress: '0x1' },
+        client: { pasteVerified },
+        clipboard: clipboardPort,
+        beforePaste,
+        scheduleSnapshotRestore: scheduleRestore,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'unavailable',
+        detail: CLIPBOARD_SNAPSHOT_UNSUPPORTED_DETAIL,
+      });
+      expect(clipboardPort.writeAndVerifyText).not.toHaveBeenCalled();
+      expect(clipboardPort.restoreSystemSnapshot).not.toHaveBeenCalled();
+      expect(beforePaste).not.toHaveBeenCalled();
+      expect(pasteVerified).not.toHaveBeenCalled();
+      expect(scheduleRestore).not.toHaveBeenCalled();
+    },
+  );
 
   it('verifies system clipboard before hiding overlay and pasting, restores on focus mismatch, and schedules delayed system restore on success', async () => {
     const order: string[] = [];
