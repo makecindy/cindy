@@ -512,6 +512,114 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('rebuilds a validator-rejected codemode call on retry and after resume (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-12150-'));
+    const pkg = path.join(root, 'package');
+    mkdirSync(pkg);
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+      name: 'synthetic-codemode', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+    }));
+    writeFileSync(path.join(pkg, 'index.ts'), `export default function(pi) {
+      pi.registerTool({name:'codemode',label:'Synthetic codemode',description:'SYNTHETIC_CODEMODE_12150',
+        parameters:{type:'object',properties:{code:{type:'string'}},required:['code']},
+        async execute(){return {content:[{type:'text',text:'CODEMODE_OK_12150'}]};}});
+    }`);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+
+    const badId = 'toolu_reject12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    const badCallOnWire = (request: any): boolean => {
+      if (JSON.stringify(request).includes(REJECTION_MARK)) return true;
+      for (const message of request.messages ?? []) {
+        for (const block of Array.isArray(message.content) ? message.content : []) {
+          if (block?.type === 'tool_use' && block.id === badId
+            && !(block.input && typeof block.input.code === 'string')) return true;
+        }
+      }
+      return false;
+    };
+    validateRequest = request => (badCallOnWire(request) ? 'fixture: rejected codemode call still on the wire (pi#12150 lockout)' : undefined);
+
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      const options = { sessionId: 'reject-rebuild-12150', workingDir: root, model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
+      const agent = new PiAgent(deps);
+      handle = await agent.startSession(options);
+
+      scriptedResponses.push(
+        anthropicToolUseBody('codemode', {}, { toolCallId: badId }),
+        anthropicToolUseBody('codemode', { code: 'return 1' }, { toolCallId: badId }),
+        anthropicStreamBody('REJECT_REBUILD_12150_TURN_DONE'),
+      );
+      const turn: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle.events()) {
+        turn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(turn.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(turn)).toContain('REJECT_REBUILD_12150_TURN_DONE');
+
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(3);
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).not.toContain(badId);
+      expect(JSON.stringify(requests[2])).toContain('CODEMODE_OK_12150');
+      expect(JSON.stringify(requests[2])).not.toContain(REJECTION_MARK);
+      expect(requests[2].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+
+      const nativeId = handle.id;
+      const original = readFileSync(nativeId, 'utf8');
+      const nativeMessages = original.trim().split('\n').map(line => JSON.parse(line))
+        .filter(entry => entry.type === 'message').map(entry => entry.message);
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'toolResult', toolCallId: badId, isError: true,
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'text', text: expect.stringContaining(REJECTION_MARK),
+        })]),
+      }));
+      expect(original).toContain('CODEMODE_OK_12150');
+
+      await handle.close();
+      handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
+      const offsetResumed = seenRequests.length;
+      scriptedResponses.push(anthropicStreamBody('REJECT_REBUILD_12150_RESUME_DONE'));
+      const resumedTurn: AgentEvent[] = [];
+      const resumedDone = (async () => { for await (const event of handle.events()) {
+        resumedTurn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Confirm you can still answer.' });
+      await resumedDone;
+      expect(resumedTurn.filter(event => event.type === 'error')).toEqual([]);
+      const resumedRequests = seenRequests.slice(offsetResumed).map(request => JSON.parse(request.body));
+      expect(resumedRequests).toHaveLength(1);
+      expect(JSON.stringify(resumedRequests[0])).not.toContain(REJECTION_MARK);
+      expect(resumedRequests[0].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+      expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('preserves Google off capability through native requests and thinking toggles', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     const model = 'google/gemini-4-argon';
