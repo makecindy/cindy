@@ -70,7 +70,7 @@ export function classifyCloneError(error: unknown): {
       return { reason: 'directory_not_empty', detail };
     }
     if (
-      /authentication failed|permission denied \((?:publickey|password|keyboard-interactive|gssapi)|permission to [^\n]+ denied|could not read username|could not read password|terminal prompts disabled|returned error: 40[13]|host key verification failed|invalid username or (?:password|token)/.test(
+      /authentication failed|permission denied \((?:publickey|password|keyboard-interactive|gssapi)|permission to [^\n]+ denied|could not read username|could not read password|terminal prompts disabled|returned error:\s*40[13]|host key verification failed|invalid username or (?:password|token)/.test(
         text,
       ) ||
       /^\s*remote:.*\baccess denied\b/m.test(text)
@@ -78,14 +78,15 @@ export function classifyCloneError(error: unknown): {
       return { reason: 'auth_failed', detail };
     }
     if (
-      /repository\s+(?:.*\s+)?not found|does not appear to be a git repository|returned error: 404/.test(
+      /repository\s+(?:.*\s+)?not found|does not appear to be a git repository|returned error:\s*404/.test(
         text,
       )
     ) {
       return { reason: 'not_found', detail };
     }
     if (
-      /could not resolve host|could not resolve proxy|proxy connect aborted|failed to connect|connection refused|connection timed out|connection reset|connection closed by remote host|ssh: connect to host|kex_exchange_identification|network is unreachable|no route to host|temporary failure in name resolution|name or service not known|broken pipe|rpc failed|early eof|unexpected disconnect|empty reply from server|ssl[_ ](?:connect|read|error)|ssl certificate|ssl routines|ssl:|tls handshake|tls[_ ]connect|gnutls[_ ]|schannel:|unable to get local issuer certificate|self[- ]signed certificate|certificate verify failed|recv failure|operation timed out|returned error: 5\d\d/.test(
+      (/unable to access ['"]?https?:\/\//.test(text) && !/returned error:\s*4\d\d/.test(text)) ||
+      /could not resolve host|could not resolve proxy|proxy connect aborted|failed to connect|couldn't connect to server|could not connect to server|connection refused|connection timed out|connection reset|connection closed by remote host|ssh: connect to host|(?:kex|ssh)_exchange_identification|network is unreachable|no route to host|temporary failure in name resolution|name or service not known|broken pipe|rpc failed|early eof|unexpected disconnect|empty reply from server|ssl[_ ](?:connect|read|error)|ssl certificate|ssl peer certificate|ssl routines|ssl:|tls handshake|tls[_ ]connect|gnutls[_ ]|schannel:|unable to get local issuer certificate|self[- ]signed certificate|certificate verify failed|recv failure|operation timed out|returned error:\s*5\d\d/.test(
         text,
       )
     ) {

@@ -369,7 +369,47 @@ it('classifies clone errors and sanitizes credentials in diagnostics', () => {
         args: ['clone'],
         exitCode: 128,
         stdout: '',
-        stderr: "fatal: unable to access 'https://github.com/openssl/openssl.git/': unexpected error",
+        stderr: "fatal: unable to access 'https://github.com/org/repo.git/': Couldn't connect to server",
+      }),
+    ).reason,
+  ).toBe('network_error');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/org/repo.git/': SSL peer certificate or SSH remote key was not OK",
+      }),
+    ).reason,
+  ).toBe('network_error');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/org/repo.git/': HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR",
+      }),
+    ).reason,
+  ).toBe('network_error');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/openssl/openssl.git/': The requested URL returned error: 400",
+      }),
+    ).reason,
+  ).toBe('unknown');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access '/etc/gitconfig': Permission denied",
       }),
     ).reason,
   ).toBe('unknown');
