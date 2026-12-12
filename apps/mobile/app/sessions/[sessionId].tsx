@@ -9140,7 +9140,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!outboxConnectionDispatchBlocked) setError(null);
     let rollbackPatch: Partial<RemoteSession> | null = null;
     let releaseModelWrite: (() => void) | undefined;
-    let writeGuard: { isLatest(): boolean } | undefined;
+    let writeGuard: { isLatest(): boolean; markSettled(): void } | undefined;
     if (optimisticPatch && deviceId && currentSession) {
       if (opts?.protectModelSelection) {
         releaseModelWrite = sessionPendingWrites.track(sessionId, Object.keys(optimisticPatch));
@@ -9193,6 +9193,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return false;
     } finally {
       releaseModelWrite?.();
+      if (writeGuard && deviceId) {
+        writeGuard.markSettled();
+        remoteSessionStore.noteLocalSessionMutation(deviceId);
+      }
       setControlBusy(false);
     }
   }, [
@@ -9290,6 +9294,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return false;
     } finally {
+      writeGuard.markSettled();
+      remoteSessionStore.noteLocalSessionMutation(deviceId);
       releasePending();
       if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
     }
@@ -9923,6 +9929,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         return false;
       } finally {
+        writeGuard.markSettled();
+        remoteSessionStore.noteLocalSessionMutation(deviceId);
         releasePending();
         if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
       }
@@ -10106,6 +10114,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return false;
     } finally {
+      writeGuard.markSettled();
+      remoteSessionStore.noteLocalSessionMutation(deviceId);
       releasePending();
     }
   }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, clearStagedSafetyRefusalModelSwitch, showTransientNotice, t]);

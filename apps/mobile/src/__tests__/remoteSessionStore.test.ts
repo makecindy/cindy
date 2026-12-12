@@ -8116,7 +8116,7 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     const listEpochBeforeSwitch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
 
     const releasePending = sessionPendingWrites.track('s-switch-race', ['model', 'providerId', 'effort', 'fastMode', 'modelGroupBinding']);
-    sessionMetaWriteGuard.begin('s-switch-race', ['model', 'providerId', 'effort', 'fastMode', 'modelGroupBinding']);
+    const writeGuard = sessionMetaWriteGuard.begin('s-switch-race', ['model', 'providerId', 'effort', 'fastMode', 'modelGroupBinding']);
     remoteSessionStore.noteLocalSessionMutation('dev-1');
     remoteSessionStore.applySessionPatch('dev-1', 's-switch-race', {
       model: 'new-model',
@@ -8125,9 +8125,17 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       fastMode: true,
       modelGroupBinding: null,
     });
+
+    const overlappingReadFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochDuringWrite = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+
+    writeGuard.markSettled();
+    remoteSessionStore.noteLocalSessionMutation('dev-1');
     releasePending();
 
+    expect(writeGuard.isLatest()).toBe(true);
     expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochBeforeSwitch)).toBe(false);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochDuringWrite)).toBe(false);
 
     remoteSessionStore.upsertDeviceSession(
       'dev-1',
@@ -8143,8 +8151,22 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       { preserveFields: readFence.staleFields() },
     );
 
+    remoteSessionStore.upsertDeviceSession(
+      'dev-1',
+      'Mac',
+      session('s-switch-race', {
+        title: 'Title From Mid-Write Read',
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: oldBinding,
+      }),
+      { preserveFields: overlappingReadFence.staleFields() },
+    );
+
     expect(remoteSessionStore.getSessions().find((item) => item.id === 's-switch-race')).toMatchObject({
-      title: 'Fresh Title From Stale Read',
+      title: 'Title From Mid-Write Read',
       model: 'new-model',
       providerId: 'new-provider',
       effort: 'high',
@@ -8153,7 +8175,9 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     });
 
     const freshReadFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochAfterSettle = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
     expect(freshReadFence.staleFields()).toEqual([]);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochAfterSettle)).toBe(true);
     remoteSessionStore.upsertDeviceSession(
       'dev-1',
       'Mac',

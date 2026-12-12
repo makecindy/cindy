@@ -596,7 +596,7 @@ describe('production session recovery callbacks', () => {
     expect(f.store.mergeEarlierMessages).toHaveBeenCalledTimes(1);
   });
 
-  it('fences stale in-flight getSession metadata against model writes started while metadata was loading', async () => {
+  it('fences stale in-flight getSession metadata against model writes started before or during metadata loading', async () => {
     const f = fixture();
     const pendingMeta = deferred<typeof session>();
     f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
@@ -605,6 +605,22 @@ describe('production session recovery callbacks', () => {
     f.bindings.sessionMetaWriteGuard.begin('s1', ['model', 'providerId', 'modelGroupBinding']);
     pendingMeta.resolve(session);
     await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
+    );
+
+    f.store.upsertDeviceSession.mockClear();
+    const writeGuard = f.bindings.sessionMetaWriteGuard.begin('s1', ['model', 'providerId', 'modelGroupBinding']);
+    const overlappingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(overlappingMeta.promise);
+    const overlappingRun = f.sync();
+    await tick();
+    writeGuard.markSettled();
+    overlappingMeta.resolve(session);
+    await overlappingRun;
     expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
       'd1',
       'test',
