@@ -29,9 +29,27 @@ export interface PluginSyncTransport {
   allowed(peer: string): boolean;
   send(peer: string, frame: unknown): void;
 }
+export interface AutomationHostSelectionChoice {
+  revision: number;
+  useThisDevice: boolean;
+  targetDeviceId?: string;
+  targetDeviceName?: string | null;
+  clearAnyDevice?: boolean;
+}
+export function supportsPluginAutomationHost(ghost: InstalledGhost | null): boolean {
+  return Boolean(
+    ghost && (
+      ghost.manifest.agent?.schedule === true ||
+      ghost.manifest.launch === 'resident' ||
+      ghost.manifest.node?.lifecycle === 'resident' ||
+      ghost.manifest.agent?.tasks === true ||
+      ghost.manifest.agent?.targets === true
+    ),
+  );
+}
 interface Deps {
   scope(): string;
-  automationHost?(ghost: InstalledGhost, key: string, choice: { revision: number; useThisDevice: boolean } | null, current: () => boolean): Promise<unknown>;
+  automationHost?(ghost: InstalledGhost, key: string, choice: AutomationHostSelectionChoice | null, current: () => boolean): Promise<unknown>;
   keys: Pick<
     DeviceSyncKeyStore,
     'prepare' | 'getIdentity' | 'getPeerPublicKey' | 'pinPeerPublicKey'
@@ -194,7 +212,7 @@ export class PluginDeviceSync {
       [...this.hostRequests].filter(p => p.instance === instance).length >= MAX_PER_PLUGIN_HOST_IN_FLIGHT;
   }
   private handleHostRequest(ghost: InstalledGhost, instance: string, key: string,
-    choice: { revision: number; useThisDevice: boolean } | null, current: () => boolean): Promise<unknown> {
+    choice: AutomationHostSelectionChoice | null, current: () => boolean): Promise<unknown> {
     const active = [...this.hostRequests].find(r => r.instance === instance && r.current());
     if (active?.selecting) return Promise.resolve(error('SYNC_BUSY'));
     if (active && !choice) return active.promise;
@@ -229,13 +247,35 @@ export class PluginDeviceSync {
       };
     if (raw.op === 'automationHost' || raw.op === 'selectAutomationHost') {
       const ghost = this.deps.getGhost(instance);
-      if (!ghost || ghost.manifest.agent?.schedule !== true || !this.deps.automationHost) return error('UNSUPPORTED_CAPABILITY');
+      if (!supportsPluginAutomationHost(ghost) || !this.deps.automationHost) return error('UNSUPPORTED_CAPABILITY');
       const current = this.capture(instance);
       if (!current?.()) return error('SYNC_OFFLINE');
       const key = pluginAutomationHostKey(plugin.namespace, plugin.id);
-      if (raw.op === 'selectAutomationHost' && (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0 || typeof raw.useThisDevice !== 'boolean')) return error('INVALID_PARAMS');
-      const choice = raw.op === 'selectAutomationHost' ? { revision: raw.revision as number, useThisDevice: raw.useThisDevice as boolean } : null;
-      return this.handleHostRequest(ghost, instance, key, choice, current);
+      let choice: AutomationHostSelectionChoice | null = null;
+      if (raw.op === 'selectAutomationHost') {
+        if (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0 || typeof raw.useThisDevice !== 'boolean') {
+          return error('INVALID_PARAMS');
+        }
+        const targetDeviceId = raw.targetDeviceId;
+        if (targetDeviceId !== undefined && (raw.useThisDevice || typeof targetDeviceId !== 'string' ||
+          targetDeviceId.length < 1 || targetDeviceId.length > 128 || targetDeviceId.includes('\0') || /[\uD800-\uDFFF]/u.test(targetDeviceId))) {
+          return error('INVALID_PARAMS');
+        }
+        const clearAnyDevice = raw.clearAnyDevice;
+        if (clearAnyDevice !== undefined && (typeof clearAnyDevice !== 'boolean' || (clearAnyDevice && (raw.useThisDevice || targetDeviceId !== undefined)))) {
+          return error('INVALID_PARAMS');
+        }
+        const targetDeviceName = typeof targetDeviceId === 'string'
+          ? (this.transport?.peers().find(p => p.deviceId === targetDeviceId)?.deviceName ?? null)
+          : undefined;
+        choice = {
+          revision: raw.revision,
+          useThisDevice: raw.useThisDevice,
+          ...(typeof targetDeviceId === 'string' ? { targetDeviceId, targetDeviceName } : {}),
+          ...(clearAnyDevice ? { clearAnyDevice: true } : {}),
+        };
+      }
+      return this.handleHostRequest(ghost!, instance, key, choice, current);
     }
     if (raw.op === 'reply') {
       const p = typeof raw.requestId === 'string' ? this.incoming.get(raw.requestId) : null;

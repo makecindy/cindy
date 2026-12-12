@@ -3,12 +3,13 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { resolveBusinessSessionId } from '../../../desktop/src/main/sessionIds.js';
-import type { Maker, Session } from '@cindy/maker-core';
+import type { CreateSessionOptions, Maker, Session } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { buildDialogueWorkspaceDir, ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import type { LocalRouteAdmissionOpts } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
 import { readHostCreateSessionOpts } from '../create-session-request.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostTaskExecutionFacts } from './send-preflight.js';
 import { storedSessionOptions } from './input-queue.mjs';
 
 const sameDir = (a?: string | null, b?: string | null) => (a ? path.resolve(a) : '') === (b ? path.resolve(b) : '');
@@ -61,6 +62,22 @@ export function assertHostSshTaskUnsupported(input: unknown): void {
   if (input && typeof input === 'object' && 'remoteHostId' in input && input.remoteHostId) {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote SSH tasks are not yet supported in Host client mode');
   }
+}
+
+const privateReviewerStart = Symbol('privateReviewerStart');
+type ReviewerStartGrant = { childId: string; parentId: string; consumed: boolean };
+
+export function consumeHostReviewerStart(id: string, opts: CreateSessionOptions & { [privateReviewerStart]?: ReviewerStartGrant },
+  row: (HostTaskExecutionFacts & { status: string; parentSessionId: string | null }) | null | undefined): boolean {
+  const grant = opts[privateReviewerStart];
+  if (!grant && !opts.reviewMode) return false;
+  if (!grant || grant.consumed || opts.reviewMode !== true || grant.childId !== id || !grant.parentId ||
+      grant.parentId !== opts.parentSessionId || row?.parentSessionId !== grant.parentId || row.source !== 'review' ||
+      row.status !== 'active' || row.botId || row.remoteHostId || row.agentDeviceId || row.orcaRole || row.orcaRemoteLead ||
+      opts.remoteHostId || opts.agentDeviceId || opts.botRuntimeProfile || ('orcaRole' in opts && opts.orcaRole))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Reviewer startup requires its private local creation');
+  grant.consumed = true;
+  return true;
 }
 
 type RowState = 'absent' | 'existing' | 'inserted' | 'unknown';
@@ -157,7 +174,8 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
     const agentGraph = ports.getAgentGraph();
     if (!agentGraph) throwIpcError('OWNER_CHANGED', 'Host account changed');
     let createdRuntime: Session | undefined;
-    const runtime = await agentGraph.maker.createSession(startOpts, guard.signal, { assertStartCurrent: assertCurrent,
+    const launch = review ? { ...startOpts, [privateReviewerStart]: { childId: id, parentId: review.parentId, consumed: false } } : startOpts;
+    const runtime = await agentGraph.maker.createSession(launch, guard.signal, { assertStartCurrent: assertCurrent,
       onCreated(session) { createdRuntime = session; } });
     try { (guard.assertReply ?? assertCurrent)(); }
     catch (cause) {

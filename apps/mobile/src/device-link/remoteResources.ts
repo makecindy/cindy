@@ -546,6 +546,16 @@ export function normalizeRemoteCollectionItems(
   });
 }
 
+export type ChatRowPreviewDescriptor =
+  | { kind: 'threadShare'; own: boolean; name: string }
+  | {
+      kind: 'message';
+      speaker: 'system' | 'self' | 'other' | 'direct';
+      name: string;
+      text: string;
+      isTask: boolean;
+    };
+
 export interface HostedRemoteCollectionItem {
   key: string;
   host: RemoteResourceHostTarget;
@@ -553,6 +563,7 @@ export interface HostedRemoteCollectionItem {
   lastReplySequence?: string;
   failureAt?: number;
   chatUnread?: { count: number; mentioned: boolean; threadCount: number; threadMentioned: boolean };
+  chatPreview?: ChatRowPreviewDescriptor;
   groupMembers?: readonly Pick<BotGroupMemberView, 'botId' | 'name' | 'avatar' | 'avatarUrl' | 'avatarColor'>[];
 }
 

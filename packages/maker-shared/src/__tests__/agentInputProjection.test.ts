@@ -841,6 +841,7 @@ describe('tail recovery', () => {
   it('separates an absent tail guard from a malformed one', () => {
     expect(readExpectedTailRecoveryId(undefined)).toBeUndefined();
     expect(readExpectedTailRecoveryId({ ownerConfirmed: true })).toBeUndefined();
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: undefined })).toBeUndefined();
     expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 't1' })).toBe('t1');
     expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: ' t1' })).toBeNull();
     expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 1 })).toBeNull();

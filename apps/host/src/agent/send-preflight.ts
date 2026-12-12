@@ -18,12 +18,17 @@ export function isScheduledDeviceAgentTask(facts: HostTaskExecutionFacts): boole
   return facts.source === 'scheduler' && Boolean(facts.agentDeviceId) && !facts.remoteHostId;
 }
 
-export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false, scheduledDeviceAgentReady = false): void {
+export function assertHostProductTaskSupported(source: string | null | undefined, privateReviewerStart = false): void {
+  if ((source === 'review' && !privateReviewerStart) || source === 'cindy-make' || source === 'cindy-make-merge')
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support managed product tasks');
+}
+
+export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false, localCompanionReady = false, scheduledDeviceAgentReady = false, privateReviewerStart = false): void {
   const unsupported = facts.remoteHostId || (facts.agentDeviceId && !scheduledDeviceAgentReady) ? 'remote execution'
     : (facts.botId || facts.source === 'bot') && !localCompanionReady ? 'teammate tasks'
-    : facts.source === 'review' || facts.source === 'cindy-make' || facts.source === 'cindy-make-merge' ? 'managed product tasks'
     : null;
   if (unsupported) throwIpcError('UNSUPPORTED_CAPABILITY', `Host does not yet support ${unsupported}`);
+  assertHostProductTaskSupported(facts.source, privateReviewerStart);
   assertHostOrcaRouteSupported(facts, localOrcaReady);
 }
 

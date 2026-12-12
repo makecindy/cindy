@@ -10,7 +10,11 @@ import {
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import {
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+  UPSTREAM_SERVER_ERROR_REASON,
+} from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
   errorInstanceId?: string;
@@ -81,12 +85,14 @@ export function isRemoteAgentRouteLostReason(reason: unknown): boolean {
 
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON = 'acp-transient-entity-not-found';
 export const ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON = 'acp-transient-invalid-argument';
+export const ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON = 'acp-transient-model-catalog';
 
 export function isContinuationOnlyAutoResumeReason(reason: unknown): boolean {
   return isAcceptedTurnContinuationOnlyReason(reason) || isRemoteAgentRouteLostReason(reason)
     || reason === 'session_event_loop_crashed'
     || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
-    || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
+    || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
+    || reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
 }
 
 export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
@@ -184,6 +190,13 @@ const ACP_TRANSIENT_INVALID_ARGUMENT_RE =
 
 export const ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
+const ACP_TRANSIENT_MODEL_CATALOG_RE =
+  /\bunknown model key MODEL_PLACEHOLDER_M\d+:\s*model not found\b/;
+
+export const ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS = 1;
+
+export const UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
   const status = signals.errorStatus;
   if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
@@ -212,10 +225,51 @@ export function isAcpTransientInvalidArgumentError(signals: InterruptedTurnError
   );
 }
 
+export function isAcpTransientModelCatalogError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    signals.errorStatus == null &&
+    typeof signals.message === 'string' &&
+    ACP_TRANSIENT_MODEL_CATALOG_RE.test(signals.message)
+  );
+}
+
+function isAcpTransientRuntimeError(signals: InterruptedTurnErrorSignals): boolean {
+  return isAcpTransientEntityNotFoundError(signals)
+    || isAcpTransientInvalidArgumentError(signals);
+}
+
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
   if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
+  if (isAcpTransientModelCatalogError(signals)) return ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+  if (
+    signals.codexErrorInfo === 'cyberPolicy' ||
+    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
+    signals.sdkError === 'content_filter' ||
+    isProviderSafetyRefusalError(typeof signals.message === 'string' ? signals.message : '', signals.reason)
+  ) {
+    return typeof signals.reason === 'string' && isProviderSafetyRefusalError('', signals.reason)
+      ? signals.reason
+      : PROVIDER_SAFETY_REFUSAL_REASON;
+  }
   return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
+}
+
+export function acpTransientRebuildMaxAttemptsForReason(reason: string | undefined): number | undefined {
+  switch (reason) {
+    case ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS;
+    case ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
+    case ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS;
+    default:
+      return undefined;
+  }
 }
 
 export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
@@ -245,6 +299,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return false;
   }
+  if (signals.toolLoop || signals.outputLimit) return false;
   if (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
@@ -254,7 +309,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return true;
   }
-  if (reason.length > 0 && reason !== 'acp-request-failed') return false;
+  if (reason.length > 0 && reason !== 'acp-request-failed' && reason !== UPSTREAM_SERVER_ERROR_REASON) return false;
   if (
     signals.usageLimit === true ||
     signals.codexErrorInfo === 'usageLimitExceeded' ||
@@ -265,10 +320,12 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   const status = signals.errorStatus;
   if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
   if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
-  if (isAcpTransientEntityNotFoundError(signals) || isAcpTransientInvalidArgumentError(signals)) {
+  if (isAcpTransientModelCatalogError(signals)) return signals.hasRecoverableSessionContext === true;
+  if (isAcpTransientRuntimeError(signals)) {
     return signals.hasRecoverableSessionContext !== false;
   }
   if (status !== undefined && status >= 400 && status < 500) return false;
+  if (reason === UPSTREAM_SERVER_ERROR_REASON) return true;
   if ([502, 503, 504, 529].includes(status ?? 0)) return true;
   if (isStreamTruncationError(signals)) return true;
   const message = signals.message;

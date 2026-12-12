@@ -1,7 +1,9 @@
+import { visibleSessionQueueBlock } from "@cindy/maker-shared/queue";
 import { z } from "zod";
 
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import type { ControlResult, LiziMcpSessionContext } from "../types.js";
+import type { SessionControlDeps } from "./session_control.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
 const MAX_CONTENT_SUMMARY_CHARS = 500;
@@ -39,12 +41,13 @@ export interface SessionQueueDeps {
   listSessionQueuedCounts: (
     sessionIds: string[],
   ) => Promise<ControlResult<{ counts: Record<string, number> }>>;
+  getSessionRuntime?: SessionControlDeps["getSessionRuntime"];
 }
 
 const DESCRIPTION =
-  "只读列出本机或同账号已授权电脑上任意 session 当前尚未消费的输入队列。本机传 session_id（或 local::sessionId），" +
+  "只读列出本机或同账号已授权电脑上任意 session 当前尚未消费的输入队列，并在可用时一并返回目标当前运行态（phase、active、current_action_summary、graceful_stop_state、queue_block）。本机传 session_id（或 local::sessionId），" +
   "跨电脑传 deviceId::sessionId（来自 list_sessions）。每条返回队列位置、来源、入队时间、" +
-  "正文摘要与 consuming 状态；consuming=true 表示该条正在投递。修改、撤回、转插话或调整顺序用 update / cancel / steer / move_session_queued_message。" +
+  "正文摘要与 consuming 状态；consuming=true 表示该条正在投递。给已有任务发消息前拿不准前面是否已有排队或是否该插话时可配合 get_task_digest 使用；修改、撤回、转插话或调整顺序用 update / cancel / steer / move_session_queued_message。" +
   "失败码: NOT_FOUND / HOST_NOT_READY / REMOTE_UNSUPPORTED / REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE / INVALID_ARGS / INTERNAL。";
 
 function normalizeQueueSessionId(
@@ -119,9 +122,34 @@ export function registerListSessionQueueTool(
       }
       const receipt = queued_message_id !== undefined && callerSessionId
         ? await deps.readExpiredSessionInput?.(normalized.sessionId, queued_message_id, callerSessionId) : undefined;
+      const runtimeResult = deps.getSessionRuntime
+        ? await deps
+            .getSessionRuntime({
+              ...(normalized.remote && callerSessionId ? { callerSessionId } : {}),
+              targetSessionId: normalized.sessionId,
+            })
+            .catch(() => null)
+        : null;
+      const runtimeFields: Record<string, unknown> = {};
+      if (runtimeResult?.ok) {
+        const runtime = runtimeResult.runtime;
+        runtimeFields.phase = runtime.phase;
+        runtimeFields.active = runtime.phase === "running" || runtime.phase === "needs-interaction";
+        if (typeof runtime.currentActionSummary === "string" && runtime.currentActionSummary.trim()) {
+          runtimeFields.current_action_summary = runtime.currentActionSummary.trim();
+        }
+        if (runtime.gracefulStopState && runtime.gracefulStopState !== "none") {
+          runtimeFields.graceful_stop_state = runtime.gracefulStopState;
+        }
+        const queueBlock = visibleSessionQueueBlock(runtime.queueBlock);
+        if (queueBlock) {
+          runtimeFields.queue_block = queueBlock;
+        }
+      }
       return okPayload({
         ...(queued_message_id !== undefined ? { queued_message_id, expiry_receipt: receipt ?? null } : {}),
         session_id: normalized.sessionId,
+        ...runtimeFields,
         queued_count: result.messages.length,
         queue: result.messages.filter(entry => queued_message_id === undefined || queued_message_id === entry.queuedMessageId).map((entry) => {
           const summary = summarizeContent(entry.content);

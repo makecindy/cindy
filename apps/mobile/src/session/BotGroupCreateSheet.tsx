@@ -12,7 +12,7 @@ import {
 import { useAuth } from '@/auth/AuthContext';
 import { Text, TextInput } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
@@ -42,7 +42,7 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const teammates = useHostTeammates(host, visible);
   const cloud = useCloudGroupCandidates(visible);
   const [name, setName] = useState('');

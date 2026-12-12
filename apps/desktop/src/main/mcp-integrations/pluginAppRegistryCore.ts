@@ -94,6 +94,7 @@ function refreshPluginApps(
           const page = getPluginToolUi(ghost.manifest)?.resources.find(resource => resource.uri === uri);
           return page?.assetRoot ? { file: page.file, assetRoot: page.assetRoot } : undefined;
         },
+        isLocalOnly: uri => ui.resources.some(page => page.uri === uri && page.localOnly === true),
         browserFeatures: uri => ui.resources.find(page => page.uri === uri)?.browserFeatures,
         domains: pluginUiDomains(ghost.manifest),
         assertCurrent,

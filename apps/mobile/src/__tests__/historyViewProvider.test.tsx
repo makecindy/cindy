@@ -2435,6 +2435,73 @@ describe('Provider network recovery priority', () => {
     expect(client.stop).not.toHaveBeenCalled();
   });
 
+  it('deduplicates redundant foreground network recovery when getNetworkStateAsync returns the unchanged network, while still restarting on real route changes', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+    expect(client.restartConnection).not.toHaveBeenCalled();
+
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+    networkEvents.read.mockResolvedValueOnce({ ...wifi, type: 'CELLULAR' });
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.restartConnection).toHaveBeenCalledWith('network-path-changed');
+  });
+
+  it('does not swallow foreground network recovery after leaving online for connecting and returning via inactive to active', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+
+    client.notifyNetworkChanged.mockClear();
+    await act(async () => {
+      client.status = 'connecting';
+      client.statusChanged('connecting');
+    });
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'inactive'; networkEvents.app('inactive');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: false });
+  });
+
   it('detects Wi-Fi to cellular route changes under connected UNKNOWN via local interface IPs', async () => {
     vi.useFakeTimers();
     const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);

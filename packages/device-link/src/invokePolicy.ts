@@ -1,4 +1,4 @@
-import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
@@ -12,6 +12,7 @@ import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePe
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import { isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
@@ -38,6 +39,7 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:agent:status',
   'maker:model-context-limit:get',
   'git-context:pr-refs:list',
+  'git-context:pr-refs:list-all',
   'git-context:pr-status',
   'git-context:mr-status',
   'maker:remote-resources:manifest',
@@ -82,6 +84,7 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
 
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
   'maker:create-session',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:send',
   'maker:abort-session',
   'maker:input:enqueue',
@@ -136,6 +139,7 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
 
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
+  if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
@@ -275,11 +279,11 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
 ]);
 
 export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): boolean {
-  return isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args);
+  return isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
 }
 
 export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number {
-  return remoteAgentInvokeHoldMs(channel, args);
+  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args);
 }
 
 export function isPeerResetRetryableReadChannel(channel: string): boolean {

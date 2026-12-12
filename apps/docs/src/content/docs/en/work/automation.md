@@ -4,10 +4,18 @@ description: "Set the time, device and instructions, then inspect a run."
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/renderer/components/chat/UnreadFailedScheduleBanner.tsx"
+  - "packages/maker-shared/src/scheduleModel.ts"
   - "apps/desktop/src/renderer/features/scheduler/**"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionLifecycleActions.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
+  - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
+  - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
+  - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
+verified: 2026-12-12
+verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
@@ -19,3 +27,21 @@ Open Automation on the computer that should do the work, or ask Cindy “Summari
 Keep Cindy running and the computer online. When traveling, check the time zone saved with the automation.
 
 When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Saving an explicit override is rejected. If the companion later switches to ACP, ask Cindy to check its bound automations: `schedule_get` and `schedule_list` return `modelSelectionWarning` for incompatible overrides. To repair one, use `schedule_update` to clear `modelAgentKind`, `model`, `providerId`, `effort` and `modelAgentDeviceId` with `null`, and set `fastMode` to `false`. This restriction applies to companion main conversations; ordinary desktop ACP tasks still support temporary model selection.
+
+## What if a check stops a run before it starts?
+
+Check the automation name and the script that ran. When available, Cindy shows the script filename, error code and number of consecutive failed checks. Normal skips do not count as failures. Records from older computers may only show a short message.
+
+Expand **Error Details** to see the original error. Select **Diagnose** to include the check information in a draft, then review it before sending. The task itself did not run.
+
+## Will an automation still run after I archive its task?
+
+Yes. Archiving hides the task. The linked automation restores it the next time it runs. If the run finishes quietly and you haven't interacted with the task, Cindy puts it back in the archive with its original archive time. To stop runs temporarily, pause the automation in Automations.
+
+When archiving a task on desktop, check the names before selecting **Delete linked automation** or **Delete linked automations**, if available. Once you confirm, Cindy pauses the selected automations and deletes them only after the task is archived. Deletion is permanent.
+
+If archiving doesn't complete, check the status in Automations and resume any automation you want to keep running. If the task was archived but deletion failed, check the names and delete the remaining automations manually.
+
+## Check a manual Webhook address
+
+Open the automation details and expand Connection Settings in the manual GitHub Webhook section. While Cindy waits for the first address, the detail view shows “Preparing the receiving URL…”. If an existing address cannot be refreshed for ten minutes, Cindy hides it and shows “The receiving address is unavailable right now.” The address reappears after a successful refresh.

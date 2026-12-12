@@ -2,8 +2,9 @@ import type { AgentKind, Provider } from '@cindy/model-providers';
 
 export function hasCustomProviderCredential(
   provider: Provider,
-  readKey: (providerId: string, agent: AgentKind | 'image') => string | null,
+  readKey: (providerId: string, agent: AgentKind | 'image' | 'byok-plugin') => string | null,
 ): boolean {
+  if (provider.source === 'organization' && provider.byokPluginModels?.length && readKey(provider.id, 'byok-plugin')?.trim()) return true;
   if (provider.source === 'organization' && provider.imageModels?.length) {
     if (readKey(provider.id, 'image')?.trim()) return true;
   }

@@ -6,6 +6,9 @@ import type {
   XboxGamepadSettingsPatch,
   XboxGamepadState,
 } from '../../shared/xboxGamepad';
+import { startVisibleInterval } from './useWindowVisible';
+
+const CONNECTION_PROBE_MS = 2_000;
 
 export function useXboxGamepad(
   options: { family?: GamepadFamily; watchConnection?: boolean } = {},
@@ -60,12 +63,15 @@ export function useXboxGamepad(
   useEffect(() => {
     if (!watchConnection) return;
     const api = window.electronAPI?.xboxGamepad;
-    if (!api) return;
-    const timer = window.setInterval(() => {
-      void api.probe();
-    }, 2_000);
-    void api.probe();
-    return () => window.clearInterval(timer);
+    if (!api?.probe) return;
+    const probe = (): void => {
+      void api.probe().catch(() => {
+      });
+    };
+    return startVisibleInterval(probe, CONNECTION_PROBE_MS, {
+      immediate: true,
+      triggerOnResume: true,
+    });
   }, [watchConnection]);
 
   const setSettings = useCallback(

@@ -17,7 +17,7 @@ import { createLogger } from '@/lib/logger';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from '@/lib/sessionBatchRead';
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
-import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
+import { reconcileRemoteLegacyErrorTurn, removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 
@@ -624,6 +624,9 @@ async function runRefreshRemoteDeviceSessions(
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
         remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
+        if (status === 'active') {
+          for (const session of ordinary) reconcileRemoteLegacyErrorTurn(deviceId, session);
+        }
         const teammateTasks = await readRemoteTeammateTasks(deviceId, status, listLimit,
           () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';

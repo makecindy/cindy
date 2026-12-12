@@ -34,7 +34,12 @@ import {
   markdownLightEditorTheme,
   markdownDarkEditorTheme,
 } from './codemirrorGithubTheme';
-import { getCodeMirrorLanguage } from './codemirrorLanguages';
+import {
+  getLoadedCodeMirrorLanguage,
+  hasCodeMirrorLanguage,
+  loadCodeMirrorLanguage,
+  resolveCodeMirrorLanguageKey,
+} from './codemirrorLanguages';
 import { diffLineHighlight, isDiffLanguage } from './codemirrorDiffLines';
 import {
   clamp,
@@ -970,10 +975,18 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
     const wrapCompartment = useRef(new Compartment()).current;
     const lineNumbersCompartment = useRef(new Compartment()).current;
     const editableCompartment = useRef(new Compartment()).current;
+    const languageCompartment = useRef(new Compartment()).current;
     const tableLabelsCompartment = useRef(new Compartment()).current;
     const mermaidLocaleCompartment = useRef(new Compartment()).current;
     const imageBaseDirCompartment = useRef(new Compartment()).current;
     const imageRemoteOriginCompartment = useRef(new Compartment()).current;
+    const languageRef = useRef(language);
+    languageRef.current = language;
+    const appliedLanguageRef = useRef<{
+      view: EditorView;
+      key: string | null;
+      dark: boolean;
+    } | null>(null);
 
     const imageBaseDirRef = useRef(imageBaseDir ?? '');
     imageBaseDirRef.current = imageBaseDir ?? '';
@@ -1101,11 +1114,15 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       if (!cmContainerRef.current) return;
       const initialConfig = initialConfigRef.current;
       if (!initialConfig) return;
-      const langExtension = getCodeMirrorLanguage(initialConfig.language);
+      const initialLanguage = languageRef.current ?? initialConfig.language;
+      const initialLanguageKey = resolveCodeMirrorLanguageKey(initialLanguage);
+      const cachedLangExtension = initialConfig.skipHighlight
+        ? null
+        : getLoadedCodeMirrorLanguage(initialLanguage);
       const highlightExtensions =
-        !initialConfig.skipHighlight && langExtension !== null
+        !initialConfig.skipHighlight && cachedLangExtension !== null
           ? [
-              langExtension,
+              cachedLangExtension,
               syntaxHighlighting(isDarkMode ? githubDarkHighlight : githubLightHighlight),
             ]
           : [];
@@ -1116,7 +1133,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
         ),
         lineNumbersCompartment.of(
           (showLineNumbers ?? initialConfig.useCodeChrome) ? lineNumbers() : []),
-        ...highlightExtensions,
+        languageCompartment.of(highlightExtensions),
         ...(isDiffLanguage(initialConfig.language) ? [diffLineHighlight] : []),
         ...(initialConfig.isMarkdown
           ? [
@@ -1161,6 +1178,10 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       const state = EditorState.create({ doc: docValueRef.current, extensions });
       const view = new EditorView({ state, parent: cmContainerRef.current });
       cmViewRef.current = view;
+      appliedLanguageRef.current =
+        cachedLangExtension !== null
+          ? { view, key: initialLanguageKey, dark: isDarkMode }
+          : null;
       const restoreTargetLine = scrollLineRef.current;
       const restoreTargetOffset = scrollOffsetRef.current;
       const restoreTargetTop = scrollTopRef.current;
@@ -1257,8 +1278,53 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
         view.scrollDOM.removeEventListener('keydown', cancelRestoreForUserInput);
         view.destroy();
         cmViewRef.current = null;
+        appliedLanguageRef.current = null;
       };
-    }, [isDarkMode, editableCompartment, tableLabelsCompartment]);
+    }, [isDarkMode, editableCompartment, tableLabelsCompartment, languageCompartment]);
+
+    useEffect(() => {
+      const view = cmViewRef.current;
+      const initialConfig = initialConfigRef.current;
+      if (!view || !initialConfig || initialConfig.skipHighlight) return;
+      const languageKey = resolveCodeMirrorLanguageKey(language);
+      const applied = appliedLanguageRef.current;
+      if (applied && applied.view === view && applied.key === languageKey && applied.dark === isDarkMode) {
+        return;
+      }
+      if (!hasCodeMirrorLanguage(language)) {
+        view.dispatch({ effects: languageCompartment.reconfigure([]) });
+        appliedLanguageRef.current = { view, key: null, dark: isDarkMode };
+        return;
+      }
+      const highlight = syntaxHighlighting(
+        isDarkMode ? githubDarkHighlight : githubLightHighlight,
+      );
+      const cached = getLoadedCodeMirrorLanguage(language);
+      if (cached !== null) {
+        view.dispatch({ effects: languageCompartment.reconfigure([cached, highlight]) });
+        appliedLanguageRef.current = { view, key: languageKey, dark: isDarkMode };
+        return;
+      }
+      let cancelled = false;
+      view.dispatch({ effects: languageCompartment.reconfigure([]) });
+      appliedLanguageRef.current = null;
+      void loadCodeMirrorLanguage(language)
+        .then((loaded) => {
+          if (cancelled || cmViewRef.current !== view) return;
+          view.dispatch({
+            effects: languageCompartment.reconfigure(loaded ? [loaded, highlight] : []),
+          });
+          appliedLanguageRef.current = {
+            view,
+            key: loaded ? languageKey : null,
+            dark: isDarkMode,
+          };
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [language, isDarkMode, languageCompartment]);
 
     useEffect(() => {
       const view = cmViewRef.current;

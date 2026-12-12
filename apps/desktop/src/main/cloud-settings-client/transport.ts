@@ -42,7 +42,16 @@ export interface CloudClientHttp {
   ): Promise<unknown>;
 }
 
-export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
+export type CloudClientFetch = (
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+  beforeDispatch?: () => void,
+) => Promise<Response>;
+
+export function createCloudClientHttp(transport: typeof fetch | { guardedFetch: CloudClientFetch }): CloudClientHttp {
+  const fetcher: CloudClientFetch = typeof transport === 'function'
+    ? (input, init) => transport(input, init)
+    : transport.guardedFetch;
   return {
     async cancelLogin(baseUrl, attemptId, attemptSecret) {
       const base = new URL(baseUrl);
@@ -94,6 +103,7 @@ export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
       const url = `${base.origin}${base.pathname.replace(/\/$/u, '')}${path}`;
       let response: Response;
       try {
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
         response = await fetcher(url, {
           method,
           headers: {
@@ -105,7 +115,10 @@ export function createCloudClientHttp(fetcher: typeof fetch): CloudClientHttp {
           redirect: 'error',
           cache: 'no-store',
           referrerPolicy: 'no-referrer',
-          signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+          signal: requestSignal,
+        }, () => {
+          requestSignal.throwIfAborted();
+          assertCurrent();
         });
         assertCurrent();
         if (!response.ok) {

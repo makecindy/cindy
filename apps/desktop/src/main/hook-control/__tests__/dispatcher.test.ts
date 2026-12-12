@@ -2,7 +2,7 @@ import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../localDb/sessionRouteLock';
 
 import path from 'node:path';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,7 +47,9 @@ import {
 import {
   buildHookSessionTitle,
   createHookDispatcher,
+  MAX_SESSION_BUSY_DEFERRALS,
   normalizeTaskSource,
+  sessionBusyBeforeDispatchOutcome,
   type HookContinuationWatchRequest,
   type HookDispatcherDeps,
   type HookRunOutcome,
@@ -220,6 +222,7 @@ function makeDispatcher(overrides?: {
   terminalLedger?: HookRequestLedger;
   mediaStore?: HookMediaStore;
   config?: HookConnectionConfig | null;
+  onDemandWorktree?: boolean;
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
   prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
@@ -249,6 +252,7 @@ function makeDispatcher(overrides?: {
     terminalLedger: overrides?.terminalLedger,
     mediaStore: overrides?.mediaStore,
     runner,
+    onDemandWorktree: overrides?.onDemandWorktree,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
     prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
@@ -345,6 +349,16 @@ describe('任务失败原因进主日志(issue #5912)', () => {
         errorReason: 'UPSTREAM_OVERLOADED',
       },
       expectedReason: 'upstream-overload',
+    },
+    {
+      requestId: 'req-upstream-server-error',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: 'The upstream model service returned a server error.',
+        errorReason: 'upstream-server-error',
+      },
+      expectedReason: 'upstream-server-error',
     },
     {
       requestId: 'req-overload-message-only',
@@ -6979,4 +6993,310 @@ describe('official X companion assignment', () => {
       dispatcher.dispose();
     },
   );
+});
+
+describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
+  const LIVE = 'sess-live';
+  const KEY = 'team-slack:C1:1.1';
+
+  function liveSessionDispatcher(abortSession = vi.fn(async () => undefined)) {
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    const fr = fakeRunner({ sessions: { [LIVE]: { workingDir: WS_DIR, usable: true } } });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, abortSession });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    return { d, fr, c, abortSession };
+  }
+
+  it.each(['outcome', 'throw'] as const)(
+    '发送前撞上 SESSION_RUNNING (%s) 不发 error turn.end，会话空闲后同一请求重跑一次',
+    async (via) => {
+      vi.useFakeTimers();
+      const bindings = memoryBindings();
+      bindings.set('conn-1', KEY, LIVE);
+      const calls: HookRunRequest[] = [];
+      let attempts = 0;
+      const busy = new Set<string>();
+      const runner: HookSessionRunner = {
+        isBusy: (id) => busy.has(id),
+        inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+        run: async (req) => {
+          calls.push(req);
+          attempts += 1;
+          if (attempts === 1) {
+            busy.add(LIVE);
+            if (via === 'throw') {
+              throw Object.assign(new Error(`SESSION_RUNNING: Session ${LIVE} is already running a turn`), {
+                code: 'SESSION_RUNNING',
+              });
+            }
+            return sessionBusyBeforeDispatchOutcome(0);
+          }
+          return { status: 'ok', finalText: '接上了', errorMessage: null, durationMs: 1 };
+        },
+      };
+      const { d } = makeDispatcher({ runner, bindings });
+      const c = collector();
+      try {
+        d.onConnected('conn-1', c.send);
+        d.handleDispatch('conn-1', dispatch(), c.send);
+        await tick(30);
+        expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted', sessionId: LIVE });
+        expect(calls).toHaveLength(1);
+        expect(c.ofType('turn.end')).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(calls).toHaveLength(1);
+        expect(c.ofType('turn.end')).toHaveLength(0);
+
+        busy.delete(LIVE);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await tick(30);
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toMatchObject({ sessionId: LIVE, isNew: false, prompt: calls[0].prompt });
+        const ends = c.ofType('turn.end').map((m) => m.payload);
+        expect(ends).toHaveLength(1);
+        expect(ends[0]).toMatchObject({ requestId: 'req-1', status: 'ok', finalText: '接上了', errorMessage: null });
+      } finally {
+        d.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('上一条收口时会话已被别处占用，排队的下一条等空闲再开跑', async () => {
+    vi.useFakeTimers();
+    const { d, fr, c } = liveSessionDispatcher();
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'a' }), c.send);
+      await tick(30);
+      d.handleDispatch('conn-1', dispatch({ requestId: 'b' }), c.send);
+      await tick(30);
+      expect(c.ofType('task.ack').map((m) => m.payload.result)).toEqual(['accepted', 'queued']);
+
+      fr.busy.add(LIVE);
+      fr.finish({ finalText: 'A' });
+      await tick(30);
+      expect(fr.calls).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(fr.calls).toHaveLength(1);
+
+      fr.busy.delete(LIVE);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await tick(30);
+      expect(fr.calls).toHaveLength(2);
+      fr.finish({ finalText: 'B' });
+      await tick(30);
+      expect(c.ofType('turn.end').map((m) => [m.payload.requestId, m.payload.status])).toEqual([
+        ['a', 'ok'],
+        ['b', 'ok'],
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('等待期间取消只撤掉本条，不去停正在占用会话的那一轮', async () => {
+    vi.useFakeTimers();
+    const { d, fr, c, abortSession } = liveSessionDispatcher();
+    try {
+      d.handleDispatch('conn-1', dispatch(), c.send);
+      await tick(30);
+      fr.busy.add(LIVE);
+      fr.finish(sessionBusyBeforeDispatchOutcome(0));
+      await tick(30);
+
+      d.cancel('conn-1', 'req-1');
+      await tick(30);
+      fr.busy.delete(LIVE);
+      await vi.advanceTimersByTimeAsync(4_000);
+
+      expect(fr.calls).toHaveLength(1);
+      expect(abortSession).not.toHaveBeenCalled();
+      expect(c.ofType('turn.end').map((m) => m.payload)).toEqual([
+        expect.objectContaining({ requestId: 'req-1', status: 'cancelled', errorMessage: null }),
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('provider 已受理后才撞上会话占用时照常收口，不重跑同一条消息', async () => {
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    const calls: HookRunRequest[] = [];
+    const runner: HookSessionRunner = {
+      isBusy: () => false,
+      inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+      run: async (req) => {
+        calls.push(req);
+        await req.onProviderAccepted?.();
+        return sessionBusyBeforeDispatchOutcome(0);
+      },
+    };
+    const { d } = makeDispatcher({ runner, bindings });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    d.handleDispatch('conn-1', dispatch(), c.send);
+    await tick(30);
+    expect(calls).toHaveLength(1);
+    expect(c.ofType('turn.end').map((m) => [m.payload.requestId, m.payload.status])).toEqual([['req-1', 'error']]);
+    d.dispose();
+  });
+
+  it('会话持续拒收超过上限后按本地化文案失败，不外露 SESSION_RUNNING', async () => {
+    vi.useFakeTimers();
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    let attempts = 0;
+    const runner: HookSessionRunner = {
+      isBusy: () => false,
+      inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+      run: async () => {
+        attempts += 1;
+        return sessionBusyBeforeDispatchOutcome(0);
+      },
+    };
+    const { d } = makeDispatcher({ runner, bindings });
+    const c = collector();
+    try {
+      d.onConnected('conn-1', c.send);
+      d.handleDispatch('conn-1', dispatch(), c.send);
+      await tick(30);
+      for (let i = 0; i < MAX_SESSION_BUSY_DEFERRALS; i += 1) {
+        expect(c.ofType('turn.end')).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await tick(30);
+      }
+      expect(attempts).toBe(MAX_SESSION_BUSY_DEFERRALS + 1);
+      const ends = c.ofType('turn.end').map((m) => m.payload);
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toMatchObject({
+        requestId: 'req-1',
+        status: 'error',
+        errorMessage: imText('imBot.text.hook.run.sessionBusyUndelivered'),
+      });
+      expect(ends[0].errorMessage).not.toContain('SESSION_RUNNING');
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('on-demand official project dispatch', () => {
+  it('hands a queued follow-up to the isolated checkout and never retries the writable project root', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
+    const checkout = path.join(root, '.cindy-worktrees', 'change');
+    writeFileSync(path.join(root, '.git'), 'gitdir: example');
+    const cleanup = vi.fn(async () => {});
+    const prepareWorktree = vi.fn<NonNullable<HookDispatcherDeps['prepareWorktree']>>(async (_dir, options) =>
+      ({ ok: true, path: checkout, sessionId: options!.sessionId!, cleanup }));
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({ config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep, onDemandWorktree: true, prepareWorktree });
+    try {
+      const c = collector();
+      await d.handleDispatch('conn-1', dispatch({ prompt: 'please edit' }), c.send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      const access = fr.calls[0].projectAccess!;
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'follow-up', prompt: 'what changed?' }), c.send);
+      await vi.waitFor(() => expect(c.ofType('task.ack')).toHaveLength(2));
+      const prepared = await access.prepare();
+      access.activated(prepared.path);
+      fr.finish();
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(2));
+      expect(fr.calls[1]).toMatchObject({ workingDir: checkout, sessionId: fr.calls[0].sessionId, isNew: false });
+      expect(fr.calls[1].projectAccess).toBeUndefined();
+      expect(prepareWorktree).toHaveBeenCalledTimes(1);
+      expect(cleanup).not.toHaveBeenCalled();
+      fr.finish();
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a mapped Git subdirectory read-only if the checkout falls outside the allowed project', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
+    const project = path.join(root, 'subtree');
+    mkdirSync(project);
+    mkdirSync(path.join(root, '.git'));
+    const cleanup = vi.fn(async () => {});
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({ config: { ...CONFIG, workspaces: { xdmaker: project } },
+      dialogue: dep, onDemandWorktree: true, prepareWorktree: async (_root, opts) =>
+        ({ ok: true, sessionId: opts!.sessionId!, path: path.join(root, 'other'), cleanup }) });
+    try {
+      await d.handleDispatch('conn-1', dispatch(), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0].projectAccess?.root).toBe(project);
+      await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses the same binding for ten queries without creating a checkout and rejects an obsolete request', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
+    try {
+      writeFileSync(path.join(root, '.git'), 'gitdir: example');
+      const sessions: Record<string, { workingDir: string; usable: boolean }> = {};
+      const fr = fakeRunner({ sessions });
+      const { dep } = dialogueDep();
+      const prepareWorktree = vi.fn();
+      const { d, bindings } = makeDispatcher({ runner: fr.runner, config: { ...CONFIG, workspaces: { xdmaker: root } },
+        dialogue: dep, onDemandWorktree: true, prepareWorktree });
+      const c = collector();
+      for (let index = 0; index < 10; index++) {
+        await d.handleDispatch('conn-1', dispatch({ requestId: 'query-' + index, prompt: 'check again' }), c.send);
+        await vi.waitFor(() => expect(fr.calls.length).toBe(index + 1));
+        const req = fr.calls[index];
+        expect(req.sessionId).toBe(fr.calls[0].sessionId);
+        expect(req.isNew).toBe(index === 0);
+        expect(req.projectAccess?.root).toBe(root);
+        sessions[req.sessionId] = { workingDir: root, usable: true };
+        fr.finish();
+        await tick();
+      }
+      bindings.remove('conn-1', 'team-slack:C1:1.1');
+      await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      await d.deactivateAccount();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+it('keeps only live inbox bindings for mapped worktrees, project queries and ordinary dialogues', async () => {
+  const bindings = memoryBindings();
+  bindings.findBySession = () => [{ connectionId: CONFIG.id, externalKey: 'conversation' }];
+  let current = CONFIG;
+  const getConnection = vi.fn(() => current);
+  const { d } = makeDispatcher({ bindings, getConnection, dialogue: dialogueDep().dep });
+  const bound = (workingDir: string, projectDir?: string) =>
+    d.hasBoundFeishuTask?.(CONFIG.id, 'session-id', { workingDir, projectDir });
+  const scratch = path.join(DIALOGUE_ROOT, '2026-07-07', 'session-id');
+  const checkout = path.join(WS_DIR, '.cindy-worktrees', 'example');
+  expect(bound(scratch, WS_DIR)).toBe(true);
+  expect(bound(scratch)).toBe(true);
+  expect(bound(checkout, WS_DIR)).toBe(true);
+  expect(getConnection).toHaveBeenCalledTimes(1);
+  await Promise.resolve();
+  current = { ...CONFIG, workspaces: { ...CONFIG.workspaces, parent: path.dirname(WS_DIR) }, retiredWorkspaceNames: ['xdmaker'] };
+  expect(bound(scratch, WS_DIR)).toBe(false);
+  expect(bound(scratch)).toBe(true);
+  expect(bound(checkout, WS_DIR)).toBe(false);
+  await Promise.resolve();
+  current = { ...CONFIG, enabled: false };
+  expect(bound(scratch)).toBe(false);
 });

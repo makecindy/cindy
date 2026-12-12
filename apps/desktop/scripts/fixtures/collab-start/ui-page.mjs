@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 export default {
   name: 'collab-start',
   entry: './fixture.tsx',
+  authRegion: 'global',
+  orcaTeamMode: true,
   viewport: { width: 640, height: 760 },
   real: 'CreateWorkerPopover, worker roles and their memory, ModelSelector trigger and saved-selection recovery, PermissionSelector, WorkerProjectField, execution device field, ConfirmDialog, Radix Dialog, translations and themes',
   notCovered:
@@ -24,6 +26,8 @@ export default {
     await page.getByText('Fixture Model', { exact: true }).first().waitFor();
   },
   async check(page, ui) {
+    assert.equal(await page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true }).count(), 0,
+      'production builds do not show the team switch');
     const task = page.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel') });
     const template = async (id) =>
       page.getByRole('radio', { name: await ui.t(`orca.createWorker.templates.${id}.name`), exact: true });

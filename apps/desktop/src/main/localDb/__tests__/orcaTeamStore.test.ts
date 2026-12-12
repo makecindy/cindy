@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '../orcaTeamStore.desktop.js';
+import { noteSessionClearBoundary } from '../../messagePersistBroadcaster.desktop.js';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../client/current.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
@@ -109,6 +110,49 @@ describe('orcaTeamStore', () => {
     expect(h.runtimeCleanup).not.toHaveBeenCalled();
   });
 
+  it('rolls back the original focus when a lead loses the target team', async () => {
+    const { setWorkerFocus } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await setWorkerFocus('team-1', 'worker-1', 'lead-session-1');
+    await expect(setWorkerFocus('team-1', 'worker-2', 'different-lead')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(setWorkerFocus('team-1', 'worker-2', 'lead-session-1')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+  });
+
+  it('requires a live relation for external role marks, including same-value requests', async () => {
+    const client = createTestDbClient();
+    await seedOrcaWorkers(client);
+    const mark = (sessionId: string, role: 'worker' | 'lead') => client.tx('orca.markMemberRole', { sessionId, role });
+    await expect(mark('lead-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('worker-session-1', 'lead')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('missing', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await client.exec("UPDATE sessions SET orca_role = NULL WHERE id = 'worker-session-1'");
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: true, lead: 'lead-session-1' });
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: false, lead: 'lead-session-1' });
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(mark('worker-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('preserves both the archive label and title on a stale edit', async () => {
+    const { updateWorkerIdentity } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await client.exec("UPDATE orca_workers SET label = 'claimed' WHERE id = 'worker-2'");
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-2'");
+    const before = await client.query('SELECT * FROM orca_workers ORDER BY id');
+    for (const [leadSessionId, previousRole] of [['other', 'developer'], ['lead-session-1', 'stale']]) {
+      expect(await updateWorkerIdentity({ workerId: 'worker-1', leadSessionId, role: 'tester', label: 'claimed',
+        previousLabel: null, previousRole })).toEqual({ ok: false, errorCode: 'NOT_FOUND' });
+      expect(await client.query('SELECT * FROM orca_workers ORDER BY id')).toEqual(before);
+    }
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
   it('does not accept an old account’s roster note after a new account is installed', async () => {
     const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -130,7 +174,6 @@ describe('orcaTeamStore', () => {
 
   it('replays the roster after clearing the Lead context and drops older confirmations', async () => {
     const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
-    const { noteSessionClearBoundary } = await import('../../messagePersistBroadcaster.desktop.js');
     const client = createTestDbClient();
     setCurrentDbClient(client, 'test-user');
     await seedOrcaWorkers(client);
@@ -720,6 +763,59 @@ describe('orcaTeamStore', () => {
       ['worker-1', 'team-orphan', 'ws-1', now, now],
     );
     await expect(isOrphanedTeamInit('team-orphan')).resolves.toBe(false);
+  });
+
+  it('persists hidden_at and marks hidden flag registry for hidden local and remote proxy Workers', async () => {
+    const { addRemoteWorker } = await import('../orcaTeamStore.js');
+    const { OwnerSessionStorage } = await import('../sessionStorageAdapter.js');
+    const { isSessionHiddenSync, resetSessionFlagRegistryForTesting } = await import('../sessionFlagRegistry.js');
+    resetSessionFlagRegistryForTesting();
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-hidden-workers');
+    await seedOrcaWorkers(client);
+    const hiddenAt = 1700000000123;
+    const storage = new OwnerSessionStorage({ db: () => client });
+    await storage.create({
+      id: 'local-hidden-worker',
+      agentKind: 'codex',
+      workDir: '/dialogues/lead/eval-runs/uuid-1',
+      title: 'Worker · developer · eval-1',
+      model: 'gpt-5.5',
+      workspaceKind: 'dialogue',
+      hiddenAt,
+    });
+    const localRow = await client.queryOne<{ hidden_at: number | null; workspace_kind: string }>(
+      'SELECT hidden_at, workspace_kind FROM sessions WHERE id = ?',
+      ['local-hidden-worker'],
+    );
+    expect(localRow).toEqual({ hidden_at: hiddenAt, workspace_kind: 'dialogue' });
+    expect(isSessionHiddenSync('local-hidden-worker')).toBe(true);
+
+    await addRemoteWorker({
+      workerId: 'remote-hidden-w',
+      teamId: 'team-1',
+      proxySessionId: 'proxy-hidden-worker',
+      deviceId: 'mac-mini',
+      remoteSessionId: 'remote-session-1',
+      label: 'remote-hidden',
+      role: 'developer',
+      proxySession: {
+        title: 'Worker · developer · remote-hidden',
+        agentKind: 'codex',
+        model: 'gpt-5.5',
+        effort: 'high',
+        permissionMode: 'auto',
+        fastMode: false,
+        hiddenAt,
+      },
+    });
+    const proxyRow = await client.queryOne<{ hidden_at: number | null }>(
+      'SELECT hidden_at FROM sessions WHERE id = ?',
+      ['proxy-hidden-worker'],
+    );
+    expect(proxyRow).toEqual({ hidden_at: hiddenAt });
+    expect(isSessionHiddenSync('proxy-hidden-worker')).toBe(true);
+    resetSessionFlagRegistryForTesting();
   });
 
   function createTestDbClient(): DbClient {

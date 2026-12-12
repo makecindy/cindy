@@ -1,13 +1,12 @@
 import { normalizeCollaborationSettings as normalize, collaborationSettingsDefaults as DEFAULTS, type CollaborationSettings } from './collaborationSettingsCore.js';
 export type { CollaborationSettings } from './collaborationSettingsCore.js';
-import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
+import { createCollaborationSettingsStore } from './collaborationSettingsStoreCore.js';
 
 import { app } from 'electron';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
-  createOverrideSettingsFile,
   portableOverrideSettings,
   type OverrideSettingsState,
 } from './override-settings-file.js';
@@ -28,14 +27,7 @@ function settingsFilePath(): string {
   return path.join(app.getPath('userData'), 'collaboration-settings.json');
 }
 
-const store = createOverrideSettingsFile<CollaborationSettings>({
-  validateOverrides: raw => validateAdditionalSettingsOverrides('collaboration', raw),
-  filePath: settingsFilePath,
-  defaults: DEFAULTS,
-  normalize,
-  log,
-  label: 'collaboration',
-});
+const store = createCollaborationSettingsStore(settingsFilePath, log);
 
 export function readCollaborationSettings(): CollaborationSettings {
   return store.read();

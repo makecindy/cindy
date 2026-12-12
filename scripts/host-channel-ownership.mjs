@@ -2,11 +2,15 @@ export const deviceRouteFiles = [
   'apps/host/src/main.ts',
   'apps/host/src/device-link.ts',
   'apps/host/src/agent/orca.ts',
+  'apps/host/src/agent/orca-remote-worker.ts',
   'apps/host/src/service.mjs',
   'apps/desktop/src/main/maker-ipc/channels.ts',
   'apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts',
   'apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts',
+  'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts',
   'packages/device-link/src/index.ts',
+  'packages/device-link/src/allowlist.ts',
+  'packages/device-link/src/remoteResources.ts',
   'packages/device-link/src/orcaRemoteWorker.ts',
   'packages/device-link/src/sessionDeletion.ts',
 ];
@@ -75,7 +79,30 @@ const deviceInvokes = [
   ['maker:worker:idle',
     'Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。',
     'apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261'],
+  ...['models', 'open', 'archive'].map(method => [`maker:orca:remote-worker:${method}`,
+    `控制设备经设备互联向成员设备${method === 'models' ? '读模型' : method === 'open' ? '开 Worker' : '归档 Worker'}；Host receiver 由 createHostRemoteWorker 装配，本机窗口不按此名称调用。`,
+    'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts:293、apps/host/src/agent/orca-remote-worker.ts:40、apps/host/src/device-link.ts:1191、apps/host/src/main.ts:5633']),
+  ...['manifest', 'list', 'get', 'invoke'].map(method => [`maker:remote-resources:${method}`,
+    '远端资源只由另一台设备经 deviceLink.invoke 调用；Host 用同账号设备上下文和资源访问校验后交给 RemoteResourceRegistry。',
+    'apps/desktop/src/renderer/features/plugin/remotePluginManagementClient.ts:55、apps/desktop/src/preload/remoteReadBridge.ts:9、apps/host/src/device-link.ts:482']),
+  ['local-db:history:messages',
+    '手机和远端窗口读历史走设备互联；Host 先核同账号历史访问，再用共享历史处理器读取。',
+    'packages/device-link/src/allowlist.ts:63、apps/host/src/device-link.ts:597'],
+  ['local-db:messages:view-intent',
+    '本机历史视图不调此名称（makerChatStore 本机分支不发请求），只有远端会话视图经设备互联上报展开组；Host 写入当前调用的 historyView 状态。',
+    'apps/desktop/src/renderer/lib/makerChatStore.ts:11762、apps/mobile/src/device-link/historyViewCapability.ts:6、apps/host/src/device-link.ts:1979'],
+  ['maker:get-new-maker-defaults',
+    '远端新任务草稿读目标设备默认值，均经 deviceLink.invoke；Host 校验 agentKind 后读 Host 默认值。',
+    'apps/desktop/src/renderer/features/cc-agent/useRemoteDraftDefaults.ts:109、apps/host/src/device-link.ts:724'],
+  ['maker:apply-new-maker-draft-pref',
+    '远端草稿写回目标设备偏好，均经 deviceLink.invoke；Host 在持有期拒写并在写后核当前账号。',
+    'apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx:1498、apps/host/src/device-link.ts:1280'],
+  ['maker:apply-new-maker-worktree-pref',
+    '远端草稿写回目标设备工作树偏好，均经 deviceLink.invoke；Host 在持有期拒写并在写后核当前账号。',
+    'apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx:5146、apps/host/src/device-link.ts:1287'],
 ];
+
+const localOnlyContracts = ['maker:orca-saved-teams:get', 'maker:orca-saved-teams:apply'];
 
 export const invokeOwnership = [
   ...legacyInvokes.map(([key, reason, sites]) => ({ key, owner: 'legacy', reason, sites })),
@@ -203,12 +230,48 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(variable(device, 'handoff'), 'deps.sessionHandoff') && call(variable(main, 'sessionHandoff'), 'createHostSessionHandoff')
     && call(injectedWorker, 'createHostRemoteWorker') && variable(device, 'bindWorker')?.getText() === 'deps.remoteWorker'
     && call(variable(receiver, 'receiver'), 'bindWorker') && call(receiver, 'receiver[method]')) {
+    const workerHost = fn(file('apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts'), 'createOrcaRemoteWorkerHost');
+    const returned = first(workerHost?.body, n => ts.isReturnStatement(n))?.expression;
+    const hostReceiver = first(fn(file('apps/host/src/agent/orca-remote-worker.ts'), 'createHostRemoteWorker')?.body,
+      n => ts.isReturnStatement(n) && n.expression && ts.isCallExpression(n.expression)
+        && n.expression.expression.getText() === 'createOrcaRemoteWorkerHost');
     for (const tuple of routes?.elements ?? []) {
       const [channel, method] = tuple.elements;
-      if (method.text !== 'caps' && method.text !== 'release') continue;
       const key = `maker:orca:remote-worker:${method.text}`;
-      if (constValues(channel)?.includes(key) && (method.text !== 'caps' || call(receiver, 'receiver.caps'))) connected.add(key);
+      if (!constValues(channel)?.includes(key)) continue;
+      if (method.text === 'caps' || method.text === 'release') {
+        if (method.text !== 'caps' || call(receiver, 'receiver.caps')) connected.add(key);
+      } else if (['models', 'open', 'archive'].includes(method.text)) {
+        add(key, hostReceiver && returned && ts.isObjectLiteralExpression(returned) && property(returned, method.text));
+      }
     }
+  }
+  const resources = variable(device, 'resources');
+  const resourceContext = variable(device, 'remoteResourceContext');
+  if (resources && ts.isNewExpression(resources) && resources.expression.getText() === 'RemoteResourceRegistry'
+    && call(resourceContext, 'assertResourceAccess')) {
+    for (const [method, constant] of [['manifest', 'MANIFEST'], ['list', 'LIST'], ['get', 'GET'], ['invoke', 'INVOKE']]) {
+      const key = `maker:remote-resources:${method}`;
+      const handler = registered(device, 'registry.register', key);
+      add(key, call(handler, 'remoteResourceContext', ([arg]) => arg?.getText() === `REMOTE_RESOURCE_${constant}_CHANNEL`)
+        && call(handler, `resources.${method}`));
+    }
+  }
+  const history = 'local-db:history:messages';
+  const historyHandler = registered(device, 'registry.register', history);
+  add(history, call(historyHandler, 'assertSameAccountHistoryAccess') && call(historyHandler, 'readRemoteHistory')
+    && call(variable(device, 'readRemoteHistory'), 'createRemoteHistoryHandler'));
+  const intent = 'local-db:messages:view-intent';
+  const intentHandler = registered(device, 'registry.register', intent);
+  add(intent, call(intentHandler, 'assertCurrent')
+    && call(intentHandler, 'getDeviceLinkInvokeContext()?.historyView?.setExpanded'));
+  for (const [key, guard, implementation] of [
+    ['maker:get-new-maker-defaults', 'assertCurrent', 'getHostNewMakerDefaults'],
+    ['maker:apply-new-maker-draft-pref', 'refuseWhileHeld', 'applyHostNewMakerDraftPref'],
+    ['maker:apply-new-maker-worktree-pref', 'refuseWhileHeld', 'applyHostNewMakerWorktreePref'],
+  ]) {
+    const handler = registered(device, 'registry.register', key);
+    add(key, call(handler, guard) && call(handler, 'assertCurrent') && call(handler, implementation));
   }
   const adapter = call(device, 'deps.getOrca?.()?.register')?.arguments[0];
   const forward = call(property(adapter, 'handle'), 'registry.register', ([arg]) => arg?.text === 'channel');
@@ -241,6 +304,12 @@ export function checkInvokeOwnership(ts, rows, file, renderer, checker, constVal
   const issues = [];
   const connected = connectedDeviceInvokes(ts, file, constValues);
   const localContracts = new Set();
+  for (const key of localOnlyContracts) {
+    if (!rows.some(row => row.kind === 'invoke' && row.channel === key && row.category === 'contract')) {
+      issues.push(`invoke:${key}: 本机使用需要 Host 合同`);
+    }
+    if (remoteAllowlist.has(key)) issues.push(`invoke:${key}: 禁止将常用团队合同加入设备白名单`);
+  }
   for (const { key, owner, sub, localContract } of invokeOwnership) {
     const row = rows.find(r => r.kind === 'invoke' && r.channel === key);
     if (localContract) {

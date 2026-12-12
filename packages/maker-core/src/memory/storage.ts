@@ -269,6 +269,16 @@ export class MemoryStorage {
     return records;
   }
 
+  async readCoreMemory(): Promise<MemoryRecord | null> {
+    if (!this.nativeFileEdits) return null;
+    const record = await this.readRecord(INDEX_FILENAME).catch((error: unknown) => {
+      if (error instanceof MemoryError && error.code === 'io-error') return null;
+      throw error;
+    });
+    if (!record?.body.trim() || record.body.includes(LEGACY_EMPTY_INDEX_MARKER)) return null;
+    return record;
+  }
+
   async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
     this.assertSafeFilename(filename);
     const rec = await this.readRecord(filename);
@@ -359,8 +369,18 @@ export class MemoryStorage {
         }
         const fullPath = path.join(this.dir, filename);
         let fileText: string;
-        if (filename === INDEX_FILENAME) {
-          fileText = `${changes.body.trimEnd()}\n`;
+        if (filename === INDEX_FILENAME && !current.hasFrontmatter) {
+          const body = changes.body.trimEnd();
+          const heading = findCoreHeading(body);
+          const title = changes.title.replace(/\s+/g, ' ').trim();
+          const headingTitle = heading?.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+          const updated = heading
+            ? headingTitle === title ? body : body.slice(0, heading.start) + `${heading.indent}# ${title}` + body.slice(heading.end)
+            : title === INDEX_FILENAME.slice(0, -3) ? body : `# ${title}\n\n${body}`;
+          if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
+            throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
+          }
+          fileText = `${updated}\n`;
         } else if (!current.hasFrontmatter) {
           const trimmedBody = changes.body.trim();
           const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();
@@ -376,7 +396,8 @@ export class MemoryStorage {
             if (parsedExisting.data && typeof parsedExisting.data === 'object') {
               existingData = { ...(parsedExisting.data as Record<string, unknown>) };
             }
-          } catch {
+          } catch (error) {
+            if (filename === INDEX_FILENAME) throw error;
           }
           const nextUpdatedAt = new Date(Math.max(Date.now(), (Date.parse(current.frontmatter.updatedAt) || 0) + 1)).toISOString();
           const nextFrontmatter: Record<string, unknown> = {
@@ -384,7 +405,7 @@ export class MemoryStorage {
             title: changes.title,
             description: changes.description,
             ...(existingData.type !== undefined || !current.freeform ? { type: existingData.type ?? current.frontmatter.type } : {}),
-            updatedAt: nextUpdatedAt,
+            ...(filename !== INDEX_FILENAME ? { updatedAt: nextUpdatedAt } : {}),
             ...(existingData.bodyLength !== undefined ? { bodyLength: changes.body.length } : {}),
           };
           fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
@@ -832,6 +853,31 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
+function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+  let fence: string | null = null;
+  for (const match of body.matchAll(/[^\r\n]+/g)) {
+    const line = match[0];
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      continue;
+    }
+    const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
+    const title = heading?.[2]?.trim();
+    if (heading && title) {
+      const start = match.index ?? 0;
+      return { start, end: start + line.length, indent: heading[1], title };
+    }
+  }
+  return null;
+}
+
 function parseFreeformShard(
   raw: string,
   filename: string,
@@ -855,11 +901,13 @@ function parseFreeformShard(
     }
   }
   const trimmedBody = content.trim();
-  const headingMatch = /^#\s+(.+?)\s*$/m.exec(trimmedBody);
+  const headingTitle = filename === INDEX_FILENAME
+    ? findCoreHeading(content)?.title
+    : /^#\s+(.+?)\s*$/m.exec(trimmedBody)?.[1]?.trim();
   const stemTitle = filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
   const rawTitle = typeof data.title === 'string' && data.title.trim()
     ? data.title.trim()
-    : headingMatch?.[1]?.trim() || stemTitle;
+    : headingTitle || stemTitle;
   const title = rawTitle.replace(/\s+/g, ' ').slice(0, config.maxTitleLen).trim() || stemTitle;
   const firstLine = trimmedBody
     .replace(/^#+\s+/gm, '')
@@ -871,7 +919,7 @@ function parseFreeformShard(
     ? data.description.replace(/[\r\n]+/g, ' ').trim()
     : firstLine.replace(/[\r\n]+/g, ' ').trim();
   const description = rawDescription.slice(0, config.maxDescriptionLen).trim() || title;
-  const updatedAt = typeof data.updatedAt === 'string' && data.updatedAt.trim()
+  const updatedAt = filename !== INDEX_FILENAME && typeof data.updatedAt === 'string' && data.updatedAt.trim()
     ? data.updatedAt.trim()
     : new Date(Number.isFinite(mtimeMs) ? mtimeMs : Date.now()).toISOString();
   return {

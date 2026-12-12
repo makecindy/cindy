@@ -2370,10 +2370,14 @@ describe('supplier process restart', () => {
   });
 });
 
-describe('local multi-account pool overload failover', () => {
-  it.each(['mixed', 'pure-subscription'] as const)(
-    'immediately switches sibling account on overload in a %s local pool',
-    async poolKind => {
+describe('local multi-account pool failover', () => {
+  it.each([
+    ['mixed', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
+    ['pure-subscription', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
+    ['mixed', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }],
+  ] as const)(
+    'immediately switches to a sibling account in a %s local pool on %j',
+    async (poolKind, signals) => {
       const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
       const readAccountSwitch = vi.fn(async () => 'local#openai:sub-1');
       const commitExternalAutomaticRecovery = vi.fn();
@@ -2386,7 +2390,6 @@ describe('local multi-account pool overload failover', () => {
         isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
         commitExternalAutomaticRecovery,
       });
-      const signals = { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
       expect(service.mayHandleTurnError('s1', signals)).toBe(true);
       await service.onTurnError('s1', signals, 7, { notHandled, fallback });
       expect(readAccountSwitch).toHaveBeenCalledWith('s1');
@@ -2566,6 +2569,110 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
   const providerId = 'acp-plugin:example:ag';
   const remoteEngine = 'acp-plugin:_root__example:ag';
   const remoteKey = 'device:mini:' + remoteEngine;
+  it('waits for the assigned ACP member to finish restarting before sending', async () => {
+    const h = harness();
+    const config = normalizeLocalProviderGroupConfig({
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }],
+    }, providerId)!;
+    const row = {
+      agentKind: 'acp' as const, model: 'test', providerId: remoteEngine,
+      agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native',
+    };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    let wake: (() => void) | undefined;
+    let finishSleep: (() => void) | undefined;
+    const progress = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => config,
+      readPluginSessionRow: async () => row,
+      readRemoteSessionRow: async () => row,
+      isPeerRestarting: deviceId => deviceId === 'mini',
+      onPeerRecovered: (deviceId, callback) => {
+        expect(deviceId).toBe('mini');
+        wake = callback;
+        return () => { wake = undefined; };
+      },
+      sleep: () => new Promise<void>(resolve => { finishSleep = resolve; }),
+    });
+
+    const completed = vi.fn();
+    const pending = service.beforeSend('task', { progress }).then(completed);
+    try {
+      await vi.waitFor(() => expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true }));
+      expect(completed).not.toHaveBeenCalled();
+      expect(wake).toBeTypeOf('function');
+      wake!();
+      await pending;
+      expect(h.probe.mock.calls).toEqual([
+        ['mini', remoteEngine, { agentKind: 'acp' }],
+        ['mini', remoteEngine, { agentKind: 'acp' }],
+      ]);
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+      expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+    } finally {
+      finishSleep?.();
+    }
+  });
+
+  it.each([false, true])('rechecks an ACP member paused during restart wait (autoSwitch=%s)', async autoSwitch => {
+    const h = harness();
+    let config = normalizeLocalProviderGroupConfig({
+      autoSwitch,
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }],
+    }, providerId)!;
+    const row = {
+      agentKind: 'acp' as const, model: 'test', providerId: remoteEngine,
+      agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native',
+    };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pick = vi.spyOn(h.deps.router, 'pick').mockResolvedValue({
+      kind: 'member', member: config.members[0]!, label: 'Local', resolved: [],
+    });
+    let wake: (() => void) | undefined;
+    let finishSleep: (() => void) | undefined;
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => config,
+      readPluginSessionRow: async () => row,
+      isPeerRestarting: deviceId => deviceId === 'mini',
+      onPeerRecovered: (_id, callback) => {
+        wake = callback;
+        return () => { wake = undefined; };
+      },
+      sleep: () => new Promise<void>(resolve => { finishSleep = resolve; }),
+    });
+
+    const pending = service.beforeSend('task').catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(wake).toBeTypeOf('function'));
+      config = {
+        ...config,
+        members: config.members.map(member => member.key === remoteKey ? { ...member, paused: true } : member),
+      };
+      wake!();
+      const result = await pending;
+      expect(h.probe).toHaveBeenCalledTimes(2);
+      if (autoSwitch) {
+        expect(result).toBeUndefined();
+        expect(h.deps.switchAgentLocation).toHaveBeenCalledExactlyOnceWith('task', {
+          agentKind: 'acp', model: 'test', providerId, agentDeviceId: null,
+        }, expect.objectContaining({ beforeSend: true }));
+        expect(h.bindings.get('task')?.memberKey).toBe('local');
+      } else {
+        expect(result).toBeInstanceOf(ProviderGroupMemberBlockedError);
+        expect(result).toMatchObject({ reason: 'paused' });
+        expect(pick).not.toHaveBeenCalled();
+        expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+        expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+      }
+    } finally {
+      finishSleep?.();
+    }
+  });
+
   it.each(['back', 'gone'])('does not move an existing native ACP task after a restart (%s)', async outcome => {
     const h = harness();
     const cfg = normalizeLocalProviderGroupConfig({ members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }] }, providerId)!;
@@ -2588,13 +2695,13 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
     expect(h.deps.continueSession).toHaveBeenCalledTimes(outcome === 'back' ? 1 : 0);
   });
 
-  it('moves a plugin provider group task away from a paused member before send when autoSwitch is on', async () => {
+  it.each(['paused', 'removed'])('moves a plugin provider group task away from a %s member before send', async reason => {
     const h = harness();
     const cfg = normalizeLocalProviderGroupConfig({
       autoSwitch: true,
       members: [
         { kind: 'local' },
-        { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true },
+        ...(reason === 'paused' ? [{ kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true }] : []),
       ],
     }, providerId)!;
     const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
@@ -2619,13 +2726,13 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
     expect(h.bindings.get('task')?.memberKey).toBe('local');
   });
 
-  it('throws ProviderGroupMemberBlockedError for a paused plugin group member when autoSwitch is off or no replacement exists', async () => {
+  it.each(['paused', 'removed'])('blocks a %s plugin group member when autoSwitch is off or no replacement exists', async reason => {
     const h = harness();
     const cfg = normalizeLocalProviderGroupConfig({
       autoSwitch: false,
       members: [
         { kind: 'local' },
-        { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true },
+        ...(reason === 'paused' ? [{ kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true }] : []),
       ],
     }, providerId)!;
     const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
@@ -2634,7 +2741,9 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
       ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
       readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
     });
-    await expect(service.beforeSend('task')).rejects.toBeInstanceOf(ProviderGroupMemberBlockedError);
+    const blocked = await service.beforeSend('task').catch((error: unknown) => error);
+    expect(blocked).toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(blocked).toMatchObject({ reason });
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
 
     const autoCfg = { ...cfg, autoSwitch: true };
@@ -2643,7 +2752,9 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
       ...h.deps, readGroup: () => autoCfg, readSessionRow: async () => null,
       readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
     });
-    await expect(autoService.beforeSend('task')).rejects.toBeInstanceOf(ProviderGroupMemberBlockedError);
+    const noReplacement = await autoService.beforeSend('task').catch((error: unknown) => error);
+    expect(noReplacement).toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(noReplacement).toMatchObject({ reason });
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 });

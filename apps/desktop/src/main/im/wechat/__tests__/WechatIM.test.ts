@@ -253,6 +253,9 @@ describe('WechatIM host boundary', () => {
     { companion: true, peer: 'guest' },
     { companion: true, peer: '' },
     { companion: false, peer: 'owner' },
+    { companion: false, peer: 'guest' },
+    { companion: false, peer: '' },
+    { companion: false, peer: '   ' },
   ])('preserves the permission boundary: %j', async ({ companion, peer }) => {
     const { im, db } = restoredConnection(() => 0);
     let leased = false;
@@ -271,6 +274,16 @@ describe('WechatIM host boundary', () => {
       turnPermissionPolicy?: { confirmationSurface: string }; requesterIsOwner?: boolean;
       inheritCompanionOwnerPermissions?: boolean;
       groupHistoryAccess?: { access: string; lane: { chatId: string; threadId: string } };
+      channelToolScope?: {
+        channel: string;
+        botId: string;
+        laneUserId: string;
+        chatId: string;
+        chatKind: string;
+        requesterIsOwner: boolean;
+        companion: boolean;
+        assertCurrent?: () => void;
+      };
     }) => {
       void _input;
       return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
@@ -280,6 +293,7 @@ describe('WechatIM host boundary', () => {
       dispatchAgentTurn,
     } } as never);
     await im.init();
+    let capturedScope: { assertCurrent?: () => void } | undefined;
     try {
       await vi.waitFor(() => expect(dispatchAgentTurn).toHaveBeenCalledOnce());
       const input = dispatchAgentTurn.mock.calls[0]![0];
@@ -287,7 +301,26 @@ describe('WechatIM host boundary', () => {
       expect(input.requesterIsOwner).toBe(companion ? peer === 'owner' : undefined);
       expect(input.turnPermissionPolicy?.confirmationSurface).toBe('channel');
       expect(input.groupHistoryAccess).toMatchObject({ access: 'lane', lane: { chatId: peer, threadId: '' } });
+      if (peer.trim()) {
+        expect(input.channelToolScope).toEqual({
+          channel: 'wechat',
+          botId: 'wechat-bot',
+          laneUserId: peer,
+          chatId: peer.trim(),
+          chatKind: 'direct',
+          requesterIsOwner: peer === 'owner',
+          companion,
+          assertCurrent: expect.any(Function),
+        });
+        capturedScope = input.channelToolScope;
+        expect(() => capturedScope?.assertCurrent?.()).not.toThrow();
+      } else {
+        expect(input.channelToolScope).toBeUndefined();
+      }
     } finally { await im.dispose(); }
+    if (capturedScope) {
+      expect(() => capturedScope?.assertCurrent?.()).toThrow('WECHAT_SCOPE_CHANGED');
+    }
   });
 
   it('sends the runner’s companion-unavailable notice through the durable outbox', async () => {
@@ -1005,6 +1038,39 @@ describe('WechatIM host boundary', () => {
     }));
     expect(update).toHaveBeenCalledOnce();
     expect(transport.notifyStart).not.toHaveBeenCalled();
+  });
+
+  it('uses an existing session before preparing defaults for a new WeChat session', async () => {
+    const { im, transport, db } = restoredConnection(() => 0);
+    let receive!: (result: Awaited<ReturnType<WechatTransport['poll']>>) => void;
+    vi.mocked(transport.poll).mockImplementationOnce(() => new Promise((resolve) => { receive = resolve; }));
+    const existing = { id: 'existing-session' };
+    const created = { id: 'new-session' };
+    const findActiveSession = vi.fn(async (_bot: string, peer: string) => peer === 'existing-peer' ? existing : null);
+    const prepareNewSession = vi.fn(async (_bot: string, peer: string) => {
+      if (peer === 'existing-peer') throw new Error('New session has no available model');
+      return created;
+    });
+    const createSession = vi.fn(async () => created);
+    im.attachTurnRuntime({
+      runner: {}, repo: { findActiveSession, prepareNewSession, createSession },
+      config: {}, resetSessionToDefaults: vi.fn(),
+    } as never);
+    await im.init();
+    try {
+      receive({ cursor: 'next', messages: ['existing-peer', 'new-peer'].map((senderId) => ({
+        senderId, messageId: senderId, text: 'hello', contextToken: 'context', media: [],
+      })) });
+      await vi.waitFor(() => expect(db.tx).toHaveBeenCalledWith('wechatCommitPollBatch', expect.objectContaining({
+        nextCursor: 'next',
+        messages: [
+          expect.objectContaining({ peerId: 'existing-peer', sessionId: existing.id }),
+          expect.objectContaining({ peerId: 'new-peer', sessionId: created.id }),
+        ],
+      })));
+      expect(prepareNewSession).toHaveBeenCalledExactlyOnceWith('wechat-bot', 'new-peer');
+      expect(createSession).toHaveBeenCalledExactlyOnceWith('wechat-bot', 'new-peer', undefined, created);
+    } finally { await im.dispose(); }
   });
 
   it('persists companion ingress against the resolved task before dispatch', async () => {

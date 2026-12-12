@@ -1,10 +1,7 @@
+import { createContributionJournal, admitContributionSubmit, submissionView, executeContributionSubmit, type Submission } from './contributionSubmitCore.js';
+import { prepareContributionWithPorts, type ContributionRequestScope } from './contributionPrepareCore.js';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { app } from 'electron';
-import { z } from 'zod';
 import * as wire from '../../shared/pluginContributionContract.js';
 import type {
   ContributionInstallationBinding,
@@ -18,7 +15,6 @@ import type {
   MyPluginView,
 } from '../../shared/pluginContributions.js';
 import {
-  ghostInstallApprovalToken,
   ghostPermissionItems,
   validateStoredGhostManifest,
   type InstalledGhost,
@@ -49,76 +45,24 @@ import {
   readContributionInstallation,
 } from './prepared.js';
 
-const pendingCommitSchema = z.object({
-  operationId: z.string(),
-  request: wire.contributionRequest,
-  instanceId: z.string(),
-  installationDir: z.string(),
-  approvalToken: z.string(),
-  contentSha256: z.string(),
-});
-type PendingCommit = z.infer<typeof pendingCommitSchema>;
-interface Submission {
-  entry: PreparedEntry;
-  request: wire.ContributionRequest;
-  prepared: PreparedEntry['summary'];
-  stage: ContributionTransferView['stage'];
-  operation: wire.ContributionOperation | null;
-  errorCode: string | null;
-  controller: AbortController;
-}
 const submissions = new Map<string, Submission>();
 let hooked = false;
 
-function pendingCommitFile(owner: string): string {
-  assertContributionOwner(owner);
-  const account = crypto.createHash('sha256').update(contributionAccountKey()).digest('hex');
-  return ownerScopedUserDataPath('plugin-contributions', `pending-${account}.v1.json`);
-}
-function pendingCommits(owner: string): PendingCommit[] {
-  try {
-    return z.array(pendingCommitSchema).parse(JSON.parse(fs.readFileSync(pendingCommitFile(owner), 'utf8')));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throwIpcError('PRECONDITION_FAILED', 'Unable to read the unconfirmed submission');
-  }
-}
-function writePendingCommits(owner: string, values: PendingCommit[]): void {
-  assertWritableInstance();
-  const file = pendingCommitFile(owner);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(values), { mode: 0o600 });
-  fs.renameSync(temporary, file);
-}
-function clearPendingCommit(owner: string, operationId: string): void {
-  const values = pendingCommits(owner);
-  if (values.some(item => item.operationId === operationId))
-    writePendingCommits(owner, values.filter(item => item.operationId !== operationId));
-}
-function view(value: Submission): ContributionTransferView {
-  return { localId: value.entry.summary.preparedId, prepared: value.prepared,
-    stage: value.stage, operation: value.operation, errorCode: value.errorCode };
-}
+const { pendingCommits, writePendingCommits, clearPendingCommit } = createContributionJournal({
+  file(owner) {
+    assertContributionOwner(owner);
+    const account = crypto.createHash('sha256').update(contributionAccountKey()).digest('hex');
+    return ownerScopedUserDataPath('plugin-contributions', `pending-${account}.v1.json`);
+  },
+  writable: assertWritableInstance,
+});
+
 function currentSubmission(id: string): Submission {
   const value = submissions.get(id);
   if (!value) throwIpcError('NOT_FOUND', 'Current submission not found');
   assertContributionOwner(value.entry.owner);
   return value;
 }
-function terminal(operation: wire.ContributionOperation): boolean {
-  return ['succeeded', 'failed', 'expired'].includes(operation.status);
-}
-function verifyOperation(operation: wire.ContributionOperation, request: wire.ContributionRequest, operationId?: string): void {
-  const receipt = operation.receipt;
-  if ((operationId && operation.operationId !== operationId) || (receipt && (
-    receipt.uploadedPackage.sha256 !== request.sha256 || receipt.uploadedPackage.sizeBytes !== request.sizeBytes ||
-    receipt.ghostId !== request.target.ghostId || receipt.version !== request.target.version ||
-    (request.target.pluginId !== null && receipt.pluginId !== request.target.pluginId)
-  ))) throwIpcError('PRECONDITION_FAILED', 'Submission receipt does not match the package');
-}
-
-
 function safeCode(error: unknown): string {
   if (isIpcError(error)) return error.code;
   if (
@@ -148,53 +92,16 @@ export async function prepareContribution(
   instanceId: string,
   source: 'manual' | 'ai',
   expected?: ContributionInstallationBinding,
+  scope?: ContributionRequestScope,
 ) {
   assertWritableInstance();
-  const api = new ContributionApi();
-  const initial = readContributionInstallation(instanceId, expected);
-  const binding = { directory: initial.ghost.dir, approvalToken: ghostInstallApprovalToken(initial.ghost.approval) };
-  const targetId = initial.source.kind === 'public-market' ? initial.source.pluginId : null;
-  if (targetId) {
-    const target = await api.detail(targetId);
-    assertClientPublishingTarget(target.plugin);
-    if (!target.plugin.actions.canSubmit || target.plugin.pluginId !== targetId ||
-      target.plugin.ghostId !== initial.ghost.manifest.id || target.plugin.namespace !== initial.ghost.namespace)
-      throwIpcError('PERMISSION_DENIED', 'Publishing permission required');
-    assertContributionOwner(api.owner);
-    const current = readContributionInstallation(instanceId, binding);
-    if (JSON.stringify(current.source) !== JSON.stringify(initial.source))
-      throwIpcError('PRECONDITION_FAILED', 'Publishing source changed');
-  }
-  const prepared = await prepareInstalledContribution(instanceId, source, binding);
-  const entry = getPreparedContribution(prepared.preparedId);
-  try {
-    const preflight = await api.preflight({
-      pluginId: targetId ?? prepared.pluginId,
-      ghostId: prepared.ghostId,
-      version: prepared.version,
-      hasReleaseNotes: Boolean(prepared.releaseNotes?.trim()),
-    });
-    assertPreparedInstallation(entry);
-    if (preflight.target.pluginId) {
-      const target = await api.detail(preflight.target.pluginId);
-      assertClientPublishingTarget(target.plugin);
-      if (!target.plugin.actions.canSubmit) throwIpcError('PERMISSION_DENIED', 'Publishing permission required');
-      assertPreparedInstallation(entry);
-    }
-    prepared.pluginId = preflight.target.pluginId;
-    prepared.preflight = preflight;
-    const request: wire.ContributionRequest = {
-      sizeBytes: prepared.sizeBytes,
-      sha256: prepared.sha256,
-      source,
-      target: preflight.target,
-    };
-    entry.request = request;
-    return prepared;
-  } catch (error) {
-    await releasePreparedContribution(prepared.preparedId);
-    throw error;
-  }
+  const api = new ContributionApi(undefined, scope);
+  return prepareContributionWithPorts({
+    api, installation: readContributionInstallation, entry: getPreparedContribution,
+    prepare: (id, kind, binding) => prepareInstalledContribution(id, kind, binding, scope?.assertCurrent),
+    verify: assertPreparedInstallation, release: releasePreparedContribution,
+    assertCurrent: () => { scope?.assertCurrent(); assertContributionOwner(api.owner); },
+  }, instanceId, source, expected);
 }
 
 export async function discardContribution(preparedId: string): Promise<void> {
@@ -206,48 +113,16 @@ export async function discardContribution(preparedId: string): Promise<void> {
 export async function submitContribution(
   preparedId: string,
   assertCaller?: () => Promise<void>,
+  scope?: ContributionRequestScope,
 ): Promise<ContributionTransferView> {
-  assertWritableInstance();
-  const entry = getPreparedContribution(preparedId);
-  assertPreparedInstallation(entry);
-  if (!entry.summary.preflight?.actions.canSubmit) {
-    const blocker = entry.summary.preflight?.blockers[0];
-    throwIpcError(blocker?.code && isIpcErrorCode(blocker.code) ? blocker.code : 'PRECONDITION_FAILED',
-      blocker?.message ?? 'Refresh the publishing summary before submitting');
-  }
-  const request = entry.request;
-  if (!request)
-    throwIpcError('PRECONDITION_FAILED', 'Prepare this submission before submitting');
-  if (entry.pinned) {
-    await assertCaller?.();
-    assertPreparedInstallation(entry);
-    const active = submissions.get(preparedId);
-    if (active) return view(active);
-    throwIpcError('PRECONDITION_FAILED', 'This submission is already starting');
-  }
-  entry.pinned = true;
-  let active: Submission | undefined;
-  try {
-    await assertPreparedContent(entry);
-    await assertCaller?.();
-    assertPreparedInstallation(entry);
-    active = [...submissions.values()].find(item => item.entry.owner === entry.owner &&
-      item.request.target.ghostId === request.target.ghostId && item.stage !== 'complete');
-    if (active && (active.entry.contentSha256 !== entry.contentSha256 || active.request.target.version !== entry.summary.version ||
-      active.entry.installationDir !== entry.installationDir || active.entry.approvalToken !== entry.approvalToken ||
-      active.entry.publishingSourceKey !== entry.publishingSourceKey))
-      throwIpcError('PRECONDITION_FAILED', 'A submission for this plugin is already running');
-  } catch (error) {
-    await releasePreparedContribution(preparedId);
-    throw error;
-  }
-  if (active) {
-    if (active.entry !== entry) await releasePreparedContribution(preparedId);
-    return view(active);
-  }
-  const value: Submission = { entry, prepared: entry.summary, request,
-    stage: 'prepared', operation: null, errorCode: null, controller: new AbortController() };
-  submissions.set(preparedId, value);
+  return admitContributionSubmit(preparedId, {
+    submissions, assertWritableInstance, getPreparedContribution, assertPreparedInstallation,
+    assertPreparedContent, releasePreparedContribution, safeCode, track: trackSubmissions,
+    execute: value => submit(value, assertCaller, scope),
+  }, scope, assertCaller);
+}
+
+function trackSubmissions() {
   if (!hooked) {
     hooked = true;
     onAuthStateChange(() => {
@@ -260,129 +135,21 @@ export async function submitContribution(
       for (const item of submissions.values()) item.controller.abort();
     }, 'sync');
   }
-  void submit(value, assertCaller).catch(error => {
-    value.errorCode = value.controller.signal.aborted ? 'MUTATION_CANCELLED' : safeCode(error);
-  }).finally(() => {
-    value.stage = 'complete';
-    void releasePreparedContribution(preparedId);
-    const timer = setTimeout(() => {
-      if (submissions.get(preparedId) === value) submissions.delete(preparedId);
-    }, 30 * 60_000);
-    timer.unref();
-  });
-  return view(value);
 }
 
-async function submit(value: Submission, assertCaller?: () => Promise<void>): Promise<void> {
-  const { entry, controller } = value;
-  const api = new ContributionApi();
-  const assertCurrent = () => {
-    assertContributionOwner(entry.owner);
-    if (controller.signal.aborted) throwIpcError('MUTATION_CANCELLED', 'Submission stopped');
-    assertWritableInstance();
-    assertPreparedInstallation(entry);
-  };
-  const assertWrite = async () => {
-    assertCurrent();
-    if (value.request.target.pluginId) {
-      const target = await api.detail(value.request.target.pluginId);
-      assertClientPublishingTarget(target.plugin);
-      if (!target.plugin.actions.canSubmit || target.plugin.pluginId !== value.request.target.pluginId)
-        throwIpcError('PERMISSION_DENIED', 'Publishing permission or target changed');
-    }
-    await assertCaller?.();
-    assertCurrent();
-  };
-  const writer = new ContributionApi(assertWrite);
-  const accept = (operation: wire.ContributionOperation, operationId?: string) => {
-    assertContributionOwner(entry.owner);
-    verifyOperation(operation, value.request, operationId);
-    value.operation = operation;
-    value.errorCode = operation.failure?.code ?? null;
-    if (terminal(operation)) clearPendingCommit(entry.owner, operation.operationId);
-  };
-  assertCurrent();
-  const previous = pendingCommits(entry.owner).find(item => item.request.target.ghostId === value.request.target.ghostId);
-  if (previous) {
-    const operation = await api.operation(previous.operationId);
-    assertCurrent();
-    verifyOperation(operation, previous.request, previous.operationId);
-    const samePackage = previous.instanceId === entry.summary.instanceId &&
-      previous.installationDir === entry.installationDir && previous.approvalToken === entry.approvalToken &&
-      previous.contentSha256 === entry.contentSha256 &&
-      (previous.request.target.pluginId === value.request.target.pluginId ||
-        previous.request.target.pluginId === null && operation.receipt?.pluginId === value.request.target.pluginId) &&
-      previous.request.target.version === entry.summary.version;
-    if (terminal(operation)) {
-      clearPendingCommit(entry.owner, previous.operationId);
-      if (operation.status === 'succeeded' && samePackage) {
-        value.request = previous.request;
-        value.prepared = { ...entry.summary, sha256: previous.request.sha256, sizeBytes: previous.request.sizeBytes };
-        accept(operation, previous.operationId);
-        return;
-      }
-    } else {
-      if (!samePackage) throwIpcError('INTERNAL', 'Previous submission result is not confirmed');
-      value.request = previous.request;
-      value.prepared = { ...entry.summary, sha256: previous.request.sha256, sizeBytes: previous.request.sizeBytes };
-      accept(operation, previous.operationId);
-    }
-  }
-  if (!value.operation) {
-    const response = await writer.prepare(value.request, entry.idempotencyKey);
-    assertCurrent();
-    const { upload, ...operation } = response;
-    accept(wire.contributionOperation.parse(operation));
-    if (terminal(operation)) return;
-    if (response.status === 'awaiting_upload') {
-      if (!upload || new Date(upload.expiresAt).getTime() <= Date.now())
-        throwIpcError('PRECONDITION_FAILED', 'Upload ticket expired');
-      const url = new URL(upload.putUrl);
-      const endpoint = new URL(getClientEndpoint('pluginApiBaseUrl'));
-      const localUpload = app.isPackaged === false && endpoint.protocol === 'http:' &&
-        ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) && !endpoint.username && !endpoint.password &&
-        url.protocol === 'http:' && url.origin === endpoint.origin && url.pathname === '/dev-local/member-upload' && !url.hash;
-      if ((url.protocol !== 'https:' && !localUpload) || url.username || url.password ||
-        Object.keys(upload.headers).some(key => /^(authorization|proxy-authorization|cookie)$/i.test(key)))
-        throwIpcError('PRECONDITION_FAILED', 'Unsafe upload ticket');
-      const handle = await fsp.open(entry.filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      try {
-        const stat = await handle.stat();
-        if (!stat.isFile() || stat.size !== value.request.sizeBytes ||
-          crypto.createHash('sha256').update(await handle.readFile()).digest('hex') !== value.request.sha256)
-          throwIpcError('PRECONDITION_FAILED', 'Prepared package changed');
-        await assertWrite();
-        value.stage = 'uploading';
-        await putLocalFile(handle, { putUrl: upload.putUrl, headers: upload.headers, sizeBytes: stat.size,
-          signal: controller.signal,
-          onBytes: () => { try { assertCurrent(); } catch { controller.abort(); } },
-        });
-      } catch (error) {
-        if (!(error instanceof Error) || !('disposition' in error) || error.disposition !== 'commit_same_upload') throw error;
-      } finally {
-        await handle.close();
-      }
-    }
-  }
-  assertCurrent();
-  const operationId = value.operation!.operationId;
-  const values = pendingCommits(entry.owner).filter(item => item.operationId !== operationId);
-  values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
-    installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
-  writePendingCommits(entry.owner, values);
-  value.stage = 'processing';
-  await writer.commit(operationId);
-  for (let attempt = 0; attempt < 8; attempt++) {
-    assertCurrent();
-    accept(await api.operation(operationId), operationId);
-    if (terminal(value.operation!)) return;
-    await delay(Math.min(1000 * (attempt + 1), 5000), undefined, { signal: controller.signal });
-  }
-  throwIpcError('INTERNAL', 'Submission result is not confirmed');
+async function submit(value: Submission, assertCaller?: () => Promise<void>, scope?: ContributionRequestScope): Promise<void> {
+  return executeContributionSubmit(value, {
+    scope, assertCaller, api: new ContributionApi(undefined, scope), writer: check => new ContributionApi(check, scope),
+    assertContributionOwner, assertPreparedInstallation, assertClientPublishingTarget, assertWritableInstance,
+    pendingCommits, putLocalFile,
+    writePendingCommits: (owner, rows) => writePendingCommits(owner, rows, scope?.assertCurrent),
+    clearPendingCommit: (owner, id) => clearPendingCommit(owner, id, scope?.assertCurrent),
+    endpoint: () => getClientEndpoint('pluginApiBaseUrl'), development: !app.isPackaged,
+  });
 }
 
 export function contributionTransferStatus(id: string): ContributionTransferView {
-  return view(currentSubmission(id));
+  return submissionView(currentSubmission(id));
 }
 export function cancelContribution(id: string): void {
   currentSubmission(id).controller.abort();

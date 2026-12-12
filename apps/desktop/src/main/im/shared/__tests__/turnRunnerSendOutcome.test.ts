@@ -716,10 +716,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect(notices).toEqual([[topic, authNotice], [topic, expectedNotice], [topic, expectedNotice], [topic, quotaNotice]]);
       expect(mocks.persistDispatchError).not.toHaveBeenCalled();
       expect(createMessage.mock.calls.map(([id, row]) => [id, row.role, row.content])).toEqual([
-        [sessionId, 'error', { message: authNotice }],
-        [sessionId, 'error', { message: expectedNotice }],
-        [sessionId, 'error', { message: expectedNotice }],
-        [sessionId, 'error', { message: quotaNotice, source: 'session.send', reason: 'SUBSCRIPTION_ACCOUNT_LIMITED' }],
+        [sessionId, 'error', { message: authNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: expectedNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: expectedNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: quotaNotice, source: 'session.send', reason: 'SUBSCRIPTION_ACCOUNT_LIMITED', occurredAtMs: expect.any(Number) }],
       ]);
       expect(createMessage.mock.calls.map(([, , options]) => options?.shouldBroadcast?.())).toEqual([true, true, true, true]);
       expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider detail');
@@ -5048,6 +5048,66 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it('switches a claimed queued IM input to the fallback model when the provider rejects it before dispatch', async () => {
+    vi.useFakeTimers();
+    const runtime = readImRuntimePorts();
+    runtime.claimQueuedInput = () => () => true;
+    const dispatch = vi.fn();
+    runtime.persistQueuedClaim = () => dispatch;
+    runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
+      check?.();
+      markerWritten?.(1);
+    };
+    const first = createSessionHarness(async () => ({ accepted: true }));
+    const fallback = createSessionHarness(async () => ({ accepted: true }));
+    let active = first.session;
+    const maker = { ...createMakerHarness(first.session), getSessionCloseReason: () => 'agent-switch' };
+    maker.getSession.mockImplementation(() => active);
+    maker.createSession.mockImplementation(async () => active);
+    mocks.getMaker.mockReturnValue(maker);
+    mocks.persistUserMessage.mockResolvedValue({ clientId: 'queued-row' });
+    first.send.mockImplementation(async (_message, options) => {
+      await options?.afterTurnReserved?.();
+      await options?.beforeProviderStart?.();
+      await options?.onAccepted?.();
+      options?.onDispatching?.();
+      return first.send.mock.calls.length > 1
+        ? { accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429 }
+        : { accepted: true };
+    });
+    const tryModelGroupOverloadFallback = vi.fn(async () => {
+      active = fallback.session;
+      emitMakerEvent({ type: 'session:closed', sessionId: first.session.id, session: first.session, reason: 'agent-switch' });
+      return { outcome: 'switched' as const, sourceSwitch: { from: 'Primary', to: 'Backup' } };
+    });
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      canSwitchAccount: vi.fn(async () => false),
+      canUseModelGroupOverloadFallback: vi.fn(async () => true),
+      tryModelGroupOverloadFallback,
+    });
+    const reject = vi.fn((_reason: string, _notice: string) => false);
+    try {
+      await runDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'synthetic first' });
+      await runDefaultTurn(vi.fn(), { userMessageId: 'queued', text: 'synthetic queued', onEarlyReject: reject });
+      first.emit({ type: 'done', data: {} });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(first.send).toHaveBeenCalledTimes(2);
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledExactlyOnceWith(
+        first.session.id,
+        expect.objectContaining({ retryClientId: 'queued-row' }),
+      );
+      expect(fallback.send).toHaveBeenCalledTimes(1);
+      expect(reject).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      await getRunner().disposeAllSessions();
+      delete runtime.claimQueuedInput;
+      delete runtime.persistQueuedClaim;
+      delete runtime.prepareDirectTurn;
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['between turns', 'during preparation', 'runtime drain', 'session close', 'claimed close', 'persistence close', 'fallback close', 'refence'])('keeps the queued IM input through maintenance %s', async scenario => {
     const timing = scenario === 'refence' ? 'persistence close' : scenario;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -8072,14 +8132,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await localRunner.disposeAllSessions();
     });
 
-    it('switches sibling account inside send lock on non-overload quota limit and aborts when switch returns false', async () => {
+    it.each([
+      ['acp', 'acp-plugin:_root__cindy-antigravity-acp:agy', 'claude-opus-5-5', 'acp-request-failed', 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.'],
+      ['codex', 'openai', 'gpt-6-astra', 'request_budget_exceeded', 'This request exceeds the available budget.'],
+    ] as const)('switches sibling account inside send lock for %s and aborts when switch returns false', async (agentKind, providerId, model, reason, message) => {
       vi.useFakeTimers();
       try {
-        const quotaError = {
-          message: 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.',
-          reason: 'acp-request-failed',
-          isTerminal: true,
-        };
+        const quotaError = { message, reason, isTerminal: true };
         const sentMessages: unknown[] = [];
         const callOrder: string[] = [];
         const firstHarness = createSessionHarness(async (msg) => {
@@ -8090,6 +8149,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           sentMessages.push(msg);
           return { accepted: true };
         }, SESSION_ID);
+        Object.assign(firstHarness.session, { agentKind });
+        Object.assign(secondHarness.session, { agentKind });
         let activeSession = firstHarness.session;
         mocks.getMaker.mockReturnValue({
           getSession: vi.fn(() => activeSession),
@@ -8105,13 +8166,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         mocks.desktopSessionRows.mockResolvedValue([{
           id: SESSION_ID,
           status: 'active',
-          agentKind: 'acp',
+          agentKind,
           workingDir: '/tmp/workspace',
-          model: 'claude-opus-5-5',
+          model,
           effort: 'high',
           permissionMode: 'default',
           fastMode: false,
-          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          providerId,
           agentDeviceId: null,
           sdkSessionId: null,
         }]);

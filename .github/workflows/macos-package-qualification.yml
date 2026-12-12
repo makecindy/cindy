@@ -1,0 +1,58 @@
+name: Verify packaged macOS login service
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: macos-package-qualification
+  cancel-in-progress: false
+jobs:
+  service:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: macos-package-qualification
+    runs-on:
+      group: cindy-macos-qualification
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify using the dedicated console account
+        shell: bash
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          XDT_SKIP_AGENT_BIN_INSTALL: '1'
+          LANG: zh_CN.UTF-8
+        run: |
+          set -eu
+          test "$(uname -s)" = Darwin && test "$(id -un)" = cindy-qualification
+          test "$(stat -f %u /dev/console)" = "$(id -u)"
+          export HOME
+          HOME="$(mktemp -d)"
+          unset LC_ALL LC_CTYPE SSH_AUTH_SOCK XDT_OFFICIAL_SHARED_PROFILE NODE_OPTIONS
+          pnpm install --frozen-lockfile
+          node --import tsx scripts/macos-qualification/aqua-controller.mts > "$RUNNER_TEMP/service-receipt.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: macos-login-service
+          path: ${{ runner.temp }}/service-receipt.json
+          if-no-files-found: error
+  receipt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 47
+    steps:
+      - name: Require a receipt on an independent clock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for _ in $(seq 1 260); do
+            verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.name=="service") | .conclusion // ""')
+            case "$verdict" in
+              success) exit 0 ;;
+              "") sleep 10 ;;
+              *) echo "Qualification ended with $verdict"; exit 4 ;;
+            esac
+          done
+          echo 'blocked — dedicated runner did not return the required receipt'; exit 4

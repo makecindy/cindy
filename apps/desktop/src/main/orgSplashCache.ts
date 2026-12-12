@@ -203,6 +203,7 @@ interface DesktopSplashScopeState {
   inFlight: {
     generation: number;
     signature: string;
+    assertCurrent?: () => void;
     orgId: string;
     controller: AbortController;
     promise: Promise<void>;
@@ -313,8 +314,10 @@ async function recycleUnreferencedOrgSplashBlobs(
   userDataPath: string,
   state: DesktopSplashScopeState,
   expectedGen: number,
+  operationCurrent: () => boolean = () => true,
 ): Promise<void> {
-  const isCurrent = () => state.generation === expectedGen;
+  const isCurrent = () => state.generation === expectedGen && operationCurrent();
+  const assertCurrent = () => { if (!isCurrent()) throw new Error('org-splash recycle superseded'); };
   if (!isCurrent()) return;
   try {
     const manifest = readManifestSync(userDataPath);
@@ -326,12 +329,12 @@ async function recycleUnreferencedOrgSplashBlobs(
       if (!isCurrent()) return;
       if (keep.has(`${entry.hash}${entry.ext}`)) continue;
       try {
-        await state.blobStore.deleteBlobFile(entry.hash, entry.ext, 'org-splash');
+        await state.blobStore.deleteBlobFile(entry.hash, entry.ext, 'org-splash', assertCurrent);
       } catch {
       }
     }
     if (!isCurrent()) return;
-    await state.blobStore.cleanupTmpFiles(TMP_FILE_MAX_AGE_MS, 'org-splash');
+    await state.blobStore.cleanupTmpFiles(TMP_FILE_MAX_AGE_MS, 'org-splash', assertCurrent);
   } catch {
   }
 }
@@ -497,13 +500,18 @@ export async function syncDesktopOrgSplashCache(options: {
   userDataPath: string;
   membership: AuthMembership | null;
   fetchImpl?: typeof fetch;
+  assertCurrent?: () => void;
 }): Promise<void> {
-  const { userDataPath, membership, fetchImpl = fetch } = options;
+  const { userDataPath, membership, fetchImpl = fetch, assertCurrent } = options;
+  const operationCurrent = () => {
+    try { assertCurrent?.(); return true; } catch { return false; }
+  };
+  if (!operationCurrent()) return;
   const state = getScopeState(userDataPath);
 
   if (!membership || membership.kind !== 'org' || !membership.orgId) {
     const gen = clearActiveManifestAndAdvance(userDataPath, false);
-    await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen);
+    await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen, operationCurrent);
     return;
   }
 
@@ -514,14 +522,14 @@ export async function syncDesktopOrgSplashCache(options: {
     const existing = readManifestSync(userDataPath);
     if (existing && existing.orgId !== membership.orgId) {
       const gen = clearActiveManifestAndAdvance(userDataPath, false);
-      await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen);
+      await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen, operationCurrent);
     }
     return;
   }
 
   if (membership.orgSplash === null) {
     const gen = clearActiveManifestAndAdvance(userDataPath, false);
-    await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen);
+    await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen, operationCurrent);
     return;
   }
 
@@ -530,7 +538,7 @@ export async function syncDesktopOrgSplashCache(options: {
   const darkUrl = isAllowedHttpsUrl(splash.desktop.darkUrl) ? splash.desktop.darkUrl : null;
   if (!lightUrl && !darkUrl) {
     const gen = clearActiveManifestAndAdvance(userDataPath, false);
-    await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen);
+    await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen, operationCurrent);
     return;
   }
 
@@ -549,6 +557,7 @@ export async function syncDesktopOrgSplashCache(options: {
   ]);
   if (
     state.inFlight
+    && state.inFlight.assertCurrent === assertCurrent
     && state.inFlight.signature === signature
     && state.inFlight.generation === state.generation
   ) {
@@ -556,7 +565,7 @@ export async function syncDesktopOrgSplashCache(options: {
   }
 
   const myGen = advanceScopeGeneration(state);
-  const isCurrent = () => state.generation === myGen;
+  const isCurrent = () => state.generation === myGen && operationCurrent();
 
   const existing = readManifestSync(userDataPath);
   const cachedFileForUrl = (url: string | null): string | null => {
@@ -615,7 +624,7 @@ export async function syncDesktopOrgSplashCache(options: {
             fs.unlinkSync(manifestPath(userDataPath));
           } catch {
           }
-          await recycleUnreferencedOrgSplashBlobs(userDataPath, state, myGen);
+          await recycleUnreferencedOrgSplashBlobs(userDataPath, state, myGen, operationCurrent);
         }
         return;
       }
@@ -641,7 +650,7 @@ export async function syncDesktopOrgSplashCache(options: {
           'org-splash manifest',
         );
         if (!isCurrent()) return;
-        await recycleUnreferencedOrgSplashBlobs(userDataPath, state, myGen);
+        await recycleUnreferencedOrgSplashBlobs(userDataPath, state, myGen, operationCurrent);
       } catch {
       }
     } finally {
@@ -654,6 +663,7 @@ export async function syncDesktopOrgSplashCache(options: {
   state.inFlight = {
     generation: myGen,
     signature,
+    assertCurrent,
     orgId: membership.orgId,
     controller,
     promise,

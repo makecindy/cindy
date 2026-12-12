@@ -694,4 +694,73 @@ describe('cross-device send_to_session sender', () => {
     })).toMatchObject({ ok: true, wakeKind: 'created', modelGroup: 'expert' });
     expect(newInvoke).toHaveBeenCalledTimes(2);
   });
+
+  it('forwards delivery="steer" when steerDelivery=1 is advertised and degrades safely to queue on older peers', async () => {
+    const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; delivery?: string; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, steerDelivery: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      expect(req.delivery).toBe('steer');
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          agentKind: 'codex',
+          wakeKind: 'steered',
+          queuedMessageId: `remote-task-action:${req.taskActionReceipt}`,
+          targetTitle: 'Remote Active',
+          targetLastUserSendAt: null,
+        },
+      };
+    });
+    const sendNew = createRemoteSessionHandoff({ invoke: newInvoke, captureAccess: () => () => {} });
+    const steered = await sendNew(
+      { deviceId: 'mbp', sessionId: 's-active' },
+      { message: 'correct direction', delivery: 'steer', sender: async () => ({ sessionId: 'me' }) },
+    );
+    expect(steered).toMatchObject({
+      ok: true,
+      agentKind: 'codex',
+      wakeKind: 'steered',
+      targetTitle: 'Remote Active',
+    });
+    expect(steered.ok && steered.queuedMessageId).toMatch(/^remote-task-action:/);
+
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; delivery?: string; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      expect(req.delivery).toBeUndefined();
+      return { ok: true, result: accepted };
+    });
+    const sendOld = createRemoteSessionHandoff({ invoke: oldInvoke, captureAccess: () => () => {} });
+    const degraded = await sendOld(
+      { deviceId: 'old-mbp', sessionId: 's-old' },
+      { message: 'correct direction', delivery: 'steer', sender: async () => ({ sessionId: 'me' }) },
+    );
+    expect(degraded).toEqual({
+      ...accepted,
+      steerFallbackReason: 'STEER_UNSUPPORTED',
+    });
+
+    const oldIdleInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      return { ok: true, result: { ...accepted, wakeKind: 'already-active' } };
+    });
+    const sendOldIdle = createRemoteSessionHandoff({ invoke: oldIdleInvoke, captureAccess: () => () => {} });
+    const idleResult = await sendOldIdle(
+      { deviceId: 'old-mbp', sessionId: 's-old-idle' },
+      { message: 'correct direction', delivery: 'steer', sender: async () => ({ sessionId: 'me' }) },
+    );
+    expect(idleResult).toEqual({ ...accepted, wakeKind: 'already-active' });
+    expect(idleResult).not.toHaveProperty('steerFallbackReason');
+  });
 });

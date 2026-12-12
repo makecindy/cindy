@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
+  archivesWithoutWorktreeNotice,
   deleteWorktreeWarningKey,
   resetDirtyWorktreePreflightCache,
   resolveWorktreeRemovalPreflight,
@@ -51,7 +52,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
     loadActiveBoundScheduleNames: async () => new Map(),
     loadActiveBoundSchedules: async () => new Map(),
     isRemoteSessionWriteBlocked: () => false, resolveWorktreeRemovalPreflight: preflight,
-    deleteWorktreeWarningKey,
+    deleteWorktreeWarningKey, archivesWithoutWorktreeNotice,
     archiveBlockedByRunning, confirmTaskArchive: confirmDialog,
     viewedSessionIdRef: { current: 'other' }, viewedSessionId: 'other',
     resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
@@ -450,9 +451,9 @@ describe('archive preserves the current task until preflight and confirmation fi
 
   function archiveHarness(entry: typeof entrypoints[number], scheduleNames: string[] = []) {
     const entryCallback = callbacksFromSessionModule(entry.file);
-    const preflight = deferred<'clean' | 'dirty' | 'unknown'>();
+    const preflight = deferred<'clean' | 'dirty' | 'unknown' | 'timed-out'>();
     const decision = deferred<boolean>();
-    const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null };
+    const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null, imInboxBound: false };
     let selectedTask: string | null = 'task';
     let rowVisible = true;
     const leaveTask = () => { selectedTask = null; rowVisible = false; };
@@ -475,9 +476,11 @@ describe('archive preserves the current task until preflight and confirmation fi
       runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, remoteWritesBlocked: false,
       resolveWorktreeRemovalPreflight: resolvePreflight,
+      archivesWithoutWorktreeNotice,
       loadActiveBoundScheduleNames: async () => new Map(scheduleNames.length > 0 ? [['task', scheduleNames]] : []),
       shouldKeepCompletedTaskActive,
       markSessionsRead: vi.fn(async () => true),
+      markCompletedTaskHandled: vi.fn(async () => true),
       loadActiveBoundSchedules: schedules,
       confirmTaskArchive: confirmDialog,
       viewedSessionIdRef: { current: 'task' }, viewedSessionId: 'task',
@@ -504,7 +507,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
       attachment, schedules,
       selected: () => selectedTask, visible: () => rowVisible,
-      session, markSessionsRead: bindings.markSessionsRead,
+      session, markSessionsRead: bindings.markSessionsRead, markCompletedTaskHandled: bindings.markCompletedTaskHandled,
       archive: () => entry.name === 'header'
         ? entryCallback(entry.handler, inboxArchiveBindings(bindings))()
         : entryCallback(entry.handler, inboxArchiveBindings(bindings))('task', 'archive'),
@@ -532,10 +535,12 @@ describe('archive preserves the current task until preflight and confirmation fi
     };
   }
 
-  it.each(['pinned', 'automation'])('keeps a %s task active when completing through the window header', async (kind) => {
+  it.each(['pinned', 'automation', 'bound IM'])('keeps a %s task active when completing through the window header', async (kind) => {
     const h = archiveHarness(entrypoints[1]!, kind === 'automation' ? ['Nightly check'] : []);
     if (kind === 'pinned') h.session.pinnedAt = '2026-12-01';
+    if (kind === 'bound IM') h.session.imInboxBound = true;
     await h.completeInHeader();
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
     expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], 'device-1', { announce: false });
     expect(h.resolvePreflight).not.toHaveBeenCalled();
     expect(h.runSessionAction).not.toHaveBeenCalled();
@@ -628,6 +633,31 @@ describe('archive preserves the current task until preflight and confirmation fi
       expect(h.runSessionAction).toHaveBeenCalledWith('task', 'archive', expect.objectContaining({ activeSessionId: 'task' }));
       expect(h.selected()).toBeNull();
       expect(h.visible()).toBe(false);
+    });
+
+    it(entry.name + ' archives without a prompt when the worktree check timed out, since recycling keeps the work', async () => {
+      const h = archiveHarness(entry);
+      const pending = h.archive();
+      h.preflight.resolve('timed-out');
+      await pending;
+      expect(h.confirmDialog).not.toHaveBeenCalled();
+      expect(h.runSessionAction).toHaveBeenCalledWith('task', 'archive', { activeSessionId: 'task' });
+      expect(h.selected()).toBeNull();
+    });
+
+    it(entry.name + ' confirms a timed-out archive only for its active automation', async () => {
+      const h = archiveHarness(entry, ['Daily report']);
+      const pending = h.archive();
+      h.preflight.resolve('timed-out');
+      await vi.waitFor(() => {
+        expect(h.confirmDialog).toHaveBeenCalled();
+      });
+      expect(h.confirmDialog).toHaveBeenCalledWith('timed-out', [
+        { id: 'Daily report', name: 'Daily report', deviceId: 'device-1', deletable: true },
+      ]);
+      await h.finish(false);
+      await pending;
+      expect(h.runSessionAction).not.toHaveBeenCalled();
     });
 
     it(entry.name + ' confirms a clean archive when the task has an active automation', async () => {

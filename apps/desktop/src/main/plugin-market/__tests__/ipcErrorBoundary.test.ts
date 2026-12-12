@@ -15,6 +15,7 @@ describe('Plugin Market IPC error boundary', () => {
     resolve(process.cwd(), 'src/main/plugin-market/service.ts'),
     'utf8',
   ).replace(/\r\n/g, '\n');
+  const lifecycleSource = readFileSync(new URL('../marketLifecycleCore.ts', import.meta.url), 'utf8');
   const bootstrapSource = readFileSync(
     resolve(process.cwd(), 'src/main/bootstrap-electron.ts'),
     'utf8',
@@ -87,12 +88,28 @@ describe('Plugin Market IPC error boundary', () => {
   it('forwards the validated selected-manifest facts without a compatibility override', () => {
     const start = registerSource.indexOf("ipcMain.handle(\n    'plugin-market:install'");
     const end = registerSource.indexOf("ipcMain.handle('plugin-market:uninstall'", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
     const body = registerSource.slice(start, end);
 
     expect(body).not.toContain('allowHostIncompatible');
-    expect(body).toContain('requireObject(obj.expectedManifest)');
-    expect(body).toContain('...(expectedManifest !== undefined ? { expectedManifest } : {})');
-    expect(body).toContain('isPluginMarketInstallEntry(obj?.installSource)');
+    const trusted = body.indexOf('assertTrustedAppRendererEvent(event);');
+    const validate = body.indexOf('const selection = marketInstallSelection(options);');
+    const install = body.indexOf('await service().install(');
+    expect(trusted).toBeGreaterThanOrEqual(0);
+    expect(validate).toBeGreaterThan(trusted);
+    expect(install).toBeGreaterThan(validate);
+    expect(body.slice(install)).toMatch(/service\(\)\.install\(\s*requireString\(pluginId, 'pluginId'\),\s*selection,/);
+
+    const parserStart = lifecycleSource.indexOf('export function marketInstallSelection(');
+    const parserEnd = lifecycleSource.indexOf('\n}', parserStart);
+    expect(parserStart).toBeGreaterThanOrEqual(0);
+    expect(parserEnd).toBeGreaterThan(parserStart);
+    const parser = lifecycleSource.slice(parserStart, parserEnd);
+    expect(parser).not.toContain('allowHostIncompatible');
+    expect(parser).toContain('requireObject(obj.expectedManifest)');
+    expect(parser).toContain('...(expectedManifest !== undefined ? { expectedManifest } : {})');
+    expect(parser).toContain('...(isPluginMarketInstallEntry(obj?.installSource) ? { installSource: obj.installSource } : {})');
   });
 
   it('guards removal notice consumption and signals trusted app windows only', () => {
@@ -112,9 +129,23 @@ describe('Plugin Market IPC error boundary', () => {
   });
 
   it('refuses renderer-supplied local paths and only grants them via the picker', () => {
-    expect(registerSource).toContain("parsed.source.type === 'local'");
-    expect(registerSource).toContain('Local folders must be added via the directory picker');
-    expect(registerSource).toContain("ipcMain.handle('plugin-market:pick-local-source'");
+    const add = registerSource.indexOf("ipcMain.handle('plugin-market:add-source'");
+    const pick = registerSource.indexOf("ipcMain.handle('plugin-market:pick-local-source'");
+    expect(add).toBeGreaterThanOrEqual(0);
+    expect(pick).toBeGreaterThan(add);
+    const addBody = registerSource.slice(add, pick);
+    const validate = addBody.indexOf('const source = marketSourceSelection(payload);');
+    expect(validate).toBeGreaterThanOrEqual(0);
+    expect(addBody.indexOf('service().addSource(source)')).toBeGreaterThan(validate);
+    const parserStart = lifecycleSource.indexOf('export function marketSourceSelection(');
+    const parserEnd = lifecycleSource.indexOf('\n}', parserStart);
+    expect(parserStart).toBeGreaterThanOrEqual(0);
+    expect(parserEnd).toBeGreaterThan(parserStart);
+    expect(lifecycleSource.slice(parserStart, parserEnd)).toMatch(
+      /if \(parsed\.ok && parsed\.source\.type === 'local'\) \{\s*throwIpcError\('INVALID_PARAMS', 'Local folders must be added via the directory picker'\);/,
+    );
+    expect(registerSource.slice(pick, registerSource.indexOf('\n  });', pick)))
+      .toContain('service().addLocalSourceFromPicker(hint)');
     expect(serviceSource).toContain('addLocalSourceFromPicker');
     expect(serviceSource).toContain("properties: ['openDirectory']");
   });

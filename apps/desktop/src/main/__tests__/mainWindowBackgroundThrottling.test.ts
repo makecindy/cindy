@@ -1,3 +1,5 @@
+import { broadcastWindowHiddenState } from '../windowHiddenBroadcast';
+import { setAwayCoverActive } from '../remote-desktop/privacyScreenPresence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -146,6 +148,30 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
     }
   });
 
+  it('仅离开遮罩单独触发隐藏时补充窗口实际可见的标记', () => {
+    const send = vi.fn();
+    const isMinimized = vi.fn(() => false);
+    const win = {
+      isDestroyed: () => false, isVisible: () => true, isMinimized,
+      webContents: { isDestroyed: () => false, send },
+    } as unknown as Parameters<typeof broadcastWindowHiddenState>[0];
+    const owner = {};
+    try {
+      broadcastWindowHiddenState(win);
+      setAwayCoverActive(owner, true);
+      broadcastWindowHiddenState(win);
+      isMinimized.mockReturnValue(true);
+      broadcastWindowHiddenState(win);
+    } finally {
+      setAwayCoverActive(owner, false);
+    }
+    expect(send.mock.calls).toEqual([
+      ['window-hidden-change', false],
+      ['window-hidden-change', true, false],
+      ['window-hidden-change', true],
+    ]);
+  });
+
   it('页面加载完成后补发基线，避免 Renderer 惰性订阅错过隐藏态', () => {
     expect(broadcastSource).toContain("win.webContents.on('did-finish-load', emit);");
   });
@@ -164,8 +190,8 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
       '权限引导窗与 backdrop 视图无常驻装饰动画',
     ],
     [
-      'doc-tools/htmlPdfRenderer.ts',
-      '离屏 PDF 排版窗从不显示、不加载 Cindy Renderer，装饰动画闸门不适用',
+      'doc-tools/offscreenHtmlWindow.ts',
+      '离屏截图和 PDF 窗从不显示、不加载 Cindy Renderer，装饰动画闸门不适用',
     ],
   ]);
 

@@ -19,6 +19,7 @@ import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
+import { SvgFenceBlock } from './SvgFenceBlock';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
@@ -33,6 +34,7 @@ import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { MemoryReadsFooter } from './MemoryReadsFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import {
+  AutomationRequestPill,
   CompanionStartedTasks,
   CompanionTaskLetterOpen,
   CompanionTaskLetterPill,
@@ -299,6 +301,7 @@ import {
   parseMobileMarkdownIncremental,
   rememberMobileMarkdownDocument,
   parseMobileMarkdownInlines,
+  svgFenceBlocksAsCode,
   type MobileMarkdownParseResult,
   type MobileMarkdownBlock,
   type MobileMarkdownBlockGroup,
@@ -563,7 +566,9 @@ const ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS: MobileMarkdownTextRunGroupin
   maxTextRunUtf16Length: SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
   maxTextRunInlineFragments: ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS,
 };
-const MOBILE_MESSAGE_DRAW_DISTANCE = 800;
+const MOBILE_MESSAGE_DRAW_DISTANCE = Platform.OS === 'android' ? 400 : 800;
+const ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH = 16_000;
+const ANDROID_TABLE_DOCUMENT_MAX_HEIGHT = 2_800;
 const FOLDABLE_HEADER_HIT_SLOP = { bottom: 10, left: 4, right: 4, top: 10 };
 
 function mobileMessageListItemType(item: MobileMessageRenderItem): MobileMessageRenderItem['type'] {
@@ -867,6 +872,9 @@ export function MessageRenderer({
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
   useEffect(() => () => richContent?.clear(), [richContent]);
+  useEffect(() => {
+    if (!historyActive) richContent?.clearPending();
+  }, [historyActive, richContent]);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
@@ -3771,8 +3779,9 @@ const RenderListItemView = memo(function RenderListItemView({
   focused: boolean;
   companionTurnContinuation: boolean;
 }) {
+  const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
-  const heavyContentVisible = focused || isViewable;
+  const heavyContentVisible = historyActive && (focused || isViewable);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -4226,12 +4235,18 @@ function MessageBubble({
   const shouldCollapseLongMessage = (collapseMeasureEnabled && collapseLatched) || collapseResolved;
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   const readAloud = useContext(ReplyReadAloudContext);
+  const readAloudStopRef = useRef(readAloud?.stop);
+  readAloudStopRef.current = readAloud?.stop;
   const readAvailable = Boolean(readAloud);
-  const readableText = useMemo(() => readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
-    ? streamingSpeechText(copyText, true) : '', [readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
-  const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
+  const readableText = useMemo(() => showCompletedActionBar && readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
+    ? streamingSpeechText(copyText, true) : '', [showCompletedActionBar, readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
+  const readAction = showCompletedActionBar && readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
     && !item.message.systemCardType && !actions.intermediateProcess && readableText
     ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
+  const isReadingThisMessage = Boolean(readAloud && clientId && readAloud.messageId === clientId);
+  useEffect(() => {
+    if (isReadingThisMessage && readAction !== 'stopReadAloud') readAloudStopRef.current?.();
+  }, [isReadingThisMessage, readAction]);
   const messageMenu = useMemo(() => buildMobileMessageMenu({
     readAction, canSideChat,
     canAddToChat,
@@ -4240,8 +4255,21 @@ function MessageBubble({
     canEditInMenu: editInMenu && !editing,
     canRewind,
   }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
+  const isCollapsedAutomation = Boolean(
+    item.message.kind === 'user'
+    && automationOrigin
+    && !editing
+    && !isBotLetter
+    && !item.message.hookSource
+    && !item.message.orcaCard
+    && !item.message.systemCardType,
+  );
+  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  const [automationExpanded, setAutomationExpanded] = useRecyclingState(false);
+  const [automationIdVisible, setAutomationIdVisible] = useRecyclingState(false);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
-    align: isUser ? 'user' : 'agent',
+    align: isUser && !isBotLetter ? 'user' : 'agent',
     canCopy,
     canEdit,
     canFork,
@@ -4249,11 +4277,11 @@ function MessageBubble({
     hasTime: hasRelativeTime,
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canEdit, canFork, hasRelativeTime, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
-  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
-  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  }), [canCopy, canEdit, canFork, hasRelativeTime, isBotLetter, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
+  const hasCompanionThread = actions.companionThreads?.threads.has(clientId);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
-    && !isBotLetter && !!companionReplyQuoteFor(item.message);
+    && !isBotLetter && (!isCollapsedAutomation || (automationExpanded && hasCompanionThread))
+    && !!companionReplyQuoteFor(item.message);
   const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);
   const reserveActionSlot = !actions.intermediateProcess && !shareSelectionActive
     && !actions.companion
@@ -4622,11 +4650,27 @@ function MessageBubble({
   );
 
   const dispatchRoute = item.message.kind === 'user' ? readMessageDispatchRoute(item.message.source.agentMeta) : undefined;
+  const dispatchRouteNotice = dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
+    <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
+      actual: messageDispatchRouteLabel(
+        dispatchRoute,
+        t('models.pluginEngines.genericName'),
+        t('models.pluginEngines.defaultModel'),
+      ),
+      target: messageDispatchRouteLabel(
+        dispatchRoute.selected,
+        t('models.pluginEngines.genericName'),
+        t('models.pluginEngines.defaultModel'),
+      ),
+    })}>
+      {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
+    </ErrorNotice>
+  ) : null;
   const companionActionsNode = hasActions && actions.companion ? (
-    <CompanionMessageActions user={isUser && !isBotLetter} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
+    <CompanionMessageActions user={isUser && !isBotLetter && !isCollapsedAutomation} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
       onCopy={canCopy ? copyMessage : undefined}
       actions={[
-        ...(threadEligible ? [{ id: 'thread', title: t(actions.companionThreads?.threads.has(clientId) ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
+        ...(threadEligible ? [{ id: 'thread', title: t(hasCompanionThread ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
         ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
         ...(canShare ? [{ id: 'share', title: t('session.shareImage.shareMessage'), image: 'square.and.arrow.up' }] : []),
         ...messageMenu.map((item) => ({ id: item.id, title: item.label, image: item.image, destructive: item.destructive, disabled: actionBusy })),
@@ -4640,6 +4684,81 @@ function MessageBubble({
         else if (id === 'share') actions.onEnterShareSelection?.(clientId);
         else if (messageMenu.some((item) => item.id === id)) selectMenuAction(id as MobileMessageMenuActionId);
       }} />
+  ) : null;
+
+  const companionThreadSummary = threadEligible && actions.companionThreads ? (
+    <View style={styles.companionThreadSummary}>
+      <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
+    </View>
+  ) : null;
+
+  const messageActionsNode = hasActions || reserveActionSlot ? (
+    <View
+      style={[
+        styles.messageActionBar,
+        reserveActionSlot && styles.messageActionSlot,
+        !isCollapsedAutomation && actionBar.align === 'right' ? styles.userMessageActionBar : styles.agentMessageActionBar,
+      ]}
+      testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
+    >
+      {hasActions ? actionBar.items.map((id) => {
+        if (id === 'time') return timeText;
+        if (id === 'cost') return costText;
+        if (id === 'more') {
+          return (
+            <NativePullDownMenu
+              disabled={disabled && !forkBusy}
+              actions={messageMenu.map((item) => ({
+                image: item.image,
+                destructive: item.destructive,
+                disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
+                id: item.id,
+                title: item.label,
+              }))}
+              key="more"
+              onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
+            >
+              <MessageMoreButton
+                buttonSize={actionBar.buttonSize}
+                disabled={disabled && !forkBusy}
+                iconSize={actionBar.iconSize}
+                onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
+              />
+            </NativePullDownMenu>
+          );
+        }
+        if (isMessageControlActionId(id)) {
+          return (
+            <Fragment key={id}>
+              <MessageControlButton
+                buttonSize={actionBar.buttonSize}
+                busy={id === 'fork' && forkBusy}
+                copyState={copyState}
+                disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
+                id={id}
+                iconSize={actionBar.iconSize}
+                onPress={() => selectControlAction(id)}
+              />
+              {id === 'copy' && canShare ? (
+                <MessageShareButton
+                  buttonSize={actionBar.buttonSize}
+                  iconSize={actionBar.iconSize}
+                  onPress={() => actions.onEnterShareSelection?.(clientId)}
+                />
+              ) : null}
+            </Fragment>
+          );
+        }
+        return null;
+      }) : null}
+      {hasActions && canShare && !actionBar.items.includes('copy') ? (
+        <MessageShareButton
+          buttonSize={actionBar.buttonSize}
+          iconSize={actionBar.iconSize}
+          onPress={() => actions.onEnterShareSelection?.(clientId)}
+        />
+      ) : null}
+    </View>
   ) : null;
 
   const messageNode = isBotLetter ? (
@@ -4674,6 +4793,52 @@ function MessageBubble({
       ) : null}
       {attachmentStripNode}
       {letterExpanded ? companionActionsNode : null}
+      <MessageActionSheet
+        disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
+        items={messageMenu}
+        onAction={selectMenuAction}
+        onClose={() => setActionSheetOpen(false)}
+        visible={historyActive && actionSheetOpen}
+      />
+    </View>
+  ) : isCollapsedAutomation && automationOrigin ? (
+    <View
+      ref={shareableMessage ? handleShareableMessageViewChange : undefined}
+      style={[
+        styles.messageItem,
+        styles.agentMessageItem,
+        actions.companionAvatar ? styles.companionAvatarInset : null,
+      ]}
+      testID="message.automationRequestRow"
+    >
+      <AutomationRequestPill
+        label={automationOriginLabel(automationOrigin)}
+        expanded={automationExpanded}
+        idText={automationOrigin.scheduleId ? t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId }) : undefined}
+        onToggleId={automationOrigin.scheduleId ? () => setAutomationIdVisible((visible) => !visible) : undefined}
+        onToggle={() => setAutomationExpanded((value) => !value)}
+      />
+      {!automationExpanded && automationIdVisible && automationOrigin.scheduleId ? (
+        <Text selectable style={styles.automationOriginText} testID="message.automationOriginId">
+          {t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId })}
+        </Text>
+      ) : null}
+      {automationExpanded ? (
+        <View style={styles.companionLetterExpanded} testID="message.automationRequestBody">
+          {displayBubbleBody ? (
+            <CompanionTaskLetterText text={displayBubbleBody} selectable={bubbleTextSelectable} style={styles.companionLetterBody} />
+          ) : null}
+          {automationOrigin.scheduleId ? (
+            <Text selectable style={styles.automationOriginText} testID="message.automationOriginId">
+              {t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId })}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {attachmentStripNode}
+      {dispatchRouteNotice}
+      {companionThreadSummary}
+      {automationExpanded ? companionActionsNode ?? messageActionsNode : null}
       <MessageActionSheet
         disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}
@@ -4743,22 +4908,7 @@ function MessageBubble({
         />
       ) : null}
       {attachmentStripNode}
-      {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
-        <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
-          actual: messageDispatchRouteLabel(
-            dispatchRoute,
-            t('models.pluginEngines.genericName'),
-            t('models.pluginEngines.defaultModel'),
-          ),
-          target: messageDispatchRouteLabel(
-            dispatchRoute.selected,
-            t('models.pluginEngines.genericName'),
-            t('models.pluginEngines.defaultModel'),
-          ),
-        })}>
-          {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
-        </ErrorNotice>
-      ) : null}
+      {dispatchRouteNotice}
       {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
         <ErrorNotice message={showErrorRetry && item.message.rawError
@@ -4812,11 +4962,7 @@ function MessageBubble({
           onOpenSessionLink={actions.onOpenSessionLink}
         />
       ) : null}
-      {threadEligible && actions.companionThreads ? (
-        <View style={styles.companionThreadSummary}>
-        <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
-      </View>
-      ) : null}
+      {companionThreadSummary}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
           onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined}
@@ -4848,76 +4994,7 @@ function MessageBubble({
       {item.historyConfirmation && actions.pendingSend ? (
         <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
           onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
-      ) : companionActionsNode ? (
-        companionActionsNode
-      ) : hasActions || reserveActionSlot ? (
-        <View
-          style={[
-            styles.messageActionBar,
-            reserveActionSlot && styles.messageActionSlot,
-            actionBar.align === 'right' ? styles.userMessageActionBar : styles.agentMessageActionBar,
-          ]}
-          testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
-        >
-          {hasActions ? actionBar.items.map((id) => {
-            if (id === 'time') return timeText;
-            if (id === 'cost') return costText;
-            if (id === 'more') {
-              return (
-                <NativePullDownMenu
-                  disabled={disabled && !forkBusy}
-                  actions={messageMenu.map((item) => ({
-                    image: item.image,
-                    destructive: item.destructive,
-                    disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
-                    id: item.id,
-                    title: item.label,
-                  }))}
-                  key="more"
-                  onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
-                >
-                  <MessageMoreButton
-                    buttonSize={actionBar.buttonSize}
-                    disabled={disabled && !forkBusy}
-                    iconSize={actionBar.iconSize}
-                    onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
-                  />
-                </NativePullDownMenu>
-              );
-            }
-            if (isMessageControlActionId(id)) {
-              return (
-                <Fragment key={id}>
-                  <MessageControlButton
-                    buttonSize={actionBar.buttonSize}
-                    busy={id === 'fork' && forkBusy}
-                    copyState={copyState}
-                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
-                    id={id}
-                    iconSize={actionBar.iconSize}
-                    onPress={() => selectControlAction(id)}
-                  />
-                  {id === 'copy' && canShare ? (
-                    <MessageShareButton
-                      buttonSize={actionBar.buttonSize}
-                      iconSize={actionBar.iconSize}
-                      onPress={() => actions.onEnterShareSelection?.(clientId)}
-                    />
-                  ) : null}
-                </Fragment>
-              );
-            }
-            return null;
-          }) : null}
-          {hasActions && canShare && !actionBar.items.includes('copy') ? (
-            <MessageShareButton
-              buttonSize={actionBar.buttonSize}
-              iconSize={actionBar.iconSize}
-              onPress={() => actions.onEnterShareSelection?.(clientId)}
-            />
-          ) : null}
-        </View>
-      ) : null}
+      ) : companionActionsNode ?? messageActionsNode}
       <MessageActionSheet
         disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}
@@ -6338,6 +6415,9 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
   const coverageKey = handoffCoverageKey(data);
   const resumed = data?.resumed === true;
+  const [details, setDetails] = useRecyclingState(false);
+  const total = data?.handoffWorkLedgerCount;
+  const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
   const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
     ?? t('message.renderer.agentSwitchLabel', { from, to }));
@@ -6345,7 +6425,10 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
     ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')
     : '';
-  const accessibilityLabel = [label, modelLabel, historyLabel].filter(Boolean).join(' · ');
+  const detailTitle = coverageKey ? t('message.renderer.handoffContentTitle') : isEnglishSourceHandoff(handoff)
+    ? t('message.renderer.handoffContentDescEnglishSource')
+    : t('message.renderer.handoffContentDesc');
+  const accessibilityLabel = [label, modelLabel, historyLabel, coverageKey ? t(coverageKey) : ''].filter(Boolean).join(' · ');
 
   return (
     <View style={styles.agentSwitchWrap} testID="message.systemCard.agent-switch">
@@ -6389,14 +6472,25 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
       {coverageKey ? <Text style={styles.agentSwitchCoverage}>{t(coverageKey)}</Text> : null}
       {expanded && handoff ? (
         <View style={styles.agentSwitchHandoffPanel}>
-          <Text style={styles.agentSwitchHandoffTitle}>
-            {t(
-              coverageKey ? 'message.renderer.handoffContentTitle' : isEnglishSourceHandoff(handoff)
-                ? 'message.renderer.handoffContentDescEnglishSource'
-                : 'message.renderer.handoffContentDesc',
-            )}
-          </Text>
-          <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text>
+          {showWorkLog ? (
+            <Text style={styles.agentSwitchCoverage}>{t('message.renderer.workLogSize', { total })}</Text>
+          ) : null}
+          {showWorkLog ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={detailTitle}
+              accessibilityState={{ expanded: details }}
+              onPress={() => setDetails(value => !value)}
+              hitSlop={spacing.xs}
+              style={styles.agentSwitchDetailsButton}
+            >
+              {details
+                ? <ChevronDown color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                : <ChevronRight color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
+              <Text style={styles.agentSwitchDetailsLabel}>{detailTitle}</Text>
+            </Pressable>
+          ) : <Text style={styles.agentSwitchHandoffTitle}>{detailTitle}</Text>}
+          {!showWorkLog || details ? <Text selectable style={styles.agentSwitchHandoffText}>{handoff}</Text> : null}
         </View>
       ) : null}
     </View>
@@ -6729,6 +6823,7 @@ function MarkdownBodyBase({
   pinContentWidth = false,
   selectable: selectionAllowed,
   streaming,
+  svgPreview = true,
   text,
 }: {
   androidTableSelection?: boolean;
@@ -6747,6 +6842,7 @@ function MarkdownBodyBase({
   codeCopyEnabled?: boolean;
   selectable?: boolean;
   streaming?: boolean;
+  svgPreview?: boolean;
   text: string;
 }) {
   const { colors, mode } = useTheme();
@@ -6767,9 +6863,6 @@ function MarkdownBodyBase({
   const [tableFailedRevision, setTableFailedRevision] = useRowState<string | null>(null);
   const bodyInstance = useId();
   const documentKey = richStateKey ?? markdownImageCacheKey ?? bodyInstance;
-  const documentRevision = JSON.stringify([documentKey, text]);
-  const currentDocumentRevision = useRef(documentRevision);
-  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const handleSettledWidthLayout = useCallback((event: LayoutChangeEvent) => {
     if (!measuresSettledWidth) return;
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -6810,20 +6903,32 @@ function MarkdownBodyBase({
   useEffect(() => {
     if (!streaming && !markdownParse.cached) rememberMobileMarkdownDocument(text, markdownParse.result);
   }, [markdownParse, streaming, text]);
-  const blocks = markdownParse.result.blocks;
+  const parsedBlocks = markdownParse.result.blocks;
+  const blocks = useMemo(
+    () => (svgPreview ? parsedBlocks : svgFenceBlocksAsCode(parsedBlocks)),
+    [parsedBlocks, svgPreview],
+  );
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
+    && text.length <= ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
+  const documentRevision = useMemo(
+    () => (tableCandidate ? JSON.stringify([documentKey, text]) : ''),
+    [tableCandidate, documentKey, text],
+  );
+  const currentDocumentRevision = useRef(documentRevision);
+  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
-  const tableFailed = tableFailedRevision === documentRevision;
-  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0 && nativeBodySize.height > 0;
-  const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
+  const tableFailed = documentRevision !== '' && tableFailedRevision === documentRevision;
+  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0
+    && nativeBodySize.height > 0 && nativeBodySize.height <= ANDROID_TABLE_DOCUMENT_MAX_HEIGHT;
+  const showTableDocument = mountTableDocument && documentRevision !== '' && tableReadyRevision === documentRevision;
   const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
     ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
     : pinContentWidth ? undefined : {
       width: Math.max(nativeBodySize.width, layout.markdownTableAvailableWidth), maxWidth: '100%',
     };
-  const selectable = selectionAllowed && !(tableCandidate && !tableFailed);
+  const selectable = selectionAllowed;
   useLayoutEffect(() => {
     if (!mountTableDocument && tableReadyRevision !== null) setTableReadyRevision(null);
   }, [mountTableDocument, tableReadyRevision]);
@@ -6991,6 +7096,41 @@ function MarkdownBodyBase({
       </MarkdownSelectableText>
     );
   };
+  const renderCodeBlock = useCallback((block: { key?: string; language?: string; text: string }): ReactNode => {
+    const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
+    const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
+    return (
+      <View key={block.key} style={styles.markdownCodeFrame}>
+        <View
+          style={[
+            styles.markdownCodeContent,
+            {
+              paddingHorizontal: layout.codePaddingHorizontal,
+              paddingBottom: layout.codePaddingVertical,
+              paddingTop: layout.codePaddingVertical,
+            },
+            showCodeCopyButton && styles.markdownCodeContentWithCopy,
+          ]}
+        >
+          <HighlightedCodeText
+            SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
+            allowIosUITextView={singleBlockAllowsIosUITextView}
+            language={block.language}
+            selectable={selectable === true}
+            styles={styles}
+            text={block.text}
+          />
+        </View>
+        {showCodeCopyButton ? (
+            <MarkdownBlockCopyButton text={block.text} />
+          ) : null}
+      </View>
+    );
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, styles]);
+  const renderSvgSource = useCallback(
+    (svgText: string): ReactNode => renderCodeBlock({ language: 'svg', text: svgText }),
+    [renderCodeBlock],
+  );
   const renderSingleBlock = useCallback((block: MobileMarkdownBlock): ReactNode => {
     const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
     const singleBlockSpanFor = (blockSelectable: boolean) => blockSelectable && singleBlockAllowsIosUITextView
@@ -7012,6 +7152,15 @@ function MarkdownBodyBase({
         </View>
       );
     }
+    if (block.type === 'svg') {
+      return (
+        <SvgFenceBlock
+          key={block.key}
+          text={block.text}
+          renderSource={renderSvgSource}
+        />
+      );
+    }
     if (block.type === 'math') {
       return (
         <ViewabilityGatedMathFormula
@@ -7022,34 +7171,7 @@ function MarkdownBodyBase({
       );
     }
     if (block.type === 'code') {
-      const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
-      return (
-        <View key={block.key} style={styles.markdownCodeFrame}>
-          <View
-            style={[
-              styles.markdownCodeContent,
-              {
-                paddingHorizontal: layout.codePaddingHorizontal,
-                paddingBottom: layout.codePaddingVertical,
-                paddingTop: layout.codePaddingVertical,
-              },
-              showCodeCopyButton && styles.markdownCodeContentWithCopy,
-            ]}
-          >
-            <HighlightedCodeText
-              SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
-              allowIosUITextView={singleBlockAllowsIosUITextView}
-              language={block.language}
-              selectable={selectable === true}
-              styles={styles}
-              text={block.text}
-            />
-          </View>
-          {showCodeCopyButton ? (
-              <MarkdownBlockCopyButton text={block.text} />
-            ) : null}
-        </View>
-      );
+      return renderCodeBlock(block);
     }
     if (block.type === 'carousel') {
       return (
@@ -7193,7 +7315,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
@@ -10132,6 +10254,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
+  agentSwitchDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.sm,
+  },
+  agentSwitchDetailsLabel: {
+    flexShrink: 1,
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
   agentSwitchHandoffTitle: {
     color: colors.textTertiary,
     fontSize: typeScale.micro,
@@ -10884,7 +11018,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>

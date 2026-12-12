@@ -4,13 +4,13 @@ import { useTranslation } from 'react-i18next';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { Text } from '@/components/AppText';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
-import { deviceDisplayName } from '@/device-link/deviceName';
+import { deviceDisplayName, mergeDeviceNameSources } from '@/device-link/deviceName';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, radius, spacing, textStyles } from '@/theme/tokens';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { isPluginEngineSessionKind, usePluginEngineFor } from './pluginEngines';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
-import { useRemoteSessions } from './remoteSessionStore';
+import { useRemoteDeviceDirectory, useRemoteDeviceIdentity, useRemoteSessions } from './remoteSessionStore';
 import { TaskTagLabels } from './TaskTags';
 import { buildSessionContextHeaderModel } from './SessionContextHeaderModel';
 import type { RemoteSession } from './types';
@@ -26,6 +26,8 @@ export function SessionContextHeader({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const sessions = useRemoteSessions();
+  const directorySnapshot = useRemoteDeviceDirectory();
+  const identityDevices = useRemoteDeviceIdentity();
   const current =
     sessions.find(
       (item) =>
@@ -34,6 +36,11 @@ export function SessionContextHeader({
           === (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
     ) ?? session;
   const deviceId = current.canonicalDeviceId ?? current.deviceLinkDeviceId ?? null;
+  const knownDevices = mergeDeviceNameSources(
+    directorySnapshot?.devices,
+    identityDevices,
+    deviceId && current.deviceLinkDeviceName ? [{ deviceId, name: current.deviceLinkDeviceName }] : null,
+  );
   const aliasesByDevice = useRemoteProjectAliases();
 
   const pluginEngineTask = isPluginEngineSessionKind(current.agentKind);
@@ -46,7 +53,7 @@ export function SessionContextHeader({
   const model = buildSessionContextHeaderModel({
     session: current,
     unnamedTitle: t('session.menu.unnamedTitle'),
-    deviceName: deviceId ? deviceDisplayName(deviceId, current.deviceLinkDeviceName) : null,
+    deviceName: deviceId ? deviceDisplayName(deviceId, undefined, knownDevices) : null,
     projectAliases: aliasesByDevice,
     harnessLabels: {
       cc: t('devices.list.menu.filterVendor.cc'),

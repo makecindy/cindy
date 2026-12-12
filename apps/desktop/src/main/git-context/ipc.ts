@@ -1,3 +1,4 @@
+import { blockingArchiveStatus, optedInArchiveStatus, MAX_TASK_ARCHIVE_PRS, PR_STATUS_BATCH } from './taskArchivePrStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { readGithubTokenDetailed } from './githubToken.desktop.js';
@@ -70,6 +71,7 @@ import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   ensurePrRefsBackfill,
   listAllPrRefs,
+  listRemoteListablePrRefs,
   listGithubPrSessions,
   listPrRefs,
   managePrRefs,
@@ -609,7 +611,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_LIST_ALL, async () => {
     if (getCurrentDbClientUserId() === null) return null;
     void ensurePrRefsBackfill();
-    return listAllPrRefs();
+    return isDeviceLinkInvoke() ? listRemoteListablePrRefs() : listAllPrRefs();
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_MANAGE, async (event, payload: unknown) => {
@@ -792,28 +794,15 @@ export async function readSessionPrStatus(
   }
 }
 
-const MAX_TASK_ARCHIVE_PRS = 30;
-const PR_STATUS_BATCH = 10;
-
 export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskArchiveSnapshot> {
   const refs = await listPrRefs(sessionId);
-  if (!refs.length || refs.length > MAX_TASK_ARCHIVE_PRS) return { status: 'disabled' };
-  const identities = new Set(Array.from(cardKeys, key => key.includes(':') ? key : `github:github.com/${key}`));
-  if (!refs.some(ref => identities.has(prStatusKey(ref)))) return { status: 'disabled' };
-  return readBlockingArchiveStatus(refs);
+  return optedInArchiveStatus(refs, cardKeys, archiveLookup());
 }
 
-async function readBlockingArchiveStatus(refs: Awaited<ReturnType<typeof listPrRefs>>): Promise<TaskArchiveSnapshot> {
-  if (!prStatusService) return { status: 'waiting' };
-  for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
-    const batch = refs.slice(i, i + PR_STATUS_BATCH);
-    const statuses = await prStatusService.getStatuses(batch, { remote: true, waitForFresh: true });
-    if (statuses.some(status => status.ok && status.status === 'closed')) return { status: 'disabled' };
-    if (statuses.some(status => status.ok && (status.status === 'open' || status.status === 'draft')))
-      return { status: 'waiting', hasUnmergedPr: true };
-    if (statuses.length !== batch.length || !statuses.every(status => status.ok && status.status === 'merged')) return { status: 'waiting' };
-  }
-  return { status: 'ready' };
+function archiveLookup() {
+  const service = prStatusService;
+  return service ? (refs: Awaited<ReturnType<typeof listPrRefs>>) =>
+    service.getStatuses(refs, { remote: true, waitForFresh: true }) : undefined;
 }
 
 export async function readSessionPrsAllMerged(
@@ -852,7 +841,7 @@ export async function readSessionPrsAllMerged(
       }
       return false;
     }
-    return (await readBlockingArchiveStatus(refs)).status === 'ready';
+    return (await blockingArchiveStatus(refs, archiveLookup())).status === 'ready';
   } catch {
     return false;
   }

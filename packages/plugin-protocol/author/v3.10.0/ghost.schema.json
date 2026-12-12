@@ -1,0 +1,3089 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.10.0/ghost.schema.json",
+  "title": "Cindy ghost.json (v3)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "minCindyVersion",
+    "entry"
+  ],
+  "properties": {
+    "systemPrompt": {
+      "description": "Static task-scoped system instructions, reviewed verbatim at install/update.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/GhostSystemPromptFragment"
+      }
+    },
+    "mcpApps": {
+      "description": "Optional MCP Apps resources and links to existing tools.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostMcpApps"
+        }
+      ]
+    },
+    "mail": {
+      "description": "Host-owned mail editor; providers supply mailbox adapters only.",
+      "const": true
+    },
+    "mailReader": {
+      "description": "Provider-owned read capability; Cindy owns mail presentation.",
+      "type": "object",
+      "required": [
+        "tool",
+        "hosts"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "markRead": {
+          "const": true
+        }
+      }
+    },
+    "recommendations": {
+      "description": "Optional v3 extension; consumers validate it without changing legacy approval content.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/GhostRecommendation"
+      }
+    },
+    "schemaVersion": {
+      "const": 3
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+      "not": {
+        "pattern": "^(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?$"
+      }
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 32
+    },
+    "releaseNotes": {
+      "description": "本版本相对上一实际发布包的完整更新说明；旧包可省略。纯文本。",
+      "type": "string"
+    },
+    "minCindyVersion": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*)|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:(?:0|[1-9][0-9]*)|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "author": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 64
+    },
+    "locales": {
+      "description": "宿主语言到包内 locale JSON 的映射。声明时必须提供英文资源作为固定\n回退；路径须唯一，且不能与其它 manifest 文件声明冲突。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostManifestLocales"
+        },
+        {
+          "properties": {
+            "en": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "zh-CN": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "zh-TW": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "ja": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "ko": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "es": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "fr": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "de": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "pt-PT": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "pt-BR": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            },
+            "id": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[jJ][sS][oO][nN])$"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "description": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 300
+    },
+    "whenToUse": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 300
+    },
+    "readme": {
+      "description": "详细介绍(仅展示用):语言到包内 Markdown 文件的映射,必须提供 en。插件详情页\n在简短的 description 之下展示;图片只能引用包内文件,不进模型上下文。\n解析与读取规则见 readme.ts。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostManifestLocales"
+        },
+        {
+          "properties": {
+            "en": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "zh-CN": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "zh-TW": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "ja": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "ko": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "es": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "fr": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "de": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "pt-PT": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "pt-BR": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            },
+            "id": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+              "not": {
+                "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+              },
+              "allOf": [
+                {
+                  "pattern": "\\.(?:[mM][dD])$"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "icon": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+      "not": {
+        "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+      },
+      "allOf": [
+        {
+          "pattern": "\\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[wW][eE][bB][pP]|[gG][iI][fF])$"
+        }
+      ]
+    },
+    "kind": {
+      "description": "意识形态,恒 'chip'(2026-07-12 单形态定案)。清单里可省略(同日晚间\n定案:单形态后纯冗余),校验归一化补齐——消费方永远拿到 'chip'。",
+      "const": "chip"
+    },
+    "entry": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+      "not": {
+        "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+      }
+    },
+    "launch": {
+      "description": "电子脑启动模式;缺省 = 'on-demand'(被需要才拉起)。",
+      "anyOf": [
+        {
+          "const": "on-demand"
+        },
+        {
+          "const": "resident"
+        }
+      ]
+    },
+    "agent": {
+      "description": "Agent 新回合能力；v3 空对象表示仅允许真实用户点击触发。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostAgentNeeds"
+        }
+      ]
+    },
+    "node": {
+      "description": "随包本地 Node 工作进程能力。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostNodeNeeds"
+        }
+      ]
+    },
+    "settingsHtml": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+      "not": {
+        "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+      }
+    },
+    "mobile": {
+      "description": "Optional mobile page projection; unknown/invalid declarations leave desktop behavior unchanged.",
+      "type": "object",
+      "required": [
+        "channels"
+      ],
+      "properties": {
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "panel": {
+          "type": "string"
+        },
+        "mainView": {
+          "type": "string"
+        },
+        "settings": {
+          "type": "string"
+        }
+      }
+    },
+    "settingsHeight": {
+      "type": "number",
+      "minimum": 160,
+      "maximum": 800
+    },
+    "showTaskPreferences": {
+      "description": "本插件是否使用宿主默认配置卡；缺省/true 启用，false 隐藏且不读取该插件的卡片配置。",
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "const": true
+        }
+      ]
+    },
+    "imEntrance": {
+      "description": "本插件是一个 IM 入口，使用 IM 共用的项目与模型（需同时声明 agent.tasks 与 agent.targets）。\n只影响宿主展示：「IM 机器人」设置页列出它并显示「项目与模型」；不授予任何能力。",
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "const": true
+        }
+      ]
+    },
+    "githubRelease": {
+      "description": "Optional GitHub.com owner/repository for local plugin updates.",
+      "type": "string"
+    },
+    "slots": false,
+    "card": {
+      "description": "card 能力；v3 空对象表示仅渲染、无外链。\nexternalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostCardNeeds"
+        }
+      ]
+    },
+    "tools": {
+      "description": "注册给 agent 的工具声明；字段本身就是能力声明。",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/GhostToolDecl"
+      },
+      "minItems": 1,
+      "maxItems": 48
+    },
+    "agentSettings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/GhostAgentSetting"
+      }
+    },
+    "cindy": {
+      "description": "Cindy 代办能力。v2 的旧字段名 model 在兼容校验层收入本字段。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostCindyNeeds"
+        }
+      ]
+    },
+    "subscribe": {
+      "description": "订阅能力与事件范围。\nhooks 非空时 launch 必须为 'resident'(校验强制)。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostSubscribeNeeds"
+        }
+      ],
+      "minProperties": 1
+    },
+    "routineEvents": {
+      "description": "Autonomous publishing of declared events; they wake automations whose trigger chose this plugin.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostRoutineEvents"
+        }
+      ]
+    },
+    "models": {
+      "description": "Models this plugin may add to the model picker; the list is published at runtime.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostModelsNeeds"
+        }
+      ]
+    },
+    "harnesses": {
+      "description": "Task engines this plugin provides (v3 only). Each names a `node.entries` file Cindy starts in\nraw stdio mode; availability is published at runtime through `PUT /harnesses`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/GhostHarnessDecl"
+      }
+    },
+    "fileOpener": {
+      "description": "File types the plugin opens for the user instead of the system default app (v3 only;\nrequires `node`). See `pluginFileOpener.ts`.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostFileOpenerDecl"
+        }
+      ]
+    },
+    "network": {
+      "description": "network 能力与访问范围。\n域名白名单 + 凭证声明由插件详情逐项展示,运行期主机代发并守门。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostNetworkNeeds"
+        }
+      ]
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[^\\s/]+$"
+    },
+    "keywords": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "panel": {
+      "description": "面板声明;没有面板的意识(如纯工具意识)可省略。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostPanelDecl"
+        }
+      ]
+    },
+    "mainView": {
+      "description": "应用级主视图声明；v3 直接声明，v2 与 `main-view` slot 成对。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostMainViewDecl"
+        }
+      ]
+    },
+    "taskView": {
+      "description": "跟对话的任务页声明；v3 直接声明，v2 与 `task-view` slot 成对。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostTaskViewDecl"
+        }
+      ]
+    },
+    "preview": {
+      "description": "preview 能力详单；v2 与 'preview' slot 成对。可在右侧栏内置浏览器\n打开预览标签页的域名白名单。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostPreviewNeeds"
+        }
+      ]
+    },
+    "skill": {
+      "description": "skill 能力详单；v2 与 'skill' slot 成对。随包捆绑的 Agent Skills 清单。\n启用时由 Cindy 私有入口加载到本地 Claude Code、Codex 与 Pi,不写用户共享目录;字段不参与\n本地化(必须与 SKILL.md 逐字一致,见 GhostSkillItem)。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostSkillNeeds"
+        }
+      ]
+    },
+    "notify": {
+      "description": "无配置的 Host 能力在 v3 中只接受字面量 true；不需要时省略。",
+      "const": true
+    },
+    "badge": {
+      "const": true
+    },
+    "confirm": {
+      "const": true
+    },
+    "form": {
+      "const": true
+    },
+    "fs": {
+      "const": true
+    },
+    "library": {
+      "description": "持久作品库；卸载不删数据，位置和删除由 Host 设置页管理。",
+      "const": true
+    },
+    "deviceSync": {
+      "description": "Encrypted opaque exchange with this plugin on same-account desktops.",
+      "const": true
+    },
+    "sessionContext": {
+      "const": true
+    },
+    "pick": {
+      "const": true
+    },
+    "workspace": {
+      "const": true
+    },
+    "iosSimulator": {
+      "const": true
+    },
+    "liveScreen": {
+      "description": "Device screens the plugin's Node worker serves for viewing on the owner's\nphone over remote desktop. Requires `node`; Cindy calls only the fixed\n`liveScreen.*` worker methods.",
+      "const": true
+    },
+    "manual": {
+      "description": "随包渐进披露手册。它不是能力 slot 或授权项；Host 只把索引投影给模型，\n正文经 ghost_manual 按需读取。旧客户端忽略这一可选顶层字段。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostManualNeeds"
+        }
+      ]
+    },
+    "setup": {
+      "description": "使用前置检查；引用必须绑定本清单已声明的凭证、连接或设置项。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/GhostSetupDecl"
+        }
+      ]
+    }
+  },
+  "additionalProperties": {},
+  "definitions": {
+    "GhostSystemPromptFragment": {
+      "type": "object",
+      "required": [
+        "id",
+        "text",
+        "order",
+        "scope"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "order": {
+          "type": "number"
+        },
+        "scope": {
+          "const": "selected-task"
+        },
+        "agentKinds": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "cc"
+              },
+              {
+                "const": "codex"
+              },
+              {
+                "const": "pi"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "GhostManifestLocales": {
+      "type": "object",
+      "required": [
+        "en"
+      ],
+      "properties": {
+        "en": {
+          "type": "string"
+        },
+        "zh-CN": {
+          "type": "string"
+        },
+        "zh-TW": {
+          "type": "string"
+        },
+        "ja": {
+          "type": "string"
+        },
+        "ko": {
+          "type": "string"
+        },
+        "es": {
+          "type": "string"
+        },
+        "fr": {
+          "type": "string"
+        },
+        "de": {
+          "type": "string"
+        },
+        "pt-PT": {
+          "type": "string"
+        },
+        "pt-BR": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GhostAgentNeeds": {
+      "type": "object",
+      "properties": {
+        "hostTools": {
+          "description": "Whole-package install/update approved groups of the same Host tools exposed to Agents.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "background": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "errand": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "tasks": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "targets": {
+          "description": "查询项目、任务、伙伴并投递消息;必须同时声明 tasks,需独立批准。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "delegation": {
+          "description": "Independently approved, scoped Auto delegation to an existing companion.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "hiddenTasks": {
+          "description": "后台隐藏任务;必须与 `tasks: true` 同时声明。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "observe": {
+          "description": "只读查看项目任务的列表与状态并打开任务;不含任务内容,需独立批准。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "companions": {
+          "description": "只读查看伙伴(含用户其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "modelPreferences": {
+          "description": "读取并修改本机模型收藏、只读最近使用的模型;不依赖 tasks,安装/更新确认中单列。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "checks": {
+          "description": "Independently approved, content-free change checks between plugins. Never grants tool calls.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "checkSources": {
+          "description": "Source kinds this plugin can check using its own accounts; requires checks.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GhostNodeNeeds": {
+      "type": "object",
+      "required": [
+        "entry",
+        "protocol"
+      ],
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "const": "json-rpc-stdio"
+            },
+            {
+              "const": "mcp-stdio"
+            }
+          ]
+        },
+        "lifecycle": {
+          "anyOf": [
+            {
+              "const": "on-demand"
+            },
+            {
+              "const": "resident"
+            }
+          ]
+        },
+        "idleTimeoutSeconds": {
+          "type": "number"
+        },
+        "entries": {
+          "description": "额外工作进程入口(2026-07-23,能力 5 窄版):仍只能是包内申报过的 JS 文件,\nnode-request 带 entry 字段指名调用;每个入口一个独立进程,协议/生命周期/\n空闲策略与主入口共用同一份声明。不是任意命令执行——包外文件、未申报\n入口一律拒。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "childSpawn": {
+          "description": "宿主代启子进程开关(2026-07-23,缺口 1):worker 可经引导层窄接口\n(spawnEntry)请求宿主再启动一个**已申报入口**(entry / entries 之内)的\n原样 stdio 子进程,并把子进程 stdio 字节中继回 worker。给 Maker Runtime\n这类\"自己 spawn process.execPath\"的库改道用——正式包关 RunAsNode,\n那条路生出来的不是 Node。默认关;开了会在插件详情中单列一行。\n权限本质不变:仍只能跑包内申报过的 JS,node 槽本就是用户级执行权。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "inheritEnv": {
+          "description": "显式全量继承宿主环境；默认仅保留基础环境，安装与扩权更新时披露。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "secretBindings": {
+          "description": "由主机 safeStorage 持久化、按声明的方法临时注入 Worker 的凭证。\n这是 Node 高风险能力的一部分，插件详情会逐条披露。",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostNodeSecretBinding"
+          }
+        }
+      }
+    },
+    "GhostNodeSecretBinding": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "methods"
+      ],
+      "properties": {
+        "oauthSecret": {
+          "description": "引用本插件 network.secrets 中的 OAuth key；仅注入短期 access token。",
+          "type": "string"
+        },
+        "key": {
+          "description": "凭证键(插件内唯一):小写字母开头,允许小写/数字/下划线,1–32。",
+          "type": "string"
+        },
+        "label": {
+          "description": "给用户看的名称(插件详情与设置状态使用)。",
+          "type": "string"
+        },
+        "methods": {
+          "description": "允许注入的 JSON-RPC 方法白名单(1–16 条)。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entry": {
+          "description": "可选目标入口；缺省只绑定 node.entry 主入口。",
+          "type": "string"
+        },
+        "hint": {
+          "description": "可选输入提示。",
+          "type": "string"
+        },
+        "url": {
+          "description": "可选凭证申请页(仅 https；设置页外链须逐字命中)。",
+          "type": "string"
+        }
+      }
+    },
+    "GhostCardNeeds": {
+      "type": "object",
+      "properties": {
+        "externalLinks": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        }
+      }
+    },
+    "GhostToolDecl": {
+      "type": "object",
+      "required": [
+        "name",
+        "description"
+      ],
+      "properties": {
+        "name": {
+          "description": "工具名:小写字母开头,允许小写/数字/下划线/连字符,≤64。",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "description": {
+          "description": "给模型看的工具说明。",
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 1024
+        },
+        "parameters": {
+          "description": "JSON Schema(object)形态的参数声明;可省略(无参工具)。",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "exposure": {
+          "description": "Opt in to named exposure in the host's ordinary local task tool snapshot.",
+          "const": "startup"
+        },
+        "approval": {
+          "description": "Host approval policy. `auto` requires explicit installation consent.",
+          "anyOf": [
+            {
+              "const": "auto"
+            },
+            {
+              "const": "each-call"
+            }
+          ]
+        }
+      }
+    },
+    "GhostAgentSetting": {
+      "type": "object",
+      "required": [
+        "key",
+        "scope",
+        "readTool"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "const": "device"
+            },
+            {
+              "const": "account"
+            }
+          ]
+        },
+        "readTool": {
+          "type": "string"
+        },
+        "updateTool": {
+          "type": "string"
+        }
+      }
+    },
+    "GhostCindyNeeds": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "description": "图像类:generate=出图,edit=改图(改图仅限本意识名下媒体)。",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "video": {
+          "description": "视频类:generate=文生视频,edit=参考图生视频(源图仅限本意识名下媒体,1–2 张首/尾帧)。",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "media": {
+          "description": "媒体类:deposit=寄存自己手里的媒体字节入总仓(换指纹,兼授权 release_media)。",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "text": {
+          "description": "文本类:oneshot=快问快答(轻量任务模型链直答一次,无 agent 无工具)。",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "embed": {
+          "description": "向量类:text=文本转向量(只生成不存储,向量原样递回意识自己保管)。",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "search": {
+          "description": "搜索类:web=Cindy 托管的公网搜索(主机固定路由,插件不经手网关凭证)。",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "oneshotModel": {
+          "description": "快问快答偏好模型(目录模型 id,如 \"codex/gpt-5.5\";须与 text 含 \"oneshot\"\n成对)。主机能从当前供应商目录解析到(且用户未停用)就用它,解析不到按\n未声明处理;用户在详情页的钉档永远优先于本声明。\n未实现本字段的兼容宿主保留声明但不使用它；插件仍需处理旧宿主差异。",
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostSubscribeNeeds": {
+      "type": "object",
+      "properties": {
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._:-]{0,127}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "defaultOn": {
+          "description": "纯优化插件默认生效:hooks 只声明优化节点、失败即原样放行的插件,安装确认通过后对本机所有任务\n生效,不需要逐任务选择;任务里显式选择时以任务为准。旧 Host 保留该字段但不启用。",
+          "const": true
+        }
+      },
+      "additionalProperties": {},
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "defaultOn"
+            ]
+          },
+          "then": {
+            "required": [
+              "hooks"
+            ],
+            "properties": {
+              "hooks": {
+                "items": {
+                  "enum": [
+                    "will-model-request",
+                    "did-tool-result"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GhostRoutineEvents": {
+      "type": "object",
+      "required": [
+        "events"
+      ],
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "name",
+              "fields"
+            ],
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GhostModelsNeeds": {
+      "type": "object",
+      "required": [
+        "types"
+      ],
+      "properties": {
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GhostHarnessDecl": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "protocol",
+        "entry"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "protocol": {
+          "description": "Only `acp` runs today; any other well-formed value is kept but inactive.",
+          "type": "string"
+        },
+        "entry": {
+          "description": "Exactly one of `node.entries` (never the main `node.entry`).",
+          "type": "string"
+        },
+        "locales": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/GhostHarnessText"
+          }
+        },
+        "hostModelRouting": {
+          "description": "Optional static declaration that this harness pairs with Cindy's own model providers via\nhost model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GhostHarnessHostModelRouting"
+            }
+          ]
+        },
+        "standaloneProvider": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "byokModelRelay": {
+          "type": "object",
+          "required": [
+            "protocol"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "anthropic-messages"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostHarnessText": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "GhostHarnessHostModelRouting": {
+      "type": "object",
+      "required": [
+        "protocols"
+      ],
+      "properties": {
+        "protocols": {
+          "description": "Wire protocols the harness accepts on CINDY_HOST_MODEL_PROXY_URL.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "openai-responses"
+              },
+              {
+                "const": "openai-chat"
+              },
+              {
+                "const": "anthropic-messages"
+              },
+              {
+                "const": "google-generative-ai"
+              }
+            ]
+          }
+        },
+        "providers": {
+          "description": "Optional provider family allowlist (e.g. `['xai']`). Absent = any Cindy provider whose model\nspeaks one of `protocols`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GhostFileOpenerDecl": {
+      "type": "object",
+      "required": [
+        "extensions"
+      ],
+      "properties": {
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\.[a-z0-9][a-z0-9._+-]{0,31}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "maxItems": 32
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostNetworkNeeds": {
+      "type": "object",
+      "properties": {
+        "hosts": {
+          "description": "静态域名白名单(装入时钉死;运行期主机逐请求校验)。常规必填 1–8 条;\n声明了 connections(动态连接地址)时可缺省/空数组——静态域名与动态\n连接至少有其一(校验保证),归一化后恒为数组(可能为空)。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
+        },
+        "secrets": {
+          "description": "凭证声明(0–4 条;用户填值,主机加密保管并按 inject 声明注入)。",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostSecretDecl"
+          }
+        },
+        "connections": {
+          "description": "多连接声明(0–2 条;地址+凭证成对多条,用户在设置页添加,见 GhostConnectionDecl)。",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostConnectionDecl"
+          },
+          "minItems": 1,
+          "maxItems": 2
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "connections"
+          ]
+        },
+        {
+          "required": [
+            "hosts"
+          ],
+          "properties": {
+            "hosts": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "GhostSecretDecl": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "inject"
+      ],
+      "properties": {
+        "key": {
+          "description": "凭证键(意识内唯一):小写字母开头,允许小写/数字/下划线,1–32。",
+          "type": "string"
+        },
+        "label": {
+          "description": "给用户看的名称(插件详情展示)。",
+          "type": "string"
+        },
+        "source": {
+          "description": "凭证值来源;缺省 'user'(校验归一化:'user' 不落清单)。",
+          "anyOf": [
+            {
+              "const": "user"
+            },
+            {
+              "const": "login-email"
+            },
+            {
+              "const": "oauth"
+            },
+            {
+              "const": "login-feishu-token"
+            },
+            {
+              "const": "oidc-token"
+            },
+            {
+              "const": "gh-cli"
+            }
+          ]
+        },
+        "hint": {
+          "description": "可选提示(如\"在 example.com/settings 生成\")。",
+          "type": "string"
+        },
+        "url": {
+          "description": "可选:该凭证的控制台/申请页地址(仅 https)。settingsHtml 里可用\n`<a href>` 逐字引用本地址——主机外链闸(GhostExternalLinkGate)只放行\n身份卡声明过的地址,点击转系统浏览器打开;也供确认框等宿主 UI 引用。",
+          "type": "string"
+        },
+        "inject": {
+          "description": "注入位置声明(必填:没有注入位置的凭证无处可用)。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GhostSecretInjectDecl"
+            }
+          ]
+        },
+        "exchange": {
+          "description": "可选:key 换令牌二段式声明(见 GhostSecretExchangeDecl;与 oauth 互斥)。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GhostSecretExchangeDecl"
+            }
+          ]
+        },
+        "check": {
+          "description": "Optional settings-only credential check; never returns the credential.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GhostSecretCheckDecl"
+            }
+          ]
+        },
+        "oauth": {
+          "description": "source: 'oauth' 时必填的授权详单(见 GhostSecretOauthDecl);其它来源禁止声明。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GhostSecretOauthDecl"
+            }
+          ]
+        },
+        "input": {
+          "const": "ghost"
+        }
+      }
+    },
+    "GhostSecretInjectDecl": {
+      "type": "object",
+      "required": [
+        "header",
+        "format"
+      ],
+      "properties": {
+        "hosts": {
+          "description": "注入范围(manifest.network.hosts 的子集,逐字匹配声明条目);\n缺省 = 详单里的全部域名。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "header": {
+          "description": "注入的请求头名(如 Authorization / X-Subscription-Token)。",
+          "type": "string"
+        },
+        "format": {
+          "description": "头值模板:恰含一个 `{value}` 占位,其余为静态文本(如 `Bearer {value}`)。",
+          "type": "string"
+        }
+      }
+    },
+    "GhostSecretExchangeDecl": {
+      "type": "object",
+      "required": [
+        "url",
+        "bodyFormat",
+        "tokenPath"
+      ],
+      "properties": {
+        "url": {
+          "description": "交换端点(仅 https、默认端口;域名必须命中 network.hosts 白名单)。",
+          "type": "string"
+        },
+        "bodyFormat": {
+          "description": "POST 请求体模板:恰含一个 `{value}` 占位(原始凭证落点)。注入时按\ncontentType 转义:json → JSON 字符串转义;form → percent 编码。",
+          "type": "string"
+        },
+        "contentType": {
+          "description": "请求体类型;缺省 'application/json'。",
+          "anyOf": [
+            {
+              "const": "application/json"
+            },
+            {
+              "const": "application/x-www-form-urlencoded"
+            }
+          ]
+        },
+        "tokenPath": {
+          "description": "令牌在响应 JSON 里的点分路径(如 \"session\" / \"data.token\";值须是非空字符串)。",
+          "type": "string"
+        },
+        "ttlSeconds": {
+          "description": "令牌缓存时长(秒,60–2592000);缺省 3600。",
+          "type": "number"
+        }
+      }
+    },
+    "GhostSecretCheckDecl": {
+      "type": "object",
+      "required": [
+        "url",
+        "bodyFormat",
+        "validPath",
+        "validValue"
+      ],
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "bodyFormat": {
+          "type": "string"
+        },
+        "validPath": {
+          "type": "string"
+        },
+        "validValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "expiresAtPath": {
+          "type": "string"
+        },
+        "expiresAtFormat": {
+          "anyOf": [
+            {
+              "const": "iso"
+            },
+            {
+              "const": "unix-ms"
+            },
+            {
+              "const": "unix-seconds"
+            }
+          ]
+        }
+      }
+    },
+    "GhostSecretOauthDecl": {
+      "type": "object",
+      "required": [
+        "authorizeUrl",
+        "tokenUrl"
+      ],
+      "properties": {
+        "authorizeUrl": {
+          "description": "授权页地址(https;域名必须命中 network.hosts 白名单——确认框上的域名集合 = 全部出网面)。",
+          "type": "string"
+        },
+        "tokenUrl": {
+          "description": "code / refresh token 交换端点(https;域名必须命中 hosts——clientSecret 只流向用户同意过的域名)。",
+          "type": "string"
+        },
+        "deviceAuthorizationUrl": {
+          "description": "可选:设备码授权端点(RFC 8628 Device Authorization Grant,https;域名必须命中\nhosts)。声明后主机改走「设备码登录」:申请 user_code 与确认页、拉起确认页,\n再轮询 tokenUrl(grant_type=urn:ietf:params:oauth:grant-type:device_code),\n无需 loopback 回调与重定向 URL 登记。authorizeUrl 仍必填:不认识本字段的旧\n主机忽略它并退回授权码流程。与 tokenBroker / brokerBounce 互斥。",
+          "type": "string"
+        },
+        "clientId": {
+          "description": "可选:作者内置的 OAuth 客户端 ID(2026-07-13 定案,开箱即用前置)。\n声明后用户零配置即可点\"连接账号\";用户在设置页自填的\nclient 凭证**覆盖**内置值(清除自填 = 回落内置)。桌面应用的 client\n凭证按 Google 官方口径本非机密(installed-app),写进包里不引入新泄露面;\n授权仍需用户在浏览器里亲自同意,凭证本身访问不了任何数据。",
+          "type": "string"
+        },
+        "clientIdAlternatives": {
+          "description": "可选:broker 模式下允许意识在单次连接时选择的备用客户端 ID。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "clientSecret": {
+          "description": "可选:内置 client 的 secret(与 clientId 成对;纯 PKCE 服务商可省略)。",
+          "type": "string"
+        },
+        "scopes": {
+          "description": "申请的 scope 列表(0–256 条,确认框逐条展示;缺省 = 不带 scope 参数)。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scopeDelimiter": {
+          "description": "可选:authorize URL 里 scope 参数的拼接分隔符。OAuth 标准是空格(缺省),\nSlack 这类逗号分隔的服务商声明 \",\"(目前只认这一个值)。",
+          "const": ","
+        },
+        "scopeParam": {
+          "anyOf": [
+            {
+              "const": "scope"
+            },
+            {
+              "const": "user_scope"
+            }
+          ]
+        },
+        "pkce": {
+          "description": "PKCE(S256)开关,缺省 true;个别不支持的老服务商可显式声明 false。",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "extraAuthorizeParams": {
+          "description": "服务商特有的授权页附加参数(如 Google 的 access_type=offline +\nprompt=consent、Atlassian 的 audience=api.atlassian.com);协议保留参数\n(GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS)不许声明。",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "identity": {
+          "description": "可选:授权成功后拉一次身份端点给账号打展示标签(设置页\"已连接为 xxx\");\nurl 仅 https 且域名须命中 hosts;labelPath 为响应 JSON 的点分路径\n(与 exchange.tokenPath 同规则)。拉取失败不阻断授权(标签降级为空)。\n\ndisplayTemplate(可选,2026-07-15 增补):人类可读的展示名\n模板,`{点分路径}` 占位符从同一份身份响应取值(如 Slack auth.test 的\n`\"{team} · {user}\"`)。与 labelPath 分工:labelPath 指向**稳定且唯一**的\n身份键(user_id / 邮箱),是重复授权时同身份合并的判定键;displayTemplate\n只管展示(设置页 / 账号工具看到的名字),任一占位符取不到值时整体降级\n为空(回落显示 labelPath 标签)。不声明 = 展示名就用 labelPath 的值\n(邮箱这类本身可读的服务商不需要它)。",
+          "type": "object",
+          "required": [
+            "url",
+            "labelPath"
+          ],
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "labelPath": {
+              "type": "string"
+            },
+            "displayTemplate": {
+              "type": "string"
+            },
+            "avatarPath": {
+              "type": "string"
+            }
+          }
+        },
+        "redirectPort": {
+          "description": "可选:loopback 回调固定端口(1024–65535)。Atlassian 这类服务商要求回调\nURI 与应用注册值精确匹配(含端口),声明后主机授权引擎钉死\n`http://127.0.0.1:<port>/callback`(端口被占用时结构化报错引导重试);\n缺省 = 随机端口(Google 等允许任意 loopback 端口的服务商)。",
+          "type": "number"
+        },
+        "tokenBroker": {
+          "description": "可选:服务端 token broker 的 provider slug(2026-07-14 增补)。\n声明后 code 换 token 与 refresh 不直连 tokenUrl,改经主机\n调服务端的授权 broker(带登录 JWT;client secret 在服务端,不随包\n分发)。与 clientSecret 互斥。静态官方前缀照旧放行；其余资格由可信组织市场\n来源、批准包字节与当前组织事实共同判定。校验层保持纯函数不感知装入语境，\n门控在装入闸与连接闸。",
+          "type": "string"
+        },
+        "brokerBounce": {
+          "description": "可选:broker 弹跳回调(双地址模型,2026-07-15 增补)。\nSlack 这类服务商后台只收 https redirect,不收 http loopback——声明后\n报给服务商的 redirect_uri 变成「授权 broker 服务的 https 弹跳路由」\n(主机运行时用 broker 基地址 + `path` 拼出,清单不落域名字面量),浏览器\n授权后落弹跳路由,由其 302 回本机 `http://127.0.0.1:<redirectPort><callbackPath>`。\n约束:必须与 tokenBroker、redirectPort 同时声明(弹跳路由的 302 目标\n端口与路径在 broker 服务端写死,三者是一套约定);两个路径都必须是\n`/` 开头的站内绝对路径。",
+          "type": "object",
+          "required": [
+            "path",
+            "callbackPath"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "callbackPath": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "GhostConnectionDecl": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "inject"
+      ],
+      "properties": {
+        "key": {
+          "description": "连接声明键(意识内唯一,与 secrets[].key 共用命名空间不得撞名):小写字母开头,1–32。",
+          "type": "string"
+        },
+        "label": {
+          "description": "给人看的连接类型名(如「GitLab 实例」;确认框与设置页展示)。",
+          "type": "string"
+        },
+        "source": {
+          "description": "连接来源;缺省 'user'(归一化省略);'glab-cli' 在插件未添加同域名连接时回退读取本机 glab 登录。",
+          "anyOf": [
+            {
+              "const": "user"
+            },
+            {
+              "const": "glab-cli"
+            }
+          ]
+        },
+        "hint": {
+          "description": "可选提示(≤200 字,设置页展示,如\"填实例域名与 Personal Access Token\")。",
+          "type": "string"
+        },
+        "inject": {
+          "description": "凭证注入形态(header + format,校验同 GhostSecretInjectDecl;**禁止**\n声明 hosts——注入范围恒等于各连接自身地址,不接受作者收窄/扩张)。",
+          "type": "object",
+          "required": [
+            "header",
+            "format"
+          ],
+          "properties": {
+            "header": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string"
+            }
+          }
+        },
+        "maxConnections": {
+          "description": "每种连接可添加的地址数上限(1–8 整数;缺省 8)。",
+          "type": "number"
+        }
+      }
+    },
+    "GhostPanelDecl": {
+      "type": "object",
+      "required": [
+        "html"
+      ],
+      "properties": {
+        "title": {
+          "description": "面板标准头(PanelChrome)标题;缺省用意识 name。",
+          "type": "string"
+        },
+        "position": {
+          "description": "显示形态:left / right 停靠,或 'tab' 右侧栏页签;缺省 = right(2026-07-12 定案)。",
+          "anyOf": [
+            {
+              "const": "left"
+            },
+            {
+              "const": "right"
+            },
+            {
+              "const": "top"
+            },
+            {
+              "const": "bottom"
+            },
+            {
+              "const": "tab"
+            }
+          ]
+        },
+        "html": {
+          "description": "面板界面入口(安装目录内相对路径,意识自绘,由主机面板容器渲染)。",
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+          "not": {
+            "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+          }
+        },
+        "minWidth": {
+          "description": "面板最小宽度(px),布局引擎拖缝时的下限。仅停靠形态有效,'tab' 时禁用。",
+          "type": "number"
+        },
+        "defaultFraction": {
+          "description": "装入布局时的初始宽度占比(与 layoutTree 的 fraction 同语义)。仅停靠形态有效,'tab' 时禁用。",
+          "type": "number"
+        }
+      }
+    },
+    "GhostMainViewDecl": {
+      "type": "object",
+      "required": [
+        "html"
+      ],
+      "properties": {
+        "title": {
+          "description": "侧边栏与主视图标题；缺省回退插件 name。",
+          "type": "string"
+        },
+        "icon": {
+          "description": "侧边栏使用的 Cindy 系统线性图标；缺省为 puzzle。",
+          "anyOf": [
+            {
+              "const": "puzzle"
+            },
+            {
+              "const": "globe"
+            },
+            {
+              "const": "code"
+            },
+            {
+              "const": "folder"
+            },
+            {
+              "const": "database"
+            },
+            {
+              "const": "chart-column"
+            },
+            {
+              "const": "image"
+            },
+            {
+              "const": "message-circle"
+            },
+            {
+              "const": "calendar-days"
+            }
+          ]
+        },
+        "preferredIcon": {
+          "description": "Optional navigation symbol. Readers that do not know the name use icon.",
+          "type": "string"
+        },
+        "navIcon": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+          "not": {
+            "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+          },
+          "allOf": [
+            {
+              "pattern": "\\.(?:[sS][vV][gG])$"
+            }
+          ]
+        },
+        "html": {
+          "description": "主视图界面入口（安装目录内安全相对路径）。",
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+          "not": {
+            "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+          }
+        },
+        "open": {
+          "description": "左侧导航入口点击后的默认打开方式;缺省 page。",
+          "anyOf": [
+            {
+              "const": "page"
+            },
+            {
+              "const": "sidebar"
+            },
+            {
+              "const": "window"
+            }
+          ]
+        },
+        "side": {
+          "description": "open:'sidebar' 时的默认边;其它 open 值下声明拒装。",
+          "anyOf": [
+            {
+              "const": "left"
+            },
+            {
+              "const": "right"
+            },
+            {
+              "const": "top"
+            },
+            {
+              "const": "bottom"
+            }
+          ]
+        },
+        "multiple": {
+          "description": "允许同一视图同时开在多处;缺省单实例。只接受字面量 true。",
+          "const": true
+        }
+      }
+    },
+    "GhostTaskViewDecl": {
+      "type": "object",
+      "required": [
+        "html"
+      ],
+      "properties": {
+        "title": {
+          "description": "页签标题；缺省回退插件 name。",
+          "type": "string"
+        },
+        "html": {
+          "description": "任务页入口（安装目录内安全相对路径）。",
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+          "not": {
+            "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+          }
+        },
+        "remote": {
+          "description": "任务在本账号的另一台电脑上时也显示这个任务页（只接受字面量 true，且需同时声明\n`liveScreen`）。页面此时多一个查询参数 `device`（那台电脑的设备 ID），逻辑页经\n`cindy.liveScreenView()` 查看并操作那台电脑上同一插件的设备画面。",
+          "const": true
+        }
+      }
+    },
+    "GhostPreviewNeeds": {
+      "type": "object",
+      "required": [
+        "hosts"
+      ],
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GhostSkillNeeds": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostSkillItem"
+          }
+        }
+      }
+    },
+    "GhostSkillItem": {
+      "type": "object",
+      "required": [
+        "dir",
+        "name",
+        "description"
+      ],
+      "properties": {
+        "dir": {
+          "description": "包内技能目录(安全相对路径,目录内必须有 SKILL.md)。",
+          "type": "string"
+        },
+        "name": {
+          "description": "技能名。必须与 SKILL.md frontmatter 的 name 逐字一致(打包与装入双侧\n强制)——详情里用户看到的,必须就是 Agent 实际读到的。",
+          "type": "string"
+        },
+        "description": {
+          "description": "技能说明。必须与 SKILL.md frontmatter 的 description 逐字一致(同上)。",
+          "type": "string"
+        }
+      }
+    },
+    "GhostManualNeeds": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostManualItem"
+          }
+        }
+      }
+    },
+    "GhostManualItem": {
+      "type": "object",
+      "required": [
+        "dir",
+        "name",
+        "description"
+      ],
+      "properties": {
+        "dir": {
+          "description": "包内手册目录(安全相对路径，目录内必须有 MANUAL.md)。",
+          "type": "string"
+        },
+        "name": {
+          "description": "逻辑名称；沿用 skill name 的小写连字符规则。",
+          "type": "string"
+        },
+        "description": {
+          "description": "ghost_info / ghost_manual 根索引展示的手册说明。",
+          "type": "string"
+        }
+      }
+    },
+    "GhostSetupDecl": {
+      "type": "object",
+      "required": [
+        "requires"
+      ],
+      "properties": {
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostSetupGroup"
+          },
+          "maxItems": 8
+        }
+      }
+    },
+    "GhostSetupGroup": {
+      "type": "object",
+      "required": [
+        "anyOf"
+      ],
+      "properties": {
+        "anyOf": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:secret|connection):.+$"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kv",
+                  "label"
+                ],
+                "properties": {
+                  "kv": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+                    "not": {
+                      "enum": [
+                        "__proto__",
+                        "constructor",
+                        "prototype"
+                      ]
+                    }
+                  },
+                  "label": {
+                    "type": "string",
+                    "pattern": "\\S",
+                    "maxLength": 64
+                  }
+                }
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 8
+        }
+      }
+    },
+    "GhostMcpApps": {
+      "type": "object",
+      "properties": {
+        "ui": {
+          "$ref": "#/definitions/GhostUiNeeds"
+        },
+        "host": {
+          "$ref": "#/definitions/GhostHostUi"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostUiNeeds": {
+      "type": "object",
+      "required": [
+        "resources",
+        "tools"
+      ],
+      "properties": {
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostUiResource"
+          }
+        },
+        "tools": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/GhostUiTool"
+          }
+        }
+      }
+    },
+    "GhostUiResource": {
+      "type": "object",
+      "required": [
+        "uri",
+        "file"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "assetRoot": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+          "not": {
+            "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+          },
+          "allOf": [
+            {
+              "not": {
+                "pattern": "\\.(?:/|$)"
+              }
+            }
+          ]
+        },
+        "localOnly": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "csp": {
+          "type": "object",
+          "properties": {
+            "connectDomains": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "resourceDomains": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "frameDomains": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "baseUriDomains": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "browserFeatures": {
+          "description": "Local Desktop execution features enabled for this resource.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "worker"
+              },
+              {
+                "const": "wasm"
+              }
+            ]
+          },
+          "uniqueItems": true
+        },
+        "prefersBorder": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "hostFullscreenButton": {
+          "description": "Only the Host button; does not limit App requestDisplayMode.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "initialHeight": {
+          "description": "Optional inline placeholder in CSS pixels; ignored by older Hosts.",
+          "type": "number"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "camera": {
+              "type": "object",
+              "additionalProperties": false
+            },
+            "microphone": {
+              "type": "object",
+              "additionalProperties": false
+            },
+            "geolocation": {
+              "type": "object",
+              "additionalProperties": false
+            },
+            "clipboardWrite": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    },
+    "GhostUiTool": {
+      "type": "object",
+      "properties": {
+        "resourceUri": {
+          "type": "string"
+        },
+        "visibility": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "model"
+              },
+              {
+                "const": "app"
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostHostUi": {
+      "type": "object",
+      "properties": {
+        "views": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostHostUiView"
+          }
+        },
+        "contributions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostHostUiContribution"
+          }
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostHostUiCommand"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GhostHostUiSetting"
+          }
+        },
+        "appearance": {
+          "type": "object",
+          "required": [
+            "fields"
+          ],
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "resources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "kind",
+                  "path"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "anyOf": [
+                      {
+                        "const": "image"
+                      },
+                      {
+                        "const": "font"
+                      },
+                      {
+                        "const": "video"
+                      }
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostHostUiView": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "resourceUri"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "resourceUri": {
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "const": "global"
+            },
+            {
+              "const": "task"
+            }
+          ]
+        },
+        "readyWhen": {
+          "description": "Only for a task's primary page. Omit to wait for SDK initialization.",
+          "const": "document-load"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostHostUiContribution": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "position"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "position": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "const": "button"
+            },
+            {
+              "const": "select"
+            },
+            {
+              "const": "status"
+            }
+          ]
+        },
+        "presentation": {
+          "anyOf": [
+            {
+              "const": "sidebar"
+            },
+            {
+              "const": "popover"
+            }
+          ]
+        },
+        "composerAction": {
+          "description": "Opt-in native presentation for an existing task-scoped composer button.",
+          "const": "inline"
+        },
+        "concurrency": {
+          "description": "Queue successive inline actions, or replace the previous action (default).",
+          "anyOf": [
+            {
+              "const": "queue"
+            },
+            {
+              "const": "replace"
+            }
+          ]
+        },
+        "visible": {
+          "description": "Inline actions require an explicit true declaration or published visibility.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "dynamicItems": {
+          "description": "Composer header action template; actual items come from native state.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "icon": {
+          "type": "string"
+        },
+        "showPluginName": {
+          "description": "Append the plugin name to a sidebar.section title unless explicitly false.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "fontSize": {
+          "description": "Status bar button label in host typography steps. Unknown values use the default.",
+          "anyOf": [
+            {
+              "const": 12
+            },
+            {
+              "const": 13
+            },
+            {
+              "const": 14
+            }
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "match": {
+          "$ref": "#/definitions/GhostHostUiMatch"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "const": "/"
+            },
+            {
+              "const": "@"
+            }
+          ]
+        },
+        "accept": {
+          "type": "object",
+          "properties": {
+            "extensions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mimeTypes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "view": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostHostUiMatch": {
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "user"
+              },
+              {
+                "const": "assistant"
+              }
+            ]
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostHostUiCommand": {
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "shortcut": {
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "additionalProperties": {}
+    },
+    "GhostHostUiSetting": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "type",
+        "default"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "const": "string"
+            },
+            {
+              "const": "number"
+            },
+            {
+              "const": "boolean"
+            }
+          ]
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "maxLength": {
+          "type": "number"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "const": false
+                  },
+                  {
+                    "const": true
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "GhostRecommendation": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "prompt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "locales": {
+          "type": "object",
+          "properties": {
+            "zh-CN": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "zh-TW": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "en": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "ja": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "ko": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "es": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "fr": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "de": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "pt-PT": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "pt-BR": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            },
+            "id": {
+              "type": "object",
+              "required": [
+                "label",
+                "prompt"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "command"
+        ]
+      },
+      "then": {
+        "required": [
+          "tools"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "settingsHeight"
+        ]
+      },
+      "then": {
+        "required": [
+          "settingsHtml"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "githubRelease"
+        ]
+      },
+      "then": {
+        "required": [
+          "settingsHtml"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "fileOpener"
+        ]
+      },
+      "then": {
+        "required": [
+          "node"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "liveScreen"
+        ]
+      },
+      "then": {
+        "required": [
+          "node"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "subscribe"
+        ],
+        "properties": {
+          "subscribe": {
+            "required": [
+              "hooks"
+            ],
+            "properties": {
+              "hooks": {
+                "contains": {
+                  "enum": [
+                    "will-user-message",
+                    "will-assistant-message"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "launch"
+        ],
+        "properties": {
+          "launch": {
+            "const": "resident"
+          }
+        }
+      }
+    }
+  ]
+}

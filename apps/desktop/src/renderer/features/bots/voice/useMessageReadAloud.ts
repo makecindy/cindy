@@ -7,6 +7,7 @@ import { MessageReadAloudController } from './MessageReadAloudController';
 import { PcmSpeechPlayer } from './PcmSpeechPlayer';
 import { readSpeechPlaybackConfiguration } from './voiceConfiguration';
 import { speechText } from './VoiceReplyTracker';
+import { setMessageReadAloudVoiceActive } from '../companionVoiceActivity';
 
 const canRead = (text: string) => Boolean(speechText(text));
 
@@ -33,6 +34,11 @@ export function useMessageReadAloud(options: {
     [api, options.botId, options.sessionId],
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  useEffect(() => {
+    if (state.phase !== 'playing') return;
+    setMessageReadAloudVoiceActive(options.sessionId, options.botId, true);
+    return () => setMessageReadAloudVoiceActive(options.sessionId, options.botId, false);
+  }, [options.sessionId, options.botId, state.phase]);
   const [availability, setAvailability] = useState({ controller, available: false });
   const refreshVersion = useRef(0);
   const enabled = options.enabled && Boolean(api?.startPlayback);

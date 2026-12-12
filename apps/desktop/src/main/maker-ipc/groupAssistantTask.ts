@@ -21,7 +21,11 @@ function taskKey(roomId: string, threadRootId?: string): string {
 
 export function createGroupAssistantTasks(deps: {
   current: () => boolean;
-  store: () => { read(): Record<string, ChatAssistantSessionRecord>; save(value: Record<string, ChatAssistantSessionRecord>): void };
+  store: () => {
+    read(): Record<string, ChatAssistantSessionRecord>;
+    save(value: Record<string, ChatAssistantSessionRecord>): void;
+    remove?(roomId: string): string[];
+  };
   folders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
   groupChannel: () => string;
   ensureSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>

@@ -57,6 +57,8 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 
 import { BotSessionView } from '../BotSessionView';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import {
   getBotLastReadAt,
   markBotRead,
@@ -118,11 +120,35 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  remoteProjectsStore.__resetPinnedOriginsForTest();
   vi.useRealTimers();
   resetBotReadStateForTests();
 });
 
 describe('Bot conversation read position', () => {
+  it('clears the old remote origin only after verifying the canonical chat on this computer', async () => {
+    mocks.cloudCache = {
+      enabled: true,
+      selfDeviceId: 'this-mac',
+      humanActorId: 'human',
+      demotedBotIds: mocks.demoted,
+      actors: [{ id: 'actor', externalId: 'bot-1', name: 'PR steward', avatar: null, homeDeviceId: 'this-mac' }],
+    };
+    mocks.cached = [readyBot];
+    remoteProjectsStore.markCompanionSessionOrigin('old-mac', 'session-1');
+    expect(getStickySessionDeviceId('session-1')).toBe('old-mac');
+    let verify!: (profile: typeof readyBot) => void;
+    vi.mocked(window.electronAPI.localDb.bots.get).mockImplementationOnce(() =>
+      new Promise(resolve => { verify = resolve; }));
+
+    const view = render(<BotSessionView />);
+    expect(view.queryByTestId('chat')).toBeNull();
+    expect(getStickySessionDeviceId('session-1')).toBe('old-mac');
+    await act(async () => verify(readyBot));
+    expect(view.getByTestId('chat').dataset.readonly).toBe('no');
+    expect(getStickySessionDeviceId('session-1')).toBeUndefined();
+  });
+
   it('shows the cached chat read-only during validation and removes it on a revoked binding', async () => {
     mocks.cached = [readyBot];
     let resolve!: (value: unknown) => void;

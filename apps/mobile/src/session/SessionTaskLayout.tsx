@@ -2,7 +2,7 @@ import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext
 import { drawerConversationTarget, taskListEntryParams } from './taskListNavigationPolicy';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import type { Href } from 'expo-router';
-import { deviceDisplayName } from '@/device-link/deviceName';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
@@ -49,8 +49,9 @@ export interface SessionTaskChrome {
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
-  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
+  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; resourceKind?: string; focusClientId?: string; taskListEntry?: string }>();
   const sessionId = readRouteParam(params.sessionId) ?? '';
+  const currentBotId = readRouteParam(params.resourceKind) === 'bot' ? (readRouteParam(params.resourceId) ?? undefined) : undefined;
   const linkedDeviceId = readRouteParam(params.deviceId);
   const listedSession = useRemoteSessionLinkTarget(sessionId);
   const explicitlyLinked = useRemoteSessionDetail(linkedDeviceId ?? '', sessionId);
@@ -67,7 +68,11 @@ export function SessionTaskLayout({ children }: {
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   useEffect(() => {
     if (legacyHistory && deviceId) switchDrawerSessionInPlace(navigation, {
-      sessionId, deviceId, deviceName: deviceDisplayName(deviceId, readRouteParam(params.deviceName)),
+      sessionId, deviceId, deviceName: knownMobileDeviceName(
+        deviceId,
+        readRouteParam(params.deviceName),
+        remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
+      ) ?? '',
       focusClientId: readRouteParam(params.focusClientId) ?? undefined,
       ...taskListEntryParams(params),
     }, false);
@@ -242,6 +247,8 @@ export function SessionTaskLayout({ children }: {
       column={
         <SessionListDrawer
           currentSessionId={sessionId}
+          currentDeviceId={deviceId || undefined}
+          currentBotId={currentBotId}
           newSessionActionRef={newSessionActionRef}
           sessionRemovalBridgeRef={sessionRemovalBridgeRef}
           newSessionInSystemBar={Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}

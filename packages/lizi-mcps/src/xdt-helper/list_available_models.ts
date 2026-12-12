@@ -1,3 +1,4 @@
+import { routeSelectionGuidance } from '../shared/routeSelectionGuidance.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -6,10 +7,12 @@ import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
 import { okPayload, errorPayload } from './_payload.js';
 import { LOCAL_AGENT_DEVICE, toHostAgentDeviceId } from './create_worker.js';
 
+type ModelMembershipSource = 'account-catalog' | 'public-catalog' | 'user-configured';
+
 export interface ModelDescriptor {
   id: string;
   label: string;
-  providers?: Array<{ id: string; name: string }>;
+  providers?: Array<{ id: string; name: string; modelDetails?: { membershipSource?: ModelMembershipSource } }>;
   defaultProviderId?: string | null;
 }
 
@@ -19,7 +22,7 @@ interface TaggedModel {
   id: string;
   label: string;
   tier: ModelTier;
-  providers?: Array<{ provider_id: string; provider_name: string }>;
+  providers?: Array<{ provider_id: string; provider_name: string; membership_source?: ModelMembershipSource }>;
   default_provider_id?: string | null;
 }
 
@@ -31,6 +34,10 @@ function isBudgetWireModel(modelId: string): boolean {
   );
 }
 
+function isMembershipSource(value: unknown): value is ModelMembershipSource {
+  return value === 'account-catalog' || value === 'public-catalog' || value === 'user-configured';
+}
+
 function tagTier(models: ModelDescriptor[] | undefined): TaggedModel[] | undefined {
   if (!models) return undefined;
   return models.map((m) => ({
@@ -39,10 +46,14 @@ function tagTier(models: ModelDescriptor[] | undefined): TaggedModel[] | undefin
     tier: isBudgetWireModel(m.id) ? 'budget' : 'standard',
     ...(m.providers
       ? {
-          providers: m.providers.map((provider) => ({
-            provider_id: provider.id,
-            provider_name: provider.name,
-          })),
+          providers: m.providers.map((provider) => {
+            const source = provider.modelDetails?.membershipSource;
+            return {
+              provider_id: provider.id,
+              provider_name: provider.name,
+              ...(isMembershipSource(source) ? { membership_source: source } : {}),
+            };
+          }),
         }
       : {}),
     ...(m.defaultProviderId !== undefined
@@ -118,11 +129,10 @@ function toToolAgentDeviceId(value: string | null): string {
   return value ?? LOCAL_AGENT_DEVICE;
 }
 
-const CUSTOM_ROUTE_SELECTION_GUIDANCE =
-  '用户已配置自定义路由（custom_routes）。当用户提及路由名或用途角色（如「专家」「苦工」），或未指定具体模型由你选型时，优先按 custom_routes[].name 与 note 匹配并传 model_group: id；只有用户点名具体模型/引擎或无匹配自定义路由时，再从下方具体模型列表挑选。';
+const CUSTOM_ROUTE_SELECTION_GUIDANCE = routeSelectionGuidance('custom_routes', 'model_group');
 
 const DESCRIPTION = [
-  '列出当前 host 可用的自定义路由（优先展示）及每个 agent 支持的 model id 清单, 用于切换模型、send_to_session 新建普通任务、create_worker / create_workers 或 set_session_runtime / set_worker_runtime 前查看可选项。',
+  '列出当前 host 可用的自定义路由（优先展示）及每个 agent 的 model id 目录候选, 用于切换模型、send_to_session 新建普通任务、create_worker / create_workers 或 set_session_runtime / set_worker_runtime 前查看可选项。列入目录不保证上游账号准入。',
   'Codex 和 Claude Code 支持的 model 完全不同, 不可跨用。',
   '',
   '普通任务使用 device 选择任务电脑、provider_device_id 选择供应商位置；execution_device_id / agent_device_id 是兼容旧名。位置参数同时给新旧名时必须一致。',
@@ -140,7 +150,9 @@ const DESCRIPTION = [
   '- pi: Pi agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
   '- plugin_engines: 不传 agent 或 agent="acp" 时列出所查位置开放的插件执行引擎 [{provider_id, name, available, message?, models:[{id, label, efforts?}]}]。available=false 的引擎当前不能用。新建普通任务时 agent_kind 传 acp，沿用同一 device 与 provider_device_id；创建 Worker 时 agent 传 acp，沿用同一 execution_device_id 与 agent_device_id。跨电脑工作设备须为同账号电脑；模型来源按工作电脑可用且获授权的目录选择。两者均从同一次查询选 provider_id、model 和 effort；model 省略或为 default 时由引擎选择。',
   '- plugin_engine_catalog_unavailable: true 表示未能取得插件目录，不等于没有插件引擎，已返回的内置模型仍有效。',
-  '- providers: 当前已连接且实际提供该模型的来源 [{provider_id, provider_name}]。本机新建普通任务可用 send_to_session 的可选 provider_id 指定本机连接；需要指定连接时先确认工具声明该参数。省略时沿用原选路。创建 Worker 可传给 create_worker/create_workers。',
+  '- providers: 当前已连接且在目录中声明该模型的来源 [{provider_id, provider_name, membership_source?}]。本机新建普通任务可用 send_to_session 的可选 provider_id 指定本机连接；需要指定连接时先确认工具声明该参数。省略时沿用原选路。创建 Worker 可传给 create_worker/create_workers。',
+  '- membership_source: 该来源的选型依据。account-catalog = 当前或恢复的账号目录列出；public-catalog = 仅公共 Pi 目录候选；user-configured = 用户显式添加。缺失表示未知（旧 host 或其它路由），不表示不支持。账号目录也可能过期，最终准入由上游决定。',
+  '从具体 ChatGPT 订阅候选中自主选型时，在用户允许的型号、来源和位置范围内优先 account-catalog；不要把公共候选当成账号已支持。保留用户明确选择与显式添加的型号，不凭目录缺席拒绝，也不据此切换到 API key、付费网关或其它账号。',
   '- default_provider_id: 未显式选择来源时 host 当前解析出的默认来源；providers 只有一项时直接使用该项。',
   '- merged_provider_routes: 按供应商合并的路由展开项 [{id, name, parent_name, strategy, sources}]，同样可传给 model_group: id；与用户自建的 custom_routes 分离列出（旧 host 仍可能只返回扁平 model_groups）。',
   '',

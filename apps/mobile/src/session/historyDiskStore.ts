@@ -93,6 +93,34 @@ function contentDigest(text: string, bytes: number): string {
   return `${bytes}:${text.length}:${h1.toString(16)}:${h2.toString(16)}:${h3.toString(16)}:${h4.toString(16)}`;
 }
 
+export function measureAndDigestUtf8(text: string): { bytes: number; digest: string } {
+  let extra = 0;
+  let h1 = 0x811c9dc5 | 0;
+  let h2 = 0x9e3779b1 | 0;
+  let h3 = 0x85ebca77 | 0;
+  let h4 = 0xc2b2ae3d | 0;
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x80) {
+      if (code < 0x800) {
+        extra += 1;
+      } else if ((code & 0xfc00) !== 0xdc00 || i === 0 || (text.charCodeAt(i - 1) & 0xfc00) !== 0xd800) {
+        extra += 2;
+      }
+    }
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
+    h3 = Math.imul(((h3 << 5) - h3 + code) | 0, 0x27d4eb2f);
+    h4 = Math.imul(h4 ^ ((code << 7) | (code >>> 9)), 0x165667b1);
+  }
+  const bytes = len + extra;
+  return {
+    bytes,
+    digest: `${bytes}:${len}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${(h3 >>> 0).toString(16)}:${(h4 >>> 0).toString(16)}`,
+  };
+}
+
 export class HistoryDiskStore {
   private entries: Record<string, Entry> | null = null;
   private writtenDigests = new Map<string, string>();
@@ -214,8 +242,7 @@ export class HistoryDiskStore {
   writeWithFile(key: string, text: string, current: () => boolean): Promise<string | null> {
     if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(null);
     const guard = this.enterKey(key);
-    const bytes = new TextEncoder().encode(text).byteLength;
-    const digest = contentDigest(text, bytes);
+    const { bytes, digest } = measureAndDigestUtf8(text);
     return this.run(async () => {
       await this.init();
       if (!guard.isCurrent() || !current() || bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return null;

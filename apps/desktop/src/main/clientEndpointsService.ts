@@ -823,6 +823,7 @@ export function getClientEndpointRealmConfig(): {
 
 export async function loadClientEndpointsForRealm(
   region: ClientEndpointRegion,
+  cacheMode: 'read-write' | 'read-only' = 'read-write',
 ): Promise<ClientEndpointMap> {
   const cached = realmEndpointCache.get(region);
   if (cached) return cached;
@@ -835,10 +836,11 @@ export async function loadClientEndpointsForRealm(
     region,
     baseUrl,
     (url, timeoutMs) => fetchTextViaNet(`${url}?t=${Date.now()}`, timeoutMs),
+    cacheMode,
   );
   if (!result.ok) throw new Error(result.reason);
   log.info('realm endpoint discovery source=%s region=%s', result.source, region);
-  realmEndpointCache.set(region, result.parsed.endpoints);
+  if (cacheMode === 'read-write') realmEndpointCache.set(region, result.parsed.endpoints);
   return result.parsed.endpoints;
 }
 

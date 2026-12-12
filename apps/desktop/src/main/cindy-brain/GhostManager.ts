@@ -1,3 +1,4 @@
+import type { MarketRouteChange } from '../plugin-market/ledger.js';
 import { navIconMotion } from './navIconStatic.js';
 import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
 import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
@@ -148,7 +149,7 @@ import {
   type GhostInstallReceiptReadResult,
   type GhostPendingMutation,
 } from './ghostInstallReceipt.js';
-import { parseInstalledGhostManifest } from '../installedGhostManifest.js';
+import { parseInstalledGhostManifest, readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
 import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 import { pluginDeclaresCapability, type PluginTaskCapability } from './taskCapability.js';
 import {
@@ -283,10 +284,17 @@ export interface GhostManagerLogger {
   error?(message: string, meta?: Record<string, unknown>): void;
 }
 
+function declaredReceiptManifest(receipt: GhostInstallReceipt): GhostManifest {
+  return receipt.declaredDownloadHosts
+    ? { ...receipt.manifest, network: { ...receipt.manifest.network, hosts: receipt.declaredDownloadHosts } }
+    : receipt.manifest;
+}
+
 export interface ApprovedGhostInstallEvidence {
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
   packageSha256: string | null;
   approvedManifest: GhostManifest;
+  declaredDownloadHosts?: readonly string[];
   legacyMigrated: boolean;
 }
 
@@ -629,6 +637,7 @@ export interface GhostExclusiveMutation {
     sourceDir: string,
     options: {
       disabled: boolean;
+      assertCurrent?: () => void;
       installedRelId?: string;
       trust?: typeof CINDY_OFFICIAL_GHOST_TRUST;
     },
@@ -636,7 +645,7 @@ export interface GhostExclusiveMutation {
   approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean>;
   removeInstallApproval(id: string): Promise<boolean>;
   uninstall(id: string, options?: GhostUninstallOptions): Promise<UninstallResult>;
@@ -767,6 +776,31 @@ export class GhostManager {
         await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
       }
     }
+  }
+
+  private archiveHandlers?: {
+    captureArchiveAdmission(): () => void;
+    settleMarketReplacement(relId: string, change: MarketRouteChange, revision: string, check: () => void): void;
+    onArchiveSourceState(from: string, to: string, check?: () => void): Promise<void>;
+    onCommittedSourceArchive(id: string, check?: () => void): Promise<void>;
+  };
+  configureSourceArchive(handlers: NonNullable<GhostManager['archiveHandlers']>) {
+    this.archiveHandlers = handlers;
+  }
+  private settleMarketReplacement(id: string, change: MarketRouteChange, receipt: GhostInstallReceipt, check?: () => void) {
+    if (!this.archiveHandlers) throw new Error('Market replacement recovery requires admission');
+    if (change.next) {
+      const snapshot = readInstalledGhostManifestSnapshot(this.contentPath(id), MAX_GHOST_MANIFEST_BYTES);
+      if (!snapshot.ok || snapshot.snapshot.rawManifestSha256 !== change.next.rawManifestSha256 ||
+          change.next.version !== receipt.manifest.version) throw new Error('Market receipt or manifest changed');
+    }
+    this.archiveHandlers.settleMarketReplacement(id, change, receipt.revision, check ?? this.archiveHandlers.captureArchiveAdmission());
+  }
+  private moveSourceState(from: string, to: string, check?: () => void) {
+    return this.archiveHandlers ? this.archiveHandlers.onArchiveSourceState(from, to, check) : this.options.onArchiveSourceState!(from, to);
+  }
+  private settleSourceArchive(id: string, check?: () => void) {
+    return this.archiveHandlers ? this.archiveHandlers.onCommittedSourceArchive(id, check) : this.options.onCommittedSourceArchive?.(id);
   }
 
   constructor(private readonly options: GhostManagerOptions) {
@@ -1531,6 +1565,10 @@ export class GhostManager {
       if (marker.kind === 'update' && marker.simulatorPreviousRelId) {
         this.untrustedApprovals.add(this.isolationKey(marker.simulatorPreviousRelId));
       }
+      if (marker.kind !== 'uninstall' && marker.marketRouteChange && !this.archiveHandlers) {
+        recoveryHeuristicsBlocked = true;
+        continue;
+      }
       try {
         if (marker.kind === 'uninstall') {
           using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
@@ -1632,6 +1670,12 @@ export class GhostManager {
             );
             continue;
           }
+          if (marker.marketRouteChange) {
+            if (!this.archiveHandlers) throw new Error('Market replacement recovery requires admission');
+            this.archiveHandlers.captureArchiveAdmission()();
+            if (approval.state === 'approved' && approval.receipt.revision === marker.receiptRevision &&
+                approval.receipt.packageSha256 !== marker.packageSha256) throw new Error('Market receipt digest changed');
+          }
           if (marker.kind === 'install') {
             const finalKind = this.recoveryEntryKind(finalDir);
             const receiptCommitted =
@@ -1643,6 +1687,7 @@ export class GhostManager {
             if (receiptCommitted && finalKind !== 'directory') {
               throw new Error('committed install receipt has no published directory');
             }
+            if (committed && marker.marketRouteChange) this.settleMarketReplacement(id, marker.marketRouteChange, approval.receipt);
             if (committed && marker.clearBuiltinTombstone) {
               if (!this.options.clearBuiltinTombstone) {
                 throw new Error('builtin install recovery has no tombstone clearer');
@@ -1666,6 +1711,7 @@ export class GhostManager {
                   (marker.oldPackageSha256 !== undefined
                     ? marker.oldPackageSha256 !== marker.packageSha256
                     : marker.phase === 'published'));
+            if (committed && marker.marketRouteChange) this.settleMarketReplacement(id, marker.marketRouteChange, approval.receipt);
             if (marker.simulatorPreviousRelId) {
               const previousId = marker.simulatorPreviousRelId;
               const previousDir = this.contentPath(previousId);
@@ -1700,7 +1746,7 @@ export class GhostManager {
               continue;
             }
             if (marker.sourceStateArchiveId !== undefined) {
-              if (!this.options.onArchiveSourceState) throw new Error('source archive recovery callback unavailable');
+              if (!this.archiveHandlers && !this.options.onArchiveSourceState) throw new Error('source archive recovery callback unavailable');
               if (backupKind !== 'directory' && backupKind !== 'missing') {
                 throw new Error('managed update backup is not a real directory');
               }
@@ -1720,10 +1766,12 @@ export class GhostManager {
                 const recoveryOwner = this.currentOwnerContextKey();
                 const fromPart = this.storageKeyForContent(id);
                 const archivePart = marker.sourceStateArchiveId;
+                const admission = this.archiveHandlers?.captureArchiveAdmission();
                 this.pendingMutationRecoveries.add(recoveryKey);
                 const recovery = this.runExclusiveMutation(async () => {
                   let expectedMarker = marker;
                   const assertRecoveryCurrent = () => {
+                    admission?.();
                     if (this.currentOwnerContextKey() !== recoveryOwner) {
                       throw new Error('source archive recovery owner changed');
                     }
@@ -1736,13 +1784,13 @@ export class GhostManager {
                     }
                   };
                   assertRecoveryCurrent();
-                  await this.options.onArchiveSourceState!(
-                    committed ? fromPart : archivePart, committed ? archivePart : fromPart,
+                  await this.moveSourceState(
+                    committed ? fromPart : archivePart, committed ? archivePart : fromPart, assertRecoveryCurrent,
                   );
                   assertRecoveryCurrent();
                   if (committed) {
-                    if (this.options.onCommittedSourceArchive) {
-                      await this.options.onCommittedSourceArchive(archivePart);
+                    if (this.archiveHandlers || this.options.onCommittedSourceArchive) {
+                      await this.settleSourceArchive(archivePart, assertRecoveryCurrent);
                       assertRecoveryCurrent();
                     }
                     if (this.recoveryEntryKind(backupPath) === 'directory') {
@@ -1843,7 +1891,7 @@ export class GhostManager {
         const file = resolveGhostContentPathSync(this.contentPath(id), GHOST_MANIFEST_FILE, { expect: 'file', label: 'installed manifest' });
         const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES);
         const installed = bytes && parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
-        if (!installed?.ok || !isDeepStrictEqual(installed.manifest, receipt.receipt.manifest) ||
+        if (!installed?.ok || !isDeepStrictEqual(installed.manifest, declaredReceiptManifest(receipt.receipt)) ||
             approvalTokenFor(this.receiptStore.read(id)) !== 'approved:' + receipt.receipt.revision) continue;
         this.untrustedApprovals.delete(key);
         this.contendedUninstalls.delete(key);
@@ -2132,6 +2180,7 @@ export class GhostManager {
       packageSha256:
         packageSha256 && /^[a-f0-9]{64}$/.test(packageSha256) ? packageSha256 : null,
       approvedManifest: approval.receipt.manifest,
+      ...(approval.receipt.declaredDownloadHosts ? { declaredDownloadHosts: approval.receipt.declaredDownloadHosts } : {}),
       ...(approval.receipt.simulatorMarketRelease ? { simulatorMarketRelease: approval.receipt.simulatorMarketRelease } : {}),
       legacyMigrated: Boolean(
         migration
@@ -2570,10 +2619,12 @@ export class GhostManager {
     ids: readonly string[],
     options: {
       includePending?: boolean;
+      assertCurrent?: () => void;
       expectedApprovalProjectionSha256ById: Readonly<Record<string, string>>;
     },
   ): Promise<{ migrated: string[]; failed: string[]; pending?: string[] }> {
     return this.runExclusiveMutation(async () => {
+      options.assertCurrent?.();
       const out = { migrated: [] as string[], failed: [] as string[] };
       const retryIds: string[] = [];
       const root = this.contentRootDir();
@@ -2609,10 +2660,11 @@ export class GhostManager {
             }
             return merged;
           })(),
-        });
+        }, options.assertCurrent);
         for (const id of queuedIds) pendingForRetry.add(id);
       }
       for (const id of workIds) {
+        options.assertCurrent?.();
         const approval = this.receiptStore.readForRecovery(id);
         if (approval.state === 'approved') {
           pendingForRetry.delete(id);
@@ -2647,13 +2699,14 @@ export class GhostManager {
           }
           if (
             await this.backfillLegacyApproval(targetDir, id, {
-              expectedApprovalProjectionSha256,
+              expectedApprovalProjectionSha256, assertCurrent: options.assertCurrent,
             })
           ) {
             out.migrated.push(id);
           }
           pendingForRetry.delete(id);
         } catch (err) {
+          options.assertCurrent?.();
           if (isTransientBackfillError(err)) {
             retryIds.push(id);
             pendingForRetry.add(id);
@@ -2704,7 +2757,7 @@ export class GhostManager {
                 })(),
               }
             : {}),
-        });
+        }, options.assertCurrent);
       }
       if (out.migrated.length > 0) this.options.onChanged?.(this.list());
       const pending = [...new Set(retryIds)].sort();
@@ -2715,7 +2768,7 @@ export class GhostManager {
   private async backfillLegacyApproval(
     dir: string,
     id: string,
-    options: { expectedApprovalProjectionSha256?: string } = {},
+    options: { expectedApprovalProjectionSha256?: string; assertCurrent?: () => void } = {},
   ): Promise<boolean> {
     const { projection, sha256 } = await readLegacyGhostApprovalProjection(dir, id);
     if (
@@ -2734,7 +2787,7 @@ export class GhostManager {
         skillContentSha256: projection.skillContentSha256,
         ...(projection.iconDataUrl !== undefined ? { iconDataUrl: projection.iconDataUrl } : {}),
       }),
-      { skillSourceDir: dir, relId: id },
+      { skillSourceDir: dir, relId: id, assertCurrent: options.assertCurrent },
     );
     this.options.log?.info('legacy ghost approval migrated', {
       id,
@@ -3418,6 +3471,8 @@ export class GhostManager {
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
           ...approvedByokModelRelayField(receipt.approvedByokModelRelay, receipt.manifest),
+          ...(receipt.declaredDownloadHosts ? { deferredDownloadHosts: receipt.declaredDownloadHosts
+            .filter(host => !receipt.manifest.network?.hosts.includes(host)) } : {}),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -4320,6 +4375,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4333,6 +4389,8 @@ export class GhostManager {
       pluginId?: string | null;
       namespace?: string | null;
       reclaimLegacyBareInstance?: boolean;
+      marketRouteChange?: MarketRouteChange;
+      assertMutationCurrent?: () => void;
       beforePackagePlacement?: () => void;
     },
   ) {
@@ -4353,6 +4411,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4366,6 +4425,8 @@ export class GhostManager {
       pluginId?: string | null;
       namespace?: string | null;
       reclaimLegacyBareInstance?: boolean;
+      marketRouteChange?: MarketRouteChange;
+      assertMutationCurrent?: () => void;
       beforePackagePlacement?: () => void;
     },
   ): Promise<{ ghost: InstalledGhost } | { rejection: InstallRejection }> {
@@ -4415,6 +4476,7 @@ export class GhostManager {
     const instanceKey = placement.instanceKey;
     const relId = placement.relId;
     const recoveryResult = await this.withInstallApprovalLock(relId, async () => {
+      opts?.assertMutationCurrent?.();
       const pending = this.receiptStore.readPendingMutationSync(relId);
       if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
         if (this.isRealDirChildRel(relId)) return 'startup-pending';
@@ -4480,11 +4542,13 @@ export class GhostManager {
           : MAX_BASIC_UNCOMPRESSED_BYTES,
         trust,
       });
+      opts?.assertMutationCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'install',
         packageSha256,
         receiptRevision,
         ...(clearBuiltinTombstoneOnCommit ? { clearBuiltinTombstone: true } : {}),
+        ...(opts?.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
       });
       this.untrustedApprovals.add(this.isolationKey(relId));
       try {
@@ -4528,6 +4592,7 @@ export class GhostManager {
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
           approvedByokModelRelay: opts?.approvedByokModelRelay,
+          deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
@@ -4545,7 +4610,7 @@ export class GhostManager {
           ...(opts?.installOrigin ? { installOrigin: opts.installOrigin } : {}),
           ...this.persistedNamespaceFields(opts ?? {}, null),
         });
-        await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId });
+        await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId, assertCurrent: opts?.assertMutationCurrent });
         let tombstoneClearPending = false;
         if (clearBuiltinTombstoneOnCommit) {
           try {
@@ -4564,6 +4629,7 @@ export class GhostManager {
         }
         if (!tombstoneClearPending) {
           try {
+            if (opts?.marketRouteChange) this.settleMarketReplacement(relId, opts.marketRouteChange, receipt, opts.assertMutationCurrent);
             await this.receiptStore.clearPendingMutation(relId);
             this.untrustedApprovals.delete(this.isolationKey(relId));
           } catch {
@@ -4645,6 +4711,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4658,9 +4725,11 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      marketRouteChange?: MarketRouteChange;
       withCredentialMutation?: <T>(operation: () => Promise<T>) => Promise<T>;
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
+      assertMutationCurrent?: () => void;
       beforePackageCommit?: () => GhostPackageCommitPreparation | void;
       onPackagePlaced?: () => void;
     },
@@ -4684,6 +4753,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4697,8 +4767,10 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      marketRouteChange?: MarketRouteChange;
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
+      assertMutationCurrent?: () => void;
       beforePackageCommit?: () => GhostPackageCommitPreparation | void;
       onPackagePlaced?: () => void;
     },
@@ -4762,7 +4834,7 @@ export class GhostManager {
     const archiveId = opts.sourceStateArchiveId;
     if (archiveId !== undefined &&
         (!isValidGhostSourceStateArchiveId(archiveId) || archiveId === fromPart ||
-          !this.options.onArchiveSourceState)) {
+          !this.archiveHandlers && !this.options.onArchiveSourceState)) {
       return { rejection: { code: 'io', reason: 'source state archive identity or callback unavailable' } };
     }
     const finalDir = this.contentPath(relId);
@@ -4859,6 +4931,7 @@ export class GhostManager {
 
     const receiptRevision = crypto.randomUUID();
     try {
+      opts?.assertMutationCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -4867,6 +4940,7 @@ export class GhostManager {
         phase: 'prepared',
         ...(previousRelId ? { simulatorPreviousRelId: previousRelId } : {}),
         ...(archiveId !== undefined ? { sourceStateArchiveId: archiveId } : {}),
+        ...(opts.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
         ...(approvalResult.state === 'approved' && approvalResult.receipt.packageSha256
           ? { oldPackageSha256: approvalResult.receipt.packageSha256 }
           : {}),
@@ -4888,8 +4962,9 @@ export class GhostManager {
       } catch {
       }
     };
+    const publishTogether = Boolean(opts.marketRouteChange && opts.assertMutationCurrent);
     try {
-      await this.renameManagedDir(sourceDir, backupDir, 'update backup', manifest.id);
+      if (!publishTogether) await this.renameManagedDir(sourceDir, backupDir, 'update backup', manifest.id, opts.assertMutationCurrent);
     } catch (err) {
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       await clearUpdateQuarantineAfterRollback();
@@ -4897,7 +4972,7 @@ export class GhostManager {
         rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
       };
     }
-    await this.receiptStore
+    if (!publishTogether) await this.receiptStore
       .writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -4906,6 +4981,7 @@ export class GhostManager {
         phase: 'backed-up',
         ...(previousRelId ? { simulatorPreviousRelId: previousRelId } : {}),
         ...(archiveId !== undefined ? { sourceStateArchiveId: archiveId } : {}),
+        ...(opts.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
         ...(approvalResult.state === 'approved' && approvalResult.receipt.packageSha256
           ? { oldPackageSha256: approvalResult.receipt.packageSha256 }
           : {}),
@@ -4921,7 +4997,7 @@ export class GhostManager {
         );
       });
     try {
-      await this.renameManagedDir(stagingDir, finalDir, 'update placement', manifest.id);
+      if (!publishTogether) await this.renameManagedDir(stagingDir, finalDir, 'update placement', manifest.id, opts.assertMutationCurrent);
     } catch (err) {
       let rolledBack = true;
       await this.renameManagedDir(backupDir, sourceDir, 'update rollback', manifest.id).catch((rollbackErr) => {
@@ -4955,7 +5031,7 @@ export class GhostManager {
     try {
       if (archiveId !== undefined) {
         archiveAttempted = true;
-        await this.options.onArchiveSourceState!(fromPart, archiveId);
+        await this.moveSourceState(fromPart, archiveId, opts.assertMutationCurrent);
         archiveCompleted = true;
       }
       packageCommitPreparation = opts.beforePackageCommit?.() ?? undefined;
@@ -4990,6 +5066,7 @@ export class GhostManager {
           ...(archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
         ],
+        deferredDownloadHosts: opts.deferredDownloadHosts,
         approvedByokModelRelay: [
           ...(opts.approvedByokModelRelay ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedByokModelRelay ?? [] : []),
@@ -5021,12 +5098,24 @@ export class GhostManager {
           ? { legacyFirstPartyEligible: true } : {}),
         ...this.persistedNamespaceFields(opts, approvalResult.state === 'approved' ? approvalResult.receipt : null),
       });
-      await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId });
+      await this.receiptStore.write(receipt, {
+        skillSourceDir: publishTogether ? stagingDir : finalDir, relId, assertCurrent: opts.assertMutationCurrent,
+        publishWithPackage: publishTogether ? publishReceipt => {
+          if (approvalTokenFor(this.receiptStore.read(sourceRelId)) !== opts.expectedInstalledApproval)
+            throw new Error('Plugin approval changed before publication');
+          fs.renameSync(sourceDir, backupDir);
+          try {
+            fs.renameSync(stagingDir, finalDir);
+            try { publishReceipt(); }
+            catch (error) { fs.renameSync(finalDir, stagingDir); throw error; }
+          } catch (error) { fs.renameSync(backupDir, sourceDir); throw error; }
+        } : undefined,
+      });
     } catch (err) {
       let archiveRestored = !archiveAttempted;
       if (archiveCompleted && archiveId !== undefined) {
         try {
-          await this.options.onArchiveSourceState!(archiveId, fromPart);
+          await this.moveSourceState(archiveId, fromPart, opts.assertMutationCurrent);
           const pending = this.receiptStore.readPendingMutationSync(relId);
           if (pending.state !== 'valid' || pending.mutation.kind !== 'update') {
             throw new Error('source archive rollback journal unavailable');
@@ -5060,7 +5149,10 @@ export class GhostManager {
         }
       }
       let directoryRolledBack = false;
-      if (sideEffectRolledBack) {
+      if (publishTogether) {
+        directoryRolledBack = this.recoveryEntryKind(backupDir) === 'missing';
+        await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      } else if (sideEffectRolledBack) {
         directoryRolledBack = true;
         await fs.promises.rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
         await this.renameManagedDir(backupDir, sourceDir, 'update receipt rollback', manifest.id).catch((rollbackErr) => {
@@ -5095,8 +5187,9 @@ export class GhostManager {
       };
     }
     try {
-      if (archiveId !== undefined && this.options.onCommittedSourceArchive) {
-        await this.options.onCommittedSourceArchive(archiveId);
+      if (opts.marketRouteChange) this.settleMarketReplacement(relId, opts.marketRouteChange, receipt, opts.assertMutationCurrent);
+      if (archiveId !== undefined && (this.archiveHandlers || this.options.onCommittedSourceArchive)) {
+        await this.settleSourceArchive(archiveId, opts.assertMutationCurrent);
       }
       if (previousRelId) await this.receiptStore.remove(previousRelId);
       await this.receiptStore.clearPendingMutation(relId);
@@ -5145,6 +5238,7 @@ export class GhostManager {
     sourceDirInput: string,
     options: {
       disabled: boolean;
+      assertCurrent?: () => void;
       installedRelId?: string;
       trust?: typeof CINDY_OFFICIAL_GHOST_TRUST;
     },
@@ -5191,12 +5285,14 @@ export class GhostManager {
         );
       }
       if (finalKind === 'missing') {
+        options.assertCurrent?.();
         await this.receiptStore.writePendingMutation(relId, { kind: 'install', packageSha256 });
         this.untrustedApprovals.add(this.isolationKey(relId));
-        await this.renameManagedDir(stagingDir, finalDir, 'seed install placement', id);
+        await this.renameManagedDir(stagingDir, finalDir, 'seed install placement', id, options.assertCurrent);
         return;
       }
 
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -5204,14 +5300,16 @@ export class GhostManager {
         phase: 'prepared',
       });
       this.untrustedApprovals.add(this.isolationKey(relId));
-      await this.renameManagedDir(finalDir, backupDir, 'seed update backup', id);
+      await this.renameManagedDir(finalDir, backupDir, 'seed update backup', id, options.assertCurrent);
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
         backupDirName: path.basename(backupDir),
         phase: 'backed-up',
       });
-      await this.renameManagedDir(stagingDir, finalDir, 'seed update placement', id);
+      await this.renameManagedDir(stagingDir, finalDir, 'seed update placement', id, options.assertCurrent);
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -5249,7 +5347,7 @@ export class GhostManager {
   async approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean> {
     return this.runExclusiveMutation((mutation) =>
       mutation.approveTrustedBundledInstall(manifest, markerEnabled, options),
@@ -5259,7 +5357,7 @@ export class GhostManager {
   private async approveTrustedBundledInstallUnlocked(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean> {
     if (this.options.isTrustedBundledId?.(manifest.id) !== true) {
       throw new Error(
@@ -5353,7 +5451,7 @@ export class GhostManager {
         await options.beforeChange?.();
         await this.receiptStore.write(
           { ...current.receipt, enabled },
-          { skillSourceDir: sourceDir, relId },
+          { skillSourceDir: sourceDir, relId, assertCurrent: options.assertCurrent },
         );
         await this.finishTrustedBundledPublish(relId, pendingPublish);
         this.untrustedApprovals.delete(this.isolationKey(relId));
@@ -5393,7 +5491,7 @@ export class GhostManager {
         ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
         namespace: null,
       }),
-      { skillSourceDir: sourceDir, relId },
+      { skillSourceDir: sourceDir, relId, assertCurrent: options.assertCurrent },
     );
     await this.finishTrustedBundledPublish(relId, pendingPublish);
     this.untrustedApprovals.delete(this.isolationKey(relId));

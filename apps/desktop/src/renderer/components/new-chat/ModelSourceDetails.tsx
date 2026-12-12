@@ -51,6 +51,7 @@ import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPicker
 
 type SourceUsage = ProviderUsageSnapshots & {
   qianfanAgents?: readonly AgentKind[];
+  bailianPersonalAgents: readonly AgentKind[];
   commandCodeByRuntime: Partial<Record<AgentKind, CommandCodeUsageSnapshot | null>>;
   copilotAgents: AgentKind[];
 };
@@ -188,6 +189,7 @@ function SourceUsageProvider({
     next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
       copilotAgents: PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCopilotUsageProvider(provider, agent)),
       qianfanAgents,
+      bailianPersonalAgents: local ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isBailianPersonalProviderView(provider, agent)) : [],
       commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
     });
     return next;
@@ -555,7 +557,9 @@ export function ModelSourceDetails({
     ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
     : sourceUsage?.source === 'zhipu-coding-plan' && !agent
       ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
-      : sourceUsage;
+      : sourceUsage?.source === 'bailian-personal' && agent && !sourceUsage.bailianPersonalAgents.includes(agent)
+        ? undefined
+        : sourceUsage;
   const commandCode = agent ? sourceUsage?.commandCodeByRuntime[agent] : undefined;
   const quota: ReturnType<typeof modelSourceQuota> = commandCode === undefined
     ? modelSourceQuota(usage, modelId, nowMs)

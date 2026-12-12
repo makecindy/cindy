@@ -51,6 +51,7 @@ export const DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT = false;
 
 export interface SlackHookStoreDeps {
   filePath: string;
+  assertWritable?: () => void;
   legacyFilePath?: string;
   cleanupLegacySecrets?: (legacyIds: string[]) => void;
   defaultUrl: () => string;
@@ -163,7 +164,10 @@ export interface SlackHookStore {
 export const OFFICIAL_COMPANION_PROVIDERS = ['slack', 'telegram', 'feishu', 'discord', 'x'] as const;
 export type OfficialCompanionProvider = (typeof OFFICIAL_COMPANION_PROVIDERS)[number];
 
-export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore & { inspect(fingerprint: string | null): OfficialHookInspection } {
+export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore & {
+  inspect(fingerprint: string | null): OfficialHookInspection;
+  readInbox(fingerprint: string): SlackHookConfigState | null;
+} {
   const { filePath, legacyFilePath, cleanupLegacySecrets, log } = deps;
 
   interface AccountState {
@@ -215,6 +219,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     Object.create(null) as Record<string, AccountState>;
 
   function writeDocument(state: StoredDocument): void {
+    deps.assertWritable?.();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
@@ -634,6 +639,17 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       if (patch.xDefaultWorkspace !== undefined) ((account.x ??= {}) as Record<string, unknown>).defaultWorkspace = patch.xDefaultWorkspace;
       writeDocument(document as unknown as StoredDocument);
       return { ...current, ...patch };
+    },
+    readInbox(fingerprint) {
+      if (!parseAccountFingerprint(fingerprint)) return null;
+      const inspection = inspectSettingsJson(filePath, raw => raw);
+      if (inspection.status !== 'ready' || inspection.missing) return null;
+      const raw = inspection.raw;
+      if (raw.version !== 2 || !isSettingsRecord(raw.accounts) || !isSettingsRecord(raw.accounts[fingerprint])) return null;
+      return viewOf({
+        version: 2, urlOverride: null, workspaces: parseWorkspaces(raw.workspaces),
+        accounts: { [fingerprint]: parseAccount(raw.accounts[fingerprint]) },
+      }, fingerprint);
     },
     inspect(fingerprint) {
       if (!parseAccountFingerprint(fingerprint)) return { status: 'unavailable' };

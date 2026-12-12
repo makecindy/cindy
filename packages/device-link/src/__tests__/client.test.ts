@@ -1,3 +1,4 @@
+import { diagnosticOperation } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -296,6 +297,15 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it.each([
+    ['list', { collectionId: 'teammates' }, 'teammates'],
+    ['get', { ref: { collectionId: 'plugins' } }, 'plugins'],
+    ['get', { collectionId: 'plugins', ref: { collectionId: 'private@example.com' } }, 'other'],
+  ] as const)('projects resource %s to a static collection', (op, input, collection) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+  });
+
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
     'classifies parsed remote resource actionId %s in slow request diagnostics', async actionId => {
       vi.useFakeTimers();
@@ -318,7 +328,7 @@ describe('outbound invoke admission', () => {
         const records = info.mock.calls.filter(([s]) => s.startsWith('device-link diagnostic '))
           .map(([s]) => JSON.parse(s.slice('device-link diagnostic '.length)));
         expect(records).toContainEqual(expect.objectContaining({ stage: 'request', channel: 'maker:remote-resources:invoke',
-          operation: actionId === 'PRIVATE_ACTION' ? 'other-resource-action' : actionId }));
+          operation: `maker:remote-resources:invoke:plugins:${actionId === 'PRIVATE_ACTION' ? 'other' : actionId}` }));
         expect(JSON.stringify(info.mock.calls)).not.toContain('PRIVATE_');
       } finally { h.client.stop(); vi.useRealTimers(); }
     },
@@ -15191,6 +15201,38 @@ describe('bounded ordinary direct continuity', () => {
     } finally { owner.stop(); executor.stop(); vi.useRealTimers(); }
   });
 
+  it.each(['peer presence', 'relay disconnect'] as const)('notifies when a direct path becomes usable offline after %s', async loss => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const owner = makeRelayClient(relay, 'group-owner', timing, continuity);
+    const executor = makeRelayClient(relay, 'executor', timing, continuity);
+    const sockets = vi.spyOn(relay, 'makeWebSocket');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const directReadiness: boolean[] = [];
+    owner.onPeerPathChanged(({ deviceId, path }) => {
+      if (deviceId === 'executor' && path === 'direct') directReadiness.push(owner.hasOfflineDirectPath(deviceId));
+    });
+    executor.onFrame(env => {
+      if (env.kind === 'link-open') executor.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    try {
+      owner.start(); executor.start(); await pump();
+      const opening = owner.openLink('executor', { controllerName: 'Group owner', protocolVersion: 1, appVersion: '1' });
+      await pump(); await opening;
+      connectDirect({ id: 'group-owner', client: owner }, { id: 'executor', client: executor });
+      expect(directReadiness).toEqual([false]);
+      if (loss === 'peer presence') {
+        const socket = sockets.mock.results.find(result => result.value.ownerId === 'group-owner')!.value;
+        socket.push(presence('executor', false));
+        socket.push(presence('executor', false));
+      } else {
+        relay.disconnect('group-owner');
+        expect(owner.getStatus()).not.toBe('online');
+      }
+      expect(directReadiness).toEqual([false, true]);
+    } finally { owner.stop(); executor.stop(); vi.useRealTimers(); }
+  });
+
   it('keeps new outbound control available through an offline presence mask on a retained path', async () => {
     vi.useFakeTimers();
     const relay = new MemoryRelay(), owner = makeRelayClient(relay, 'group-owner', timing, continuity),
@@ -15227,6 +15269,10 @@ describe('bounded ordinary direct continuity', () => {
     const sockets = vi.spyOn(relay, 'makeWebSocket');
     const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
     const executions: string[] = [];
+    const directReadiness: boolean[] = [];
+    owner.onPeerPathChanged(({ deviceId, path }) => {
+      if (deviceId === 'executor' && path === 'direct') directReadiness.push(owner.hasOfflineDirectPath(deviceId));
+    });
     executor.onFrame(env => {
       if (env.kind === 'link-open') executor.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
       if (env.kind === 'invoke') {
@@ -15249,6 +15295,7 @@ describe('bounded ordinary direct continuity', () => {
       await rejected;
       expect(executions).toEqual([]);
       expect(direct.isOpen()).toBe(code === 'DEVICE_OFFLINE');
+      expect(directReadiness).toEqual(code === 'DEVICE_OFFLINE' ? [false, true] : [false]);
       if (code === 'DEVICE_OFFLINE') {
         expect(owner.hasOfflineDirectPath('executor')).toBe(true);
         const next = owner.invoke('executor', { channel: 'maker:remote-agent:v1', args: [{ op: 'poll' }] });
@@ -17834,6 +17881,246 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     } finally {
       phone.stop();
       host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('serializes multi-chunk reliable messages in a single prepare pass and decodes once on receive', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const host = makeRelayClient(relay, 'host-sp');
+    const phone = makeRelayClient(relay, 'phone-sp');
+    const received: unknown[] = [];
+
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        });
+      }
+    });
+    phone.onFrame((env) => {
+      if (env.kind === 'push') received.push(env.payload);
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const opened = phone.openLink('host-sp', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await opened;
+
+      const bigPayload = { text: '可靠传输中文测试-'.repeat(16_000) };
+      const expectedChunks = Math.ceil(Buffer.byteLength(JSON.stringify({ channel: 'maker:event', payload: bigPayload }), 'utf8') / MAX_TRANSPORT_CHUNK_BYTES);
+      expect(expectedChunks).toBeGreaterThan(2);
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        host.sendPush('phone-sp', 'maker:event', bigPayload);
+        await pump();
+        expect(received).toHaveLength(1);
+        expect((received[0] as { payload: typeof bigPayload }).payload).toEqual(bigPayload);
+        const innerPayloadStringifies = stringifySpy.mock.calls.filter(
+          ([arg]) => arg && typeof arg === 'object' && (arg as { payload?: unknown }).payload === bigPayload,
+        );
+        expect(innerPayloadStringifies).toHaveLength(1);
+        const innerPayloadParses = parseSpy.mock.calls.filter(
+          ([arg]) => typeof arg === 'string' && arg.startsWith('{"channel":"maker:event"'),
+        );
+        expect(innerPayloadParses).toHaveLength(1);
+        const largeStringifies = stringifySpy.mock.results.filter(
+          (res) => res.type === 'return' && typeof res.value === 'string' && res.value.length > 2_000,
+        );
+        expect(largeStringifies.length).toBeLessThanOrEqual(expectedChunks * 2 + 1);
+      } finally {
+        stringifySpy.mockRestore();
+        parseSpy.mockRestore();
+      }
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rolls back pendingBytes using replaced pending.bytes when sendGuard shrinks payload before frame 0 throws', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ reliablePeerTransport: () => true, timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-rollback',
+        src: 'peer-rollback',
+        payload: {
+          controllerName: 'Phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      });
+      h.client.sendLinkAccept('peer-rollback', 'open-rollback', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      });
+
+      const ws = h.current();
+      const origSend = ws.send.bind(ws);
+      let failOnce = true;
+      ws.send = (data: string) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('ws write boom');
+        }
+        origSend(data);
+      };
+
+      let authChecks = 0;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'ACCESS_REVOKED', message: 'revoked' },
+      };
+      expect(() =>
+        h.client.sendInvokeResult(
+          'peer-rollback',
+          'req-rollback',
+          { ok: true, result: { data: 'X'.repeat(8_000) } },
+          { isAuthorized: () => ++authChecks === 1, revokedPayload },
+        ),
+      ).toThrow('ws write boom');
+
+      const peerMap = (h.client as unknown as {
+        peerTransport: Map<string, { pending: Map<number, unknown>; pendingBytes: number }>;
+      }).peerTransport;
+      const peerState = peerMap.get('peer-rollback');
+      expect(authChecks).toBe(2);
+      expect(peerState?.pending.size).toBe(0);
+      expect(peerState?.pendingBytes).toBe(0);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('never reuses pre-serialized wire text when live scopeSupport differs from preSerialized scope and sameAsRaw is false', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ reliablePeerTransport: () => true, timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+
+      const ws = h.current();
+      const rawSent: string[] = [];
+      const origSend = ws.send.bind(ws);
+      ws.send = (data: string) => {
+        rawSent.push(data);
+        origSend(data);
+      };
+
+      const sendEnvelope = (h.client as unknown as {
+        sendEnvelope: (
+          env: Envelope,
+          allowAuthenticationQueue?: boolean,
+          sendGuard?: unknown,
+          preSerialized?: {
+            scope: { sharedTask: boolean; providerShare: boolean };
+            sameAsRaw: boolean;
+            text: string;
+            bytes: number;
+          },
+        ) => boolean;
+      }).sendEnvelope.bind(h.client);
+
+      sendEnvelope(
+        {
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          id: 'scope-guard-1',
+          dst: 'plain-peer',
+          payload: { channel: 'device-link:test', args: [] },
+        },
+        true,
+        undefined,
+        {
+          scope: { sharedTask: true, providerShare: true },
+          sameAsRaw: false,
+          text: '{"stale":"must-not-be-sent"}',
+          bytes: 29,
+        },
+      );
+
+      expect(rawSent).toHaveLength(1);
+      expect(rawSent[0]).not.toContain('must-not-be-sent');
+      expect(JSON.parse(rawSent[0]!)).toMatchObject({
+        kind: 'push',
+        id: 'scope-guard-1',
+        dst: 'plain-peer',
+      });
+
+      const sharedPeer = sharedTaskHostPeer('task-scope-live', 'host-1');
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-shared-scope',
+        src: 'host-1',
+        sharedTask: { sharedTaskId: 'task-scope-live', source: { role: 'host' }, target: { role: 'guest', memberId: 'm1' } },
+        payload: {
+          controllerName: 'Host',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      });
+      h.client.sendLinkAccept(sharedPeer, 'open-shared-scope', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      });
+      rawSent.length = 0;
+      h.client.sendInvokeResult(sharedPeer, 'req-shared-live', { ok: true, result: { ok: 1 } });
+      expect(rawSent.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.parse(rawSent[0]!)).toMatchObject({
+        dst: 'host-1',
+        sharedTask: { sharedTaskId: 'task-scope-live', target: { role: 'host' } },
+      });
+
+      const providerPeer = providerShareHostPeer('share-unsupported', 'host-1');
+      expect(() =>
+        sendEnvelope(
+          {
+            v: PROTOCOL_VERSION,
+            kind: 'push',
+            id: 'scope-guard-2',
+            dst: providerPeer,
+            payload: { channel: 'device-link:test', args: [] },
+          },
+          true,
+          undefined,
+          {
+            scope: { sharedTask: true, providerShare: true },
+            sameAsRaw: false,
+            text: '{"stale":"must-not-be-sent"}',
+            bytes: 29,
+          },
+        ),
+      ).toThrow(/provider share routing requires/);
+    } finally {
+      h.client.stop();
       vi.useRealTimers();
     }
   });

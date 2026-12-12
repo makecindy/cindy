@@ -399,6 +399,10 @@ const remoteViews = new Map<string, number>();
 const remoteDirty = new Set<string>();
 const remoteSessionKey = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
+export function isRemoteCardSessionRetained(deviceId: string, sessionId: string): boolean {
+  return remoteViews.has(remoteSessionKey(deviceId, sessionId));
+}
+
 export function retainRemoteCardSession(deviceId: string, sessionId: string): () => void {
   const key = remoteSessionKey(deviceId, sessionId);
   const count = remoteViews.get(key) ?? 0;

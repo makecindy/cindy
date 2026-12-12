@@ -71,7 +71,6 @@ vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => {
   }
   return {
     ...actual,
-    mcpAppFailureKey: () => 'mcpApps.loadFailed',
     McpAppController: function (...args: ConstructorParameters<typeof actual.McpAppController>) {
       return state.realController ? new actual.McpAppController(...args) : Reflect.construct(StubController, args);
     },
@@ -362,6 +361,88 @@ it('treats a hidden main window as offscreen for local and remote cards, then re
     expect(state.controllers).toHaveLength(4);
     expect(container.querySelectorAll('iframe')).toHaveLength(2);
   } finally { hiddenWindow.__xdtHiddenAnimationGateLastHidden = undefined; await act(async () => root.unmount()); container.remove(); }
+});
+
+it.each([
+  { named: false, evicted: false },
+  { named: true, evicted: false },
+  { named: true, evicted: true },
+])('mounts on first show and closes only for the hidden-view budget (named=$named, evicted=$evicted)', async ({ named, evicted }) => {
+  vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  const releases: Array<(release: boolean) => void> = [];
+  const mcpApps = vi.fn((_session: string, input: { op: string }) => input.op === 'wait-for-retention-release'
+    ? new Promise<boolean>(resolve => releases.push(resolve)) : Promise.resolve({}));
+  vi.stubGlobal('electronAPI', {
+    maker: { mcpApps },
+    onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
+      state.windowHiddenListeners.add(callback);
+      return () => state.windowHiddenListeners.delete(callback);
+    },
+  });
+  vi.stubGlobal('IntersectionObserver', class { constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {} observe(element: Element) { state.intersections.set(element, this.callback); } disconnect() {} });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div'); document.body.appendChild(container); const root = createRoot(container);
+  const setHidden = (hidden: boolean) => act(async () => state.windowHiddenListeners.forEach(callback => callback(hidden)));
+  const hiddenWindow = window as Window & { __xdtHiddenAnimationGateLastHidden?: boolean };
+  hiddenWindow.__xdtHiddenAnimationGateLastHidden = true;
+  try {
+    await act(async () => root.render(<McpAppCard title="Plugin" sessionId="task" clientId="card"
+      plugin={{ name: 'Plugin' }} source={named ? { instanceId: 'plugin', viewId: 'named' } : undefined} />));
+    const observe = [...state.intersections.values()][0];
+    await act(async () => observe([{ isIntersecting: true }]));
+    expect(state.controllers).toHaveLength(0);
+    await setHidden(false);
+    expect(state.controllers).toHaveLength(1);
+    const controller = state.controllers[0];
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 420 } });
+    });
+    const frame = container.querySelector('iframe')!;
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    controller.close.mockImplementationOnce(() => controller.invoke('task', {
+      op: 'teardown', viewId: 'view-1', alreadyNotified: false,
+    }));
+    expect(frame.style.opacity).toBe('1');
+    const interaction = (origin: string) => window.dispatchEvent(new MessageEvent('message', {
+      origin, source: frame.contentWindow, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction' },
+    }));
+    const interactedAt = Date.now();
+    await act(async () => { interaction('cindy-mcp-app://view-1'); });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    await act(async () => { interaction('cindy-mcp-app://view-1-view'); });
+    await setHidden(true);
+    expect(controller.suspend).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mcpApps).toHaveBeenCalledWith('task', {
+      op: 'wait-for-retention-release', viewId: 'view-1', offscreenSince: interactedAt + 1,
+      lastInteractionAt: interactedAt, windowHidden: true,
+    });
+    await act(async () => observe([{ isIntersecting: false }]));
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    await setHidden(false);
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(controller.close).not.toHaveBeenCalled();
+    await setHidden(true);
+    const timeout = named ? 60_000 : 30_000;
+    if (evicted) {
+      await act(async () => releases.at(-1)!(true));
+    } else {
+      await act(() => vi.advanceTimersByTimeAsync(timeout - 1));
+      expect(controller.close).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.any(String));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+    }
+    expect(controller.close).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, 'cindy-mcp-app://view-1');
+    expect(mcpApps).toHaveBeenCalledWith('task', {
+      op: 'teardown', viewId: 'view-1', alreadyNotified: false, retentionRelease: true,
+    });
+    await setHidden(false);
+    expect(state.controllers).toHaveLength(2);
+  } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
 it('keeps a reconnecting iframe inert until initialization, result, and size are ready', async () => {
@@ -1432,7 +1513,11 @@ it.each(['rising', 'oscillating'])('follows %s sizes without echoing height-only
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode', async mode => {
+it.each([
+  ['light', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['dark', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['light', 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+])('shows the remote placeholder in %s mode for %s', async (mode, reason, key) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -1443,13 +1528,13 @@ it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode'
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   document.documentElement.classList.toggle('dark', mode === 'dark');
   state.deviceId = 'execution-computer';
-  state.openError = new Error("Error invoking remote method 'maker:mcp-apps:v1': Error: [PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY");
+  state.openError = new Error(`Error invoking remote method 'maker:mcp-apps:v1': Error: [PRECONDITION_FAILED] ${reason}`);
   const container = document.createElement('div'); document.body.appendChild(container);
   const root = createRoot(container);
   try {
     await act(async () => root.render(<McpAppCard sessionId="task" clientId="files" title="Report" fallbackText="Saved report" />));
     await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
-    expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+    expect(container.textContent).toContain(key);
     expect(container.textContent).toContain('Saved report');
     expect(container.textContent).not.toContain('mcpApps.loadFailed');
     expect(container.querySelector('iframe')).toBeNull();

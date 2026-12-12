@@ -73,6 +73,7 @@ interface CuaMcpSessionEntry {
     motion: CursorSetupState;
     style: CursorSetupState;
   };
+  connectionClosed?: boolean;
 }
 type CursorSetupState = 'pending' | 'applied' | 'unavailable';
 type CursorCapabilityState = 'unknown' | 'unavailable';
@@ -224,6 +225,7 @@ export interface ComputerRuntimePorts {
   assertAvailable?(): void;
   assertInputAvailable?(): void;
   beforeCall?(): Promise<void>;
+  prepareIdleSample?(options?: { ifExpired?: boolean }): Promise<void> | void;
   getPath(name: 'home' | 'temp'): string;
   powerMonitor: {
     getSystemIdleTime(): number;
@@ -2275,6 +2277,12 @@ function shouldCleanupCuaMcpSessionAfterError(err: unknown): boolean {
   );
 }
 
+function isDriverDisconnectedBeforeSend(err: unknown): boolean {
+  const completedChars = (err as { inputProgress?: { completed_chars?: unknown } } | null)?.inputProgress?.completed_chars;
+  return err instanceof Error && !(err instanceof ComputerDriverError) && err.message === 'Not connected'
+    && !(typeof completedChars === 'number' && completedChars > 0);
+}
+
 function shouldRetryWithFreshCuaSession(name: ComputerMcpToolName, err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return (getComputerTool(name)?.readOnly === true && (
@@ -2456,6 +2464,15 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
       throw err;
     }),
   };
+  client.onclose = () => {
+    entry.connectionClosed = true;
+    if (cuaMcpSessions.get(sessionId) !== entry) return;
+    logger.info('cua-driver MCP connection closed; the next call starts a fresh driver session', {
+      sessionId,
+      driverSessionId: entry.driverSessionId,
+    });
+    void cleanupCuaMcpSessionAfterError(sessionId, entry).catch(() => undefined);
+  };
   cuaMcpSessions.set(sessionId, entry);
   return entry;
 }
@@ -2524,6 +2541,19 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
 }
 
 const AX_ACTION_MAY_HAVE_ACTED_RE = /AXUIElementPerformAction\([^)]{0,64}\) returned -252(?:00|05|06)\b/;
+const STALE_DRIVER_ELEMENT_TOKEN_RE = /\belement_token is stale\b/i;
+const MENU_WINDOW_NOT_KEY_RE = /did not become stably key and frontmost/i;
+const MENU_WINDOW_NOT_KEY_ADVICE = 'Next: The app did not bring this window to the front in time. It may be busy or waiting on a sheet or dialog, so the menu path can still be right. Read the window with get_window_state, finish any sheet or dialog first, then retry the same path once.';
+
+function normalizeDriverFailure(name: string, message: string, code: string): { message: string; code: string } {
+  if (code === 'COMPUTER_DRIVER_ERROR' && STALE_DRIVER_ELEMENT_TOKEN_RE.test(message)) {
+    return { message, code: 'STALE_SNAPSHOT' };
+  }
+  if (name === 'invoke_menu' && MENU_WINDOW_NOT_KEY_RE.test(message)) {
+    return { message: `${message.split(/\n\s*Next:/)[0].trimEnd()}\n${MENU_WINDOW_NOT_KEY_ADVICE}`, code };
+  }
+  return { message, code };
+}
 
 async function callCuaMcpTool(
   entry: CuaMcpSessionEntry,
@@ -2564,13 +2594,14 @@ async function callCuaMcpTool(
     const message = typeof details?.message === 'string'
       ? details.message
       : (text ?? `cua-driver mcp tool ${name} returned an error`);
-    const reportedCode = typeof details?.code === 'string'
+    const failure = normalizeDriverFailure(name, message, typeof details?.code === 'string'
       ? details.code
       : typeof details?.error === 'string' && /^[A-Za-z][A-Za-z0-9_]+$/.test(details.error)
         ? details.error
-        : 'COMPUTER_DRIVER_ERROR';
+        : 'COMPUTER_DRIVER_ERROR');
+    const reportedCode = failure.code;
     throw new ComputerDriverError(
-      message,
+      failure.message,
       name === 'launch_app' && reportedCode !== 'APP_NOT_INSTALLED'
         && /^No installed macOS app found (?:for |with )?name\b/i.test(message)
         ? 'APP_NOT_INSTALLED'
@@ -2595,15 +2626,17 @@ async function callCuaMcpToolWithTypeTextChunks(
   args: Record<string, unknown>,
   timeoutMs: number,
   signal?: AbortSignal,
-  assertActive: () => void = () => {},
+  assertActive: () => void | Promise<void> = () => {},
   settleFailedInput: () => Promise<void> = async () => {},
   onDispatch: () => void = () => {},
 ): Promise<unknown> {
   signal?.throwIfAborted();
-  assertActive();
+  const initialActive = assertActive();
+  if (initialActive) await initialActive;
   const dispatch = async (input: Record<string, unknown>) => {
     signal?.throwIfAborted();
-    assertActive();
+    const dispatchActive = assertActive();
+    if (dispatchActive) await dispatchActive;
     onDispatch();
     try {
       return await callCuaMcpTool(entry, name, input, timeoutMs, signal);
@@ -2635,7 +2668,8 @@ async function callCuaMcpToolWithTypeTextChunks(
     let attempted = false;
     try {
       signal?.throwIfAborted();
-      assertActive();
+      const chunkActive = assertActive();
+      if (chunkActive) await chunkActive;
       attempted = true;
       lastResult = await dispatch({ ...args, text: chunk });
     } catch (error) {
@@ -2691,7 +2725,7 @@ async function initializeDefaultCursorStyle(
   session: string,
   sessionCloseVersion: number,
   signal?: AbortSignal,
-  assertActive: () => void = () => {},
+  assertActive: () => void | Promise<void> = () => {},
 ): Promise<void> {
   if (!CURSOR_STYLED_TOOL_NAMES.has(name)) return;
 
@@ -2736,7 +2770,8 @@ async function initializeDefaultCursorStyle(
   ];
 
   for (const call of calls) {
-    assertActive();
+    const beforeCallActive = assertActive();
+    if (beforeCallActive) await beforeCallActive;
     signal?.throwIfAborted();
     if (entry.cursorSetup[call.stateKey] !== 'pending') continue;
     const driverArgs = selectAdvertisedComputerDriverArgs(call.tool, call.args, entry.toolSchemas);
@@ -2754,7 +2789,8 @@ async function initializeDefaultCursorStyle(
       );
       entry.cursorSetup[call.stateKey] = 'applied';
     } catch (err) {
-      assertActive();
+      const afterErrorActive = assertActive();
+      if (afterErrorActive) await afterErrorActive;
       signal?.throwIfAborted();
       const message = err instanceof Error ? err.message : String(err);
       if (isCursorSetupUnavailableError(message)
@@ -3034,6 +3070,17 @@ async function getComputerDriverStatus(
 
 let driverInstallInFlightCount = 0;
 let grantPermissionsInFlightCount = 0;
+const POST_INSTALL_STATUS_ATTEMPTS = 4;
+const POST_INSTALL_STATUS_RETRY_MS = 2_000;
+
+async function readDriverStatusAfterInstall(): Promise<ComputerDriverStatus> {
+  let status = await getComputerDriverStatus();
+  for (let attempt = 1; attempt < POST_INSTALL_STATUS_ATTEMPTS && !status.installed; attempt += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, POST_INSTALL_STATUS_RETRY_MS));
+    status = await getComputerDriverStatus();
+  }
+  return status;
+}
 
 async function installComputerDriver(
   onSpawn?: (pid: number | undefined) => void,
@@ -3042,7 +3089,7 @@ async function installComputerDriver(
   driverInstallInFlightCount += 1;
   try {
     const res = await runInstallCommand(onSpawn, targetVersion);
-    const status = await getComputerDriverStatus();
+    const status = res.exitCode === 0 ? await readDriverStatusAfterInstall() : await getComputerDriverStatus();
     if (res.exitCode !== 0 || !status.installed) {
       logger.warn('cua-driver install did not complete cleanly', {
         exitCode: res.exitCode,
@@ -3087,7 +3134,7 @@ function isStableCuaDriverVersion(value: string): boolean {
 }
 
 function normalizeCuaDriverMachineArch(machineArch: string): 'x64' | 'arm64' | null {
-  const normalized = machineArch.toLowerCase();
+  const normalized = machineArch.trim().toLowerCase();
   if (normalized === 'x64' || normalized === 'x86_64' || normalized === 'amd64') return 'x64';
   if (normalized === 'arm64' || normalized === 'aarch64') return 'arm64';
   return null;
@@ -3105,6 +3152,8 @@ function resolveCuaDriverHostArch(
   if (machineUsable) return null;
   if (platform === 'win32') {
     const env = options?.env ?? process.env;
+    const fromWow64 = normalizeCuaDriverMachineArch(String(env.PROCESSOR_ARCHITEW6432 ?? ''));
+    if (fromWow64) return fromWow64;
     const fromEnv = normalizeCuaDriverMachineArch(String(env.PROCESSOR_ARCHITECTURE ?? ''));
     if (fromEnv) return fromEnv;
   }
@@ -4002,8 +4051,17 @@ async function callComputerDriverTool(
       }
     }
   };
+  const prepareIdleSample = (ifExpired: boolean): Promise<void> | void => {
+    if (
+      physicalInputShielded()
+      || (name !== 'bring_to_front' && args.delivery_mode !== 'foreground' && !desktop)
+    ) return undefined;
+    return ports.prepareIdleSample?.(ifExpired ? { ifExpired: true } : undefined);
+  };
+  const prepared = prepareIdleSample(false);
+  if (prepared) await prepared;
   assertCurrent();
-  return callComputerDriverToolImpl(name, args, context, assertCurrent);
+  return callComputerDriverToolImpl(name, args, context, assertCurrent, () => prepareIdleSample(true));
 }
 
 async function callComputerDriverToolImpl(
@@ -4011,6 +4069,7 @@ async function callComputerDriverToolImpl(
   args: Record<string, unknown>,
   context?: ComputerMcpCallContext,
   assertInputCurrent: () => void = () => {},
+  prepareIdleIfExpired?: () => Promise<void> | void,
 ): Promise<unknown> {
   const signal = context?.signal;
   signal?.throwIfAborted();
@@ -4020,15 +4079,25 @@ async function callComputerDriverToolImpl(
     throw new ComputerDriverError(`Computer Use tool calls require an active ${BRAND_NAME} session.`);
   }
   const sessionCloseVersion = getCuaMcpSessionCloseVersion(sessionId);
-  const assertActive = () => {
+  const assertActiveSync = () => {
+    signal?.throwIfAborted();
     context?.assertCurrent?.();
     if (getComputerTool(name)?.readOnly !== true) ports.assertInputAvailable?.();
     assertInputCurrent();
-    signal?.throwIfAborted();
     assertComputerDriverToolDispatchAvailable();
     if (getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion) {
       throw new ComputerDriverError('Computer Use session closed; no further action was dispatched.', 'REQUEST_CANCELLED');
     }
+  };
+  const assertActive = (): void | Promise<void> => {
+    signal?.throwIfAborted();
+    const prepared = prepareIdleIfExpired?.();
+    if (prepared) {
+      return prepared.then(() => {
+        assertActiveSync();
+      });
+    }
+    assertActiveSync();
   };
   const rawArgs = args ?? {};
   const { session_goal: sessionGoal, ...operationArgs } = rawArgs;
@@ -4066,7 +4135,11 @@ async function callComputerDriverToolImpl(
   const timeoutMs = getCuaMcpToolTimeoutMs(name);
   let inputDispatched = false;
   try {
+    const activeAfterSession = assertActive();
+    if (activeAfterSession) await activeAfterSession;
     await initializeDefaultCursorStyle(name, driverArgs, entry, entry.driverSessionId, sessionCloseVersion, signal, assertActive);
+    const activeBeforeDispatch = assertActive();
+    if (activeBeforeDispatch) await activeBeforeDispatch;
     const invoke = () => callCuaMcpToolWithTypeTextChunks(entry, name, driverArgs, timeoutMs, signal, assertActive,
       () => cleanupCuaMcpSessionAfterError(sessionId, entry), () => { inputDispatched = true; });
     const result = getComputerTool(name)?.readOnly === true ? await invoke()
@@ -4115,6 +4188,9 @@ async function callComputerDriverToolImpl(
       if (getComputerTool(name)?.readOnly !== true) {
         cleanupManagedWindowScreenshot();
         await cleanup.catch(() => undefined);
+        if (isDriverDisconnectedBeforeSend(err)) {
+          throw new ComputerDriverError('The driver connection had already closed, so this action was not sent. A new driver connection starts with the next call: take fresh state for this window, then retry the action.', 'STALE_SNAPSHOT');
+        }
         throw Object.assign(new ComputerDriverError('Driver connection failed during an action. Its outcome is unknown; the action was not replayed. Take fresh state before continuing.', 'ACTION_OUTCOME_UNKNOWN', true),
           { inputProgress: (err as { inputProgress?: unknown })?.inputProgress });
       }
@@ -4133,7 +4209,8 @@ async function callComputerDriverToolImpl(
       if (shouldRetryWithFreshCuaSession(name, err)) {
         await cleanup.catch(() => undefined);
         try {
-          assertActive();
+          const activeBeforeRetrySession = assertActive();
+          if (activeBeforeRetrySession) await activeBeforeRetrySession;
         } catch (activeErr) {
           cleanupManagedWindowScreenshot();
           throw activeErr;
@@ -4151,10 +4228,13 @@ async function callComputerDriverToolImpl(
         }
         let retryResult: unknown;
         try {
-          assertActive();
+          const activeAfterFreshSession = assertActive();
+          if (activeAfterFreshSession) await activeAfterFreshSession;
           const freshArgs = applyDriverSessionArgs(name, normalizedArgs, freshEntry.driverSessionId, freshEntry.toolSchemas);
           await initializeDefaultCursorStyle(name, freshArgs, freshEntry, freshEntry.driverSessionId,
             sessionCloseVersion, signal, assertActive);
+          const activeBeforeRetryDispatch = assertActive();
+          if (activeBeforeRetryDispatch) await activeBeforeRetryDispatch;
           retryResult = await callCuaMcpToolWithTypeTextChunks(freshEntry, name, freshArgs, timeoutMs, signal, assertActive);
         } catch (retryErr) {
           cleanupManagedWindowScreenshot();
@@ -4188,18 +4268,20 @@ async function cleanupComputerDriverSessionEntry(sessionId: string, entry: CuaMc
     await entry.ready;
   } catch {
   }
-  try {
-    await callCuaMcpTool(
-      entry,
-      'end_session',
-      { session: entry.driverSessionId },
-      MCP_END_SESSION_TIMEOUT_MS,
-    );
-  } catch (err) {
-    logger.warn('cua-driver MCP end_session failed', {
-      sessionId,
-      error: err instanceof Error ? err.message : String(err),
-    });
+  if (!entry.connectionClosed) {
+    try {
+      await callCuaMcpTool(
+        entry,
+        'end_session',
+        { session: entry.driverSessionId },
+        MCP_END_SESSION_TIMEOUT_MS,
+      );
+    } catch (err) {
+      logger.warn('cua-driver MCP end_session failed', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   try {
     await entry.client.close();

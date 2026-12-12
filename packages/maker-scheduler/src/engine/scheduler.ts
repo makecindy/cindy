@@ -550,7 +550,7 @@ export class Scheduler extends EventEmitter {
   private lastExpireWriteBackoffLogAt = 0;
   private readonly inflightAttempts = new Map<string, InflightAttempt>();
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
-  private readonly manualContinuations = new Set<string>();
+  private readonly manualContinuations = new Map<string, string | null>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
   private lastGateLogAt: number | null = null;
   private lastGateLogSignature: string | null = null;
@@ -2040,15 +2040,16 @@ export class Scheduler extends EventEmitter {
   async resumeInterruptedRun(
     sessionId: string,
     runner: ScheduleRunner = this.runner,
+    expectedRunId?: string,
   ): Promise<{ completion: Promise<{ runId: string; deferred?: boolean }> } | null> {
     if (!this.storage.claimInterruptedRun || !this.started) return null;
     if (this.manualContinuations.has(sessionId)) {
       throw new Error('Interrupted scheduled run is already continuing');
     }
-    this.manualContinuations.add(sessionId);
+    this.manualContinuations.set(sessionId, null);
     try {
       const assertFireContext = this.captureFireContext?.();
-      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now());
+      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now(), expectedRunId);
       if (!run) {
         this.manualContinuations.delete(sessionId);
         return null;
@@ -2057,6 +2058,7 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'app restarted' });
         throw new Error('scheduler stopped while resuming interrupted run');
       }
+      this.manualContinuations.set(sessionId, run.id);
       this.beginInflightAttempt({
         scheduleId: run.scheduleId,
         runId: run.id,
@@ -2975,6 +2977,27 @@ export class Scheduler extends EventEmitter {
     }));
   }
 
+  hasInflightRunForSession(sessionId: string, excludeRunId?: string): boolean {
+    const continuationRunId = this.manualContinuations.get(sessionId);
+    if (continuationRunId !== undefined && continuationRunId !== excludeRunId) return true;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (excludeRunId && attempt.runId === excludeRunId) continue;
+      if (attempt.phase === 'finalizing') continue;
+      if (
+        attempt.targetSessionId === sessionId ||
+        this.runIdToSessionId.get(attempt.runId) === sessionId ||
+        this.runIdToBoundSessionId.get(attempt.runId) === sessionId
+      ) {
+        return true;
+      }
+      if (!attempt.scheduleAttributed && !attempt.targetSessionId) {
+        const snapshot = this.currentScheduleSnapshot(attempt.scheduleId);
+        if (!snapshot || snapshot.targetSessionId === sessionId) return true;
+      }
+    }
+    return false;
+  }
+
   async withWorkingDirFence<T>(fence: WorktreeWorkingDirFence, run: () => Promise<T>): Promise<T> {
     this.workingDirFences.add(fence);
     try {
@@ -3831,6 +3854,18 @@ export class Scheduler extends EventEmitter {
           }
         }
       }
+      let precheckFailures: number | undefined;
+      if (result.decision === 'block' && result.precheckContext && this.storage.previousPrecheckFailures) {
+        try {
+          const previous = await this.storage.previousPrecheckFailures(scheduleId, firedAt);
+          if (previous !== undefined) {
+            precheckFailures = previous + 1;
+            result = { ...result, precheckContext: { ...result.precheckContext, failures: precheckFailures } };
+          }
+        } catch {
+          precheckFailures = undefined;
+        }
+      }
       const persistedResult: PreRunHookRunResult = quietFailure
         ? { ...result, transientQuiet: true }
         : result;
@@ -3852,6 +3887,7 @@ export class Scheduler extends EventEmitter {
       }
       return {
         quietFailure,
+        ...(precheckFailures !== undefined && { precheckFailures }),
         ...(persistentBackoffMs !== undefined
           ? {
               persistentBackoffMs,

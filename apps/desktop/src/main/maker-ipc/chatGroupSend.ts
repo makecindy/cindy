@@ -211,8 +211,8 @@ export function createChatGroupSend(ports: {
   }
   const namesNobody = (mentions: BotGroupMention) => !mentions.all && !mentions.allBots && !mentions.botIds.length;
   function withReplyRecipient(members: Member[], mentions: BotGroupMention, target?: string) {
-    return !mentions.all && !mentions.allBots && target && members.some(member => member.id === target && member.state === 'joined')
-      ? { ...mentions, botIds: [...new Set([...mentions.botIds, target])] } : mentions;
+    return namesNobody(mentions) && target && members.some(member => member.id === target && member.state === 'joined')
+      ? { ...mentions, botIds: [target] } : mentions;
   }
   function resolveMentions(members: Member[], mentions: BotGroupMention, conversationKind?: 'direct') {
     const joined = members.filter(m => m.state === 'joined');

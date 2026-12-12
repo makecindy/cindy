@@ -124,7 +124,10 @@ export function readReviewRunOwner(value: unknown): ReviewRunOwner | null {
   return value as ReviewRunOwner;
 }
 
+export type ReviewDelivery = 'delivered' | 'not-sent' | 'unknown';
+
 export interface ReviewRunMeta {
+  delivery?: ReviewDelivery;
   version: 1;
   runId: string;
   sourceSessionId: string;

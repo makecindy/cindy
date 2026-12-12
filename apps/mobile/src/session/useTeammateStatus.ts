@@ -1,18 +1,59 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { resolveTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { resolveRemoteText } from '@cindy/device-link';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { remoteSessionStore } from './remoteSessionStore';
 
+const NOOP_SUBSCRIBE = () => () => {};
+const EMPTY_ACTIVITIES: ReadonlyMap<string, string> = new Map();
+
+function readSessionActivityPhase(sessionId: string | null, deviceId?: string): string {
+  if (!sessionId) return '';
+  return remoteSessionStore.getPendingInteractions(sessionId, deviceId).length
+    ? 'needs-interaction'
+    : remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase ?? '';
+}
+
 export function useRosterActivities(items: readonly HostedRemoteCollectionItem[]): ReadonlyMap<string, string> {
-  const snapshot = useCallback(() => JSON.stringify(items.map(row => {
-    const target = row.item.links.find(link => link.rel === 'conversation' && link.target.kind === 'session')?.target;
-    const id = target?.kind === 'session' ? target.sessionId : null;
-    return [row.key, id ? remoteSessionStore.getPendingInteractions(id, row.host.deviceId).length
-      ? 'needs-interaction' : remoteSessionStore.getSessionLiveActivity(id, row.host.deviceId)?.phase ?? '' : ''];
-  })), [items]);
-  const key = useSyncExternalStore(remoteSessionStore.subscribe, snapshot);
-  return useMemo(() => new Map(JSON.parse(key)), [key]);
+  const targets = useMemo(() => {
+    const byKey = new Map<string, { key: string; sessionId: string | null; deviceId: string }>();
+    for (const row of items) {
+      const target = row.item.links.find(link => link.rel === 'conversation' && link.target.kind === 'session')?.target;
+      byKey.set(row.key, {
+        key: row.key,
+        sessionId: target?.kind === 'session' ? target.sessionId : null,
+        deviceId: row.host.deviceId,
+      });
+    }
+    return [...byKey.values()];
+  }, [items]);
+  const snapshotRef = useRef<ReadonlyMap<string, string>>(EMPTY_ACTIVITIES);
+  const snapshot = useCallback((): ReadonlyMap<string, string> => {
+    if (targets.length === 0) {
+      snapshotRef.current = EMPTY_ACTIVITIES;
+      return EMPTY_ACTIVITIES;
+    }
+    const previous = snapshotRef.current;
+    let changed = previous.size !== targets.length;
+    if (!changed) {
+      for (const entry of targets) {
+        if (!previous.has(entry.key) || previous.get(entry.key) !== readSessionActivityPhase(entry.sessionId, entry.deviceId)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return previous;
+    const next = new Map<string, string>();
+    for (const entry of targets) {
+      next.set(entry.key, readSessionActivityPhase(entry.sessionId, entry.deviceId));
+    }
+    snapshotRef.current = next;
+    return next;
+  }, [targets]);
+  const hasSessionTarget = targets.some(entry => entry.sessionId !== null);
+  const subscribe = hasSessionTarget ? remoteSessionStore.subscribeHomeStatus : NOOP_SUBSCRIBE;
+  return useSyncExternalStore(subscribe, snapshot);
 }
 
 export function teammateAttention(row: HostedRemoteCollectionItem, online: boolean,
@@ -29,9 +70,8 @@ export function useTeammateStatus(input: Parameters<typeof resolveTeammateStatus
   sessionId?: string | null; deviceId?: string;
 }): TeammateStatus {
   const { sessionId, deviceId } = input;
-  const snapshot = useCallback(() => !sessionId ? ''
-    : remoteSessionStore.getPendingInteractions(sessionId, deviceId).length ? 'needs-interaction'
-      : remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase ?? '', [sessionId, deviceId]);
-  const phase = useSyncExternalStore(remoteSessionStore.subscribe, snapshot);
+  const snapshot = useCallback(() => readSessionActivityPhase(sessionId ?? null, deviceId), [sessionId, deviceId]);
+  const subscribe = sessionId ? remoteSessionStore.subscribeHomeStatus : NOOP_SUBSCRIBE;
+  const phase = useSyncExternalStore(subscribe, snapshot);
   return resolveTeammateStatus({ ...input, activities: [...(input.activities ?? []), ...(phase ? [{ phase }] : [])] });
 }

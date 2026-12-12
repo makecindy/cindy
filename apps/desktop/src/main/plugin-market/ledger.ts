@@ -39,6 +39,9 @@ export interface PluginMarketInstallationRecord {
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
   defaultInstall?: boolean;
+  byokManaged?: true;
+  byokBindingId?: string;
+  byokBindingProviderIds?: string[];
   organizationAdopted?: true;
   installed: boolean;
   updatedAt: string;
@@ -79,6 +82,27 @@ function withoutRemoteOperationBinding(record: PluginMarketInstallationRecord): 
 
 function sameInstallationRecord(current: PluginMarketInstallationRecord, expected: PluginMarketInstallationRecord): boolean {
   return canonicalJson(withoutRemoteOperationBinding(current)) === canonicalJson(withoutRemoteOperationBinding(expected));
+}
+
+export interface MarketRouteChange {
+  previous: string | null;
+  next: PluginMarketInstallationRecord | null;
+}
+
+export function validMarketRouteChange(value: unknown, id: string, sha: string): value is MarketRouteChange {
+  if (!value || typeof value !== 'object') return false;
+  const { previous, next } = value as MarketRouteChange;
+  const target = parsePluginInstallRelId(id);
+  if (!target || !(previous === null || (typeof previous === 'string' && /^[a-f0-9]{64}$/.test(previous)))) return false;
+  if (next === null) return previous !== null;
+  return validRecord(next) && next.installed && next.ghostId === target.ghostId &&
+    (next.namespace ?? null) === target.namespace && Boolean(next.rawManifestSha256) &&
+    (next.source === 'market' ? sha === next.sha256 :
+      ((next.source === 'git-market' || next.source === 'local-market') && next.sha256 === 'custom-unverified'));
+}
+
+export function marketRouteDigest(record: PluginMarketInstallationRecord): string {
+  return crypto.createHash('sha256').update(canonicalJson(record)).digest('hex');
 }
 
 let ledgerWriteRevision = 0;
@@ -256,6 +280,9 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'legacy-adopted' ||
       record.source === 'git-market' ||
       record.source === 'local-market') &&
+    (record.byokManaged === undefined || record.byokManaged === true) &&
+    (record.byokBindingProviderIds === undefined || (Array.isArray(record.byokBindingProviderIds) && record.byokBindingProviderIds.every(id => typeof id === 'string' && /^byok-[a-z0-9][a-z0-9-]{0,185}$/.test(id)))) &&
+    (record.byokBindingId === undefined || (typeof record.byokBindingId === 'string' && /^c[a-z0-9]{24}$/.test(record.byokBindingId))) &&
     (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
     (record.organizationAdopted === undefined || record.organizationAdopted === true) &&
     typeof record.installed === 'boolean' &&
@@ -666,6 +693,28 @@ export class PluginMarketLedger {
       if (publicationFailure) throw publicationFailure.error;
     }
     if (!published) throwIpcError('PRECONDITION_FAILED', 'The market uninstall did not commit');
+  }
+
+  settleReplacedRoute(relId: string, change: MarketRouteChange, revision: string, userId: string | null, check: () => void): void {
+    const target = parsePluginInstallRelId(relId);
+    if (!target) throw new Error('Invalid market installation target');
+    check();
+    using lock = acquireLedgerWriteLock(this.filePath());
+    check();
+    this.recoverPendingWrite();
+    this.installationForLocalUninstall(target);
+    const data = this.read();
+    const current = data.installations[pluginLedgerRecordKey(target)];
+    const next = change.next?.sourceIdBinding ? { ...change.next,
+      sourceIdBinding: { ...change.next.sourceIdBinding, approval: 'approved:' + revision } } : change.next;
+    if (next ? current && marketRouteDigest(current) === marketRouteDigest(next) : !current?.installed) return;
+    if ((current ? marketRouteDigest(current) : null) !== change.previous)
+      throwIpcError('PRECONDITION_FAILED', 'Market installation changed');
+    if (next) {
+      this.putRecord(data, next);
+      if (userId) removeDefaultInstallOptOut(data, userId, next.pluginId);
+      this.write(data);
+    } else if (current) this.publishRemoval(current, null);
   }
 
   markRemovedRecordIfUnchanged(record: PluginMarketInstallationRecord, userId: string | null): boolean {

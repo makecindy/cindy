@@ -2,7 +2,7 @@ import { createReadStream, promises as fsp, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath.js';
 
 import { migrationNativeContext } from '../../session-share/migrationNativeContext.js';
 import { writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
@@ -39,7 +39,7 @@ function piSessionRoots(homeDir = os.homedir()): string[] {
 }
 
 export function cindyPiAgentHome(): string {
-  return path.join(app.getPath('userData'), 'pi-agent-home');
+  return path.join(getUserDataDir(), 'pi-agent-home');
 }
 
 interface PiEntry {
@@ -193,7 +193,7 @@ function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: str
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
   const { file } = JSON.parse(session.locator) as PiLocator;
   const { newId, target } = importedPiFile(session.sourceSessionId, ctx);
-  await writeMigratedTranscript(createReadStream(file), target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() });
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent);
   return { sdkSessionId: target };
 }
 

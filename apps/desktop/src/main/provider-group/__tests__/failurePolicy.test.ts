@@ -69,6 +69,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
     ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
     ['billing depleted', { sdkError: 'billing_error' }, switchTo('usage-limit')],
+    ['confirmed Codex request budget', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }, switchTo('usage-limit')],
     ['xAI billing rejection', { errorStatus: 403, message: 'You have run out of credits or need a Grok subscription.' }, switchTo('usage-limit')],
     ['HTTP 429', { errorStatus: 429, message: 'rate limited' }, switchTo('usage-limit')],
     ['signed out (tag)', { sdkError: 'authentication_failed' }, switchTo('auth')],
@@ -284,6 +285,7 @@ describe('mixedPoolRecoveryDisposition', () => {
     ['upstream-overload', { reason: 'upstream-overload', message: 'Selected model is at capacity.' }],
     ['serverOverloaded', { codexErrorInfo: 'serverOverloaded', message: 'capacity' }],
     ['HTTP 529', { errorStatus: 529, message: 'Overloaded' }],
+    ['confirmed Codex request budget', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }],
   ] as const)('allows immediate mixed-pool failover for %s', (_label, signals) => {
     expect(mixedPoolRecoveryDisposition(signals, false, false)).toBe('retry');
     expect(mixedPoolRecoveryDisposition(signals, false, true)).toBe('retry');
@@ -293,6 +295,7 @@ describe('mixedPoolRecoveryDisposition', () => {
   });
 
   it('keeps non-overload, non-rejection failures out of mixed-pool immediate retry', () => {
+    expect(mixedPoolRecoveryDisposition({ message: 'This request exceeds the available budget.' }, false, true)).toBeNull();
     expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
     expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });

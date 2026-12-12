@@ -28,6 +28,10 @@ describe('applyTeammateTemplate', () => {
     expect(await read('CLAUDE.md')).toContain('<!-- project-memory -->');
     expect((await read('.cindy/memory/README.md')).length).toBeGreaterThan(0);
     await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('name: hand-off');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('delivery: "steer"');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('delivery: "queue"');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('list_session_queue');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('other_queued_messages');
     await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(false);
     await expect(read('AGENTS.md')).resolves.toBe(routed);
 

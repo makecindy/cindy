@@ -1,29 +1,81 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DirectRuntimeCommand, DirectRuntimeEvents } from '@cindy/device-link';
+import { AGENT_NET_RTC_LOCAL, DIRECT_LINK_LOCAL } from '../../../shared/directLink';
+type CaptureContents = {
+  mainFrame: object; dead: boolean; isDestroyed(): boolean;
+  send(name: string, command: DirectRuntimeCommand): void; postMessage(channel: string, message: null, ports: object[]): void;
+};
+type CaptureEvent = { trusted: boolean; sender?: CaptureContents; senderFrame?: object };
+type FinalReport = (message: { data: { sent: number; received: number } }) => void;
 const fake = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(), commands: [] as DirectRuntimeCommand[],
   starts: 0, closes: 0, failed: undefined as (() => void) | undefined,
   ready: undefined as Promise<void> | undefined,
+  sender: undefined as CaptureContents | undefined, scope: 'initial',
+  retiring: new Set<unknown>(), graceful: false, finalReport: undefined as FinalReport | undefined,
 }));
-vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => fake.handlers.set(name, fn) } }));
+const trustedEvent = () => ({ trusted: true, sender: fake.sender, senderFrame: fake.sender?.mainFrame });
+vi.mock('electron', () => ({
+  ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => fake.handlers.set(name, fn) },
+  MessageChannelMain: class {
+    port1 = { once: (_name: string, listener: FinalReport) => { fake.finalReport = listener; }, start() {}, close() {} };
+    port2 = { close() {} };
+  },
+}));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {} }) }));
+vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => fake.scope,
+  getActiveAppSession: () => ({ dataOwnerId: null }),
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: class {
   constructor(failed: () => void) { fake.failed = failed; }
-  contents = { isDestroyed: () => false, send: (name: string, c: DirectRuntimeCommand) => {
-    fake.commands.push(c);
-    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept') {
-      const eventChannel = name === 'agent-net-rtc:host:command' ? 'agent-net-rtc:host:event' : 'direct-link:host:event';
-      fake.handlers.get(eventChannel)!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
+  get contents() { return fake.sender; }
+  async start() {
+    fake.starts++;
+    const sender: CaptureContents = {
+      mainFrame: {},
+      dead: false,
+      isDestroyed: () => sender.dead || (fake.sender !== sender && !fake.retiring.has(sender)),
+      postMessage: vi.fn(),
+      send(name, command) {
+        fake.commands.push(command);
+        if (command.action === 'offer' || command.action === 'answer' || command.action === 'accept') {
+          const eventChannel = name === 'agent-net-rtc:host:command' ? 'agent-net-rtc:host:event' : DIRECT_LINK_LOCAL.EVENT;
+          fake.handlers.get(eventChannel)!(trustedEvent(), { type: 'reply', id: command.id, ok: true, value: 'fixture-sdp' });
+        }
+      },
+    };
+    fake.sender = sender;
+    await fake.ready;
+    if (!sender.isDestroyed()) fake.handlers.get(DIRECT_LINK_LOCAL.REGISTER)!(trustedEvent());
+  }
+  dispose(finish?: (sender: CaptureContents, destroy: () => void) => void) {
+    const sender = fake.sender;
+    fake.sender = undefined;
+    fake.closes++;
+    if (!sender) return;
+    if (!finish || !fake.graceful) {
+      sender.dead = true;
+      finish?.(sender, () => {});
+      return;
     }
-  } };
-  async start() { fake.starts++; await fake.ready; }
-  dispose() { fake.closes++; }
-  registered(event: { trusted: boolean }) { this.assertSender(event); }
-  assertSender(event: { trusted: boolean }) { if (!event.trusted) throw new Error('PERMISSION_DENIED'); }
+    fake.retiring.add(sender);
+    finish(sender, () => {
+      fake.retiring.delete(sender);
+      sender.dead = true;
+    });
+  }
+  registered(event: CaptureEvent) { this.assertSender(event); }
+  assertSender(event: CaptureEvent) { if (!event.trusted || event.sender !== fake.sender) throw new Error('PERMISSION_DENIED'); }
+  retiringSender(event: CaptureEvent) {
+    const sender = event.sender;
+    return event.trusted && !!sender && fake.retiring.has(sender) && !sender.isDestroyed() && event.senderFrame === sender.mainFrame;
+  }
 } }));
 import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
-afterEach(() => { desktopDirectRuntime.suspend?.(); fake.commands = []; fake.ready = undefined; vi.useRealTimers(); });
+afterEach(() => { desktopDirectRuntime.suspend?.(); fake.graceful = false; fake.finalReport = undefined; fake.retiring.clear(); fake.commands = []; fake.ready = undefined; fake.scope = 'initial'; vi.useRealTimers(); });
 const events = (): DirectRuntimeEvents => ({ open: vi.fn(), closed: vi.fn(), message: vi.fn(), drained: vi.fn() });
 
 it('starts one isolated process lazily and routes authorized native frames to their registered peer', async () => {
@@ -33,9 +85,9 @@ it('starts one isolated process lazily and routes authorized native frames to th
   expect(await a.offer()).toBe('fixture-sdp'); expect(await b.offer()).toBe('fixture-sdp');
   expect(fake.starts).toBe(before + 1);
   const receive = fake.handlers.get('direct-link:host:event')!;
-  receive({ trusted: true }, { type: 'open', connection: 'one' });
-  receive({ trusted: true }, { type: 'message', connection: 'unknown', text: 'foreign' });
-  receive({ trusted: true }, { type: 'message', connection: 'one', text: 'authorized' });
+  receive(trustedEvent(), { type: 'open', connection: 'one' });
+  receive(trustedEvent(), { type: 'message', connection: 'unknown', text: 'foreign' });
+  receive(trustedEvent(), { type: 'message', connection: 'one', text: 'authorized' });
   expect(observer.open).toHaveBeenCalledOnce(); expect(observer.message).toHaveBeenCalledExactlyOnceWith('authorized');
   a.send('outbound'); expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'one', text: 'outbound' });
 });
@@ -44,6 +96,55 @@ it('rejects foreign senders before processing any bridge event', async () => {
   const observer = events(), session = desktopDirectRuntime.create('one', observer);
   await session.offer();
   expect(() => fake.handlers.get('direct-link:host:event')!({ trusted: false }, { type: 'open', connection: 'one' })).toThrow('PERMISSION_DENIED');
+  expect(observer.open).not.toHaveBeenCalled();
+});
+
+it.each(['final report', 'report timeout'])(
+  'quietly drops late traffic and bridge events from the closing transport process until its %s, while still rejecting anyone else',
+  async (ending) => {
+    fake.graceful = true;
+    const observer = events(), session = desktopDirectRuntime.create('one', observer);
+    await session.offer();
+    const old = fake.sender!;
+    const late = { trusted: true, sender: old, senderFrame: old.mainFrame };
+    vi.useFakeTimers();
+    desktopDirectRuntime.suspend?.();
+    expect(old.postMessage).toHaveBeenCalledWith(DIRECT_LINK_LOCAL.FINISH_TRAFFIC, null, [expect.anything()]);
+    expect(old.isDestroyed()).toBe(false);
+    const calls: [string, unknown[]][] = [
+      [DIRECT_LINK_LOCAL.TRAFFIC, [64, 64]],
+      [AGENT_NET_RTC_LOCAL.TRAFFIC, [64, 64]],
+      [DIRECT_LINK_LOCAL.EVENT, [{ type: 'open', connection: 'one' }]],
+      [AGENT_NET_RTC_LOCAL.EVENT, [{ type: 'open', connection: 'one' }]],
+    ];
+    const strangers = [{ trusted: false, sender: old, senderFrame: old.mainFrame }, { trusted: true, sender: old, senderFrame: {} }];
+    for (const [channel, args] of calls) {
+      expect(fake.handlers.get(channel)!(late, ...args)).toBeUndefined();
+      for (const stranger of strangers)
+        expect(() => fake.handlers.get(channel)!(stranger, ...args)).toThrow('PERMISSION_DENIED');
+    }
+    expect(observer.open).not.toHaveBeenCalled();
+    if (ending === 'final report') {
+      fake.finalReport!({ data: { sent: 64, received: 64 } });
+    } else {
+      vi.advanceTimersByTime(999);
+      expect(old.isDestroyed()).toBe(false);
+      expect(fake.handlers.get(DIRECT_LINK_LOCAL.TRAFFIC)!(late, 64, 64)).toBeUndefined();
+      vi.advanceTimersByTime(1);
+    }
+    expect(old.isDestroyed()).toBe(true);
+    expect(fake.retiring.has(old)).toBe(false);
+    for (const [channel, args] of calls)
+      expect(() => fake.handlers.get(channel)!(late, ...args)).toThrow('PERMISSION_DENIED');
+  },
+);
+
+it('rejects bridge events from a capture window registered to a previous account scope', async () => {
+  const observer = events(), session = desktopDirectRuntime.create('one', observer);
+  await session.offer();
+  const receive = fake.handlers.get(DIRECT_LINK_LOCAL.EVENT)!;
+  fake.scope = 'changed';
+  expect(() => receive(trustedEvent(), { type: 'open', connection: 'one' })).toThrow('TRANSPORT_OWNER_CHANGED');
   expect(observer.open).not.toHaveBeenCalled();
 });
 
@@ -141,9 +242,9 @@ it('routes Agent-Net WebRTC datagrams on the shared isolated capture process and
   expect(() => receive({ trusted: false }, { type: 'open', connection: 'rtc-1' })).toThrow('PERMISSION_DENIED');
   expect(open).not.toHaveBeenCalled();
 
-  receive({ trusted: true }, { type: 'open', connection: 'rtc-1' });
+  receive(trustedEvent(), { type: 'open', connection: 'rtc-1' });
   expect(open).toHaveBeenCalledOnce();
-  receive({ trusted: true }, { type: 'datagram', connection: 'rtc-1', frame: Uint8Array.of(0, 7, 8) });
+  receive(trustedEvent(), { type: 'datagram', connection: 'rtc-1', frame: Uint8Array.of(0, 7, 8) });
   expect(datagram).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(0, 7, 8));
   expect(session.send(Uint8Array.of(0, 9, 10))).toBe(true);
   expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'rtc-1' });

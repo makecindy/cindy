@@ -7,7 +7,8 @@ import { useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { providerSharePickerState, readProviderMetadataContinuity } from '@cindy/device-link';
+import { isSharedTaskPeer, providerSharePickerState, readProviderMetadataContinuity } from '@cindy/device-link';
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import {
   connectedProvidersForAgent,
   type AgentKind as ProviderAgentKind,
@@ -65,6 +66,12 @@ function firstRejectedErrorKey(
     if (key) return key;
   }
   return null;
+}
+
+function isTemporaryShareProbeFailure(result: PromiseSettledResult<unknown>): boolean {
+  if (result.status !== 'rejected') return false;
+  const code = extractIpcError(result.reason)?.code;
+  return code !== 'DEVICE_LINK_BUSY' && isTransientRemoteError(code ?? result.reason);
 }
 
 interface DialogCopy {
@@ -183,10 +190,18 @@ interface GateResult {
   proceed: boolean;
 }
 
+interface VendorAuthGateOptions {
+  purpose?: GatePurpose;
+  deviceId?: string;
+  existingSessionRoute?: boolean;
+  remoteHostId?: string | null;
+  allowRemoteRestartWait?: boolean;
+}
+
 interface UseVendorAuthGateReturn {
   checkAndConfirm: (
     vendor: AgentKind,
-    options?: { purpose?: GatePurpose; deviceId?: string; existingSessionRoute?: boolean; remoteHostId?: string | null },
+    options?: VendorAuthGateOptions,
   ) => Promise<GateResult>;
 }
 
@@ -202,7 +217,7 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
   const checkAndConfirm = useCallback(
     async (
       vendor: AgentKind,
-      options?: { purpose?: GatePurpose; deviceId?: string; existingSessionRoute?: boolean; remoteHostId?: string | null },
+      options?: VendorAuthGateOptions,
     ): Promise<GateResult> => {
       if (options?.purpose === 'voice-input') {
         const cached = window.electronAPI.voiceInput.getReadinessCached();
@@ -232,7 +247,8 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         const directShare = selectedShare && !catalogRoute
           ? getReceivedProviderShare(selectedShareId)
           : null;
-        const shareLocallyOffline = directShare !== null && providerSharePickerState(directShare) === 'offline';
+        const localShareState = directShare === null ? null : providerSharePickerState(directShare);
+        const shareLocallyOffline = localShareState === 'offline';
         const providerAgent: ProviderAgentKind =
           vendor === 'codex' ? 'codex' : vendor === 'pi' ? 'pi' : 'claude-code';
         const includeSuspended = options?.existingSessionRoute === true;
@@ -316,6 +332,32 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
               ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
               : null)
           : null;
+
+        const temporaryStatusFailure = isTemporaryShareProbeFailure(statusRes);
+        const temporaryProviderFailure = isTemporaryShareProbeFailure(providersRes);
+        if (
+          selectedShare &&
+          localShareState !== 'paused' &&
+          !shareDefinitiveKey &&
+          (statusStale || providersStale || temporaryStatusFailure || temporaryProviderFailure) &&
+          (statusRes.status === 'fulfilled' || statusUnsupported || temporaryStatusFailure) &&
+          (statusStale || status?.binaryReady !== false) &&
+          (providerProbe.sourceReady === true ||
+            ((temporaryProviderFailure || providersStale) &&
+              initialProvidersRes.status === 'fulfilled' &&
+              sourceReadyFromProviderList(initialProvidersRes.value, providerAgent, { includeSuspended }) === true))
+        ) {
+          return { proceed: true };
+        }
+
+        if (options?.allowRemoteRestartWait && vendor === 'codex' && !catalogRoute &&
+          !selectedShare && !isSharedTaskPeer(deviceId) &&
+          providersRes.status === 'rejected' &&
+          extractIpcError(providersRes.reason)?.code === 'DEVICE_LINK_DEVICE_OFFLINE' &&
+          (statusErrorCode === 'DEVICE_LINK_DEVICE_OFFLINE' ||
+            (status?.binaryReady === true && status.authReady === true && !statusStale))) {
+          return { proceed: true };
+        }
 
         if (
           shareDefinitiveKey ||

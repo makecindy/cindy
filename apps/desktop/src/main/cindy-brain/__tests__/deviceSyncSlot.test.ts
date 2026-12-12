@@ -554,6 +554,42 @@ it('only a confirmed schedule-enabled sync plugin can request its own account ro
   expect(handle).toHaveBeenCalledTimes(1);
 });
 
+it.each(['script', 'node'])('allows a resident %s sync plugin to read, switch and clear its host', async (runtime) => {
+  const handle = vi.fn(async () => ({ ok: true, selected: true, isPrimary: false, deviceId: 'b', deviceName: 'b', revision: 2 }));
+  const { a } = pair(handle);
+  if (runtime === 'script') a.g.manifest.launch = 'resident';
+  else a.g.manifest.node = { entry: 'node.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' };
+  expect(await a.svc.handle('example-sync', { op: 'automationHost' })).toMatchObject({ ok: true });
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId: 'b' }))
+    .toMatchObject({ ok: true, deviceId: 'b' });
+  expect(handle).toHaveBeenLastCalledWith(
+    a.g,
+    'public/example-sync',
+    { revision: 1, useThisDevice: false, targetDeviceId: 'b', targetDeviceName: 'b' },
+    expect.any(Function),
+  );
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 2, useThisDevice: false, clearAnyDevice: true }))
+    .toMatchObject({ ok: true });
+  expect(handle).toHaveBeenLastCalledWith(
+    a.g,
+    'public/example-sync',
+    { revision: 2, useThisDevice: false, clearAnyDevice: true },
+    expect.any(Function),
+  );
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: true, targetDeviceId: 'b' }))
+    .toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId: 'b', clearAnyDevice: true }))
+    .toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId: '工作电脑 😀' }))
+    .toMatchObject({ ok: true });
+  expect(handle).toHaveBeenLastCalledWith(a.g, 'public/example-sync',
+    { revision: 1, useThisDevice: false, targetDeviceId: '工作电脑 😀', targetDeviceName: null }, expect.any(Function));
+  for (const targetDeviceId of ['', 'a\0b', '\uD800', 'a'.repeat(129)]) {
+    expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId }))
+      .toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  }
+});
+
 it('keeps automationHost polling isolated from bidirectional sync data traffic', async () => {
   let resolveHost!: (value: unknown) => void;
   const hostReq = vi.fn(() => new Promise(resolve => { resolveHost = resolve; }));

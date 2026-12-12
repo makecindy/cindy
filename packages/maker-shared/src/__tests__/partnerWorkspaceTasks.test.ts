@@ -175,4 +175,24 @@ describe('partnerWorkspaceTasks', () => {
     expect(partnerSessionIdentityKey({ id: 's1', deviceLinkDeviceId: 'mac-a' })).toBe('mac-a:s1');
     expect(partnerSessionIdentityKey({ id: 's1' })).toBe(':s1');
   });
+
+  it('orders sidebarTasks by priority (awaiting/error, running, unread done, then idle recency)', () => {
+    const summary = classifyPartnerTaskList(
+      [
+        { session: makeSession({ id: 'idle-newest' }), signals: makeSignals(), activityAtMs: NOW },
+        { session: makeSession({ id: 'unread-old' }), signals: makeSignals({ hasUnreadCompletion: true }), activityAtMs: NOW - 5000 },
+        { session: makeSession({ id: 'running-old' }), signals: makeSignals({ isRunning: true }), activityAtMs: NOW - 8000 },
+        { session: makeSession({ id: 'error-oldest' }), signals: makeSignals({ hasError: true }), activityAtMs: NOW - 10000 },
+        { session: makeSession({ id: 'awaiting-newer' }), signals: makeSignals({ hasPendingInteraction: true }), activityAtMs: NOW - 9000 },
+      ],
+      NOW,
+    );
+    expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([
+      'awaiting-newer',
+      'error-oldest',
+      'running-old',
+      'unread-old',
+      'idle-newest',
+    ]);
+  });
 });

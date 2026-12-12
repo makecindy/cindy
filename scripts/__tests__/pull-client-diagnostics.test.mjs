@@ -607,7 +607,7 @@ test('--json report exposes a stable top-level shape', async () => {
   assert.deepEqual(Object.keys(report.clusters[0]), [
     'rank', 'signature', 'platform', 'level', 'category', 'code', 'normalizedMessage', 'count', 'records', 'firstSeen', 'lastSeen',
     'topics', 'regions', 'appVersions', 'buildVersions', 'accountIds', 'deviceIds', 'peerIds', 'uploadCodes',
-    'affectedAccounts', 'affectedDevices', 'sampleRoute', 'sampleMessage', 'sampleStack',
+    'affectedAccounts', 'affectedDevices', 'affectedSessions', 'sampleRoute', 'sampleMessage', 'sampleStack',
   ]);
   assert.equal(report.clusters[0].signature, 'desktop|error|agent|E_TIMEOUT|request <uuid> timed out after <dur>');
   assert.deepEqual(report.clusters[0].buildVersions, ['1.2.3+45']);
@@ -843,4 +843,134 @@ test('normalizeRecord unwraps SLS cindy-diag-event msg payloads and top-level re
   assert.equal(nestedMetaOnly.code, 'UPLOAD_TIMEOUT');
   assert.equal(nestedMetaOnly.repeatCount, 6);
   assert.equal(nestedMetaOnly.tsMs, Date.UTC(2026, 11, 9, 10, 30, 0));
+});
+
+test('clusterDiagnosticEvents splits sync-error by meta channel/action/phase and counts affectedSessions', async () => {
+  const events = [
+    normalizeRecord({
+      __topic__: DIAG_EVENT_TOPIC,
+      __time__: '1796923492',
+      '__tag__:platform': 'desktop-linux',
+      '__tag__:appVersion': '0.1.173',
+      '__tag__:userId': 'u-1',
+      '__tag__:deviceId': 'd-1',
+      '__tag__:clientSessionId': 'sess-d1',
+      level: 'warn',
+      category: 'sync-error',
+      code: 'SYNC_NOT_CONNECTED',
+      msg: JSON.stringify({
+        ts: 1796923492000,
+        level: 'warn',
+        category: 'sync-error',
+        code: 'SYNC_NOT_CONNECTED',
+        message: 'device link operation failed',
+        meta: { service: 'device-link', action: 'open-link', channel: 'open-link' },
+      }),
+    }),
+    normalizeRecord({
+      __topic__: DIAG_EVENT_TOPIC,
+      __time__: '1796923495',
+      '__tag__:platform': 'desktop-darwin',
+      '__tag__:appVersion': '0.1.173',
+      '__tag__:userId': 'u-2',
+      '__tag__:deviceId': 'd-2',
+      '__tag__:clientSessionId': 'sess-d2',
+      level: 'warn',
+      category: 'sync-error',
+      code: 'SYNC_NOT_CONNECTED',
+      msg: JSON.stringify({
+        ts: 1796923495000,
+        level: 'warn',
+        category: 'sync-error',
+        code: 'SYNC_NOT_CONNECTED',
+        message: 'device link operation failed',
+        meta: { service: 'device-link', action: 'invoke', channel: 'maker:provider:list' },
+      }),
+    }),
+    normalizeRecord({
+      __topic__: DIAG_EVENT_TOPIC,
+      __time__: '1796934106',
+      '__tag__:platform': 'android',
+      '__tag__:appVersion': '0.1.66',
+      '__tag__:clientSessionId': 'mob-sess-1',
+      level: 'warn',
+      category: 'sync-error',
+      code: 'SYNC_FAILED',
+      msg: JSON.stringify({
+        ts: 1796934106000,
+        level: 'warn',
+        category: 'sync-error',
+        code: 'SYNC_FAILED',
+        message: 'sync phase failed',
+        meta: { source: 'recovery', phase: 'pending' },
+      }),
+    }),
+    normalizeRecord({
+      __topic__: DIAG_EVENT_TOPIC,
+      __time__: '1796934200',
+      '__tag__:platform': 'android',
+      '__tag__:appVersion': '0.1.66',
+      '__tag__:clientSessionId': 'mob-sess-2',
+      level: 'warn',
+      category: 'sync-error',
+      code: 'SYNC_FAILED',
+      msg: JSON.stringify({
+        ts: 1796934200000,
+        level: 'warn',
+        category: 'sync-error',
+        code: 'SYNC_FAILED',
+        message: 'sync phase failed',
+        meta: { source: 'recovery', phase: 'pending' },
+      }),
+    }),
+    normalizeRecord({
+      __topic__: DIAG_EVENT_TOPIC,
+      __time__: '1796934300',
+      '__tag__:platform': 'android',
+      '__tag__:appVersion': '0.1.66',
+      '__tag__:clientSessionId': 'mob-sess-3',
+      level: 'warn',
+      category: 'sync-error',
+      code: 'SYNC_FAILED',
+      msg: JSON.stringify({
+        ts: 1796934300000,
+        level: 'warn',
+        category: 'sync-error',
+        code: 'SYNC_FAILED',
+        message: 'sync phase failed',
+        meta: { source: 'recovery', phase: 'subscription' },
+      }),
+    }),
+  ];
+
+  const { clusters } = clusterDiagnosticEvents(events);
+  assert.equal(clusters.length, 4);
+
+  const pending = clusters.find((c) => c.normalizedMessage === '[pending] sync phase failed');
+  assert.ok(pending);
+  assert.equal(pending.count, 2);
+  assert.equal(pending.affectedAccounts, 0);
+  assert.equal(pending.affectedDevices, 0);
+  assert.equal(pending.affectedSessions, 2);
+
+  assert.ok(clusters.some((c) => c.normalizedMessage === '[subscription] sync phase failed' && c.affectedSessions === 1));
+  assert.ok(clusters.some((c) => c.normalizedMessage === '[open-link] device link operation failed' && c.affectedDevices === 1 && c.affectedSessions === 1));
+  assert.ok(clusters.some((c) => c.normalizedMessage === '[maker:provider:list] device link operation failed' && c.affectedDevices === 1 && c.affectedSessions === 1));
+
+  const dir = makeTempDir();
+  const file = writeFile(dir, 'mob.ndjson', `${JSON.stringify({
+    __topic__: DIAG_EVENT_TOPIC,
+    __time__: '1796934106',
+    '__tag__:platform': 'android',
+    '__tag__:appVersion': '0.1.66',
+    '__tag__:clientSessionId': 'mob-sess-1',
+    level: 'warn',
+    category: 'runtime-error',
+    code: 'JS_STALL_SEVERE',
+    msg: JSON.stringify({ level: 'warn', category: 'runtime-error', code: 'JS_STALL_SEVERE', message: 'js thread stalled', meta: { durationMs: 8000 } }),
+  })}\n`);
+  const out = sink();
+  const err = sink();
+  assert.equal(await runCli(['--file', file], { env: {}, now: () => NOW, homedir: dir, platform: 'linux', exists: async () => false, stdout: out, stderr: err }), 0, err.text);
+  assert.match(out.text, /账号 0 设备 0 会话 1/);
 });

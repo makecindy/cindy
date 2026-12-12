@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../../shared/sessionSource.js';
 
 import type { DbClient } from '../client/DbClient.js';
+import type { DbTransport } from '../client/DbTransport.js';
+import { createDrizzleProxy } from '../client/drizzleProxy.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../client/current.js';
 import * as schema from '../schema.js';
 import { listErrorTailPendingRows } from '../sessionActiveTurn.js';
@@ -313,6 +315,29 @@ describe('sessionActiveTurn', () => {
     const endedAt = await ackSessionTurnEndedDurable('s-durable-ack');
     const row = await readMarks(client, 's-durable-ack');
     expect(row?.last_turn_ended_at).toBe(endedAt);
+    expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
+  });
+
+  it('markSessionTurnEndedDurable confirms the write through the worker-backed drizzle proxy', async () => {
+    const { markSessionTurnStarted, markSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const transport: Pick<DbTransport, 'send'> = {
+      async send<R>(op: string, args: unknown): Promise<R> {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        const statement = rawDb!.prepare(sql);
+        if (op === 'run') return statement.run(...params) as R;
+        if (op === 'rawAll') return statement.raw().all(...params) as R;
+        if (op === 'rawGet') return statement.raw().get(...params) as R;
+        throw new Error(`unexpected op ${op}`);
+      },
+    };
+    client.drizzle = createDrizzleProxy(transport) as DbClient['drizzle'];
+    await seedSession(client, 's-proxy-durable');
+    markSessionTurnStarted('s-proxy-durable');
+
+    await expect(markSessionTurnEndedDurable('s-proxy-durable', Date.now(), () => undefined)).resolves.toBe(true);
+    const row = await readMarks(client, 's-proxy-durable');
+    expect(row?.last_turn_ended_at).not.toBeNull();
     expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
   });
 
@@ -1627,17 +1652,18 @@ describe('sessionActiveTurn', () => {
 
   it('listErrorTailPendingRows looks up message rowids instead of scanning global candidates', async () => {
     const client = createTestDbClient();
+    const now = Date.now();
     await seedSession(client, 's-plan');
     await client.exec(
       'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      ['m-plan', 'c-plan', 's-plan', 'error', '{}', 1],
+      ['m-plan', 'c-plan', 's-plan', 'error', '{}', now],
     );
     const prepare = vi.spyOn(rawDb!, 'prepare');
-    expect(await listErrorTailPendingRows()).toEqual([{ sessionId: 's-plan', clientId: 'c-plan' }]);
+    expect(await listErrorTailPendingRows(now)).toEqual([{ sessionId: 's-plan', clientId: 'c-plan' }]);
     const executedSql = prepare.mock.calls.at(-1)![0];
     prepare.mockRestore();
     const plan = await client.query<{ detail: string }>('EXPLAIN QUERY PLAN ' + executedSql, [
-      'active', ...DESKTOP_TASK_LIST_SESSION_SOURCES, 'error',
+      'active', ...DESKTOP_TASK_LIST_SESSION_SOURCES, 'error', now - 4 * 60 * 60 * 1_000,
     ]);
     expect(plan.some(({ detail }) =>
       /SEARCH messages USING INTEGER PRIMARY KEY \(rowid=\?\)/.test(detail),
@@ -1646,6 +1672,52 @@ describe('sessionActiveTurn', () => {
       /SEARCH tail USING INDEX idx_messages_session_created \(session_id=\? AND created_at>\?\)/.test(detail),
     )).toBe(true);
     expect(plan.some(({ detail }) => /SCAN (messages|tail)(\s|$)/.test(detail))).toBe(false);
+  });
+
+  it('expires persisted ordinary and Make error tails once they reach the 4-hour TTL', async () => {
+    const { listErrorTailPendingSessionIds } = await import('../sessionActiveTurn.js');
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    feature.enabled = true;
+    const client = createTestDbClient();
+    const now = Date.now();
+    const insert = (sessionId: string, id: string, role: string, content: string, createdAt: number, agentMeta: string | null = null) =>
+      client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, `c-${id}`, sessionId, role, content, agentMeta, createdAt],
+      );
+
+    await seedSession(client, 's-fresh');
+    await insert('s-fresh', 'm-fresh', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS + 1);
+
+    await seedSession(client, 's-at-boundary');
+    await insert('s-at-boundary', 'm-boundary', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS);
+
+    await seedSession(client, 's-expired');
+    await insert('s-expired', 'm-expired', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
+
+    await seedSession(client, 's-fresh-old-tail');
+    await insert('s-fresh-old-tail', 'm-fresh-old-tail', 'error',
+      JSON.stringify({ message: 'boom', occurredAtMs: now - SESSION_ERROR_ATTENTION_TTL_MS + 1 }),
+      now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
+
+    const freshMakeMeta = JSON.stringify({
+      cindyMakeCompletion: { reportedAt: now - SESSION_ERROR_ATTENTION_TTL_MS + 1, lastAction: 'build', personal: { status: 'failed', error: 'buildFailed' } },
+    });
+    const expiredMakeMeta = JSON.stringify({
+      cindyMakeCompletion: { reportedAt: now - SESSION_ERROR_ATTENTION_TTL_MS, lastAction: 'build', personal: { status: 'failed', error: 'buildFailed' } },
+    });
+    await seedSession(client, 'make-fresh', { source: 'cindy-make' });
+    await insert('make-fresh', 'mm-fresh', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS + 1, freshMakeMeta);
+
+    await seedSession(client, 'make-updated-in-place', { source: 'cindy-make' });
+    await insert('make-updated-in-place', 'mm-updated', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000, freshMakeMeta);
+
+    await seedSession(client, 'make-expired', { source: 'cindy-make' });
+    await insert('make-expired', 'mm-expired', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS, expiredMakeMeta);
+
+    expect((await listErrorTailPendingRows(now)).map((r) => r.sessionId).sort()).toEqual(['s-fresh', 's-fresh-old-tail']);
+    expect((await listErrorTailPendingSessionIds(now)).sort()).toEqual(['make-fresh', 'make-updated-in-place', 's-fresh', 's-fresh-old-tail']);
+    expect(await listErrorTailPendingSessionIds(now + 1)).toEqual([]);
   });
 
   it('ackSessionTurnEndedIfUnchanged skips the write when a new turn already started', async () => {
@@ -1693,5 +1765,29 @@ describe('sessionActiveTurn', () => {
       ['tail-1', 'tail-1', 's-error-tail', 'error', '{"message":"boom"}', bootAt],
     );
     expect(await listErrorTailPendingSessionIds()).toEqual(['s-error-tail']);
+  });
+
+  it('markSessionTurnEndedIfStarted leaves never-started sessions unstamped while still closing started turns', async () => {
+    const {
+      markSessionTurnStarted,
+      markSessionTurnEndedIfStarted,
+      drainSessionActiveTurnWrites,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-never-started');
+    markSessionTurnEndedIfStarted('s-never-started');
+    await drainSessionActiveTurnWrites('s-never-started');
+    expect(await readMarks(client, 's-never-started')).toEqual({
+      active_turn_started_at: null,
+      last_turn_ended_at: null,
+    });
+
+    await seedSession(client, 's-started-close');
+    markSessionTurnStarted('s-started-close');
+    markSessionTurnEndedIfStarted('s-started-close');
+    await drainSessionActiveTurnWrites('s-started-close');
+    const startedRow = await readMarks(client, 's-started-close');
+    expect(startedRow?.active_turn_started_at).toBeTypeOf('number');
+    expect(startedRow?.last_turn_ended_at).toBeGreaterThanOrEqual(startedRow!.active_turn_started_at!);
   });
 });

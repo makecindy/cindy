@@ -474,6 +474,27 @@ async function disconnectFixture(t: TestContext, expiresAt?: number) {
   return { host, refreshAccepted, releaseRefresh, disconnectStarted, events, record: () => raw };
 }
 
+test('task archive PR lookup keeps an expired grant untouched and sends no refresh', deadline, async t => {
+  let reads = 0, writes = 0, requests = 0;
+  const raw = JSON.stringify(fixtureGrant(1));
+  const { github } = await fixture(t, {
+    upstream(_req, res) { requests++; res.writeHead(503).end(); },
+    github: { credentials: async () => ({
+      read(key) {
+        if (!key.includes('github-app')) return null;
+        reads++;
+        return raw;
+      },
+      write: () => { writes++; }, remove: () => { writes++; },
+    }), outbound: emptyInstallations },
+  });
+  const ctx = { owner: ownerA, caller: 'local' as const, signal: new AbortController().signal };
+  const result = await github.pulls.statuses(ctx, [{ provider:'github',owner:'org',repo:'repo',prNumber:1 }], undefined, false);
+  assert.equal(result[0]?.ok, false);
+  assert.ok(reads > 0);
+  assert.deepEqual([writes, requests], [0, 0]);
+});
+
 test('disconnect sends no DELETE when refresh holds the credential lock and succeeds on retry', deadline, async t => {
   const { host, refreshAccepted, releaseRefresh, events, record } = await disconnectFixture(t, 1);
   const refresh = host.invoke(appAccess);

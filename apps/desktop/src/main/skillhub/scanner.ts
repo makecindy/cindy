@@ -469,7 +469,8 @@ export async function writeSkillFile(params: { filePath: string; content: string
 export async function renameLocalSkill(params: {
   absolutePath: string;
   newName: string;
-}, canMutate: () => boolean = () => true, assertSource?: () => void): Promise<{ success: true; newAbsolutePath: string } | { success: false; error: string }> {
+}, canMutate: () => boolean = () => true, assertSource?: () => void,
+  onDirectoryMoved?: (destination: string) => void): Promise<{ success: true; newAbsolutePath: string } | { success: false; error: string }> {
   const { absolutePath, newName } = params;
 
   if (!absolutePath || !path.isAbsolute(absolutePath)) {
@@ -564,6 +565,7 @@ export async function renameLocalSkill(params: {
       renameSyncWithRetry(absolutePath, newAbsolutePath, true);
       renamed = true;
       temporary = path.join(newAbsolutePath, path.basename(temporary));
+      onDirectoryMoved?.(newAbsolutePath);
       checkScope();
       renameSyncWithRetry(newSkillMd, backupPath, true);
       backedUp = true;

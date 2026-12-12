@@ -30,8 +30,10 @@ import {
   getSelfDeviceId,
   remoteInvoke,
   getDeviceLinkStatus,
+  getDeviceLinkPeerLinks,
   getUnresponsiveDeviceIds,
 } from '../device-link/index.js';
+import { peerLinkIsDirect } from './linkPath.js';
 import { loadDesktopVideoIceConfig } from '../remote-desktop/iceConfig.js';
 import {
   assertTrustedAppRendererEvent,
@@ -558,6 +560,16 @@ export class RemoteDesktopViewerWindows {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
       return result;
+    });
+    ipcMain.handle(REMOTE_VIEWER.LINK, (event, generation) => {
+      const entry = this.entry(event);
+      let peerDeviceId: string;
+      try {
+        peerDeviceId = entry.connection.peer(generation);
+      } catch {
+        return false;
+      }
+      return peerLinkIsDirect(getDeviceLinkPeerLinks(), peerDeviceId);
     });
     ipcMain.handle(REMOTE_VIEWER.RESIZE, (event, generation, width, height) => {
       const entry = this.entry(event);

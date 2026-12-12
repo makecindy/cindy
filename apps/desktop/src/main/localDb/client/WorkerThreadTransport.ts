@@ -1,3 +1,6 @@
+import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
+import { memberWriter, assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
+import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
@@ -27,6 +30,8 @@ import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL, ORCA_WORKER_
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { readSqliteMemoryLimits } from '../worker/memoryLimits.js';
+import { trackMemoryWorker } from '../../process-monitor/worker-memory.js';
 import { compactToolCardResultWithProjection } from '../../../shared/toolResultPersistCap.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn.js';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
@@ -36,7 +41,9 @@ import {
   DB_TRANSPORT_NOT_SENT,
   DB_TRANSPORT_OUTCOME_UNKNOWN,
   DB_RPC_CANCELLED,
+  admitWorkerTransaction,
   startDbRequest,
+  type CorruptionEvent,
   type DbTransport,
   type DbTransportTerminationInfo,
   type LogEvent,
@@ -49,6 +56,13 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const readSqliteMemoryLimits = ${readSqliteMemoryLimits.toString()};
+const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
+const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
+const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
+const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
+const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
+const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
 const runGoalEditTransaction = ${runGoalEditTransaction.toString()};
 const commitGoalEdit = ${commitGoalEdit.toString()};
 const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
@@ -57,6 +71,9 @@ const readReviewRunOwner = ${readReviewRunOwner.toString()};
 const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
 const planMessageDelete = ${planMessageDelete.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
+const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
+const memberFenceVersion = ${memberFenceVersion.toString()};
+const assertMemberFence = ${assertMemberFence.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
@@ -163,7 +180,8 @@ function applyPragmas(nextDb) {
   nextDb.pragma('journal_mode = WAL');
   nextDb.pragma('foreign_keys = ON');
   nextDb.pragma('synchronous = NORMAL');
-  nextDb.pragma('temp_store = MEMORY');
+  nextDb.pragma('temp_store = FILE');
+  nextDb.pragma('journal_size_limit = 67108864');
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
@@ -392,9 +410,6 @@ function createDatabase(opts) {
   const dbOpts = opts && opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {};
   const nextDb = new Database(dbPath, dbOpts);
   try {
-    // 顺序硬约束（#3841）：temp_store = MEMORY 会立即删除连接上所有已存在的
-    // TEMP 对象（SQLite 文档化语义），pragma 必须先于 TEMP 触发器挂载执行。
-    // 注意：本函数整体位于 WORKER_CODE 模板串内，注释里不能出现反引号。
     applyPragmas(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
@@ -426,6 +441,7 @@ function createDatabase(opts) {
   postLog('info', 'db-worker', {
     event: 'dbWorker.init.ok',
     runtimeMode: 'inline',
+    ...readSqliteMemoryLimits(nextDb),
     userId: opts && opts.userId,
     dbPath,
   });
@@ -508,11 +524,11 @@ function readLocalWorktreeReferences() {
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1000, 5000, 30000, 5 * 60000, 30 * 60000];
 
-function dispatchTx(readyDb, payload) {
-  return batchAutoReviewProjection(readyDb, expectString(asRecord(payload, 'tx args').name, 'name'), () => dispatchTransaction(readyDb, payload));
+function dispatchTx(readyDb, payload, admitted = false) {
+  return batchAutoReviewProjection(readyDb, expectString(asRecord(payload, 'tx args').name, 'name'), () => dispatchTransaction(readyDb, payload, admitted));
 }
 
-function dispatchTransaction(readyDb, payload) {
+function dispatchTransaction(readyDb, payload, admitted) {
   const request = asRecord(payload, 'tx args');
   const name = expectString(request.name, 'name');
   switch (name) {
@@ -525,7 +541,8 @@ function dispatchTransaction(readyDb, payload) {
     case 'authorization.readProjection':
       return readAutoReviewProjection(readyDb, request.args, createAutoReviewIntentProjection);
     case 'rewind.commit':
-      return rewindCommit(readyDb, request.args);
+      if (request.args?.requireHistoryWriter === true && !admitted) throw new Error('History writer is unavailable');
+      return readyDb.transaction(() => rewindCommit(readyDb, request.args)).immediate();
     case 'session.treeRehydrate':
       return sessionTreeRehydrate(readyDb, request.args);
     case 'fork.session':
@@ -546,6 +563,9 @@ function dispatchTransaction(readyDb, payload) {
       return orcaReleaseWorkerCreationReservation(readyDb, request.args);
     case 'orca.upsertWorker':
       return orcaUpsertWorker(readyDb, request.args);
+    case 'orca.updateWorkerIdentity': return updateOrcaIdentity(readyDb, request.args);
+    case 'orca.markMemberRole': return markOrcaMemberRole(readyDb, request.args);
+    case 'orca.promoteSideChatLead': return promoteOrcaSideChatLead(readyDb, request.args);
     case 'orca.setWorkerFocus':
       return orcaSetWorkerFocus(readyDb, request.args);
     case 'orca.removeWorker':
@@ -849,33 +869,43 @@ function contextRebuild(readyDb, args) {
     payload.expectedClearedAt === undefined || payload.expectedClearedAt === null
       ? null
       : expectNumber(payload.expectedClearedAt, 'expectedClearedAt');
-  return readyDb.transaction(() => {
-    const replacement = payload.replacementRoute === undefined
-      ? null : asRecord(payload.replacementRoute, 'replacementRoute');
-    const sessionResult = replacement
-      ? readyDb.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-        ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
-          nullableString(replacement.providerId), nullableString(replacement.effort),
-          fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
-          expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
-      : payload.expectedSdkSessionId !== undefined
+  const commit = readyDb.transaction(() => {
+    let timestamp = markerCreatedAt;
+    if (payload.manualAcp !== undefined) {
+      const condition = asRecord(payload.manualAcp, 'manualAcp');
+      const outcome = applyManualAcpRebuild(readyDb, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
+      if (outcome.reused) return outcome;
+      timestamp = outcome.updatedAt;
+    } else {
+      const replacement = payload.replacementRoute === undefined
+        ? null : asRecord(payload.replacementRoute, 'replacementRoute');
+      const sessionResult = replacement
         ? readyDb.prepare(
-            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-          ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
-      : readyDb.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
-        ).run(updatedAt, sessionId, expectedClearedAt);
-    if (sessionResult.changes !== 1) {
-      throw Object.assign(new Error('Session missing or clear-boundary changed: ' + sessionId), {
-        code: 'PRECONDITION_FAILED',
-      });
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+          ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
+            nullableString(replacement.providerId), nullableString(replacement.effort),
+            fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
+            expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
+        : payload.expectedSdkSessionId !== undefined
+          ? readyDb.prepare(
+              'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+            ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
+        : readyDb.prepare(
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
+          ).run(updatedAt, sessionId, expectedClearedAt);
+      if (sessionResult.changes !== 1) {
+        throw Object.assign(new Error('Session missing or clear-boundary changed: ' + sessionId), {
+          code: 'PRECONDITION_FAILED',
+        });
+      }
+      // 只追加新边界。删掉更早的 context_rebuild 会让 fork 丢掉中间失效点。
     }
-    // 只追加新边界。删掉更早的 context_rebuild 会让 fork 丢掉中间失效点。
     readyDb.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
-    ).run(markerId, markerClientId, sessionId, markerContent, markerCreatedAt, markerCreatedAt);
-  })();
+    ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
+    if (payload.manualAcp !== undefined) return { updatedAt: timestamp };
+  });
+  return payload.manualAcp !== undefined ? commit.immediate() : commit();
 }
 
 // ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
@@ -1639,10 +1669,10 @@ function orcaSetWorkerFocus(readyDb, args) {
   const workerId = expectString(payload.workerId, 'workerId');
   const now = expectNumber(payload.now, 'now');
   const clearOthers = readyDb.prepare('UPDATE orca_workers SET focused = 0, updated_at = ? WHERE team_id = ? AND focused = 1');
-  const setOne = readyDb.prepare('UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ?');
+  const setOne = readyDb.prepare("UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ? AND team_id = ? AND EXISTS (SELECT 1 FROM orca_teams WHERE id = ? AND status = 'active' AND (? IS NULL OR lead_session_id = ?))");
   readyDb.transaction(() => {
     clearOthers.run(now, teamId);
-    setOne.run(now, workerId);
+    if (setOne.run(now, workerId, teamId, teamId, payload.leadSessionId ?? null, payload.leadSessionId ?? null).changes !== 1) throw new Error('WORKER_STATE_CHANGED');
   })();
 }
 
@@ -1735,7 +1765,8 @@ function orcaUpsertWorker(readyDb, args) {
       const remote = asRecord(payload.remoteExecution, 'remoteExecution');
       if (remote.proxySession !== undefined) {
         const proxy = asRecord(remote.proxySession, 'remoteExecution.proxySession');
-        readyDb.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+        const hiddenAt = proxy.hiddenAt == null ? null : expectNumber(proxy.hiddenAt, 'proxySession.hiddenAt');
+        const baseParams = [
           sessionId, expectString(proxy.title, 'proxySession.title'),
           expectString(proxy.model, 'proxySession.model'),
           proxy.effort == null ? 'high' : expectString(proxy.effort, 'proxySession.effort'),
@@ -1743,7 +1774,17 @@ function orcaUpsertWorker(readyDb, args) {
           expectString(proxy.agentKind, 'proxySession.agentKind'), now, now,
           proxy.providerId == null ? null : expectString(proxy.providerId, 'proxySession.providerId'),
           proxy.agentDeviceId == null ? null : expectString(proxy.agentDeviceId, 'proxySession.agentDeviceId'),
-        );
+        ];
+        if (hiddenAt !== null) {
+          readyDb.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id, hidden_at) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?, ?)").run(
+            ...baseParams,
+            hiddenAt,
+          );
+        } else {
+          readyDb.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+            ...baseParams,
+          );
+        }
       }
     }
     if (payload.focused === true) {
@@ -1898,6 +1939,11 @@ function rewindCommit(readyDb, args) {
   ).all(sessionId);
   // edit-last-message 原子守卫(与 worker/opHandlers/tx.ts 镜像同步):软删同一
   // 临界区内断言 target 之后没有更新的可见 user 消息,命中 → 抛错,软删不发生。
+  if (payload.requireHistoryWriter === true && !rows.some(row =>
+    row.id === targetMessageId && row.client_id === targetClientId &&
+    row.role === 'user' && row.created_at === targetCreatedAt)) {
+    throw new Error('Rewind anchor changed');
+  }
   if (requireLatestUser) {
     for (const row of rows) {
       if (
@@ -2728,7 +2774,13 @@ parentPort.on('message', async (req) => {
   try {
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
-    const result = await dispatch(req.op, req.args);
+    const result = req.memberAdmission ? requireReadyDb().transaction(() => {
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));
+      if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence, memberFenceVersion);
+      const result = dispatchTx(requireReadyDb(), req.args, true);
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({ memberAdmission: req.id, committing: true }));
+      return result;
+    }).immediate() : await dispatch(req.op, req.args);
     parentPort.postMessage({ id: req.id, ok: true, result, timing: timing() });
   } catch (err) {
     if (isSqliteCorruption(err)) corruptionError = err;
@@ -2744,6 +2796,7 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
+  admitMember?: () => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -2800,6 +2853,7 @@ export interface WorkerThreadTransportOptions {
   betterSqliteModulePath?: string;
   workerScriptPath?: string;
   useInlineWorker?: boolean;
+  optimizeInitialDelayMs?: number;
   maxInFlightRpcs?: number;
   maxQueuedRpcs?: number;
   rpcTimeoutMs?: number;
@@ -2827,6 +2881,9 @@ export class WorkerThreadTransport implements DbTransport {
   private readonly replanCounts = new Map<string, number>();
   private readonly timedOut = new Map<number, TimedOutRpc>();
   private readonly queued: QueuedRpc[] = [];
+  private windowQueryRows = 0;
+  private windowReplies = 0;
+  private windowTransfers = 0;
   private readonly eventListeners = new Map<EventName, Set<(payload: unknown) => void>>();
   private readonly terminatedListeners = new Set<(info: DbTransportTerminationInfo) => void>();
   private readonly opts: WorkerThreadTransportOptions;
@@ -2846,7 +2903,7 @@ export class WorkerThreadTransport implements DbTransport {
       return Promise.reject(createCorruptDbUnavailableError(this.corruptionError));
     }
     const id = WorkerThreadTransport.nextId++;
-    const req: RpcRequest = { id, op, args };
+    const req: RpcRequest = { id, op, args, memberFence: op === 'tx' ? memberWriter.getStore() : undefined };
     const replan = currentReplanRpcLimit();
     const background = isBackgroundDbRpc();
     return new Promise<R>((resolve, reject) => {
@@ -3067,7 +3124,25 @@ export class WorkerThreadTransport implements DbTransport {
     const budgetElapsedMs = Date.now() - item.budgetStartedAtMs;
     const remainingBudgetMs = Math.max(1, this.rpcTimeoutMs - budgetElapsedMs);
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
+    const tx = item.req.args as { name?: string; args?: { manualAcp?: unknown; requireHistoryWriter?: boolean } } | undefined;
+    const transaction = tx?.name;
+    const guarded = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
+      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
+      transaction === 'orca.promoteSideChatLead' || transaction === 'fork.session' || transaction === 'session.treeRehydrate' ||
+      (transaction === 'rewind.commit' && tx?.args?.requireHistoryWriter === true) ||
+      (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
+    const state = guarded ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+    if (state) item.req.memberAdmission = state;
     this.pending.set(id, {
+      admitMember: state && (() => {
+        let admitted = -1;
+        try {
+          item.preSend!();
+          admitted = 1;
+        } catch {}
+        Atomics.store(state, 0, admitted);
+        Atomics.notify(state, 0);
+      }),
       op,
       enqueuedAt: item.enqueuedAt,
       dispatchedAt: performance.timeOrigin + performance.now(),
@@ -3078,7 +3153,11 @@ export class WorkerThreadTransport implements DbTransport {
       background: item.background,
     });
     try {
+      const transferred = item.transferList.length
+        ? item.transferList.reduce<number>((total, entry) => total + (entry instanceof ArrayBuffer ? entry.byteLength : 0), 0)
+        : 0;
       this.worker.postMessage(item.req, item.transferList as never);
+      this.windowTransfers += transferred;
     } catch (err) {
       clearTimeout(timeout);
       this.releaseReplan(id);
@@ -3112,8 +3191,21 @@ export class WorkerThreadTransport implements DbTransport {
     }
   }
 
+  private sampleRpcPressure() {
+    const counters = {
+      dbRpcInFlight: this.pending.size,
+      dbRpcQueued: this.queued.length,
+      dbRpcWindowReplies: this.windowReplies,
+      dbRpcWindowQueryRows: this.windowQueryRows,
+      dbRpcWindowTransferredBytes: this.windowTransfers,
+    };
+    this.windowReplies = this.windowQueryRows = this.windowTransfers = 0;
+    return counters;
+  }
+
   private spawnWorker(): Worker {
     const worker = this.createWorker();
+    trackMemoryWorker('db', worker, () => this.sampleRpcPressure());
     let workerTerminated = false;
     worker.on('message', (msg: WorkerMessage) => this.handleMessage(msg));
     worker.on('error', (err) => {
@@ -3175,18 +3267,29 @@ export class WorkerThreadTransport implements DbTransport {
     else this.replanCounts.set(scheduleId, count);
   }
 
+  private recordCorruption(serialized: CorruptionEvent): void {
+    if (this.corruptionError || !isSqliteCorruption(serialized)) return;
+    this.corruptionError = Object.assign(new Error(serialized.message), {
+      code: serialized.code,
+      ...(serialized.stack ? { stack: serialized.stack } : {}),
+    });
+    for (const queued of this.queued.splice(0)) {
+      if (queued.queueTimeout) clearTimeout(queued.queueTimeout);
+      queued.reject(createCorruptDbUnavailableError(this.corruptionError));
+    }
+    try { this.opts.onCorruption?.(this.corruptionError); } catch { }
+  }
+
   private handleMessage(msg: WorkerMessage): void {
+    if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
     if ('id' in msg) {
       this.releaseReplan(msg.id);
-      if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {
-        this.corruptionError = Object.assign(new Error(msg.error.message), { code: msg.error.code });
-        for (const queued of this.queued.splice(0)) {
-          if (queued.queueTimeout) clearTimeout(queued.queueTimeout);
-          queued.reject(createCorruptDbUnavailableError(this.corruptionError));
-        }
-        try { this.opts.onCorruption?.(this.corruptionError); } catch { }
+      if (!msg.ok && isSqliteCorruption(msg.error)) {
+        this.recordCorruption(msg.error);
       }
+      this.windowReplies++;
       const pending = this.pending.get(msg.id);
+      if (pending?.op === 'query' && msg.ok && Array.isArray(msg.result)) this.windowQueryRows += msg.result.length;
       const receivedAt = performance.timeOrigin + performance.now();
       if (!pending) {
         const timedOut = this.timedOut.get(msg.id);
@@ -3215,6 +3318,11 @@ export class WorkerThreadTransport implements DbTransport {
         pending.reject(err);
       }
       this.drainQueue();
+      return;
+    }
+
+    if (msg.event === 'corruption') {
+      this.recordCorruption(msg.payload);
       return;
     }
 

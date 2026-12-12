@@ -2,9 +2,10 @@ import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
 import { getRemoteWorkerByProxySession } from '../orcaTeamStore.js';
+import type { AccountRecordPorts } from './accountRecordActionsCore.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
-import { runProjectArchive } from '../projectArchive.js';
+import { readProjectArchiveMembers, runProjectArchive } from '../projectArchive.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../sessionDispatchSnapshot.js';
 import { commitProvisionalSession as commitSessionDraft, discardProvisionalSessionRow as discardSessionDraft } from '../sessionDraftLifecycle.js';
 import { createUserSession, withWorktreeMutation, type UserSessionCreatePorts } from './createUserSession.js';
@@ -58,6 +59,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 
+import { clearUnusedNativeSessionInDrizzle } from '../contextRebuildPersistence.js';
 import { getDbClient } from '../client/current';
 import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
@@ -149,6 +151,7 @@ import {
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissSessionAlerts } from '../sessionAlertActions.js';
+import { resolveInboxCompletionIntent } from '../completeSessionsCore.js';
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 import { broadcastMessageRow, rebroadcastAgentSwitchBoundary } from './messages';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
@@ -192,21 +195,25 @@ export function setSideChatArchiveCleanup(cleanup: typeof finishSideChatArchive)
 const initialSessionListLogged = new Set<string>();
 const SLOW_SESSION_LIST_MS = 250;
 
-export async function promoteSideChatLeadInDb(sessionId: string, teamId: string, workerId: string): Promise<void> {
+export async function promoteSideChatLeadInDb(
+  sessionId: string, teamId: string, workerId: string, assertCurrent?: () => Promise<void>, assertLease?: () => void,
+): Promise<void> {
   const dbClient = getDbClient();
   const ownerScope = captureOwnerScope();
+  const assertCommit = () => {
+    assertLease?.();
+    if (!isOwnerScopeCurrent(ownerScope) || getDbClient() !== dbClient) {
+      throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+    }
+  };
   return withSessionRouteLock(sessionId, async () => {
-    if (!isOwnerScopeCurrent(ownerScope) || getDbClient() !== dbClient) return;
-    const changed = await dbClient.drizzle.update(sessions)
-      .set({ sideChatPromoted: true })
-      .where(and(eq(sessions.id, sessionId), eq(sessions.source, 'side-chat'),
-        eq(sessions.sideChatPromoted, false), ne(sessions.status, 'deleted'), sql`EXISTS (
-          SELECT 1 FROM orca_teams team JOIN orca_workers worker ON worker.team_id = team.id
-          WHERE team.id = ${teamId} AND team.lead_session_id = ${sessionId} AND worker.id = ${workerId}
-        )`))
-      .returning({ parentSessionId: sessions.parentSessionId });
-    if (!changed.length || !isOwnerScopeCurrent(ownerScope)) return;
-    broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed[0].parentSessionId }, ownerScope);
+    await assertCurrent?.();
+    assertCommit();
+    const changed = await dbClient.tx('orca.promoteSideChatLead', { sessionId, teamId, workerId }, [], assertCommit);
+    if (!changed) return;
+    await assertCurrent?.();
+    assertCommit();
+    broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed.parentSessionId }, ownerScope);
   });
 }
 
@@ -244,11 +251,13 @@ function compactTerminalSessionToolResults(
 type OwnerScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null;
 export type SessionWorktreeRecycle = (sessionId: string, resources?: readonly string[], disposition?: true | 'keep') => Promise<void>;
 export interface SessionRecycleScope {
+  guard?: () => void;
   ownerScope: OwnerScope;
   mediaDb: DbClient['drizzle'];
 }
 
 export interface RegisterSessionIpcOpts {
+  completeInbox?(sessionId: string): Promise<unknown>;
   isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
   readSessionStatuses?: (ids: string[]) => Promise<PluginSessionStatus[]>;
@@ -418,8 +427,11 @@ async function requestWorktreeRecycle(
 export async function requestSessionWorktreeRecycle(
   db: DbClient['drizzle'],
   sessionId: string,
+  guard?: () => void,
 ): Promise<void> {
-  await requestWorktreeRecycle(sessionId, await readSessionWorktreeResources(db, sessionId));
+  const resources = await readSessionWorktreeResources(db, sessionId);
+  guard?.();
+  await requestWorktreeRecycle(sessionId, resources);
 }
 
 
@@ -429,7 +441,7 @@ async function writeSessionPatch(
   setObj: ReturnType<typeof sessionPatchToRow>,
   status: unknown,
   beforeWrite?: () => void,
-  inboxHandled?: string | null,
+  inboxHandled?: string | null | { reopen: string },
 ): Promise<void> {
   if (Object.keys(setObj).length === 0) return;
   if (status === 'active') await noteSessionsRestoring([sessionId], db);
@@ -464,6 +476,51 @@ async function writeSessionPatch(
   throwIpcError('PRECONDITION_FAILED', '已删除的任务不能恢复或归档');
 }
 
+function notifyRestoredSession(updated: ReturnType<typeof sessionToCamel>, ownerScope: OwnerScope) {
+  const sid = updated.id;
+  notifyAgentIslandSessionPatch(updated.id, {
+    status: updated.status,
+    title: updated.title,
+    workingDir: updated.workingDir,
+    workspaceKind: updated.workspaceKind,
+  });
+  if (isOwnerScopeCurrent(ownerScope)) {
+    broadcastSessionPatched(sid, { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null }, ownerScope);
+  }
+  scheduleWorktreeRecycleForStatusChange(sid, 'active');
+  notifyGhostSessionStatusChange(sid, 'active', updated.workingDir);
+}
+
+export function createAccountSessionExecutors(client: DbClient, busy: (id: string) => boolean, owner: () => void):
+  Pick<AccountRecordPorts, 'withSessionLock' | 'beforeRestore' | 'afterRestore' | 'projectMembers' | 'busy' | 'patch'> {
+  const check = () => {
+    owner();
+    if (getDbClient() !== client) throwIpcError('PRECONDITION_FAILED', 'Session database changed');
+  };
+  return {
+    busy, withSessionLock: withSessionRouteLock,
+    projectMembers: (request, viaDeviceLink) => readProjectArchiveMembers(client, busy, check, {
+      directory: request.directory, action: request.action === 'unarchive' ? 'unarchive' : 'archive',
+      remoteHostId: viaDeviceLink ? null : request.remoteHostId ?? null, viaDeviceLink,
+      sessionId: request.operation === 'apply' ? request.sessionId : null,
+    }),
+    patch(id, patch, options) {
+      const beforeWrite = () => { check(); options.beforeWrite(); };
+      beforeWrite();
+      return patchSessionMetaInDb(id, patch, { ...options, isBusyForArchive: busy, beforeWrite });
+    },
+    async beforeRestore(id, guard) {
+      guard();
+      await noteSessionsRestoring([id], drizzleForWrite(client, guard));
+      guard();
+    },
+    async afterRestore(row, deliver, beforeWrite) {
+      check(); deliver(); beforeWrite();
+      notifyRestoredSession(row as ReturnType<typeof sessionToCamel>, captureOwnerScope());
+    },
+  };
+}
+
 async function setTerminalSessionStatus(
   dbClient: DbClient,
   sessionId: string,
@@ -476,15 +533,18 @@ async function setTerminalSessionStatus(
     deleteTarget?: SessionDeleteTarget;
     sideChatCloseParentId?: string;
   } = {},
+  guard?: () => void,
 ): Promise<SessionsSetTerminalStatusResult['deletedSideChats']> {
   try {
-    const result = await dbClient.tx('sessions.setTerminalStatus', { sessionId, status,
+    const args = { sessionId, status,
       ...(idleArchiveCutoff !== undefined ? { idleArchiveCutoff } : {}),
       ...(archivedAt !== undefined ? { archivedAt } : {}),
       ...(projectGuard && { projectGuard }),
       ...(deleteTarget !== undefined && { deleteTarget }),
       ...(sideChatCloseParentId !== undefined && { sideChatCloseParentId }),
-      ...(unusedOnly ? { unusedOnly: true } : {}) });
+      ...(unusedOnly ? { unusedOnly: true as const } : {}) };
+    const result = guard ? await dbClient.tx('sessions.setTerminalStatus', args, undefined, guard)
+      : await dbClient.tx('sessions.setTerminalStatus', args);
     return result.deletedSideChats;
   } catch (error) {
     const code = (error as { code?: string }).code;
@@ -700,8 +760,10 @@ async function recycleSessionWorktreeInQueue(
   const affectedWorktreeSessionIds = new Set<string>();
   try {
     const { ownerScope, mediaDb } = capturedScope;
-    const ownerIsCurrent = (): boolean =>
-      isOwnerScopeCurrent(ownerScope) && getDbClient().drizzle === mediaDb;
+    const ownerIsCurrent = (): boolean => {
+      capturedScope.guard?.();
+      return isOwnerScopeCurrent(ownerScope) && getDbClient().drizzle === mediaDb;
+    };
     if (!ownerIsCurrent()) return;
     const [mh, recycle] = await Promise.all([
       import('../../maker-host/index.js'),
@@ -710,7 +772,7 @@ async function recycleSessionWorktreeInQueue(
     const isStillRemovable = async (id: string): Promise<boolean> =>
       ownerIsCurrent() && recycle.isSessionStillRemovable(id, mediaDb);
     const closeAndRecycle = async (targetSessionId: string, scanOwners: boolean): Promise<void> => {
-      if (!(await isStillRemovable(targetSessionId))) return;
+      if (!(await isStillRemovable(targetSessionId)) || !ownerIsCurrent()) return;
       await cindyMakeManager.settleTasksForSession(targetSessionId);
       await withSessionRouteLock(targetSessionId, async () => {
         const shouldRecycle = await quiesceSessionBeforeWorktreeRecycle(targetSessionId, {
@@ -726,7 +788,8 @@ async function recycleSessionWorktreeInQueue(
         if (!shouldRecycle || !ownerIsCurrent()) return;
         await recycleCindyMakeTask(targetSessionId, mediaDb, ownerIsCurrent);
 
-        await removeDeletedSessionMediaRefs(targetSessionId, mediaDb)
+        if (!ownerIsCurrent()) return;
+        await removeDeletedSessionMediaRefs(targetSessionId, capturedScope.guard ? drizzleForWrite(getDbClient(), capturedScope.guard) : mediaDb)
           .then((count) => {
             if (count > 0)
               log.info('session media refs removed', { sessionId: targetSessionId, count });
@@ -1087,6 +1150,20 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
     );
     broadcastSubagentRunsInvalidated(sessionId, ownerScope);
   }
+}
+
+export async function clearUnusedNativeSessionInDb(
+  sessionId: string,
+  expectedClearedAt: number | null,
+  expectedSdkSessionId: string,
+): Promise<{ updatedAt: number }> {
+  invalidateSessionGetFlight(sessionId);
+  return clearUnusedNativeSessionInDrizzle(
+    getDbClient().drizzle,
+    sessionId,
+    expectedClearedAt,
+    expectedSdkSessionId,
+  );
 }
 
 let registeredSessionIpcOpts: RegisterSessionIpcOpts = {};
@@ -1451,17 +1528,7 @@ export function registerSessionIpc(
         return sessionToCamel(row);
       });
       if (!updated) return null;
-      notifyAgentIslandSessionPatch(updated.id, {
-        status: updated.status,
-        title: updated.title,
-        workingDir: updated.workingDir,
-        workspaceKind: updated.workspaceKind,
-      });
-      if (isOwnerScopeCurrent(ownerScope)) {
-        broadcastSessionPatched(sid, { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null }, ownerScope);
-      }
-      scheduleWorktreeRecycleForStatusChange(sid, 'active');
-      notifyGhostSessionStatusChange(sid, 'active', updated.workingDir);
+      notifyRestoredSession(updated, ownerScope);
       return updated;
     },
   );
@@ -1487,6 +1554,8 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
+    const completion = resolveInboxCompletionIntent(p, getDeviceLinkInvokeContext(), opts.completeInbox);
+    if (completion) return completion.complete(sid);
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
     const updated = await patchSessionMetaInDb(
       sid,
@@ -1719,7 +1788,7 @@ export async function updateSessionInDb(
               moveGuard?.assertCurrent();
               if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
             },
-            p.inboxHandled as string | null | undefined,
+            p.inboxHandled as string | null | { reopen: string } | undefined,
           );
         }
         cleanupSessionRuntimeForTerminalStatus(sid, p.status);
@@ -1777,7 +1846,10 @@ export async function updateSessionInDb(
       touchRecentWorkdir: (raw, at, platform, client) => moveGuard?.preSend
         ? touchRecentWorkdir(raw, at, platform, client, moveGuard.preSend)
         : touchRecentWorkdir(raw, at, platform, client),
-      broadcastRecentWorkdirsChanged,
+      broadcastRecentWorkdirsChanged: (directory, scope) => {
+        moveGuard?.preSend?.();
+        broadcastRecentWorkdirsChanged(directory, scope);
+      },
     });
     let broadcastStatus = updated.status;
     let broadcastArchivedAt = updated.status === 'archived' ? updated.archivedAt : null;
@@ -1821,6 +1893,7 @@ export async function updateSessionInDb(
       inboxHandled !== undefined
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
+        moveGuard?.preSend?.();
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
@@ -1957,7 +2030,7 @@ export async function patchSessionMetaInDb(
     title?: string;
     pinnedAt?: string | null;
     snoozedUntil?: string | null;
-    inboxHandled?: string | null;
+    inboxHandled?: string | null | { reopen: string };
   },
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
@@ -2010,7 +2083,7 @@ export async function patchSessionMetaInDb(
       checkArchiveNotBusy();
     };
     const dbClient = getDbClient();
-    const db = dbClient.drizzle;
+    const db = drizzleForWrite(dbClient, options.beforeWrite);
     const setObj = sessionPatchToRow(patch, {
       bumpUpdatedAt: false,
       ...(options.idleArchiveCutoff !== undefined
@@ -2055,7 +2128,7 @@ export async function patchSessionMetaInDb(
             projectGuard: options.projectGuard,
             deleteTarget,
             sideChatCloseParentId: options.linkedArchive?.parentId,
-          });
+          }, options.beforeWrite && assertPatchCurrent);
         } else {
           const prepared = await prepareSharedTaskClosure(sessionId, dbClient);
           try {
@@ -2087,7 +2160,9 @@ export async function patchSessionMetaInDb(
         const { status: _status, archivedAt: _archivedAt, ...nonStatusPatch } = setObj;
         await writeSessionPatch(db, sessionId, nonStatusPatch, undefined, assertRestoreCurrent);
         assertRestoreCurrent();
-        await dbClient.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }) });
+        await dbClient.tx('sessions.setStatus', {
+          sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }),
+        }, undefined, assertRestoreCurrent);
       } else {
         if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);
@@ -2126,7 +2201,9 @@ export async function patchSessionMetaInDb(
       });
     }
     cleanupSessionTerminalArtifacts(sessionId, patch.status);
-    if (!options.preserveFiles) scheduleWorktreeRecycleForStatusChange(sessionId, patch.status, { ownerScope, mediaDb: db });
+    if (!options.preserveFiles) scheduleWorktreeRecycleForStatusChange(sessionId, patch.status, {
+      ownerScope, mediaDb: dbClient.drizzle, guard: options.beforeWrite,
+    });
     notifyGhostSessionStatusChange(sessionId, patch.status, updated.workingDir);
     const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
       ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};

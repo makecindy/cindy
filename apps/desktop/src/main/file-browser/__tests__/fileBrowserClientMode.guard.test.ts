@@ -141,6 +141,7 @@ function runClientBranch(consoleError = vi.fn()): boolean {
     registerChatDisplayCacheIpc,
     registerComputerUseIpc: vi.fn(),
     registerFileBrowserTreeIpc,
+    registerRemoteSshInstallCommandIpc: vi.fn(),
     isAppSessionBoundaryPending: () => false,
     projectWindowOwnerStamp: () => null,
   };

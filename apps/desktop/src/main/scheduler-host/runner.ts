@@ -300,7 +300,7 @@ export interface MakerScheduleRunnerDeps {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
-  bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void) => ReturnType<Maker['createSession']>;
+  bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt?: boolean) => ReturnType<Maker['createSession']>;
   getDb: () => SchedulerDrizzleDb;
   notifier: Notifier;
   logger: Logger;
@@ -541,10 +541,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
     private readonly runtime: SchedulerRunnerRuntime,
   ) {}
 
-  private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
+  private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt = false): ReturnType<Maker['createSession']> {
     signal?.throwIfAborted();
     return this.deps.bootstrapSession
-      ? this.deps.bootstrapSession(options, signal, assertOwner)
+      ? inheritDesktopPrompt
+        ? this.deps.bootstrapSession(options, signal, assertOwner, true)
+        : this.deps.bootstrapSession(options, signal, assertOwner)
       : this.deps.maker.createSession(options);
   }
 
@@ -1170,7 +1172,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw refusal;
       }
       if (restore && target && target.status !== 'deleted') {
-        await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+        await this.runtime.restoreScheduledTarget(
+          schedule.targetSessionId,
+          target,
+          ctx.signal,
+          { onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive },
+        );
       }
       return { outcome: null, target, confirmedSessionId };
     };
@@ -1315,6 +1322,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         },
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       if (hook.status === 'aborted' || ctx.signal.aborted) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,
@@ -1473,20 +1483,30 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
       }
       throwIfFireAborted(ctx.signal, 'credential switch setup');
-      const [initialMeta, initialRow] = await Promise.all([
+      const readBoundSession = () => Promise.all([
         this.deps.maker.getSessionMeta(sessionId).catch(() => null),
         this.runtime.getSessionRowSnapshot(sessionId),
       ]);
+      let [initialMeta, initialRow] = await readBoundSession();
+      if (initialRow?.status === 'archived' && schedule.source !== 'bot'
+        && !this.runtime.isManagedScheduledTarget(initialRow)
+        && !primaryHostTargetIsRemote(schedule, initialRow) && !primaryHostTargetIsRemote(schedule, resolvedSelection)) {
+        await this.runtime.restoreScheduledTarget(sessionId, initialRow, ctx.signal, {
+          routeLockHeld: !!holder.releaseAgentSwitchLock,
+          onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
+        });
+        [initialMeta, initialRow] = await readBoundSession();
+        throwIfFireAborted(ctx.signal, 'bound target restoration');
+        if (!initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted') {
+          throw new Error('Scheduled target became unavailable during preparation');
+        }
+      }
       if (primaryHostTargetIsRemote(schedule, initialRow) || primaryHostTargetIsRemote(schedule, resolvedSelection)) {
         return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', sessionId);
       }
-      const archived = !initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted';
-      if (archived) {
+      if (!initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted') {
         holder.releaseAgentSwitchLock?.();
         holder.releaseAgentSwitchLock = undefined;
-        if (initialRow?.status === 'archived' && schedule.source !== 'bot' && !this.runtime.isManagedScheduledTarget(initialRow)) {
-          return { sessionId, skipped: true, resultText: 'Scheduled target archived during preparation' };
-        }
         if (schedule.persistentSession && this.scheduler) {
           this.deps.logger.info?.(
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
@@ -2236,7 +2256,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
     let session: Awaited<ReturnType<Maker['createSession']>>;
     try {
-      session = await this.createSession(createSessionOpts, ctx.signal, holder.assertOwner);
+      session = await this.createSession(createSessionOpts, ctx.signal, holder.assertOwner,
+        schedule.source === 'user' && !isHeartbeat && !schedule.targetSessionId && !schedule.persistentSession && !resumeSessionId);
       if (this.deps.bootstrapSession) {
         agentDeviceId = createSessionOpts.agentDeviceId ?? null;
         createProviderId = createSessionOpts.providerId ?? null;

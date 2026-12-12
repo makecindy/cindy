@@ -3,6 +3,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }), useOptionalAuthDeviceId: () => null }));
@@ -124,7 +126,10 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate, useSearc
 
 vi.mock('../BotPortraitPicker', () => ({
   BOT_PORTRAIT_COUNT: 26,
-  BotPortraitPicker: ({ value, onChange }: { value?: string; onChange: (value: string) => void }) => <button type="button" data-testid="portrait" onClick={() => onChange('data:image/png;base64,bWFudWFs')}>{value}</button>,
+  BotPortraitPicker: ({ value, onChange, allowLiveAvatar }: { value?: string; onChange: (value: string) => void; allowLiveAvatar: boolean }) => <>
+    <button type="button" data-testid="portrait" onClick={() => onChange('data:image/png;base64,bWFudWFs')}>{value}</button>
+    {allowLiveAvatar && <button type="button" onClick={() => onChange(LIVE_BLACK_CAT_AVATAR)}>Black cat</button>}
+  </>,
   galleryPortrait: mocks.galleryPortrait,
 }));
 
@@ -449,6 +454,36 @@ describe('creating on another computer', () => {
     expect(invoke).not.toHaveBeenCalled();
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
   });
+  it.each(['remote', 'local'])('submits the previewed portrait after switching the cat to %s', async destination => {
+    const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant'))
+      .mockResolvedValueOnce({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }] });
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    mocks.devices = [{ ...peer }];
+    render(<BotRosterView inline />);
+    fireEvent.click(screen.getByRole('button', { name: 'Black cat' }));
+    const preview = screen.getByTestId('portrait');
+    expect(preview.textContent).toBe(LIVE_BLACK_CAT_AVATAR);
+    const selectHome = (name: string) => {
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'bots.cloud.homeLabel' }), { key: 'ArrowDown' });
+      fireEvent.click(screen.getByRole('option', { name }));
+    };
+    selectHome('Desk B');
+    expect(screen.queryByRole('button', { name: 'Black cat' })).toBeNull();
+    await waitFor(() => expect(preview.textContent).toBe('data:image/png;base64,cG9ydHJhaXQ='));
+    if (destination === 'local') {
+      selectHome('bots.cloud.thisComputer');
+      expect(preview.textContent).toBe(LIVE_BLACK_CAT_AVATAR);
+    }
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Writer' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.guided.generate' }));
+    if (destination === 'remote') {
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk-b/bot_writer'));
+      expect(invoke.mock.calls[1][2][0].input.avatarImageBase64).toBe(preview.textContent!.split(',')[1]);
+    } else {
+      await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({ avatar: preview.textContent })));
+    }
+  });
+
   it('opens the confirmed buddy on the selected host on first submission', async () => {
     const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant'))
       .mockResolvedValueOnce({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }] });

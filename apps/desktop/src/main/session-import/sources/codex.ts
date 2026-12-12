@@ -9,19 +9,8 @@ import type Database from 'better-sqlite3';
 import { finalizeCodexCitationText } from '@cindy/maker-core';
 
 import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
-import {
-  discoverExternalCodexHomesSync,
-  dumpCodexThreadStateRows,
-  findLatestStateDb,
-  getDesktopCodexHome,
-  importSharedCodexThread,
-  normalizeThreadRow,
-  readProjectlessThreadIds,
-  readRawThreadRow,
-  readSessionIndex,
-  type CodexThreadSummary,
-  type SqlRow,
-} from '../../maker-host/codex-local-sessions.js';
+import { importRuntime } from '../sessionImportOwnership.js';
+import type { SqlRow, CodexThreadSummary } from '../../maker-host/codexLocalSessionsCore.js';
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
 import { writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
 import { capWorkLouderTaskTitle } from '../../../shared/workLouderCodex.js';
@@ -164,6 +153,8 @@ async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
 }
 
 async function list(): Promise<SourceListResult> {
+  const { discoverExternalCodexHomesSync, readProjectlessThreadIds, readSessionIndex, findLatestStateDb, normalizeThreadRow } =
+    await (await importRuntime()).codex();
   const sessions = new Map<string, SourceSession>();
   let internalCount = 0;
   let unreadableCount = 0;
@@ -390,14 +381,18 @@ function openPlain(file: string): Readable {
   return raw.pipe(z);
 }
 
-export async function copyNativeFile(source: string, target: string): Promise<void> {
+export async function copyNativeFile(source: string, target: string, check?: () => void): Promise<void> {
+  check?.();
   await fsp.mkdir(path.dirname(target), { recursive: true });
   if (!isZstdPath(source)) {
+    check?.();
     const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
     try {
       await fsp.copyFile(source, temp, fs.constants.COPYFILE_FICLONE);
+      check?.();
       await fsp.rename(temp, target).catch(async (error: NodeJS.ErrnoException) => {
         if (error.code !== 'EPERM' && error.code !== 'EEXIST') throw error;
+        check?.();
         await fsp.rm(target, { force: true });
         await fsp.rename(temp, target);
       });
@@ -406,7 +401,7 @@ export async function copyNativeFile(source: string, target: string): Promise<vo
     }
     return;
   }
-  await writeMigratedTranscript(openPlain(source), target, null);
+  await writeMigratedTranscript(openPlain(source), target, null, check);
 }
 
 function retagThreadProvider(dbPath: string | null, threadId: string, modelProvider: string): void {
@@ -426,19 +421,16 @@ function retagThreadProvider(dbPath: string | null, threadId: string, modelProvi
 
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
   const loc = JSON.parse(session.locator) as CodexLocator;
+  const runtime = await importRuntime();
+  const { getDesktopCodexHome, findLatestStateDb, readRawThreadRow, dumpCodexThreadStateRows, importSharedCodexThread } = await runtime.codex();
   const desktopHome = getDesktopCodexHome();
-  const desktopDb = findLatestStateDb(desktopHome);
+  const resolvePath = ctx.pathFor ?? ((file: string) => file);
+  const foundDb = findLatestStateDb(desktopHome);
+  const desktopDb = foundDb && resolvePath(foundDb);
   const existing = desktopDb ? readRawThreadRow(desktopDb, loc.threadId) : null;
   const existingRollout = existing ? str(existing.rollout_path) : '';
-  const [{ codexImportedThreadModelProviderId }, { getCodexProxyAuthInjectionState }] = await Promise.all([
-    import('../../maker-host/codex-credential-switch.js'),
-    import('../../maker-host/codex-proxy-host.desktop.js'),
-  ]);
-  const modelProvider = codexImportedThreadModelProviderId({
-    providerId: ctx.route?.providerId ?? null,
-    model: ctx.route?.model ?? loc.model ?? '',
-    codexAuthInjection: getCodexProxyAuthInjectionState(),
-  });
+  const modelProvider = await runtime.modelProvider(ctx.route?.providerId ?? null, ctx.route?.model ?? loc.model ?? '');
+  ctx.assertCurrent?.();
   if (existingRollout && fs.existsSync(existingRollout) && fs.statSync(existingRollout).size > 0) {
     retagThreadProvider(desktopDb, loc.threadId, modelProvider);
     return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
@@ -449,7 +441,9 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
     str(headerPayload.model_provider) !== modelProvider && !str(headerPayload.model_provider).startsWith('cindy_');
   const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
   const filename = path.basename(loc.file).replace(/\.zst$/, '');
+  ctx.assertCurrent?.();
   const result = await importSharedCodexThread({
+    assertCurrent: ctx.assertCurrent, pathFor: ctx.pathFor,
     threadId: loc.threadId,
     stateRows: {
       threads: stateRows.threads,
@@ -458,25 +452,28 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
     },
     rolloutBuffer: null,
     writeRollout: (target) => rewriteHeader
-      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider })
-      : copyNativeFile(loc.file, target),
+      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent)
+      : copyNativeFile(loc.file, target, ctx.assertCurrent),
     rolloutFilename: filename,
     newCwd: session.cwd ?? '',
     title: session.title,
     updatedAt: session.updatedAt,
   });
   if (!result.rolloutPath) throw new Error('Codex rollout could not be placed');
-  retagThreadProvider(findLatestStateDb(desktopHome), loc.threadId, modelProvider);
+  ctx.assertCurrent?.();
+  const writtenDb = findLatestStateDb(desktopHome);
+  retagThreadProvider(writtenDb && resolvePath(writtenDb), loc.threadId, modelProvider);
   for (const part of await ancestorChain(loc.home, loc.file)) {
     const rel = path.relative(loc.home, part.file).replace(/\.zst$/, '');
     const dest = path.join(desktopHome, rel);
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('unsafe Codex ancestor path');
-    if (!fs.existsSync(dest)) await copyNativeFile(part.file, dest);
+    if (!fs.existsSync(dest)) await copyNativeFile(part.file, resolvePath(dest), ctx.assertCurrent);
   }
   return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
 }
 
 async function verify(m: NativeMaterialization): Promise<VerifyOutcome> {
+  const { getDesktopCodexHome, findLatestStateDb, readRawThreadRow } = await (await importRuntime()).codex();
   const desktopHome = getDesktopCodexHome();
   const db = findLatestStateDb(desktopHome);
   const row = db ? readRawThreadRow(db, m.sdkSessionId) : null;

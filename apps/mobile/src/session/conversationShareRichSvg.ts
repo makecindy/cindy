@@ -14,6 +14,7 @@ import {
   type MobileMarkdownInline,
 } from "@/session/messageMarkdown";
 import type {
+  ConversationShareImage,
   ConversationShareMessage,
   ConversationShareWebViewColors,
 } from "@/session/conversationShareWebViewHtml";
@@ -60,6 +61,7 @@ export function layoutConversationShareRichBody(
   x: number,
   y: number,
   width: number,
+  resolveMermaid?: (source: string) => ConversationShareImage | undefined,
 ) {
   const textBlocks: ConversationShareSvgTextBlock[] = [];
   const rectangles: ShareSvgRect[] = [];
@@ -180,7 +182,13 @@ export function layoutConversationShareRichBody(
   }
 
   function block(value: MobileMarkdownBlock) {
-    if (value.type === "table") {
+    const diagram = value.type === "mermaid" ? resolveMermaid?.(value.text) : undefined;
+    if (diagram && value.type === "mermaid") {
+      const scale = Math.min(width / diagram.width, 320 / diagram.height, 1);
+      const height = diagram.height * scale;
+      images.push({ uri: diagram.uri, mermaidSource: value.text, x, y: cursor, width: diagram.width * scale, height });
+      cursor += height;
+    } else if (value.type === "table") {
       const rows = [value.header, ...value.rows.map((row) => row.cells)];
       const columns = Math.max(...rows.map((row) => row.length), 1);
       const cellWidth = width / columns;
@@ -218,11 +226,12 @@ export function layoutConversationShareRichBody(
     } else if (
       value.type === "code" ||
       value.type === "mermaid" ||
+      value.type === "svg" ||
       value.type === "math"
     ) {
       const top = cursor;
       const runs =
-        value.type === "code"
+        value.type === "code" || value.type === "svg"
           ? tokenizeCode(value.text, value.language).map((token) => ({
               text: token.text,
               color:
@@ -346,6 +355,7 @@ export function layoutConversationShareRichBody(
             left,
             top,
             available,
+            resolveMermaid,
           ),
         message.images,
       );

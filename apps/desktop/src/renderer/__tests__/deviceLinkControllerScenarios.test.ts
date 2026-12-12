@@ -42,6 +42,7 @@ import { getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { readCachedMessages, clearCachedMessages } from '@/features/device-link/mirrorCacheClient';
 import { clearSystemSessionAttention, setRemoteReceiptDisplayReady } from '@/lib/sessionAttentionStore';
+import { createRemoteContentRecovery } from '@/features/cc-agent/hooks/remoteContentRecovery';
 
 const TEST_OWNER_STAMP = { dataOwnerId: 'test-owner', ownerGeneration: 0 } as const;
 type RemotePush = {
@@ -1948,3 +1949,93 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
   });
 });
 
+describe('remote history reads against a busy peer', () => {
+  const busyPeer = () => new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_BUSY] request expired before socket write within 10000ms");
+  const historyReads = () => host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length;
+
+  async function openHistoryThenFailReads(): Promise<{ s: string; restore: () => void }> {
+    const s = sid();
+    host.enableHistoryView();
+    host.seedSession(s, {}, Array.from({ length: 30 }, (_, index) => dbMessage(s, String(index), 'visible',
+      new Date(1_750_000_000_000 + index * 1000).toISOString(), 'user')));
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+    makerChatStore.ensureInitialMessages(s);
+    await flush(); await flush();
+    const snapshot = getRemoteHistoryView(s)!.getSnapshot();
+    expect(snapshot.ready).toBe(true);
+    expect(snapshot.hasMore).toBe(true);
+    const healthy = host.invoke.getMockImplementation()!;
+    host.invoke.mockImplementation(async (device, channel, args) => {
+      if (channel === 'local-db:messages:view') throw busyPeer();
+      return healthy(device, channel, args);
+    });
+    return { s, restore: () => host.invoke.mockImplementation(healthy) };
+  }
+
+  it.each(['reconcile', 'older'] as const)('keeps an unawaited %s read from leaking a rejection while awaiting callers still see the failure', async (read) => {
+    const { s, restore } = await openHistoryThenFailReads();
+    const unhandled: unknown[] = [];
+    const track = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', track);
+    try {
+      const start = () => read === 'reconcile'
+        ? makerChatStore.reconcileRemoteMessages(s)
+        : makerChatStore.loadOlderMessages(s);
+      const readsBefore = historyReads();
+      void start();
+      await flush(); await flush();
+      expect(historyReads()).toBe(readsBefore + 1);
+      expect(unhandled).toEqual([]);
+      await expect(start()).rejects.toThrow('[DEVICE_LINK_BUSY]');
+      expect(makerChatStore.getSnapshot(s).isLoadingMore).toBe(false);
+    } finally {
+      process.off('unhandledRejection', track);
+      restore();
+      makerChatStore.purgeSession(s);
+    }
+  });
+
+  it('lets content recovery back off after a busy history read and recover once the peer answers', async () => {
+    vi.useFakeTimers();
+    const s = sid();
+    const healthy = host.invoke.getMockImplementation()!;
+    let recovery: ReturnType<typeof createRemoteContentRecovery> | undefined;
+    try {
+      host.enableHistoryView();
+      host.seedSession(s, {}, [dbMessage(s, 'answer', 'answer', '2026-06-15T00:00:00Z')]);
+      remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getRemoteHistoryView(s)!.getSnapshot().ready).toBe(true);
+      host.invoke.mockImplementation(async (device, channel, args) => {
+        if (channel === 'local-db:messages:view') throw busyPeer();
+        return healthy(device, channel, args);
+      });
+      const changed = vi.fn();
+      recovery = createRemoteContentRecovery({
+        subscribe: async () => undefined,
+        reconcile: () => makerChatStore.reconcileRemoteMessages(s, { freshHistory: true }),
+        changed,
+        completed: vi.fn(),
+        retryMs: 1_000,
+      });
+      const readsBefore = historyReads();
+      recovery.request(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(historyReads()).toBe(readsBefore + 1);
+      expect(recovery.isReady()).toBe(false);
+      host.invoke.mockImplementation(healthy);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(historyReads()).toBe(readsBefore + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(historyReads()).toBe(readsBefore + 2);
+      expect(recovery.isReady()).toBe(true);
+      expect(changed).toHaveBeenLastCalledWith('ready');
+    } finally {
+      recovery?.dispose();
+      host.invoke.mockImplementation(healthy);
+      makerChatStore.purgeSession(s);
+      vi.useRealTimers();
+    }
+  });
+});

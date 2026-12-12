@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { useTranslation } from 'react-i18next';
 import { GhostPluginCard, MarketPluginCard } from '../../../src/renderer/features/plugin/GhostPluginPage';
-import { PluginDetailHeader } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
+import { GhostPluginDetailView, PluginDetailHeader } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
 import { MarketPluginDetailView } from '../../../src/renderer/features/plugin/MarketPluginDetailView';
+import type { InstalledGhost } from '../../../src/shared/ghost';
+import { toGhostPluginDetail, toGhostPluginListItem } from '../../../src/renderer/features/plugin/lib/ghostPluginViewModel';
 import type { PluginMarketItem } from '../../../src/shared/pluginMarket';
 import taptapIcon from './assets/taptap-cli.png?url';
 import notionIcon from './assets/notion.png?url';
@@ -56,11 +59,43 @@ const previewRecommendations: PluginMarketItem[] = [
     } },
 ];
 
+const byokFixture: InstalledGhost = {
+  manifest: {
+    schemaVersion: 3, kind: 'chip', id: 'byok-fixture-engine', name: 'BYOK 联调插件',
+    version: '1.0.2', description: '仅供本机 BYOK 主流程验证', entry: 'main.js',
+    harnesses: [{ id: 'test-engine', name: 'BYOK 联调引擎', protocol: 'acp', entry: 'engine.cjs',
+      byokModelRelay: { protocol: 'anthropic-messages' } }],
+  },
+  dir: '/fixtures/byok-fixture-engine', namespace: 'acme', namespaceState: 'confirmed',
+  enabled: true, approval: { state: 'approved', revision: 'fixture' },
+  byokManagedBy: ['Acme AI'],
+};
+const teamFixture: InstalledGhost = {
+  ...byokFixture, byokManagedBy: undefined,
+  manifest: { ...byokFixture.manifest, id: 'team-tool-fixture', name: '团队查询工具', description: '查询团队记录。',
+    tools: [{ name: 'lookup', description: 'Look up a record.' }] },
+};
+
+function ByokManagedFixture({ unbound = false }: { unbound?: boolean }) {
+  const { t } = useTranslation();
+  const [detailOpen, setDetailOpen] = useState(unbound);
+  const ghost = unbound ? { ...byokFixture, byokManagedBy: undefined, byokBindingRequired: true as const } : byokFixture;
+  if (detailOpen) return <GhostPluginDetailView ghost={null} detail={toGhostPluginDetail(ghost)}
+    panelStatus={null} onBack={() => setDetailOpen(false)} onToggle={noop} onUse={noop} onUpdate={noop}
+    onUpdateFromFile={noop} onUninstall={noop} toggleDisabled={false} />;
+  return <main className="mx-auto min-w-0 max-w-[944px] p-6">
+    <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.installedSection')}</h2>
+    <GhostPluginCard item={toGhostPluginListItem(ghost)} onManage={() => setDetailOpen(true)} onPrimary={noop} />
+    <GhostPluginCard item={toGhostPluginListItem(teamFixture)} onManage={noop} onPrimary={noop} />
+  </main>;
+}
+
 function PluginIdentityFixture({ mode }: { mode: string }) {
   const { t } = useTranslation();
   const recommended = mode === 'preview' ? previewRecommendations : recommendations;
   const detailPending = mode.startsWith('detail-loading');
   const pending = mode === 'install-loading';
+  if (mode === 'byok-managed' || mode === 'byok-unbound') return <ByokManagedFixture unbound={mode === 'byok-unbound'} />;
   if (mode === 'team-added-detail') return <MarketPluginDetailView detail={{ ...teamAddedOfficial, installState: 'not-installed', enabled: null, manifest: {
     schemaVersion: 3, id: 'feishu', name: '飞书', version: '1.0.0', kind: 'chip', entry: 'main.js',
   } }} busy={false} onBack={noop} onInstall={noop} onIconLoadError={noop} />;

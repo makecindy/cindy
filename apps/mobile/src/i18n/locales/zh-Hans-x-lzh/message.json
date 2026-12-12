@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "言谈之录悉承",
     "handoffCoverageCondensed": "旧讯已约，原录犹存",
     "handoffContentTitle": "交接之文",
+    "resumedComplete": "旧谈已续，间录已补",
+    "resumedCondensed": "旧谈已续，间录从简",
+    "workLogSize": "事录 · {{total}} 项",
     "sessionResumedPill": "已续原差事",
     "handoffContentDesc": "交接之文——转换时遣予新引擎之上下文摘要（不入言谈录，唯示于此）",
     "handoffContentDescEnglishSource": "交接之文——转换时遣予新引擎之上下文摘要，原文为英文（不入言谈录，唯示于此）",
@@ -338,6 +341,24 @@
     "you": "君",
     "recentActivity": "近事"
   },
+  "svg": {
+    "viewSource": "观原码",
+    "viewImage": "观图",
+    "copy": "录之",
+    "copied": "已录",
+    "copyFailed": "录之未成",
+    "viewOriginal": "观原图",
+    "lossyHint": "间有未显之效，可观原图",
+    "unsupported": "不能示为图",
+    "background": "底色",
+    "backgroundLight": "素",
+    "backgroundDark": "玄",
+    "backgroundChecker": "棋格",
+    "fit": "合于窗",
+    "actualSize": "1:1",
+    "download": "取之",
+    "downloadFailed": "取之未成"
+  },
   "actions": {
     "attachmentsPrefix": "附卷：{{names}}",
     "justNow": "方才",
@@ -389,6 +410,7 @@
     "noRetryContent": "无可重遣之内容，请清谬误后重书。",
     "piRestoreTimeoutQueued": "Pi 复此差事逾时。讯未发，仍在列中。",
     "piImageInputUnsupported": "今 Pi 模型未启图之输入。请转至支图之模型；若为自定模型，请于供方规制中启“支持图输入”，然后新开 Pi 差事。",
+    "modelImageInputUnsupported": "今模型未启图片输入。请易至支持图片之模型，或于模型设置中启“支持图片输入”后重试。",
     "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
     "credentialSwitchWait": "方候他 Codex 差事终了，终则自遣",
     "aborting": "方止，排队之讯仍留于此",
@@ -737,8 +759,8 @@
       "summaryWithProvider": "Cindy 已如实发君之请，然 {{provider}} 内置之安策阻此答。非 Cindy 所审，亦非本机外器所截。",
       "cause1": "所问之辞、附件或前文触及供方安全审查之规。",
       "cause2": "模型方撰答之际，触输出安滤而中辍。",
-      "action1": "原辞再试多复见阻，宜先易辞或去触规之段再发。",
-      "action2": "若前文已触禁，可另起新事以续，或更用他型。"
+      "action1": "点「易模型复试」换他模型续行（原模型多复见阻），或改辞再发。",
+      "action2": "若用自动切换之智能路由，遇安策相阻将自易他模型复试，并存前文正录。"
     },
     "overload": {
       "title": "何以示供方繁忙",

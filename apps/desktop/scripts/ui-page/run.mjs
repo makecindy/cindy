@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,19 +63,88 @@ async function writeBundle(dir, bundle) {
   }
 }
 
-function browserPath(explicit) {
+function findCachedPlaywrightHeadlessShellMac({
+  env = process.env,
+  homedir = os.homedir(),
+  arch = process.arch,
+  exists = existsSync,
+  readdir = readdirSync,
+} = {}) {
+  const configured = env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+  const cacheDirs = [];
+  const seen = new Set();
+  for (const dir of [
+    configured && configured !== '0' ? configured : null,
+    path.join(homedir, 'Library', 'Caches', 'ms-playwright'),
+  ]) {
+    if (dir && !seen.has(dir)) {
+      seen.add(dir);
+      cacheDirs.push(dir);
+    }
+  }
+  const archDirs =
+    arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac']
+      : ['chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac'];
+  for (const cacheDir of cacheDirs) {
+    let entries;
+    try {
+      entries = readdir(cacheDir);
+    } catch {
+      continue;
+    }
+    const shells = entries
+      .map((name) => {
+        const match = /^chromium_headless_shell-(\d+)$/.exec(name);
+        return match ? { name, revision: Number.parseInt(match[1], 10) } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.revision - a.revision);
+    for (const entry of shells) {
+      for (const archDir of archDirs) {
+        const candidate = path.join(cacheDir, entry.name, archDir, 'chrome-headless-shell');
+        if (exists(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+export function browserPath(
+  explicit,
+  {
+    headless = true,
+    platform = process.platform,
+    env = process.env,
+    homedir = os.homedir(),
+    arch = process.arch,
+    exists = existsSync,
+    readdir = readdirSync,
+    playwrightExecutablePath = () => chromium.executablePath(),
+  } = {},
+) {
   if (explicit) return explicit;
-  const installed = chromium.executablePath();
-  if (existsSync(installed)) return installed;
+  const installed = playwrightExecutablePath();
+  if (installed && exists(installed)) return installed;
+  if (platform === 'darwin' && headless) {
+    const headlessShell = findCachedPlaywrightHeadlessShellMac({
+      env,
+      homedir,
+      arch,
+      exists,
+      readdir,
+    });
+    if (headlessShell) return headlessShell;
+  }
   const candidates =
-    process.platform === 'darwin'
+    platform === 'darwin'
       ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-      : process.platform === 'win32'
-        ? [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
+      : platform === 'win32'
+        ? [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA]
             .filter(Boolean)
             .map((base) => path.join(base, 'Google/Chrome/Application/chrome.exe'))
         : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
-  const found = candidates.find((p) => existsSync(p));
+  const found = candidates.find((p) => exists(p));
   if (!found)
     throw new Error(
       '未找到浏览器。运行 pnpm --filter desktop exec playwright-core install chromium，或传 --browser <可执行文件路径>。',
@@ -454,7 +523,7 @@ export async function runPlan(plan, options, externalSignal) {
           chrome: process.versions.chrome,
         }));
       } else {
-        const executablePath = browserPath(options.browser);
+        const executablePath = browserPath(options.browser, { headless: options.mode !== 'preview' });
         browser = await chromium.launch({
           executablePath,
           headless: options.mode !== 'preview',
@@ -484,7 +553,7 @@ export async function runPlan(plan, options, externalSignal) {
       return electronPage;
     };
 
-    const openVariant = async (variant, bundle, definition, opened = {}) => {
+    const openVariant = async (variant, bundle, definition, opened = {}, timeout = options.timeout) => {
       let page, context;
       if (app) {
         page = await freshElectronPage(variant.viewport);
@@ -530,7 +599,7 @@ export async function runPlan(plan, options, externalSignal) {
         data: definition.cases[variant.case]?.data ?? {},
         storage: definition.cases[variant.case]?.storage,
       };
-      page.setDefaultTimeout(Math.min(options.timeout, 10000));
+      page.setDefaultTimeout(Math.min(timeout, 10000));
       if (app) {
         const document = `/variant-${++documents}.html`;
         current.document = path.join(scratch, 'bundle', document);
@@ -541,7 +610,7 @@ export async function runPlan(plan, options, externalSignal) {
         .waitForFunction(
           () => window.__uiPage?.ready || document.documentElement.dataset.uiPageError,
           undefined,
-          { timeout: options.timeout },
+          { timeout },
         )
         .catch((error) => {
           throw new Error(
@@ -564,6 +633,7 @@ export async function runPlan(plan, options, externalSignal) {
 
     const runVariant = async (item, variant, role) => {
       const definition = item.definition;
+      const timeout = definition.cases[variant.case]?.timeout ?? options.timeout;
       if (process.env.CINDY_UI_PROGRESS) process.stderr.write(`UI_VARIANT ${variant.id} ${role}\n`);
       const dir = path.join(variant.id, role === 'before' ? 'before' : '');
       await mkdir(path.join(evidence, dir), { recursive: true });
@@ -668,7 +738,7 @@ export async function runPlan(plan, options, externalSignal) {
       try {
         work = (async () => {
           opened = {};
-          await openVariant(variant, item.bundles[role], definition, opened);
+          await openVariant(variant, item.bundles[role], definition, opened, timeout);
           result.timings.readyMs = Math.round(performance.now() - started);
           const { page } = opened;
           if (definition.adhoc && options.cases === 'all' && !item.expanded) {
@@ -720,7 +790,7 @@ export async function runPlan(plan, options, externalSignal) {
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               timedOut = true;
-              const error = new Error(`variant timed out after ${options.timeout}ms`);
+              const error = new Error(`variant timed out after ${timeout}ms`);
               reject(error);
               if (launching || (app && !electronPage)) controller.abort(error);
               else if (opened?.context) void opened.context.close().catch(() => {});
@@ -729,7 +799,7 @@ export async function runPlan(plan, options, externalSignal) {
                   electronPage.goto('about:blank'),
                   delay(3000).then(() => Promise.reject(new Error('renderer hung'))),
                 ]).catch(() => stopRuntime().catch(() => {}));
-            }, options.timeout);
+            }, timeout);
           }),
           new Promise((_, reject) => {
             const stop = () => {
@@ -767,7 +837,7 @@ export async function runPlan(plan, options, externalSignal) {
               () => true,
               () => true,
             ),
-            delay(timedOut ? Math.min(options.timeout, 10000) + 2000 : 2000).then(() => false),
+            delay(timedOut ? Math.min(timeout, 10000) + 2000 : 2000).then(() => false),
           ]);
           if (!settled)
             summary.strandedScenarios = [...(summary.strandedScenarios ?? []), variant.id];
