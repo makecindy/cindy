@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { dialog } from 'electron';
 import { createDelegation, generateIdentity, createPrivateNetwork, issueCertificate, signature, verifyRequestProof } from '@cindy/agent-net-relay';
 import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
@@ -16,7 +18,7 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   sessionRoute: null as null | ((peer: string) => unknown),
   diagnostic: vi.fn(),
   scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', officialBase: '', agentNetActive: true,
-  generation: 0, projection: 0,
+  generation: 0, projection: 0, relayBase: null as string | null,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => '/unit-only-vault' }));
@@ -59,7 +61,9 @@ vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: 
 vi.mock('../../localDb/sharedTasks.js', () => ({ createSharedTaskJournal: () => ({ latest: async () => [] }) }));
 vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => true,
   readRelayConfig: () => state.config,
-  relayDataPath: (area: string, file: string) => '/unit-only-vault/' + state.key + '/' + (area === 'agent-net' ? (file === 'sharing-v3.enc' ? file : 'sharing.enc') : area + '/' + file) }));
+  relayDataPath: (area: string, file: string) => state.relayBase
+    ? path.join(state.relayBase, area, file)
+    : '/unit-only-vault/' + state.key + '/' + (area === 'agent-net' ? (file === 'sharing-v3.enc' ? file : 'sharing.enc') : area + '/' + file) }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.relay }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled, remoteControlEnabled: true }) }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
@@ -109,6 +113,7 @@ beforeEach(() => {
   });
   state.generation++;
   state.projection = 0;
+  state.relayBase = null;
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
@@ -3344,4 +3349,16 @@ it('does not flag or back up a decryptable sharing vault when runtime route vali
   expect(agentNetSharingVaultUnreadable()).toBe(false);
   expect(backupUnreadableAgentNetSharingVaults()).toBe(0);
   expect(state.files.get(v3Path)).toBe(decryptableInvalidRoutePayload);
+});
+
+it('roots no-owner temp fallback vault reads under os.tmpdir() instead of getUserDataDir()', () => {
+  stopAgentNetSharing();
+  const tmpRoot = path.resolve(os.tmpdir());
+  state.relayBase = path.join(tmpRoot, 'cindy-no-session', String(process.pid), 'self-hosted-relay');
+  const readSpy = vi.spyOn(sharingVaultFiles, 'read');
+  readSpy.mockClear();
+
+  expect(agentNetSharingRoute('provider-share', 'missing-share')).toBeNull();
+  expect(readSpy).toHaveBeenCalledWith(tmpRoot, path.join(state.relayBase, 'agent-net', 'sharing-v2.enc'));
+  expect(readSpy).toHaveBeenCalledWith(tmpRoot, path.join(state.relayBase, 'agent-net', 'sharing-v3.enc'));
 });

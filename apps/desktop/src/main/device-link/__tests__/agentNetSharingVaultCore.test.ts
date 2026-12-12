@@ -57,3 +57,17 @@ it('keeps the original directory pinned and detects replacement before publicati
   expect(attempted).toBe(true);
   expect(fs.existsSync(name('A'))).toBe(false);
 });
+it('reads and publishes no-owner fallback vaults rooted under physical os.tmpdir()', () => {
+  const physicalTmp = fs.realpathSync.native(path.resolve(os.tmpdir()));
+  const fallbackRoot = path.join(physicalTmp, 'cindy-no-session', String(process.pid), 'vault-core-test-' + process.hrtime.bigint().toString());
+  const file = path.join(fallbackRoot, 'self-hosted-relay', 'agent-net', 'sharing-v2.enc');
+  try {
+    const doc = readSharingVault(physicalTmp, file, 2, codec);
+    expect(fs.existsSync(file)).toBe(false);
+    publishSharingVault(physicalTmp, file, doc, codec, () => {});
+    expect(readSharingVault(physicalTmp, file, 2, codec)).toEqual(doc);
+    expect(() => readSharingVault(profile, file, 2, codec)).toThrow('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
+  } finally {
+    fs.rmSync(fallbackRoot, { recursive: true, force: true });
+  }
+});

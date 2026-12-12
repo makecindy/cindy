@@ -57,6 +57,28 @@ export interface SharedTaskResources {
 }
 function denied(): never { return throwIpcError('PERMISSION_DENIED', 'Shared task authority changed'); }
 let binding: symbol | null = null;
+let pendingClose: (() => Promise<void>) | null = null;
+let closeRetry: { token: symbol; timer: ReturnType<typeof setTimeout> } | null = null;
+
+function clearCloseRetry(token: symbol) {
+  if (closeRetry?.token !== token) return;
+  clearTimeout(closeRetry.timer);
+  closeRetry = null;
+}
+
+function scheduleCloseRetry(token: symbol, stop: () => Promise<void>, delay = 100) {
+  if (binding !== token) return;
+  clearCloseRetry(token);
+  const timer = setTimeout(() => {
+    if (closeRetry?.token === token) closeRetry = null;
+    if (binding !== token) return;
+    void stop().catch(() => {
+      scheduleCloseRetry(token, stop, Math.min(delay * 2, 5_000));
+    });
+  }, delay);
+  timer.unref();
+  closeRetry = { token, timer };
+}
 
 export async function startHostSharedTasks(resources: SharedTaskResources) {
   const r = { ...resources };
@@ -64,7 +86,11 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
   const realm = r.network.realm, serverRoot = r.network.serverRoot;
   const admission = captureDomainAdmission(r.profile, r.admission);
   r.assertOwner();
-  if (binding || !r.owner || /[/\\\0]/.test(r.owner) || !r.deviceId) denied();
+  if (!r.owner || /[/\\\0]/.test(r.owner) || !r.deviceId) denied();
+  if (pendingClose) await pendingClose();
+  admission();
+  r.assertOwner();
+  if (binding) denied();
   const file = path.join(r.admission.profile, `device-link-ownership-${r.owner}.lock.db`);
   let identity: fs.BigIntStats | undefined;
   function checkFile() {
@@ -122,7 +148,11 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
     } finally {
       await connection?.close();
       lock.release();
-      if (binding === token) binding = null;
+      if (binding === token) {
+        binding = null;
+        if (pendingClose === stop) pendingClose = null;
+        clearCloseRetry(token);
+      }
     }
   })().catch(error => {
     if (lock.isHeld()) stopping = undefined;
@@ -193,6 +223,11 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
       }
       override activeSharedTaskIds() {
         return super.activeSharedTaskIds().filter(id => this.detail(id) !== null);
+      }
+      hostedSharedTaskIds() {
+        const ids = new Set(super.activeSharedTaskIds());
+        for (const [id, session] of sessions) if (paused.has(session)) ids.add(id);
+        return [...ids];
       }
       override capturePeer(peer: string) {
         const capture = super.capturePeer(peer);
@@ -276,7 +311,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
         () => executeSharedTaskHostCommand(raw, { available: () => link.hasCapability(SHARED_TASK_CAPABILITY), host: () => authority })),
       'shared-task:account': (caller: SharedTaskCaller, raw: unknown) => invoke(caller, true, () => isSharedTaskSettingsCommand(raw)
         ? executeSharedTaskSettingsCommand(raw, settings)
-        : executeSharedTaskAccountCommand(raw, tasks, r.owner, { hostedIds: () => authority.activeSharedTaskIds(), closeHosted: id => authority.close(id) })),
+        : executeSharedTaskAccountCommand(raw, tasks, r.owner, { hostedIds: () => authority.hostedSharedTaskIds(), closeHosted: id => authority.close(id) })),
       authorizeTransport(request: DelegationRequest) {
         return track(async () => {
           if (request.kind !== 'shared-task' || !authority.detail(request.resourceId)) return false;
@@ -351,5 +386,13 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
         });
       },
     };
-  } catch (error) { await stop(); throw error; }
+  } catch (error) {
+    try { await stop(); } catch {
+      if (binding === token) {
+        pendingClose = stop;
+        scheduleCloseRetry(token, stop);
+      }
+    }
+    throw error;
+  }
 }

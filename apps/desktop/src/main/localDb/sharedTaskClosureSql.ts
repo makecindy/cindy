@@ -3,7 +3,7 @@ export const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = `
   SELECT DISTINCT shared_task_id, session_id, 0, 'local-close', 1, NULL, ?
   FROM shared_task_events WHERE session_id = ?
   ON CONFLICT (shared_task_id, kind, revision) DO UPDATE
-    SET terminal = 1, recorded_at = excluded.recorded_at
+    SET terminal = 1
     WHERE shared_task_events.session_id = excluded.session_id AND shared_task_events.terminal = 0
 `;
 

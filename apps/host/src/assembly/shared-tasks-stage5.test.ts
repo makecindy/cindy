@@ -347,3 +347,76 @@ for (const firstReadFails of [true, false]) {
     } finally { await f.close(); }
   });
 }
+
+test('startup failure with failing close holds the lock until retry succeeds via restart or background cleanup', async t => {
+  const f = fixture();
+  try {
+    const request = f.resources.network.legacyRequest;
+    const connect = f.resources.connect;
+    let closed = Promise.withResolvers<void>();
+    f.resources.connect = async check => {
+      const conn = await connect(check);
+      return { ...conn, async close() { await conn.close(); closed.resolve(); } };
+    };
+    let failRestore = true;
+    f.resources.network.legacyRequest = async (url, opts) => {
+      if (failRestore && url.endsWith('/shared-tasks')) throw Error('restore failed');
+      return request(url, opts);
+    };
+    f.state.failClose = true;
+    await assert.rejects(f.start(), /restore failed/);
+    assert.equal(otherProcessCanOwn(f.profile), false);
+    await assert.rejects(f.start(), /close failed/);
+    assert.equal(otherProcessCanOwn(f.profile), false);
+
+    failRestore = false;
+    f.state.failClose = false;
+    const recovered = await f.start();
+    assert.equal(f.state.online, 1);
+    await recovered.stop();
+    assert.equal(otherProcessCanOwn(f.profile), true);
+
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    closed = Promise.withResolvers<void>();
+    failRestore = true;
+    f.state.failClose = true;
+    await assert.rejects(f.start(), /restore failed/);
+    assert.equal(otherProcessCanOwn(f.profile), false);
+    f.state.failClose = false;
+    t.mock.timers.tick(100);
+    await closed.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(otherProcessCanOwn(f.profile), true);
+  } finally {
+    f.state.failClose = false;
+    await f.close();
+  }
+});
+
+test('shared-task:account close stays inside the session fence while deletion is paused', async () => {
+  const f = fixture();
+  try {
+    const runtime = await f.start();
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const deletion = runtime.withSessionDeletion(f.doc, 'session', async check => {
+      check();
+      entered.resolve();
+      await resume.promise;
+      f.sql.exec('ALTER TABLE sessions RENAME TO unavailable_sessions');
+      throw Error('lost receipt');
+    });
+    await entered.promise;
+    const closeDuringDeletion = runtime['shared-task:account'](f.doc, { action: 'close', sharedTaskId: 'share' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.calls.some(url => url.endsWith('/share/close')), false);
+    resume.resolve();
+    await assert.rejects(deletion, /lost receipt/);
+    assert.deepEqual(await closeDuringDeletion, { closed: [], failed: [{ sharedTaskId: 'share' }] });
+    assert.equal(f.state.calls.some(url => url.endsWith('/share/close')), false);
+
+    const closeAllWhilePaused = await runtime['shared-task:account'](f.doc, { action: 'close', all: true });
+    assert.deepEqual(closeAllWhilePaused, { closed: [], failed: [{ sharedTaskId: 'share' }] });
+    assert.equal(f.state.calls.some(url => url.endsWith('/share/close')), false);
+  } finally { await f.close(); }
+});

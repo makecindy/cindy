@@ -7,6 +7,7 @@ import { ACCESS_FAILURE_GOLDEN } from './providerShareAccessFailureGolden';
 import { PARITY_GOLDEN } from './providerShareReceivedParityGolden';
 import * as guest from '../providerShareGuest';
 import { providerShareApi as api } from '../providerShareApi';
+import { sharingVaultFiles } from '../agentNetSharingVaultCore.js';
 
 const state = vi.hoisted(() => ({ server: null as null | { fetch: typeof fetch }, files: new Map<string, string>(), owner: 'parity-owner-0',
   events: [] as string[] }));
@@ -84,6 +85,11 @@ let server: ParityServer;
 let owners = 0;
 
 beforeEach(() => {
+  vi.spyOn(sharingVaultFiles, 'read').mockImplementation((_root, file) => state.files.get(file) ?? null);
+  vi.spyOn(sharingVaultFiles, 'publish').mockImplementation((_root, file, cipher, check) => {
+    check();
+    state.files.set(file, cipher);
+  });
   state.files.clear();
   state.owner = 'parity-owner-' + ++owners;
   vi.useFakeTimers({ now: PARITY_START_MS, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });

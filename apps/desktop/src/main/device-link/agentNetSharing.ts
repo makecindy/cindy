@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { getUserDataDir } from '../userDataPath.js';
 import { readSharingVault, publishSharingVault, validSharingRoute, VaultDecryptError } from './agentNetSharingVaultCore.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -254,9 +256,25 @@ const desktopVaultCodec = {
     return safeStorage.decryptString(Buffer.from(cipher, 'base64'));
   },
 };
+function isInsideDir(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return Boolean(relative) && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+function vaultTarget(file: string): { root: string; file: string } {
+  const userDataDir = getUserDataDir();
+  if (isInsideDir(userDataDir, file)) return { root: userDataDir, file };
+  const tmpRoot = path.resolve(os.tmpdir());
+  const fallbackDir = path.join(tmpRoot, 'cindy-no-session', String(process.pid));
+  if (isInsideDir(fallbackDir, file)) {
+    const physicalTmp = fs.realpathSync?.native ? fs.realpathSync.native(tmpRoot) : tmpRoot;
+    return { root: physicalTmp, file: path.join(physicalTmp, path.relative(tmpRoot, file)) };
+  }
+  return { root: userDataDir, file };
+}
 function decryptVaultFile(file: string, version: RouteVersion): VaultFile {
   if (fs.existsSync(file) && !secureStorageAvailable()) throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
-  return readSharingVault(getUserDataDir(), file, version, desktopVaultCodec);
+  const target = vaultTarget(file);
+  return readSharingVault(target.root, target.file, version, desktopVaultCodec);
 }
 function readVaultFile(
   file: string,
@@ -339,7 +357,8 @@ function save(state: Session, vault: Vault, version: RouteVersion): void {
   if (!secureStorageAvailable()) throw new Error('SECURE_STORAGE_UNAVAILABLE');
   const saved: VaultFile = { version, seed: vault.seeds[version], routes: vault.routes.filter(r => r.v === version),
     services: vault.services?.filter(r => r.v === version) };
-  publishSharingVault(getUserDataDir(), state.files[version], saved, desktopVaultCodec, state.guard);
+  const target = vaultTarget(state.files[version]);
+  publishSharingVault(target.root, target.file, saved, desktopVaultCodec, state.guard);
   state.vault = vault;
 }
 function clearExecutorNotFoundForShare(state: Session, shareId: string): void {
