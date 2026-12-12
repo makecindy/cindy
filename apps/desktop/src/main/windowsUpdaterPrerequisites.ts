@@ -12,6 +12,11 @@ export const WINDOWS_UPDATER_RUNTIME_FILES = [
   'vcruntime140_1.dll',
 ] as const;
 
+export const SUPPORTED_WINDOWS_UPDATER_RUNTIME_ARCHES = ['x64', 'arm64'] as const;
+
+export type WindowsUpdaterRuntimeArch =
+  (typeof SUPPORTED_WINDOWS_UPDATER_RUNTIME_ARCHES)[number];
+
 interface WindowsUpdaterRuntimeManifestFile {
   name: string;
   size: number;
@@ -74,17 +79,48 @@ function validateRuntimeFile(
   }
 }
 
+function assertSupportedWindowsUpdaterRuntimeArch(
+  arch: string,
+): WindowsUpdaterRuntimeArch {
+  if (arch === 'x64' || arch === 'arm64') {
+    return arch;
+  }
+  throw new Error(`unsupported Windows updater runtime architecture: ${arch}`);
+}
+
+export function defaultWindowsUpdaterRuntimeArch(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): WindowsUpdaterRuntimeArch {
+  return platform === 'win32' && arch === 'arm64' ? 'arm64' : 'x64';
+}
+
 export function windowsUpdaterRuntimeExtraResourceForTarget(
   targetPlatform: string,
+  targetArch = 'x64',
 ): string | null {
-  return targetPlatform === 'win32'
-    ? `resources/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}`
-    : null;
+  if (targetPlatform !== 'win32') return null;
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(targetArch);
+  return arch === 'arm64'
+    ? `native/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}/arm64/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}`
+    : `resources/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}`;
+}
+
+export function windowsUpdaterRuntimeSourceResourcesPath(
+  desktopRoot: string,
+  targetArch: string,
+): string {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(targetArch);
+  return arch === 'arm64'
+    ? path.join(desktopRoot, 'native', WINDOWS_UPDATER_RUNTIME_DIRECTORY, 'arm64')
+    : path.join(desktopRoot, 'resources');
 }
 
 export function validateBundledWindowsUpdaterRuntime(
   resourcesPath: string,
+  expectedArch: string = defaultWindowsUpdaterRuntimeArch(),
 ): WindowsUpdaterRuntimeManifest {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(expectedArch);
   const directory = runtimeDirectory(resourcesPath);
   const manifestPath = path.join(directory, 'manifest.json');
   const manifest = JSON.parse(
@@ -96,8 +132,8 @@ export function validateBundledWindowsUpdaterRuntime(
       `unsupported Windows updater runtime manifest schema: ${manifest.schemaVersion}`,
     );
   }
-  if (manifest.architecture !== 'x64') {
-    throw new Error(`Windows updater runtime must be x64, got ${manifest.architecture}`);
+  if (manifest.architecture !== arch) {
+    throw new Error(`Windows updater runtime must be ${arch}, got ${manifest.architecture}`);
   }
   if (!manifest.version) {
     throw new Error('Windows updater runtime manifest version is empty');
@@ -128,10 +164,13 @@ export function validateBundledWindowsUpdaterRuntime(
   return manifest;
 }
 
-function hasVerifiedBundledRuntime(resourcesPath: string | undefined): boolean {
+function hasVerifiedBundledRuntime(
+  resourcesPath: string | undefined,
+  expectedArch: WindowsUpdaterRuntimeArch,
+): boolean {
   if (!resourcesPath) return false;
   try {
-    validateBundledWindowsUpdaterRuntime(resourcesPath);
+    validateBundledWindowsUpdaterRuntime(resourcesPath, expectedArch);
     return true;
   } catch {
     return false;
@@ -141,8 +180,10 @@ function hasVerifiedBundledRuntime(resourcesPath: string | undefined): boolean {
 export function checkWindowsUpdaterPrerequisites(
   systemRoot = process.env.SystemRoot ?? process.env.WINDIR,
   resourcesPath = process.resourcesPath,
+  expectedArch: string = defaultWindowsUpdaterRuntimeArch(),
 ): WindowsUpdaterPrerequisiteResult {
-  if (hasVerifiedBundledRuntime(resourcesPath)) {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(expectedArch);
+  if (hasVerifiedBundledRuntime(resourcesPath, arch)) {
     return { satisfied: true, missingFiles: [] };
   }
 
@@ -167,10 +208,12 @@ export function checkWindowsUpdaterPrerequisites(
 export function stageBundledWindowsUpdaterRuntime(
   resourcesPath: string,
   destinationDirectory: string,
+  expectedArch: string = defaultWindowsUpdaterRuntimeArch(),
 ): WindowsUpdaterRuntimeStageResult {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(expectedArch);
   let manifest: WindowsUpdaterRuntimeManifest;
   try {
-    manifest = validateBundledWindowsUpdaterRuntime(resourcesPath);
+    manifest = validateBundledWindowsUpdaterRuntime(resourcesPath, arch);
   } catch {
     return 'fallback-safe';
   }

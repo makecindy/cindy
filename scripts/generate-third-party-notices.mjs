@@ -554,17 +554,31 @@ function readAndroidPlatformToolsVersion() {
 }
 
 function readWindowsUpdaterRuntimeVersion() {
+  const manifests = [
+    path.join(
+      REPO_ROOT,
+      "apps",
+      "desktop",
+      "resources",
+      "cindy-updater-runtime",
+      "manifest.json",
+    ),
+    path.join(
+      REPO_ROOT,
+      "apps",
+      "desktop",
+      "native",
+      "cindy-updater-runtime",
+      "arm64",
+      "cindy-updater-runtime",
+      "manifest.json",
+    ),
+  ];
   try {
-    return readJson(
-      path.join(
-        REPO_ROOT,
-        "apps",
-        "desktop",
-        "resources",
-        "cindy-updater-runtime",
-        "manifest.json",
-      ),
-    ).version;
+    const versions = [
+      ...new Set(manifests.map((manifestPath) => readJson(manifestPath).version)),
+    ];
+    return versions.length ? versions.join(" / ") : "bundled";
   } catch {
     return "bundled";
   }
@@ -1424,6 +1438,8 @@ function assertTrackedBinariesRegistered() {
   const registeredFiles = new Set([
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140.dll",
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140_1.dll",
+    "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/vcruntime140.dll",
+    "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/vcruntime140_1.dll",
     "apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf",
     "packages/agent-net-core/prebuilt/core.wasm",
   ]);
@@ -1577,7 +1593,7 @@ const restrictedManualEntries = [
     license: "LicenseRef-Microsoft-Visual-Studio-Distributable-Code",
     category: "proprietary",
     url: "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
-    note: "Bundled only with the Windows x64 updater; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, hashes, sizes and signer identities are recorded in apps/desktop/resources/cindy-updater-runtime/manifest.json.",
+    note: "Bundled only with the Windows x64 and ARM64 updaters; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, hashes, sizes and signer identities are recorded in apps/desktop/resources/cindy-updater-runtime/manifest.json (x64) and apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/manifest.json (ARM64).",
     artifacts: ["desktop-win"],
   },
   {
