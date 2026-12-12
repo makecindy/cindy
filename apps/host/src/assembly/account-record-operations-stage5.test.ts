@@ -113,12 +113,18 @@ test('an existing account queue opens only with native no-follow protection', as
   const bytes = JSON.stringify({ version: 1, nextSeq: 1, records: [] });
   await writeFile(file, bytes);
   const open = t.mock.method(fs, 'openSync');
-  if (fs.constants.O_NOFOLLOW) {
-    await f.actions['desktop:remote-outbox:list']();
-    await f.actions['desktop:remote-outbox:upsert'](pending);
+  if (fs.constants.O_NOFOLLOW || process.platform === 'win32') {
+    assert.deepEqual(await f.actions['desktop:remote-outbox:list'](), []);
+    const saved = await f.actions['desktop:remote-outbox:upsert'](pending);
+    assert.equal(saved.localSeq, 1);
+    assert.deepEqual(await f.actions['desktop:remote-outbox:list'](), [saved]);
     const flags = open.mock.calls.filter(c => String(c.arguments[0]).startsWith(file)).map(c => Number(c.arguments[1]));
-    assert.ok(flags.length >= 3);
-    assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
+    if (fs.constants.O_NOFOLLOW) {
+      assert.ok(flags.length >= 3);
+      assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
+    } else {
+      assert.deepEqual(flags, []);
+    }
   } else {
     await assert.rejects(f.actions['desktop:remote-outbox:list'](), /No-follow outbox open unavailable/);
     await assert.rejects(f.actions['desktop:remote-outbox:upsert'](pending), /No-follow outbox open unavailable/);
