@@ -6,6 +6,9 @@ import { getEffectiveAppShortcuts, type AppShortcutCombo } from '../../../shared
 import type { VoiceInputShortcut } from '../../../shared/voiceInputData.js';
 import type { GlobalVoiceInputIpcDeps } from '../global.js';
 
+// Shortcut tests switch process.platform independently of the native sharp binary.
+vi.mock('../../app-icon.js', () => ({ restoreDockIconAfterShow: vi.fn() }));
+
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const onHandlers = new Map<string, (...args: unknown[]) => unknown>();

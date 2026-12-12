@@ -31,3 +31,9 @@ export function applyDockIcon(
   } catch {
   }
 }
+
+export function restoreDockIconAfterShow(): void {
+  // macOS can rebuild the tile with the bundle icon while this process keeps running.
+  appliedIconPath = null;
+  applyDockIcon();
+}
