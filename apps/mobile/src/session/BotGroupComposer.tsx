@@ -180,14 +180,14 @@ export function BotGroupComposer({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const focusInput = () => requestAnimationFrame(() => inputRef.current?.focus());
-  const attachmentDraftAction = <Args extends unknown[]>(action: (...args: Args) => void) => (...args: Args) => {
+  const draftEditAction = <Args extends unknown[]>(action: (...args: Args) => void) => (...args: Args) => {
     onDraftEditing?.();
     action(...args);
   };
   const tray = useBotGroupComposerAttachments({
     deviceId,
     upload: uploadAttachment,
-    onPicked: attachmentDraftAction(() => { setSheetOpen(false); focusInput(); }),
+    onPicked: draftEditAction(() => { setSheetOpen(false); focusInput(); }),
   });
   const mediaSelection = useContextSheetMediaSelection({
     open: sheetOpen,
@@ -317,7 +317,7 @@ export function BotGroupComposer({
           setTracked(next.tracked);
         }
       }
-      focusFromTimeline(inputRef.current, onDraftEditing);
+      focusFromTimeline(inputRef.current);
     },
     mentionMember(botId) {
       if (!online) return;
@@ -519,10 +519,10 @@ export function BotGroupComposer({
           accessibilityRole="button"
           accessibilityLabel={t('groupChat.composer.newTopic')}
           disabled={!online || !hasMembers}
-          onPress={() => {
+          onPress={draftEditAction(() => {
             setTopicComposerOpen(true);
             setFocused(true);
-          }}
+          })}
           style={({ pressed }) => [styles.newTopicButton, (!online || !hasMembers) && styles.disabled, pressed && mobileInteractionStyles.pressed]}
           testID="botGroup.composer.newTopic"
         >
@@ -608,11 +608,11 @@ export function BotGroupComposer({
       onBlur={() => setFocused(false)}
       onPasteImages={(uris) => {
         if (!pasteAllowedRef.current) { tray.dropPastedImages(uris); return; }
-        if (uris.length > 0) attachmentDraftAction(tray.addPastedImages)(uris);
+        if (uris.length > 0) draftEditAction(tray.addPastedImages)(uris);
       }}
       onPasteImagesLoading={(count) => {
         if (!pasteAllowedRef.current) return;
-        if (count > 0) attachmentDraftAction(tray.beginPastePlaceholders)(count);
+        if (count > 0) draftEditAction(tray.beginPastePlaceholders)(count);
       }}
       onPasteImagesLoadFailed={() => { if (pasteAllowedRef.current) tray.failPastePlaceholders(); }}
       cardActive={cardActive}
@@ -637,11 +637,11 @@ export function BotGroupComposer({
             accessibilityLabel={t('groupChat.composer.closeNewTopic')}
             hitSlop={CONTROL_HIT_SLOP}
             disabled={sending}
-            onPress={() => {
+            onPress={draftEditAction(() => {
               setTopicComposerOpen(false);
               setFocused(false);
               Keyboard.dismiss();
-            }}
+            })}
             style={({ pressed }) => [styles.titleClose, pressed && mobileInteractionStyles.pressed]}
             testID="botGroup.composer.titleClear"
           >
@@ -651,13 +651,13 @@ export function BotGroupComposer({
         {hasAttachments ? <ComposerAttachmentTray attachments={tray.attachments} previews={tray.previews}
           onPreviewPending={pendingImagePreview.open}
           pendingUploads={tray.pendingUploads} pastePlaceholderCount={tray.pastePlaceholderCount}
-          onPreview={setPreviewId} onRemove={attachmentDraftAction(tray.removeAttachment)} onRemovePending={attachmentDraftAction(tray.removePendingUpload)}
-          onRetryPending={attachmentDraftAction(tray.retryPendingUpload)} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
+          onPreview={setPreviewId} onRemove={draftEditAction(tray.removeAttachment)} onRemovePending={draftEditAction(tray.removePendingUpload)}
+          onRetryPending={draftEditAction(tray.retryPendingUpload)} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
       </View> : null}
       toolbar={cardActive ? <>
         <ComposerToolbarLeftGroup>{plus}{topic && allowAlsoSend ? <Pressable accessibilityRole="checkbox"
           accessibilityState={{ checked: alsoSendToMain, disabled: sending || !online }} disabled={sending || !online}
-          onPress={() => { setAlsoSendToMain(value => !value); attemptRef.current = null; }}
+          onPress={draftEditAction(() => { setAlsoSendToMain(value => !value); attemptRef.current = null; })}
           style={styles.topicOption} testID="botGroup.thread.alsoSend">
           {alsoSendToMain ? <CircleCheck size={iconSize.lg} color={colors.textPrimary} /> : <Circle size={iconSize.lg} color={colors.textSecondary} />}
           <Text style={styles.topicOptionText}>{t('groupChat.thread.alsoSend')}</Text>

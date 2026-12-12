@@ -1888,9 +1888,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const onQuote = useCallback((messageId: string) => {
     const message = messageByIdRef.current.get(messageId);
     if (!message) return;
+    pauseMentionReading();
     setQuoteDraft(botGroupQuoteFromMessage(message));
     composerRef.current?.mentionReplyAuthor(message.authorBotId);
-  }, []);
+  }, [pauseMentionReading]);
   const openThreadFromList = useCallback((messageId: string, focusMessageId?: string) => {
     setThreadListOpen(false);
     setThreadOpenedFromList(true);

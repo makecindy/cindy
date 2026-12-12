@@ -750,6 +750,7 @@ export function BotGroupComposer({
     if (mention.onKeyDown(event)) return;
     if (event.key === 'Escape' && quote && onQuoteChange) {
       event.preventDefault();
+      onDraftEditing?.();
       onQuoteChange(null);
       return;
     }
@@ -775,6 +776,7 @@ export function BotGroupComposer({
     }
     if (event.key === 'Backspace' && division && !text) {
       event.preventDefault();
+      onDraftEditing?.();
       setDivision(false);
     }
   };
@@ -859,6 +861,7 @@ export function BotGroupComposer({
                     type="button"
                     aria-label={removeDivisionLabel}
                     onClick={() => {
+                      onDraftEditing?.();
                       setDivision(false);
                       textareaRef.current?.focus();
                     }}
@@ -874,6 +877,7 @@ export function BotGroupComposer({
             <BotGroupQuotePreview
               display={quote.display}
               onRemove={() => {
+                onDraftEditing?.();
                 onQuoteChange(null);
                 textareaRef.current?.focus();
               }}

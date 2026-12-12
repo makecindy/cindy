@@ -1021,7 +1021,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               footerStart={topicMode ? undefined : sending => (
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>
-                  <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => setAlsoSend(event.currentTarget.checked)} />
+                  <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => {
+                    pauseMentionReading();
+                    setAlsoSend(event.currentTarget.checked);
+                  }} />
                   <span className="min-w-0 truncate" title={t(key('thread.alsoSend'))}>{t(key('thread.alsoSend'))}</span>
                 </label>
               )}

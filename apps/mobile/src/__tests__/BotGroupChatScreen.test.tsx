@@ -2851,6 +2851,61 @@ describe('group settings', () => {
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });
 
+  it.each(['ios', 'android'])('cancels personal mention dwell when the focused %s composer removes a draft quote', async platform => {
+    vi.useFakeTimers();
+    h.platform.OS = platform;
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-quote-draft-' + platform;
+    const item = message('quote-draft-mention', 1, { authorKind: 'user', authorName: 'Nana', isSelf: false, content: '@我 请确认' });
+    h.nativeMentionLayout = { id: item.id, contentY: 260, height: 60, viewportY: 100, viewportHeight: 500, offset: 0, contentLength: 900 };
+    const readIds: string[] = [];
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+      if (input?.readIds) readIds.push(...input.readIds);
+      return { result: { mentions: readIds.length ? [] : [{ messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content }], hasMore: false } };
+    });
+    await render(group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [item], hasMoreBefore: false, openPlan: null, plans: [] }), 'ready', undefined, 'mac', room);
+    await openTopicMenu(item.id);
+    await click(`botGroup.thread.context.${item.id}.action.quote`);
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(800);
+    await act(async () => {
+      h.inputFocused = true; h.keyboardVisible = true;
+      h.row.onFocus(); h.row.onChangeText('保留未发送的文字');
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 260, height: 80 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    const scheduleTimer = vi.spyOn(globalThis, 'setTimeout');
+    await click('botGroup.mentions');
+    await act(async () => { await vi.advanceTimersToNextFrame(); });
+    expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
+    await act(async () => {
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+      h.scroll.onTouchStart();
+    });
+    const dwellStarted = scheduleTimer.mock.calls.some(([, delay]) => delay === 800);
+    scheduleTimer.mockRestore();
+    expect(dwellStarted).toBe(true);
+    await advance(799);
+    expect(readIds).toEqual([]);
+    await click('botGroup.cancelReply');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+    expect(h.row.value).toBe('保留未发送的文字');
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    await advance(801);
+    expect(readIds).toEqual([]);
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+
+    await act(async () => h.scroll.onTouchStart());
+    await advance(799);
+    expect(readIds).toEqual([]);
+    await advance(1);
+    expect(readIds).toEqual([item.id]);
+    expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+  });
+
   it.each([
     ['ios', 'draft'],
     ['android', 'draft'],

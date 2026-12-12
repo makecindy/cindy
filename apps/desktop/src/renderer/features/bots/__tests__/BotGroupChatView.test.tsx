@@ -785,13 +785,18 @@ describe('BotGroupChatView', () => {
     ['thread', 'image-only paste'],
     ['main', 'dictation start'],
     ['thread', 'dictation start'],
+    ['main', 'add quote'],
+    ['main', 'cancel quote by keyboard'],
+    ['main', 'cancel quote by button'],
+    ['thread', 'change also-send'],
   ] as const)('keeps personal mentions unread while editing the %s draft via %s', async (pane, action) => {
     const threadId = pane === 'thread' ? 'mention-' + action.replaceAll(' ', '-') : undefined;
     const groupId = 'g1';
     const nana = { botId: 'nana', actorId: 'nana', name: 'Nana', actorKind: 'human' as const, status: 'active' as const, avatar: '', avatarColor: '' };
     const original = msg({ id: 'unread-author-original', sequence: 2, threadRootId: threadId, isSelf: false, authorName: nana.name, authorBotId: nana.botId, content: '@Me still unread' });
     const threadRoot = msg({ id: threadId, content: 'Topic root' });
-    const group = detail({ serverBacked: true, readSequence: '2', members: [nana], messages: [threadId ? threadRoot : original] });
+    const quoteSource = msg({ id: 'former-member-quote', sequence: 1, isSelf: false, authorName: 'Former member', authorBotId: 'former-member', content: 'Earlier message' });
+    const group = detail({ serverBacked: true, readSequence: '2', members: [nana], messages: threadId ? [threadRoot] : [quoteSource, original] });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group });
     mocks.thread.mockResolvedValue({ ok: true, root: threadRoot, replies: [original], hasMore: false });
     const markMentionsRead = vi.fn();
@@ -814,8 +819,10 @@ describe('BotGroupChatView', () => {
         {threadId ? <ChatThreadPanel group={group} rootId={threadId} onClose={vi.fn()} /> : <><HeaderSlot /><BotGroupChatView /></>}
       </GroupMaskContext.Provider>
     </FeatureSidebarSlotProvider></Tooltip.Provider>);
-    const name = await screen.findByTestId('bot-group-author-name-mention');
-    const avatar = screen.getByTestId('bot-group-author-avatar-mention');
+    await screen.findByText('@Me still unread');
+    const row = view.container.querySelector<HTMLElement>('[data-bot-group-message-id="unread-author-original"]')!;
+    const name = within(row).getByTestId('bot-group-author-name-mention');
+    const avatar = within(row).getByTestId('bot-group-author-avatar-mention');
     const draft = screen.getByRole('textbox') as HTMLTextAreaElement;
     const clickAuthor = (trigger: HTMLElement) => {
       fireEvent.pointerDown(trigger, { button: 0 });
@@ -825,7 +832,6 @@ describe('BotGroupChatView', () => {
     clickAuthor(avatar);
     expect(draft.value).toBe('@Nana ');
     expect(document.activeElement).toBe(draft);
-    const row = view.container.querySelector<HTMLElement>('[data-bot-group-message-id="unread-author-original"]')!;
     const observer = () => [...observers].find(([element]) => row.contains(element) || element.contains(row));
     const intersect = () => {
       const [element, callback] = observer()!;
@@ -849,7 +855,7 @@ describe('BotGroupChatView', () => {
       expect(markMentionsRead).not.toHaveBeenCalled();
       vi.useRealTimers();
     }
-    else {
+    else if (action === 'image-only paste') {
       fireEvent.pointerDown(screen.getByText('@Me still unread'));
       expect(observer()).toBeDefined();
       const image = new File(['fixture'], 'clipboard.png', { type: 'image/png' });
@@ -857,6 +863,33 @@ describe('BotGroupChatView', () => {
         items: [{ kind: 'file', type: image.type, getAsFile: () => image }],
         getData: () => '',
       } })).toBe(false);
+    } else if (action === 'change also-send') {
+      const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'bots.groupChat.server.thread.alsoSend' });
+      act(() => checkbox.focus());
+      fireEvent.pointerDown(screen.getByText('@Me still unread'));
+      expect(observer()).toBeDefined();
+      fireEvent.click(checkbox);
+      expect(checkbox.checked).toBe(true);
+      expect(document.activeElement).toBe(checkbox);
+      expect(observer()).toBeUndefined();
+      act(() => draft.focus());
+    } else {
+      const quote = within(screen.getByText('Earlier message').closest<HTMLElement>('[data-bot-group-message-id]')!)
+        .getByRole('button', { name: 'bots.groupChat.server.quoteReply' });
+      if (action !== 'add quote') {
+        fireEvent.click(quote);
+        expect(screen.queryByTestId('bot-group-quote-preview')).not.toBeNull();
+      }
+      fireEvent.pointerDown(screen.getByText('@Me still unread'));
+      expect(observer()).toBeDefined();
+      if (action === 'add quote') {
+        fireEvent.click(quote);
+        expect(screen.queryByTestId('bot-group-quote-preview')).not.toBeNull();
+      } else {
+        if (action === 'cancel quote by keyboard') fireEvent.keyDown(draft, { key: 'Escape' });
+        else fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.quote.remove' }));
+        expect(screen.queryByTestId('bot-group-quote-preview')).toBeNull();
+      }
     }
     expect(draft.value).toBe('@Nana ');
     expect(draft.selectionStart).toBe(6);

@@ -1197,11 +1197,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const pendingAction = useCallback((id: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
     void chat.pendingAction?.(id, action).catch(error => report(error, 'groupChat.composer.sendFailed'));
   }, [chat.pendingAction, report]);
+  const updateDraftQuote = useCallback((quote: BotGroupQuoteView | null) => {
+    pauseMentionReading();
+    setReplyTo(quote);
+  }, [pauseMentionReading]);
   const reply = useCallback((message: BotGroupMessageView) => {
     const original = mobileGroupQuoteSource(message);
-    setReplyTo(botGroupQuoteFromMessage(original));
+    updateDraftQuote(botGroupQuoteFromMessage(original));
     composerRef.current?.replyToAuthor(original.authorBotId);
-  }, []);
+  }, [updateDraftQuote]);
   originalPositionRef.current = (id, y, height, node) => {
     if (pendingLocateTarget.current === id && height > 0 && personalLocate.current === id) positionAtMessage(id, y, node);
   };
@@ -1870,7 +1874,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       {!imageSelectionActive && replyTo ? <View style={styles.replyDraft}>
         <View style={styles.replyDraftBody}><BotGroupQuote surface="inline" display={resolveBotGroupQuote(replyTo, group.messages.map(mobileGroupQuoteSource))} onPress={() => locateMessage(replyTo.messageId)} /></View>
         <Pressable accessibilityRole="button" accessibilityLabel={t('message.quote.remove')}
-          onPress={() => setReplyTo(null)} style={styles.replyDraftClose} testID="botGroup.cancelReply">
+          onPress={() => updateDraftQuote(null)} style={styles.replyDraftClose} testID="botGroup.cancelReply">
           <View pointerEvents="none" style={styles.replyDraftCloseIcon}>
             <X color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           </View>
