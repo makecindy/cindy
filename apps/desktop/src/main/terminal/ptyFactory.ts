@@ -210,12 +210,9 @@ function finalizeWindowsPtyExit(pty: IPty, state: WindowsPtyLifecycleState): voi
   clearExitTimers(state);
   const terminal = pty as WindowsTerminalPty;
   const agent = terminal._agent;
-  if (
-    isOutSocketReady(agent?.outSocket, state) &&
-    !state.outSocketDestroyed &&
-    !agent?.outSocket?.destroyed
-  ) {
-    destroyOutSocketOnce(agent?.outSocket, state);
+  const outSocket = agent?.outSocket;
+  if (outSocket && isOutSocketReady(outSocket, state)) {
+    if (!outSocket.destroyed) destroyOutSocketOnce(outSocket, state);
     return;
   }
   releaseWindowsConptyResources(pty);
@@ -255,14 +252,7 @@ function scheduleDestroyOutOnKilled(pty: IPty, state: WindowsPtyLifecycleState):
   const agent = (pty as WindowsTerminalPty)._agent;
   if (isOutSocketReady(agent?.outSocket, state)) {
     clearExitTimers(state);
-    queueMicrotask(() => {
-      if (state.released) return;
-      if (agent?.outSocket?.destroyed) {
-        finalizeWindowsPtyExit(pty, state);
-        return;
-      }
-      destroyOutSocketOnce(agent?.outSocket, state);
-    });
+    queueMicrotask(() => finalizeWindowsPtyExit(pty, state));
     return;
   }
   if (state.workerStopped) {

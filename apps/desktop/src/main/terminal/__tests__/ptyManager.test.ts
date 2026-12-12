@@ -1214,6 +1214,12 @@ describe('terminal resources after shell exit', () => {
   it.each([false, true])('drains final output after natural ConPTY exit within a fixed deadline (continuous output: %s)', async (continuousOutput) => {
     vi.useFakeTimers();
     try {
+      const outSocket = {
+        destroyed: false,
+        destroy: vi.fn(() => { outSocket.destroyed = true; }),
+        listenerCount: (event: string) => event === 'close' ? 1 : 0,
+        on: vi.fn(),
+      };
       const agent = {
         _useConpty: true,
         _useConptyDll: true,
@@ -1221,13 +1227,15 @@ describe('terminal resources after shell exit', () => {
         _$onProcessExit(code: number) {
           this.exitCode = code;
         },
-        outSocket: {
-          destroy: vi.fn(() => pty.__triggerExit({ exitCode: agent.exitCode! })),
-          listenerCount: (event: string) => event === 'close' ? 1 : 0,
-          on: vi.fn(),
-        },
+        outSocket,
       };
-      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), { _agent: agent });
+      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+        _agent: agent,
+        emit(event: string, exitCode?: number) {
+          if (event === 'exit') pty.__triggerExit({ exitCode: exitCode ?? 1 });
+          return true;
+        },
+      });
       const emitData = vi.fn();
       const emitExit = vi.fn();
       const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData, emitExit } });
@@ -1246,9 +1254,15 @@ describe('terminal resources after shell exit', () => {
       expect(emitData).toHaveBeenLastCalledWith(owner, { id: 'drain', chunk: 'final output' });
 
       await vi.advanceTimersByTimeAsync(1);
-      expect(emitExit).toHaveBeenCalledExactlyOnceWith(owner, { id: 'drain', exit: { code: 7, signal: null } });
-      expect(agent.outSocket.destroy).toHaveBeenCalledTimes(1);
+      expect(outSocket.destroy).toHaveBeenCalledTimes(1);
       expect(pty.kill).not.toHaveBeenCalled();
+      manager.stop('drain');
+      await Promise.resolve();
+      expect(emitExit).not.toHaveBeenCalled();
+
+      pty.__triggerExit({ exitCode: agent.exitCode! });
+      expect(emitExit).toHaveBeenCalledExactlyOnceWith(owner, { id: 'drain', exit: { code: 7, signal: null } });
+      expect(outSocket.destroy).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
