@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/main/hook-control/session-runner.ts"
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
+  - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
@@ -28,7 +30,7 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: 1251d698c6ab86669e1e4a8364a798a33937d88f
+verifiedRevision: 3fd38bdcf2188a17076ef5e31d176b2cb92dd6a3
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -53,6 +55,10 @@ verifiedRevision: 1251d698c6ab86669e1e4a8364a798a33937d88f
 在电脑或手机上打开同一个任务，直接从任务界面发送消息时，Cindy 会先为仍处于只读查询阶段的 Git 项目准备独立工作区。仅打开任务不会触发创建。
 
 开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
+
+## 在同一任务里切换模型
+
+在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
 
 ## 恢复已归档任务的 worktree
 
