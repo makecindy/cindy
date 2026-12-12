@@ -330,7 +330,18 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
     const found: number[] = [];
     const needle = query.toLocaleLowerCase();
     for (let page = 1; needle && page <= pdfDoc.numPages; page++) {
-      const content = await (await pdfDoc.getPage(page)).getTextContent();
+      let content: Awaited<ReturnType<pdfjs.PDFPageProxy['getTextContent']>>;
+      try {
+        const pdfPage = await pdfDoc.getPage(page);
+        if (generation !== searchGeneration.current) return;
+        content = await pdfPage.getTextContent();
+      } catch (err) {
+        if (generation === searchGeneration.current) {
+          setMatches(null);
+          log.warn('pdf search page read failed', { page, error: String(err) });
+        }
+        return;
+      }
       if (generation !== searchGeneration.current) return;
       if (
         content.items

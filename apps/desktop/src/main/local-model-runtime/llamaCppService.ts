@@ -313,31 +313,52 @@ export function createLlamaCppService(
       const staging = await mkdtemp(path.join(root, 'install-'));
       let unpublished: string | undefined;
       try {
-        const archive = path.join(staging, asset.name);
-        operation!.total = asset.size;
+        const archives = [asset, ...(asset.companions ?? [])];
+        const totalSize = archives.reduce((sum, item) => sum + item.size, 0);
+        operation!.total = totalSize;
         const reporter = progress!;
-        reporter.reset('downloading', asset.size);
-        await downloadLlamaCppAsset(
-          asset,
-          archive,
-          'github',
-          signal,
-          (n, event) => {
-            operation!.completed = n;
-            operation!.bytesPerSecond = event?.speedBps ?? 0;
-            reporter.setBytes(n, asset.size, event?.speedBps);
-          },
-          false,
-          { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying },
-          ports,
-        );
+        reporter.reset('downloading', totalSize);
+        let completedBytes = 0;
+        const archivePaths: string[] = [];
+        for (const item of archives) {
+          const archive = path.join(staging, path.basename(item.name));
+          await downloadLlamaCppAsset(
+            item,
+            archive,
+            'github',
+            signal,
+            (n, event) => {
+              operation!.completed = completedBytes + n;
+              operation!.bytesPerSecond = event?.speedBps ?? 0;
+              reporter.setBytes(completedBytes + n, totalSize, event?.speedBps);
+            },
+            false,
+            { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying },
+            ports,
+          );
+          completedBytes += item.size;
+          archivePaths.push(archive);
+        }
         reporter.setPhase('installing');
         const unpacked = path.join(staging, 'unpacked');
         await mkdir(unpacked);
         const tar = process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar';
-        await exec(tar, ['-xf', archive, '-C', unpacked], { signal, timeout: 120_000 });
+        const extractTimeoutMs = process.platform === 'win32' ? 300_000 : 120_000;
+        await exec(tar, ['-xf', archivePaths[0]!, '-C', unpacked], {
+          signal,
+          timeout: extractTimeoutMs,
+          windowsHide: true,
+        });
         const executable = await findLlamaServer(unpacked);
         if (!executable) throw new Error('INSTALL_FAILED');
+        const companionDir = path.dirname(executable);
+        for (const companionArchive of archivePaths.slice(1)) {
+          await exec(tar, ['-xf', companionArchive, '-C', companionDir], {
+            signal,
+            timeout: extractTimeoutMs,
+            windowsHide: true,
+          });
+        }
         if (process.platform !== 'win32') await chmod(executable, 0o755);
         const relative = path.relative(unpacked, executable);
         const destination = path.join(root, `${asset.version}-${path.basename(staging)}`);
@@ -350,6 +371,7 @@ export function createLlamaCppService(
           JSON.stringify({
             version: asset.version,
             binary: path.relative(root, path.join(destination, relative)),
+            ...(asset.backend ? { backend: asset.backend } : {}),
           }),
         );
         await rm(manifest, { force: true });

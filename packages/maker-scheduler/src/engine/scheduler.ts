@@ -3854,6 +3854,18 @@ export class Scheduler extends EventEmitter {
           }
         }
       }
+      let precheckFailures: number | undefined;
+      if (result.decision === 'block' && result.precheckContext && this.storage.previousPrecheckFailures) {
+        try {
+          const previous = await this.storage.previousPrecheckFailures(scheduleId, firedAt);
+          if (previous !== undefined) {
+            precheckFailures = previous + 1;
+            result = { ...result, precheckContext: { ...result.precheckContext, failures: precheckFailures } };
+          }
+        } catch {
+          precheckFailures = undefined;
+        }
+      }
       const persistedResult: PreRunHookRunResult = quietFailure
         ? { ...result, transientQuiet: true }
         : result;
@@ -3875,6 +3887,7 @@ export class Scheduler extends EventEmitter {
       }
       return {
         quietFailure,
+        ...(precheckFailures !== undefined && { precheckFailures }),
         ...(persistentBackoffMs !== undefined
           ? {
               persistentBackoffMs,
