@@ -80,6 +80,37 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
   };
 }
 
+function mainBuildProgressPlugin(): Plugin {
+  let parsed = 0;
+  let reported = 0;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const stop = () => {
+    if (timer === null) return;
+    clearInterval(timer);
+    timer = null;
+  };
+  return {
+    name: 'cindy-main-build-progress',
+    apply: 'build',
+    buildStart() {
+      stop();
+      parsed = 0;
+      reported = 0;
+      timer = setInterval(() => {
+        if (parsed === reported) return;
+        reported = parsed;
+        console.log(`[vite-main] parsed ${parsed} modules`);
+      }, 30_000);
+      timer.unref?.();
+    },
+    moduleParsed() {
+      parsed += 1;
+    },
+    buildEnd: stop,
+    closeBundle: stop,
+  };
+}
+
 function unzipperOptionalS3Plugin(): Plugin {
   return {
     name: 'cindy-unzipper-optional-s3',
@@ -118,6 +149,7 @@ export default defineConfig(({ mode }) => {
       unzipperOptionalS3Plugin(),
       emitMainI18nLocalesPlugin(configDir),
       emitMainProviderModelsPlugin(configDir),
+      ...(mode === 'production' ? [mainBuildProgressPlugin()] : []),
     ],
     resolve: {
       alias:
