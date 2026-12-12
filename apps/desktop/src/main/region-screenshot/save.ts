@@ -58,11 +58,20 @@ export async function saveRegionRecording(bytes: Uint8Array, format: RegionRecor
   if (result.canceled || !result.filePath || !isCurrent()) return false;
   const filePath = result.filePath.toLowerCase().endsWith(`.${format}`) ? result.filePath : `${result.filePath}.${format}`;
   try {
-    await fs.writeFile(filePath, bytes);
+    if (filePath === result.filePath) {
+      await fs.writeFile(filePath, bytes);
+    } else {
+      await fs.writeFile(filePath, bytes, { flag: 'wx' });
+    }
     lastDirectory = path.dirname(filePath);
     return true;
-  } catch {
-    void dialog.showMessageBox({ type: 'error', message: t('regionScreenshot.saveFailed'), noLink: true });
+  } catch (error) {
+    const pathOccupied = filePath !== result.filePath && (error as NodeJS.ErrnoException | null)?.code === 'EEXIST';
+    void dialog.showMessageBox({
+      type: 'error',
+      message: t(pathOccupied ? 'projectSettings.pathOccupied' : 'regionScreenshot.saveFailed'),
+      noLink: true,
+    });
     return false;
   }
 }
