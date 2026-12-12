@@ -101,6 +101,7 @@ describe.runIf(process.platform !== 'win32')('private pinned directory transacti
   it('requires an exclusive writer and checks admission before recording intent', async () => {
     const f = fixture(false);
     await expect(f.store.put(cacheKey, bytes, check)).rejects.toThrow('unavailable');
+    await expect(f.store.recover(check)).rejects.toThrow('unavailable');
     const live = fixture();
     await expect(live.store.put(cacheKey, bytes, () => { throw Error('revoked'); })).rejects.toThrow('revoked');
     expect(fs.readdirSync(live.directory)).toEqual([]);

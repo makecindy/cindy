@@ -73,7 +73,7 @@ export function createIconCacheTransactions(options: {
     const fd = fs.openSync(parent.path, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   }
-  function exclusive<T>(assertCurrent: Check, run: (guard: Check) => T) {
+  async function exclusive<T>(assertCurrent: Check, run: (guard: Check) => T): Promise<T> {
     if (!options.writer || (process.platform !== 'linux' && process.platform !== 'darwin')) {
       throw new Error('Private icon cache writer unavailable');
     }
