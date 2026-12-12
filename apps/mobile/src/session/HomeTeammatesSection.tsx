@@ -298,6 +298,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     setHiddenGroupsOwner(null);
   }, []);
   const pendingOptionsAction = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    closeHiddenGroups();
+    pendingOptionsAction.current = null;
+  }, [owner, closeHiddenGroups]);
   const openOptions = useCallback(() => {
     swipeRegistry?.closeOpenRow();
     setOptionsOpen(true);

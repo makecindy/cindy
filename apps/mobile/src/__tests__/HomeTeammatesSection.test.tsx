@@ -616,10 +616,16 @@ it('restores a personally hidden group from the companions section options sheet
   await act(async () => byId('home.teammatesHeader')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
   await act(async () => byId('home.teammatesOptions.hiddenGroups')!.click());
   expect(byId('home.hiddenChatGroupsSheet')!.textContent).toContain('Second hidden');
+  const requestsBeforeSwitch = h.listHiddenGroups.mock.calls.length;
 
   h.owner = 'owner-2';
   await render(0);
   expect(byId('home.hiddenChatGroupsSheet')).toBeNull();
+
+  h.owner = 'owner';
+  await render(0);
+  expect(byId('home.hiddenChatGroupsSheet')).toBeNull();
+  expect(h.listHiddenGroups).toHaveBeenCalledTimes(requestsBeforeSwitch);
 
   h.chatEnabled = false;
   await render(0);
