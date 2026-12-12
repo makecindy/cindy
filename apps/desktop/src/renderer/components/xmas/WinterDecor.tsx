@@ -10,6 +10,10 @@ import type { WinterSnowMessage } from './winterSnow.worker';
 import WinterSnowWorker from './winterSnow.worker?worker';
 import './winter.css';
 
+export function winterSnowShouldRun(width: number, height: number, shown: boolean, reduced: boolean): boolean {
+  return width > 0 && height > 0 && shown && !reduced;
+}
+
 export function WinterSnow() {
   const fieldRef = useRef<HTMLDivElement>(null);
 
@@ -38,7 +42,7 @@ export function WinterSnow() {
     let pendingPointer: { x: number; y: number } | null = null;
     let width = origin.width;
     let height = origin.height;
-    const running = () => view.shown() && !reducedQuery.matches;
+    const running = () => winterSnowShouldRun(width, height, view.shown(), reducedQuery.matches);
     const syncRunning = () => {
       const active = running();
       if (!active) {
@@ -61,6 +65,7 @@ export function WinterSnow() {
       width = origin.width;
       height = origin.height;
       post({ type: 'size', width: origin.width, height: origin.height });
+      syncRunning();
     });
     const onPointerMove = (event: PointerEvent) => {
       if (!hoverQuery?.matches || event.pointerType === 'touch' || !running()) return;
