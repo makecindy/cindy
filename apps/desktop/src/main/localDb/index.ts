@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverDesktopWorkspaceMoves } from './workspaceMoveRecovery.js';
+import { bindWorkspaceProfile, clearWorkspaceProfile } from '../workspace-migration/ownerRoot.js';
 
 import { createBetterSqliteDatabase } from './betterSqliteFactory';
 import { isSqliteCorruption } from './client/sqliteCorruption.js';
@@ -195,6 +196,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   if (startupLease.kind === 'writer') startupWriterLease = startupLease.lease;
 
   const releaseSchemaLeasesAfterFailure = (error?: unknown): void => {
+    clearWorkspaceProfile();
     if (startupWriterLease) {
       const heldWriterLease = startupWriterLease;
       if (!deferReleaseUntilDbSlimmingWorkerTermination(error, () => heldWriterLease.release())) {
@@ -222,6 +224,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   );
 
   try {
+    bindWorkspaceProfile(userDataPath(), path.dirname(filePath), userId);
     await recoverDesktopWorkspaceMoves(ownerScopedPath(path.dirname(filePath), userId), filePath, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
@@ -603,6 +606,7 @@ export function closeDb(options: CloseDbOptions = {}): void {
   _currentUserId = null;
   _currentDbPath = null;
   if (!options.preserveSchemaMigrationLease) {
+    clearWorkspaceProfile();
     schemaMigrationReaderLeaseLifecycle.closeConnection(false);
   }
   resetSqliteVecState();
