@@ -259,7 +259,7 @@ it.each(['codex', 'claude-code'] as const)(
       enqueueSendToSessionMessage: enqueue,
     };
     const start = source.indexOf('  async function sendToSessionInternal(params: {');
-    const end = source.indexOf('  const welcomeDispatchReceipts', start);
+    const end = source.indexOf('  const dispatchBotSessionMessage', start);
     const send = new Function(...Object.keys(bindings), compile(source.slice(start, end) + '\nreturn sendToSessionInternal;'))(...Object.values(bindings));
     const image = { id: 'image', name: 'photo.png', path: '', ext: '.png', size: 4,
       category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/photo.png' };

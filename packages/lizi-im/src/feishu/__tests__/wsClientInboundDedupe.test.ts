@@ -240,6 +240,68 @@ describe('feishu inbound message dedupe', () => {
     expect(events).toHaveLength(1);
   });
 
+  it('waits for durable owner DM admission before acknowledging retransmissions', async () => {
+    const events = collectMessages();
+    await connect();
+    const { getScope } = await import('../moduleScope.js');
+    const scope = getScope();
+    let finish!: (accepted: boolean) => void;
+    const admit = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    scope.admitInbound = admit;
+    try {
+      const raw = p2pMessage('durable', 'om_durable');
+      const handler = mocks.eventHandlers['im.message.receive_v1'];
+      const first = Promise.resolve(handler(raw));
+      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+      let acknowledged = false;
+      const duplicate = Promise.resolve(handler(raw)).then(() => { acknowledged = true; });
+      await Promise.resolve();
+      expect(acknowledged).toBe(false);
+      finish(true);
+      await Promise.all([first, duplicate]);
+      expect(admit).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(0);
+    } finally { delete scope.admitInbound; }
+  });
+
+  it('releases a failed durable admission instead of acknowledging it', async () => {
+    const events = collectMessages();
+    await connect();
+    const { getScope } = await import('../moduleScope.js');
+    const scope = getScope();
+    const admit = vi.fn<() => Promise<boolean>>().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(true);
+    scope.admitInbound = admit;
+    try {
+      const raw = p2pMessage('retry', 'om_failed_durable');
+      const handler = mocks.eventHandlers['im.message.receive_v1'];
+      await expect(Promise.resolve(handler(raw))).rejects.toThrow('durable inbox admission failed');
+      await handler(raw);
+      expect(admit).toHaveBeenCalledTimes(2);
+      expect(events).toHaveLength(0);
+    } finally { delete scope.admitInbound; }
+  });
+
+  it('retries group durable admission with the same logical inbox identity', async () => {
+    const events = collectMessages();
+    await connect();
+    const { getScope } = await import('../moduleScope.js');
+    const scope = getScope();
+    const admit = vi.fn<(event: IMMessageEvent) => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(true);
+    scope.admitInbound = admit;
+    try {
+      const raw = topicMessage('retry group', 'om_group_durable') as { message: Record<string, unknown> };
+      raw.message.create_time = '1700000000000';
+      const handler = mocks.eventHandlers['im.message.receive_v1'];
+      await expect(Promise.resolve(handler(raw))).rejects.toThrow('durable inbox admission failed');
+      await handler(raw);
+      expect(admit).toHaveBeenCalledTimes(2);
+      expect(admit.mock.calls[0][0].inboxIdentity).toMatch(/^feishu-logical:/);
+      expect(admit.mock.calls[1][0].inboxIdentity).toBe(admit.mock.calls[0][0].inboxIdentity);
+      expect(events).toHaveLength(0);
+    } finally { delete scope.admitInbound; }
+  });
+
   it('并发到达的两个同 id 帧只有一个能认领(认领是同步的)', async () => {
     const events = collectMessages();
     await connect();

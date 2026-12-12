@@ -4,7 +4,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const holder = vi.hoisted(() => ({ root: '' }));
+const holder = vi.hoisted(() => ({ root: '', payloads: [] as string[] }));
+vi.mock('../../../localDb/agentInputQueueSnapshots.js', () => ({ loadAllQueueSnapshotPayloads: async () => holder.payloads }));
 
 vi.mock('../../../appSessionState', async importOriginal => ({
   ...(await importOriginal<typeof import('../../../appSessionState')>()),
@@ -27,6 +28,7 @@ import {
 beforeEach(() => {
   holder.root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-inbound-files-'));
   resetInboundFileStagingForTests();
+  holder.payloads = [];
 });
 
 afterEach(() => {
@@ -139,6 +141,32 @@ describe('inbound file staging', () => {
 
     fs.rmSync(holder.root, { recursive: true, force: true });
     holder.root = previousRoot;
+  });
+
+  it('keeps the authoritative staging file through retries and expires it only after inbox settlement', async () => {
+    const staged = await stageInboundFile({ integration: 'telegram', buffer: Buffer.from('doc'), fileName: 'a.txt' });
+    const attachment = { kind: 'file' as const, absPath: staged.absPath, originalName: 'a.txt', mimeType: 'text/plain' };
+    holder.payloads = [JSON.stringify([{ type: 'task-inbox-ingress', value: JSON.stringify({ event: { attachments: [attachment] } }) }])];
+    const attempt = { ...attachment };
+    await adoptStagedInboundFiles('session-1', [attempt], true);
+    expect(fs.readFileSync(attempt.absPath, 'utf8')).toBe('doc');
+    expect(fs.readFileSync(staged.absPath, 'utf8')).toBe('doc');
+    const repeated = { ...attachment };
+    await adoptStagedInboundFiles('session-1', [repeated], true);
+    expect(repeated.absPath).toBe(attempt.absPath);
+    const obsolete = await stageInboundFile({ integration: 'telegram', buffer: Buffer.from('old'), fileName: 'old.txt' });
+    const past = new Date(Date.now() - STAGING_MAX_AGE_MS - 1000);
+    fs.utimesSync(staged.absPath, past, past);
+    fs.utimesSync(obsolete.absPath, past, past);
+    resetInboundFileStagingForTests();
+    await stageInboundFile({ integration: 'telegram', buffer: Buffer.from('new'), fileName: 'new.txt' });
+    await vi.waitFor(() => expect(fs.existsSync(obsolete.absPath)).toBe(false));
+    expect(fs.existsSync(staged.absPath)).toBe(true);
+    holder.payloads = [];
+    resetInboundFileStagingForTests();
+    await stageInboundFile({ integration: 'telegram', buffer: Buffer.from('next'), fileName: 'next.txt' });
+    await vi.waitFor(() => expect(fs.existsSync(staged.absPath)).toBe(false));
+    expect(fs.readFileSync(attempt.absPath, 'utf8')).toBe('doc');
   });
 
   it('sweeps unclaimed staging files past the age limit on the next stage', async () => {

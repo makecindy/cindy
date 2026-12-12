@@ -1209,7 +1209,24 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     );
   }
 
-  private emitInbound(event: IMMessageEvent): void {
+  inboxGroupAuthority(event: IMMessageEvent): string | undefined {
+    const lane = decodeDiscordLaneUserId(event.senderId);
+    if (!lane || event.contextId !== this.gateway.appId || !event.speaker || event.speaker.isOwner !== (event.speaker.id === this.ownerUserId) ||
+        event.chatId !== (lane.threadId || lane.channelId) || !this.laneAdmits(lane, event.speaker.isOwner)) return;
+    const store = this.opts.finalTextStorage?.();
+    store?.assertCurrent();
+    return store?.authorizationStamp(event.senderId);
+  }
+
+  restoreInboxInput(event: IMMessageEvent): void {
+    if (event.channelName !== 'discord' || event.contextId !== this.gateway.appId || this.getStatus().kind !== 'connected' ||
+        (event.speaker ? !this.inboxGroupAuthority(event) : event.senderId !== this.ownerUserId)) {
+      throw new DiscordOperationError('DISCORD_REPLY_ANCHOR_CHANGED');
+    }
+    this.rememberInboundAnchor(event);
+  }
+
+  private rememberInboundAnchor(event: IMMessageEvent): void {
     if (this.opts.finalTextStorage) {
       const store = this.opts.finalTextStorage();
       let authorization = store.authorizationStamp(event.senderId);
@@ -1230,6 +1247,10 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       } });
       while (this.finalTextAnchors.size > 1000) this.finalTextAnchors.delete(this.finalTextAnchors.keys().next().value!);
     }
+  }
+
+  private emitInbound(event: IMMessageEvent): void {
+    this.rememberInboundAnchor(event);
     for (const h of this.messageHandlers) {
       try {
         h(event);
@@ -1256,6 +1277,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
       }
+      if (this.hasInboundAdmission && await this.admitInbound(event)) return;
       this.emitInbound(event);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1313,6 +1335,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
       }
+      if (this.hasInboundAdmission && await this.admitInbound(event)) return;
       this.emitInbound(event);
     } catch (err) {
       for (const discard of stagedDiscards) await discard().catch(() => undefined);

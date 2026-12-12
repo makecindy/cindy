@@ -251,7 +251,7 @@ describe('delivery-path wiring (source contract)', () => {
     const internal = between(
       register,
       'async function sendToSessionInternal',
-      'const welcomeDispatchReceipts',
+      'const dispatchBotSessionMessage',
     );
     expect(internal.match(/\}, directSource\);/g)).toHaveLength(3);
     expect(internal).toContain(
