@@ -496,6 +496,11 @@ import type { RecordingSamplesRef } from '@/voice-input/ComposerRecordingBars';
 import { VoiceInputButton, VOICE_INPUT_LONG_PRESS_MS } from '@/voice-input/VoiceInputButton';
 import { useVoiceMicrophonePermissionPrompt } from '@/voice-input/useVoiceMicrophonePermissionPrompt';
 import { useVoiceInput } from '@/voice-input/useVoiceInput';
+import {
+  clearComposerTypingActive,
+  pulseComposerTypingActive,
+  setComposerVoiceInputActive,
+} from '@/features/bots/companionVoiceActivity';
 import { retainDictationInputContext } from '@/voice-input/retainDictationInputContext';
 import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
@@ -1119,6 +1124,8 @@ export function ChatInput({
   const acceptPromptRecommendationRef = useRef<() => boolean>(() => false);
   const onComposerTypingRef = useRef(onComposerTyping);
   onComposerTypingRef.current = onComposerTyping;
+  const companionTypingSessionIdRef = useRef(sessionId);
+  companionTypingSessionIdRef.current = sessionId;
   const [composerHydrationGeneration, setComposerHydrationGeneration] = useState(0);
   const voiceDraftTextRef = useRef('');
   const voiceBusyOnCurrentComposerRef = useRef(false);
@@ -1962,6 +1969,7 @@ export function ChatInput({
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
       handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
+        pulseComposerTypingActive(companionTypingSessionIdRef.current);
         const leadingSlash = (from === 1 ? text : view.state.doc.textContent).startsWith('/');
         onComposerTypingRef.current?.(leadingSlash);
         return false;
@@ -2210,6 +2218,7 @@ export function ChatInput({
       handleKeyDown(view, event) {
         if (event.key === 'Backspace' || event.key === 'Delete') {
           markComposerTypingActivity();
+          pulseComposerTypingActive(companionTypingSessionIdRef.current);
         }
         if (
           !['Shift', 'Meta', 'Control', 'Alt', 'CapsLock'].includes(event.key) &&
@@ -2492,6 +2501,7 @@ export function ChatInput({
         (ed.view.composing || transaction.getMeta('composition') === true)
       ) {
         markComposerTypingActivity();
+        pulseComposerTypingActive(companionTypingSessionIdRef.current);
         onComposerTypingRef.current?.(ed.getText().startsWith('/'));
       }
       if (!hasHydratedRef.current) {
@@ -2914,6 +2924,14 @@ export function ChatInput({
   useEffect(() => {
     onComposerVoiceBusyChange?.(voiceBusyOnCurrentComposer);
   }, [onComposerVoiceBusyChange, voiceBusyOnCurrentComposer]);
+  const recordingForCompanion = voiceBusyOnCurrentComposer && voiceInput.state === 'listening';
+  useEffect(() => {
+    setComposerVoiceInputActive(sessionId, recordingForCompanion);
+    return () => {
+      setComposerVoiceInputActive(sessionId, false);
+      clearComposerTypingActive(sessionId);
+    };
+  }, [sessionId, recordingForCompanion]);
   const typingLockedOutsideDictation =
     disabled || waitingForFolders || (sendDispatchInFlight && !allowTypeDuringSend);
   const composerTypingLocked = typingLockedOutsideDictation || voiceBusyOnCurrentComposer;

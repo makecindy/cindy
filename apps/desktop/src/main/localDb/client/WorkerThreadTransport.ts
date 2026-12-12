@@ -41,6 +41,7 @@ import {
   DB_RPC_CANCELLED,
   admitWorkerTransaction,
   startDbRequest,
+  type CorruptionEvent,
   type DbTransport,
   type DbTransportTerminationInfo,
   type LogEvent,
@@ -2850,6 +2851,7 @@ export interface WorkerThreadTransportOptions {
   betterSqliteModulePath?: string;
   workerScriptPath?: string;
   useInlineWorker?: boolean;
+  optimizeInitialDelayMs?: number;
   maxInFlightRpcs?: number;
   maxQueuedRpcs?: number;
   rpcTimeoutMs?: number;
@@ -3121,7 +3123,7 @@ export class WorkerThreadTransport implements DbTransport {
     const transaction = tx?.name;
     const guarded = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
       transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
-      transaction === 'orca.promoteSideChatLead' || transaction === 'fork.session' ||
+      transaction === 'orca.promoteSideChatLead' || transaction === 'fork.session' || transaction === 'session.treeRehydrate' ||
       (transaction === 'rewind.commit' && tx?.args?.requireHistoryWriter === true) ||
       (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
     const state = guarded ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
@@ -3243,17 +3245,25 @@ export class WorkerThreadTransport implements DbTransport {
     else this.replanCounts.set(scheduleId, count);
   }
 
+  private recordCorruption(serialized: CorruptionEvent): void {
+    if (this.corruptionError || !isSqliteCorruption(serialized)) return;
+    this.corruptionError = Object.assign(new Error(serialized.message), {
+      code: serialized.code,
+      ...(serialized.stack ? { stack: serialized.stack } : {}),
+    });
+    for (const queued of this.queued.splice(0)) {
+      if (queued.queueTimeout) clearTimeout(queued.queueTimeout);
+      queued.reject(createCorruptDbUnavailableError(this.corruptionError));
+    }
+    try { this.opts.onCorruption?.(this.corruptionError); } catch { }
+  }
+
   private handleMessage(msg: WorkerMessage): void {
     if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
     if ('id' in msg) {
       this.releaseReplan(msg.id);
-      if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {
-        this.corruptionError = Object.assign(new Error(msg.error.message), { code: msg.error.code });
-        for (const queued of this.queued.splice(0)) {
-          if (queued.queueTimeout) clearTimeout(queued.queueTimeout);
-          queued.reject(createCorruptDbUnavailableError(this.corruptionError));
-        }
-        try { this.opts.onCorruption?.(this.corruptionError); } catch { }
+      if (!msg.ok && isSqliteCorruption(msg.error)) {
+        this.recordCorruption(msg.error);
       }
       const pending = this.pending.get(msg.id);
       const receivedAt = performance.timeOrigin + performance.now();
@@ -3284,6 +3294,11 @@ export class WorkerThreadTransport implements DbTransport {
         pending.reject(err);
       }
       this.drainQueue();
+      return;
+    }
+
+    if (msg.event === 'corruption') {
+      this.recordCorruption(msg.payload);
       return;
     }
 
