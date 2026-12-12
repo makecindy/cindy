@@ -332,6 +332,10 @@ export interface ForkSdkSessionOptions {
   title?: string;
   workingDir?: string;
   stripEncryptedReasoning?: boolean;
+  localStripWriter?: {
+    assertCurrent(): void;
+    registerRollout(receipt: { check(): void; discard(): void }): void;
+  };
   remoteHostId?: string | null;
 }
 

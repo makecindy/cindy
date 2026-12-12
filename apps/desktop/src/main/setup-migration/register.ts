@@ -1,3 +1,5 @@
+import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
+import { createSetupMigrationActions } from './setupMigrationActionsCore.js';
 import { projectSkillList } from '../skillhub/customizationScanHost';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -35,6 +37,7 @@ import {
   getActiveAppSession,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
+  onAppSessionInvalidated,
 } from '../appSessionState.js';
 import {
   createWindowGhostInstallConsentPrompt,
@@ -754,6 +757,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       pluginSetupMissing,
     },
     readState: () => stateFile.read(),
+    updateState: (edit, check) => stateFile.updateAtomic(({ value }) => edit(value), { preserveDefaults: true, assertWritable: check }),
     writeState: (next) => stateFile.writePatchAtomic(next, { preserveDefaults: true }),
     checklistItemDone: (item) => createChecklistDoneChecker()(item),
     createChecklistDoneChecker,
@@ -921,9 +925,11 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   });
   setSetupTransferRemoteHandler({ handle: (raw, controllerDeviceId) => handleTransfer(raw, controllerDeviceId) });
 
+  const actions = createSetupMigrationActions(service);
+  const capture = createFileCallerCapture(ownerKey, invalidate => onAppSessionInvalidated(invalidate));
   ipcMain.handle(SETUP_MIGRATION_IPC.SOURCES, (event) => {
     assertTrustedAppRendererEvent(event);
-    return service.sources();
+    return actions.sources(capture(event.sender));
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.PREVIEW, (event, deviceId: unknown, rawOptions?: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -932,7 +938,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     }
     const forceRefresh =
       Boolean(rawOptions && typeof rawOptions === 'object' && (rawOptions as { forceRefresh?: unknown }).forceRefresh === true);
-    return service.preview(deviceId, event.sender.id, forceRefresh ? { forceRefresh: true } : undefined);
+    return actions.preview(capture(event.sender), deviceId, forceRefresh ? { forceRefresh: true } : undefined);
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.APPLY, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -966,7 +972,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.DISMISS, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return service.dismiss(parseDismissRequest(raw));
+    return actions.dismiss(capture(event.sender), parseDismissRequest(raw));
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, (event, rawOptions?: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -977,7 +983,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
             pendingOnly: (rawOptions as { pendingOnly?: unknown }).pendingOnly === true,
           }
         : undefined;
-    return service.firstRunGuide(options?.recheck || options?.pendingOnly ? options : undefined);
+    return actions.guide(capture(event.sender), options?.recheck || options?.pendingOnly ? options : undefined);
   });
 }
 
