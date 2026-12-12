@@ -4806,7 +4806,9 @@ export function ModelSelector({
           engine: engine ?? null,
           providerId: active.providerId,
           modelId: active.modelId,
-          effort: resolvePluginEngineEffort(engine, active.modelId, active.effort),
+          effort: configurationEnabled === true
+            ? resolvePluginEngineEffort(engine, active.modelId, active.effort)
+            : null,
         };
       })();
   const triggerEngineEffortLabel = triggerEngine?.effort
