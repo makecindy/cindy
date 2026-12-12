@@ -2634,6 +2634,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   sync();
   void sshAccess?.activate();
   return {
+    sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
     settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
     async listCompanionDevices() {
       assertCurrent();
