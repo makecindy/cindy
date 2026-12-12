@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { test } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const preloadPath = fileURLToPath(new URL('./patch-electron-packager-unzip.cjs', import.meta.url));
@@ -268,137 +268,141 @@ test('installElectronPackagerUnzipPatch intercepts relative packager unzip loads
   assert.equal(packagerExports.extractElectronZip, originalPackagerExtract);
 });
 
-test('preloading via node -r patches real @electron/packager/dist/unzip and extracts multi-file zip', (t) => {
-  if (!shouldPatchElectronPackagerUnzip(process.platform, process.versions.node)) {
-    return t.skip('Requires Windows with Node >= 24');
-  }
-  const tarExe = resolveWindowsSystemTar();
-  assert.ok(tarExe, 'Expected System32 tar.exe on Windows');
+test.runIf(shouldPatchElectronPackagerUnzip(process.platform, process.versions.node))(
+  'preloading via node -r patches real @electron/packager/dist/unzip and extracts multi-file zip',
+  () => {
+    const tarExe = resolveWindowsSystemTar();
+    assert.ok(tarExe, 'Expected System32 tar.exe on Windows');
 
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-packager-unzip-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-packager-unzip-'));
+    try {
+      const srcDir = path.join(root, 'src');
+      const outDir = path.join(root, 'out');
+      const zipPath = path.join(root, 'fixture.zip');
+      fs.mkdirSync(path.join(srcDir, 'locales'), { recursive: true });
+      fs.mkdirSync(path.join(srcDir, 'resources', 'nested'), { recursive: true });
+      fs.writeFileSync(path.join(srcDir, 'electron.exe'), 'fake-electron-binary');
+      fs.writeFileSync(path.join(srcDir, 'locales', 'en-US.pak'), 'en-us-pak');
+      fs.writeFileSync(path.join(srcDir, 'locales', 'zh-CN.pak'), 'zh-cn-pak');
+      fs.writeFileSync(path.join(srcDir, 'resources', 'nested', 'meta.json'), '{"ok":true}\n');
 
-  const srcDir = path.join(root, 'src');
-  const outDir = path.join(root, 'out');
-  const zipPath = path.join(root, 'fixture.zip');
-  fs.mkdirSync(path.join(srcDir, 'locales'), { recursive: true });
-  fs.mkdirSync(path.join(srcDir, 'resources', 'nested'), { recursive: true });
-  fs.writeFileSync(path.join(srcDir, 'electron.exe'), 'fake-electron-binary');
-  fs.writeFileSync(path.join(srcDir, 'locales', 'en-US.pak'), 'en-us-pak');
-  fs.writeFileSync(path.join(srcDir, 'locales', 'zh-CN.pak'), 'zh-cn-pak');
-  fs.writeFileSync(path.join(srcDir, 'resources', 'nested', 'meta.json'), '{"ok":true}\n');
+      const packed = spawnSync(
+        tarExe,
+        ['-a', '-cf', zipPath, '-C', srcDir, 'electron.exe', 'locales', 'resources'],
+        { encoding: 'utf8', windowsHide: true },
+      );
+      assert.equal(packed.status, 0, packed.stderr || packed.error?.message);
 
-  const packed = spawnSync(
-    tarExe,
-    ['-a', '-cf', zipPath, '-C', srcDir, 'electron.exe', 'locales', 'resources'],
-    { encoding: 'utf8', windowsHide: true },
-  );
-  assert.equal(packed.status, 0, packed.stderr || packed.error?.message);
+      const probeScript = path.join(root, 'probe.cjs');
+      const desktopPkgPath = fileURLToPath(new URL('../../package.json', import.meta.url));
+      fs.writeFileSync(
+        probeScript,
+        [
+          'const path = require("node:path");',
+          'const { createRequire } = require("node:module");',
+          `const r1 = createRequire(${JSON.stringify(desktopPkgPath)});`,
+          'const forgeCli = r1.resolve("@electron-forge/cli/dist/electron-forge.js");',
+          'const r2 = createRequire(forgeCli);',
+          'const forgeCore = r2.resolve("@electron-forge/core");',
+          'const r3 = createRequire(forgeCore);',
+          'const packagerEntry = r3.resolve("@electron/packager");',
+          'const r4 = createRequire(packagerEntry);',
+          'const { extractElectronZip } = r4("./unzip");',
+          `extractElectronZip(${JSON.stringify(zipPath)}, ${JSON.stringify(outDir)}).then(() => {`,
+          '  console.log("RESOLVED_OK");',
+          '}).catch((err) => {',
+          '  console.error(err);',
+          '  process.exit(1);',
+          '});',
+        ].join('\n'),
+      );
 
-  const probeScript = path.join(root, 'probe.cjs');
-  const desktopPkgPath = fileURLToPath(new URL('../../package.json', import.meta.url));
-  fs.writeFileSync(
-    probeScript,
-    [
-      'const path = require("node:path");',
-      'const { createRequire } = require("node:module");',
-      `const r1 = createRequire(${JSON.stringify(desktopPkgPath)});`,
-      'const forgeCli = r1.resolve("@electron-forge/cli/dist/electron-forge.js");',
-      'const r2 = createRequire(forgeCli);',
-      'const forgeCore = r2.resolve("@electron-forge/core");',
-      'const r3 = createRequire(forgeCore);',
-      'const packagerEntry = r3.resolve("@electron/packager");',
-      'const r4 = createRequire(packagerEntry);',
-      'const { extractElectronZip } = r4("./unzip");',
-      `extractElectronZip(${JSON.stringify(zipPath)}, ${JSON.stringify(outDir)}).then(() => {`,
-      '  console.log("RESOLVED_OK");',
-      '}).catch((err) => {',
-      '  console.error(err);',
-      '  process.exit(1);',
-      '});',
-    ].join('\n'),
-  );
+      const run = spawnSync(process.execPath, ['-r', preloadPath, probeScript], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      assert.match(run.stdout, /RESOLVED_OK/);
+      assert.equal(fs.readFileSync(path.join(outDir, 'electron.exe'), 'utf8'), 'fake-electron-binary');
+      assert.equal(fs.readFileSync(path.join(outDir, 'locales', 'en-US.pak'), 'utf8'), 'en-us-pak');
+      assert.equal(fs.readFileSync(path.join(outDir, 'locales', 'zh-CN.pak'), 'utf8'), 'zh-cn-pak');
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'resources', 'nested', 'meta.json'), 'utf8'),
+        '{"ok":true}\n',
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
-  const run = spawnSync(process.execPath, ['-r', preloadPath, probeScript], {
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  assert.equal(run.status, 0, run.stderr || run.stdout);
-  assert.match(run.stdout, /RESOLVED_OK/);
-  assert.equal(fs.readFileSync(path.join(outDir, 'electron.exe'), 'utf8'), 'fake-electron-binary');
-  assert.equal(fs.readFileSync(path.join(outDir, 'locales', 'en-US.pak'), 'utf8'), 'en-us-pak');
-  assert.equal(fs.readFileSync(path.join(outDir, 'locales', 'zh-CN.pak'), 'utf8'), 'zh-cn-pak');
-  assert.equal(
-    fs.readFileSync(path.join(outDir, 'resources', 'nested', 'meta.json'), 'utf8'),
-    '{"ok":true}\n',
-  );
-});
+test.runIf(shouldPatchElectronPackagerUnzip(process.platform, process.versions.node))(
+  'forge-cli.mjs passes -r preload on Windows Node >= 24 when preload script is present',
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-forge-cli-preload-'));
+    try {
+      const desktopDir = path.join(root, 'desktop with spaces');
+      for (const rel of [
+        'scripts/forge-cli.mjs',
+        'scripts/ci/package-lib.mjs',
+        'scripts/ci/patch-electron-packager-unzip.cjs',
+      ]) {
+        const dest = path.join(desktopDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(new URL(`../../${rel}`, import.meta.url), dest);
+      }
 
-test('forge-cli.mjs passes -r preload on Windows Node >= 24 when preload script is present', (t) => {
-  if (!shouldPatchElectronPackagerUnzip(process.platform, process.versions.node)) {
-    return t.skip('Requires Windows with Node >= 24');
-  }
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-forge-cli-preload-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const fakeUnzip = path.join(
+        desktopDir,
+        'node_modules',
+        '@electron',
+        'packager',
+        'dist',
+        'unzip.js',
+      );
+      fs.mkdirSync(path.dirname(fakeUnzip), { recursive: true });
+      fs.writeFileSync(
+        fakeUnzip,
+        'exports.extractElectronZip = async function originalFake() { throw new Error("UNPATCHED"); };\n',
+      );
 
-  const desktopDir = path.join(root, 'desktop with spaces');
-  for (const rel of [
-    'scripts/forge-cli.mjs',
-    'scripts/ci/package-lib.mjs',
-    'scripts/ci/patch-electron-packager-unzip.cjs',
-  ]) {
-    const dest = path.join(desktopDir, rel);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(new URL(`../../${rel}`, import.meta.url), dest);
-  }
+      const fakeCli = path.join(
+        desktopDir,
+        'node_modules',
+        '@electron-forge',
+        'cli',
+        'dist',
+        'electron-forge.js',
+      );
+      fs.mkdirSync(path.dirname(fakeCli), { recursive: true });
+      fs.writeFileSync(
+        fakeCli,
+        [
+          'const { extractElectronZip } = require("@electron/packager/dist/unzip");',
+          'console.log(JSON.stringify({',
+          '  execArgv: process.execArgv,',
+          '  argv: process.argv.slice(2),',
+          '  fnName: extractElectronZip.name,',
+          '}));',
+        ].join('\n'),
+      );
 
-  const fakeUnzip = path.join(
-    desktopDir,
-    'node_modules',
-    '@electron',
-    'packager',
-    'dist',
-    'unzip.js',
-  );
-  fs.mkdirSync(path.dirname(fakeUnzip), { recursive: true });
-  fs.writeFileSync(
-    fakeUnzip,
-    'exports.extractElectronZip = async function originalFake() { throw new Error("UNPATCHED"); };\n',
-  );
-
-  const fakeCli = path.join(
-    desktopDir,
-    'node_modules',
-    '@electron-forge',
-    'cli',
-    'dist',
-    'electron-forge.js',
-  );
-  fs.mkdirSync(path.dirname(fakeCli), { recursive: true });
-  fs.writeFileSync(
-    fakeCli,
-    [
-      'const { extractElectronZip } = require("@electron/packager/dist/unzip");',
-      'console.log(JSON.stringify({',
-      '  execArgv: process.execArgv,',
-      '  argv: process.argv.slice(2),',
-      '  fnName: extractElectronZip.name,',
-      '}));',
-    ].join('\n'),
-  );
-
-  const run = spawnSync(process.execPath, ['scripts/forge-cli.mjs', 'make', '--arch', 'arm64'], {
-    cwd: desktopDir,
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  assert.equal(run.status, 0, run.stderr || run.stdout);
-  const info = JSON.parse(run.stdout);
-  assert.deepEqual(info.argv, ['make', '--arch', 'arm64']);
-  assert.ok(info.execArgv.includes('-r'), `Expected -r in execArgv: ${JSON.stringify(info.execArgv)}`);
-  assert.ok(
-    info.execArgv.some((arg) => arg.endsWith('patch-electron-packager-unzip.cjs')),
-    `Expected preload path in execArgv: ${JSON.stringify(info.execArgv)}`,
-  );
-  assert.equal(info.fnName, 'extractElectronZip');
-});
+      const run = spawnSync(process.execPath, ['scripts/forge-cli.mjs', 'make', '--arch', 'arm64'], {
+        cwd: desktopDir,
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      const info = JSON.parse(run.stdout);
+      assert.deepEqual(info.argv, ['make', '--arch', 'arm64']);
+      assert.ok(info.execArgv.includes('-r'), `Expected -r in execArgv: ${JSON.stringify(info.execArgv)}`);
+      assert.ok(
+        info.execArgv.some((arg) => arg.endsWith('patch-electron-packager-unzip.cjs')),
+        `Expected preload path in execArgv: ${JSON.stringify(info.execArgv)}`,
+      );
+      assert.equal(info.fnName, 'extractElectronZip');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
