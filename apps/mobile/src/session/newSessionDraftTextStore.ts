@@ -21,6 +21,7 @@ export function createNewSessionDraftTextStore(initialText: string) {
   };
   return {
     getSnapshot: () => snapshot,
+    getText: () => snapshot.text,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {

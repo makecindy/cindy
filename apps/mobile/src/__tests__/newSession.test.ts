@@ -2937,7 +2937,8 @@ describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)'
     expect(screenBody).toContain('<NewSessionComposerInput');
     expect(screenBody).toContain('<NewSessionGoalSheetForm');
     expect(screenBody).toContain('effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };');
-    expect(paletteBody).toContain('useSyncExternalStore(store.subscribe, store.getSnapshot)');
+    expect(paletteBody).toContain('useSyncExternalStore(store.subscribe, store.getText)');
+    expect(source.slice(goalStart)).toContain('useSyncExternalStore(store.subscribe, store.getText)');
     expect(inputBody).toContain('useSyncExternalStore(\n    store.subscribe,\n    store.getSnapshot,');
   });
 });

@@ -209,3 +209,22 @@ describe('new-session draft text store isolation', () => {
     expect(api.marked()).toBe(false);
   });
 });
+
+it('keeps text-only consumers still on selection changes but updates them on edits and restores', () => {
+  const store = createNewSessionDraftTextStore('hello');
+  const rendered: string[] = [];
+  function TextOnly() {
+    const text = useSyncExternalStore(store.subscribe, store.getText);
+    rendered.push(text);
+    return null;
+  }
+  root = createRoot(document.createElement('div'));
+  act(() => root!.render(createElement(TextOnly)));
+  act(() => store.setSelection({ start: 0, end: 3 }));
+  act(() => store.setTextAndSelection('hello', { start: 3, end: 3 }));
+  expect(rendered).toEqual(['hello']);
+  expect(store.getSnapshot().selection).toEqual({ start: 3, end: 3 });
+  act(() => store.setText('hey'));
+  act(() => store.setTextAndSelection('restored', { start: 8, end: 8 }));
+  expect(rendered).toEqual(['hello', 'hey', 'restored']);
+});

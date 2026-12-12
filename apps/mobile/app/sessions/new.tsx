@@ -7703,7 +7703,7 @@ function NewSessionComposerPalette({
   selectSlashCommand,
   selectAtResource,
 }: NewSessionComposerPaletteProps) {
-  const { text: firstMessage } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const firstMessage = useSyncExternalStore(store.subscribe, store.getText);
   const { t } = useTranslation();
   const [slashCommands, setLocalSlashCommands] = useState<MobileSlashCommand[]>([]);
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
@@ -8492,7 +8492,7 @@ function NewSessionGoalSheetForm({
   error: string | null;
   onSetGoal: ComponentProps<typeof ContextSheetGoalCreateForm>['onSetGoal'];
 }) {
-  const { text: firstMessage } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const firstMessage = useSyncExternalStore(store.subscribe, store.getText);
   const goalDraftCommand = parseMobileDesktopCommand(firstMessage, slashCommands);
   const goalDraftObjective = goalDraftCommand?.name === 'goal' && pendingGoalSkillRef.current !== 'goal'
     ? goalDraftCommand.args
