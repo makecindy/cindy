@@ -13,6 +13,7 @@ import {
 } from './resume';
 import { computeHash, createStreamingHasher } from './integrity';
 import { ProgressTracker } from './progress';
+import { publishPinnedSibling } from '../utils/pinnedDirectory';
 import { replaceFile } from '../utils/replaceFile';
 
 export interface TransportContext {
@@ -118,7 +119,8 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
     if (part && (!part.isFile() || part.nlink !== 1n || !matches(partPath(opts.targetPath), part)))
       throw new DownloadError('DISK', 'Download temporary file changed');
     if (opts.existingTarget === 'error') {
-      await fs.promises.link(partPath(opts.targetPath), opts.targetPath);
+      if (part) await publishPinnedSibling(partPath(opts.targetPath), opts.targetPath, part.ino);
+      else await fs.promises.link(partPath(opts.targetPath), opts.targetPath);
       removePart(part);
     } else {
       await replaceFile(partPath(opts.targetPath), opts.targetPath);

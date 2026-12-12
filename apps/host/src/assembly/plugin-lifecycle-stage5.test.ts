@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { replacePinnedSibling } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { createLocalMarketSharing } from '../../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
@@ -138,7 +140,8 @@ test('receiver validates its download ticket and rechecks the original authority
         const directory = (await fs.readdir(profile)).find(name => name.startsWith('cindy-shared-plugin-install-'));
         assert.ok(directory);
         replacement = path.join(profile, directory, 'package.cindy');
-        await fs.rename(replacement, replacement + '.original');
+        const original = await fs.lstat(replacement, { bigint: true });
+        await replacePinnedSibling(replacement, replacement + '.original', original.ino, false);
         await fs.writeFile(replacement, 'replacement');
       }
       if (scenario === 'lease-before-write') lease.active = false;
@@ -170,7 +173,7 @@ test('receiver validates its download ticket and rechecks the original authority
   }
 });
 
-for (const boundary of ['first response chunk', 'publication', 'foreign part', 'published successor'] as const) {
+for (const boundary of ['first response chunk', 'publication', 'foreign part', 'existing target', 'published successor'] as const) {
   test(`receiver protects the staged package at the ${boundary} boundary`, async t => {
     const { profile, domain, manager, write, lease } = await fixture(t);
     const bytes = await fs.readFile(await write('1.0.0'));
@@ -178,18 +181,20 @@ for (const boundary of ['first response chunk', 'publication', 'foreign part', '
       sha256: createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length,
       createdAt: new Date().toISOString(), name: 'Shared tool', description: null, author: null, icon: null };
     let staged = '', maxBytes = 0, published = 0, requests = 0;
-    const link = fs.link.bind(fs);
-    t.mock.method(fs, 'link', async (...args: Parameters<typeof fs.link>) => {
-      await link(...args);
-      if (path.basename(String(args[1])) !== 'package.cindy') return;
-      published++;
-      if (boundary === 'published successor') {
-        await fs.rename(args[1], staged + '.original');
-        await fs.writeFile(args[1], 'successor');
-      }
-    });
     const controller = domain.bindLocalShare({
-      authority: { scope: () => ({ owner, realm: 'global', document: 'original', holdGeneration: 1, serverRoot: base }), assertCurrent() {} },
+      authority: {
+        scope: () => ({ owner, realm: 'global', document: 'original', holdGeneration: 1, serverRoot: base }),
+        assertCurrent() {
+          if (!staged || boundary === 'existing target' || published) return;
+          const current = fsSync.lstatSync(staged, { bigint: true, throwIfNoEntry: false });
+          if (!current) return;
+          published++;
+          if (boundary === 'published successor') {
+            replacePinnedSibling(staged, staged + '.original', current.ino, true);
+            fsSync.writeFileSync(staged, 'successor');
+          }
+        },
+      },
       local: { tempRoot: () => profile, objectUrls: () => undefined, access: () => ({
         owner, realm: 'global', shareBaseUrl: base, assertCurrent() {},
         async request() { return { ...snapshot, url: base + '/object', expiresAt: new Date(Date.now() + 60000).toISOString() }; },
@@ -200,6 +205,7 @@ for (const boundary of ['first response chunk', 'publication', 'foreign part', '
         assert.ok(dir);
         staged = path.join(profile, dir, 'package.cindy');
         if (boundary === 'foreign part') await fs.writeFile(staged + '.part', 'previous writer');
+        if (boundary === 'existing target') await fs.writeFile(staged, 'existing');
         let sent = false;
         return new Response(new ReadableStream<Uint8Array>({
           async pull(stream) {
@@ -217,7 +223,11 @@ for (const boundary of ['first response chunk', 'publication', 'foreign part', '
       },
     }, approve);
     const pending = controller['plugin-market:install-local-share'](snapshotId, snapshot);
-    await assert.rejects(pending, ['first response chunk', 'publication'].includes(boundary) ? /lease revoked/ : Error);
+    await assert.rejects(pending, ['first response chunk', 'publication'].includes(boundary)
+      ? /lease revoked/
+      : boundary === 'existing target'
+        ? { code: 'EEXIST' }
+        : Error);
     assert.equal(requests, 1);
     assert.deepEqual(manager.listReadOnly(), []);
     if (boundary === 'first response chunk' || boundary === 'publication') {
@@ -226,8 +236,12 @@ for (const boundary of ['first response chunk', 'publication', 'foreign part', '
       await assert.rejects(fs.stat(staged), { code: 'ENOENT' });
     } else if (boundary === 'foreign part') {
       assert.equal(published, 0);
+      await assert.rejects(fs.stat(staged), { code: 'ENOENT' });
       assert.equal(await fs.readFile(staged + '.part', 'utf8'), 'previous writer');
       await fs.unlink(staged + '.part');
+    } else if (boundary === 'existing target') {
+      assert.equal(published, 0);
+      assert.equal(await fs.readFile(staged, 'utf8'), 'existing');
     } else {
       assert.equal(published, 1);
       assert.equal(await fs.readFile(staged, 'utf8'), 'successor');
