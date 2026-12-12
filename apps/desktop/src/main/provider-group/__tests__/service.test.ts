@@ -2695,13 +2695,13 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
     expect(h.deps.continueSession).toHaveBeenCalledTimes(outcome === 'back' ? 1 : 0);
   });
 
-  it('moves a plugin provider group task away from a paused member before send when autoSwitch is on', async () => {
+  it.each(['paused', 'removed'])('moves a plugin provider group task away from a %s member before send', async reason => {
     const h = harness();
     const cfg = normalizeLocalProviderGroupConfig({
       autoSwitch: true,
       members: [
         { kind: 'local' },
-        { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true },
+        ...(reason === 'paused' ? [{ kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true }] : []),
       ],
     }, providerId)!;
     const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
@@ -2726,13 +2726,13 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
     expect(h.bindings.get('task')?.memberKey).toBe('local');
   });
 
-  it('throws ProviderGroupMemberBlockedError for a paused plugin group member when autoSwitch is off or no replacement exists', async () => {
+  it.each(['paused', 'removed'])('blocks a %s plugin group member when autoSwitch is off or no replacement exists', async reason => {
     const h = harness();
     const cfg = normalizeLocalProviderGroupConfig({
       autoSwitch: false,
       members: [
         { kind: 'local' },
-        { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true },
+        ...(reason === 'paused' ? [{ kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true }] : []),
       ],
     }, providerId)!;
     const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
@@ -2741,7 +2741,9 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
       ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
       readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
     });
-    await expect(service.beforeSend('task')).rejects.toBeInstanceOf(ProviderGroupMemberBlockedError);
+    const blocked = await service.beforeSend('task').catch((error: unknown) => error);
+    expect(blocked).toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(blocked).toMatchObject({ reason });
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
 
     const autoCfg = { ...cfg, autoSwitch: true };
@@ -2750,7 +2752,9 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
       ...h.deps, readGroup: () => autoCfg, readSessionRow: async () => null,
       readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
     });
-    await expect(autoService.beforeSend('task')).rejects.toBeInstanceOf(ProviderGroupMemberBlockedError);
+    const noReplacement = await autoService.beforeSend('task').catch((error: unknown) => error);
+    expect(noReplacement).toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(noReplacement).toMatchObject({ reason });
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 });

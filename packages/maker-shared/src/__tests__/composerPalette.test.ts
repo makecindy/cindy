@@ -45,6 +45,18 @@ describe('shared composer palette model', () => {
     ]);
   });
 
+  it('returns every prefix match for a scrollable palette and respects suggestion limits', () => {
+    const commands = Array.from({ length: 32 }, (_, index) => ({
+      kind: 'agent-skill' as const,
+      name: `review-${index}`,
+      source: 'skill' as const,
+      runtimeCommandName: `skill:review-${index}`,
+    }));
+    expect(filterSlashCommands(commands, '', 'all')).toEqual(commands);
+    expect(filterSlashCommands(commands, 'SKILL:review-', 'all')).toEqual(commands);
+    expect(filterSlashCommands(commands, 'review-')).toEqual(commands.slice(0, 8));
+  });
+
   it('merges desktop commands between skills and builtins (skill > desktop > builtin)', () => {
     const commands = mergeSlashCommands([
       { kind: 'agent-builtin', name: 'learn', description: 'builtin shadow' },

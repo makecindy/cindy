@@ -24,6 +24,7 @@ import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
 import type { HostStartFailureReason } from '../../desktop/src/shared/hostStartFailure.js';
@@ -164,7 +165,8 @@ import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-or
 import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelVisibilityOverride } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
-import { configureHostComposerDraftAttachmentDownloader } from './agent/composer-drafts.js';
+import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
+import { configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -432,7 +434,7 @@ import { botProfiles, messages as messageTable, sessions as sessionTable } from 
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
-import { captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
+import { assertHostTaskOwner, captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { setBotSkillMigrationWriteAdmission } from '../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
 import { createHostMessageTurn } from './assembly/maker-message-turn.js';
 import { createHostSessionStop } from './assembly/maker-session-stop.js';
@@ -673,6 +675,7 @@ configureAppDataDir(resolveHostAppDataDir());
 refuseSkillProjectionOwnerCommit();
 bindHostUiText();
 bindHostProjectIconRuntime();
+configureWindowsDirectoryPin(hostRuntimeLayout().directoryPinBinary);
 configureWindowsAtomicRename({
   packagedBinary: hostRuntimeLayout().atomicRenameBinary ?? undefined,
   sourceFile: hostRuntimeLayout().atomicRenameSource ?? undefined,
@@ -1791,6 +1794,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     holdGeneration: inputQueue.profileHoldGeneration,
     requestWindow: platformClient.requestSshWindow,
     logger: hostLog,
+  }, {
+    profileDir: dataDir, homeDir: os.homedir(), logger: hostLog,
+    deviceRecord: ownerScopedPath(dataDir, ownerId, 'ssh-device-access.json'),
+    controlDisabled: id => deviceLink?.sshDeviceControlDisabled(id) ?? true,
+    maker: () => agentGraph?.maker, busy: id => inputQueue.isTurnRunning(id),
+    gateway: currentGateway, bundle: layout.sshManagerBundles,
+    publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }),
   });
   platformTools = createHostPlatformTools({ profileDir: dataDir, client: platformClient,
     assertCurrent: plugins.assertCurrent,
@@ -2404,6 +2414,7 @@ const inputQueue = createInputQueue({
     afterTurnSettled: () => {
       agentGraph?.gatewayRestart.onSessionSettled();
       agentGraph?.deferredCodexRestart.onSessionSettled();
+      void hostSsh?.management?.afterTurnSettled().catch(() => {});
     },
   }),
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
@@ -2933,7 +2944,7 @@ let recoverSkillInstalls: ReturnType<typeof import('./skills/skillhub-install.js
 let drainSkillInstalls: (() => Promise<void>) | undefined;
 const downloadSkillPackage = createDownloader();
 async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'profile' = 'owner'): Promise<T> {
-  const stopWriters = async () => { await Promise.all([stopGuardedGhostSnapshotWrites(), drainSkillInstalls?.()]); };
+  const stopWriters = async () => { await Promise.all([stopGuardedGhostSnapshotWrites(), drainSkillInstalls?.(), drainHostComposerDrafts()]); };
   if (nativeSkillHandoff) return nativeSkillHandoff(kind, transition, stopWriters);
   await stopWriters();
   return transition();
@@ -3089,6 +3100,17 @@ const taskWriteAdmission = {
 };
 const skillhubMarketFetch = createSkillhubMarketFetcher(serverApi, () =>
   readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl);
+const applySessionModelPreference = createSessionPreferenceWriter(
+  request => captureHostTaskWriteAdmission(taskWriteAdmission, request),
+  async (operation, signal) => {
+    const platform = platformClient?.status();
+    if (!platformClient || !platform?.attached || platform.paused) throwIpcError('PRECONDITION_FAILED', 'Preference window unavailable');
+    return platformClient.call(operation, { signal });
+  },
+  (pref, ownerStamp) => eventHub.publish({ type: 'session_model_pref_changed', pref, ownerStamp }),
+  owner => assertHostTaskOwner(taskWriteAdmission, owner),
+);
+configureHostComposerDraftWrites(() => captureHostTaskWriteAdmission(taskWriteAdmission));
 setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(taskWriteAdmission));
 const hostSessionStop = createHostSessionStop({
   admission: taskWriteAdmission,
@@ -3278,7 +3300,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources({
-  assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
+  applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
@@ -3521,6 +3543,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
         return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
       },
       getMcpRuntime: () => mcpRuntime,
+      syncLiveSessionsMcp: reason => agentGraph
+        ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+        : Promise.resolve(),
       isOwnerCurrent: ingress => {
         if (isAppSessionBoundaryPending()) return false;
         const current = getActiveDataOwnerPushStamp();
@@ -3537,6 +3562,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
     invalidatePiEnvironment: () => mcpRuntime?.invalidatePiEnvironment(),
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
+    syncLiveSessionsMcp: reason => agentGraph
+      ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+      : Promise.resolve(),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
     getWorkerPermissionSeed: () => orca,
   }, hostAssemblyContext),
@@ -5626,6 +5654,7 @@ function startDeviceLink(): void {
     withInputAttempt: maintenance.withInputAttempt,
     captureNewInput: maintenance.captureAdmission,
     assertRemoteInputControlBoundary: (sessionId, opts) => inputQueue.assertRemoteInputControlBoundary(sessionId, opts),
+    applySessionModelPreference,
     setExtraDirs: setSessionExtraDirs,
     publish: event => eventHub.publish(event),
     availabilityPolicy: availabilityPolicy ?? undefined,

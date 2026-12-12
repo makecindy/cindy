@@ -1,6 +1,9 @@
+import { dirname } from 'node:path';
+import { bindHistoryDirectory } from '../maker-orchestration/sessionBranchCreationCore.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
-import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
+import { hasCommittedOwner, ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
+import { getUserDataDir } from '../userDataPath.js';
 
 const log = desktopMakerLogger.child('session-context-budget');
 
@@ -103,4 +106,37 @@ export function copySessionContextWindowBudget(
   const budget = readSessionContextWindowBudget(sourceSessionId);
   if (budget === null) return null;
   return writeSessionContextWindowBudget(targetSessionId, budget);
+}
+
+export async function inheritForkBudget(source: string, child: string, assertCurrent: () => void) {
+  assertCurrent();
+  const file = ownerScopedUserDataPath('session-context-budget-prefs.json');
+  const before = store.inspect();
+  if (before.status !== 'ready') throw new Error('Session context budget is unreadable');
+  if (before.value.budgets[source] === undefined) return null;
+  const directory = dirname(file);
+  const checkRoot = bindHistoryDirectory(hasCommittedOwner() ? getUserDataDir() : directory, directory, assertCurrent);
+  const check = () => {
+    assertCurrent();
+    checkRoot();
+    if (ownerScopedUserDataPath('session-context-budget-prefs.json') !== file) throw new Error('Budget owner changed');
+  };
+  let copied: number | undefined;
+  await store.commitAtomic(current => {
+    const value = current.value.budgets[source];
+    if (value === undefined) return {};
+    if (Object.hasOwn(current.value.budgets, child)) throw new Error('Child already has a context budget');
+    if (Object.keys(current.value.budgets).length >= MAX_ENTRIES) throw new Error('Session context budget capacity exceeded');
+    copied = value;
+    return { set: { budgets: { ...current.value.budgets, [child]: value } } };
+  }, { assertWritable: check });
+  if (copied === undefined) return null;
+  return async () => {
+    await store.commitAtomic(current => {
+      if (current.value.budgets[child] !== copied) return {};
+      const budgets = { ...current.value.budgets };
+      delete budgets[child];
+      return { set: { budgets } };
+    }, { assertWritable: check });
+  };
 }
