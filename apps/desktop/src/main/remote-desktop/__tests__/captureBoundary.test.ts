@@ -795,6 +795,68 @@ it('releases control when the input host refuses a batch before injecting it', (
   expect(h.stop).not.toHaveBeenCalled();
 });
 
+it.each([true, false])(
+  'does not restart a stopped X11 capture after a late display probe (native=%s)',
+  async (supported) => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' });
+    h.x11Capture = supported;
+    h.source = Promise.resolve([]);
+    const pending = h.deps.frame('1', true, h.lease);
+    h.deps.stopVideo();
+    await expect(pending).resolves.toBeNull();
+    expect(h.nativeFrame).not.toHaveBeenCalled();
+    expect(h.getSources).not.toHaveBeenCalled();
+  },
+);
+
+it('does not start a fallback screenshot after the X11 frame lease ends', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'linux' });
+  h.x11Capture = true;
+  h.source = Promise.resolve([]);
+  h.nativeFrame.mockImplementationOnce(async () => {
+    h.lease = 'expired';
+    return null;
+  });
+  await expect(h.deps.frame('1', true, h.lease)).resolves.toBeNull();
+  expect(h.nativeFrame).toHaveBeenCalledOnce();
+  expect(h.getSources).not.toHaveBeenCalled();
+});
+
+it('releases only the retiring desktop capture when its ICE retirement times out', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'linux' });
+  h.gracefulClose = true;
+  const pending = offer();
+  const old = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), old.send.mock.calls[0][1].id, 'answer');
+  await pending;
+  h.nativeStop.mockClear();
+  const closing = h.deps.ice({
+    op: 'ice',
+    lease: h.lease,
+    attemptId: 'attempt',
+    retire: true,
+    after: 0,
+    candidates: [],
+  });
+  const rejected = expect(closing).rejects.toThrow('DESKTOP_VIDEO_TIMEOUT');
+  await vi.advanceTimersByTimeAsync(4000);
+  await rejected;
+  expect(h.nativeStop).toHaveBeenCalledOnce();
+  expect(h.stop).not.toHaveBeenCalled();
+  expect(h.owner).toBeNull();
+  expect(old.dead).toBe(false);
+  const next = offer();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), h.owner.send.mock.calls[0][1].id, 'new-answer');
+  await expect(next).resolves.toBe('new-answer');
+  await vi.advanceTimersByTimeAsync(250);
+  expect(old.dead).toBe(true);
+  expect(h.owner.dead).toBe(false);
+});
+
 it('retains the capture owner on ICE timeout and rejects old-owner replies after replacement', async () => {
   const pending = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
