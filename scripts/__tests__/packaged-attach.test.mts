@@ -19,7 +19,15 @@ import { readEventFrames, spawnWithHostLog, stopHost, type HostRun } from '../pa
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
 import { assertSignedOutEventsRejected, checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, CLEANUP_GRACE_MS, cleanupDeadline, compareSnapshot, desktopLaunchPlatformOptions, desktopPackageDest, formatDesktopAttachmentExit, formatDesktopWindowEvidence, isExpectedHostConnection, isPackagedMainRendererUrl, parseDesktopWindowEvidence, privateTerminalExit, samePath, triggerPrivateTerminal, waitForAttachmentStage, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
-import { listProcesses, parsePosixProcessList, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
+import {
+  listProcesses,
+  listWindowsProcessesNative,
+  parsePosixProcessList,
+  readProcessIdentity,
+  readWindowsProcessIdentityNative,
+  resolveWindowsProcessIdentity,
+  resolveWindowsProcessList,
+} from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
 async function withTemp(run: (dir: string) => Promise<void>) {
@@ -1214,4 +1222,74 @@ test('macOS process identity fails closed on EPERM while process tree includes s
   assert.ok(scopedSelf && scopedSelf.parent === process.ppid && scopedSelf.name === self.name);
   assert.throws(() => listProcesses(0));
   assert.throws(() => listProcesses(-1));
+});
+
+test('Windows process resolution uses native koffi results and falls back cleanly when unavailable or denied', () => {
+  const nativeIdentity = {
+    executable: 'C:\\Program Files\\nodejs\\node.exe',
+    parent: 100,
+    started: '/Date(1797043075723)/',
+  };
+  let fallbackCalls = 0;
+  const fallbackIdentity = () => {
+    fallbackCalls += 1;
+    return { executable: 'C:\\Fallback\\node.exe', parent: 200, started: '/Date(1797043075999)/' };
+  };
+
+  assert.deepEqual(
+    resolveWindowsProcessIdentity(4242, () => ({ status: 'ok', identity: nativeIdentity }), fallbackIdentity),
+    nativeIdentity,
+  );
+  assert.equal(fallbackCalls, 0);
+
+  assert.equal(
+    resolveWindowsProcessIdentity(4242, () => ({ status: 'missing' }), fallbackIdentity),
+    null,
+  );
+  assert.equal(fallbackCalls, 0);
+
+  assert.deepEqual(
+    resolveWindowsProcessIdentity(4242, () => ({ status: 'fallback' }), fallbackIdentity),
+    { executable: 'C:\\Fallback\\node.exe', parent: 200, started: '/Date(1797043075999)/' },
+  );
+  assert.equal(fallbackCalls, 1);
+
+  assert.deepEqual(
+    resolveWindowsProcessIdentity(4242, () => { throw new Error('koffi load failed'); }, fallbackIdentity),
+    { executable: 'C:\\Fallback\\node.exe', parent: 200, started: '/Date(1797043075999)/' },
+  );
+  assert.equal(fallbackCalls, 2);
+
+  let listFallbackCalls = 0;
+  const nativeRows = [{ pid: 4242, parent: 100, name: 'node.exe' }];
+  const fallbackRows = [{ pid: 4242, parent: 200, name: 'fallback.exe' }];
+  const listFallback = () => {
+    listFallbackCalls += 1;
+    return fallbackRows;
+  };
+
+  assert.deepEqual(resolveWindowsProcessList(() => ({ status: 'ok', entries: nativeRows }), listFallback), nativeRows);
+  assert.equal(listFallbackCalls, 0);
+  assert.deepEqual(resolveWindowsProcessList(() => ({ status: 'fallback' }), listFallback), fallbackRows);
+  assert.equal(listFallbackCalls, 1);
+  assert.deepEqual(resolveWindowsProcessList(() => { throw new Error('snapshot error'); }, listFallback), fallbackRows);
+  assert.equal(listFallbackCalls, 2);
+});
+
+test('Windows native koffi probe identifies live processes, misses nonexistent PIDs, and enumerates process entries', { skip: process.platform !== 'win32', timeout: 15000 }, () => {
+  const selfResult = readWindowsProcessIdentityNative(process.pid);
+  assert.equal(selfResult.status, 'ok');
+  assert.equal(realpathSync(selfResult.identity.executable).toLowerCase(), realpathSync(process.execPath).toLowerCase());
+  assert.equal(selfResult.identity.parent, process.ppid);
+  assert.match(selfResult.identity.started, /^\/Date\(\d+\)\/$/);
+
+  assert.deepEqual(readWindowsProcessIdentityNative(999_999_999), { status: 'missing' });
+  assert.deepEqual(readWindowsProcessIdentityNative(0x100000000), { status: 'missing' });
+
+  const listResult = listWindowsProcessesNative();
+  assert.equal(listResult.status, 'ok');
+  const selfEntry = listResult.entries.find(entry => entry.pid === process.pid);
+  assert.ok(selfEntry);
+  assert.equal(selfEntry.parent, process.ppid);
+  assert.equal(selfEntry.name.toLowerCase(), path.basename(process.execPath).toLowerCase());
 });
