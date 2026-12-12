@@ -18,7 +18,6 @@ import crypto from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
-  compareCindyVersions,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -42,7 +41,8 @@ import { capturePluginUsageOperationReporter } from '../plugin-usage/current.js'
 import { pluginUsageIdentity } from '../plugin-usage/identity.js';
 import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { readGhostReadmeFromDir } from '../cindy-brain/ghostReadme.js';
-import { isRetainedSeedMarketTarget } from '../cindy-brain/builtinSeedStoreInstall.js';
+import * as compat from './marketInstallCompatCore.js';
+import { isPluginDowngrade, snapshotInstallation, serverRecordMatchesSummaryRoute } from './marketInstallCompatCore.js';
 import { app, dialog } from 'electron';
 
 import {
@@ -352,18 +352,6 @@ export function installedGhostMatchingMarketPluginNow(
 }
 
 
-function snapshotInstallation(
-  local: { installations: Readonly<Record<string, PluginMarketInstallationRecord>> },
-  plugin: { ghostId: string; namespace?: string | null; scope?: string; id?: string },
-): PluginMarketInstallationRecord | undefined {
-  const current = local.installations[pluginLedgerRecordKey(plugin)];
-  if (current?.installed || !isSimulatorMigrationTarget(plugin)) return current;
-  const previous = Object.values(local.installations).filter(record => record.installed &&
-    record.ghostId === LEGACY_SIMULATOR_ID && record.namespace == null && record.scope === 'public' &&
-    record.pluginId === plugin.id && (record.source === 'market' || record.source === 'legacy-adopted'));
-  return previous.length === 1 ? previous[0] : current;
-}
-
 function serverInstallation(ledger: PluginMarketLedger, plugin: VisiblePluginSummary): PluginMarketInstallationRecord | null {
   return snapshotInstallation({ installations: ledger.read().installations }, plugin) ?? null;
 }
@@ -407,27 +395,9 @@ function snapshotManifestIdentity(
   return local.manifestIdentityByStoragePart.get(installedGhostStoragePart(ghost)) ?? null;
 }
 
-function legacyOrganizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePluginDetail>(
-  plugin: T,
-  local: LocalInstallSnapshot,
-): T {
-  if (hasDeliveryNamespace(plugin) || plugin.scope !== 'organization') return plugin;
-  const ghosts = local.ghostsById.get(plugin.ghostId) ?? [];
-  const records = local.installedRecordsByGhostId.get(plugin.ghostId) ?? [];
-  const matches = records.flatMap((record) => {
-    if (
-      !hasDeliveryNamespace(record) || record.namespace === null ||
-      (record.rawManifestSha256 === undefined && record.manifestDigest === undefined) ||
-      !serverRecordMatchesSummaryRoute(plugin, record)
-    ) return [];
-    return ghosts.filter((ghost) =>
-      hasDeliveryNamespace(ghost) && ghost.namespace === record.namespace &&
-      installedGhostPhysicalRelId(ghost) === plugin.ghostId &&
-      serverRecordMatchesInstalledGhost(plugin.id, ghost, record, snapshotManifestIdentity(local, ghost)),
-    );
-  });
-  if (matches.length !== 1) return plugin;
-  return { ...plugin, namespace: matches[0]!.namespace };
+function legacyOrganizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePluginDetail>(plugin: T, local: LocalInstallSnapshot): T {
+  return compat.legacyOrganizationDeliveryTarget(plugin, local.ghostsById.get(plugin.ghostId) ?? [],
+    local.installedRecordsByGhostId.get(plugin.ghostId) ?? [], ghost => snapshotManifestIdentity(local, ghost));
 }
 
 function trustedOrganizationNamespace(
@@ -456,21 +426,10 @@ function acceptsByokBinding(owner: ActiveAppSession, plugin: VisiblePluginSummar
 }
 
 function organizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePluginDetail>(
-  plugin: T,
-  local: LocalInstallSnapshot,
-  owner = getActiveAppSession(),
+  plugin: T, local: LocalInstallSnapshot, owner = getActiveAppSession(),
 ): T {
   const target = legacyOrganizationDeliveryTarget(plugin, local);
-  if (hasDeliveryNamespace(target) || target.scope !== 'organization' ||
-      local.ghosts.some((ghost) => ghost.manifest.id === target.ghostId && !hasDeliveryNamespace(ghost))) {
-    return target;
-  }
-  const namespace = trustedOrganizationNamespace(target, owner);
-  if (namespace === undefined) return target;
-  const resolved = { ...target, namespace };
-  const installed = snapshotGhost(local, resolved);
-  if (installed && installedGhostPhysicalRelId(installed) === target.ghostId) return target;
-  return resolved;
+  return compat.organizationDeliveryTarget(target, local.ghosts, () => trustedOrganizationNamespace(target, owner));
 }
 
 type ServerSourceReplacementMode =
@@ -843,60 +802,21 @@ function isDeterministicLocalIconReadFailure(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP';
 }
 
-function isPluginDowngrade(version: string, installed: InstalledGhost | null | undefined): boolean {
-  return Boolean(installed && compareCindyVersions(version, installed.manifest.version) === -1);
+
+
+function serverRecordMatchesInstalledGhost(pluginId: string, ghost: InstalledGhost, record: PluginMarketInstallationRecord | null,
+  identity = readInstalledMarketManifestIdentity(ghost.dir)) {
+  return compat.serverRecordMatchesInstalledGhost(pluginId, ghost, record, identity);
 }
 
-function serverRecordMatchesInstalledGhost(
-  pluginId: string,
-  ghost: InstalledGhost,
-  record: PluginMarketInstallationRecord | null,
-  identity = readInstalledMarketManifestIdentity(ghost.dir),
-): boolean {
-  if (
-    !record?.installed ||
-    (record.source !== 'market' && record.source !== 'legacy-adopted') ||
-    record.pluginId !== pluginId
-  ) {
-    return false;
-  }
-  return Boolean(
-    identity &&
-    verifyInstalledMarketManifest(record, identity, {
-      allowLegacyRecordWithoutDigest: true,
-    })
-  );
+function serverRecordMatchesDelivery(plugin: VisiblePluginSummary, ghost: InstalledGhost, record: PluginMarketInstallationRecord | null,
+  identity = readInstalledMarketManifestIdentity(ghost.dir)) {
+  return compat.serverRecordMatchesDelivery(plugin, ghost, record, identity, () => getGhostManager());
 }
 
-function serverRecordMatchesDelivery(
-  plugin: VisiblePluginSummary, ghost: InstalledGhost, record: PluginMarketInstallationRecord | null,
-  identity = readInstalledMarketManifestIdentity(ghost.dir),
-): boolean {
-  if (!serverRecordMatchesInstalledGhost(plugin.id, ghost, record, identity)) return false;
-  if (!isSimulatorMigrationTarget(plugin) || ghost.manifest.id !== LEGACY_SIMULATOR_ID) return true;
-  if (ghost.approval.state !== 'approved' || !record || !serverRecordMatchesSummaryRoute(plugin, record)) return false;
-  const evidence = getGhostManager().approvedInstallEvidence(installedGhostPhysicalRelId(ghost));
-  return Boolean(evidence && (evidence.packageSha256 === record.sha256 ||
-    (evidence.packageSha256 === null && evidence.legacyMigrated)));
-}
-
-function seededBuiltinYieldsToRelease(
-  plugin: VisiblePluginSummary,
-  ghost: InstalledGhost | null | undefined,
-  record: PluginMarketInstallationRecord | null | undefined,
-): boolean {
-  return Boolean(
-    ghost &&
-    record?.installed &&
-    (record.source === 'market' || record.source === 'legacy-adopted') &&
-    record.ghostId === plugin.ghostId &&
-    ghost.manifest.id === plugin.ghostId &&
-    ((!hasDeliveryNamespace(ghost) || ghost.namespace === null) ||
-      isRetainedSeedMarketTarget(ghost, record, getGhostManager())) &&
-    ghost.approval.state === 'approved' &&
-    serverRecordMatchesSummaryRoute(plugin, record) &&
-    builtinSeedYieldsToStoreVersion(plugin.ghostId, plugin.currentRelease.version),
-  );
+function seededBuiltinYieldsToRelease(plugin: VisiblePluginSummary, ghost: InstalledGhost | null | undefined,
+  record: PluginMarketInstallationRecord | null | undefined) {
+  return compat.seededBuiltinYieldsToRelease(plugin, ghost, record, () => getGhostManager(), (id, version) => builtinSeedYieldsToStoreVersion(id, version));
 }
 
 function validateServerInstallSource(
@@ -933,20 +853,6 @@ function seedShadowsInstalledRelease(
     evidence?.packageSha256 &&
     evidence.packageSha256 !== record.sha256 &&
     seededBuiltinYieldsToRelease(plugin, ghost, record),
-  );
-}
-
-function serverRecordMatchesSummaryRoute(
-  plugin: VisiblePluginSummary,
-  record: PluginMarketInstallationRecord | null,
-): boolean {
-  return Boolean(
-    record &&
-    record.pluginId === plugin.id &&
-    (record.ghostId === plugin.ghostId || (isSimulatorMigrationTarget(plugin) && record.ghostId === LEGACY_SIMULATOR_ID)) &&
-    record.scope === plugin.scope &&
-    record.organizationId === plugin.organizationId &&
-    !knownDeliveryNamespacesDiffer(record, plugin),
   );
 }
 

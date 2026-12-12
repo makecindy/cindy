@@ -108,6 +108,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { marketRouteDigest, type MarketRouteChange } from '../../../desktop/src/main/plugin-market/ledger.js';
+import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../../desktop/src/shared/simulatorIdentityMigration.js';
 import { sourceArchiveOptions } from '../../../desktop/src/main/cindy-brain/pluginSourceReplacementCore.js';
 import { authorizeGhostTokenBroker } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyPrivilege.js';
 import { ghostTokenBrokerInstallError } from '../../../desktop/src/main/cindy-brain/ghostTokenBrokerInstallError.js';
@@ -1407,13 +1408,22 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   async function updateLocalPackage(
     file: string, existing: InstalledGhost, inspected: InspectedPackage,
     consent: GhostInstallConsentDecision, check: () => void, stage5?: { assertMutationCurrent(): void; reviewed?: ReturnType<typeof localUpdateSource>; manifestSource?: 'stored-release';
-      market?: { change: MarketRouteChange; sourceChanged: boolean; trustOverride?: 'cindy-official' } },
+      market?: { change: MarketRouteChange; sourceChanged: boolean; trustOverride?: 'cindy-official';
+        publishLocked?(run: () => ReturnType<typeof options.manager.update>): ReturnType<typeof options.manager.update>;
+        seededMarketRecovery?: { pluginId: string; sourceDir: string };
+        simulator?: { previousRelId: string; previousPackageSha256: string };
+      } },
   ) {
     const id = installedGhostStoragePart(existing);
     const token = ghostInstallApprovalToken(existing.approval);
-    return scheduleInstallationChange(() => withGhostInstallLock(inspected.manifest.id, async () => {
+    const market = stage5?.market;
+    const simulator = market?.simulator;
+    const update = async () => {
       check();
       const previous = requireInstallation(id, token);
+      if (simulator && (installedGhostPhysicalRelId(previous) !== simulator.previousRelId ||
+          !validSimulatorMigration(simulator.previousRelId, inspected.manifest.id, market?.change.next?.namespace)))
+        throwIpcError('PRECONDITION_FAILED', 'Simulator migration target changed');
       const source = stage5?.market ?? (stage5 && localUpdateSource(previous, inspected));
       if (!stage5) assertLocalPackageUpdate(previous, inspected);
       else if ((!stage5.market && JSON.stringify(source) !== JSON.stringify(stage5.reviewed)) || (source?.sourceChanged && isPluginBusy(id)))
@@ -1430,11 +1440,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
         if (stage5 && !stage5.market && JSON.stringify(localUpdateSource(previous, inspected)) !== JSON.stringify(stage5.reviewed))
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation source changed');
-        const result = await options.manager.update(file, {
+        const apply = () => options.manager.update(file, {
           ...approval,
           ...(stage5 ? { assertMutationCurrent: stage5.assertMutationCurrent, manifestSource: stage5.manifestSource } : {}),
-          expectedInstalledApproval: token, expectedInstalledInstanceId: id,
+          expectedInstalledApproval: token, expectedInstalledInstanceId: simulator ? undefined : id,
+          ...(market?.seededMarketRecovery ? { seededMarketRecovery: market.seededMarketRecovery } : {}),
           expectedPackageSha256: inspected.packageSha256, ...deliveryNamespaceFields(previous),
+          ...(simulator && market?.change.next ? { namespace: null, simulatorPreviousRelId: simulator.previousRelId,
+            simulatorMarketRelease: { pluginId: market.change.next.pluginId, releaseId: market.change.next.releaseId,
+              previousPackageSha256: simulator.previousPackageSha256 } } : {}),
           ...sourceArchiveOptions(source?.sourceChanged),
           marketRouteChange: stage5?.market?.change ?? (stage5?.reviewed?.market?.installed
             ? { previous: marketRouteDigest(stage5.reviewed.market), next: null } : undefined),
@@ -1445,6 +1459,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             return authorization.oauth.prepareAccountsForChangedClients(previous.manifest, inspected.canonicalManifest, id);
           },
         });
+        const result = market?.publishLocked ? await market.publishLocked(apply) : await apply();
         if ('rejection' in result) {
           safeToResume = !(result.rejection.code === 'io' && result.rejection.rollbackFailed);
           throwHostPluginInstallError(result.rejection);
@@ -1458,7 +1473,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         try { if (!committed && safeToResume) await restoreAfterRejectedChange(id); }
         finally { release(); }
       }
-    }));
+    };
+    return scheduleInstallationChange(() => withGhostInstallLock(inspected.manifest.id, () =>
+      simulator ? withGhostInstallLock(LEGACY_SIMULATOR_ID, update) : update()));
   }
   async function dispose() {
     closed = true; stopSignal.abort();

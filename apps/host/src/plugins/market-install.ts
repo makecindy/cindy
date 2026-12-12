@@ -2,7 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { compareCindyVersions, isValidPluginNamespace, isValidPluginResourceId, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
+import { isValidPluginNamespace, isValidPluginResourceId, type VisiblePluginDetail, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
+import { confirmHostMarketInstance, marketSeedRoots } from '../plugins-installed.js';
+import { buildUnconfirmedConfirmationEvidence } from '../../../desktop/src/main/cindy-brain/pluginInstanceConfirmation.js';
+import { hasDeliveryNamespace, installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.js';
+import { LEGACY_SIMULATOR_ID, isSimulatorMigrationTarget } from '../../../desktop/src/shared/simulatorIdentityMigration.js';
+import { isTrustedBuiltinSeedSource, readBuiltinSeededIds, readBuiltinSeedVersion, seedIsNewerThanStore } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.js';
+import * as compat from '../../../desktop/src/main/plugin-market/marketInstallCompatCore.js';
+import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { createHostPluginRuntime } from './runtime.js';
 import { throwHostPluginInstallError } from './remote-mutation-errors.js';
 import type { ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -46,8 +53,12 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
   function rejectReserved(ghostId: string) {
     if (isReservedConnectionPluginSlug(ghostId)) throwIpcError('GHOST_ID_RESERVED', 'Reserved Plugin ID');
   }
+  function manifestIdentity(ghost: InstalledGhost) {
+    const snapshot = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+    return snapshot.ok ? installedMarketManifestIdentity(snapshot.snapshot) : null;
+  }
   async function publish(file: string, inspected: Inspection, replacement: PluginMarketInstallationRecord,
-    checkSource: () => void, originSource?: PluginMarketSourceIdentity, communityMarket = false) {
+    checkSource: () => void, originSource?: PluginMarketSourceIdentity, communityMarket = false, reviewed?: VisiblePluginDetail, verifyTarget?: () => void) {
     const assertCurrent = () => { check(); checkSource(); };
     assertCurrent();
     rejectReserved(replacement.ghostId);
@@ -57,15 +68,35 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
     const target = { ghostId: replacement.ghostId, namespace: replacement.namespace ?? null };
     const current = () => installedGhostMatchingMarketPlugin(replacement, runtime.manager.listReadOnly());
     const existing = current();
-    if (existing && existing.manifest.id !== replacement.ghostId) changed();
-    const prior = ledger.installationForPlugin(target);
-    const previous = prior ? marketRouteDigest(prior) : null;
+    const rename = existing?.manifest.id === LEGACY_SIMULATOR_ID && reviewed && isSimulatorMigrationTarget(reviewed);
+    if (existing && existing.manifest.id !== replacement.ghostId && !rename) changed();
+    const destination = ledger.installationForPlugin(target);
+    const previous = destination ? marketRouteDigest(destination) : null;
+    const prior = rename ? compat.snapshotInstallation(ledger.read(), reviewed) : destination;
     const snapshot = existing && readInstalledGhostManifestSnapshot(existing.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
     const proof = custom && existing && prior ? installedSourceProofOf(prior, customSourceIdsOf(sources), existing) : null;
-    const sameRoute = prior?.installed && snapshot?.ok && verifyInstalledMarketManifest(prior, installedMarketManifestIdentity(snapshot.snapshot)) &&
+    const originalRoute = prior?.installed && snapshot?.ok && verifyInstalledMarketManifest(prior, installedMarketManifestIdentity(snapshot.snapshot)) &&
       prior.pluginId === replacement.pluginId && prior.scope === replacement.scope && prior.organizationId === replacement.organizationId &&
       (custom ? prior.sourceKey === replacement.sourceKey && proof && proof.kind !== 'receipt-mismatch' &&
         installedSourceIdFromProof(proof) === originSource?.sourceId : prior.source === 'market' || prior.source === 'legacy-adopted');
+    const roots = [...marketSeedRoots(runtime.manager)];
+    function seedYields(ghostId: string, version: string) {
+      try { if (!readBuiltinSeededIds(runtime.root('cindy-brain')).includes(ghostId)) return false; }
+      catch { return false; }
+      const seedVersion = readBuiltinSeedVersion(roots, ghostId);
+      return seedVersion === null || !seedIsNewerThanStore(seedVersion, version);
+    }
+    const seed = (!originalRoute || existing?.namespaceState === 'unconfirmed') && reviewed && compat.seededBuiltinYieldsToRelease(reviewed, existing, prior, () => runtime.manager, seedYields);
+    const verifyInstalled = (ghost: InstalledGhost) => {
+      verifyTarget?.();
+      if (rename && (!reviewed || !prior || prior.ghostId !== LEGACY_SIMULATOR_ID || destination?.installed ||
+          (prior.serverRoot && prior.serverRoot !== replacement.serverRoot) ||
+          !compat.serverRecordMatchesDelivery(reviewed, ghost, prior, manifestIdentity(ghost), () => runtime.manager))) changed();
+      if (seed && prior?.serverRoot && prior.serverRoot !== replacement.serverRoot) changed();
+      if (seed && (!reviewed || !compat.seededBuiltinYieldsToRelease(reviewed, ghost, prior, () => runtime.manager, seedYields))) changed();
+    };
+    if (existing) verifyInstalled(existing);
+    const sameRoute = rename || seed || originalRoute;
     const managed = prior?.installed && prior.byokManaged;
     if (managed && !sameRoute) {
       throwIpcError('PERMISSION_DENIED', 'This Plugin is managed by an enterprise BYOK supplier');
@@ -74,7 +105,7 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
       byokBindingId: prior.byokBindingId, byokBindingProviderIds: prior.byokBindingProviderIds } : replacement;
     const sourceChanged = Boolean(existing && !sameRoute);
     if (sourceChanged && !options.allowSourceReplacement) throwIpcError('ALREADY_EXISTS', 'Replacing this Plugin requires confirmation');
-    if (existing && ((!sourceChanged && compareCindyVersions(next.version, existing.manifest.version) === -1) ||
+    if (existing && ((!sourceChanged && compat.isPluginDowngrade(next.version, existing)) ||
         options.expectedInstalledApproval !== ghostInstallApprovalToken(existing.approval))) changed();
     const brokerSlugs = (inspected.canonicalManifest.network?.secrets ?? [])
       .map(secret => secret.oauth?.tokenBroker)
@@ -97,14 +128,52 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
       assertCurrent();
       const row = ledger.installationForPlugin(target);
       if ((row ? marketRouteDigest(row) : null) !== previous) changed();
+      if (rename && prior) {
+        const source = ledger.installationForLocalUninstall({ ghostId: LEGACY_SIMULATOR_ID, namespace: null });
+        if (!source || marketRouteDigest(source) !== change.simulatorSourceDigest) changed();
+      }
     }
-    const change = { previous, next };
+    const legacyOrganization = existing && target.namespace && replacement.scope === 'organization' &&
+      installedGhostPhysicalRelId(existing) === replacement.ghostId;
+    const change = { previous, next, ...(legacyOrganization ? { legacyOrganization: true as const } : {}), ...(rename && prior ? { simulatorSourceDigest: marketRouteDigest(prior) } : {}) };
+    const simulator = rename && prior && existing ? { previousRelId: installedGhostPhysicalRelId(existing),
+      previousPackageSha256: prior.sha256 } : undefined;
+    const confirmOrganization = existing?.namespaceState === 'unconfirmed' && next.scope === 'organization' && (seed || originalRoute);
+    type Update = Awaited<ReturnType<Runtime['manager']['update']>>;
+    const publishLocked = simulator || seed || legacyOrganization || confirmOrganization ? (run: () => Promise<Update>) =>
+      ledger.withMarketPublication(change, checkRoute, async () => {
+        const live = current();
+        if (!existing || !live || live.dir !== existing.dir || ghostInstallApprovalToken(live.approval) !== options.expectedInstalledApproval) changed();
+        verifyInstalled(live);
+        const result = await run();
+        if ('rejection' in result || !confirmOrganization || result.ghost.namespaceState !== 'unconfirmed') return result;
+        const ghost = await confirmHostMarketInstance(runtime.manager, result.ghost, record => {
+          assertCurrent();
+          const user = runtime.marketUser();
+          const row = ledger.installationForPlugin(target);
+          const receipt = runtime.manager.readApprovedInstallReceipt(record.contentRelId);
+          if (!user || owner.mode !== 'cloud' || user.id !== owner.dataOwnerId || user.membershipKind !== 'org' ||
+              !user.orgId || user.orgId !== next.organizationId || user.orgSlug !== target.namespace ||
+              record.contentRelId !== installedGhostPhysicalRelId(existing) || record.ghostId !== next.ghostId ||
+              record.pluginId !== next.pluginId || !row || marketRouteDigest(row) !== marketRouteDigest(next) ||
+              !receipt || receipt.namespace !== target.namespace || receipt.revision !== record.receiptRevision ||
+              receipt.packageSha256 !== inspected.packageSha256) return null;
+          return buildUnconfirmedConfirmationEvidence({ record, rows: [row], packageSha256: receipt.packageSha256,
+            currentOrganization: { organizationId: user.orgId, orgSlug: user.orgSlug }, forgeSelfTest: false });
+        });
+        if (ghost.namespaceState !== 'confirmed' || ghost.namespace !== target.namespace) changed();
+        return { ghost };
+      }) : undefined;
+    const sourceDir = seed && target.namespace && roots.map(root => path.join(root, next.ghostId))
+      .find(dir => isTrustedBuiltinSeedSource(roots, next.ghostId, dir));
+    const seededMarketRecovery = sourceDir ? { pluginId: next.pluginId, sourceDir } : undefined;
     const manifestSource = custom ? undefined : 'stored-release';
     const trustOverride = !custom && next.ghostId === 'cindy-github' && next.scope === 'public' && !target.namespace ? 'cindy-official' : undefined;
     const ghost = existing ? await runtime.updateLocalPackage(file, existing, inspected, decision, checkRoute,
-      { assertMutationCurrent: assertCurrent, market: { change, sourceChanged, trustOverride }, manifestSource })
+      { assertMutationCurrent: assertCurrent, market: { change, sourceChanged, trustOverride, simulator, seededMarketRecovery, publishLocked }, manifestSource })
       : await withPluginDeliveryInstallLock(target, async () => {
         checkRoute();
+        verifyTarget?.();
         if (current()) changed();
         const release = runtime.acquireMutationLease(owner);
         try {
@@ -160,11 +229,25 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
   check();
   assertDetailMatchesSummary(selected.plugin, detail);
   if (detail.currentRelease.id !== options.expectedReleaseId) changed();
-  const namespace = detail.namespace ?? (detail.scope === 'organization' ? runtime.marketUser()?.orgSlug : null);
+  const legacyOrg = detail.scope === 'organization' && !hasDeliveryNamespace(detail);
+  const resolveTarget = () => {
+    if (!legacyOrg) return detail;
+    const ghosts = runtime.manager.listReadOnly().filter(ghost => ghost.manifest.id === detail.ghostId);
+    if (ghosts.some(ghost => ghost.namespace == null)) changed();
+    const records = ledger.installationsForGhost(detail.ghostId).filter(row => row.installed);
+    const proven = compat.legacyOrganizationDeliveryTarget(detail, ghosts, records, manifestIdentity);
+    if (proven !== detail) return proven;
+    if (ghosts.length || records.length) changed();
+    return compat.organizationDeliveryTarget(detail, ghosts, () => runtime.marketUser()?.orgSlug ?? undefined);
+  };
+  const originalSlug = runtime.marketUser()?.orgSlug;
+  const resolvedTarget = resolveTarget();
+  const namespace = resolvedTarget.namespace ?? null;
+  const verifyTarget = () => { if (resolveTarget().namespace !== resolvedTarget.namespace) changed(); };
   const checkSource = () => {
     if (!serverRoot || serverRoot !== access.endpoint().replace(/\/+$/, '')) changed();
-    if (detail.scope === 'organization' && (!isValidPluginNamespace(namespace) ||
-        runtime.marketUser()?.orgId !== detail.organizationId || runtime.marketUser()?.orgSlug !== namespace)) changed();
+    if (detail.scope === 'organization' && ((legacyOrg && (owner.mode !== 'cloud' || runtime.marketUser()?.membershipKind !== 'org')) || !isValidPluginNamespace(namespace) ||
+        runtime.marketUser()?.orgId !== detail.organizationId || (legacyOrg ? runtime.marketUser()?.orgSlug !== originalSlug : runtime.marketUser()?.orgSlug !== namespace))) changed();
   };
   checkSource();
   const ticket = await access.api.download(id, options.expectedReleaseId);
@@ -179,6 +262,6 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
     const evidence = inspectMarketCommit(inspected, { ghostId: detail.ghostId, version: detail.currentRelease.version });
     if (ticket.sha256 !== inspected.packageSha256) changed();
     return await publish(file, inspected, { ...recordFrom(detail, 'market', { ...evidence, manifest: inspected.canonicalManifest, legacyManifestDigests: [] }),
-      namespace: namespace ?? null, serverRoot }, checkSource, undefined, detail.scope === 'public' && detail.publisherKind === 'personal');
+      namespace: namespace ?? null, serverRoot }, checkSource, undefined, detail.scope === 'public' && detail.publisherKind === 'personal', resolvedTarget, verifyTarget);
   } finally { await fs.rm(file, { force: true }); }
 }

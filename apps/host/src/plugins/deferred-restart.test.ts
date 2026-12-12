@@ -12,6 +12,8 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireApprovalLockSync } from '../../../desktop/src/main/cindy-brain/ghostApprovalLock.ts';
+import { isGhostInstallLockHeld } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.ts';
+import { acquireSqliteWriteLock, LedgerBusy } from '../../../desktop/src/main/plugin-market/ledgerWriteLock.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { chromium } from 'playwright-core';
 
@@ -1597,3 +1599,199 @@ test('stage5 BYOK market update skips an empty review and still reviews new down
   assert.equal(changed.manifest.network, undefined);
   assert.deepEqual(changed.deferredDownloadHosts, ['downloads.factory.ai', 'factory.ai']);
 });
+
+async function compatibilityFixture(t: TestContext, kind: 'simulator' | 'seed' | 'organization' | 'retained') {
+  const org = kind === 'organization' || kind === 'retained';
+  const user: User | undefined = org ? { id: 'org-member', name: 'Member', avatar: null, email: null,
+    defaultModel: '', defaultEffort: '', membershipKind: 'org', membershipRole: 'member', orgId: 'org-1',
+    orgName: 'Company', orgSlug: 'new-company', orgLogoUrl: null, passportId: 'passport' } : undefined;
+  const cleanup = lifoCleanup(t);
+  let { f, domain, lease } = await sourceUpdateFixture(cleanup, user);
+  const id = 'c' + '1'.repeat(24), releaseId = 'c' + '2'.repeat(24);
+  const ghostId = kind === 'simulator' ? SIMULATOR_ID : 'compat-fixture';
+  const oldId = kind === 'simulator' ? LEGACY_SIMULATOR_ID : ghostId;
+  const oldFile = await f.writePackage('1.0.0', { id: oldId });
+  const installed = await f.manager.install(oldFile, { namespace: org ? 'old-company' : null });
+  assert.ok('ghost' in installed);
+  const store = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
+  if (org) {
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const receipt = f.manager.readApprovedInstallReceipt(installedGhostStoragePart(installed.ghost));
+    assert.ok(receipt);
+    await fs.rename(installed.ghost.dir, f.runtime.root('cindy-brain', oldId));
+    await store.remove(relId);
+    await store.write(receipt, { relId: oldId });
+    f.manager.list();
+  }
+  let old = f.manager.list().find(ghost => ghost.manifest.id === oldId)!;
+  const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const ledger = new PluginMarketLedger(f.runtime.root('plugin-market', 'ledger.v1.json'));
+  const original = { ghostId: oldId, namespace: org ? 'old-company' : null, pluginId: id, releaseId: 'c' + '3'.repeat(24),
+    version: '1.0.0', source: 'market' as const, scope: org ? 'organization' as const : 'public' as const,
+    organizationId: org ? 'org-1' : null, installed: true, updatedAt: new Date().toISOString(), serverRoot: 'https://market.invalid',
+    sha256: digest(await fs.readFile(oldFile)), rawManifestSha256: digest(await fs.readFile(path.join(old.dir, 'ghost.json'))) };
+  if (kind === 'seed') {
+    original.rawManifestSha256 = 'd'.repeat(64);
+    await fs.writeFile(f.runtime.root('cindy-brain', '.builtin-provisioning.json'), JSON.stringify({ seeded: [ghostId] }));
+  }
+  ledger.upsertInstallation(original);
+  if (kind === 'retained' && user) {
+    const registryPath = path.join(f.manager.approvalStateRoot(), 'plugin-instances.v2.json');
+    const registry = JSON.parse(await fs.readFile(registryPath, 'utf8'));
+    Object.assign(registry.instances[oldId], { source: 'market', pluginId: id });
+    await fs.writeFile(registryPath, JSON.stringify(registry));
+    const roots = [path.join(f.profile, 'bundled')];
+    const seed = path.join(roots[0], oldId);
+    await fs.cp(old.dir, seed, { recursive: true });
+    const manager = createHostGhostManager({ userDataDir: f.profile, ownerId: user.id, trustedSeedRoots: roots });
+    const runtime = await f.runtimeFor(manager);
+    cleanup.after(async () => { await runtime.close(); manager.disposeNotificationIndex(); });
+    await manager.runExclusiveMutation(async mutation => {
+      await mutation.publishTrustedBundledSeed(oldId, seed, { disabled: true });
+      await mutation.approveTrustedBundledInstall(old.manifest, false, { sourceDir: seed });
+    });
+    await fs.writeFile(runtime.root('cindy-brain', '.builtin-provisioning.json'), JSON.stringify({ seeded: [oldId] }));
+    old = manager.list().find(g => g.manifest.id === oldId)!;
+    assert.equal(old.namespaceState, 'unconfirmed');
+    user.orgSlug = 'old-company';
+    f = { ...f, manager, runtime };
+    domain = createHostPluginLifecycle({ runtime, seedRoots: () => roots, provisionIdentity: () => null, packaged: false,
+      log: silentLog, admission: () => ({ profile: f.profile, assertCurrent() { assert.ok(lease.active); } }) });
+  }
+  const install = async (version = '2.0.0', approval = old.approval) => {
+    const bytes = await fs.readFile(await f.writePackage(version, { id: ghostId }));
+    const sha256 = digest(bytes), namespace = kind === 'retained' ? { namespace: 'old-company' } : org ? {} : { namespace: null };
+    const detail = { id, ghostId, ...namespace, scope: original.scope, organizationId: original.organizationId, defaultInstall: false,
+      currentRelease: { id: releaseId, version, sha256, sizeBytes: bytes.length, manifest: manifest(version, { id: ghostId }) } };
+    const access = { api: { resolve: async () => ({ results: [{ key: 'selected', status: 'available', plugin: detail }] }),
+      detail: async () => detail, download: async () => ({ pluginId: id, ghostId, releaseId, ...namespace, sha256, sizeBytes: bytes.length,
+        expiresAt: new Date(Date.now() + 60000).toISOString(), url: 'https://objects.invalid/compat' }) },
+      endpoint: () => original.serverRoot, fetch: async () => new Response(new Uint8Array(bytes)) } as unknown as Parameters<typeof domain.installMarket>[3];
+    return domain.installMarket(id, { expectedReleaseId: releaseId, allowSourceReplacement: false, expectedInstalledApproval: ghostInstallApprovalToken(approval) },
+      Object.assign(async () => true, { uiCapabilityApproval: true }), access);
+  };
+  return { f, store, old, original, ledger, install, lease, ghostId, user };
+}
+
+for (const kind of ['simulator', 'seed', 'organization'] as const) {
+  test('market compatibility installs the verified ' + kind + ' release', bounded, async t => {
+    const { install, ledger, original, ghostId, f } = await compatibilityFixture(t, kind);
+    if (kind === 'simulator') {
+      const update = f.manager.update.bind(f.manager);
+      t.mock.method(f.manager, 'update', (...args: Parameters<typeof update>) => {
+        assert.ok(isGhostInstallLockHeld(LEGACY_SIMULATOR_ID) && isGhostInstallLockHeld(SIMULATOR_ID));
+        assert.throws(() => {
+          using competing = acquireSqliteWriteLock(f.runtime.root('plugin-market', 'ledger-write-lock.sqlite'), false);
+        }, LedgerBusy);
+        return update(...args);
+      });
+    }
+    if (kind === 'seed') {
+      await assert.rejects(install('0.9.0'), /PRECONDITION_FAILED/);
+      assert.deepEqual(ledger.installationForPlugin(original), original);
+    }
+    if (kind === 'organization') {
+      for (const change of [{ rawManifestSha256: 'b'.repeat(64) }, { organizationId: 'another-org' }]) {
+        ledger.upsertInstallation({ ...original, ...change });
+        await assert.rejects(install(), /PRECONDITION_FAILED/);
+        assert.equal(ledger.installationForPlugin({ ghostId, namespace: 'new-company' }), null);
+      }
+      ledger.upsertInstallation(original);
+    }
+    const { ghost } = await install();
+    assert.equal(ghost.manifest.id, ghostId);
+    assert.equal(ghost.namespace, original.namespace);
+    assert.equal(ledger.installationForPlugin({ ghostId, namespace: original.namespace })?.version, '2.0.0');
+    if (kind === 'simulator') {
+      assert.equal(ledger.installationForPlugin(original), null);
+      assert.equal(f.manager.readApprovedInstallReceipt(installedGhostPhysicalRelId(ghost))?.simulatorMarketRelease?.previousPackageSha256, original.sha256);
+    }
+  });
+}
+
+test('market compatibility rechecks the source route and lease before simulator publication', bounded, async t => {
+  const { f, ledger, original, install, lease, old, ghostId } = await compatibilityFixture(t, 'simulator');
+  const edited = { ...original, updatedAt: '2026-01-02T00:00:00Z' };
+  const digestMismatch = { ...original, sha256: 'f'.repeat(64) };
+  ledger.upsertInstallation(digestMismatch);
+  await assert.rejects(install(), /PRECONDITION_FAILED/);
+  ledger.upsertInstallation(original);
+  const prototype = PluginMarketLedger.prototype;
+  const publish = prototype.withMarketPublication;
+  const hook = t.mock.method(prototype, 'withMarketPublication', function<T>(this: PluginMarketLedger,
+    change: Parameters<typeof publish>[0], check: () => void, apply: () => Promise<T>) {
+    assert.ok(isGhostInstallLockHeld(SIMULATOR_ID) && isGhostInstallLockHeld(LEGACY_SIMULATOR_ID));
+    new PluginMarketLedger(f.runtime.root('plugin-market', 'ledger.v1.json')).upsertInstallation(edited);
+    return publish.call(this, change, check, apply);
+  });
+  await assert.rejects(install(), /PRECONDITION_FAILED/);
+  assert.deepEqual(ledger.installationForPlugin(original), edited);
+  hook.mock.restore();
+  ledger.upsertInstallation(original);
+  const real = f.manager.update.bind(f.manager);
+  t.mock.method(f.manager, 'update', (...args: Parameters<typeof real>) => {
+    lease.active = false;
+    return real(...args);
+  });
+  await assert.rejects(install());
+  assert.deepEqual(ledger.installationForPlugin(original), original);
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: null }), null);
+  assert.equal(JSON.parse(await fs.readFile(path.join(old.dir, 'ghost.json'), 'utf8')).version, original.version);
+});
+
+test('market compatibility replays interrupted simulator settlement with a new manager', bounded, async t => {
+  const { f, ledger, original, install, ghostId } = await compatibilityFixture(t, 'simulator');
+  const interrupted = t.mock.method(PluginMarketLedger.prototype, 'settleReplacedRoute', () => { throw new Error('interrupted'); });
+  await assert.rejects(install());
+  assert.ok(interrupted.mock.callCount() > 0);
+  assert.deepEqual(ledger.installationForPlugin(original), original);
+  interrupted.mock.restore();
+  const manager = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+  const runtime = await f.runtimeFor(manager);
+  try {
+    createHostPluginLifecycle({ runtime, seedRoots: () => [], provisionIdentity: () => null, packaged: true, log: silentLog,
+      admission: () => ({ profile: f.profile, assertCurrent() {} }) });
+    const concurrent = { ...original, updatedAt: '2026-01-03T00:00:00Z' };
+    ledger.upsertInstallation(concurrent);
+    await manager.retryInterruptedMutationsAfterDbReady();
+    assert.deepEqual(ledger.installationForPlugin(original), concurrent);
+    assert.equal(ledger.installationForPlugin({ ghostId, namespace: null }), null);
+    ledger.upsertInstallation(original);
+    await manager.retryInterruptedMutationsAfterDbReady();
+    assert.equal(ledger.installationForPlugin(original), null);
+    assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.version, '2.0.0');
+    await manager.retryInterruptedMutationsAfterDbReady();
+    assert.equal(Object.values(ledger.read().installations).filter(row => row.pluginId === original.pluginId).length, 1);
+  } finally { await runtime.close(); manager.disposeNotificationIndex(); }
+});
+
+for (const change of ['current', 'revoked', 'wrong organization'] as const) {
+  test('market compatibility confirms a retained seed only for the authorized organization: ' + change, bounded, async t => {
+    const { f, original, ledger, install, lease, user, ghostId } = await compatibilityFixture(t, 'retained');
+    const confirm = f.manager.confirmUpdatedInstanceNamespace.bind(f.manager);
+    const hook = t.mock.method(f.manager, 'confirmUpdatedInstanceNamespace', (...args: Parameters<typeof confirm>) => {
+      if (change === 'revoked') lease.active = false;
+      if (change === 'wrong organization') user!.orgId = 'other';
+      return confirm(...args);
+    });
+    if (change === 'current') {
+      const { ghost } = await install();
+      assert.equal(ghost.namespaceState, 'confirmed');
+      assert.equal(f.manager.readDeliveryNamespace(ghostId), original.namespace);
+    } else {
+      await assert.rejects(install());
+      assert.equal(f.manager.readNamespaceState(ghostId), 'unconfirmed');
+      assert.equal(f.manager.readDeliveryNamespace(ghostId), undefined);
+    }
+    assert.equal(hook.mock.callCount(), 1);
+    assert.equal(ledger.installationForPlugin(original)?.version, '2.0.0');
+    if (change === 'revoked') {
+      hook.mock.restore();
+      lease.active = true;
+      const installed = f.manager.findInstalledInstance(ghostId)!;
+      const retried = await install('2.0.0', installed.approval);
+      assert.equal(retried.ghost.namespaceState, 'confirmed');
+      assert.equal(f.manager.readDeliveryNamespace(ghostId), original.namespace);
+    }
+  });
+}
