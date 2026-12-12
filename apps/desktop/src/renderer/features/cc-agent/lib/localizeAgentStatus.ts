@@ -15,6 +15,7 @@ const STATUS_KEYS = new Map<string, string>([
   ['done', 'ccAgent.agentStatus.done'],
   ['waiting on approval', 'ccAgent.sidebar.card.awaitingPermission'],
   ['waiting on input', 'ccAgent.sidebar.card.awaitingQuestion'],
+  ['waiting for background tool', 'ccAgent.agentStatus.waitingBackgroundToolGeneric'],
   ['just wait', 'ccAgent.agentStatus.waiting'],
   ['working', 'ccAgent.agentStatus.working'],
   ['running', 'ccAgent.agentStatus.running'],
@@ -150,6 +151,19 @@ export function localizeAgentStatus(status: string, t: TFunction): string {
     if (match) {
       return t('ccAgent.agentStatus.turnStart', { name: match[1], status: trimmedStatus });
     }
+  }
+
+  const waitingBackgroundTool = trimmedStatus.match(/^Waiting for background tool:\s*(.+)$/i);
+  if (waitingBackgroundTool) {
+    return t('ccAgent.agentStatus.waitingBackgroundTool', { tool: waitingBackgroundTool[1] });
+  }
+
+  const waitingBackgroundTools = trimmedStatus.match(/^Waiting for (\d+) background tools:\s*(.+)$/i);
+  if (waitingBackgroundTools) {
+    return t('ccAgent.agentStatus.waitingBackgroundTools', {
+      count: Number(waitingBackgroundTools[1]),
+      tool: waitingBackgroundTools[2],
+    });
   }
 
   const runningTool = trimmedStatus.match(/^(.+?) running(?:\.{3}|…)$/i);

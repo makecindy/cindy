@@ -20019,7 +20019,10 @@
       "waitingWorkflowProgress": "正在等待 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "正在处理，{{name}}",
       "issueTip": "{{name}}，试试用 /issue 给我们提反馈或建议",
-      "runningTool": "{{tool}} 运行中…"
+      "runningTool": "{{tool}} 运行中…",
+      "waitingBackgroundTool": "等待后台工具：{{tool}}",
+      "waitingBackgroundTools": "等待 {{count}} 个后台工具：{{tool}}",
+      "waitingBackgroundToolGeneric": "等待后台工具完成…"
     },
     "remoteSession": {
       "reconnecting": "与远程设备的连接中断，正在重连…",

@@ -20019,7 +20019,10 @@
       "waitingWorkflowProgress": "Workflow を待機中 · {{done}}/{{total}} Agent",
       "turnStart": "{{name}} さん、対応中です…",
       "issueTip": "{{name}} さん、/issue でフィードバックや提案をお寄せください",
-      "runningTool": "{{tool}} を実行中…"
+      "runningTool": "{{tool}} を実行中…",
+      "waitingBackgroundTool": "バックグラウンドツールを待機中：{{tool}}",
+      "waitingBackgroundTools": "{{count}} 件のバックグラウンドツールを待機中：{{tool}}",
+      "waitingBackgroundToolGeneric": "バックグラウンドツールを待機中…"
     },
     "remoteSession": {
       "reconnecting": "被制御デバイスとの接続が切れました。再接続中…",

@@ -15,7 +15,7 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { summarizeToolRowPresentation, summarizeWorkGroupPresentation } from '@/session/messagePresentation';
-import { mobileWorkActivityKey, projectLiveMobileWorkActivities, projectMobileWorkActivities } from '@/session/workActivityProjection';
+import { mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectLiveMobileWorkActivities, projectMobileWorkActivities, projectRunningMobileToolActivities } from '@/session/workActivityProjection';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
@@ -85,9 +85,10 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   useThemedStyles: () => ({}), makeStyles: leaf, iconSize, iconStroke,
   ChevronDown: leaf, ChevronRight: leaf, Layers: leaf, ToolRowStatusIcon: leaf,
   CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
+  WorkRhythmBar: leaf, WorkOverviewLine: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
-  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, projectMobileWorkActivities, projectLiveMobileWorkActivities,
+  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectMobileWorkActivities, projectLiveMobileWorkActivities, projectRunningMobileToolActivities,
   WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey, formatToolRowText,
   ThinkingInlineText: ({ content }: { content: string }) => content,
   FoldablePanel: ({ children, collapsedBody, controlledExpanded, onControlledToggle, testID, heading }: any) =>
@@ -296,5 +297,93 @@ describe('message detail lifecycle', () => {
       }));
       expect(onOpenPayload.mock.calls[0]?.[0]?.body).not.toContain(uuid);
     } finally { h.unmount(); }
+  });
+
+  it('keeps folded running tools visible on WorkGroupCard even when deferred lines are empty and avoids tail duplication', () => {
+    const runningTool = {
+      key: 'bg-grep',
+      kind: 'tool',
+      role: 'tool_use',
+      label: 'Bash',
+      body: 'grep -rn "timeout" .',
+      toolSettled: false,
+      source: { id: 'bg-grep', clientId: 'bg-grep', sessionId: 's', role: 'tool_use',
+        content: { toolUseId: 'bg-grep', toolName: 'Bash', input: { command: 'grep -rn "timeout" .' } },
+        toolUseId: 'bg-grep', agentMeta: null, createdAt: '2026-01-01T00:00:01.000Z' },
+    };
+    const doneTool = {
+      key: 'done-read',
+      kind: 'tool',
+      role: 'tool_use',
+      label: 'Read',
+      body: 'main.ts',
+      secondaryBody: 'ok',
+      toolSettled: true,
+      source: { id: 'done-read', clientId: 'done-read', sessionId: 's', role: 'tool_use',
+        content: { toolUseId: 'done-read', toolName: 'Read', input: { file_path: 'main.ts' } },
+        toolUseId: 'done-read', agentMeta: null, createdAt: '2026-01-01T00:00:00.000Z' },
+    };
+    const tailTool = {
+      key: 'tail-cmd',
+      kind: 'tool',
+      role: 'tool_use',
+      label: 'Bash',
+      body: 'pnpm test',
+      toolSettled: false,
+      source: { id: 'tail-cmd', clientId: 'tail-cmd', sessionId: 's', role: 'tool_use',
+        content: { toolUseId: 'tail-cmd', toolName: 'Bash', input: { command: 'pnpm test' } },
+        toolUseId: 'tail-cmd', agentMeta: null, createdAt: '2026-01-01T00:00:02.000Z' },
+    };
+
+    const item: any = {
+      type: 'work_group',
+      key: 'work-running',
+      isStreaming: false,
+      hasRunningTools: true,
+      durationMs: 5000,
+      deferred: { owner: 'host', key: 'work-running', lines: [] },
+      children: [{ type: 'tool_group', key: 'tg-1', tools: [doneTool, runningTool] }],
+    };
+    const h = mount('WorkGroupCard', { item, actions: {} });
+    try {
+      expect(h.host.textContent).toContain('搜索 timeout');
+      expect(h.host.textContent).not.toContain('main.ts');
+      act(() => h.host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!.click());
+      expect(h.host.textContent).toContain('main.ts');
+      expect(h.host.textContent?.match(/搜索 timeout/g)?.length).toBe(1);
+    } finally { h.unmount(); }
+
+    const summaryItem: any = {
+      type: 'work_group',
+      key: 'work-summary-running',
+      isStreaming: true,
+      hasRunningTools: true,
+      openTail: 1,
+      durationMs: 8000,
+      deferred: { owner: 'host', key: 'work-summary-running', lines: [] },
+      children: [
+        {
+          type: 'work_group',
+          key: 'work-phase-1',
+          isStreaming: false,
+          hasRunningTools: true,
+          durationMs: 3000,
+          children: [{ type: 'tool_group', key: 'tg-phase-1', tools: [runningTool] }],
+        },
+        {
+          type: 'work_group',
+          key: 'work-phase-2',
+          isStreaming: true,
+          durationMs: 1000,
+          children: [{ type: 'tool_group', key: 'tg-phase-2', tools: [tailTool] }],
+        },
+      ],
+    };
+    const s = mount('WorkGroupCard', { item: summaryItem, actions: {} });
+    try {
+      expect(s.host.textContent).toContain('搜索 timeout');
+      expect(s.host.querySelector('[data-testid="message.workFoldTail"]')?.textContent).toContain('运行测试');
+      expect(s.host.textContent?.match(/运行测试/g)?.length).toBe(1);
+    } finally { s.unmount(); }
   });
 });

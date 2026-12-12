@@ -27,6 +27,7 @@ const STATIC_PHASES = new Map<string, RunningIndicatorPhase>([
   ['waiting for remote response', 'waiting'],
   ['waiting on approval', 'waiting'],
   ['waiting on input', 'waiting'],
+  ['waiting for background tool', 'background'],
   ['just wait', 'waiting'],
   ['working', 'tool'],
   ['running', 'tool'],
@@ -47,6 +48,12 @@ export function resolveRunningIndicatorPhase({
   if (normalized.startsWith('compact')) return 'compacting';
   const known = STATIC_PHASES.get(normalized);
   if (known) return known;
+  if (
+    normalized.startsWith('waiting for background tool:')
+    || /^waiting for \d+ background tools:/.test(normalized)
+  ) {
+    return 'background';
+  }
   if (/ running$/.test(normalized) || normalized.startsWith('running ')) return 'tool';
   return 'thinking';
 }

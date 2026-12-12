@@ -2,6 +2,7 @@ import {
   buildWorkRhythm,
   mergeWorkPhaseSummaries,
   projectLiveWorkPreview,
+  projectRunningToolActivities,
   projectWorkActivities,
   summarizeWorkPhase,
   type ProjectableWorkChild,
@@ -94,6 +95,13 @@ function projectableChild(
       message: activityMessage(child.message, child.redacted),
     };
   }
+  if (child.type === 'work_group') {
+    return {
+      kind: 'group',
+      key: child.key,
+      childItems: child.children.map(projectableChild),
+    };
+  }
   return { kind: child.type, key: child.key };
 }
 
@@ -102,6 +110,12 @@ export function projectLiveMobileWorkActivities(
   isStreaming: boolean,
 ): MobileProjectedWorkActivity[] {
   return projectLiveWorkPreview(children.map(projectableChild), isStreaming).activities;
+}
+
+export function projectRunningMobileToolActivities(
+  children: readonly MobileWorkChildItem[],
+): MobileProjectedToolActivity[] {
+  return projectRunningToolActivities(children.map(projectableChild));
 }
 
 export function projectMobileWorkActivities(

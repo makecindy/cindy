@@ -2768,6 +2768,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
         blockId: `work:${child.key.slice('work-'.length)}`,
         durationMs: child.durationMs,
         isStreaming: child.isStreaming,
+        hasRunningTools: child.hasRunningTools,
         startedAtMs: child.startedAtMs,
         deferred: child.deferred,
         childItems: child.children.map(toWorkGroupChild),
@@ -2799,6 +2800,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       blockId={`work:${item.key.slice('work-'.length)}`}
       durationMs={item.durationMs}
       isStreaming={item.isStreaming}
+      hasRunningTools={item.hasRunningTools}
       startedAtMs={item.startedAtMs}
       childItems={childItems}
       compact={compact}

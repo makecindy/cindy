@@ -20344,7 +20344,10 @@
       "waitingWorkflowProgress": "En attente du Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Traitement en cours, {{name}}…",
       "issueTip": "{{name}}, essayez /issue pour nous envoyer vos retours ou suggestions",
-      "runningTool": "{{tool}} en cours d'exécution…"
+      "runningTool": "{{tool}} en cours d'exécution…",
+      "waitingBackgroundTool": "En attente de l’outil en arrière-plan : {{tool}}",
+      "waitingBackgroundTools": "En attente de {{count}} outils en arrière-plan : {{tool}}",
+      "waitingBackgroundToolGeneric": "En attente de l’outil en arrière-plan…"
     },
     "remoteSession": {
       "reconnecting": "Connexion à l'appareil distant perdue : reconnexion…",

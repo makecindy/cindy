@@ -84,6 +84,7 @@ interface WorkGroupRenderItem {
   deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork;
   durationMs?: number;
   isStreaming: boolean;
+  hasRunningTools?: boolean;
   startedAtMs?: number;
   openTail?: number;
 }
@@ -328,11 +329,27 @@ function workRunFallbackEndTs(run: WorkChildItem[]): number | null {
   return latest;
 }
 
+function workChildrenHaveRunningTool(children: readonly WorkGroupChildItem[]): boolean {
+  for (const child of children) {
+    if (child.type === 'tool_segment') {
+      if (child.toolCalls.some((call) => !child.settledIds.has(call.clientId) && !child.resultMap.has(call.clientId))) {
+        return true;
+      }
+      continue;
+    }
+    if (child.type === 'work_group') {
+      if (child.hasRunningTools === true || workChildrenHaveRunningTool(child.children)) return true;
+    }
+  }
+  return false;
+}
+
 function createWorkGroup(
   run: WorkChildItem[],
   nextItem: RenderItem | undefined,
   isStreaming = false,
   prevBoundaryTs: number | null = null,
+  activeTurn = false,
 ): Extract<RenderItem, { type: 'work_group' }> {
   const firstActivity = run.find((it) => it.type !== 'message' || it.message.role === 'thinking');
   const anchorTs = workRunStartTs(firstActivity ?? run[0]);
@@ -350,12 +367,14 @@ function createWorkGroup(
       : workRunFallbackEndTs(run);
   const durationMs =
     startTs !== null && endTs !== null && endTs >= startTs ? endTs - startTs : undefined;
+  const hasRunningTools = activeTurn && !isStreaming && workChildrenHaveRunningTool(run);
   return {
     type: 'work_group',
     key: `work-${workGroupClientId(run)}`,
     children: run,
     durationMs,
     isStreaming,
+    ...(hasRunningTools ? { hasRunningTools: true } : {}),
     ...(startTs !== null ? { startedAtMs: startTs } : {}),
   };
 }
@@ -409,11 +428,15 @@ function createProcessFold(
   const flat = groupChildren.flatMap((child): WorkChildItem[] =>
     child.type === 'work_group' ? (child.children as WorkChildItem[]) : [child]);
   const outer = createWorkGroup(flat, nextItem, state.running, prevBoundaryTs);
+  const foldedCount = Math.max(0, groupChildren.length - Math.max(0, state.openTail));
+  const hasRunningTools = state.activeTurn === true
+    && workChildrenHaveRunningTool(groupChildren.slice(0, foldedCount));
   return {
     ...outer,
     key: `work-summary-${workGroupClientId(flat)}`,
     children: groupChildren,
     isStreaming: state.running,
+    ...(hasRunningTools ? { hasRunningTools: true } : {}),
     openTail: state.openTail,
   };
 }

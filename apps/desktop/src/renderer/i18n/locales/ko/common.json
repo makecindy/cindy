@@ -20019,7 +20019,10 @@
       "waitingWorkflowProgress": "Workflow 대기 중 · {{done}}/{{total}} Agent",
       "turnStart": "{{name}}님, 처리 중이에요…",
       "issueTip": "{{name}}님, /issue로 피드백이나 제안을 보내 주세요",
-      "runningTool": "{{tool}} 실행 중…"
+      "runningTool": "{{tool}} 실행 중…",
+      "waitingBackgroundTool": "백그라운드 도구 대기 중: {{tool}}",
+      "waitingBackgroundTools": "백그라운드 도구 {{count}}개 대기 중: {{tool}}",
+      "waitingBackgroundToolGeneric": "백그라운드 도구 대기 중…"
     },
     "remoteSession": {
       "reconnecting": "원격 기기와 연결이 끊겼습니다. 다시 연결 중…",

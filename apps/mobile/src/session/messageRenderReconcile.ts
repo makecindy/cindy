@@ -125,6 +125,7 @@ function reconcileRenderItem(
         children === prior.children
         && prior.durationMs === next.durationMs
         && prior.isStreaming === next.isStreaming
+        && prior.hasRunningTools === next.hasRunningTools
         && prior.startedAtMs === next.startedAtMs
         && prior.openTail === next.openTail
         && sameDeferred(prior.deferred, next.deferred)

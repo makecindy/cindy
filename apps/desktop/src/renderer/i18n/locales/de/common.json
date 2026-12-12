@@ -20130,7 +20130,10 @@
       "waitingWorkflowProgress": "Warten auf Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Wird verarbeitet, {{name}}…",
       "issueTip": "{{name}}, nutze /issue, um uns Feedback oder Vorschläge zu senden",
-      "runningTool": "{{tool}} läuft…"
+      "runningTool": "{{tool}} läuft…",
+      "waitingBackgroundTool": "Warten auf Hintergrund-Tool: {{tool}}",
+      "waitingBackgroundTools": "Warten auf {{count}} Hintergrund-Tools: {{tool}}",
+      "waitingBackgroundToolGeneric": "Warten auf Hintergrund-Tool…"
     },
     "remoteSession": {
       "reconnecting": "Verbindung zum entfernten Gerät verloren — Verbindung wird wiederhergestellt…",

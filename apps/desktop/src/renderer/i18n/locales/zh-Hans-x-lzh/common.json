@@ -20019,7 +20019,10 @@
       "waitingWorkflowProgress": "方候 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "方理之，{{name}}",
       "issueTip": "{{name}}，若有高见，可以 /issue 进言，吾洗耳恭听",
-      "runningTool": "{{tool}} 方行…"
+      "runningTool": "{{tool}} 方行…",
+      "waitingBackgroundTool": "方候后台之器：{{tool}}",
+      "waitingBackgroundTools": "方候后台 {{count}} 器：{{tool}}",
+      "waitingBackgroundToolGeneric": "方候后台之器毕…"
     },
     "remoteSession": {
       "reconnecting": "与远程设备之连接中断，方重连…",

@@ -20112,7 +20112,10 @@
       "waitingWorkflowProgress": "Menunggu Workflow · {{done}}/{{total}} Agent",
       "turnStart": "Sedang diproses, {{name}}",
       "issueTip": "{{name}}, coba /issue untuk mengirim masukan atau saran ke kami",
-      "runningTool": "{{tool}} berjalan…"
+      "runningTool": "{{tool}} berjalan…",
+      "waitingBackgroundTool": "Menunggu alat latar belakang: {{tool}}",
+      "waitingBackgroundTools": "Menunggu {{count}} alat latar belakang: {{tool}}",
+      "waitingBackgroundToolGeneric": "Menunggu alat latar belakang…"
     },
     "remoteSession": {
       "reconnecting": "Koneksi ke perangkat jarak jauh terputus, menyambung ulang…",
