@@ -619,6 +619,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         allowSideEffects: false,
         catalog: getActiveCatalog(),
       });
+      const runtimeCatalog = { providers: runtimeProviders };
       if (routeExplicit && model === runtimeStatus.model && currentProviderId &&
           guardProviderId === currentProviderId && !sshCodexProviders) {
         const sourceProvider = runtimeProviders.find(p => p.id === currentProviderId);
@@ -955,7 +956,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           const coldPiTargetContextWindow = lookupVerifiedContextWindow(
             (_agentKind, modelId, pid) =>
               resolveConfiguredContextWindow(
-                getActiveCatalog(), 'pi', pid, modelId, sessionContextWindowBudget,
+                runtimeCatalog, 'pi', pid, modelId, sessionContextWindowBudget,
               ),
             model,
             targetRouteProviderId,
@@ -1051,7 +1052,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ? runtimeProviders.find(provider => provider.id === pid && provider.subscriptionPool === 'anthropic')
           : undefined;
         return resolveConfiguredContextWindow(
-          subscription ? { providers: [subscription] } : getActiveCatalog(),
+          agentKind === 'pi' ? runtimeCatalog : subscription ? { providers: [subscription] } : getActiveCatalog(),
           agentKind, pid, routeModelId, sessionContextWindowBudget, verification,
         );
       };
@@ -1605,7 +1606,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 {
                   contextWindow: finalPiWindow,
                   verifiedHandoffWindow: resolveConfiguredContextWindow(
-                    getActiveCatalog(), 'pi', targetRouteProviderId, model,
+                    runtimeCatalog, 'pi', targetRouteProviderId, model,
                     Math.min(sessionContextWindowBudget ?? finalPiWindow, finalPiWindow), 'required',
                   ),
                   nextInputChars: internalOptions.nextInputChars,

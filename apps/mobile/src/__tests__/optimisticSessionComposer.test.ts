@@ -112,7 +112,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(bridge).toContain('isCreationHeld: isDurableOutboxCreationHeld');
     expect(bridge).toContain('readSession: (record) => maker(record).getSession(record.item.sessionId)');
     expect(bridge).toContain('const session = prefetchedSession ?? await readSessionOnce(r)');
-    expect(bridge).toContain('if (!session?.workingDir)');
+    expect(bridge).toContain("if (!session?.workingDir && r.creation?.draft.workspaceKind !== 'dialogue')");
     expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState])');
   });
 
@@ -269,7 +269,7 @@ describe('mobile optimistic composer while session is not ready', () => {
 
     expect(source).toContain('const recoverCapturedDraftForScopeExit = () => {');
     expect(source).toContain('restoreRecoverableItemsToDraft(sessionId, [capturedDraftRecoveryItem()]);');
-    expect(source).toContain('const hydratedDocumentAtSend = await hydrateComposerMessageReferenceBodies(');
+    expect(source).toContain('? await hydrateComposerMessageReferenceBodies(documentAtSend, resolvePastedSessionLinkLabel)');
     expect(source).toContain('if (!sendScopeStillAlive()) {\n      recoverCapturedDraftForScopeExit();');
     expect(source).toContain('await waitForPastePlaceholdersSettled();\n          if (!sendScopeStillAlive()) {');
     expect(source).toContain('const { failedCount } = independent ? { failedCount: 0 } : await waitForPendingUploads();\n      if (!sendScopeStillAlive()) {');
@@ -289,17 +289,17 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('copies attachment bytes before committing the ownership handoff', () => {
     const source = readSource(SCREEN);
-    const handoffStart = source.indexOf('const handoff = independent ? null : await beginOutboxAttachmentHandoff();');
+    const handoffStart = source.indexOf('const handoff = requiresAttachmentHandoff ? await beginOutboxAttachmentHandoff() : null;');
     expect(handoffStart).toBeGreaterThan(-1);
     const branch = source.slice(handoffStart);
     expect(branch).toContain('const pendingSources = handoff ? await handoff.prepare() : [];');
     expect(branch).toContain('const readyAttachments = independent ? [] : [...attachmentsRef.current];');
-    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', 'await mobileDurableOutbox.add(record)', 'handoff?.release(true)']) {
+    const commit = 'await mobileDurableOutbox.add(saved, () => handoff.release(true, {';
+    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', commit]) {
       expect(branch.indexOf(step)).toBeGreaterThan(-1);
     }
     expect(branch.indexOf('await handoff.prepare()')).toBeLessThan(branch.indexOf('await retainOutboxFile'));
-    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf('await mobileDurableOutbox.add(record)'));
-    expect(branch.indexOf('await mobileDurableOutbox.add(record)')).toBeLessThan(branch.indexOf('handoff?.release(true)'));
+    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf(commit));
     expect(branch).toContain('handoff?.release(committed)');
   });
 

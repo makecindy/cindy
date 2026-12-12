@@ -177,6 +177,20 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   </Pressable>;
 }
 
+function dailyEstimateLabel(
+  day: Snapshot['usage']['daily'][number],
+  money: (amount: number) => string,
+  t: (key: string) => string,
+) {
+  const quote = day.acpEstimate;
+  const hasQuote = typeof quote === 'number' && Number.isFinite(quote) && quote >= 0;
+  const value = sum(day.money) + (hasQuote ? quote : 0);
+  const missing = day.acpMissingPrice ?? (!hasQuote && (day.tokens[4] ?? 0) > 0);
+  if (missing && !hasQuote && value === 0) return t('session.menu.usage.estimateUnavailable');
+  const formatted = value > 0 && value < 0.01 ? '<' + money(0.01) : money(value);
+  return missing ? formatted + ' · ' + t('session.menu.usage.partialEstimate') : formatted;
+}
+
 function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -192,7 +206,7 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
       <TokenScope scope={usage.scope} name={name} /></View>
     {day ? <>
       <View><Text style={s.hero}>{compact(sum(day.tokens), i18n.language)} <Text style={s.meta}>{t('session.menu.usage.tokenUnit')}</Text></Text>
-        <Text style={s.meta}>{t('session.menu.usage.estimatedValue')} {money(sum(day.money) + (day.acpEstimate ?? 0))} · {t('session.menu.usage.actualCost')} {money(day.paid)}</Text></View>
+        <Text style={s.meta}>{t('session.menu.usage.estimatedValue')} {dailyEstimateLabel(day, money, t)} · {t('session.menu.usage.actualCost')} {money(day.paid)}</Text></View>
       <View>{strings.dailyAverage && <Text style={[s.meta, { textAlign: 'right', marginBottom: spacing.sm }]}>
         {strings.dailyAverage} {compact(periodTotal / usage.daily.length, i18n.language)} {t('session.menu.usage.tokenUnit')}</Text>}
         <HistoryBars snapshot={snapshot} />

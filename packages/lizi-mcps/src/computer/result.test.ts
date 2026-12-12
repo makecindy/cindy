@@ -26,12 +26,19 @@ describe('Computer Use result evidence', () => {
     [],
     {},
     { status: 'unknown' },
-    { status: 'unsatisfied' },
     { status: 'satisfied', stable: false },
-  ])('requires interpretable verification evidence: %j', (data) => {
+  ])('reports verification without interpretable evidence as unverifiable, not failed: %j', (data) => {
     expect(computerResultOutcome('verify_state', data)).toMatchObject({
       ok: false,
+      errorCode: 'POSTCONDITION_UNVERIFIABLE',
+      outcome: { status: 'unknown' },
+    });
+  });
+  it('reports only an explicit unsatisfied verification as not satisfied', () => {
+    expect(computerResultOutcome('verify_state', { status: 'unsatisfied' })).toMatchObject({
+      ok: false,
       errorCode: 'POSTCONDITION_NOT_SATISFIED',
+      outcome: { status: 'failed' },
     });
   });
   it('confirms only a satisfied verification', () => {

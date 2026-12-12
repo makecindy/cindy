@@ -11,10 +11,28 @@ export function isLibraryOwnerId(value: unknown): value is string {
   return isPluginInstanceKey(value) || isArchiveInstanceKey(value);
 }
 
+interface DirectoryIdentity {
+  dev: number;
+  ino: number;
+  exact?: [string, string];
+}
+
+function diskIdentity({ dev, ino }: fs.BigIntStats): DirectoryIdentity {
+  const legacy = { dev: Number(dev), ino: Number(ino) };
+  if (Number.isSafeInteger(legacy.dev) && Number.isSafeInteger(legacy.ino)) return legacy;
+  return { ...legacy, exact: [dev.toString(), ino.toString()] };
+}
+
+function matchesDirectory(actual: DirectoryIdentity | null, saved: DirectoryIdentity | null): boolean {
+  if (!actual || !saved) return actual === saved;
+  if (actual.dev !== saved.dev || actual.ino !== saved.ino) return false;
+  return saved.exact === undefined || isDeepStrictEqual(actual.exact, saved.exact);
+}
+
 export interface LibraryBindingRecord {
   root: string;
   realPathAtGrant: string;
-  identity: { dev: number; ino: number } | null;
+  identity: DirectoryIdentity | null;
   grantedAt: number;
   generation: number;
   libraryReady?: boolean;
@@ -32,17 +50,17 @@ interface LibraryBindingRelocation {
   fromGhostId: string;
   toGhostId: string;
   record: LibraryBindingRecord;
-  rootIdentity: { dev: number; ino: number };
-  libraryIdentity: { dev: number; ino: number } | null;
+  rootIdentity: DirectoryIdentity;
+  libraryIdentity: DirectoryIdentity | null;
 }
 
-async function directoryIdentity(root: string): Promise<{ dev: number; ino: number } | null> {
+async function directoryIdentity(root: string): Promise<DirectoryIdentity | null> {
   try {
-    const stat = await fs.promises.lstat(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0) {
+    const stat = await fs.promises.lstat(root, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n) {
       throw new Error('library relocation directory identity unavailable');
     }
-    return { dev: stat.dev, ino: stat.ino };
+    return diskIdentity(stat);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -59,7 +77,7 @@ export async function syncDirectory(root: string): Promise<void> {
   }
 }
 
-function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is { dev: number; ino: number } {
+function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is DirectoryIdentity {
   if (!value || typeof value !== 'object') return false;
   const identity = value as { dev?: unknown; ino?: unknown };
   return typeof identity.dev === 'number' && Number.isFinite(identity.dev) &&
@@ -196,6 +214,7 @@ export type LibraryLocationResolution =
 
 export interface LibraryBindingDeps {
   getFile(): string;
+  assertCurrent?(): void;
   getManagedRoots(): string[];
   getDefaultRoot(ghostId: string): string;
   log?: {
@@ -282,8 +301,10 @@ export async function validateLibraryCandidateLocation(req: {
   }
   let probeIno: bigint;
   try {
+    deps.assertCurrent?.();
     await fs.promises.mkdir(candidate, { recursive: true });
     const probe = path.join(candidate, `.cindy-probe-${randomUUID()}`);
+    deps.assertCurrent?.();
     const fh = await fs.promises.open(probe, 'wx', 0o600);
     try {
       try {
@@ -345,6 +366,7 @@ export class LibraryBindingStore {
   }
 
   private assertOwnerFile(file: string): void {
+    this.deps.assertCurrent?.();
     if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
   }
 
@@ -427,8 +449,8 @@ export class LibraryBindingStore {
     const realRoot = await fs.promises.realpath(pending.record.root);
     const identity = await directoryIdentity(realRoot);
     if (realRoot !== pending.record.realPathAtGrant ||
-        !isDeepStrictEqual(identity, pending.rootIdentity) ||
-        (pending.record.identity?.ino && !isDeepStrictEqual(identity, pending.record.identity))) {
+        !matchesDirectory(identity, pending.rootIdentity) ||
+        (pending.record.identity?.ino && !matchesDirectory(identity, pending.record.identity))) {
       throw new Error('library relocation root identity changed');
     }
   }
@@ -463,15 +485,15 @@ export class LibraryBindingStore {
       if (sourceIdentity !== null || targetIdentity !== null || pending.record.libraryReady !== false) {
         throw new Error('library relocation directory identity changed');
       }
-    } else if (beforeCommit && isDeepStrictEqual(sourceIdentity, pending.libraryIdentity) && targetIdentity === null) {
+    } else if (beforeCommit && matchesDirectory(sourceIdentity, pending.libraryIdentity) && targetIdentity === null) {
       this.assertOwnerFile(file);
       await fs.promises.rename(fromRoot, toRoot);
-    } else if (sourceIdentity !== null || !isDeepStrictEqual(targetIdentity, pending.libraryIdentity)) {
+    } else if (sourceIdentity !== null || !matchesDirectory(targetIdentity, pending.libraryIdentity)) {
       throw new Error('library relocation directory identity changed');
     }
     await syncDirectory(pending.record.realPathAtGrant);
     await this.assertRelocationRoot(pending);
-    if (!isDeepStrictEqual(await directoryIdentity(toRoot), pending.libraryIdentity) ||
+    if (!matchesDirectory(await directoryIdentity(toRoot), pending.libraryIdentity) ||
         await directoryIdentity(fromRoot) !== null) {
       throw new Error('library relocation directory identity changed');
     }
@@ -504,11 +526,11 @@ export class LibraryBindingStore {
       });
       if (!validation.ok) return validation;
       let realRoot: string;
-      let identity: { dev: number; ino: number } | null = null;
+      let identity: DirectoryIdentity | null = null;
       try {
         realRoot = await fs.promises.realpath(candidate);
-        const st = await fs.promises.stat(realRoot);
-        identity = { dev: st.dev, ino: st.ino };
+        const st = await fs.promises.stat(realRoot, { bigint: true });
+        identity = diskIdentity(st);
       } catch (err) {
         return {
           ok: false,
@@ -533,9 +555,10 @@ export class LibraryBindingStore {
     });
   }
 
-  async removeBinding(ghostId: string): Promise<void> {
+  async removeBinding(ghostId: string, assertRecord?: (record: LibraryBindingRecord | null) => void): Promise<void> {
     await this.runSerialized(async (access) => {
       const data = await this.readData(access);
+      assertRecord?.(data.bindings[ghostId] ?? null);
       if (!(ghostId in data.bindings)) return;
       delete data.bindings[ghostId];
       await this.writeData(data, access.file);
@@ -565,7 +588,7 @@ export class LibraryBindingStore {
       throw new Error(`library binding destination already exists: ${toGhostId}`);
     }
     const toRoot = path.join(record.root, toGhostId);
-    if (fs.lstatSync(toRoot, { throwIfNoEntry: false })) {
+    if (fs.lstatSync(toRoot, { bigint: true, throwIfNoEntry: false })) {
       throw new Error(`library custom root destination already exists: ${toRoot}`);
     }
   }
@@ -616,10 +639,10 @@ export class LibraryBindingStore {
     const record = await this.getBinding(ghostId);
     if (!record) return { kind: 'default', root: this.deps.getDefaultRoot(ghostId) };
     let realRoot: string;
-    let st: fs.Stats;
+    let st: fs.BigIntStats;
     try {
       realRoot = await fs.promises.realpath(record.root);
-      st = await fs.promises.stat(realRoot);
+      st = await fs.promises.stat(realRoot, { bigint: true });
     } catch {
       return { kind: 'custom', root: null, drift: 'disk-missing', record };
     }
@@ -629,7 +652,7 @@ export class LibraryBindingStore {
     if (
       record.identity !== null &&
       record.identity.ino !== 0 &&
-      (st.dev !== record.identity.dev || st.ino !== record.identity.ino)
+      !matchesDirectory(diskIdentity(st), record.identity)
     ) {
       return { kind: 'custom', root: null, drift: 'binding-moved', record };
     }
