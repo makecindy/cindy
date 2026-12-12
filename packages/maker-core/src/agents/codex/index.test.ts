@@ -1,3 +1,4 @@
+import { AppServerResponseError } from './app-server/client.js';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26372,6 +26373,19 @@ describe('CodexAgent native fork anchor events', () => {
 });
 
 describe('CodexAgent.forkSdkSession', () => {
+  const readonlyReferenceForkConfig = {
+    'permissions.cindy-readonly-references': {
+      filesystem: {
+        ':root': 'read',
+        ':workspace_roots': 'read',
+        ':tmpdir': 'write',
+        ':slash_tmp': 'write',
+        '/repo': { '.': 'write', '.git': 'read', '.agents': 'read', '.codex': 'read' },
+      },
+      network: { enabled: false },
+    },
+  };
+
   it('starts shared-subscription forks with their own proxy scope and retires it', async () => {
     MockCodexTransport.userAgent = 'mock-codex/0.153.4';
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-guest-fork-'));
@@ -26682,6 +26696,37 @@ describe('CodexAgent.forkSdkSession', () => {
       lastTurnId: 'turn-at-boundary',
       excludeTurns: true,
     }, { beforeDispatch: expect.any(Function) });
+  });
+
+  it('retries a fork when Codex cannot load its saved read-only reference profile', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, undefined, { userAgent: 'mock-codex/0.177.1' });
+    host.request.mockRejectedValueOnce(new AppServerResponseError(Method.ThreadFork, {
+      code: -32600,
+      message: 'failed to load configuration: Could not load saved permission profile `cindy-readonly-references`: default_permissions requires a `[permissions]` table. Select a permission profile explicitly to continue.',
+    }));
+
+    const result = await agent.forkSdkSession({
+      sourceSdkSessionId: 'source-thread-id',
+      workingDir: '/repo',
+      upToMessageId: undefined,
+      lastTurnId: 'turn-at-boundary',
+    });
+
+    const firstFork = {
+      threadId: 'source-thread-id',
+      cwd: '/repo',
+      lastTurnId: 'turn-at-boundary',
+      excludeTurns: true,
+    };
+    expect(host.request).toHaveBeenCalledTimes(2);
+    expect(host.request).toHaveBeenNthCalledWith(1, Method.ThreadFork, firstFork, { beforeDispatch: expect.any(Function) });
+    expect(host.request).toHaveBeenNthCalledWith(2, Method.ThreadFork, {
+      ...firstFork,
+      config: readonlyReferenceForkConfig,
+    }, { beforeDispatch: expect.any(Function) });
+    expect(host.unsubscribeThread).toHaveBeenCalledExactlyOnceWith('fork-thread-id');
+    expect(result.newSdkSessionId).toBe('fork-thread-id');
   });
 
   it('uses the isolated rollback fallback when bounded native-turn fork is unavailable', async () => {
