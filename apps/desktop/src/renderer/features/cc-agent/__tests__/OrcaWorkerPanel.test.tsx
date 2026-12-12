@@ -40,8 +40,12 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useAgentIslandSettings', () => ({ isAgentIslandSupported: () => false }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => mocks.sidebarWindow }));
-vi.mock('@/hooks/useCCSessions', () => ({
-  useCCSessions: () => ({ sessions: mocks.sessions, isLoading: mocks.sessionsLoading }),
+vi.mock('@/lib/sessionsStore', () => ({
+  sessionsStore: {
+    getByFilter: () => (mocks.sessionsLoading ? null : mocks.sessions),
+    ensureByFilter: async () => undefined,
+    subscribe: () => () => undefined,
+  },
 }));
 const origins = vi.hoisted(() => {
   const map = new Map<string, string>();
@@ -49,6 +53,7 @@ const origins = vi.hoisted(() => {
   return {
     map,
     store: {
+      getVisibleMergedRemoteSessions: () => [],
       getSessionDeviceId: (sessionId: string) => map.get(sessionId),
       pinSessionOrigin: (deviceId: string, sessionId: string) => {
         map.set(sessionId, deviceId);
@@ -62,7 +67,6 @@ const origins = vi.hoisted(() => {
   };
 });
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  useRemoteProjectSessions: () => [],
   remoteProjectsStore: origins.store,
 }));
 vi.mock('@/hooks/useWindowVisible', () => ({

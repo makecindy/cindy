@@ -10037,9 +10037,14 @@
         "pluginNameLabel": "插件",
         "pluginIdLabel": "插件 id",
         "hostsLabel": "企業身分請求網域",
+        "debugTitle": "確認使用 Cindy 除錯身分",
+        "debugDescription": "安裝後，這個開發副本向下列網域傳送請求時，會附上以你目前個人身分簽發的除錯權杖。請確認這是你剛剛建置的插件；不確認也會照常安裝，只是不使用除錯身分。",
+        "debugHostsLabel": "接收除錯權杖的網域",
         "typedIdLabel": "輸入插件 id <strong>{{id}}</strong> 以確認",
         "confirm": "安裝並允許自測",
-        "cancel": "取消"
+        "cancel": "取消",
+        "debugConfirm": "安裝並使用除錯身分",
+        "debugCancel": "僅安裝"
       },
       "installConsent": {
         "purposeTitle": "安裝後能做什麼",
@@ -10349,6 +10354,9 @@
         "networkSecretGhCliDetail": "主機按需讀取本機 gh 登入權杖，並且只注入 GitHub API 請求；插件程式碼無法讀取或儲存權杖。若 gh 不可用，可在插件設定中填寫備用 Personal Access Token。",
         "networkSecretOrganizationIdentity": "將使用你的 Cindy 企業身份作為憑證「{{name}}」",
         "networkSecretOrganizationIdentityDetail": "Cindy 會按需簽發短時身份斷言，僅由主機傳送給明確列出的服務網域；插件程式碼無法讀取或儲存權杖。",
+        "networkSecretPublicIdentity": "使用 Cindy 身分：向插件後端提供此插件專屬的固定 ID（不含電子郵件、手機號碼等聯絡方式）",
+        "identityUseTitle": "使用 Cindy 身分",
+        "identityUsePersonal": "個人身分下自動提供：插件專屬 ID，不含電子郵件、手機號碼等聯絡方式",
         "networkSecretOauth": "透過 OAuth 或已連線的帳號使用 {{name}}（{{host}}）",
         "networkSecretOauthDetail": "登入和令牌由 Cindy 管理，可新增授權或選擇已連線的同服務帳號。請核對下方權限；使用已連線帳號時以其既有權限為準。",
         "networkConnections": "可連線你新增的 {{label}}",
@@ -14994,7 +15002,10 @@
       "portrait": "頭像 {{number}}",
       "upload": "上傳圖片",
       "generateAvatar": "產生頭像",
-      "useAvatar": "使用這張"
+      "useAvatar": "使用這張",
+      "liveAvatars": "動態形象",
+      "liveBlackCat": "極簡黑貓",
+      "liveBlackCatHint": "隨對話狀態即時互動"
     },
     "import": {
       "title": "匯入夥伴",

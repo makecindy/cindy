@@ -1,15 +1,27 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DirectRuntimeCommand, DirectRuntimeEvents } from '@cindy/device-link';
-import { DIRECT_LINK_LOCAL } from '../../../shared/directLink';
-type CaptureContents = { mainFrame: object; isDestroyed(): boolean; send(name: string, command: DirectRuntimeCommand): void };
+import { AGENT_NET_RTC_LOCAL, DIRECT_LINK_LOCAL } from '../../../shared/directLink';
+type CaptureContents = {
+  mainFrame: object; dead: boolean; isDestroyed(): boolean;
+  send(name: string, command: DirectRuntimeCommand): void; postMessage(channel: string, message: null, ports: object[]): void;
+};
+type CaptureEvent = { trusted: boolean; sender?: CaptureContents; senderFrame?: object };
+type FinalReport = (message: { data: { sent: number; received: number } }) => void;
 const fake = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(), commands: [] as DirectRuntimeCommand[],
   starts: 0, closes: 0, failed: undefined as (() => void) | undefined,
   ready: undefined as Promise<void> | undefined,
   sender: undefined as CaptureContents | undefined, scope: 'initial',
+  retiring: new Set<unknown>(), graceful: false, finalReport: undefined as FinalReport | undefined,
 }));
 const trustedEvent = () => ({ trusted: true, sender: fake.sender, senderFrame: fake.sender?.mainFrame });
-vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => fake.handlers.set(name, fn) } }));
+vi.mock('electron', () => ({
+  ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => fake.handlers.set(name, fn) },
+  MessageChannelMain: class {
+    port1 = { once: (_name: string, listener: FinalReport) => { fake.finalReport = listener; }, start() {}, close() {} };
+    port2 = { close() {} };
+  },
+}));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {} }) }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => fake.scope,
@@ -23,7 +35,9 @@ vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: cla
     fake.starts++;
     const sender: CaptureContents = {
       mainFrame: {},
-      isDestroyed: () => fake.sender !== sender,
+      dead: false,
+      isDestroyed: () => sender.dead || (fake.sender !== sender && !fake.retiring.has(sender)),
+      postMessage: vi.fn(),
       send(name, command) {
         fake.commands.push(command);
         if (command.action === 'offer' || command.action === 'answer' || command.action === 'accept') {
@@ -40,14 +54,28 @@ vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: cla
     const sender = fake.sender;
     fake.sender = undefined;
     fake.closes++;
-    if (sender) finish?.(sender, () => {});
+    if (!sender) return;
+    if (!finish || !fake.graceful) {
+      sender.dead = true;
+      finish?.(sender, () => {});
+      return;
+    }
+    fake.retiring.add(sender);
+    finish(sender, () => {
+      fake.retiring.delete(sender);
+      sender.dead = true;
+    });
   }
-  registered(event: { trusted: boolean }) { this.assertSender(event); }
-  assertSender(event: { trusted: boolean }) { if (!event.trusted) throw new Error('PERMISSION_DENIED'); }
+  registered(event: CaptureEvent) { this.assertSender(event); }
+  assertSender(event: CaptureEvent) { if (!event.trusted || event.sender !== fake.sender) throw new Error('PERMISSION_DENIED'); }
+  retiringSender(event: CaptureEvent) {
+    const sender = event.sender;
+    return event.trusted && !!sender && fake.retiring.has(sender) && !sender.isDestroyed() && event.senderFrame === sender.mainFrame;
+  }
 } }));
 import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
-afterEach(() => { desktopDirectRuntime.suspend?.(); fake.commands = []; fake.ready = undefined; fake.scope = 'initial'; vi.useRealTimers(); });
+afterEach(() => { desktopDirectRuntime.suspend?.(); fake.graceful = false; fake.finalReport = undefined; fake.retiring.clear(); fake.commands = []; fake.ready = undefined; fake.scope = 'initial'; vi.useRealTimers(); });
 const events = (): DirectRuntimeEvents => ({ open: vi.fn(), closed: vi.fn(), message: vi.fn(), drained: vi.fn() });
 
 it('starts one isolated process lazily and routes authorized native frames to their registered peer', async () => {
@@ -70,6 +98,46 @@ it('rejects foreign senders before processing any bridge event', async () => {
   expect(() => fake.handlers.get('direct-link:host:event')!({ trusted: false }, { type: 'open', connection: 'one' })).toThrow('PERMISSION_DENIED');
   expect(observer.open).not.toHaveBeenCalled();
 });
+
+it.each(['final report', 'report timeout'])(
+  'quietly drops late traffic and bridge events from the closing transport process until its %s, while still rejecting anyone else',
+  async (ending) => {
+    fake.graceful = true;
+    const observer = events(), session = desktopDirectRuntime.create('one', observer);
+    await session.offer();
+    const old = fake.sender!;
+    const late = { trusted: true, sender: old, senderFrame: old.mainFrame };
+    vi.useFakeTimers();
+    desktopDirectRuntime.suspend?.();
+    expect(old.postMessage).toHaveBeenCalledWith(DIRECT_LINK_LOCAL.FINISH_TRAFFIC, null, [expect.anything()]);
+    expect(old.isDestroyed()).toBe(false);
+    const calls: [string, unknown[]][] = [
+      [DIRECT_LINK_LOCAL.TRAFFIC, [64, 64]],
+      [AGENT_NET_RTC_LOCAL.TRAFFIC, [64, 64]],
+      [DIRECT_LINK_LOCAL.EVENT, [{ type: 'open', connection: 'one' }]],
+      [AGENT_NET_RTC_LOCAL.EVENT, [{ type: 'open', connection: 'one' }]],
+    ];
+    const strangers = [{ trusted: false, sender: old, senderFrame: old.mainFrame }, { trusted: true, sender: old, senderFrame: {} }];
+    for (const [channel, args] of calls) {
+      expect(fake.handlers.get(channel)!(late, ...args)).toBeUndefined();
+      for (const stranger of strangers)
+        expect(() => fake.handlers.get(channel)!(stranger, ...args)).toThrow('PERMISSION_DENIED');
+    }
+    expect(observer.open).not.toHaveBeenCalled();
+    if (ending === 'final report') {
+      fake.finalReport!({ data: { sent: 64, received: 64 } });
+    } else {
+      vi.advanceTimersByTime(999);
+      expect(old.isDestroyed()).toBe(false);
+      expect(fake.handlers.get(DIRECT_LINK_LOCAL.TRAFFIC)!(late, 64, 64)).toBeUndefined();
+      vi.advanceTimersByTime(1);
+    }
+    expect(old.isDestroyed()).toBe(true);
+    expect(fake.retiring.has(old)).toBe(false);
+    for (const [channel, args] of calls)
+      expect(() => fake.handlers.get(channel)!(late, ...args)).toThrow('PERMISSION_DENIED');
+  },
+);
 
 it('rejects bridge events from a capture window registered to a previous account scope', async () => {
   const observer = events(), session = desktopDirectRuntime.create('one', observer);

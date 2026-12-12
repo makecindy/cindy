@@ -66,6 +66,12 @@ it('rejects a previously discovered hidden companion and allows it again after r
     expect((await list()).items[0].display.generation).toEqual({ phase: workingPhase, startedAt: 123 });
     expect(activity.invalidate).toHaveBeenCalledWith('session-1');
   }
+  source.hasPendingChoice = true;
+  for (const phase of ['running', 'completed', 'idle']) {
+    activity.snapshot.mockReturnValue({ phase });
+    expect((await list()).items[0].display.teammateActivity?.hasPendingChoice).toBe(true);
+  }
+  source.hasPendingChoice = false;
   for (const phase of ['needs-interaction', 'error', 'completed']) {
     activity.snapshot.mockReturnValue({ phase });
     expect((await list()).items[0].display.teammateActivity).toEqual({ phase });

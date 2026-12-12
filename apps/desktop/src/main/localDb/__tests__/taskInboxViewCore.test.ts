@@ -68,6 +68,30 @@ function idleActivity(sessionId: string, overrides: Partial<SessionActivitySnaps
 }
 
 describe('projectTaskInboxView', () => {
+  it('uses the latest live or saved activity for both time filters and task ordering', async () => {
+    const rows = [
+      makeRow('live'),
+      makeRow('saved', { lastActivityAt: NOW - 2 * 60_000 }),
+      makeRow('quiet'),
+    ];
+    const deps = {
+      now: () => NOW,
+      readActivity: async (id: string) => idleActivity(id, {
+        source: 'live',
+        phase: 'running',
+        currentTurnActive: true,
+        lastActivityAtMs: id === 'live' ? NOW - 60_000 : H2,
+      }),
+    };
+    const recent = await projectTaskInboxView(rows, { view: 'all', activeWithinMinutes: 5 }, deps);
+    expect(recent.tasks.map(({ id, idleMinutes }) => [id, idleMinutes])).toEqual([
+      ['live', 1], ['saved', 2],
+    ]);
+    expect(recent.tasks[0]?.lastActivityAt).toBe(new Date(NOW - 60_000).toISOString());
+    const idle = await projectTaskInboxView(rows, { view: 'all', idleAtLeastMinutes: 30 }, deps);
+    expect(idle.tasks.map((task) => task.id)).toEqual(['quiet']);
+  });
+
   it('classifies following, projectMuted, turnInboxPolicy, scheduleUnread, canonical, and snoozed accurately', async () => {
     const rows: TaskInboxRow[] = [
       makeRow('waiting-task', { title: 'Waiting permission' }),

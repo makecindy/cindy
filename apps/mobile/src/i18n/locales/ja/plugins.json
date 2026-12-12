@@ -293,6 +293,7 @@
       "networkSecretGhCliDetail": "ホストは必要なときだけローカルの gh ログイントークンを読み取り、GitHub API リクエストにだけ注入します。プラグインのコードはトークンを読み取ったり保存したりできません。gh を利用できない場合は、プラグイン設定で予備の Personal Access Token を設定できます。",
       "networkSecretOrganizationIdentity": "Cindy の組織ユーザー ID を認証情報「{{name}}」として使用します",
       "networkSecretOrganizationIdentityDetail": "Cindy は必要なときに短時間有効な ID アサーションを発行し、ホストだけが明示されたサービスホストへ送信します。プラグインのコードはトークンを読み取ったり保存したりできません。",
+      "networkSecretPublicIdentity": "Cindy の ID を使用：プラグインのバックエンドに、このプラグイン専用の固定 ID を提供します（メールアドレスや電話番号などの連絡先は含まれません）",
       "networkSecretOauth": "{{host}} で OAuth 認可を行うよう案内します({{name}})",
       "networkSecretOauthDetail": "認可フローとすべてのトークンはホストが管理し、プラグインのコードからは読み取れません。クライアント資格情報はこのプラグインの詳細ページで入力します。以下は要求される権限スコープの原文です。確認のうえ許可してください。",
       "networkConnections": "あなたが追加した{{label}}に接続可能",

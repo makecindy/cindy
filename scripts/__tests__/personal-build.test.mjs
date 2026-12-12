@@ -545,6 +545,19 @@ test('browser seeds build native hosts before hashing and reject incomplete pack
   put(path.join(root, 'scripts/build-browser-native.mjs'), `
     import fs from 'node:fs';
     import path from 'node:path';
+    for (const [os, arch] of [['darwin', 'x64'], ['darwin', 'arm64'], ['linux', 'x64'], ['linux', 'arm64'], ['win32', 'x64']]) {
+      const dir = path.join(process.argv[3], os + '-' + arch);
+      fs.mkdirSync(dir, {recursive:true});
+      fs.writeFileSync(path.join(dir, 'cindy-browser-native' + (os === 'win32' ? '.exe' : '')), 'fixture');
+    }
+  `);
+  assert.throws(
+    () => copyPlugin('my-browser', source, path.join(root, 'missing-win32-arm64'), { repositoryRoot: root }),
+    /Missing Cindy Chrome native host:.*win32-arm64/,
+  );
+  put(path.join(root, 'scripts/build-browser-native.mjs'), `
+    import fs from 'node:fs';
+    import path from 'node:path';
     for (const os of ['darwin', 'linux', 'win32']) for (const arch of ['x64', 'arm64']) {
       const dir = path.join(process.argv[3], os + '-' + arch);
       fs.mkdirSync(dir, {recursive:true});
@@ -554,6 +567,7 @@ test('browser seeds build native hosts before hashing and reject incomplete pack
   const dest = path.join(root, 'complete');
   const entry = copyPlugin('my-browser', source, dest, { repositoryRoot: root });
   assert.equal(entry.sha256, packageHash(dest));
+  assert.equal(fs.existsSync(path.join(dest, 'native-host/bin/win32-arm64/cindy-browser-native.exe')), true);
   assert.equal(fs.existsSync(path.join(source, 'native-host/bin')), false);
 });
 

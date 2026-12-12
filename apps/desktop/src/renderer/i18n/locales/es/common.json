@@ -10199,9 +10199,14 @@
         "pluginNameLabel": "Complemento",
         "pluginIdLabel": "Identificador del complemento",
         "hostsLabel": "Hosts de solicitudes de identidad de la organización",
+        "debugTitle": "Confirmar identidad de depuración de Cindy",
+        "debugDescription": "Después de la instalación, esta copia de desarrollo adjuntará un token de depuración emitido con tu identidad personal actual cuando envíe solicitudes a los dominios que aparecen abajo. Confirma que este es el complemento que acabas de compilar. Si no lo confirmas, se instalará igualmente, pero sin identidad de depuración.",
+        "debugHostsLabel": "Dominios que reciben el token de depuración",
         "typedIdLabel": "Ingresa el identificador del complemento <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar y permitir pruebas",
-        "cancel": "Cancelar"
+        "cancel": "Cancelar",
+        "debugConfirm": "Instalar y usar identidad de depuración",
+        "debugCancel": "Solo instalar"
       },
       "installConsent": {
         "purposeTitle": "Qué puede hacer este complemento",
@@ -10511,6 +10516,9 @@
         "networkSecretGhCliDetail": "El host lee el token de inicio de sesión local de gh solo cuando es necesario y lo inyecta solo en las solicitudes a la API de GitHub; el código del complemento no puede leer ni almacenar el token. Si gh no está disponible, puedes configurar un token de acceso personal alternativo en la configuración del complemento.",
         "networkSecretOrganizationIdentity": "Usará tu identidad de organización de Cindy como credencial “{{name}}”",
         "networkSecretOrganizationIdentityDetail": "Cindy emite una afirmación de identidad de corta duración cuando es necesario y el host la envía solo a los hosts de servicio indicados explícitamente. El código del complemento no puede leer ni almacenar el token.",
+        "networkSecretPublicIdentity": "Usa tu identidad de Cindy: entrega al backend del plugin un ID fijo exclusivo de este plugin (sin datos de contacto como el correo o el teléfono)",
+        "identityUseTitle": "Usa la identidad de Cindy",
+        "identityUsePersonal": "Se proporciona automáticamente con tu identidad personal: un ID exclusivo del plugin, sin datos de contacto como el correo o el teléfono",
         "networkSecretOauth": "Autorizar {{name}} o usar una cuenta conectada en {{host}}",
         "networkSecretOauthDetail": "Cindy administra el inicio de sesión y los tokens. Puedes autorizar una cuenta nueva o elegir una cuenta conectada compatible. Revisa los alcances siguientes; las cuentas conectadas conservan sus permisos existentes.",
         "networkConnections": "Puede conectarse a las direcciones {{label}} que agregues",
@@ -15197,7 +15205,10 @@
       "portrait": "Retrato {{number}}",
       "upload": "Subir imagen",
       "generateAvatar": "Generar retrato",
-      "useAvatar": "Usar este retrato"
+      "useAvatar": "Usar este retrato",
+      "liveAvatars": "Avatares en vivo",
+      "liveBlackCat": "Gato negro minimalista",
+      "liveBlackCatHint": "Reacciona en vivo a los estados de la conversación"
     },
     "import": {
       "title": "Importar un amigo",

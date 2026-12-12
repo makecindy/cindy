@@ -14,6 +14,7 @@ import { sessionRuntimeControlOwnerEpochMatches, acceptSessionRuntimeMutation, g
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { eq } from 'drizzle-orm';
 import { buildDeferredRuntimeSelectionProfile, shouldSkipColdPiWindowRehydration, planUserRuntimeModelSwitch } from '../../shared/runtimeModelSwitchGate.js';
+import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { findCatalogModel, effectiveSourceIdForModel, uniqueRenamedSessionModelId, actualSourceIdForModel, isLocalOnlyProviderForAgent } from '@cindy/model-providers';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -342,6 +343,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           workingDir: sessions.workingDir,
           contextTokens: sessions.contextTokens,
           contextWindow: sessions.contextWindow,
+          lastTurnEndedAt: sessions.lastTurnEndedAt,
           scheduledModelBaseline: sessions.scheduledModelBaseline,
         })
         .from(sessions)
@@ -1162,6 +1164,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         });
         if (modelSwitchPlan.outcome === 'defer') {
           return deferLockedSelection();
+        }
+        if (runtimeRouteChanged && runtimeStatus.sdkSessionId && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 && contextTokens <= 0 &&
+            !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
+          throwIpcError(
+            localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+            'current context usage is unknown and the target window cannot be verified to retain it',
+          );
         }
         if (modelSwitchPlan.outcome === 'reject') {
           throwIpcError(
