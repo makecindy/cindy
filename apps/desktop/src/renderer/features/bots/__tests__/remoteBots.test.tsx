@@ -282,7 +282,7 @@ it('re-sends a read position the home computer has not acknowledged, on the next
   expect(reads().every(call => call[0] === 'a')).toBe(true);
 });
 
-it('does not reinterpret a resource read error as device disconnection', async () => {
+it('marks cached companions unconfirmed after a roster read fails', async () => {
   h.devices = [host('reachable')];
   h.invoke.mockResolvedValue(collection());
   const { result } = renderHook(useRoster);
@@ -291,7 +291,7 @@ it('does not reinterpret a resource read error as device disconnection', async (
   h.invoke.mockRejectedValue(new Error('model/resource failure'));
   act(() => h.status({ status: 'online' }));
   await waitFor(() => expect(h.invoke.mock.calls.filter(call => call[1] === REMOTE_RESOURCE_LIST_CHANNEL)).toHaveLength(2));
-  expect(result.current[0].online).toBe(true);
+  await waitFor(() => expect(result.current[0]).toMatchObject({ online: false, connectionKnown: false }));
   act(() => h.status({ status: 'stopped' }));
   expect(result.current[0].online).toBe(false);
   expect(result.current[0].connectionKnown).toBe(true);

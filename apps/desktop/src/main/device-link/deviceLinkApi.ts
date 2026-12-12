@@ -15,7 +15,7 @@ export interface DeviceLinkApiPorts {
   legacyDeviceView: typeof import('./agentNetDeviceDirectory.js').projectAgentNetDevice;
   managementScopeKey(): string;
   prepareAgentNetRuntime(): Promise<Pick<typeof import('./agentNetRuntime.js'), 'agentNetClientForRelay' | 'currentAgentNetClient' | 'agentNetSelectionKey' | 'agentNetRequiresEncryption'
-    | 'agentNetNoteDeviceRemoved'>>;
+    | 'officialDeviceRemovalClient' | 'agentNetNoteDeviceRemoved'>>;
   prepareOwnerScope(): Promise<Pick<typeof import('../appSessionState.js'), 'activeOwnerScopeKey' | 'isAppSessionBoundaryPending'>>;
   prepareRelayConfig(): Promise<Pick<typeof import('./selfHostedRelayConfig.js'), 'readRelaySecrets'>>;
 }
@@ -136,7 +136,10 @@ async function deviceLinkApiFetch<T>(
         assertOwner();
         if (selection !== runtime.agentNetSelectionKey()) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
       };
-      const api = runtime.currentAgentNetClient();
+      assertCurrent();
+      const api = runtime.currentAgentNetClient()
+        ?? (opts.method === 'DELETE' ? await runtime.officialDeviceRemovalClient() : null);
+      assertCurrent();
       if (!api && runtime.agentNetRequiresEncryption()) throw new Error('AGENT_NET_ENCRYPTED_IDENTITY_REQUIRED');
       let deleteEncryptedMember = false;
       if (api) {

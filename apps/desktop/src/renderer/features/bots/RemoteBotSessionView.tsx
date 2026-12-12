@@ -1,4 +1,6 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { NetworkProtocolCard } from '../remote-connection-v2/NetworkProtocolCard';
+import { useRemoteConnectionV2 } from '../remote-connection-v2/useRemoteConnectionV2';
 import { Button } from '@/components/ui/button';
 import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceGetRequest } from '@cindy/device-link';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -251,14 +253,19 @@ function RemoteBotSessionGate() {
   const waitingForRoster = !requestedSessionId && !liveChat && !bot?.online
     && !recoveryHere && !recoveryHydrationPending && !controlOff && !homeOffline
     && (homeConfirmedOnline || (!connecting && (!bot || bot.connectionKnown === false)));
+  const network = useRemoteConnectionV2();
+  const identityBlocked = Boolean(network.localCredentialsUnreadable
+    || network.identityRefused || (!network.enabled && network.removed));
+  const recovery = identityBlocked ? <NetworkProtocolCard v2={network} /> : null;
   const [rosterTimedOut, setRosterTimedOut] = useState(false);
   useEffect(() => {
     setRosterTimedOut(false);
-    if (!waitingForRoster) return;
+    if (!waitingForRoster || identityBlocked) return;
     const timer = window.setTimeout(() => setRosterTimedOut(true), ROSTER_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [waitingForRoster, retry]);
+  }, [waitingForRoster, identityBlocked, retry]);
   const showFailure = failed || (waitingForRoster && rosterTimedOut);
+  const showLoading = !showFailure && !identityBlocked && (bot?.online ? sessionId : waitingForRoster || (connecting && !homeConfirmedOnline));
   const redirectToTask = requestedSessionId && deviceId
     && (originalTask || failed || !bot?.online || bot.sessionId !== requestedSessionId);
   const redirectToLocal = !requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
@@ -290,6 +297,7 @@ function RemoteBotSessionGate() {
         avatarColor={bot?.avatarColor}
         deviceName={bot?.deviceName || offlineActor.homeDevice?.name || ''}
         controlOff={controlOff}
+        connectionRecovery={recovery}
         profileFailure={offlineActor.profileFailure}
       />
       </Suspense>
@@ -310,7 +318,7 @@ function RemoteBotSessionGate() {
   return (
     <main className="flex h-full flex-col items-center justify-center gap-3 bg-[var(--surface)] px-6 text-center">
       {bot ? <BotAvatar bot={bot} size="lg" /> : null}
-      <p className="text-14 text-[var(--text-secondary)]">
+      {identityBlocked ? null : <p className="text-14 text-[var(--text-secondary)]">
         {showFailure
           ? t('bots.sessionLoadFailedDescription')
           : connecting && !bot?.online && !homeConfirmedOnline
@@ -320,9 +328,10 @@ function RemoteBotSessionGate() {
               : !bot?.online || !sessionId
                 ? t('bots.remote.preparing')
                 : t('ccAgent.common.loading')}
-      </p>
-      {!showFailure && (bot?.online ? sessionId : connecting && !homeConfirmedOnline) ? <Spinner size={18} /> : null}
-      {showFailure ? (
+      </p>}
+      {recovery}
+      {showLoading ? <Spinner size={18} /> : null}
+      {showFailure || waitingForRoster ? (
         <Button
           variant="secondary"
           size="md"

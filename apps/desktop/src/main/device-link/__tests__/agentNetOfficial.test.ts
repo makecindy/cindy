@@ -13,7 +13,8 @@ vi.mock('node:fs/promises', () => ({ default: {
   mkdir: vi.fn(async () => undefined),
   rename: vi.fn(async (from: string, to: string) => { state.renamed.push({ from, to }); state.unreadable = false; }),
 } }));
-vi.mock('node:fs', async (original) => ({ ...await original<any>(), existsSync: () => state.unreadable }));
+vi.mock('node:fs', async (original) => ({ ...await original<typeof import('node:fs')>(), existsSync: () => state.unreadable,
+  statSync: () => state.unreadable ? { mtimeMs: 1, ctimeMs: 1, size: 10 } : undefined }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.scope, isAppSessionBoundaryPending: () => state.pending }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.subject, getActiveAuthRealm: () => 'global', getDeviceId: () => state.deviceId,
   getRetiredDeviceIds: () => state.retired }));
@@ -37,7 +38,7 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn(async
     identity: { deviceId: body.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } });
   return { rootPublicKey: publicBytes(state.root), certificate };
 }) }));
-import { backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
+import { officialAgentNetIdentityFileUnreadable, backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
 beforeEach(() => {
   state.subject = 'membership-a'; state.scope = 'scope-a'; state.pending = false; state.unreadable = false;
   state.secureStorage = true; state.renamed = []; state.invalidated = 0;
@@ -161,8 +162,11 @@ it('uses the rejoined certificate for a connection arriving during rejoin', asyn
 
 it('backs up an unreadable official identity file by renaming it and never touches readable files or when secure storage is unavailable', async () => {
   const slot = officialAgentNetSlot();
+  expect(officialAgentNetIdentityFileUnreadable()).toBe(false);
   state.unreadable = true;
+  expect(officialAgentNetIdentityFileUnreadable()).toBe(true);
   state.secureStorage = false;
+  expect(officialAgentNetIdentityFileUnreadable()).toBe(false);
   await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(false);
   expect(state.renamed).toEqual([]);
 

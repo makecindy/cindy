@@ -96,7 +96,7 @@ import {
   forgetAgentNetSharingRelay,
   onAgentNetSharingVaultUnreadableChange,
 } from './agentNetSharing.js';
-import { backupUnreadableOfficialAgentNetIdentity } from './agentNetOfficial.js';
+import { backupUnreadableOfficialAgentNetIdentity, officialAgentNetIdentityFileUnreadable } from './agentNetOfficial.js';
 import {
   activeRelayOrigin,
   activeSelfHostedRelay,
@@ -239,9 +239,9 @@ export function getState(): SelfHostedRelayState {
   const shared = relay ? config.active?.shared : undefined;
   const settings = readDeviceLinkSettings();
   const identityRefused = !relay && settings.agentNetEnabled === true && agentNetIdentityRefused();
-  const reenrollmentApproval = !relay && settings.agentNetEnabled === true && agentNetReenrollmentApprovalRequired();
+  const reenrollmentApproval = !relay && agentNetReenrollmentApprovalRequired();
   const refusalCode = identityRefused ? agentNetIdentityRefusalReason() : null;
-  const unreadableIdentity = !relay && settings.agentNetEnabled === true && agentNetIdentityUnreadable();
+  const unreadableIdentity = !relay && (agentNetIdentityUnreadable() || (settings.agentNetEnabled !== true && officialAgentNetIdentityFileUnreadable()));
   const unreadableSharingVault = agentNetSharingVaultUnreadable();
   const localCredentialsUnreadable = authManager.getAuthState().isAuthenticated && secureStorageAvailable()
     && (unreadableIdentity || unreadableSharingVault)
@@ -1922,7 +1922,7 @@ async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> 
       }
       clearAgentNetLocalIdentityRefusal();
       let credentialReset: AgentNetCredentialResetOutcome = 'reconnecting';
-      if (identityBackedUp && !activeSelfHostedRelay() && readDeviceLinkSettings().agentNetEnabled === true) {
+      if (identityBackedUp && !activeSelfHostedRelay()) {
         try {
           const outcome = await rejoinOfficialAgentNet({ force: true });
           assertOwner();

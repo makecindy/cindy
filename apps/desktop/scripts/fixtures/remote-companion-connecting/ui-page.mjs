@@ -26,23 +26,37 @@ export default {
   cases: {
     default: { about: 'Cached companion row: avatar, "connecting" and spinner; no offline banner or takeover', data: { listed: true } },
     'cloud-only': { about: 'Only the cloud entry (never listed here): "connecting" and spinner', data: { listed: false } },
+    'unreadable-credentials': {
+      about: 'A disabled transport with an unreadable identity offers credential recovery immediately',
+      data: { listed: false, reachable: true, unreadable: true },
+    },
     'roster-timeout': {
-      about: 'Reachable home with no roster entry offers retry after 30 seconds',
+      about: 'Reachable home with no roster entry offers retry immediately and reports a timeout after 30 seconds',
       timeout: 40_000,
       data: { listed: false, reachable: true },
     },
   },
   async ready(page) {
-    await page.locator('main p').waitFor();
+    await page.locator('main main').waitFor();
   },
   async check(page, ui) {
-    const main = page.locator('main');
+    const main = page.locator('main main');
+    if (ui.case === 'unreadable-credentials') {
+      const reset = main.getByRole('button', { name: await ui.t('settings.remoteControl.v2.unreadableCredentials.cardAction') });
+      await reset.waitFor();
+      assert.equal(await main.locator('.animate-spinner').count(), 0);
+      await ui.capture('recovery');
+      await reset.click();
+      await page.getByText(await ui.t('settings.remoteControl.v2.unreadableCredentials.dialogTitle'), { exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'roster-timeout') {
       const preparing = main.getByText(await ui.t('bots.remote.preparing'), { exact: true });
       await preparing.waitFor();
       await ui.capture('preparing');
       const retry = main.getByRole('button', { name: await ui.t('bots.retry') });
-      await retry.waitFor({ timeout: 35_000 });
+      assert.equal(await retry.count(), 1);
+      await main.getByText(await ui.t('bots.sessionLoadFailedDescription')).waitFor({ timeout: 35_000 });
       await ui.capture('timed-out');
       await retry.click();
       await preparing.waitFor();

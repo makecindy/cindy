@@ -305,7 +305,7 @@ import {
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
 import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
-  agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
+  useLegacyRegistrationPending, agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   refreshAgentNetLocalCandidates,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -1712,6 +1712,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     },
   });
   compatibilityConnection = () => routedClient.legacyConnection();
+  useLegacyRegistrationPending(() => {
+    if (activeSelfHostedRelay() || agentNetRequiresEncryption()) return false;
+    const legacy = routedClient.legacyConnection();
+    return legacy?.getStatus() !== 'online' && legacy?.getConnectionIssue()?.kind !== 'device-removed';
+  });
   readPeerBusinessReceivedAgoMs = (deviceId: string): number | null => {
     const candidates = [
       sessionLinks.getPeerLinkSnapshots().find((row) => row.deviceId === deviceId)?.receivedAgoMs ?? null,
@@ -2388,6 +2393,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     setRemoteInvokeBusyChangedListener(null);
     client = null;
     compatibilityConnection = null;
+    useLegacyRegistrationPending(() => false);
     readPeerBusinessReceivedAgoMs = null;
   });
 

@@ -99,7 +99,8 @@ export function NetworkProtocolCard({
       v2.identityRefused === true &&
       v2.identityRefusedReason === 'identity-unreadable');
   const showIdentityRefused =
-    !showCredentialsUnreadable && v2.enabled && v2.identityRefused === true;
+    !showCredentialsUnreadable && v2.identityRefused === true &&
+    (v2.enabled || v2.identityRefusedReason === 'reenrollment-approval');
   const handleConfirmReset = async () => {
     if (v2.resetUnreadableCredentials) {
       return v2.resetUnreadableCredentials();

@@ -5,6 +5,13 @@ import { RemoteBotSessionView } from '../../../src/renderer/features/bots/Remote
 void mountPage({
   route: '/bots/remote/home/writer',
   host: (ctx) => ({
+    selfHostedRelay: {
+      command: async () => ({ state: {
+        agentNetEnabled: !ctx.data.unreadable,
+        agentNetLocalCredentialsUnreadable: ctx.data.unreadable ? { identity: true, sharingVault: false } : undefined,
+      } }),
+      onChanged: subscription('selfHostedRelayChanged'),
+    },
     deviceLink: {
       getState: async () => ({ linkStatus: ctx.data.reachable ? 'online' : 'connecting' }),
       listDevices: () => ctx.data.reachable ? Promise.resolve({ devices: [{

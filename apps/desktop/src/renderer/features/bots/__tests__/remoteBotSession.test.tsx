@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   markRead: vi.fn(),
   noteFocus: vi.fn(),
   retryRoster: vi.fn(),
+  credentialsUnreadable: false,
+  removed: false,
   retryDirectory: vi.fn(),
   pin: vi.fn(),
   markCompanion: vi.fn(),
@@ -49,6 +51,12 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => h.devices,
   useDeviceLinkDeviceListRequestState: () => ({ status: h.deviceListStatus, error: null }),
   useDeviceLinkDeviceListAuthoritative: () => h.deviceListAuthoritative,
+}));
+vi.mock('../../remote-connection-v2/useRemoteConnectionV2', () => ({
+  useRemoteConnectionV2: () => ({ enabled: false, localCredentialsUnreadable: h.credentialsUnreadable, removed: h.removed }),
+}));
+vi.mock('../../remote-connection-v2/NetworkProtocolCard', () => ({
+  NetworkProtocolCard: () => <div>network-recovery</div>,
 }));
 vi.mock('../CloudCompanionOfflineView', () => ({
   CloudCompanionOfflineView: (props: unknown) => { h.cloudView(props); return <div>cloud-offline-view</div>; },
@@ -106,6 +114,7 @@ beforeEach(() => {
   h.markRead.mockClear();
   h.noteFocus.mockClear();
   h.retryRoster.mockClear();
+  h.credentialsUnreadable = false; h.removed = false;
   h.retryDirectory.mockClear();
   h.navigate.mockReset();
   h.search = '?keep=1';
@@ -629,6 +638,19 @@ it('shows preparation instead of offline recovery for an online home with a stal
   await screen.findByText('cloud-offline-view');
 });
 
+it.each(['credentialsUnreadable', 'removed'] as const)('shows recovery immediately when %s blocks the roster', reason => {
+  h[reason] = true;
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  h.online = false;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  render(<RemoteBotSessionView />);
+  expect(screen.getByText('network-recovery')).toBeTruthy();
+  expect(screen.queryByText('bots.remote.preparing')).toBeNull();
+  act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
+  expect(h.retryRoster).toHaveBeenCalledExactlyOnceWith('home');
+});
+
 it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recovers from a roster timeout: %s', async scenario => {
   h.listed = scenario !== 'online-missing';
   h.online = false;
@@ -644,6 +666,7 @@ it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recover
       expect(screen.getByText('ccAgent.sidebar.machineSwitcher.connecting')).toBeTruthy();
       act(() => { vi.advanceTimersByTime(FIRST_CONNECTION_WINDOW_MS); });
     }
+    expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
     act(() => { vi.advanceTimersByTime(29_999); });
     expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
     act(() => { vi.advanceTimersByTime(1); });

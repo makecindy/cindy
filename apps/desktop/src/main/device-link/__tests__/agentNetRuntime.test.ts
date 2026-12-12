@@ -34,7 +34,7 @@ import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLega
   isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, agentNetIdentityUnreadable, agentNetReenrollmentApprovalRequired, clearAgentNetLocalIdentityRefusal, onAgentNetIdentityRefusedChange,
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
-  useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
+  noteAgentNetReenrollmentApprovalRequired, useDeviceLinkDeviceList, useLegacyRegistrationPending, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
   setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
 import { evaluateTransportStatement } from '../agentNetTransportStatement.js';
 import { installAgentNetSharingPolicy } from '../agentNetSharingPolicy.js';
@@ -260,9 +260,30 @@ it('reports a removal instead of opening a connection every computer of the acco
     expect(open).not.toHaveBeenCalled();
     expect(removed).toHaveBeenCalledTimes(1);
 
+    state.owner = 'first-registration'; removed.mockClear();
+    let pending = true;
+    useLegacyRegistrationPending(() => pending);
+    useDeviceLinkDeviceList(async () => {
+      pending = false;
+      return [row('desktop')];
+    });
+    try {
+      await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('AGENT_NET_DEVICE_REGISTRATION_PENDING');
+      expect(removed).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      useDeviceLinkDeviceList(async () => [row('desktop'), row('device-a')]);
+      const socket = { on: vi.fn(), once: vi.fn(), close: vi.fn(), relayConnected: () => true, restrictPeers: vi.fn() };
+      open.mockResolvedValueOnce(socket as never);
+      await expect(createAgentNetOrLegacySocket(legacy)).resolves.toBe(socket);
+      expect(removed).not.toHaveBeenCalled();
+    } finally { useLegacyRegistrationPending(() => false); }
+
     const previousSecrets = state.secrets;
     state.secrets = null; state.enabled = false; state.removed = false;
     await expect(rejoinOfficialAgentNet()).resolves.toBe('skipped');
+    noteAgentNetReenrollmentApprovalRequired();
+    await expect(rejoinOfficialAgentNet()).resolves.toBe('rejoined');
+    expect(state.enabled).toBe(false);
     state.removed = true;
     await expect(rejoinOfficialAgentNet()).resolves.toBe('rejoined');
     expect(state.officialEnsure).toHaveBeenLastCalledWith('Unit device', { rejoin: true });
@@ -282,7 +303,7 @@ it('reports a removal instead of opening a connection every computer of the acco
     const encryptedSocket = { on: vi.fn(), once: vi.fn(), close: vi.fn(), relayConnected: () => true, restrictPeers: vi.fn() };
     open.mockResolvedValueOnce(encryptedSocket as never);
     await expect(createAgentNetOrLegacySocket(legacy)).resolves.toBe(encryptedSocket);
-    agentNetNoteDeviceLinkDevices([row('desktop')], Date.now() + 1);
+    agentNetNoteDeviceLinkDevices([row('desktop')], { startedAt: Date.now() + 1, registrationPending: false });
     expect(encryptedSocket.close).toHaveBeenCalledWith(4410);
     expect(removed).not.toHaveBeenCalled();
 
