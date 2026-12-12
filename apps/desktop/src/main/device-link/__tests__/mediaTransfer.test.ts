@@ -1636,6 +1636,71 @@ describe('putPresignedToOss — 慢速探测与 30 分钟加速路由记忆', ()
     await expect(uploadLocalFile('/fixture/acc-next-c.png')).resolves.toMatchObject({ key: KEY });
     expect(calledUrls).toEqual([ACCELERATE_URL]);
   });
+
+  it('无路由记忆时主路慢失败（15 秒）且加速慢成功（8 秒）：全预算主路不可达后给加速一次完整预算并记住加速', async () => {
+    vi.useFakeTimers();
+    try {
+      const calledUrls: string[] = [];
+      let secondUpload = false;
+      const rejectAfter = (ms: number, signal: AbortSignal | null | undefined, err: Error) =>
+        new Promise<never>((_, reject) => {
+          const timer = setTimeout(() => reject(err), ms);
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          };
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      const resolveAfter = (ms: number, signal: AbortSignal | null | undefined) =>
+        new Promise<{ ok: boolean; status: number; text: () => Promise<string> }>((resolve, reject) => {
+          const timer = setTimeout(() => resolve({ ok: true, status: 200, text: async () => '' }), ms);
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          };
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener('abort', onAbort, { once: true });
+        });
+
+      undiciFetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        calledUrls.push(url);
+        if (secondUpload) return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+        if (url === PRIMARY_URL) {
+          return rejectAfter(15_000, init?.signal, Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }));
+        }
+        return resolveAfter(8_000, init?.signal);
+      });
+      netFetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (url === PRIMARY_URL) {
+          return rejectAfter(15_000, init?.signal, new TypeError('net::ERR_CONNECTION_REFUSED'));
+        }
+        return resolveAfter(8_000, init?.signal);
+      });
+
+      const pending = uploadLocalFile('/fixture/cold-cache-slow-acc.png');
+      const outcome = pending.then(
+        (res) => ({ ok: true as const, res }),
+        (err) => ({ ok: false as const, err }),
+      );
+      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(8_000);
+
+      const settled = await outcome;
+      expect(settled.ok).toBe(true);
+      if (settled.ok) expect(settled.res).toMatchObject({ key: KEY });
+      expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL, PRIMARY_URL, ACCELERATE_URL]);
+
+      calledUrls.length = 0;
+      secondUpload = true;
+      await expect(uploadLocalFile('/fixture/cold-cache-next.png')).resolves.toMatchObject({ key: KEY });
+      expect(calledUrls).toEqual([ACCELERATE_URL]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('uploadLocalFile — presignPut 与本地读盘并行及 exactArrayBuffer 零拷贝', () => {

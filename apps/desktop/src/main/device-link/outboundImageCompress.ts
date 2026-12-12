@@ -5,6 +5,7 @@ import {
   UPLOAD_IMAGE_MIN_SHORT_EDGE,
   planUploadImageResize,
 } from '@cindy/maker-shared/upload-image-resize';
+import { readPngHdrChunks } from '../hdrAvatarToSdr';
 import { createLogger } from '../logger';
 
 const log = createLogger('device-link:outboundImageCompress');
@@ -155,6 +156,17 @@ function loadSharp(): SharpModule | null {
   return sharpInstance;
 }
 
+function isAnimatedPng(bytes: Buffer): boolean {
+  if (
+    bytes.length < 8
+    || bytes.readUInt32BE(0) !== 0x89504e47
+    || bytes.readUInt32BE(4) !== 0x0d0a1a0a
+  ) {
+    return false;
+  }
+  return readPngHdrChunks(bytes).animated;
+}
+
 async function isOpaquePng(
   image: ReturnType<SharpModule>,
   hasAlpha: boolean | undefined,
@@ -189,7 +201,7 @@ async function transformSharp(
   if (!resizeTarget && input.skipWithoutResize) return null;
   let outputFormat: 'jpeg' | 'png' = input.format;
   if (input.format === 'png' && input.convertOpaquePngToJpeg) {
-    if (await isOpaquePng(image, meta.hasAlpha, meta.depth)) {
+    if (!isAnimatedPng(input.bytes) && (await isOpaquePng(image, meta.hasAlpha, meta.depth))) {
       outputFormat = 'jpeg';
     } else if (!resizeTarget) {
       return null;

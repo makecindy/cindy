@@ -166,6 +166,23 @@ describe('compressOutboundImage', () => {
     expect(rgbResult!.bytes.byteLength).toBeLessThan(opaqueRgbPng.byteLength);
     expect((await sharp(rgbResult!.bytes).metadata()).format).toBe('jpeg');
 
+    const ihdrLength = opaqueRgbPng.readUInt32BE(8);
+    const afterIhdr = 8 + 4 + 4 + ihdrLength + 4;
+    const acTlChunk = Buffer.from([
+      0, 0, 0, 8,
+      0x61, 0x63, 0x54, 0x4c,
+      0, 0, 0, 2,
+      0, 0, 0, 0,
+      0xf5, 0x99, 0x5e, 0x64,
+    ]);
+    const opaqueApng = Buffer.concat([
+      opaqueRgbPng.subarray(0, afterIhdr),
+      acTlChunk,
+      opaqueRgbPng.subarray(afterIhdr),
+    ]);
+    expect(opaqueApng.byteLength).toBeGreaterThan(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
+    expect(await compressOutboundImage(opaqueApng, 'image/png')).toBeNull();
+
     const opaqueRgbaPng = await makeNoisyPng(420, 420, 4, false);
     expect(opaqueRgbaPng.byteLength).toBeGreaterThan(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
     expect((await sharp(opaqueRgbaPng).metadata()).hasAlpha).toBe(true);
