@@ -188,6 +188,10 @@ export function SessionTaskLayout({ children }: {
     : sessionId;
   const shareRouteHandoff = useIncomingShareRouteHandoff(
     JSON.stringify([authOwner.generation, linkedDeviceId, sessionId, routeResourceCollectionId, routeResourceKind, routeResourceId]),
+    incomingShareDestination(linkedDeviceId ?? '', sessionId),
+    incomingShareDestination(linkedDeviceId ?? '', sessionId, {
+      collectionId: routeResourceCollectionId ?? '', kind: routeResourceKind ?? '', id: routeResourceId ?? '',
+    }),
   );
   const [, resumeHomeMove] = useReducer((revision: number) => revision + 1, 0);
   const composer = shareRouteHandoff.composer;
@@ -230,15 +234,16 @@ export function SessionTaskLayout({ children }: {
       }
       return origins;
     });
-    retargetIncomingShareDestination(resourceOrigins, resourceTargetDestination);
+    retargetIncomingShareDestination(resourceOrigins, resourceTargetDestination, shareRouteHandoff.owners.resource);
     const taskTargetDestination = incomingShareDestination(activeDeviceId, activeSessionId);
     const taskOrigins = [...new Set([...originDevices, activeDeviceId])]
       .map((originDeviceId) => incomingShareDestination(originDeviceId, sessionId));
-    retargetIncomingShareDestination(taskOrigins, taskTargetDestination);
+    retargetIncomingShareDestination(taskOrigins, taskTargetDestination, shareRouteHandoff.owners.task);
   }, [
     activeDeviceId,
     activeSessionId,
     readyHome,
+    shareRouteHandoff.owners,
     deviceId,
     linkedDeviceId,
     listedSession?.canonicalDeviceId,

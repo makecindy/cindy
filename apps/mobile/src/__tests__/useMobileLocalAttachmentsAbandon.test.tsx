@@ -104,6 +104,7 @@ function mount(scopeKey: string, upload?: UseMobileLocalAttachmentsOptions['uplo
     onUploaded: vi.fn(),
     onError: vi.fn(),
     onPicked: vi.fn(),
+    onPickerSettled: vi.fn(),
   };
   const results: UseMobileLocalAttachmentsResult[] = [];
   let expansion!: ReturnType<typeof useComposerImageExpansion>;
@@ -240,6 +241,23 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(runtime.uploads).toHaveLength(0);
   });
 
+  it.each(['library', 'camera', 'document', 'error', 'selected'])('settles %s after releasing the picker and handing off any upload', async source => {
+    const harness = mount('session-a');
+    const states: boolean[] = [];
+    vi.mocked(harness.options.onPickerSettled!).mockImplementation(() => states.push(harness.first.hasAttachmentInput()));
+    runtime.pickPhotos.mockResolvedValue([]);
+    runtime.pickCamera.mockResolvedValue({ canceled: true, assets: null });
+    if (source === 'error') runtime.pickDocument.mockRejectedValue(new Error('cancelled'));
+    else runtime.pickDocument.mockResolvedValue(source === 'selected'
+      ? { canceled: false, assets: [{ uri: 'file:///file.pdf', name: 'file.pdf', size: 5 }] }
+      : { canceled: true, assets: null });
+    await act(async () => {
+      if (source === 'camera' || source === 'library') await harness.first.addImages(source);
+      else await harness.first.addDocument();
+    });
+    expect(states).toEqual([source === 'selected']);
+  });
+
   it.each(['library', 'camera', 'document', 'fallback-library'] as const)('reports %s input before a slot exists and ignores late selections after scope exit', async source => {
     const harness = mount('session-a');
     let finish!: (value: unknown) => void;
@@ -263,6 +281,7 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     });
     if (source === 'library') expect(abandoned).toHaveBeenCalledOnce();
     expect(harness.latest().pendingUploads).toEqual([]);
+    expect(harness.options.onPickerSettled).not.toHaveBeenCalled();
     expect(harness.options.onPicked).not.toHaveBeenCalled();
     expect(runtime.uploads).toHaveLength(0);
   });

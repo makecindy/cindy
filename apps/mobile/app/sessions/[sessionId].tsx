@@ -1596,6 +1596,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     onError: (message) => {
       setAttachmentError(message);
     },
+    onPickerSettled: () => { resumeHomeMoveIfIdle(); },
     onPicked: () => {
       setContextSheetOpen(false);
       requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -3413,7 +3414,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     canonicalRedirect: canonicalShareRedirect,
     shareRouteHandoff,
     sessionTarget: {
-      deviceId, sessionId, resumeHomeMove, draftSource: composerDraftSource,
+      deviceId, sessionId, resumeHomeMove, draftSource: composerDraftSource, hasAttachmentInput,
       hasPendingAction: () => attachmentsRef.current.length > 0 || sendInFlightRef.current || sending
         || !!queueEditingRef.current || !!messageEditingRef.current
         || voiceStartPending || voicePermissionRequestInFlightRef.current || voiceStartupInFlightRef.current

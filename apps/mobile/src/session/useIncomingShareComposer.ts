@@ -25,7 +25,7 @@ interface PendingShare {
 }
 
 function releasePendingShare({ batch, handoff }: PendingShare) {
-  if (handoff?.mounted) handoff.pending = batch;
+  if (handoff?.mounted) handoff.retain(batch);
   else abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination);
 }
 
@@ -37,6 +37,7 @@ export function useIncomingShareComposer(options: {
     deviceId: string;
     sessionId: string;
     draftSource: ComposerDraftSource;
+    hasAttachmentInput(): boolean;
     hasPendingAction(): boolean;
     resumeHomeMove?: () => void;
   };
@@ -67,7 +68,7 @@ export function useIncomingShareComposer(options: {
   const targetSessionId = options.sessionTarget?.sessionId;
   const hasUnsentWork = useCallback(() => {
     const target = latest.current.sessionTarget;
-    return !!target && (latest.current.getPendingUploadCount() > 0
+    return !!target && (target.hasAttachmentInput()
       || target.hasPendingAction()
       || composerDocumentHasContent(target.draftSource.getSnapshot().document));
   }, []);
@@ -99,7 +100,7 @@ export function useIncomingShareComposer(options: {
     }
     if (!focused) return;
     pendingBatch.current = batch ? { batch, handoff } : null;
-    if (handoff && batch && handoff.pending?.payloads === batch.payloads) handoff.pending = null;
+    if (batch) handoff?.claim(batch);
   }, [batch, destinationKey, focused, handoff]);
 
   useEffect(() => () => {

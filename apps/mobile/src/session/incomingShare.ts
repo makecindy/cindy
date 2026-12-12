@@ -49,7 +49,7 @@ const INCOMING_SHARE_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 
 let currentBatch: IncomingShareBatch | null = null;
 let unassignedBatchesSnapshot: readonly IncomingShareBatch[] = [];
-const pendingBatches: IncomingShareBatch[] = [];
+const pendingBatches: Array<IncomingShareBatch & { cleanupOwner?: symbol }> = [];
 const listeners = new Set<() => void>();
 let unsubscribeOwner: (() => void) | undefined;
 let rejectedNativeSnapshots = new WeakMap<IncomingShareNative, string | null>();
@@ -385,37 +385,52 @@ export function selectIncomingShareDestination(id: string, destination: string, 
   return true;
 }
 
-export function useIncomingShareRouteHandoff(routeKey: string) {
+export function useIncomingShareRouteHandoff(routeKey: string, taskDestination: string, resourceDestination: string) {
+  const owners = useMemo(() => ({ original: Symbol(), task: Symbol(), resource: Symbol() }), []);
   const handoff = useMemo(() => ({
     routeKey,
+    owners,
     composer: null as { deviceId: string; sessionId: string; hasUnsentWork(): boolean } | null,
     mounted: false,
-    pending: null as IncomingShareBatch | null,
-  }), [routeKey]);
+    retain(batch: IncomingShareBatch) {
+      const current = pendingBatches.find(item => item === batch);
+      if (current) current.cleanupOwner ??= owners.original;
+    },
+    claim(batch: IncomingShareBatch) {
+      const current = pendingBatches.find(item => item === batch);
+      if (current) delete current.cleanupOwner;
+    },
+  }), [owners, routeKey]);
+  const releaseExcept = useCallback((task?: string, resource?: string) => {
+    for (const batch of [...pendingBatches]) {
+      if (batch.cleanupOwner !== owners.original && batch.cleanupOwner !== owners.task && batch.cleanupOwner !== owners.resource) continue;
+      if (batch.destination !== task && batch.destination !== resource) {
+        abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination);
+      }
+    }
+  }, [owners]);
   useLayoutEffect(() => {
     handoff.mounted = true;
+    releaseExcept(taskDestination, resourceDestination);
     return () => { handoff.mounted = false; };
-  }, [handoff]);
-  useEffect(() => () => {
-    const batch = handoff.pending;
-    handoff.pending = null;
-    if (batch) abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination);
-  }, [handoff]);
+  }, [handoff, taskDestination, resourceDestination, releaseExcept]);
+  useEffect(() => () => releaseExcept(), [releaseExcept]);
   return handoff;
 }
 
 export function retargetIncomingShareDestination(
   fromDestinations: readonly string[],
   toDestination: string,
+  cleanupOwner?: symbol,
 ): boolean {
   if (!toDestination || fromDestinations.length === 0 || getMobileAuthOwner().switching) return false;
-  const sources = new Set(fromDestinations.filter((item) => item && item !== toDestination));
-  if (sources.size === 0) return false;
+  const sources = new Set(fromDestinations);
   let changed = false;
   for (let index = 0; index < pendingBatches.length; index += 1) {
     const batch = pendingBatches[index]!;
-    if (!batch.destination || !sources.has(batch.destination) || !isMobileAuthOwnerCurrent(batch.owner)) continue;
-    pendingBatches[index] = { ...batch, destination: toDestination };
+    if (!batch.destination || batch.destination === toDestination || !isMobileAuthOwnerCurrent(batch.owner)) continue;
+    if (!sources.has(batch.destination) && (!cleanupOwner || batch.cleanupOwner !== cleanupOwner)) continue;
+    pendingBatches[index] = { ...batch, destination: toDestination, cleanupOwner };
     changed = true;
   }
   if (!changed) return false;

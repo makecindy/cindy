@@ -28,6 +28,7 @@ import {
 import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const state = vi.hoisted(() => ({
+  blockGate: false,
   focused: true,
   persistent: true,
   back: vi.fn(),
@@ -101,7 +102,7 @@ vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }
 vi.mock('../session/CindyMakeSessionGate', () => ({
   CindyMakeSessionGate: ({ sessionId, deviceId, children }: { sessionId: string; deviceId?: string; children: React.ReactNode }) => {
     state.gateCalls.push({ sessionId, deviceId });
-    return children;
+    return state.blockGate ? null : children;
   },
   CompanionHomeEntryResolver: (props: {
     deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void;
@@ -159,6 +160,7 @@ describe('side chat task lifecycle', () => {
     state.canonicalDeviceMap = {};
     state.sessions = [];
     state.gateCalls = [];
+    state.blockGate = false;
     state.resolverCalls = [];
     __resetIncomingShareForTest();
     host = document.createElement('div');
@@ -890,11 +892,11 @@ describe('side chat task lifecycle', () => {
     });
   });
 
-  function companionComposer() {
+  function companionComposer(ready: () => boolean = () => true) {
     const draftSource = createComposerDraftSource(textComposerDocument(''));
     const resource = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
     const disposed = vi.fn();
-    const work = { pending: 0, attached: 0, sending: false, recording: false };
+    const work = { pending: 0, attached: 0, sending: false, recording: false, picking: false };
     const enqueueUploads = vi.fn(() => { work.pending = 1; });
     state.source = 'bot';
     state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
@@ -911,9 +913,10 @@ describe('side chat task lifecycle', () => {
         shareRouteHandoff: chrome.shareRouteHandoff,
         sessionTarget: {
           deviceId, sessionId, draftSource, resumeHomeMove: chrome.resumeHomeMove,
+          hasAttachmentInput: () => work.picking || work.pending > 0,
           hasPendingAction: () => work.attached > 0 || work.sending || work.recording,
         },
-        ready: true, attachmentCount: work.attached, getPendingUploadCount: () => work.pending,
+        ready: ready(), attachmentCount: work.attached, getPendingUploadCount: () => work.pending,
         appendText: text => draftSource.setDocument(textComposerDocument(text)),
         onError: vi.fn(), enqueueUploads,
       });
@@ -925,6 +928,26 @@ describe('side chat task lifecycle', () => {
     };
     return { draftSource, resource, disposed, work, enqueueUploads, open, updateComposer: () => refresh(), settle: () => settled() };
   }
+
+  it.each(['cancel', 'upload'])('keeps the picker owner until %s settles', outcome => {
+    const { work, open, disposed, settle, updateComposer } = companionComposer();
+    open('a', 'old');
+    work.picking = true;
+    open('b');
+    expect(state.resolverCalls).toEqual([]);
+    open('c', 'final');
+    expect(disposed).not.toHaveBeenCalled();
+    work.picking = false;
+    if (outcome === 'upload') work.pending = 1;
+    act(() => settle());
+    if (work.pending) {
+      expect(disposed).not.toHaveBeenCalled();
+      work.pending = 0;
+      act(() => updateComposer());
+    }
+    expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+  });
 
   it.each(['cancel', 'transcript'])('defers a move before the first voice draft and rechecks after %s', result => {
     vi.useFakeTimers();
@@ -1129,6 +1152,59 @@ describe('side chat task lifecycle', () => {
       expect(discard).not.toHaveBeenCalled();
       expect(ack).toHaveBeenCalledOnce();
       expect(enqueueUploads).toHaveBeenCalledOnce();
+      expect(currentIncomingShareBatch()).toBeNull();
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each(['exit', 'switch', 'normalized', 'receive', 'direct', 'again', 'again-task', 'corrected'])('owns the retargeted share while the destination gate is suspended: %s', outcome => {
+    setMobileAuthOwner('share-owner');
+    try {
+      let ready = false;
+      const { open, resource, draftSource } = companionComposer(() => ready);
+      const ack = vi.fn();
+      const discard = vi.fn();
+      const batch = stageIncomingShareBatch([
+        { value: 'shared', shareType: 'text', contentUri: null, contentType: 'text', contentMimeType: 'text/plain', originalName: null, contentSize: null },
+      ], ack, 'gate-share', { discard })!;
+      const ref = outcome === 'switch' || outcome === 'normalized' || outcome === 'again-task' ? undefined : resource;
+      expect(selectIncomingShareDestination(batch.id, incomingShareDestination('a', 'old', ref))).toBe(true);
+      open('a', 'old');
+      state.blockGate = true;
+      if (outcome === 'direct') open('b', 'new');
+      else {
+        open('b');
+        act(() => state.resolverCalls.at(-1)!.onResolved('new'));
+      }
+      expect(currentIncomingShareBatch()?.destination).toBe(incomingShareDestination('b', 'new', ref));
+      if (outcome.startsWith('again') || outcome === 'corrected') {
+        const target = outcome === 'corrected' ? 'a' : 'c';
+        const canonical = outcome === 'corrected' ? 'old' : 'final';
+        open(target, canonical);
+        expect(currentIncomingShareBatch()?.destination).toBe(incomingShareDestination(target, canonical, ref));
+      }
+      if (outcome === 'normalized' || outcome === 'receive') {
+        state.route = { ...state.route, ...state.setParams.mock.calls.at(-1)![0] };
+        open('b', 'new');
+        expect(discard).not.toHaveBeenCalled();
+      }
+      if (outcome === 'receive') {
+        ready = true;
+        state.blockGate = false;
+        open('b', 'new');
+        expect(draftSource.getSnapshot().draft).toBe('shared');
+        expect(ack).toHaveBeenCalledOnce();
+        expect(discard).not.toHaveBeenCalled();
+      } else {
+        if (outcome === 'switch') {
+          state.route = { deviceId: 'c', sessionId: 'unrelated' };
+          open('c', 'unrelated');
+        } else act(() => root.render(null));
+        expect(discard).toHaveBeenCalledOnce();
+        expect(ack).not.toHaveBeenCalled();
+      }
       expect(currentIncomingShareBatch()).toBeNull();
     } finally {
       act(() => root.render(null));

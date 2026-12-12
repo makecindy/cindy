@@ -55,6 +55,7 @@ export interface UseMobileLocalAttachmentsOptions {
   ) => void;
   onError: (message: string | null, context?: { uploadLocalId?: string }) => void;
   onPicked?: () => void;
+  onPickerSettled?: () => void;
 }
 
 const PASTE_PLACEHOLDER_TIMEOUT_MS = 60_000;
@@ -383,6 +384,11 @@ export function useMobileLocalAttachments(
     return claimed;
   };
 
+  const endPick = () => {
+    pickerBusyRef.current = false;
+    if (!disposedRef.current && isAttachmentScopeActive()) optionsRef.current.onPickerSettled?.();
+  };
+
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
@@ -463,7 +469,7 @@ export function useMobileLocalAttachments(
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 
@@ -508,7 +514,7 @@ export function useMobileLocalAttachments(
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 
