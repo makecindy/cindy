@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, ne } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import {
   AUTO_REVIEW_SOURCE_CONTENT,
@@ -14,6 +14,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/contextOverflowRollover.ts';
 import {
   classifyCodexHistoryWithPorts,
+  clearNativeSessionRecoveryWithPorts,
   commitContextRecoveryWithPorts,
   contextRecoveryAbortSignal,
   contextRecoveryRebuilt,
@@ -149,6 +150,34 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       createId: () => createId(),
       log: host.log,
     }, sessionId, handoff, meta, signal),
+    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal) => clearNativeSessionRecoveryWithPorts({
+      captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
+      getCurrentDbClientSnapshot: () => {
+        runtime.assertCurrent();
+        return getCurrentDbClientSnapshot();
+      },
+      clearUnusedNativeSessionInDb: async (id, clearedAt, sdkId) => {
+        const updatedAt = Date.now();
+        const rows = await getDbClient().drizzle
+          .update(sessions)
+          .set({ sdkSessionId: null, contextTokens: 0, updatedAt })
+          .where(and(
+            eq(sessions.id, id),
+            clearedAt === null ? isNull(sessions.clearedAt) : eq(sessions.clearedAt, clearedAt),
+            eq(sessions.sdkSessionId, sdkId),
+            ne(sessions.status, 'deleted'),
+          ))
+          .returning({ id: sessions.id })
+          .all();
+        if (rows.length !== 1) {
+          throw Object.assign(new Error('Session missing or clear-boundary changed: ' + id), {
+            code: 'PRECONDITION_FAILED',
+          });
+        }
+        return { updatedAt };
+      },
+      broadcastSessionPatched: (id, patch) => host.publish({ type: 'session_changed', sessionId: id, patch }),
+    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
     setPendingHandoff: (sessionId, handoff, expectedGeneration) => {
       runtime.assertCurrent();
       return host.pendingHandoff.set(sessionId, handoff, expectedGeneration);

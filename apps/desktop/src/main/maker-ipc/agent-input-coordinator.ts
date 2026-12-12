@@ -1622,6 +1622,12 @@ export class AgentInputCoordinator {
       return { code: 'NOT_FOUND', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Check the target queue and history for this message ID. Retry only if the session is available, the same ID is still the failed head, and delivery is confirmed absent.' };
     }
+    if (state.error && !this.queueHeadWaits.has(state.recovery) && !state.autoResumePending
+      && !isUsageLimitCandidateCurrent(state) && !isNetworkRecoveryCandidateCurrent(state)
+      && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|SEND_FAILED): /.test(state.error)) {
+      return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
+        message: 'Check the session route and queue head, then retry or withdraw the blocked message.' };
+    }
   }
 
   getQueuePausedIfRestored(sessionId: string): boolean | undefined {
@@ -7302,7 +7308,7 @@ export class AgentInputCoordinator {
         return;
       }
       if (result.kind === 'host-send' && result.startupAdmission === 'subscription-account-unavailable'
-        && item.origin?.kind === 'orca' && item.durableDelivery && !item.orcaReportDelivery
+        && item.origin?.kind === 'orca' && !item.orcaReportDelivery
         && !latest.queueAbortPending && latest.pendingQueue[0] === item && !this.workerSubscriptionRetryUsed.has(item)) {
         this.workerSubscriptionRetryUsed.add(item);
         const recovery = latest.recovery;

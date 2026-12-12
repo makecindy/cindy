@@ -8299,6 +8299,40 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it('retries a local Orca Worker task on subscription-account-unavailable without durableDelivery and exposes STARTUP_FAILED after exhaustion', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'local-worker';
+      const failure = {
+        kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
+        message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+        startupAdmission: 'subscription-account-unavailable',
+      } as const;
+      h.sendToAgent.mockResolvedValueOnce(failure).mockResolvedValueOnce(failure);
+      const item = makeItem('local-1', 'run eval', {
+        origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run eval' },
+      });
+      h.coordinator.enqueue(sid, item);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.onRejectedUserTurn).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({ clientId: 'local-1' }));
+      expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual({
+        code: 'STARTUP_FAILED',
+        queuedMessageId: 'local-1',
+        nextAction: 'list_session_queue',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {
     const h = createHarness();
     const refusal = deferred<AgentInputSendResult>();

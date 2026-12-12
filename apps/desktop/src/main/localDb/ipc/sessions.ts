@@ -1095,6 +1095,37 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
   }
 }
 
+export async function clearUnusedNativeSessionInDb(
+  sessionId: string,
+  expectedClearedAt: number | null,
+  expectedSdkSessionId: string,
+): Promise<{ updatedAt: number }> {
+  invalidateSessionGetFlight(sessionId);
+  const updatedAt = Date.now();
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .update(sessions)
+    .set({ sdkSessionId: null, contextTokens: 0, updatedAt })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        expectedClearedAt === null
+          ? isNull(sessions.clearedAt)
+          : eq(sessions.clearedAt, expectedClearedAt),
+        eq(sessions.sdkSessionId, expectedSdkSessionId),
+        ne(sessions.status, 'deleted'),
+      ),
+    )
+    .returning({ id: sessions.id })
+    .all();
+  if (rows.length !== 1) {
+    throw Object.assign(new Error('Session missing or clear-boundary changed: ' + sessionId), {
+      code: 'PRECONDITION_FAILED',
+    });
+  }
+  return { updatedAt };
+}
+
 let registeredSessionIpcOpts: RegisterSessionIpcOpts = {};
 
 export function registerSessionIpc(

@@ -321,6 +321,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       if (ctx.turnNotificationRegistry?.getActiveRecord(id)?.clientId === item.clientId) {
         ctx.turnNotificationRegistry.clearSession(id);
       }
+      if (item.origin?.kind === 'orca' && !item.orcaReportDelivery) {
+        deps.getOrca?.()?.handleRejectedInput(id, item.clientId, ctx.coordinator().getProjection(id).error);
+      }
       ctx.autoResume.onRejectedUserTurn(id, item);
     },
     onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
