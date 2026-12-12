@@ -120,6 +120,26 @@ describe('AgentActionRow — ghost_call 插件名称', () => {
     }));
   };
 
+  // #15912: the real row must expose the operation behind a pending plugin dispatcher.
+  // Minimum unit fixture: a Codex ghost_call whose outer tool is call_tool.
+  it.each([
+    [{ name: 'maker_call_tool' }, 'maker_call_tool'],
+    ['{"name":"maker_call_tool"}', 'maker_call_tool'],
+    ['{', 'call_tool'],
+  ])('labels a running progressive plugin call with args %j', (args, expected) => {
+    ghostFixtures.ghosts = [root];
+    render(createElement(AgentActionRow, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: mkTool('ghost', 'mcp:cindy:ghost_call', {
+        ghost_id: 'helper',
+        tool: 'call_tool',
+        args,
+      }),
+      status: 'running',
+    }));
+    expect(screen.getByText(`「Root Helper」· ${expected}`)).toBeTruthy();
+  });
+
   it('新 root 实例：省略 namespace 与显式 null 都显示名称', () => {
     ghostFixtures.ghosts = [root];
     renderCall('helper');
