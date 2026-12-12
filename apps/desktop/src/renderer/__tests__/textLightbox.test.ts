@@ -35,11 +35,6 @@ const locale = JSON.parse(readFileSync(localePath, 'utf8')) as {
 };
 
 describe('TextLightbox — F6 close behaviour', () => {
-  it('Esc key calls handleClose', () => {
-    expect(source).toMatch(/e\.key\s*===\s*'Escape'/);
-    expect(source).toMatch(/handleClose\(\)/);
-  });
-
   it('handleClose guards against double-fire via isClosingRef', () => {
     expect(source).toContain('isClosingRef.current');
     expect(source).toMatch(/if\s*\(isClosingRef\.current\)\s*return;/);
@@ -48,7 +43,7 @@ describe('TextLightbox — F6 close behaviour', () => {
 
 describe('TextLightbox — F3 overlay style', () => {
   it('floats the document over the shared preview scrim instead of filling the window', () => {
-    expect(source).toContain('<PreviewScrim onClose={handleClose} zIndex={0} />');
+    expect(source).toMatch(/<PreviewScrim\b[^>]*onClose=\{handleClose\}[^>]*zIndex=\{0\}/);
     expect(source).toContain('style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}');
     expect(source).not.toContain("width: '100vw'");
   });

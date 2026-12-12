@@ -11,6 +11,8 @@ import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
 import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import type { RailPanelSection } from './sidebar/railPanelStore';
+import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
 import { Button } from '@/components/ui/button';
 import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 
@@ -4209,10 +4211,12 @@ const RAIL_PANEL_KEEPALIVE_SELECTOR =
 const RAIL_PROJECT_KEEPALIVE_SELECTOR =
   '[data-rail-panel-level="2"],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"]';
 
-function RailPanelShell({
+export function RailPanelShell({
   anchorRight,
   anchorTop,
   level,
+  section,
+  projectKey,
   onEnter,
   onLeave,
   children,
@@ -4220,6 +4224,8 @@ function RailPanelShell({
   anchorRight: number;
   anchorTop: number;
   level: 1 | 2;
+  section?: RailPanelSection;
+  projectKey?: string;
   onEnter: () => void;
   onLeave: () => void;
   children: ReactNode;
@@ -4233,6 +4239,11 @@ function RailPanelShell({
     const desired = anchorTop - 6;
     setTop(Math.max(8, Math.min(desired, window.innerHeight - el.offsetHeight - 8)));
   }, [anchorTop, children]);
+
+  useLayoutEffect(() => {
+    const panel = ref.current;
+    if (panel) return registerComposerEscapeLayer(panel);
+  }, [level, section, projectKey]);
 
   return createPortal(
     <div
@@ -4437,13 +4448,16 @@ function RailPanels({
   useEffect(() => {
     if (!panelState.openSection) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      const panels = document.querySelectorAll<HTMLElement>('[data-rail-panel]');
+      if (!Array.from(panels).some(isForegroundComposerEscapeLayer)) return;
       if (panelHasEditingFocus()) return;
       if (
-        document.querySelector('[data-radix-popper-content-wrapper]') ||
+        document.querySelector('[data-radix-popper-content-wrapper], [data-preview-scrim]:not([data-preview-closing])') ||
         panelHasBlockingOverlay()
       )
         return;
+      e.preventDefault();
       railPanelStore.closeAll();
     };
     const onDown = (e: MouseEvent) => {
@@ -4600,6 +4614,7 @@ function RailPanels({
         anchorRight={panelState.anchor.right}
         anchorTop={panelState.anchor.top}
         level={1}
+        section={panelState.openSection}
         onEnter={() => railPanelStore.cancelClose()}
         onLeave={() => railPanelStore.scheduleClose()}
       >
@@ -4752,6 +4767,7 @@ function RailPanels({
           anchorRight={panelState.projectAnchor.right}
           anchorTop={panelState.projectAnchor.top}
           level={2}
+          projectKey={openProject.projectKey}
           onEnter={() => {
             railPanelStore.cancelClose();
             railPanelStore.cancelProjectClose();

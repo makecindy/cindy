@@ -50,6 +50,7 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 }));
 
 import { LearnStatusCard } from '../LearnStatusCard';
+import { TodoListCard } from '@/components/chat/TodoListCard';
 import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
 
 afterEach(() => {
@@ -63,12 +64,13 @@ function mockLearnRun(run: LearnRunPublic): void {
 }
 
 describe('LearnStatusCard proposal review', () => {
-  function renderReview() {
+  function renderReview(withPlan = false) {
     learnApiForMock.mockReturnValue(api);
     mockLearnRun({ ...runWithError(undefined), status: 'awaiting-review', error: undefined });
     return render(
       <DiffPanelContainer data-testid="viewport">
         <div data-testid="messages" style={{ position: 'relative', height: 4000 }}>
+          {withPlan && <TodoListCard todos={[{ content: 'Review the proposal', status: 'in_progress' }]} />}
           <LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="remote-pane-session" />
         </div>
       </DiffPanelContainer>,
@@ -93,6 +95,26 @@ describe('LearnStatusCard proposal review', () => {
     }
     expect(api.apply).not.toHaveBeenCalled();
     expect(api.discard).not.toHaveBeenCalled();
+  });
+
+  it('dismisses the keyboard-opened review before the pinned plan', async () => {
+    api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
+    renderReview(true);
+    const plan = screen.getByRole('button', { name: 'chat.planPill.step' });
+    fireEvent.click(plan, { detail: 0 });
+    const review = screen.getByText('learn.card.review');
+    fireEvent.click(review, { detail: 0 });
+    await screen.findByText('learn.review.apply');
+    const panel = screen.getByLabelText('learn.review.ariaLabel');
+    expect(panel.getAttribute('aria-hidden')).toBe('false');
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(review, { key: 'Escape' });
+    expect(panel.getAttribute('aria-hidden')).toBe('true');
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(plan, { key: 'Escape' });
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('keeps loading and failure reviewable, and routes apply/discard with the card owner', async () => {

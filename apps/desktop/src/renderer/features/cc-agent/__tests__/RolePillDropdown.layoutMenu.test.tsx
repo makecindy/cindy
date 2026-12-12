@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { TodoListCard } from '@/components/chat/TodoListCard';
+import { VideoLightbox } from '@/components/chat/VideoLightbox';
 import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -240,6 +242,73 @@ describe('WorkerLayoutMenu hover interaction', () => {
     fireEvent.click(menuButton());
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+  });
+
+  it('leaves the worker menu open until the foreground video starts closing', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    try {
+      renderToolbar();
+      fireEvent.click(menuButton(), { detail: 0 });
+      expect(screen.getByText('orca.rolePill.workersHeader')).toBeTruthy();
+      render(<VideoLightbox src="/preview.mp4" kind="video" onClose={vi.fn()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(165); });
+      const video = document.querySelector('video')!;
+      const scrim = document.querySelector('[data-preview-scrim]')!;
+      fireEvent.keyDown(video, { key: 'Escape' });
+      expect(screen.getByText('orca.rolePill.workersHeader')).toBeTruthy();
+      expect(scrim.hasAttribute('data-preview-closing')).toBe(true);
+
+      fireEvent.keyUp(video, { key: 'Escape' });
+      fireEvent.keyDown(video, { key: 'Escape' });
+      expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+      expect(scrim.isConnected).toBe(true);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(['plan', 'menu'] as const)('closes the newest layer when the %s opened first', (first) => {
+    const { container } = render(<TodoListCard todos={[{ content: 'Check worker', status: 'pending' }]} />);
+    const plan = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    renderToolbar();
+    if (first === 'plan') fireEvent.click(plan, { detail: 0 });
+    fireEvent.click(menuButton(), { detail: 0 });
+    if (first === 'menu') fireEvent.click(plan, { detail: 0 });
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(Boolean(screen.queryByText('orca.rolePill.workersHeader'))).toBe(first === 'menu');
+    expect(plan.getAttribute('aria-expanded')).toBe(first === 'plan' ? 'true' : 'false');
+
+    fireEvent.keyDown(document, { key: 'Escape', repeat: true });
+    expect(Boolean(screen.queryByText('orca.rolePill.workersHeader'))).toBe(first === 'menu');
+    expect(plan.getAttribute('aria-expanded')).toBe(first === 'plan' ? 'true' : 'false');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('closes the focused worker menu first when focus returns from a newer plan', () => {
+    const { container } = render(<TodoListCard todos={[{ content: 'Check worker', status: 'pending' }]} />);
+    const plan = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    renderToolbar();
+    fireEvent.click(menuButton(), { detail: 0 });
+    const layout = screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' });
+    layout.focus();
+    plan.focus();
+    fireEvent.click(plan, { detail: 0 });
+    layout.focus();
+    expect(document.activeElement).toBe(layout);
+
+    fireEvent.keyDown(layout, { key: 'Escape' });
+    expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('选择布局选项后关闭菜单', () => {

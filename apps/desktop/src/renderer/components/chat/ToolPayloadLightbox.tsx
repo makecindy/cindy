@@ -88,7 +88,8 @@ export function ToolPayloadLightbox({
 }: ToolPayloadLightboxProps) {
   const { t } = useTranslation();
   const fileCtx = useChatSessionFile();
-  const [isVisible, setIsVisible] = useState(false);
+  const [phase, setPhase] = useState<'opening' | 'visible' | 'closing'>('opening');
+  const isVisible = phase === 'visible';
   const [draftText, setDraftText] = useState(() => (payload.kind === 'text' ? payload.text : ''));
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -101,7 +102,7 @@ export function ToolPayloadLightbox({
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    setIsVisible(false);
+    setPhase('closing');
     setTimeout(() => {
       const trigger = triggerRef?.current;
       if (trigger && document.contains(trigger)) {
@@ -115,7 +116,9 @@ export function ToolPayloadLightbox({
   }, [onClose, triggerRef]);
 
   useEffect(() => {
-    const raf = requestAnimationFrame(() => setIsVisible(true));
+    const raf = requestAnimationFrame(() => {
+      if (!isClosingRef.current) setPhase('visible');
+    });
     return () => cancelAnimationFrame(raf);
   }, []);
 
@@ -156,7 +159,7 @@ export function ToolPayloadLightbox({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+      if (isClosingRef.current || e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
       const overlay = overlayRef.current;
       if (overlay && isLightboxCovered(overlay)) return;
       e.preventDefault();
@@ -265,7 +268,7 @@ export function ToolPayloadLightbox({
         cursor: 'default',
       }}
     >
-      <PreviewScrim onClose={handleClose} zIndex={0} />
+      <PreviewScrim closing={phase === 'closing'} onClose={handleClose} zIndex={0} />
       <div
         data-tool-payload-lightbox-card
         className={cn('cursor-auto flex flex-col pt-16', PREVIEW_PANEL_CLASS)}

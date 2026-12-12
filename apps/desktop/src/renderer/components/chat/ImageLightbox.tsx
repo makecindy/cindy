@@ -266,7 +266,8 @@ function ImageLightboxContent({
   const { sessionId: contextSessionId, workingDir } = useChatSessionFile();
   const chatSessionId = sessionIdProp ?? contextSessionId;
   const sidebarTargetSessionId = useSidebarTargetSessionId(chatSessionId);
-  const [isVisible, setIsVisible] = useState(false);
+  const [phase, setPhase] = useState<'opening' | 'visible' | 'closing'>('opening');
+  const isVisible = phase === 'visible';
   const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
   const [gallery] = useState<{ items: readonly GalleryImage[]; start: number }>(() => {
@@ -826,7 +827,9 @@ function ImageLightboxContent({
   }
 
   useEffect(() => {
-    const raf = requestAnimationFrame(() => setIsVisible(true));
+    const raf = requestAnimationFrame(() => {
+      if (!isClosingRef.current) setPhase('visible');
+    });
     return () => cancelAnimationFrame(raf);
   }, []);
 
@@ -834,7 +837,7 @@ function ImageLightboxContent({
     const handler = (e: KeyboardEvent) => {
       if (confirmPendingRef.current || e.defaultPrevented) return;
       if (e.key === 'Escape') {
-        if (e.repeat || e.isComposing || e.keyCode === 229) return;
+        if (isClosingRef.current || e.repeat || e.isComposing || e.keyCode === 229) return;
         const overlay = overlayRef.current;
         if (overlay && isLightboxCovered(overlay)) return;
         if (performance.now() - lastMenuCloseAt.current < 150) return;
@@ -945,7 +948,7 @@ function ImageLightboxContent({
   function handleClose() {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    setIsVisible(false);
+    setPhase('closing');
     setTimeout(() => onClose(), 200);
   }
 
@@ -1213,7 +1216,7 @@ function ImageLightboxContent({
 
   const overlay = (
     <>
-    <PreviewScrim onClose={closeFromBackdrop} />
+    <PreviewScrim closing={phase === 'closing'} onClose={closeFromBackdrop} />
     <FocusScope
       onUnmountAutoFocus={restorePreviewFocus}
       asChild

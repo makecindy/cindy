@@ -1,3 +1,4 @@
+import { trackFullscreenEscape } from './fullscreenEscape';
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
 import { openHtmlFileByPreference } from './messageLinkActions';
@@ -133,7 +134,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
-  const [isVisible, setIsVisible] = useState(false);
+  const [phase, setPhase] = useState<'opening' | 'visible' | 'closing'>('opening');
+  const isVisible = phase === 'visible';
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'loading' });
   const sessionFileCtx = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
@@ -217,7 +219,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    setIsVisible(false);
+    setPhase('closing');
     setTimeout(() => {
       const trigger = triggerRef?.current;
       if (trigger && document.contains(trigger)) {
@@ -235,7 +237,9 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath, initialLine]);
 
   useEffect(() => {
-    const raf = requestAnimationFrame(() => setIsVisible(true));
+    const raf = requestAnimationFrame(() => {
+      if (!isClosingRef.current) setPhase('visible');
+    });
     return () => cancelAnimationFrame(raf);
   }, []);
 
@@ -255,31 +259,15 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, { stopImmediate: true });
 
   useEffect(() => {
-    let fullscreen = Boolean(overlayRef.current?.contains(document.fullscreenElement));
-    let exitedFullscreenAt = -Infinity;
-    let handledFullscreenExit = false;
-    const onFullscreenChange = () => {
-      const next = Boolean(overlayRef.current?.contains(document.fullscreenElement));
-      if (fullscreen && !next) {
-        exitedFullscreenAt = handledFullscreenExit ? -Infinity : performance.now();
-      }
-      fullscreen = next;
-      handledFullscreenExit = false;
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') exitedFullscreenAt = -Infinity;
-    };
+    const fullscreenEscape = trackFullscreenEscape(
+      () => Boolean(overlayRef.current?.contains(document.fullscreenElement)),
+    );
     const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (isClosingRef.current || e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const overlay = overlayRef.current;
       if (!overlay || isLightboxCovered(overlay)) return;
       if (isPreviewPopupKeyEvent(e, overlay)) return;
-      const ownsNativeFullscreen = overlay.contains(document.fullscreenElement);
-      if (fullscreen || ownsNativeFullscreen || performance.now() - exitedFullscreenAt < 250) {
-        exitedFullscreenAt = -Infinity;
-        handledFullscreenExit = fullscreen || ownsNativeFullscreen;
-        return;
-      }
+      if (fullscreenEscape.shouldYield()) return;
       if (search) {
         e.preventDefault();
         setSearch(false);
@@ -290,12 +278,9 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       handleClose();
     };
     document.addEventListener('keydown', onEscape);
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    window.addEventListener('keyup', onKeyUp, true);
     return () => {
       document.removeEventListener('keydown', onEscape);
-      document.removeEventListener('fullscreenchange', onFullscreenChange);
-      window.removeEventListener('keyup', onKeyUp, true);
+      fullscreenEscape.dispose();
     };
   }, [handleClose, search, renderable.kind, showSource]);
 
@@ -522,7 +507,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         cursor: 'default',
       }}
     >
-      <PreviewScrim onClose={handleClose} zIndex={0} />
+      <PreviewScrim closing={phase === 'closing'} onClose={handleClose} zIndex={0} />
       <div
         data-text-lightbox-card
         data-text-lightbox-search-host={renderable.kind === 'markdown' && !showSource ? '' : undefined}

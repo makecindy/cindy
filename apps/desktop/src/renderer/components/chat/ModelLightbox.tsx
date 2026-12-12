@@ -63,7 +63,8 @@ function isModelViewerDefined(): boolean {
 export function ModelLightbox({ source, onClose, filename, trackPresence }: ModelLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
-  const [isVisible, setIsVisible] = useState(false);
+  const [phase, setPhase] = useState<'opening' | 'visible' | 'closing'>('opening');
+  const isVisible = phase === 'visible';
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [viewerReady, setViewerReady] = useState(isModelViewerDefined);
@@ -100,18 +101,21 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
     if (isClosingRef.current) return;
     isClosingRef.current = true;
     (document.activeElement as HTMLElement | null)?.blur?.();
-    setIsVisible(false);
+    setPhase('closing');
     setTimeout(() => onCloseRef.current(), 200);
   }, []);
 
   useEffect(() => {
-    const raf = requestAnimationFrame(() => setIsVisible(true));
+    const raf = requestAnimationFrame(() => {
+      if (!isClosingRef.current) setPhase('visible');
+    });
     return () => cancelAnimationFrame(raf);
   }, []);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
+        isClosingRef.current ||
         e.defaultPrevented ||
         e.key !== 'Escape' ||
         e.repeat ||
@@ -211,6 +215,7 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
   const overlay = (
     <>
     <PreviewScrim
+      closing={phase === 'closing'}
       onClose={() => {
         if (performance.now() - lastMenuCloseAt.current < 150) return;
         handleClose();

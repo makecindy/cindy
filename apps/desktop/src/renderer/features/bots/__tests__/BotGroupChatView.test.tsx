@@ -4,11 +4,12 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
-import { useLayoutEffect } from 'react';
+import { use, useLayoutEffect } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
 import userEvent from '@testing-library/user-event';
+import { TodoListCard } from '@/components/chat/TodoListCard';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
 import { MarkdownMermaidBlock } from '@/components/chat/MarkdownMermaidBlock';
 import { prepareShareMessageClone, queryShareableMessageIds } from '@/lib/shareConversationImage';
@@ -44,10 +45,18 @@ import type {
 import { BOT_GROUP_MESSAGE_MAX_CHARS } from '../../../../shared/botGroupChat';
 
 vi.mock('@/components/chat/FileLightbox', () => ({
-  FileLightbox: ({ filePath }: { filePath: string }) => <div data-testid="group-pdf-preview" data-path={filePath} />,
+  FileLightbox: ({ filePath }: { filePath: string }) => (
+    <GroupPdfPreview filePath={filePath} ready={mocks.pendingPdfPreview} />
+  ),
 }));
 
+function GroupPdfPreview({ filePath, ready }: { filePath: string; ready: Promise<void> | null }) {
+  if (ready) use(ready);
+  return <div data-testid="group-pdf-preview" data-path={filePath} />;
+}
+
 const mocks = vi.hoisted(() => ({
+  pendingPdfPreview: null as Promise<void> | null,
   voiceBusy: false,
   stopVoice: vi.fn(async () => {}),
   t: (key: string, options?: Record<string, unknown>) =>
@@ -1515,6 +1524,26 @@ describe('BotGroupChatView', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('exits image sharing before a thread list opened during sharing', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, threadsReady: true }) });
+    const user = userEvent.setup();
+    renderView();
+    const headerButton = await screen.findByTestId('bot-group-threads-button');
+    const main = screen.getByRole('main');
+    await user.click(within(main).getAllByRole('button', { name: 'chat.messageActionBar.moreActions' })[0]!);
+    await user.click(await screen.findByRole('menuitem', { name: 'chat.shareImage.entry' }));
+    expect(shareSelectionStore.getActiveSessionId()).not.toBeNull();
+
+    await user.click(headerButton);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await user.keyboard('{Escape}');
+    expect(shareSelectionStore.getActiveSessionId()).toBeNull();
+    expect(screen.getByTestId('bot-group-thread-list-panel')).toBe(panel);
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+  });
+
   it('closes with Escape from the separate group header, yielding to consumed and IME events', async () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
     const user = userEvent.setup();
@@ -1591,6 +1620,42 @@ describe('BotGroupChatView', () => {
     within(panel).getByRole('textbox').focus();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('lets a keyboard-opened PDF loading preview close before the group thread', async () => {
+    await import('@/components/chat/TextLightbox');
+    const pending = Promise.withResolvers<void>();
+    mocks.pendingPdfPreview = pending.promise;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [msg({
+      attachments: [{
+        id: 'pdf', name: 'report.pdf', category: 'pdf', mimeType: 'application/pdf',
+        size: 10, url: null, path: '/tmp/report.pdf',
+      }],
+    })] }) });
+    const user = userEvent.setup();
+    try {
+      renderView();
+      await user.click(await screen.findByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+      const panel = screen.getByRole('complementary');
+      const chip = within(screen.getByRole('main')).getByRole('button', { name: 'report.pdf' });
+      act(() => chip.focus());
+      await user.keyboard('{Enter}');
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const preview = document.querySelector('[data-preview-scrim]');
+      expect(preview).not.toBeNull();
+      expect(screen.queryByTestId('group-pdf-preview')).toBeNull();
+      expect(document.activeElement).toBe(chip);
+
+      await user.keyboard('{Escape}');
+      expect(preview?.isConnected).toBe(false);
+      expect(screen.getByRole('complementary')).toBe(panel);
+
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('complementary')).toBeNull();
+    } finally {
+      mocks.pendingPdfPreview = null;
+      await act(async () => pending.resolve());
+    }
   });
 
   it('lets the actual Mermaid preview consume Escape before the thread and preserves its draft', async () => {
@@ -7472,7 +7537,9 @@ describe('sidebar topic reply navigation', () => {
       replies: [msg({ id: mentionReplyId, sequence: 2, threadRootId: mentionRoot, content: '@Me please verify amount' })],
       hasMore: false,
     });
-    renderView();
+    render(<><div data-testid="pinned-plan"><TodoListCard todos={[{ content: 'Keep the plan open', status: 'in_progress' }]} /></div>{groupView()}</>);
+    const plan = within(screen.getByTestId('pinned-plan')).getByRole('button', { expanded: false });
+    fireEvent.click(plan);
     const headerBtn = await screen.findByTestId('bot-group-threads-button');
     expect(screen.getByTestId('bot-group-threads-unread-dot')).toBeTruthy();
     const inviteBtn = screen.getByTestId('chat-group-invite');
@@ -7520,10 +7587,22 @@ describe('sidebar topic reply navigation', () => {
     fireEvent.click(within(panel).getByText('Billing invoice question'));
     await screen.findByText('@Me please verify amount');
     expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.backToList' })).toBeTruthy();
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    await screen.findByTestId('bot-group-thread-list-panel');
-    fireEvent.keyDown(document.body, { key: 'Escape' });
+    const back = screen.getByRole('button', { name: 'bots.groupChat.server.thread.backToList' });
+    const topicInput = within(back.closest('aside')!).getByRole('textbox');
+    act(() => topicInput.focus());
+    fireEvent.keyDown(topicInput, { key: 'Escape' });
+    const reopened = await screen.findByTestId('bot-group-thread-list-panel');
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+    const listSearch = within(reopened).getByTestId('bot-group-thread-search');
+    act(() => plan.focus());
+    act(() => listSearch.focus());
+    fireEvent.keyDown(listSearch, { key: 'Escape', repeat: true });
+    expect(screen.getByTestId('bot-group-thread-list-panel')).toBe(reopened);
+    fireEvent.keyDown(listSearch, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(plan, { key: 'Escape' });
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('opens the 话题 index instantly without refetching when group.threadsReady is true', async () => {

@@ -62,7 +62,8 @@ function VideoLightboxContent({
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const Media = kind === 'audio' ? 'audio' : 'video';
-  const [isVisible, setIsVisible] = useState(false);
+  const [phase, setPhase] = useState<'opening' | 'visible' | 'closing'>('opening');
+  const isVisible = phase === 'visible';
   const [failed, setFailed] = useState(false);
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -76,7 +77,7 @@ function VideoLightboxContent({
     isClosingRef.current = true;
     const time = videoRef.current?.currentTime;
     releaseMediaElement(videoRef.current);
-    setIsVisible(false);
+    setPhase('closing');
     setTimeout(() => onClose(time), 200);
   }, [onClose]);
 
@@ -92,13 +93,16 @@ function VideoLightboxContent({
   }, [kind, src]);
 
   useEffect(() => {
-    const raf = requestAnimationFrame(() => setIsVisible(true));
+    const raf = requestAnimationFrame(() => {
+      if (!isClosingRef.current) setPhase('visible');
+    });
     return () => cancelAnimationFrame(raf);
   }, []);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
+        isClosingRef.current ||
         e.defaultPrevented ||
         e.key !== 'Escape' ||
         e.repeat ||
@@ -152,6 +156,7 @@ function VideoLightboxContent({
   const overlay = (
     <>
     <PreviewScrim
+      closing={phase === 'closing'}
       onClose={() => {
         if (performance.now() - lastMenuCloseAt.current < 150) return;
         handleClose();

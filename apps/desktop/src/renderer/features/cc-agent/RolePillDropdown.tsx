@@ -24,6 +24,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Folder,
 import { cn } from '@/lib/utils';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -770,6 +771,33 @@ function useWorkerMenuPlacement(
   return placement;
 }
 
+function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, open: boolean, close: () => void) {
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!open || !menu) return;
+    let unregister = registerComposerEscapeLayer(menu);
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && menu.contains(event.relatedTarget)) return;
+      unregister();
+      unregister = registerComposerEscapeLayer(menu);
+    };
+    menu.addEventListener('focusin', onFocusIn);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (!isForegroundComposerEscapeLayer(menu)) return;
+      if (document.querySelector('[data-preview-scrim]:not([data-preview-closing])')) return;
+      event.preventDefault();
+      close();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      menu.removeEventListener('focusin', onFocusIn);
+      unregister();
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuRef, open, close]);
+}
+
 function WorkerLayoutMenu({
   leadSessionId,
   layout,
@@ -794,6 +822,7 @@ function WorkerLayoutMenu({
   const { t } = useTranslation();
   const [openMode, setOpenMode] = useState<DropdownOpenMode>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const hoverOpenTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
   const attention = useWorkerAttentionSnapshot();
@@ -813,6 +842,8 @@ function WorkerLayoutMenu({
     clearHoverTimers();
     setOpenMode(null);
   }, [clearHoverTimers]);
+
+  useWorkerMenuEscape(menuRef, open, closeMenu);
 
   const handleMouseEnter = useCallback(() => {
     if (openMode === 'pinned') return;
@@ -855,14 +886,9 @@ function WorkerLayoutMenu({
         closeMenu();
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMenu();
-    };
     document.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('keydown', onKeyDown);
     };
   }, [closeMenu, open]);
 
@@ -898,6 +924,8 @@ function WorkerLayoutMenu({
       </Tip>
       {open && (
         <div
+          ref={menuRef}
+          data-worker-dropdown
           className={cn(
             'absolute right-0 z-dropdown flex w-[360px] flex-col overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
             menuPlacement?.placeAbove ? 'bottom-full mb-1' : 'top-full mt-1',
@@ -1652,6 +1680,8 @@ export function RolePillDropdown({
     setOpenMode(null);
   }, [clearHoverTimers]);
 
+  useWorkerMenuEscape(popoverRef, open && Boolean(worker), closeDropdown);
+
   const handleMouseEnter = useCallback(() => {
     if (openMode === 'pinned') return;
     clearTimerRef(hoverCloseTimerRef);
@@ -1688,14 +1718,9 @@ export function RolePillDropdown({
         closeDropdown();
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeDropdown();
-    };
     document.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('keydown', onKeyDown);
     };
   }, [closeDropdown, open]);
 
@@ -1753,6 +1778,7 @@ export function RolePillDropdown({
       {open && (
         <div
           ref={popoverRef}
+          data-worker-dropdown
           className={cn(
             'absolute left-0 z-dropdown flex w-[360px] flex-col overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
             menuPlacement?.placeAbove ? 'bottom-full mb-1' : 'top-full mt-1',

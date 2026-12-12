@@ -7,6 +7,7 @@ import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/utils';
+import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
 
 const FloatingPanelContainer = createContext<HTMLDivElement | null>(null);
 
@@ -73,6 +74,7 @@ export function DiffPanelShell({
   const [retainShadow, setRetainShadow] = useState(open);
 
   const draggingRef = useRef(false);
+  const panelRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -83,17 +85,27 @@ export function DiffPanelShell({
   }, [open, reducedMotion]);
 
   useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !isFloating || !panel) return;
+    return registerComposerEscapeLayer(panel);
+  }, [open, isFloating, floatingContainer]);
+
+  useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
+      if (e.key !== 'Escape') return;
+      if (isFloating) {
+        const panel = panelRef.current;
+        if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229
+          || !panel || !isForegroundComposerEscapeLayer(panel)) return;
       }
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [open, onClose]);
+  }, [open, onClose, isFloating]);
 
   const getMaxWidth = useCallback(() => {
     const max = Math.max(MIN_WIDTH, Math.floor(window.innerWidth * 0.9));
@@ -192,6 +204,7 @@ export function DiffPanelShell({
       />
 
       <aside
+        ref={panelRef}
         className={cn(
           isFloating ? 'absolute z-page-top' : 'fixed z-page-top',
           isFloating
