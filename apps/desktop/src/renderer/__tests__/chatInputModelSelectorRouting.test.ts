@@ -502,8 +502,8 @@ describe('ChatInput model source switching wiring', () => {
       selectorStart,
       chatInputSource.indexOf('/>', selectorStart) + 2,
     );
-    expect(selectorBlock).toContain(
-      '!sessionId && unifiedPanelActive && onUnifiedDraftSelect\n                        ? handleUnifiedDraftSelect',
+    expect(selectorBlock.replace(/\s+/g, ' ')).toContain(
+      'onUnifiedSelect={ !sessionId && unifiedPanelActive && onUnifiedDraftSelect ? handleUnifiedDraftSelect : undefined }',
     );
   });
 
