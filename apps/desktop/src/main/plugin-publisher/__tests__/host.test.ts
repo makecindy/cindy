@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginPublisherApiDeps } from '../api.js';
-import type { PluginPublisherOrchestratorDeps } from '../orchestrator.js';
+import type { PluginPublisherOrchestrator, PluginPublisherOrchestratorDeps } from '../orchestrator.js';
 
 const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(() => 0), auth: vi.fn(), refresh: vi.fn(), authListener: vi.fn(),
   owner: vi.fn(() => ({ dataOwnerId: 'member-1', ownerGeneration: 1 })),
-  create: vi.fn(), start: vi.fn(() => ({ transferId: 'transfer-1', uploadId: null })),
+  create: vi.fn(), start: vi.fn<PluginPublisherOrchestrator['start']>(() => ({ transferId: 'transfer-1', uploadId: null })),
+  realm: vi.fn(() => 'cn'), fetch: vi.fn(),
   abort: vi.fn(), getToken: vi.fn(async () => 'connection-token'), invalidate: vi.fn(),
   inspect: vi.fn(), catalog: vi.fn(),
   readInstallation: vi.fn(), prepareInstalled: vi.fn(), getPrepared: vi.fn(), releasePrepared: vi.fn(async () => undefined),
@@ -15,10 +16,13 @@ vi.mock('electron', () => ({ app: { getVersion: () => '1.0.0' } }));
 vi.mock('../../plugin-market/api.js', () => ({
   PluginMarketApi: class { catalog = mocks.catalog; },
 }));
-vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: mocks.owner, isAppSessionBoundaryPending: () => false }));
-vi.mock('../../authManager.js', () => ({
-  getAuthState: mocks.auth, refresh: mocks.refresh, onAuthStateChange: mocks.authListener,
+vi.mock('../../appSessionState.js', () => ({
+  getActiveDataOwnerPushStamp: mocks.owner, isAppSessionBoundaryPending: () => false, activeOwnerScopeKey: () => 'owner-1',
 }));
+vi.mock('../../authManager.js', () => ({
+  getAuthState: mocks.auth, refresh: mocks.refresh, onAuthStateChange: mocks.authListener, getActiveAuthRealm: mocks.realm,
+}));
+vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: mocks.fetch }));
 vi.mock('../../cindy-brain/index.js', () => ({
   getConnectionTokenProvider: () => ({ getToken: mocks.getToken, invalidate: mocks.invalidate }),
   getGhostManager: () => ({ inspect: mocks.inspect }), sendToTrustedAppWindows: mocks.broadcast,
@@ -299,6 +303,22 @@ describe('publishing an installed plugin to the organization from the UI', () =>
       .rejects.toMatchObject({ code: 'ACCOUNT_REAUTH_REQUIRED' });
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('uses the live organization lease when loading the installed publish audience', async () => {
+    await (await host()).startInstalledPluginPublish('instance-1', undefined, requester);
+    const audienceContext = mocks.start.mock.calls[0][1]?.sourceBinding?.network?.audienceContext;
+    assert(audienceContext);
+    const load = () => audienceContext({ ghostId: 'demo', orgSlug: 'acme' }, new AbortController().signal);
+    mocks.fetch.mockResolvedValueOnce({ exists: false });
+    await expect(load()).resolves.toMatchObject({ kind: 'editable', isNew: true });
+
+    mocks.fetch.mockImplementationOnce(async () => {
+      mocks.realm.mockReturnValueOnce('global');
+      return { exists: false };
+    });
+    await expect(load()).resolves.toEqual({ kind: 'locked' });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a closed requester out of confirmation and cleans the artifact once', async () => {
