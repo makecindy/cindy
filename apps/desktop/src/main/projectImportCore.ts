@@ -48,6 +48,7 @@ interface InternalImportEntry {
   lastProgressEmitAt: number;
   completionPromise: Promise<void> | null;
   authorizedDirectories: readonly AuthorizedProjectImportDirectory[];
+  pendingIconDraft: string | null;
 }
 
 export interface ProjectImportChangeEvent {
@@ -317,6 +318,24 @@ export async function verifyProjectImportRetryAuthorization(input: {
   return true;
 }
 
+export function getProjectImportRetryIconDraft(input: {
+  importId: string;
+  owner: DataOwnerPushStamp;
+  repositoryUrl: string;
+}): string | null {
+  const entry = entries.get(input.importId);
+  if (
+    !entry ||
+    !sameOwner(entry.owner, input.owner) ||
+    entry.job.status !== 'failed' ||
+    entry.job.repositoryUrl !== input.repositoryUrl ||
+    !entry.pendingIconDraft
+  ) {
+    return null;
+  }
+  return entry.pendingIconDraft;
+}
+
 export function resetProjectImportsForTests(): void {
   for (const entry of entries.values()) {
     entry.controller?.abort();
@@ -329,6 +348,7 @@ export interface StartAsyncProjectImportInput {
   reserved: ReservedProjectImport;
   name?: string;
   icon?: string | null;
+  pendingIconDraft?: string | null;
   explicitDirectory?: string;
   directories?: readonly ProjectDirectory[];
   authorizedDirectories?: readonly AuthorizedProjectImportDirectory[];
@@ -409,6 +429,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     lastProgressEmitAt: 0,
     completionPromise: null,
     authorizedDirectories: input.authorizedDirectories ?? [],
+    pendingIconDraft: input.pendingIconDraft ?? null,
   };
   entries.set(id, entry);
   pruneOverflowForOwner(owner);
@@ -478,6 +499,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
       const result = await input.finalize();
       entry.cleanup = null;
       entry.controller = null;
+      entry.pendingIconDraft = null;
       const createdProjectKey = result.createdProjectKey ?? `local:${reserved.directory}`;
       const finishedAt = Date.now();
       entry.job = {

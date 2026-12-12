@@ -6,6 +6,7 @@ import {
 } from './projectCreation.js';
 import {
   captureAuthorizedImportDirectories,
+  getProjectImportRetryIconDraft,
   startAsyncProjectImport,
   verifyProjectImportRetryAuthorization,
 } from './projectImportCore.js';
@@ -317,6 +318,26 @@ async function writeProjectInfo(
         ...(backgroundAssert ? { assertCurrent: backgroundAssert } : {}),
         ...(preSend ? { preSend } : {}),
       };
+      const uploadedIconDraft =
+        'icon' in changes && isProjectImageDraft(changes.icon)
+          ? changes.icon
+          : !('icon' in changes) && replaceImportId && reserved.repository
+            ? getProjectImportRetryIconDraft({
+                importId: replaceImportId,
+                owner,
+                repositoryUrl: reserved.repository.url,
+              })
+            : null;
+      const finalizeRest =
+        uploadedIconDraft && !('icon' in changes) && body.field === 'profile'
+          ? {
+              ...rest,
+              value: {
+                ...(rest.value as Record<string, unknown>),
+                icon: uploadedIconDraft,
+              },
+            }
+          : rest;
       let importJob;
       try {
         importJob = startAsyncProjectImport({
@@ -329,6 +350,7 @@ async function writeProjectInfo(
             !isProjectImageDraft(changes.icon)
               ? changes.icon
               : null,
+          pendingIconDraft: uploadedIconDraft,
           explicitDirectory,
           directories,
           authorizedDirectories,
@@ -344,7 +366,7 @@ async function writeProjectInfo(
           },
           finalize: () =>
             writeProjectInfo(
-              { ...rest, projectKey: `local:${reserved.directory}` },
+              { ...finalizeRest, projectKey: `local:${reserved.directory}` },
               backgroundAuth,
               `local:${reserved.directory}`,
             ),

@@ -677,3 +677,138 @@ it('reauthorizes failed local async import with explicit folder on retry without
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+it('preserves uploaded project image drafts across consecutive retries without exposing them in broadcast jobs', async () => {
+  const imageDraft = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+  resetProjectImportsForTests();
+  try {
+    h.importImage.mockResolvedValue('image:imported-icon.png');
+    vi.mocked(reserveNewProject).mockImplementation(async ({ repositoryUrl }) => ({
+      directory: '/Projects/IconRepo',
+      repository: {
+        url: repositoryUrl?.endsWith('.git') ? repositoryUrl : `${repositoryUrl}.git`,
+        name: 'IconRepo',
+      },
+      owned: true,
+      gitArgs: [],
+      markCloneStarted: vi.fn(),
+      cleanup: vi.fn(async () => {}),
+    }));
+    vi.mocked(runReservedRepositoryClone)
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const first = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo',
+      field: 'profile',
+      value: { name: 'IconRepo', icon: imageDraft },
+    });
+    expect(first.importJob?.icon).toBeNull();
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(listProjectImports()[0]?.icon).toBeNull();
+
+    const second = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: first.importJob!.id,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo.git',
+      field: 'profile',
+      value: { name: 'IconRepo' },
+    });
+    expect(second.importJob?.icon).toBeNull();
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+
+    const third = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: second.importJob!.id,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo.git',
+      field: 'profile',
+      value: { name: 'IconRepo' },
+    });
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === third.importJob!.id)?.status).toBe(
+        'completed',
+      ),
+    );
+    expect(h.importImage).toHaveBeenCalledTimes(1);
+    expect(h.importImage).toHaveBeenCalledWith(
+      imageDraft,
+      'local:/Projects/IconRepo',
+      expect.any(Function),
+    );
+    expect(h.set).toHaveBeenCalledWith(
+      'local:/Projects/IconRepo',
+      'image:imported-icon.png',
+      expect.any(Function),
+    );
+
+    h.importImage.mockClear();
+    vi.mocked(runReservedRepositoryClone)
+      .mockRejectedValueOnce(
+        new GitRunError({
+          args: ['clone'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: unable to access',
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+    const failedOther = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/icon-repo',
+      field: 'profile',
+      value: { name: 'IconRepo', icon: imageDraft },
+    });
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === failedOther.importJob!.id)?.status).toBe(
+        'failed',
+      ),
+    );
+    const unrelated = await saveFromHost({
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: failedOther.importJob!.id,
+      projectKey: 'local:',
+      repositoryUrl: 'https://github.com/org/other-repo.git',
+      field: 'profile',
+      value: { name: 'OtherRepo' },
+    });
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === unrelated.importJob!.id)?.status).toBe(
+        'completed',
+      ),
+    );
+    expect(h.importImage).not.toHaveBeenCalled();
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+  }
+});
