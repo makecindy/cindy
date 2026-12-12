@@ -147,6 +147,8 @@ function pickWithinTier<T extends AutoRowInput>(
 ): { picked: T; why: ModelGroupTraceWhy } {
   const { now, lastPickedKey, usageProfile, keepKey } = options;
   const current = keepKey ? pool.find(row => row.key === keepKey) : undefined;
+  const quotaOnlyRevisit = current !== undefined && pool.every(row =>
+    row.taskFit === current.taskFit && row.qualityPenalty === current.qualityPenalty);
   const enriched = pool.map((row) => {
     const timeFactor = row.urgency !== null
       ? effectiveRemainingTimeFactor(usageProfile, now, row.quota?.resetAtMs ?? null)
@@ -164,7 +166,7 @@ function pickWithinTier<T extends AutoRowInput>(
         ? Math.min(0.24, Math.max(0, effectiveUrgency - 1) * 0.12)
         : Math.min(0.24, waste * 0.006));
     const baseScore = quotaScore - row.qualityPenalty + row.taskFit;
-    const totalScore = current ? baseScore : baseScore - row.running * AUTO_RUNNING_PENALTY;
+    const totalScore = row === current || quotaOnlyRevisit ? baseScore : baseScore - row.running * AUTO_RUNNING_PENALTY;
     const preference = totalUsageWeight > 0 ? confidence * usageWeight / totalUsageWeight : 0;
     return { row, baseScore, totalScore, preference };
   });
@@ -185,7 +187,7 @@ function pickWithinTier<T extends AutoRowInput>(
   let why: ModelGroupTraceWhy;
   if (!kept && !nearby && preferred.length < band.length) {
     why = 'usageHabit';
-  } else if (!current && bestWithoutBusy.row.running > winner.row.running) {
+  } else if (!kept && !quotaOnlyRevisit && bestWithoutBusy.row.running > winner.row.running) {
     why = 'lessBusy';
   } else if (winner !== leader || scored.some(item => item.row.taskFit || item.row.qualityPenalty)) {
     why = 'autoBalance';

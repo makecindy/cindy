@@ -239,6 +239,31 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
     expect(pickModelGroupCandidate(route, [fact(null, { qualityPenalty: 0.35 }), facts[1]], options).index).toBe(1);
   });
 
+  it.each(['speed', 'effort', 'quality'] as const)('weighs load on replacements when %s rules out a usable source', signal => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const sources = [...candidates.slice(0, 2), { ...candidates[0], providerId: 'third' }];
+    const current = fact(null, { qualityPenalty: signal === 'quality' ? 0.35 : 0 });
+    const match = { effort: 'xhigh', fastMode: true } as const;
+    const busy = fact([week(50, 84)], { ...match, running: 4 });
+    const idle = fact(null, match);
+    const context = signal === 'speed' ? { fastMode: true as const }
+      : signal === 'effort' ? { taskEffort: true as const, effort: 'xhigh' } : undefined;
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(sources[0]), context };
+    for (const rows of [sources, sources.map(row => ({ ...row, via }))]) {
+      const pick = pickModelGroupCandidate(autoRoute(rows), [current, busy, idle], options);
+      expect(pick.index).toBe(2);
+      expect(pick.trace[2].why).toBe('lessBusy');
+    }
+  });
+
+  it('does not switch away from an eligible continuing source only because it is busy', () => {
+    const route = autoRoute(candidates.slice(0, 2));
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(candidates[0]) };
+    const facts = [fact(null, { running: 4, qualityPenalty: 0.05 }), fact(null)];
+    expect(pickModelGroupCandidate(route, facts, options).index).toBe(0);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW }).index).toBe(1);
+  });
+
   it('does not transfer continuity to a new representative of the same group', () => {
     const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
     const route = autoRoute([{ ...candidates[0], via }, { ...candidates[1], via }, { ...candidates[0], providerId: 'third' }]);
