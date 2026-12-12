@@ -833,6 +833,10 @@ export function SchedulerPage() {
         const full = item.deviceId && item.summaryOnly
           ? await hydrateSchedule(item.deviceId, s)
           : s;
+        if (full.executionMode === 'script') {
+          toast.warning(t('scheduler.list.promote.script'));
+          return;
+        }
         await upsertProjectAutomationOnDevice(item.deviceId, {
           workingDir: s.workingDir,
           config: scheduleToProjectConfig(full, generateProjectScheduleId()),

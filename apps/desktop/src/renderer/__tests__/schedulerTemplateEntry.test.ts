@@ -7,6 +7,7 @@ import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
 import type { SessionReference } from '../../shared/sessionReference';
 
+import * as deviceDirectory from '@/features/device-link/useDeviceLinkDeviceList';
 import { SchedulerPage } from '@/features/scheduler/SchedulerPage';
 import { ScheduleFormDialog } from '@/features/scheduler/components/ScheduleFormDialog';
 import { pluginScheduleNavigationState } from '@/features/scheduler/lib/pluginScheduleCreateIntent';
@@ -418,6 +419,50 @@ describe('Scheduler template entry', () => {
       expect.objectContaining({ model: REMEMBERED, agentKind: 'claude-code' }),
     );
   });
+});
+
+it('keeps a remote schedule when promotion loads its script execution mode', async ({ onTestFinished }) => {
+  vi.stubGlobal('CSS', { escape: String });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const deviceId = 'peer';
+  const devices = vi.spyOn(deviceDirectory, 'useDeviceLinkDeviceList').mockReturnValue([{
+    deviceId, name: 'Remote desktop', platform: 'linux', appVersion: null, lastSeenAt: null,
+    online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+  }]);
+  onTestFinished(() => devices.mockRestore());
+  const schedule: Schedule = {
+    id: 'remote-script', name: 'Remote script', prompt: '', source: 'user',
+    kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false,
+    agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', useWorktree: false,
+    notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+  };
+  const selected = { ...schedule, id: 'selected', name: 'Selected task' };
+  const full: Schedule = {
+    ...schedule, prompt: 'Check the project', executionMode: 'script',
+    scriptConfig: { command: 'echo ok', capabilities: [] },
+  };
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:schedule:list') return [selected, { ...schedule, summaryOnly: true }];
+    if (channel === 'maker:schedule:get' && args[0] === schedule.id) return full;
+    return null;
+  });
+  Object.assign(window.electronAPI, {
+    deviceLink: { invoke },
+    localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+  });
+  routerMocks.location.search = `?device=${deviceId}&focus=${selected.id}`;
+  render(createElement(SchedulerPage));
+
+  fireEvent.contextMenu(await screen.findByText(schedule.name));
+  const promote = await screen.findByRole('menuitem', { name: 'scheduler.list.promote.menu' });
+  expect(invoke).not.toHaveBeenCalledWith(deviceId, 'maker:schedule:get', [schedule.id]);
+  await act(async () => { fireEvent.click(promote); });
+
+  expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:schedule:get', [schedule.id]);
+  const channels = invoke.mock.calls.map(([, channel]) => channel);
+  expect.soft(channels).not.toContain('maker:project-automation:upsert-schedule');
+  expect.soft(channels).not.toContain('maker:schedule:delete');
+  expect(toastMocks.warning).toHaveBeenCalledWith('scheduler.list.promote.script');
 });
 
 describe('editing legacy bound automations', () => {
