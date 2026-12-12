@@ -121,6 +121,7 @@ export interface PluginHarnessRegistryDeps {
 
 export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
+  onWorkerFailure?(): void;
   force?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
@@ -260,6 +261,7 @@ type UsageFlightOutcome =
 
 function usageFromFlight(outcome: UsageFlightOutcome, startedAtMs: number, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
   if (outcome.kind === 'worker-failure') {
+    options?.onWorkerFailure?.();
     if (outcome.timedOut) options?.onTimeout?.();
     if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
     return outcome.fallbackValue;
@@ -478,6 +480,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             timing,
           });
       if (!shouldRefresh && entry) {
+        if (entry.workerFailure) options?.onWorkerFailure?.();
         if (entry.workerFailure === 'timeout') options?.onTimeout?.();
         if (entry.workerFailure && options?.reportWorkerFailure) {
           throw new Error('Plugin usage worker unavailable');
