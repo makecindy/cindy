@@ -90,7 +90,7 @@ export function createSharedTaskJournal(db: Pick<DbClient, 'exec' | 'query'>, no
         SELECT ?, ?, 0, 'local-close', 1, NULL, ?
         WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?)
           AND NOT EXISTS (SELECT 1 FROM shared_task_events WHERE shared_task_id = ? AND session_id <> ?)
-        ON CONFLICT (shared_task_id, kind, revision) DO UPDATE SET terminal = 1, recorded_at = excluded.recorded_at
+        ON CONFLICT (shared_task_id, kind, revision) DO UPDATE SET terminal = 1 WHERE shared_task_events.terminal = 0
       `, [checked.sharedTaskId, checked.sessionId, now(), checked.sessionId, checked.sharedTaskId, checked.sessionId]);
     },
     async latest(): Promise<SharedTaskJournalEntry[]> {
