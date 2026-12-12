@@ -196,13 +196,13 @@
       "exceptionImageFallback": "Pesan berisi gambar, tetapi tidak ada sumber yang bisa membaca gambar; tetap dipilih seperti biasa",
       "exceptionHours": "Pada jam ini dialihkan ke “{{name}}”",
       "separator": "; ",
-      "usageHabit": "Dipilih lebih dulu berdasarkan kebiasaan pemakaianmu",
-      "usageHabitQuota": "Dipilih lebih dulu berdasarkan kebiasaan pemakaianmu ({{left}}% kuota tersisa)",
-      "autoBalance": "Mengambil beban saat sumber lain ketat atau sibuk",
-      "autoBalanceQuota": "Diseimbangkan berdasarkan sisa kuota dan beban ({{left}}% kuota tersisa)",
+      "usageHabit": "Pilihan manualmu sebelumnya menjadi penentu saat hasilnya hampir sama",
+      "usageHabitQuota": "Pilihan manualmu sebelumnya menjadi penentu saat hasilnya hampir sama ({{left}}% kuota tersisa)",
+      "autoBalance": "Dipilih berdasarkan kebutuhan tugas, kuota, beban, dan kinerja terkini",
+      "autoBalanceQuota": "Dipilih berdasarkan kebutuhan tugas, kuota, beban, dan kinerja terkini ({{left}}% kuota tersisa)",
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
       "paygFallback": "Sumber utama dan cadangan tidak tersedia, jadi sumber darurat bayar per pemakaian digunakan",
-      "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
+      "secondaryFallback": "Semua sumber utama tidak tersedia, beralih ke sumber cadangan",
       "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat"
     },
     "picker": {

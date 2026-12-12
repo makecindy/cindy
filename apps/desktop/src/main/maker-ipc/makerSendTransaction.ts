@@ -474,6 +474,7 @@ export interface MakerSendTransactionDeps {
   prepareUnhealthySession?(sessionId: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
+  promoteProjectQuery?(sessionId: string, signal?: AbortSignal, requestedDir?: string): Promise<string | undefined>;
   peekPendingHandoff?(sessionId: string, retryClientId?: string): Promise<string | null>;
   consumePendingHandoff?(sessionId: string): void;
   peekWorkingDirectoryRecoveryNote?(sessionId: string, workingDir: string): string | null;
@@ -1269,6 +1270,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const requestedSendOpts = { ...((sendOpts ?? {}) as MakerSendOptions) };
       if (!requestedSendOpts.signal?.aborted) {
         await deps.restoreArchivedSessionForSend?.(sessionId);
+        if (deps.promoteProjectQuery && !requestedSendOpts.signal?.aborted) {
+          const directory = await deps.promoteProjectQuery(sessionId, requestedSendOpts.signal, (createOpts as CreateOpts | undefined)?.workingDir);
+          if (directory) {
+            const original = (createOpts as CreateOpts | undefined) ?? await deps.readWorkingDirectoryRecoveryCreateOpts(sessionId);
+            createOpts = { ...original, id: sessionId, workingDir: directory, resumeSessionId: undefined };
+          }
+        }
       }
       const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
       const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&

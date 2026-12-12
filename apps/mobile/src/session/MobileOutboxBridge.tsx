@@ -575,7 +575,10 @@ export function MobileOutboxBridge() {
         if (isCurrent()) Alert.alert(i18n.t("session.outbox.restoreFailed"));
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
-    const offSessions = remoteSessionStore.subscribe(run);
+    const offSessions = remoteSessionStore.subscribe(() => {
+      if (mobileDurableOutbox.getSnapshot().length === 0 && messageLeases.leases.size === 0) return;
+      run();
+    });
     let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const nextUnresponsive = unresponsiveDevicesStore.getSnapshot();

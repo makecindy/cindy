@@ -4,6 +4,9 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/hook-control/session-runner.ts"
+  - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
+  - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
@@ -26,8 +29,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-11
-verifiedRevision: d88bd4fb49245705cb898ba4dc1045258f974420
+verified: 2026-12-12
+verifiedRevision: 3fd38bdcf2188a17076ef5e31d176b2cb92dd6a3
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -42,6 +45,16 @@ In an open desktop task, hover over the storage indicator below the message box 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+## Continue a project task from chat
+
+Select **Done** in the inbox to move a task linked to a chat to **Processed**. Ask a follow-up in the same conversation to continue with the same task and workspace. You can also select **Restore session** in **Processed**. To end the conversation, choose **Archive**. Your next message will start a new task.
+
+When an official bot connects to a Git project, local Claude Code, Codex and Pi can start with read-only queries. To edit the project, Cindy prepares a separate worktree and continues in the same task. If preparation fails, Cindy leaves the project unchanged. Resend your request to retry. With ACP or a remote engine, Cindy prepares the worktree up front.
+
+If you switch from chat to the same session on desktop or mobile while the Git project is still read-only, Cindy prepares a separate worktree when you send a message there. Opening the session alone does not create a worktree.
+
+If you enable automatic worktree cleanup, processed tasks may hibernate after your chosen idle period. Cindy only frees a worktree that is unshared, has no uncommitted changes and can be restored. Your next chat message triggers restoration. If that fails, Cindy stops and keeps the recovery data.
 
 ## Switch models within a task
 

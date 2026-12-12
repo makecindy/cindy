@@ -10,7 +10,11 @@ export interface ManagedLinkResult {
 }
 
 export function normalizeForCompare(value: string): string {
-  const resolved = path.resolve(value);
+  const withoutWindowsNamespace =
+    process.platform === 'win32'
+      ? value.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '')
+      : value;
+  const resolved = path.resolve(withoutWindowsNamespace);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
