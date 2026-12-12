@@ -630,6 +630,24 @@ describe("Android remote desktop hardware input", () => {
     expect(parseFloat(v.elements.cursor.style.left)).toBeCloseTo(91);
   });
 
+  it.each(["left", "right", "wheel"])("restores the host cursor when touch takes over the virtual %s control", (control) => {
+    const v = androidViewer("pointer", true, true);
+    v.send({ type: "mouseButtons", enabled: true });
+    v.send({
+      type: "nativeCursor", epoch: "android",
+      cursor: { x: 0.25, y: 0.5, width: 18, height: 18, hotX: 9, hotY: 9, visible: true, png: "iVBORw0KGgo=" },
+    });
+    v.mousePointer("pointermove", 300, 300, -1, 0);
+    expect(v.elements.cursor.style.display).toBe("none");
+
+    v.mouse(control, "pointerdown", 100, undefined, { pointerType: "mouse", button: 0 });
+    expect(v.elements.cursor.style.display).toBe("none");
+    v.mouse(control, "pointerup", 100, undefined, { pointerType: "mouse", button: 0 });
+
+    v.mouse(control, "pointerdown", 100, undefined, { pointerType: "touch" });
+    expect(v.elements.cursor.style.display).toBe("block");
+  });
+
   it("keeps host cursor feedback hidden during hardware mouse use", () => {
     const v = androidViewer();
     const cursorAt = (x: number) => v.send({

@@ -1107,6 +1107,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       e.preventDefault();
       if (!control || !showMouseButtons || ignoresMouseControl(e) || heldMouse.has(button))
         return;
+      if (e.pointerType !== "mouse") useTouchCursor();
       clearTimeout(hold);
       if (!e.nativeInput) el.setPointerCapture(e.pointerId);
       heldMouse.set(button, e.pointerId);
@@ -1149,6 +1150,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listenMouse(wheel, "pointerdown", (e) => {
     e.preventDefault();
     if (!control || !showMouseButtons || ignoresMouseControl(e) || wheelY) return;
+    if (e.pointerType !== "mouse") useTouchCursor();
     if (!e.nativeInput) wheel.setPointerCapture(e.pointerId);
     wheelY = { id: e.pointerId, y: e.clientY, start: e.clientY, moved: false };
   });
