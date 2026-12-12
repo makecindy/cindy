@@ -194,6 +194,15 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   expect(restarted.getSharedPayloads()).toHaveLength(1);
 });
 
+it('treats a thrown acknowledgement as released once the slot no longer returns the captured bytes', () => {
+  const bytes = '[{"type":"text","value":"already cleared"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValueOnce(null);
+  const payloads = getSharedPayloads();
+  native.clearSnapshot.mockImplementation(() => { throw new Error('native storage failed'); });
+  expect(() => clearSharedPayloads(payloads)).not.toThrow();
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+});
+
 it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
   fs.listings.set(root, []);
   native.readSnapshot.mockReturnValue(JSON.stringify([{ type: 'text', value: uri }]));
@@ -571,3 +580,53 @@ it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
     }
   },
 );
+
+it('treats a cancelled readback after a failed clear as cancellation, not release', async () => {
+  const adapter = await import('@/session/incomingShareNative');
+  const dir = new fs.Directory(`${root}/cindy-share-abcdef01-2345-6789-abcd-ef0123456789`);
+  const fileUri = `${dir.uri}/photo.jpg`;
+  fs.listings.set(root, [dir]);
+  fs.listings.set(dir.uri, [{ uri: fileUri, name: 'photo.jpg' }]);
+  const original = JSON.stringify({
+    version: 1,
+    id: 'share-cancel',
+    createdAt: Date.now(),
+    payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+  });
+  const cancelled = JSON.stringify({
+    version: 1,
+    id: 'share-cancel',
+    createdAt: Date.now(),
+    cancelled: true,
+    payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+  });
+  let slot: string | null = original;
+  native.readSnapshot.mockImplementation(() => slot);
+  native.readSnapshotAsync.mockImplementation(async () => slot);
+  native.clearSnapshot.mockImplementation((expected: string) => {
+    if (expected === original) throw Object.assign(new Error('locked'), { code: 'EWOULDBLOCK' });
+    if (slot !== expected) return false;
+    slot = null;
+    return true;
+  });
+
+  storage.clear();
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  try {
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()?.id).toBe('share-cancel');
+
+    slot = cancelled;
+
+    expect(selectIncomingShareDestination('share-cancel', 'task-a')).toBe(true);
+    expect(consumeIncomingShareBatch('share-cancel')).toBe(false);
+    expect(currentIncomingShareBatch()).toBeNull();
+    expect(slot).toBeNull();
+    await vi.waitFor(() => expect(deletedUris).toContain(dir.uri));
+  } finally {
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+  }
+});

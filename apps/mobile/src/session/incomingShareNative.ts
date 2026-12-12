@@ -237,6 +237,21 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
     }
   } catch (error) {
     if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
+    let current: string | null | undefined;
+    let released = false;
+    try {
+      if (native) {
+        current = native.readSnapshot();
+        released = current !== snapshot;
+      }
+    } catch { }
+    if (released) {
+      if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
+        bestEffortClearRawSnapshot(current!);
+        throw new Error('INCOMING_SHARE_CANCELLED');
+      }
+      return;
+    }
     mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
   }
   throw new Error('INCOMING_SHARE_ACK_FAILED');
