@@ -4956,6 +4956,90 @@ async function nativeFastPayload(payload, model, ctx, requestFast?: boolean) {
   return out;
 }
 
+// Gemini rejects empty-string enum values outright (400 INVALID_ARGUMENT), so
+// the '' effort sentinel must never reach a Gemini request — but the shared
+// pi.registerTool schema keeps '' so non-Gemini providers can still express
+// the explicit-unset sentinel (some schemas use '' as an explicit-unset
+// value, distinct from omission). Strip '' enums from Gemini-bound tool parameters here, at the
+// provider request hook: the only point that knows the model. Pi wires this
+// hook to pi-ai's onPayload (sdk.ts), so for google-generative-ai the tools
+// already sit at config.tools[].functionDeclarations[].parametersJsonSchema.
+// The bridge template cannot import host packages, so this is a focused copy
+// of the '' rule in sanitizeGeminiToolParameters (packages/model-compat),
+// which remains the unit-tested reference; the hook deliberately does NOT
+// re-run the full sanitizer (allowlisting, ref inlining) — the payload is
+// already in final wire form. Required lists are left untouched: dropping ''
+// only unconstrains the value, the property stays required and '' stays
+// expressible to the tool's own validation. Returns a new payload only when
+// something was stripped, else undefined (keep the payload unchanged).
+function sanitizeGeminiToolPayload(payload, model) {
+  if (!model || model.api !== 'google-generative-ai') return undefined;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const config = payload.config;
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined;
+  if (!Array.isArray(config.tools)) return undefined;
+  let changed = false;
+  const stripSchema = (schema) => {
+    if (!schema || typeof schema !== 'object') return schema;
+    if (Array.isArray(schema)) {
+      let out = schema;
+      for (let index = 0; index < schema.length; index++) {
+        const next = stripSchema(schema[index]);
+        if (next !== schema[index]) {
+          if (out === schema) out = schema.slice();
+          out[index] = next;
+        }
+      }
+      return out;
+    }
+    let out = schema;
+    if (Array.isArray(schema.enum) && schema.enum.includes('')) {
+      const values = schema.enum.filter((value) => value !== '');
+      if (out === schema) out = { ...schema };
+      if (values.length > 0) out.enum = values;
+      else delete out.enum;
+      changed = true;
+    }
+    if (schema.const === '') {
+      if (out === schema) out = { ...schema };
+      delete out.const;
+      changed = true;
+    }
+    for (const key of Object.keys(out)) {
+      if (key === 'enum' || key === 'const') continue;
+      const next = stripSchema(out[key]);
+      if (next !== out[key]) {
+        if (out === schema) out = { ...schema };
+        out[key] = next;
+      }
+    }
+    return out;
+  };
+  const tools = config.tools.map((tool) => {
+    if (!tool || typeof tool !== 'object' || Array.isArray(tool)) return tool;
+    if (!Array.isArray(tool.functionDeclarations)) return tool;
+    const declarations = tool.functionDeclarations.map((declaration) => {
+      if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) return declaration;
+      let next = declaration;
+      for (const key of ['parametersJsonSchema', 'parameters']) {
+        if (next[key] === undefined) continue;
+        const stripped = stripSchema(next[key]);
+        if (stripped !== next[key]) {
+          if (next === declaration) next = { ...declaration };
+          next[key] = stripped;
+        }
+      }
+      return next;
+    });
+    if (declarations.some((declaration, index) => declaration !== tool.functionDeclarations[index])) {
+      return { ...tool, functionDeclarations: declarations };
+    }
+    return tool;
+  });
+  if (!changed) return undefined;
+  return { ...payload, config: { ...config, tools } };
+}
+
 ${PI_CACHE_RECOVERY_SOURCE}
 
 const CINDY_PI_RESPONSES_COMPLETION_PREFIX = ${JSON.stringify(CINDY_PI_RESPONSES_COMPLETION_PREFIX)};
@@ -5259,23 +5343,31 @@ export default async function cindyBridge(piApi: any) {
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
+    // Gemini-bound requests must not carry '' enum values; other providers
+    // keep the shared schema untouched. A sanitizer failure must never block
+    // a model request — fall back to the unrewritten payload (Gemini may
+    // still 400 on '' enums, the pre-existing symptom).
+    let geminiSafe = next;
+    try {
+      geminiSafe = sanitizeGeminiToolPayload(next, model) ?? next;
+    } catch { /* Fall through with the unrewritten payload. */ }
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
     if (token) {
       try {
-        const messages = next?.messages ?? next?.input ?? next?.contents;
+        const messages = geminiSafe?.messages ?? geminiSafe?.input ?? geminiSafe?.contents;
         ctx.ui.notify(${JSON.stringify(CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX)} + token + ':' + JSON.stringify(
           projectPiRequestDiagnostics({
             preparationMs: performance.now() - preparationStarted,
-            toolCount: Array.isArray(next?.tools) ? next.tools.length : undefined,
+            toolCount: Array.isArray(geminiSafe?.tools) ? geminiSafe.tools.length : undefined,
             messageCount: Array.isArray(messages) ? messages.length : undefined,
-            wireEffort: next?.reasoning_effort ?? next?.reasoning?.effort ?? next?.output_config?.effort,
+            wireEffort: geminiSafe?.reasoning_effort ?? geminiSafe?.reasoning?.effort ?? geminiSafe?.output_config?.effort,
           }),
         ), 'info');
       } catch { /* Diagnostics must never block a model request. */ }
     }
-    return next;
+    return geminiSafe;
   });
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
