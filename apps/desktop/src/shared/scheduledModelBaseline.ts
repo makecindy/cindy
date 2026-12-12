@@ -17,6 +17,7 @@ export interface ScheduledModelBaseline {
   agentDeviceId?: string | null;
   model: string;
   providerId: string | null;
+  accountId?: string;
   effort: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
@@ -35,6 +36,7 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
       (parsed.agentDeviceId !== undefined && parsed.agentDeviceId !== null && typeof parsed.agentDeviceId !== 'string') ||
       typeof parsed.model !== 'string' || !parsed.model ||
       (parsed.providerId !== null && typeof parsed.providerId !== 'string') ||
+      (parsed.accountId !== undefined && typeof parsed.accountId !== 'string') ||
       (parsed.agentKind === 'acp' && (!parsed.providerId || !parsed.providerId.startsWith('acp-plugin:') || parsed.providerId.length <= 'acp-plugin:'.length)) ||
       (effort !== null && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort)) ||
       (typeof parsed.fastMode !== 'boolean' && parsed.fastMode !== 'ultrafast') ||

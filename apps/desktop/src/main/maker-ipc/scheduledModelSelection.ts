@@ -14,6 +14,7 @@ export interface ScheduledModelSelection {
   agentDeviceId?: string | null;
   model: string;
   providerId: string | null;
+  accountId?: string;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
@@ -177,6 +178,7 @@ export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
 interface ScheduledModelTarget {
   agentKind: EngineKind;
   providerId?: string | null;
+  accountId?: string;
   agentDeviceId?: string | null;
   status: string;
   source?: string | null;
@@ -338,15 +340,24 @@ export async function applyScheduledModelSelection(
   }
   if (deps.isBusy()) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
   assertScheduledHarnessSupported(target, selection.agentKind, selection.agentDeviceId, selection.providerId);
-  const resolved = await deps.resolveSelection({ ...selection,
+  const rawResolved = await deps.resolveSelection({ ...selection,
     ...(selection.agentKind === 'acp' ? { fastMode: false } : {}),
     ...(selection.agentDeviceId === undefined && target.agentDeviceId !== undefined
       ? { agentDeviceId: target.agentDeviceId } : {}),
   }, target);
+  const resolved: ScheduledModelSelection = rawResolved.agentDeviceId
+    ? { ...rawResolved, accountId: undefined }
+    : rawResolved;
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
-  const needsSwitch = target.agentKind !== resolved.agentKind || changesDevice || changesPluginEngine;
+  const changesAccount = !resolved.agentDeviceId
+    && !!resolved.accountId
+    && (target.accountId !== resolved.accountId || (target.providerId ?? null) !== (resolved.providerId ?? null));
+  const needsSwitch = target.agentKind !== resolved.agentKind
+    || changesDevice
+    || changesPluginEngine
+    || changesAccount;
   if (needsSwitch) {
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
     const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);

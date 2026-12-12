@@ -150,7 +150,13 @@ export async function resolveBoundScheduleModelGroup(
     ...(request.fastMode ? { fastMode: request.fastMode } : {}),
   };
 
-  if (currentDbAgentKind && request.target.providerId && request.target.model) {
+  const hasActiveScheduledBaseline = Boolean(savedBaseline && !savedBaseline.pendingBotProfileVersion);
+  const hasRunNativeThread = !!request.target.sdkSessionId
+    && typeof request.target.lastTurnEndedAt === 'number'
+    && Number.isFinite(request.target.lastTurnEndedAt)
+    && request.target.lastTurnEndedAt > 0;
+
+  if (hasActiveScheduledBaseline && hasRunNativeThread && currentDbAgentKind && request.target.providerId && request.target.model) {
     const constrainedRoute: ModelGroupRoute = {
       ...targetRoute.route,
       candidates: targetRoute.route.candidates.map((candidate) => {
@@ -184,22 +190,18 @@ export async function resolveBoundScheduleModelGroup(
       if (modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) !== currentBaseKey) continue;
       if (currentAccountId && candidate.accountId === currentAccountId) {
         exactAccountMatches.push(idx);
-      } else if (!currentAccountId || !candidate.accountId) {
+      } else if (!candidate.accountId) {
         baseMatches.push(idx);
       }
     }
-    const matchingIndices = [...exactAccountMatches, ...baseMatches];
+    const matchingIndices = exactAccountMatches.length > 0 ? exactAccountMatches : baseMatches;
     if (matchingIndices.length > 0) {
       const primaryCandidate = constrainedRoute.candidates[matchingIndices[0]];
       const currentKey = modelGroupCandidateKey(primaryCandidate);
-      const hasRunNativeThread = !!request.target.sdkSessionId
-        && typeof request.target.lastTurnEndedAt === 'number'
-        && Number.isFinite(request.target.lastTurnEndedAt)
-        && request.target.lastTurnEndedAt > 0;
       const facts = await ports.candidateFacts(constrainedRoute, routeContext, {
         ...(sshHostId ? { sshHostId } : {}),
         cachedQuota: true,
-        ...(hasRunNativeThread ? { continuingSourceKey: currentKey } : {}),
+        continuingSourceKey: currentKey,
       });
       const fullPick = pickModelGroupCandidate(constrainedRoute, facts, {
         now,

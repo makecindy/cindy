@@ -548,6 +548,7 @@ describe('MakerScheduleRunner model selection', () => {
           agentKind: 'codex' as const,
           model: 'gpt-worker',
           providerId: 'openai-worker',
+          accountId: 'acc-worker-2',
           effort: 'medium',
           fastMode: 'ultrafast' as const,
           agentDeviceId: null,
@@ -599,6 +600,7 @@ describe('MakerScheduleRunner model selection', () => {
         agentKind: 'codex',
         model: 'gpt-worker',
         providerId: 'openai-worker',
+        accountId: 'acc-worker-2',
         effort: 'medium',
         fastMode: 'ultrafast',
         agentDeviceId: null,
@@ -727,7 +729,7 @@ describe('MakerScheduleRunner model selection', () => {
           modelGroup: 'worker',
           targetSessionId: h.session.id,
         });
-        if (resolution.kind === 'unavailable' && !withSavedFallback) {
+        if ((resolution.kind === 'unavailable' || resolution.kind === 'missing') && !withSavedFallback) {
           await harness.runner.fire(schedule, createFireContext());
           return selections;
         }
@@ -737,6 +739,8 @@ describe('MakerScheduleRunner model selection', () => {
 
       expect(await runCase({ kind: 'follow-target' }, true)).toEqual([undefined]);
       expect(await runCase({ kind: 'missing' }, true)).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+      await expect(runCase({ kind: 'missing' }, false))
+        .rejects.toThrow('schedule model group not found: worker');
       expect(await runCase({ kind: 'unavailable', groupName: 'Worker', message: 'Worker unavailable' }, true))
         .toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
       await expect(runCase({ kind: 'unavailable', groupName: 'Worker', message: 'Worker unavailable' }, false))

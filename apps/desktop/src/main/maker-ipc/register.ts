@@ -13595,9 +13595,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (row?.status === 'active' && isPluginEngineKind(permanentAgentKind) && row.source === 'bot') {
         throwIpcError('UNSUPPORTED_CAPABILITY', '插件引擎伙伴不支持自动任务临时指定其他模型');
       }
+      const boundAccountId = row && !row.agentDeviceId && row.providerId
+        ? readDesktopModelGroupTaskAccount(sessionId, row.providerId)
+        : undefined;
       return row ? {
         agentKind: dbToMakerEngineKind(row.agentKind),
         providerId: row.providerId,
+        ...(boundAccountId ? { accountId: boundAccountId } : {}),
         status: row.status,
         source: row.source,
         remoteHostId: row.remoteHostId,
@@ -13613,9 +13617,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       readSshCodexProviders: (hostId) => readSshCodexModelList({ id: hostId }, listSshCodexProviders),
       resolveLocalSelection: async (route) => {
         const reroute = await assertModelRouteUsable(route.agentKind, route.model, route.providerId, undefined, 'MODEL_SELECTION_UNAVAILABLE');
+        const effectiveProviderId = reroute && shouldApplyExclusiveProviderRerouteLive(route.providerId)
+          ? reroute : route.providerId;
         return resolveScheduledModelSelectionLive({ ...route,
-          providerId: reroute && shouldApplyExclusiveProviderRerouteLive(route.providerId)
-            ? reroute : route.providerId,
+          providerId: effectiveProviderId,
+          ...(effectiveProviderId !== route.providerId ? { accountId: undefined } : {}),
         });
       },
       resolvePluginEngineSelection: async (route) => {
@@ -13634,6 +13640,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentKind: 'acp',
             agentDeviceId: deviceId,
             providerId: route.providerId,
+            ...(!deviceId && route.accountId ? { accountId: route.accountId } : {}),
             model: admitted.model,
             effort: (admitted.effort || null) as ScheduledModelSelection['effort'],
             fastMode: false,
@@ -13651,6 +13658,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const [savedModes] = await getDbClient().drizzle
         .select({ planMode: sessions.planModeEnabled }).from(sessions)
         .where(eq(sessions.id, sessionId)).limit(1);
+      const localAccountId = !route.agentDeviceId && route.providerId ? route.accountId : undefined;
+      const localAccountMoves = !!localAccountId
+        && readDesktopModelGroupTaskAccount(sessionId, route.providerId!) !== localAccountId;
       const result = await performSessionAgentSwitch({
         ...agentSwitchDeps, pendingSwitches: undefined, onPendingSwitchChanged: undefined,
       }, {
@@ -13659,6 +13669,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId: route.providerId, effort: route.effort, fastMode: route.fastMode,
         ...(route.agentKind === 'pi' && route.thinking !== undefined ? { thinking: route.thinking } : {}),
         ...(route.permissionMode ? { permissionMode: route.permissionMode } : {}),
+        ...(localAccountId && route.providerId ? {
+          localSubscriptionAccount: {
+            changes: localAccountMoves,
+            commit: () => pinRoutedLocalAccount(sessionId, route.providerId!, localAccountId, true),
+          },
+        } : {}),
         applyNow: true, configStaged: true, scheduledModelSwitch: true, signal,
       });
       if (savedModes?.planMode && route.agentKind !== 'acp') {
@@ -13736,10 +13752,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           isNull(botSessionLinks.archivedAt), inArray(botSessionLinks.role, ['canonical', 'group', 'channel', 'thread', 'routine'])))
         .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
         .where(eq(sessions.id, sessionId)).limit(1);
-      return row?.status === 'active' && !(row.agentKind === 'acp' && row.source === 'bot') ? { baseline: row.baseline,
+      const savedBaseline = parseScheduledModelBaseline(row?.baseline);
+      const permanentAgentKind = savedBaseline && !savedBaseline.pendingBotProfileVersion
+        ? makerToDbEngineKind(savedBaseline.agentKind)
+        : row?.agentKind;
+      const boundAccountId = row && !row.agentDeviceId && row.providerId
+        ? readDesktopModelGroupTaskAccount(sessionId, row.providerId)
+        : undefined;
+      return row?.status === 'active' && !(isPluginEngineKind(permanentAgentKind) && row.source === 'bot') ? { baseline: row.baseline,
         pendingModelChoice: row.pendingModelChoice,
         profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, profile: {
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId,
+        ...(boundAccountId ? { accountId: boundAccountId } : {}),
         agentDeviceId: row.agentDeviceId,
         effort: row.effort, fastMode: row.agentKind === 'acp' ? false : row.fastMode,
         ...(isScheduledBaselinePermissionMode(row.permissionMode) ? { permissionMode: row.permissionMode } : {}),

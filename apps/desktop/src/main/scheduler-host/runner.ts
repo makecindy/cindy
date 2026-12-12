@@ -1484,11 +1484,23 @@ export class MakerScheduleRunner implements ScheduleRunner {
           throwIfFireAborted(ctx.signal, 'credential switch setup');
           if (boundResolution?.kind === 'follow-target') {
             schedule = effectiveScheduledTargetModel(schedule, true);
+            holder.boundModelGroupDecisionId = undefined;
+            holder.boundModelGroupAccountId = undefined;
           } else if (boundResolution?.kind === 'route') {
             schedule = this.applyResolvedModelGroupRoute(schedule, boundResolution.route);
             holder.boundModelGroupDecisionId = boundResolution.decisionId;
-          } else if (boundResolution?.kind === 'unavailable' && !(schedule.modelAgentKind && schedule.model?.trim())) {
-            const err = new Error(`schedule route unavailable: ${boundResolution.message}`);
+            holder.boundModelGroupAccountId = !boundResolution.route.agentDeviceId
+              ? boundResolution.route.accountId
+              : undefined;
+          } else if (
+            (boundResolution?.kind === 'unavailable' || boundResolution?.kind === 'missing')
+            && !(schedule.modelAgentKind && schedule.model?.trim())
+          ) {
+            const err = new Error(
+              boundResolution.kind === 'unavailable'
+                ? `schedule route unavailable: ${boundResolution.message}`
+                : `schedule model group not found: ${boundGroupId}`,
+            );
             const resolvePreSnapshotSessionId = (): Promise<string | undefined> =>
               this.resolveConfirmedBoundSessionId(schedule, schedule.targetSessionId!, confirmedBoundSessionId);
             await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, resolvePreSnapshotSessionId);
@@ -1509,9 +1521,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const replacement = await this.deps.resolveBillingFallback(schedule.targetSessionId, billingModel, billingProvider);
       ctx.assertFireContext?.();
       throwIfFireAborted(ctx.signal, 'agent turn dispatch');
-      if (replacement) schedule = { ...schedule, modelAgentKind: replacement.agentKind, modelAgentDeviceId: '',
-        model: replacement.model, providerId: replacement.providerId ?? undefined, effort: replacement.effort ?? undefined,
-        fastMode: replacement.fastMode };
+      if (replacement) {
+        holder.boundModelGroupDecisionId = undefined;
+        holder.boundModelGroupAccountId = undefined;
+        schedule = { ...schedule, modelAgentKind: replacement.agentKind, modelAgentDeviceId: '',
+          model: replacement.model, providerId: replacement.providerId ?? undefined, effort: replacement.effort ?? undefined,
+          fastMode: replacement.fastMode };
+      }
     }
 
     let isHeartbeat = !!schedule.targetSessionId;
@@ -1547,6 +1563,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 : schedule.modelAgentDeviceId || null,
               model: schedule.model,
               providerId: schedule.providerId?.trim() || null,
+              ...(!schedule.modelAgentDeviceId && holder.boundModelGroupAccountId
+                ? { accountId: holder.boundModelGroupAccountId }
+                : {}),
               effort: (schedule.effort as Effort | undefined) ?? null,
               fastMode: schedule.modelAgentKind === 'acp'
                 ? false
@@ -1614,6 +1633,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           confirmedBoundSessionId = undefined;
           resolvedSelection = undefined;
           holder.boundModelGroupDecisionId = undefined;
+          holder.boundModelGroupAccountId = undefined;
           sessionId = randomUUID();
           if (savedDefinition.modelGroup?.trim() && !holder.modelGroupStart) {
             schedule = await this.prepareModelGroupForNewTask({
@@ -4853,6 +4873,7 @@ interface EphemeralSessionHolder {
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   modelGroupStart?: string;
   boundModelGroupDecisionId?: string;
+  boundModelGroupAccountId?: string;
   preRunHookOutput?: string;
   preRunHookResult?: ScheduleRun['preRunHookResult'];
   sessionId?: string;

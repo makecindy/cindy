@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import type { ProviderView } from '@cindy/model-providers';
+import { isPluginEngineKind, makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { checkDeviceRoute } from '../../remote-agent/controller/deviceRouteCheck';
 import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity } from '../../device-link/providerMetadataContinuity';
 import type { InvokeResultPayload } from '@cindy/device-link';
@@ -300,6 +302,11 @@ describe('SSH baseline restoration through production profile application', () =
       applyScheduledModelSelection, createScheduledModelSelectionResolver, resolveScheduledModelSelection,
       readSshCodexModelList, listSshCodexProviders: ssh,
       agentSwitchDeps: { getSessionRow: async () => ({ agentKind: 'codex', status: 'active', remoteHostId: 'ssh-builder', agentDeviceId: 'stale-device' }) },
+      parseScheduledModelBaseline,
+      makerToDbEngineKind,
+      isPluginEngineKind,
+      readDesktopModelGroupTaskAccount: () => undefined,
+      pinRoutedLocalAccount: async () => {},
       dbToMakerEngineKind: (kind: string) => kind,
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       readUsableAgentDeviceProviders: vi.fn(() => { throw new Error('must not query another computer'); }),
@@ -392,6 +399,11 @@ describe('SSH baseline restoration through production profile application', () =
           }),
         },
         dbToMakerEngineKind: (kind: string) => (kind === 'cc' ? 'claude-code' : kind),
+        parseScheduledModelBaseline,
+        makerToDbEngineKind,
+        isPluginEngineKind,
+        readDesktopModelGroupTaskAccount: () => undefined,
+        pinRoutedLocalAccount: async () => {},
         isSessionInTurn: () => false,
         maker: { getSession: () => live },
         readUsableAgentDeviceProviders: vi.fn(),
@@ -436,6 +448,118 @@ describe('SSH baseline restoration through production profile application', () =
       }
     },
   );
+
+  it('switches local accountId temporarily and restores the baseline accountId via production applyScheduledProfile', async () => {
+    let currentAccountId: string | undefined = 'acc-original';
+    const pinRoutedLocalAccount = vi.fn(async (_sid: string, _providerId: string, accountId?: string) => {
+      currentAccountId = accountId;
+    });
+    const performSessionAgentSwitch = vi.fn(async (_deps: unknown, params: {
+      localSubscriptionAccount?: { changes: boolean; commit: () => Promise<void> };
+    }) => {
+      await params.localSubscriptionAccount?.commit();
+      return { switched: true, agentKind: 'codex', model: 'gpt-6.2-sol', engineReady: true };
+    });
+    const apply = registeredFunction('applyScheduledProfile', {
+      resolveScheduledExecutionSelection: async (_id: string, route: ScheduledModelSelection) => route,
+      applyScheduledModelSelection,
+      createScheduledModelSelectionResolver,
+      readSshCodexModelList,
+      listSshCodexProviders: vi.fn(),
+      agentSwitchDeps: {
+        getSessionRow: async () => ({
+          agentKind: 'codex',
+          providerId: 'openai',
+          permissionMode: 'default',
+          status: 'active',
+          source: 'desktop',
+          remoteHostId: null,
+          agentDeviceId: null,
+        }),
+      },
+      dbToMakerEngineKind: (kind: string) => kind,
+      parseScheduledModelBaseline,
+      makerToDbEngineKind,
+      isPluginEngineKind,
+      readDesktopModelGroupTaskAccount: () => currentAccountId,
+      pinRoutedLocalAccount,
+      isSessionInTurn: () => false,
+      maker: { getSession: () => undefined },
+      readUsableAgentDeviceProviders: vi.fn(),
+      assertModelRouteUsable: async () => undefined,
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      resolveScheduledModelSelectionLive: async (route: ScheduledModelSelection) => route,
+      admitPluginEngineSwitchTarget: vi.fn(),
+      listPluginEngineViews: () => [],
+      isScheduledBaselinePermissionMode: (v: unknown) => typeof v === 'string',
+      getDbClient: () => ({
+        drizzle: {
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                limit: async () => [{ planMode: false }],
+              }),
+            }),
+          }),
+        },
+      }),
+      sessions: { planModeEnabled: 'plan_mode_enabled', id: 'id' },
+      eq: () => true,
+      performSessionAgentSwitch,
+      persistSessionFields: vi.fn(async () => {}),
+      applySessionRuntimeSelection: async () => ({ deferred: false, superseded: false }),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    });
+
+    let baseline: string | null = null;
+    const scope = createScheduledModelScope({
+      createId: () => 'acc-scope',
+      isBusy: () => false,
+      read: async () => ({
+        profile: {
+          agentKind: 'codex',
+          agentDeviceId: null,
+          model: 'gpt-6.3-astra',
+          providerId: 'openai',
+          accountId: currentAccountId,
+          effort: 'high',
+          fastMode: false,
+        },
+        baseline,
+      }),
+      write: async (_id, nextBaseline) => {
+        baseline = nextBaseline ? JSON.stringify(nextBaseline) : null;
+      },
+      apply: async (id, route) => {
+        await apply(id, route);
+      },
+    });
+
+    await scope.begin('task-acc');
+    expect(parseScheduledModelBaseline(baseline)?.accountId).toBe('acc-original');
+
+    await apply('task-acc', {
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-6.2-sol',
+      providerId: 'openai',
+      accountId: 'acc-worker',
+      effort: 'medium',
+      fastMode: false,
+    });
+    expect(currentAccountId).toBe('acc-worker');
+    expect(performSessionAgentSwitch).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        localSubscriptionAccount: expect.objectContaining({ changes: true }),
+      }),
+    );
+
+    await scope.restore('task-acc');
+    expect(baseline).toBeNull();
+    expect(currentAccountId).toBe('acc-original');
+    expect(pinRoutedLocalAccount).toHaveBeenLastCalledWith('task-acc', 'openai', 'acc-original', true);
+  });
 });
 it.each([
   ['requires_payment', 'source'], ['requires_payment', null], ['retired', 'source'],

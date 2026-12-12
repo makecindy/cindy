@@ -314,6 +314,15 @@ describe('resolveBoundScheduleModelGroup', () => {
       },
     });
 
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-failover-1',
+    });
     const result = await resolveBoundScheduleModelGroup(ports, {
       sessionId: 'sess-pr',
       groupId: 'worker',
@@ -326,6 +335,7 @@ describe('resolveBoundScheduleModelGroup', () => {
         sdkSessionId: 'sdk-warm',
         lastTurnEndedAt: NOW - 30_000,
         contextTokens: 20_000,
+        scheduledModelBaseline: baseline,
       },
       localOnly: false,
     });
@@ -365,6 +375,15 @@ describe('resolveBoundScheduleModelGroup', () => {
         },
       ],
     });
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-stale-1',
+    });
 
     const result = await resolveBoundScheduleModelGroup(ports, {
       sessionId: 'sess-stale',
@@ -378,11 +397,81 @@ describe('resolveBoundScheduleModelGroup', () => {
         sdkSessionId: 'sdk-stale',
         lastTurnEndedAt: NOW - MODEL_GROUP_REVISIT_IDLE_MS - 60_000,
         contextTokens: 65_000,
+        scheduledModelBaseline: baseline,
       },
       localOnly: false,
     });
 
     expect(result).toMatchObject({ kind: 'route', decisionId: 'dec-worker-1' });
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not warm-reuse a task permanent fallback model on round 1 when no scheduledModelBaseline is active', async () => {
+    const { ports, candidateFacts, resolve } = makePorts({
+      permanentBinding: null,
+    });
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-fallback-member',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-permanent-warm',
+        lastTurnEndedAt: NOW - 15_000,
+        contextTokens: 10_000,
+      },
+      localOnly: false,
+    });
+
+    expect(result).toMatchObject({
+      kind: 'route',
+      route: { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol' },
+      decisionId: 'dec-worker-1',
+    });
+    expect(candidateFacts).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not warm-reuse when the session has no native thread cache to preserve', async () => {
+    const { ports, candidateFacts, resolve } = makePorts({
+      permanentBinding: { type: 'route', id: 'expert' },
+    });
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-cold',
+    });
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-no-thread',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+        sdkSessionId: null,
+        lastTurnEndedAt: null,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    });
+
+    expect(result).toMatchObject({
+      kind: 'route',
+      route: { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol' },
+      decisionId: 'dec-worker-1',
+    });
+    expect(candidateFacts).not.toHaveBeenCalled();
     expect(resolve).toHaveBeenCalledTimes(1);
   });
 
@@ -494,6 +583,134 @@ describe('resolveBoundScheduleModelGroup', () => {
       groupName: 'Worker',
       message: expect.stringContaining('Worker'),
     });
+  });
+
+  it('matches exact accountId for warm reuse and fails over when that account is rate-limited', async () => {
+    const multiAccountConfig: ModelGroupsConfig = {
+      routes: [
+        workerRoute([
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', accountId: 'acc-1' },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', accountId: 'acc-2' },
+        ]),
+      ],
+    };
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-acc-1',
+    });
+
+    const healthy = makePorts({
+      config: multiAccountConfig,
+      taskAccount: 'acc-1',
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI 1',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: null,
+        },
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI 2',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+    });
+    expect(await resolveBoundScheduleModelGroup(healthy.ports, {
+      sessionId: 'sess-acc',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-acc-1',
+        lastTurnEndedAt: NOW - 10_000,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    })).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        accountId: 'acc-1',
+      },
+    });
+    expect(healthy.resolve).not.toHaveBeenCalled();
+
+    const limited = makePorts({
+      config: multiAccountConfig,
+      taskAccount: 'acc-1',
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI 1',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: [{ usedPercent: 100, resetAtMs: NOW + 600_000, windowMs: 18_000_000 }],
+        },
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI 2',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+      resolveResult: {
+        outcome: 'routed',
+        groupName: 'Worker',
+        route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', accountId: 'acc-2' },
+        modelName: 'gpt-6.2-sol',
+        sourceName: 'OpenAI 2',
+        why: 'order',
+        quota: null,
+        trace: [],
+        decisionId: 'dec-acc-2',
+      },
+    });
+    expect(await resolveBoundScheduleModelGroup(limited.ports, {
+      sessionId: 'sess-acc',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-acc-1',
+        lastTurnEndedAt: NOW - 10_000,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    })).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        accountId: 'acc-2',
+      },
+      decisionId: 'dec-acc-2',
+    });
+    expect(limited.resolve).toHaveBeenCalledTimes(1);
   });
 });
 
