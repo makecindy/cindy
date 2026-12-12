@@ -224,10 +224,10 @@ export function WorkerTeamView({
   const canAdd = fitsTeamSize(limits, count + 1);
   const limitsReady = limits !== null;
   useEffect(() => {
-    if (!open || !autoAddPending || !limitsReady) return;
+    if (!open || !autoAddPending || (count === 0 && !limitsReady)) return;
     setAutoAddPending(false);
-    if (canAdd) setAddDeviceId(null);
-  }, [open, autoAddPending, limitsReady, canAdd]);
+    if (count === 0 && canAdd) setAddDeviceId(null);
+  }, [open, autoAddPending, count, limitsReady, canAdd]);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
   const availableCompanions = companions.filter((companion) => {
     if (selectedCompanionKeys.has(companion.key) || !companion.supported) return false;
@@ -565,27 +565,24 @@ export function WorkerTeamView({
     const deviceId = device?.deviceId ?? null;
     const name = device?.name ?? localName;
     const residents = cards.filter(({ member }) => member.values.executionDeviceId === deviceId);
-    const status = device?.online ? (device.supported ? 'online' : 'needsUpdate') : 'offline';
+    const status = !device ? 'online' : !device.online ? 'offline' : device.supported ? 'online' : 'needsUpdate';
+    const subtitle = <DeviceStatus status={status} protocol={device?.protocol} description={device ? undefined : localDescription} />;
     const creating = activeCreationDeviceIds?.has(deviceId);
     const canAddHere = canAdd && (!device || (device.online && device.supported));
     return (
       <section
         key={deviceId === null ? 'local' : `remote:${deviceId}`}
         aria-label={name}
-        data-online={device?.online || undefined}
         data-creating={creating || undefined}
         className="worker-team-device grid min-w-0 content-start gap-2 rounded-xl border border-[var(--border-default)] p-3"
       >
         <div className="flex min-w-0 items-center gap-2.5 pb-1">
-          <span className={cn('worker-team-device-glyph grid size-8 shrink-0 place-items-center rounded-lg border border-transparent bg-[var(--surface-chip)]',
-            device?.online && 'border-[var(--status-success)] text-[var(--status-success)]')}>
+          <span className="worker-team-device-glyph grid size-8 shrink-0 place-items-center rounded-lg border border-transparent bg-[var(--surface-chip)]">
             <PlatformGlyph platform={device ? device.platform ?? null : localPlatform} isMobile={false} />
           </span>
           <div className="min-w-0 flex-1">
             <h3 title={name} className="truncate text-13 font-semibold">{name}</h3>
-            {device ? <DeviceStatus status={status} protocol={device.protocol} /> : (
-              <span className="block truncate text-12 text-[var(--text-secondary)]">{localDescription}</span>
-            )}
+            {subtitle}
           </div>
           {residents.length === 0 && device && (
             <Button
@@ -609,7 +606,7 @@ export function WorkerTeamView({
         <TeamAddMember
           name={name}
           portalContainer={dialogContent}
-          description={device ? <DeviceStatus status={status} protocol={device.protocol} /> : localDescription}
+          description={subtitle}
           label={device && !residents.length ? t('orca.teamView.addToComputer', { name }) : t('orca.teamView.addMember')}
           open={canAddHere && addDeviceId === deviceId}
           onOpenChange={(next) => {
@@ -637,7 +634,7 @@ export function WorkerTeamView({
             aria-describedby={undefined}
             onOpenAutoFocus={(event) => {
               openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-              if (autoOpenAddMember) {
+              if (autoOpenAddMember && count === 0) {
                 if (canAdd) event.preventDefault();
                 setAutoAddPending(true);
               }
@@ -927,16 +924,21 @@ function TeamMemberAvatar({ companion }: { companion: SelectableCompanion | null
     : <SquareTerminal size={15} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />;
 }
 
-function DeviceStatus({ status, protocol }: { status: 'online' | 'offline' | 'needsUpdate'; protocol?: ProtocolKind }) {
+function DeviceStatus({ status, protocol, description }: {
+  status: 'online' | 'offline' | 'needsUpdate';
+  protocol?: ProtocolKind;
+  description?: string;
+}) {
   const { t } = useTranslation();
+  const label = description ?? (status === 'online'
+    ? [t('orca.createWorker.deviceOnline'), protocolKindLabel(protocol, t)].filter(Boolean).join(' · ')
+    : t(status === 'needsUpdate' ? 'orca.createWorker.deviceNeedsUpdate' : 'settings.remote.deviceUnavailable'));
   return (
-    <span className={cn('flex min-w-0 items-center gap-1 text-12', status === 'online' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]')}>
-      {status === 'online' && <span aria-hidden className="worker-team-online-dot size-1.5 rounded-full bg-[var(--status-success)]" />}
-      <span className="truncate">
-        {status === 'online' ? [t('orca.createWorker.deviceOnline'), protocolKindLabel(protocol, t)].filter(Boolean).join(' · ')
-          : status === 'needsUpdate' ? t('orca.createWorker.deviceNeedsUpdate')
-            : t('settings.remote.deviceUnavailable')}
-      </span>
+    <span className="flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
+      <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full',
+        status === 'online' ? 'bg-[var(--status-success)]'
+          : status === 'needsUpdate' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--text-tertiary)]')} />
+      <span className="truncate">{label}</span>
     </span>
   );
 }
