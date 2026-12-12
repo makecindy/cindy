@@ -218,11 +218,11 @@ button.expiring-pill:hover { background: color-mix(in srgb, var(--spare) 20%, tr
 .chart { height: 30px; width: 100%; overflow: visible; color: var(--ink2); }
 .chart polygon { fill-opacity: .66; }
 .expand { display: inline-flex; align-items: center; color: var(--ink2); font-size: 12px; white-space: nowrap; }
-footer { justify-content: space-between; padding: 8px 10px 12px 12px; }
+footer { gap: 6px; padding: 8px 10px 12px 12px; }
 footer[hidden] { display: none; }
 .primary { padding: 4px 12px; border-radius: 9999px; font-weight: 600; background: var(--cta); color: var(--onInk); }
 .primary:hover { background: var(--ink); }
-.open-app { display: flex; align-items: center; gap: 8px; height: 30px; }
+.open-app { margin-right: auto; display: flex; align-items: center; gap: 8px; height: 30px; }
 .open-app > svg { width: 7px; height: 11px; fill: var(--brand); }
 kbd { font: inherit; opacity: .45; }
 .unmeasured { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 4px 12px; padding: 6px; text-align: left; }

@@ -1277,7 +1277,11 @@
     },
     "hintWindows": "Tekan tombol apa saja untuk mengunci, buka dengan Windows Hello atau kata sandi",
     "hintLinux": "Tekan tombol apa saja untuk mengunci, buka dengan kata sandi",
-    "verifyReason": "Lepas penutup layar"
+    "verifyReason": "Lepas penutup layar",
+    "quickAction": {
+      "label": "Buka penutup layar",
+      "starting": "Menyiapkan penutup layar. Lepaskan tangan dari mouse dan keyboard."
+    }
   },
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
@@ -2120,7 +2124,8 @@
       "moreRunning": "+{{n}} berjalan",
       "runningCount_other": "{{n}} berjalan",
       "listPlans": "Paket",
-      "plansNote": "Diperkirakan secara lokal dari harga referensi API publik dan perubahan kuota yang teramati di komputer ini."
+      "plansNote": "Diperkirakan secara lokal dari harga referensi API publik dan perubahan kuota yang teramati di komputer ini.",
+      "privacyScreen": "Buka penutup layar"
     },
     "plans": {
       "meta": "Sisa {{remaining}} · ~{{tokens}} token · {{percent}}%",

@@ -1295,7 +1295,11 @@
     },
     "hintWindows": "Appuyez sur une touche pour afficher l’écran de déverrouillage",
     "hintLinux": "Appuyez sur une touche pour afficher l’écran de déverrouillage",
-    "verifyReason": "retirer l'écran de confidentialité"
+    "verifyReason": "retirer l'écran de confidentialité",
+    "quickAction": {
+      "label": "Ouvrir l’écran de confidentialité",
+      "starting": "Préparation de l’écran de confidentialité. Relâchez la souris et le clavier."
+    }
   },
   "appBadge": {
     "attentionCount": "Tâches nécessitant votre attention : {{count}}"
@@ -2171,7 +2175,8 @@
       "runningCount_other": "{{n}} en cours",
       "runningCount_many": "{{n}} en cours",
       "listPlans": "Forfaits",
-      "plansNote": "Estimé localement selon les tarifs API publics et les variations de quota observées sur cet ordinateur."
+      "plansNote": "Estimé localement selon les tarifs API publics et les variations de quota observées sur cet ordinateur.",
+      "privacyScreen": "Ouvrir l’écran de confidentialité"
     },
     "plans": {
       "meta": "{{remaining}} restants · ~{{tokens}} tokens · {{percent}}%",

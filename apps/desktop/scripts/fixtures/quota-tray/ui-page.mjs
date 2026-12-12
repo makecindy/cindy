@@ -13,6 +13,7 @@ export default {
     devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
     'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
     routing: { about: 'Aggregated provider tubes with glass stack echoes, ×N badges, drill-down breadcrumbs, and All models tab', viewport: { width: 368, height: 700 } },
+    'privacy-screen': { about: 'Footer one-click privacy screen icon button appears when available and triggers activation' },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -23,6 +24,7 @@ export default {
     if (ui.case === 'devices') return checkDevices(page, ui);
     if (ui.case === 'usage-lens') return checkUsageLens(page, ui);
     if (ui.case === 'routing') return checkRouting(page, ui);
+    if (ui.case === 'privacy-screen') return checkPrivacyScreen(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -362,4 +364,16 @@ async function checkRouting(page, ui) {
   await page.locator('.quota-scope-tabs button').last().click();
   await page.locator('.all-models').waitFor();
   await ui.capture('routing-all-models');
+}
+
+async function checkPrivacyScreen(page, ui) {
+  const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
+  await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
+  const button = page.getByRole('button', { name: await ui.t('menubar.ui.privacyScreen'), exact: true });
+  await button.waitFor();
+  await ui.capture('footer');
+  await button.click();
+  if (await page.locator('html').getAttribute('data-activated-privacy-screen') !== 'true') {
+    throw new Error('Privacy screen footer button did not trigger activation');
+  }
 }

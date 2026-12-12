@@ -1,9 +1,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { release as osRelease } from 'node:os';
-import { app, BrowserWindow, ipcMain, powerMonitor, powerSaveBlocker, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, Notification, powerMonitor, powerSaveBlocker, screen, shell } from 'electron';
 import type { DesktopPermissionStatus } from '@cindy/device-link';
+import { MAC_ACCESSIBILITY_SETTINGS_URL } from '../computer-permission-guide/request';
 import { createLogger } from '../logger';
+import { showLocalDesktopNotification } from '../localDesktopNotification.js';
+import { confirmInWindow, isMainConfirmationHostReady } from '../mainConfirmation.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop';
 import { onQuit } from '../lifecycle';
@@ -26,12 +29,15 @@ import { holdSystemLockShortcut } from './systemLockShortcut';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
+  AWAY_GUARD_ACTIVATE_CHANNEL,
+  AWAY_GUARD_ACTIVATE_DELAY_MS,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
   isAwayGuardDelaySeconds,
   isAwayGuardSupportedPlatform,
+  type AwayGuardActivateResult,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
   type AwayGuardPreviewResult,
@@ -101,8 +107,129 @@ async function readWindowsDisplayOff(): Promise<number[]> {
 }
 
 let controller: AwayGuardController | null = null;
+let pendingActivation: Promise<AwayGuardActivateResult> | null = null;
+let nativeFailureDialogOpen = false;
 let hostPolicy: { enabled(): boolean; awayAfterMs(): number; needsDisplay(): boolean } | null =
   null;
+
+export function canActivateAwayGuard(): boolean {
+  return supportsAwayGuard() && controller !== null;
+}
+
+export function activateAwayGuardNow(options?: {
+  delayMs?: number;
+}): Promise<AwayGuardActivateResult> {
+  if (pendingActivation) return pendingActivation;
+  const delayMs = options?.delayMs ?? AWAY_GUARD_ACTIVATE_DELAY_MS;
+  const run = (async (): Promise<AwayGuardActivateResult> => {
+    const target = controller;
+    if (!supportsAwayGuard() || !target) {
+      return { ok: false, reason: 'unavailable' };
+    }
+    const permission = await prepareAwayGuardPermission();
+    if (permission === 'missing') {
+      return { ok: false, reason: 'permission' };
+    }
+    if (permission === 'unknown') {
+      return { ok: false, reason: 'checkFailed' };
+    }
+    if (!target.inputShielded && delayMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    }
+    try {
+      await target.activate();
+      return { ok: true };
+    } catch (error) {
+      log.warn('away guard activation failed', error);
+      return { ok: false, reason: awayGuardFailure(error) };
+    }
+  })().finally(() => {
+    if (pendingActivation === run) {
+      pendingActivation = null;
+    }
+  });
+  pendingActivation = run;
+  return run;
+}
+
+function findNativeConfirmationWindow(): BrowserWindow | null {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && isMainConfirmationHostReady(focused)) return focused;
+  return BrowserWindow.getAllWindows().find((win) => isMainConfirmationHostReady(win)) ?? null;
+}
+
+async function presentNativeActivationFailure(
+  reason: Extract<AwayGuardActivateResult, { ok: false }>['reason'],
+): Promise<void> {
+  if (nativeFailureDialogOpen) return;
+  nativeFailureDialogOpen = true;
+  try {
+    const hostWindow = findNativeConfirmationWindow();
+    if (hostWindow) {
+      app.focus({ steal: true });
+      if (reason === 'permission') {
+        const confirmed = await confirmInWindow(hostWindow, {
+          title: t('settings.windowBehavior.awayGuard.permissionMissing'),
+          message: t('settings.windowBehavior.awayGuard.permissionMissing'),
+          detail: t('settings.windowBehavior.awayGuard.permission'),
+          confirmText: t('regionScreenshot.permission.openSettings'),
+          cancelText: t('regionScreenshot.permission.later'),
+          bringToFront: true,
+        });
+        if (confirmed) await shell.openExternal(MAC_ACCESSIBILITY_SETTINGS_URL);
+        return;
+      }
+      const message = t(
+        reason === 'checkFailed'
+          ? 'settings.windowBehavior.awayGuard.checkFailed'
+          : 'settings.windowBehavior.awayGuard.previewUnavailable',
+      );
+      await confirmInWindow(hostWindow, {
+        title: message,
+        message,
+        confirmText: t('commonUi.confirmDialog.confirm'),
+        showCancel: false,
+        bringToFront: true,
+      });
+      return;
+    }
+    if (!Notification.isSupported()) return;
+    const notice =
+      reason === 'permission'
+        ? new Notification({
+            title: t('settings.windowBehavior.awayGuard.permissionMissing'),
+            body: t('settings.windowBehavior.awayGuard.permission'),
+          })
+        : new Notification({
+            title: t(
+              reason === 'checkFailed'
+                ? 'settings.windowBehavior.awayGuard.checkFailed'
+                : 'settings.windowBehavior.awayGuard.previewUnavailable',
+            ),
+            body: t('awayGuard.quickAction.label'),
+          });
+    if (reason === 'permission') {
+      notice.on('click', () => {
+        void shell.openExternal(MAC_ACCESSIBILITY_SETTINGS_URL);
+      });
+    }
+    showLocalDesktopNotification(notice);
+  } catch (error) {
+    log.warn('away guard failure dialog failed', error);
+  } finally {
+    nativeFailureDialogOpen = false;
+  }
+}
+
+export async function activateAwayGuardFromNativeMenu(options?: {
+  delayMs?: number;
+}): Promise<AwayGuardActivateResult> {
+  const result = await activateAwayGuardNow(options);
+  if (!result.ok) {
+    await presentNativeActivationFailure(result.reason);
+  }
+  return result;
+}
 
 export function privacyScreenEnabled(): boolean {
   return privacyScreenAvailable() && hostPolicy?.enabled() === true;
@@ -546,5 +673,9 @@ export function registerAwayGuardIpc(settings: {
       log.warn('away guard preview failed', error);
       return { ok: false, reason: awayGuardFailure(error) };
     }
+  });
+  ipcMain.handle(AWAY_GUARD_ACTIVATE_CHANNEL, async (event): Promise<AwayGuardActivateResult> => {
+    assertTrustedAppRendererEvent(event);
+    return activateAwayGuardNow();
   });
 }

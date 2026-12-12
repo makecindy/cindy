@@ -336,6 +336,7 @@ export function parseHelperMessage(input: unknown): MenubarHelperMessage | null 
     case 'open-app':
     case 'open-provider-settings':
     case 'open-device-management':
+    case 'activate-privacy-screen':
       return { type: value.type };
     case 'error':
       return { type: 'error', message: typeof value.message === 'string' ? value.message.slice(0, 500) : '' };

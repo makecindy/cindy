@@ -1295,7 +1295,11 @@
     },
     "hintWindows": "Prima qualquer tecla para abrir o ecrã de desbloqueio",
     "hintLinux": "Prima qualquer tecla para abrir o ecrã de desbloqueio",
-    "verifyReason": "retirar o ecrã de privacidade"
+    "verifyReason": "retirar o ecrã de privacidade",
+    "quickAction": {
+      "label": "Abrir ecrã de privacidade",
+      "starting": "A preparar o ecrã de privacidade. Solte o rato e o teclado."
+    }
   },
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
@@ -2171,7 +2175,8 @@
       "runningCount_other": "{{n}} em execução",
       "runningCount_many": "{{n}} em execução",
       "listPlans": "Planos",
-      "plansNote": "Estimado localmente com preços públicos de API e variações de quota observadas neste computador."
+      "plansNote": "Estimado localmente com preços públicos de API e variações de quota observadas neste computador.",
+      "privacyScreen": "Abrir ecrã de privacidade"
     },
     "plans": {
       "meta": "{{remaining}} restantes · ~{{tokens}} tokens · {{percent}}%",

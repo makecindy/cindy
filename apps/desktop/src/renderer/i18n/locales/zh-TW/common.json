@@ -1265,7 +1265,11 @@
     },
     "hintWindows": "按任意鍵進入解鎖畫面",
     "hintLinux": "按任意鍵進入解鎖畫面",
-    "verifyReason": "撤下隱私畫面"
+    "verifyReason": "撤下隱私畫面",
+    "quickAction": {
+      "label": "立即開啟隱私畫面",
+      "starting": "正在準備隱私畫面，放開滑鼠和鍵盤後會遮住畫面。"
+    }
   },
   "appBadge": {
     "attentionCount": "需要關注的任務：{{count}}"
@@ -2085,7 +2089,8 @@
       "moreRunning": "+{{n}} 個執行中",
       "runningCount_other": "{{n}} 個執行中",
       "listPlans": "方案體量",
-      "plansNote": "依公開 API 參考價與本機觀測到的配額變化本機估算，實際可用 token 隨模型與快取比例浮動。"
+      "plansNote": "依公開 API 參考價與本機觀測到的配額變化本機估算，實際可用 token 隨模型與快取比例浮動。",
+      "privacyScreen": "立即開啟隱私畫面"
     },
     "plans": {
       "meta": "剩 {{remaining}} · 約 {{tokens}} token · {{percent}}%",

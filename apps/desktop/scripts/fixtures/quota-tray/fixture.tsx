@@ -259,6 +259,7 @@ mountPage({
       });
       view.devices = deviceList.devices;
       view.deviceIcons = deviceList.deviceIcons;
+      if (ctx.case === 'privacy-screen') view.privacyScreenAvailable = true;
       view.activities = Array.from({ length: 8 }, (_, i) => ({
         sessionId: 'preview-' + i, title: 'Review task ' + (i + 1), logoSvg: familyLogo('codex'),
         companion: false, attention: unread, phase: 'needs-interaction', preview: 'Review the latest changes',
@@ -295,6 +296,7 @@ mountPage({
       refresh: () => listener?.(build()), openApp: () => {},
       openSession: id => { document.documentElement.dataset.openedSession = id; }, detailAction: () => {},
       openProviderSettings: () => {}, openDeviceManagement: () => { document.documentElement.dataset.openedDeviceManagement = 'true'; },
+      activatePrivacyScreen: () => { document.documentElement.dataset.activatedPrivacyScreen = 'true'; },
       resize: height => { document.documentElement.dataset.quotaNaturalHeight = String(height); },
       updateSettings: patch => { settings = { ...settings, ...patch }; listener?.(build()); },
     };

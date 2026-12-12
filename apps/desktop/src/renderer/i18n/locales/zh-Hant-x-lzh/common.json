@@ -1265,7 +1265,11 @@
     },
     "hintWindows": "按任一鍵，乃可解鎖",
     "hintLinux": "按任一鍵，乃可解鎖",
-    "verifyReason": "撤隱私畫面"
+    "verifyReason": "撤隱私畫面",
+    "quickAction": {
+      "label": "即啟隱私畫面",
+      "starting": "正在備隱私畫面，放開鼠鍵後即遮畫面。"
+    }
   },
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
@@ -2085,7 +2089,8 @@
       "moreRunning": "+{{n}} 件方行",
       "runningCount_other": "{{n}} 件方行",
       "listPlans": "方案體量",
-      "plansNote": "依公開 API 參價與本機所觀限額之變於本地推算，實得 token 數隨模型與快取比例而異。"
+      "plansNote": "依公開 API 參價與本機所觀限額之變於本地推算，實得 token 數隨模型與快取比例而異。",
+      "privacyScreen": "即啟隱私畫面"
     },
     "plans": {
       "meta": "餘 {{remaining}} · 約 {{tokens}} token · {{percent}}%",

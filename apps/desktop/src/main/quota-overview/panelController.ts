@@ -1,6 +1,7 @@
 import { app, Notification } from 'electron';
 import { QUOTA_PANEL_DESIGN } from '../../shared/quotaPanelDesign.js';
 import { dismissLocalDesktopNotification, showLocalDesktopNotification } from '../localDesktopNotification.js';
+import { activateAwayGuardFromNativeMenu, canActivateAwayGuard } from '../remote-desktop/awayGuardService.js';
 import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 
 import type {
@@ -170,14 +171,21 @@ export class QuotaPanelController {
   }
 
   refreshControlState(): void {
-    if (!this.started || !this.lastView || this.lastView.gate) return;
+    if (!this.started || !this.lastView) return;
+    const privacyScreenAvailable = canActivateAwayGuard();
+    if (this.lastView.gate) {
+      if (this.lastView.privacyScreenAvailable === privacyScreenAvailable) return;
+      this.show({ ...this.lastView, privacyScreenAvailable });
+      return;
+    }
     const control = this.controlState();
     if (
-      this.lastView.remotelyControlled === control.remotelyControlled
+      this.lastView.privacyScreenAvailable === privacyScreenAvailable
+      && this.lastView.remotelyControlled === control.remotelyControlled
       && JSON.stringify(this.lastView.devices) === JSON.stringify(control.devices)
       && JSON.stringify(this.lastView.deviceIcons) === JSON.stringify(control.deviceIcons)
     ) return;
-    this.show({ ...this.lastView, ...control });
+    this.show({ ...this.lastView, ...control, privacyScreenAvailable });
   }
 
   handle(command: QuotaPanelCommand): void {
@@ -218,6 +226,9 @@ export class QuotaPanelController {
       case 'open-device-management':
         openMainWindowDeviceManagement();
         return;
+      case 'activate-privacy-screen':
+        void activateAwayGuardFromNativeMenu();
+        return;
       case 'settings':
         this.updateSettings(command.patch);
         return;
@@ -225,7 +236,11 @@ export class QuotaPanelController {
   }
 
   private show(view: MenubarView): void {
-    this.lastView = { ...view, presentation: QUOTA_PANEL_DESIGN };
+    this.lastView = {
+      ...view,
+      privacyScreenAvailable: canActivateAwayGuard(),
+      presentation: QUOTA_PANEL_DESIGN,
+    };
     this.presenter.publish(this.lastView);
   }
 

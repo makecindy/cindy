@@ -1265,7 +1265,11 @@
     },
     "hintWindows": "아무 키나 누르면 잠금 해제 화면이 열립니다",
     "hintLinux": "아무 키나 누르면 잠금 해제 화면이 열립니다",
-    "verifyReason": "프라이버시 화면 내리기"
+    "verifyReason": "프라이버시 화면 내리기",
+    "quickAction": {
+      "label": "프라이버시 화면 열기",
+      "starting": "프라이버시 화면을 준비하고 있습니다. 마우스와 키보드에서 손을 떼세요."
+    }
   },
   "appBadge": {
     "attentionCount": "확인이 필요한 작업: {{count}}"
@@ -2085,7 +2089,8 @@
       "moreRunning": "+{{n}}개 실행 중",
       "runningCount_other": "{{n}}개 실행 중",
       "listPlans": "플랜",
-      "plansNote": "공개 API 참고가와 이 컴퓨터에서 관측한 할당량 변화를 바탕으로 로컬에서 추정했습니다."
+      "plansNote": "공개 API 참고가와 이 컴퓨터에서 관측한 할당량 변화를 바탕으로 로컬에서 추정했습니다.",
+      "privacyScreen": "프라이버시 화면 열기"
     },
     "plans": {
       "meta": "{{remaining}} 남음 · 약 {{tokens}} 토큰 · {{percent}}%",

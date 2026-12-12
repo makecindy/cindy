@@ -1277,7 +1277,11 @@
     },
     "hintWindows": "Press any key to show the unlock screen",
     "hintLinux": "Press any key to show the unlock screen",
-    "verifyReason": "remove the privacy screen"
+    "verifyReason": "remove the privacy screen",
+    "quickAction": {
+      "label": "Open privacy screen",
+      "starting": "Preparing the privacy screen. Let go of the mouse and keyboard."
+    }
   },
   "appBadge": {
     "attentionCount": "Sessions needing attention: {{count}}"
@@ -2123,7 +2127,8 @@
       "runningCount_one": "{{n}} running",
       "runningCount_other": "{{n}} running",
       "listPlans": "Plans",
-      "plansNote": "Estimated locally from public API reference prices and observed quota changes on this computer."
+      "plansNote": "Estimated locally from public API reference prices and observed quota changes on this computer.",
+      "privacyScreen": "Open privacy screen"
     },
     "plans": {
       "meta": "{{remaining}} left · ~{{tokens}} tokens · {{percent}}%",

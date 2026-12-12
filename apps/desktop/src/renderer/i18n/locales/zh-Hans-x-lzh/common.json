@@ -1265,7 +1265,11 @@
     },
     "hintWindows": "按任一键，乃可解锁",
     "hintLinux": "按任一键，乃可解锁",
-    "verifyReason": "撤隐私画面"
+    "verifyReason": "撤隐私画面",
+    "quickAction": {
+      "label": "即启隐私画面",
+      "starting": "正在备隐私画面，放开鼠键后即遮屏幕。"
+    }
   },
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
@@ -2085,7 +2089,8 @@
       "moreRunning": "+{{n}} 件方行",
       "runningCount_other": "{{n}} 件方行",
       "listPlans": "方案体量",
-      "plansNote": "依公开 API 参价与本机所观限额之变于本地推算，实得 token 数随模型与缓存比例而异。"
+      "plansNote": "依公开 API 参价与本机所观限额之变于本地推算，实得 token 数随模型与缓存比例而异。",
+      "privacyScreen": "即启隐私画面"
     },
     "plans": {
       "meta": "余 {{remaining}} · 约 {{tokens}} token · {{percent}}%",

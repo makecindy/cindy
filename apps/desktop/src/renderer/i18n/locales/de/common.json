@@ -1277,7 +1277,11 @@
     },
     "hintWindows": "Drücke eine beliebige Taste, um den Entsperrbildschirm zu öffnen",
     "hintLinux": "Drücke eine beliebige Taste, um den Entsperrbildschirm zu öffnen",
-    "verifyReason": "den Sichtschutz entfernen"
+    "verifyReason": "den Sichtschutz entfernen",
+    "quickAction": {
+      "label": "Sichtschutz öffnen",
+      "starting": "Der Sichtschutz wird vorbereitet. Lass Maus und Tastatur los."
+    }
   },
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
@@ -2123,7 +2127,8 @@
       "runningCount_one": "{{n}} läuft",
       "runningCount_other": "{{n}} laufen",
       "listPlans": "Tarife",
-      "plansNote": "Lokal geschätzt anhand öffentlicher API-Referenzpreise und beobachteter Kontingent-Änderungen auf diesem Computer."
+      "plansNote": "Lokal geschätzt anhand öffentlicher API-Referenzpreise und beobachteter Kontingent-Änderungen auf diesem Computer.",
+      "privacyScreen": "Sichtschutz öffnen"
     },
     "plans": {
       "meta": "{{remaining}} übrig · ~{{tokens}} Token · {{percent}}%",

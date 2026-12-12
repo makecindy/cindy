@@ -1265,7 +1265,11 @@
     },
     "hintWindows": "按任意键进入解锁界面",
     "hintLinux": "按任意键进入解锁界面",
-    "verifyReason": "撤下隐私屏"
+    "verifyReason": "撤下隐私屏",
+    "quickAction": {
+      "label": "立即打开隐私屏",
+      "starting": "正在准备隐私屏，松开鼠标和键盘后会遮住屏幕。"
+    }
   },
   "appBadge": {
     "attentionCount": "需要关注的任务：{{count}}"
@@ -2085,7 +2089,8 @@
       "moreRunning": "+{{n}} 个运行中",
       "runningCount_other": "{{n}} 个运行中",
       "listPlans": "套餐体量",
-      "plansNote": "按公开 API 参考价与本机观测到的配额变化本地估算，实际可用 token 随模型与缓存比例浮动。"
+      "plansNote": "按公开 API 参考价与本机观测到的配额变化本地估算，实际可用 token 随模型与缓存比例浮动。",
+      "privacyScreen": "立即打开隐私屏"
     },
     "plans": {
       "meta": "剩 {{remaining}} · 约 {{tokens}} token · {{percent}}%",

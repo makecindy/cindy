@@ -225,6 +225,9 @@ export class WindowsQuotaPanel {
       } else if (action === 'open-provider-settings' || action === 'open-device-management') {
         this.panel.handle({ type: action });
         this.dismiss();
+      } else if (action === 'activate-privacy-screen') {
+        this.controller.hideWithOwner();
+        this.panel.handle({ type: 'activate-privacy-screen' });
       } else if (action === 'open-session' && typeof id === 'string') {
         const view = this.panel.view;
         if (!view || view.gate || !(view.activities?.some(row => row.sessionId === id) ||

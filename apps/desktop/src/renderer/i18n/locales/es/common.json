@@ -1295,7 +1295,11 @@
     },
     "hintWindows": "Pulsa cualquier tecla para ver la pantalla de desbloqueo",
     "hintLinux": "Pulsa cualquier tecla para ver la pantalla de desbloqueo",
-    "verifyReason": "quitar la pantalla de privacidad"
+    "verifyReason": "quitar la pantalla de privacidad",
+    "quickAction": {
+      "label": "Abrir pantalla de privacidad",
+      "starting": "Preparando la pantalla de privacidad. Suelta el ratón y el teclado."
+    }
   },
   "appBadge": {
     "attentionCount": "Tareas que requieren atención: {{count}}"
@@ -2171,7 +2175,8 @@
       "runningCount_other": "{{n}} en ejecución",
       "runningCount_many": "{{n}} en ejecución",
       "listPlans": "Planes",
-      "plansNote": "Estimado localmente con precios API públicos y variaciones de cuota observadas en este equipo."
+      "plansNote": "Estimado localmente con precios API públicos y variaciones de cuota observadas en este equipo.",
+      "privacyScreen": "Abrir pantalla de privacidad"
     },
     "plans": {
       "meta": "Quedan {{remaining}} · ~{{tokens}} tokens · {{percent}}%",
