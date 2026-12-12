@@ -88,6 +88,8 @@ const NOTIFICATIONS_TO_OPT_OUT = [
 ];
 
 const DEFAULT_THREAD_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
+const DEFAULT_MAX_BUFFERED_NOTIFICATIONS_PER_THREAD = 512;
+const DEFAULT_MAX_BUFFERED_THREADS = 128;
 
 const TURN_STATUSES: ReadonlySet<string> = new Set<TurnStatus>(['completed', 'interrupted', 'failed', 'inProgress']);
 
@@ -186,6 +188,8 @@ export interface AppServerHostOptions {
   logger: Logger;
   clientInfo: ClientInfo;
   notificationBufferTtlMs?: number;
+  maxBufferedNotificationsPerThread?: number;
+  maxBufferedThreads?: number;
   threadUnsubscribeTimeoutMs?: number;
   onAuthInvalidated?: (
     reason: string,
@@ -259,6 +263,8 @@ export class AppServerHost {
   private readonly connectionId = randomUUID();
   private readonly logger: Logger;
   private readonly bufferTtlMs: number;
+  private readonly maxBufferedNotificationsPerThread: number;
+  private readonly maxBufferedThreads: number;
   private readonly threadUnsubscribeTimeoutMs: number;
 
   private client: AppServerClient | null = null;
@@ -280,6 +286,7 @@ export class AppServerHost {
   private readonly threadHandlerWaiters = new Map<string, Set<() => void>>();
   private readonly mcpToolAvailability = new Map<string, Promise<boolean>>();
   private readonly buffered = new Map<string, BufferedNotification[]>();
+  private readonly bufferedTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private replayingDescendantLineage = false;
   private readonly lastAccountRateLimits = new Map<string, AccountRateLimitsUpdatedNotification['params']>();
   private lastIdlessAccountRateLimits: AccountRateLimitsUpdatedNotification['params'] | null = null;
@@ -297,6 +304,14 @@ export class AppServerHost {
     }
     this.logger = opts.logger.child('codex-app-server-host');
     this.bufferTtlMs = opts.notificationBufferTtlMs ?? 5_000;
+    this.maxBufferedNotificationsPerThread = Math.max(
+      1,
+      opts.maxBufferedNotificationsPerThread ?? DEFAULT_MAX_BUFFERED_NOTIFICATIONS_PER_THREAD,
+    );
+    this.maxBufferedThreads = Math.max(
+      1,
+      opts.maxBufferedThreads ?? DEFAULT_MAX_BUFFERED_THREADS,
+    );
     this.threadUnsubscribeTimeoutMs =
       opts.threadUnsubscribeTimeoutMs ?? DEFAULT_THREAD_UNSUBSCRIBE_TIMEOUT_MS;
   }
@@ -1103,7 +1118,7 @@ export class AppServerHost {
       this.threadResumeOwners.clear();
       this.lineageRoots.clear();
       this.pendingLineage.clear();
-      this.buffered.clear();
+      this.clearAllBufferedNotifications();
       for (const threadId of this.threadHandlerWaiters.keys()) {
         this.notifyThreadHandlerWaiters(threadId);
       }
@@ -1209,9 +1224,8 @@ export class AppServerHost {
     this.lineageRoots.set(threadId, threadId);
     this.notifyThreadHandlerWaiters(threadId);
 
-    const buf = this.buffered.get(threadId);
+    const buf = this.clearBufferedThread(threadId);
     if (buf) {
-      this.buffered.delete(threadId);
       for (const item of buf) {
         this.dispatchToHandlers(handlers, item.method, item.params);
       }
@@ -1245,7 +1259,7 @@ export class AppServerHost {
           }
           this.subscribers.delete(threadId);
           this.deleteLineageForRoot(threadId);
-          this.buffered.delete(threadId);
+          this.clearBufferedThread(threadId);
           localReleased = true;
         } else if (this.subscribers.has(threadId)) {
           serverReleased = true;
@@ -1405,7 +1419,7 @@ export class AppServerHost {
     const pending = this.pendingLineage.get(childThreadId);
     if (!pending || (parentThreadId && pending.parentThreadId !== parentThreadId)) return;
     this.pendingLineage.delete(childThreadId);
-    this.buffered.delete(childThreadId);
+    this.clearBufferedThread(childThreadId);
     this.notifyThreadHandlerWaiters(childThreadId);
   }
 
@@ -1425,7 +1439,7 @@ export class AppServerHost {
     const established = this.establishDescendantLineage(childThreadId, parentThreadId);
     if (!established) {
       if (pending?.parentThreadId === parentThreadId) {
-        this.buffered.delete(childThreadId);
+        this.clearBufferedThread(childThreadId);
         this.notifyThreadHandlerWaiters(childThreadId);
       }
       return;
@@ -1509,9 +1523,8 @@ export class AppServerHost {
     rootThreadId: string,
     handlers: ThreadEventHandlers,
   ): void {
-    const buffered = this.buffered.get(childThreadId);
+    const buffered = this.clearBufferedThread(childThreadId);
     if (!buffered) return;
-    this.buffered.delete(childThreadId);
     if (!handlers.descendantNotification) return;
     for (const item of buffered) {
       if (item.method === 'thread/started') continue;
@@ -1582,7 +1595,7 @@ export class AppServerHost {
     for (const [threadId, pending] of this.pendingLineage) {
       if (pending.rootThreadId === rootThreadId) {
         this.pendingLineage.delete(threadId);
-        this.buffered.delete(threadId);
+        this.clearBufferedThread(threadId);
         this.notifyThreadHandlerWaiters(threadId);
       }
     }
@@ -1628,22 +1641,79 @@ export class AppServerHost {
     }
   }
 
-  private bufferNotification(threadId: string, method: string, params: unknown): void {
-    const arr = this.buffered.get(threadId) ?? [];
-    arr.push({ method, params, ts: Date.now() });
-    this.buffered.set(threadId, arr);
-    setTimeout(() => {
-      const cur = this.buffered.get(threadId);
-      if (!cur) return;
-      if (this.pendingLineage.has(threadId)) return;
-      const cutoff = Date.now() - this.bufferTtlMs;
-      const remaining = cur.filter((x) => x.ts > cutoff);
-      if (remaining.length === 0) {
-        this.buffered.delete(threadId);
-      } else {
-        this.buffered.set(threadId, remaining);
+  private clearBufferedThread(threadId: string): BufferedNotification[] | undefined {
+    const timer = this.bufferedTimers.get(threadId);
+    if (timer) {
+      clearTimeout(timer);
+      this.bufferedTimers.delete(threadId);
+    }
+    const existing = this.buffered.get(threadId);
+    this.buffered.delete(threadId);
+    return existing;
+  }
+
+  private clearAllBufferedNotifications(): void {
+    for (const timer of this.bufferedTimers.values()) clearTimeout(timer);
+    this.bufferedTimers.clear();
+    this.buffered.clear();
+  }
+
+  private evictOldestBufferedThreadIfNeeded(incomingThreadId: string): void {
+    if (this.buffered.has(incomingThreadId) || this.buffered.size < this.maxBufferedThreads) return;
+    let victim: string | undefined;
+    for (const candidate of this.buffered.keys()) {
+      if (!this.pendingLineage.has(candidate)) {
+        victim = candidate;
+        break;
       }
-    }, this.bufferTtlMs).unref?.();
+      if (victim === undefined) victim = candidate;
+    }
+    if (victim !== undefined) this.clearBufferedThread(victim);
+  }
+
+  private scheduleBufferedExpiry(threadId: string, minDelayMs = 0): void {
+    if (this.bufferedTimers.has(threadId)) return;
+    const items = this.buffered.get(threadId);
+    if (!items || items.length === 0) return;
+    const delay = Math.max(minDelayMs, items[0].ts + this.bufferTtlMs - Date.now());
+    const timer = setTimeout(() => {
+      this.bufferedTimers.delete(threadId);
+      const cur = this.buffered.get(threadId);
+      if (!cur || cur.length === 0) {
+        this.buffered.delete(threadId);
+        return;
+      }
+      if (this.pendingLineage.has(threadId)) {
+        this.scheduleBufferedExpiry(threadId, Math.max(1, this.bufferTtlMs));
+        return;
+      }
+      const cutoff = Date.now() - this.bufferTtlMs;
+      let firstFresh = 0;
+      while (firstFresh < cur.length && cur[firstFresh].ts <= cutoff) firstFresh++;
+      if (firstFresh >= cur.length) {
+        this.buffered.delete(threadId);
+        return;
+      }
+      if (firstFresh > 0) {
+        this.buffered.set(threadId, cur.slice(firstFresh));
+      }
+      this.scheduleBufferedExpiry(threadId, 1);
+    }, delay);
+    timer.unref?.();
+    this.bufferedTimers.set(threadId, timer);
+  }
+
+  private bufferNotification(threadId: string, method: string, params: unknown): void {
+    this.evictOldestBufferedThreadIfNeeded(threadId);
+    const arr = this.buffered.get(threadId) ?? [];
+    if (arr.length >= this.maxBufferedNotificationsPerThread) {
+      const dropIndex = arr.findIndex((item) => item.method !== 'thread/started');
+      arr.splice(dropIndex >= 0 ? dropIndex : 0, 1);
+    }
+    arr.push({ method, params, ts: Date.now() });
+    this.buffered.delete(threadId);
+    this.buffered.set(threadId, arr);
+    this.scheduleBufferedExpiry(threadId);
   }
 
   private handleOversizedNotification(notification: OversizedNotification): boolean {

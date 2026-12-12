@@ -942,15 +942,24 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
   it.each([false, true])('backs off an empty root and wakes a launch (scan in flight: %s)', async (inFlight) => {
-    const realInterval = globalThis.setInterval;
-    let tick: (() => void) | undefined;
-    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
-      if (ms === 500) {
-        tick = callback;
-        return realInterval(() => {}, 2_000_000_000);
+    const realTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let scheduledPoll: { callback: () => void; ms: number; handle: ReturnType<typeof setTimeout> } | undefined;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 500 || ms === 2_000) {
+        const handle = { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+        scheduledPoll = { callback, ms, handle };
+        return handle;
       }
-      return realInterval(callback, ms, ...args);
-    }) as typeof setInterval);
+      return realTimeout(callback, ms, ...args);
+    }) as typeof setTimeout);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: ReturnType<typeof setTimeout>) => {
+      if (scheduledPoll?.handle === handle) {
+        scheduledPoll = undefined;
+        return;
+      }
+      return realClearTimeout(handle);
+    }) as typeof clearTimeout);
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const realScan = subagentRuns.scanPiSubagentRuns;
@@ -966,6 +975,12 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       } finally { if (root.startsWith(agentHome + path.sep)) scansFinished++; }
     });
     const pollCount = () => scan.mock.calls.filter(([root]) => root.startsWith(agentHome + path.sep)).length;
+    const fireScheduledPoll = () => {
+      const next = scheduledPoll;
+      scheduledPoll = undefined;
+      expect(next).toBeDefined();
+      next!.callback();
+    };
     let handle: PiTestSessionHandle | undefined;
     let settleMockRun: (() => void) | undefined;
     try {
@@ -974,16 +989,15 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await flush();
       const initial = pollCount();
       expect(initial).toBeGreaterThan(0);
-      now += 500; tick!();
-      await flush();
-      expect(pollCount()).toBe(initial);
-      now += 2_000; tick!();
+      expect(scheduledPoll?.ms).toBe(2_000);
+      now += 2_000; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(initial));
       await vi.waitFor(() => expect(scansFinished).toBe(2));
       await flush();
+      expect(scheduledPoll?.ms).toBe(2_000);
       if (inFlight) {
         holdScan = true;
-        now += 2_000; tick!();
+        now += 2_000; fireScheduledPoll();
         await vi.waitFor(() => expect(releaseScan).toBeTypeOf('function'));
       }
       const afterIdle = pollCount();
@@ -1010,7 +1024,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         holdScan = false; releaseScan!();
         await vi.waitFor(() => expect(scansFinished).toBe(3));
         await flush();
-        now += 500; tick!();
+        expect(scheduledPoll?.ms).toBe(500);
+        now += 500; fireScheduledPoll();
         await vi.waitFor(() => expect(scansFinished).toBe(4));
         await flush();
       }
@@ -1018,8 +1033,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await vi.waitFor(() => expect(scansFinished).toBe(inFlight ? 4 : 3));
       await flush();
       expect(handle.listBackgroundTasks?.()).toEqual(expect.arrayContaining([expect.objectContaining({ taskId: 'poll-wake' })]));
+      expect(scheduledPoll?.ms).toBe(500);
       const active = pollCount();
-      now += 500; tick!();
+      now += 500; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(active));
     } finally {
       holdScan = false; releaseScan?.();
@@ -1028,7 +1044,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         try { settleMockRun?.(); }
         finally { await handle?.close(); }
       } finally {
-        interval.mockRestore(); scan.mockRestore();
+        timeoutSpy.mockRestore(); clearTimeoutSpy.mockRestore(); scan.mockRestore();
       }
     }
   });

@@ -1035,4 +1035,71 @@ describe('Session turn stall watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('coalesces watchdog timer updates across high-frequency streaming deltas while keeping exact deadline', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const stub = createStubHandle();
+      const session = new Session({
+        id: 'session-stream-coalesce',
+        agentKind: 'claude-code',
+        workDir: '/repo',
+        handle: stub.handle,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+        turnStallMs: STALL_MS,
+      });
+      const seen: AgentEvent[] = [];
+      session.onEvent((ev) => seen.push(ev));
+
+      await session.send('stream tokens');
+      setTimeoutSpy.mockClear();
+
+      for (let i = 0; i < 200; i += 1) {
+        await vi.advanceTimersByTimeAsync(10);
+        stub.pushEvent({ type: 'text', data: { text: 'a', isFinal: false } } as AgentEvent);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(0);
+
+      await vi.advanceTimersByTimeAsync(STALL_MS - 10);
+      expect(seen.some((ev) => ev.type === 'error')).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect(seen.some((ev) => ev.type === 'error')).toBe(true);
+      expect(stub.abort).toHaveBeenCalledTimes(1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards clean streaming events without cloning while still redacting sensitive errors', async () => {
+    const stub = createStubHandle();
+    const session = new Session({
+      id: 'session-cow-redact',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle: stub.handle,
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      turnStallMs: 0,
+    });
+    const received: AgentEvent[] = [];
+    session.onEvent((ev) => received.push(ev));
+
+    await session.send('hello');
+    const cleanText = { type: 'text', data: { text: 'hello world', isFinal: false } } as AgentEvent;
+    stub.pushEvent(cleanText);
+    stub.pushEvent({
+      type: 'error',
+      data: { message: 'Authorization: Bearer sk-ant-api03-1234567890abcdefghij', isTerminal: true },
+    } as AgentEvent);
+
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(received[0]?.data).toBe(cleanText.data);
+    expect((received[1]?.data as { message?: string }).message).not.toContain('sk-ant-api03-1234567890abcdefghij');
+  });
 });

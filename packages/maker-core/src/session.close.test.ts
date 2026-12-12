@@ -1256,4 +1256,75 @@ describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown
       }),
     );
   });
+
+  it('clears turn-stall watchdog and abort-recovery timers on detach and close', async () => {
+    vi.useFakeTimers();
+    try {
+      const queue = createAsyncQueue<AgentEvent>();
+      let running = false;
+      const close = vi.fn(async () => { running = false; queue.end(); });
+      const detach = vi.fn(async () => { running = false; queue.end(); });
+      const handle = {
+        id: 'detach-timers-handle',
+        agentKind: 'claude-code' as const,
+        model: 'm',
+        send: vi.fn(async () => { running = true; }),
+        isTurnRunning: () => running,
+        events: () => queue,
+        abort: vi.fn(async () => {}),
+        close,
+        detach,
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle;
+
+      const session = new Session({
+        id: 'detach-timers-session',
+        agentKind: 'claude-code',
+        workDir: '/repo',
+        handle,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+        turnStallMs: 10_000,
+      });
+
+      await session.send('hello');
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      await session.detach({ reason: 'account-boundary' });
+      expect(vi.getTimerCount()).toBe(0);
+
+      const queue2 = createAsyncQueue<AgentEvent>();
+      let running2 = false;
+      const handle2 = {
+        id: 'close-abort-timer-handle',
+        agentKind: 'claude-code' as const,
+        model: 'm',
+        send: vi.fn(async () => { running2 = true; }),
+        isTurnRunning: () => running2,
+        events: () => queue2,
+        abort: vi.fn(async () => {}),
+        close: vi.fn(async () => { running2 = false; queue2.end(); }),
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle;
+
+      const session2 = new Session({
+        id: 'close-abort-timer-session',
+        agentKind: 'claude-code',
+        workDir: '/repo',
+        handle: handle2,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+        turnStallMs: 10_000,
+      });
+
+      await session2.send('hello');
+      await session2.abort();
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      await session2.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

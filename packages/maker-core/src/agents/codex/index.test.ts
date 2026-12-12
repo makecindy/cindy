@@ -38732,3 +38732,88 @@ describe('live review app-server transport', () => {
     }
   });
 });
+
+describe('CodexAgent idle local app-server reclamation', () => {
+  it('retires idle local control-plane and shared session hosts after TTL and cancels retirement on reuse', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, {
+      idleControlPlaneHostTtlMs: 1_000,
+      idleSessionHostTtlMs: 5_000,
+    });
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+      const controlTransport = createdTransports[0]!;
+      expect(controlTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(900);
+      expect(controlTransport.closed).toBe(false);
+
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(900);
+      expect(controlTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(controlTransport.closed).toBe(true);
+
+      const handleA = await agent.startSession({
+        sessionId: 'idle-shared-a',
+        workingDir: '/tmp',
+        model: 'gpt-5.4',
+      });
+      const sharedTransport = createdTransports[1]!;
+      expect(sharedTransport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      await handleA.close();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      const handleB = await agent.startSession({
+        sessionId: 'idle-shared-b',
+        workingDir: '/tmp',
+        model: 'gpt-5.4',
+      });
+      expect(createdTransports).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sharedTransport.closed).toBe(false);
+
+      await handleB.close();
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(sharedTransport.closed).toBe(true);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears pending idle timers and delivered teammate instruction cache on dispose', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, {
+      idleControlPlaneHostTtlMs: 30_000,
+      idleSessionHostTtlMs: 60_000,
+    });
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      const agentAny = agent as unknown as {
+        idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+        deliveredTeammateInstructions: Map<string, string>;
+      };
+      agentAny.deliveredTeammateInstructions.set('thread-1', 'marker-1');
+      expect(agentAny.idleHostTimers.size).toBe(1);
+
+      await agent.dispose();
+      expect(agentAny.idleHostTimers.size).toBe(0);
+      expect(agentAny.deliveredTeammateInstructions.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

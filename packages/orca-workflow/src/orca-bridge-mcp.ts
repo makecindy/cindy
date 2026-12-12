@@ -26,6 +26,8 @@ import { promptSafeSourceName } from '@cindy/maker-shared/message-source';
 import { orcaQueuePreview } from '@cindy/maker-shared/orca-queue';
 
 const MAX_CAPTURED_TEXT = 64 * 1024;
+const CAPTURED_TEXT_COMPACT_THRESHOLD = MAX_CAPTURED_TEXT * 2;
+const MAX_CAPTURED_SESSIONS = 256;
 
 export type OrcaWorkerStatus = 'idle' | 'running' | 'done' | 'error';
 
@@ -79,27 +81,150 @@ export interface OrcaLeadHistoryPage {
   hasMore: boolean;
 }
 
+class CapturedTextBuffer {
+  private chunks: string[] = [];
+  private head = 0;
+  private totalChars = 0;
+  private materialized: string | null = '';
+
+  append(chunk: string): void {
+    if (chunk.length === 0) return;
+    if (chunk.length >= MAX_CAPTURED_TEXT) {
+      this.set(chunk);
+      return;
+    }
+    this.materialized = null;
+    this.chunks.push(chunk);
+    this.totalChars += chunk.length;
+    if (this.totalChars > CAPTURED_TEXT_COMPACT_THRESHOLD) {
+      this.trimExcess();
+    }
+  }
+
+  set(text: string): void {
+    const capped = text.length > MAX_CAPTURED_TEXT ? text.slice(-MAX_CAPTURED_TEXT) : text;
+    this.chunks = capped.length > 0 ? [capped] : [];
+    this.head = 0;
+    this.totalChars = capped.length;
+    this.materialized = capped;
+  }
+
+  clear(): void {
+    this.chunks.length = 0;
+    this.head = 0;
+    this.totalChars = 0;
+    this.materialized = '';
+  }
+
+  read(): string {
+    if (this.materialized !== null) return this.materialized;
+    if (this.totalChars === 0) {
+      this.materialized = '';
+      return '';
+    }
+    this.trimExcess();
+    const joined = this.head === 0 ? this.chunks.join('') : this.chunks.slice(this.head).join('');
+    const capped = joined.length > MAX_CAPTURED_TEXT ? joined.slice(-MAX_CAPTURED_TEXT) : joined;
+    this.chunks = capped.length > 0 ? [capped] : [];
+    this.head = 0;
+    this.totalChars = capped.length;
+    this.materialized = capped;
+    return capped;
+  }
+
+  private trimExcess(): void {
+    while (
+      this.head < this.chunks.length
+      && this.totalChars - this.chunks[this.head].length >= MAX_CAPTURED_TEXT
+    ) {
+      this.totalChars -= this.chunks[this.head].length;
+      this.chunks[this.head] = '';
+      this.head += 1;
+    }
+    if (this.head >= 64 && this.head * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
+  }
+}
+
 interface CapturedSessionEntry {
   sessionId: string;
   session: Session | null;
   status: OrcaWorkerStatus;
   finalText: string;
+  textBuffer: CapturedTextBuffer;
   lastEventAt: number;
   eventSeq: number;
   terminalEventSeq: number;
   captureDispose?: () => void;
+  statusDispose?: () => void;
   acceptanceOwner?: symbol;
+}
+
+function createCapturedSessionEntry(session: Session): CapturedSessionEntry {
+  const textBuffer = new CapturedTextBuffer();
+  return {
+    sessionId: session.id,
+    session,
+    status: 'idle',
+    textBuffer,
+    get finalText() {
+      return textBuffer.read();
+    },
+    set finalText(value: string) {
+      textBuffer.set(value);
+    },
+    lastEventAt: Date.now(),
+    eventSeq: 0,
+    terminalEventSeq: 0,
+  };
+}
+
+function detachSessionCapture(entry: CapturedSessionEntry): void {
+  const captureDispose = entry.captureDispose;
+  const statusDispose = entry.statusDispose;
+  entry.captureDispose = undefined;
+  entry.statusDispose = undefined;
+  try { captureDispose?.(); } catch { }
+  try { statusDispose?.(); } catch { }
 }
 
 class CapturedSessionRegistry {
   private readonly sessions = new Map<string, CapturedSessionEntry>();
 
   get(sessionId: string): CapturedSessionEntry | null {
-    return this.sessions.get(sessionId) ?? null;
+    const entry = this.sessions.get(sessionId) ?? null;
+    if (entry) {
+      this.sessions.delete(sessionId);
+      this.sessions.set(sessionId, entry);
+    }
+    return entry;
   }
 
   add(entry: CapturedSessionEntry): void {
+    this.sessions.delete(entry.sessionId);
     this.sessions.set(entry.sessionId, entry);
+    while (this.sessions.size > MAX_CAPTURED_SESSIONS) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (oldestKey === undefined || oldestKey === entry.sessionId) break;
+      const evicted = this.sessions.get(oldestKey);
+      this.sessions.delete(oldestKey);
+      if (evicted) {
+        detachSessionCapture(evicted);
+        evicted.session = null;
+        evicted.textBuffer.clear();
+      }
+    }
+  }
+
+  delete(sessionId: string, expectedEntry?: CapturedSessionEntry): void {
+    const current = this.sessions.get(sessionId);
+    if (!current || (expectedEntry && current !== expectedEntry)) return;
+    this.sessions.delete(sessionId);
+    detachSessionCapture(current);
+    current.session = null;
+    current.textBuffer.clear();
   }
 }
 
@@ -614,7 +739,7 @@ function formatOrcaWorkerLabel(workerId: string | undefined, workerRole: string 
 }
 
 function captureSessionOutput(
-  entry: Pick<CapturedSessionEntry, 'finalText' | 'lastEventAt' | 'status'>,
+  entry: Pick<CapturedSessionEntry, 'textBuffer' | 'lastEventAt' | 'status'>,
   ev: AgentEvent,
 ): void {
   entry.lastEventAt = Date.now();
@@ -625,7 +750,7 @@ function captureSessionOutput(
       && isRunning === true
       && entry.status !== 'running'
     ) {
-      entry.finalText = '';
+      entry.textBuffer.clear();
       entry.status = 'running';
     }
     return;
@@ -633,15 +758,17 @@ function captureSessionOutput(
   if (ev.type === 'text') {
     const data = ev.data as { text?: unknown; isFinal?: unknown } | null;
     if (typeof data?.text !== 'string') return;
-    entry.finalText = data.isFinal === true
-      ? data.text
-      : (entry.finalText + data.text).slice(-MAX_CAPTURED_TEXT);
+    if (data.isFinal === true) {
+      entry.textBuffer.set(data.text);
+    } else {
+      entry.textBuffer.append(data.text);
+    }
     return;
   }
   if (ev.type === 'done') {
     const result = (ev.data as { result?: unknown } | null)?.result;
     if (typeof result === 'string' && result.length > 0) {
-      entry.finalText = result;
+      entry.textBuffer.set(result);
     }
     if (isProductTurnDoneEvent(ev) && entry.status !== 'error') entry.status = 'done';
     return;
@@ -651,10 +778,14 @@ function captureSessionOutput(
   }
 }
 
-function attachSessionCapture(entry: CapturedSessionEntry): void {
-  if (!entry.session) return;
+function attachSessionCapture(
+  registry: CapturedSessionRegistry,
+  entry: CapturedSessionEntry,
+): void {
+  const session = entry.session;
+  if (!session) return;
   if (entry.captureDispose) return;
-  entry.captureDispose = entry.session.onEvent((ev) => {
+  entry.captureDispose = session.onEvent((ev) => {
     entry.eventSeq += 1;
     const eventSeq = entry.eventSeq;
     const isTerminalEvent =
@@ -665,6 +796,13 @@ function attachSessionCapture(entry: CapturedSessionEntry): void {
       entry.terminalEventSeq = eventSeq;
     }
   });
+  if (typeof session.onStatusChange === 'function') {
+    entry.statusDispose = session.onStatusChange((status) => {
+      if (status !== 'closed') return;
+      if (entry.session !== session) return;
+      registry.delete(entry.sessionId, entry);
+    });
+  }
 }
 
 
@@ -800,15 +938,11 @@ async function resolveWorkerLink(
 function captureLiveSession(registry: CapturedSessionRegistry, session: Session): CapturedSessionEntry {
   const existing = registry.get(session.id);
   if (existing?.session === session && existing.captureDispose) return existing;
-  existing?.captureDispose?.();
-  const entry: CapturedSessionEntry = existing ?? {
-    sessionId: session.id, session, status: 'idle', finalText: '',
-    lastEventAt: Date.now(), eventSeq: 0, terminalEventSeq: 0,
-  };
+  if (existing) detachSessionCapture(existing);
+  const entry: CapturedSessionEntry = existing ?? createCapturedSessionEntry(session);
   entry.session = session;
-  entry.captureDispose = undefined;
-  attachSessionCapture(entry);
-  if (!existing) registry.add(entry);
+  attachSessionCapture(registry, entry);
+  registry.add(entry);
   return entry;
 }
 
@@ -844,8 +978,7 @@ async function ensureCapturedSession(
   if (existing?.session) {
     const status = existing.session.getStatus();
     if (status !== 'closed' && status !== 'error') return existing;
-    existing.captureDispose?.();
-    existing.captureDispose = undefined;
+    detachSessionCapture(existing);
     existing.session = null;
   }
   const session = await ensureSessionFromMeta(deps, meta, vendorOptions);

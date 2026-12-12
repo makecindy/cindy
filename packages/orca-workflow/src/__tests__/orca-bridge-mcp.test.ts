@@ -2038,6 +2038,149 @@ describe('orca_worker_bridge MCP helpers', () => {
       provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: '   ' }),
     ).rejects.toThrow();
   });
+
+  it('evicts closed Lead sessions on status change and bounds captured deltas, isFinal, and done results to 64 KiB', async () => {
+    const sessions = new Map<string, Session>();
+    let currentLeadId = 'lead-0';
+    const makeTrackableLead = (id: string) => {
+      const eventListeners: Array<(ev: AgentEvent) => void> = [];
+      const statusListeners: Array<(status: string) => void> = [];
+      let status = 'idle';
+      return {
+        id,
+        agentKind: 'claude-code' as const,
+        workDir: '/repo',
+        capabilities: {},
+        onEvent(cb: (ev: AgentEvent) => void) {
+          eventListeners.push(cb);
+          return () => {
+            const idx = eventListeners.indexOf(cb);
+            if (idx >= 0) eventListeners.splice(idx, 1);
+          };
+        },
+        onStatusChange(cb: (next: string) => void) {
+          statusListeners.push(cb);
+          return () => {
+            const idx = statusListeners.indexOf(cb);
+            if (idx >= 0) statusListeners.splice(idx, 1);
+          };
+        },
+        emit(ev: AgentEvent) {
+          for (const cb of [...eventListeners]) cb(ev);
+        },
+        async close() {
+          status = 'closed';
+          for (const cb of [...statusListeners]) cb('closed');
+        },
+        async send(_msg: unknown, opts?: SessionSendOptions) {
+          await opts?.onAccepted?.();
+          return ACCEPTED_SEND;
+        },
+        getStatus() {
+          return status;
+        },
+        isTurnRunning() {
+          return false;
+        },
+        listenerCount() {
+          return eventListeners.length + statusListeners.length;
+        },
+      };
+    };
+
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => ({
+        getSession: (id: string) => sessions.get(id),
+        listSessions: () => [...sessions.values()],
+      }) as unknown as Maker,
+      logger: makeLogger() as never,
+      persistUserMessage: async () => undefined,
+      wireSession: () => undefined,
+      orcaTeamStore: {
+        async getWorkerLink() {
+          return {
+            workerId: 'worker-1',
+            workflowId: 'wf-1',
+            workerSessionId: 'worker-session-1',
+            leadSessionId: currentLeadId,
+            leadSession: {
+              sessionId: currentLeadId,
+              agentKind: 'claude-code',
+              workingDir: '/repo',
+              model: 'claude-opus-4-6',
+            },
+          };
+        },
+        async updateWorkerStatus() {},
+      },
+    });
+    const ctx: McpProviderContext = {
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      sessionId: 'worker-session-1',
+      mcpCallerKind: 'root',
+      mcpCallerAttested: true,
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1', orcaWorkerSessionId: 'worker-session-1' },
+    };
+
+    const closedLeads: Array<ReturnType<typeof makeTrackableLead>> = [];
+    for (let i = 0; i < 20; i += 1) {
+      const lead = makeTrackableLead(`lead-closed-${i}`);
+      currentLeadId = lead.id;
+      sessions.set(lead.id, lead as unknown as Session);
+      await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' });
+      expect(lead.listenerCount()).toBe(2);
+      await lead.close();
+      sessions.delete(lead.id);
+      closedLeads.push(lead);
+    }
+    expect(closedLeads.every((lead) => lead.listenerCount() === 0)).toBe(true);
+
+    const liveLead = makeTrackableLead('lead-live');
+    currentLeadId = liveLead.id;
+    sessions.set(liveLead.id, liveLead as unknown as Session);
+    await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' });
+
+    const chunk = 'x'.repeat(1_000);
+    for (let i = 0; i < 200; i += 1) {
+      liveLead.emit({ type: 'text', data: { text: chunk, isFinal: false }, source: 'claude-code' } as AgentEvent);
+    }
+    liveLead.emit({ type: 'text', data: { text: 'TAIL_MARKER', isFinal: false }, source: 'claude-code' } as AgentEvent);
+
+    const deltaRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(deltaRead.result).toHaveLength(64 * 1024);
+    expect(deltaRead.result.endsWith('TAIL_MARKER')).toBe(true);
+
+    liveLead.emit({
+      type: 'text',
+      data: { text: `${'a'.repeat(100_000)}FINAL_TAIL`, isFinal: true },
+      source: 'claude-code',
+    } as AgentEvent);
+    const finalRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(finalRead.result).toHaveLength(64 * 1024);
+    expect(finalRead.result.endsWith('FINAL_TAIL')).toBe(true);
+
+    liveLead.emit({
+      type: 'done',
+      data: { result: `${'z'.repeat(100_000)}DONE_TAIL` },
+      source: 'claude-code',
+    } as AgentEvent);
+    const doneRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(doneRead.result).toHaveLength(64 * 1024);
+    expect(doneRead.result.endsWith('DONE_TAIL')).toBe(true);
+
+    const acceptance = provider.prepareLeadReportAcceptance('lead-live');
+    expect(acceptance).toBeDefined();
+    acceptance?.accepted();
+    const duringAcceptance = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string; status: string };
+    expect(duringAcceptance.status).toBe('running');
+    expect(duringAcceptance.result).toBe('');
+    acceptance?.rollback();
+    const afterRollback = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string; status: string };
+    expect(afterRollback.status).toBe('done');
+    expect(afterRollback.result).toHaveLength(64 * 1024);
+    expect(afterRollback.result.endsWith('DONE_TAIL')).toBe(true);
+  });
 });
 
 describe('formatAgentMessage', () => {

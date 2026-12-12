@@ -485,4 +485,32 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
       });
     },
   );
+
+  it('clears continuation listeners and reuses a shared empty background-task snapshot on close', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'claude-close-hygiene-'));
+    tempDirs.push(dir);
+    const stream = createControlledStream();
+    sdkMock.query.mockReturnValue(stream);
+
+    const agent = new ClaudeCodeAgent(createDeps());
+    const handle = await agent.startSession({
+      sessionId: 'claude-close-hygiene',
+      workingDir: dir,
+      model: 'claude-opus-4-6',
+    });
+
+    const emptyA = handle.listBackgroundTasks?.();
+    const emptyB = handle.listBackgroundTasks?.();
+    expect(emptyA).toEqual([]);
+    expect(emptyA).toBe(emptyB);
+
+    const listener = vi.fn();
+    handle.onTurnContinuationChange?.(listener);
+
+    await handle.close();
+    stream.end();
+
+    expect(handle.listBackgroundTasks?.()).toBe(emptyA);
+    expect(listener).not.toHaveBeenCalled();
+  });
 });
