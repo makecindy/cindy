@@ -96,7 +96,7 @@ describe('linuxHyprlandTextInsertion', () => {
   it('builds a minimal helper env without PATH or secrets', () => {
     const env = buildHyprlandHelperEnv({
       PATH: '/tmp/evil:/usr/bin',
-      OPENAI_API_KEY: 'sk-secret',
+      OPENAI_API_KEY: 'fake-openai-key-must-not-leak',
       WAYLAND_DISPLAY: 'wayland-1',
       XDG_RUNTIME_DIR: '/run/user/1000',
       XDG_SESSION_TYPE: 'wayland',
