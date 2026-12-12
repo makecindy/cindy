@@ -284,7 +284,10 @@ export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<voi
   const lockName = await findWorktreeGitLockInDir(gitDir.trim());
   if (lockName) throw new WorktreeGitLockError(lockName);
   await assertNoSubmoduleMetadata(gitDir.trim());
-  const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, { maxBuffer: GIT_LISTING_MAX_BUFFER });
+  const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, {
+    maxBuffer: GIT_LISTING_MAX_BUFFER,
+    disableFsMonitor: true,
+  });
   const submodulePaths = new Set<string>();
   for (const entry of entries.split('\0')) {
     if (!entry.startsWith('160000 ')) continue;

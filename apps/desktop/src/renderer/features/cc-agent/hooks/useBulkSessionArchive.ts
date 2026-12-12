@@ -67,7 +67,7 @@ export function useBulkSessionArchive({
     const onlineCandidates = candidates.filter((session) => !canQueueOfflineSessionArchive(session));
     const scheduleWarning = await archiveScheduleWarningMany(t, onlineCandidates);
     const { dirtyCount, gitOperationCount, unverifiedCount } =
-      await summarizeWorktreesForRemoval(onlineCandidates);
+      await summarizeWorktreesForRemoval(onlineCandidates, 'archive');
 
     const skipNotes: string[] = [];
     if (skippedRunning > 0)

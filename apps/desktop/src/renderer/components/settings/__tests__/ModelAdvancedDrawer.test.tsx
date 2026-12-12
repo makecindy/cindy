@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
+import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
@@ -48,6 +51,7 @@ vi.mock('@/hooks/useModelContextLimit', () => ({
   },
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) =>
     owner.generation === mocks.ownerGeneration,
@@ -120,6 +124,7 @@ vi.mock('@/components/ui/slider', () => ({
   },
 }));
 import { ModelAdvancedDrawer } from '../ModelAdvancedDrawer';
+import { buildUnionRows } from '../UnifiedModelList';
 import { setModelVisibility } from '@/state/modelVisibilityPrefs';
 import { setProviderModelEffort, getProviderModelEffort, clearProviderModelEffort } from '@/state/providerModelMemory';
 import { modelPricePresentation } from '@/lib/modelPriceFormat';
@@ -1839,5 +1844,87 @@ describe('Claude 400K default context hint and quick presets', () => {
       screen.queryByRole('button', { name: 'settings.providers.models.advanced.contextLimitClaudeHint' }),
     ).toBeNull();
     expect(document.querySelector('[data-context-limit-presets]')).toBeNull();
+  });
+});
+
+describe('enterprise BYOK engine support', () => {
+  it.each(['mixed', 'plugin-only', 'unbound'] as const)('shows the engine list for %s', async (kind) => {
+    const instanceId = '_ns__acme__droid';
+    const modelId = 'sonnet';
+    const selected: CatalogModel = { id: modelId, name: 'Acme Sonnet', contextWindow: 200_000, efforts: [], defaultEffort: null };
+    const view: ProviderView = {
+      id: 'byok-acme', source: 'organization', name: 'Acme BYOK', connected: true, auth: { method: 'apiKey' },
+      agents: kind === 'plugin-only' ? [] : ['claude-code'],
+      models: kind === 'plugin-only' ? {} : { 'claude-code': [selected] },
+      routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...selected, ...(kind === 'unbound' ? { id: 'different-model', name: 'Other model' } : {}),
+        byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+      byokPluginInstallState: 'installed',
+    };
+    const message = '<a href="https://example.invalid">Sign in</a> ' + 'x'.repeat(200);
+    const engine: PluginEngineView = {
+      ghostId: instanceId, key: instanceId + ':droid', providerId: 'acp-plugin:' + instanceId + ':droid',
+      harnessId: 'droid', name: 'Factory Droid', iconDataUrl: 'data:image/png;base64,ZmFrZQ==',
+      models: [], permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+      hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] }, byokModelRelay: true,
+      boundByokModels: { [view.id]: [modelId] },
+      availability: kind === 'mixed' ? { state: 'available' } : { state: 'unavailable', message },
+    };
+    const previous = window.electronAPI;
+    const listPluginEngines = vi.fn(async () => [engine]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      ...previous,
+      maker: { ...previous?.maker, listPluginEngines, onPluginEnginesChanged: () => () => {} },
+      ghosts: { ...previous?.ghosts, listSync: () => ({ ghosts: [{
+        manifest: { id: 'droid', settingsHtml: 'settings.html' }, namespace: 'acme', namespaceState: 'confirmed',
+      }] }), onChanged: () => () => {} },
+    } });
+    __resetInstalledGhostsStoreForTest();
+    function Location() {
+      const location = useLocation();
+      return <output aria-label="Location">{location.pathname + location.search}</output>;
+    }
+    const row = buildUnionRows(view).find(candidate => candidate.id === modelId)!;
+    expect(row.avail).toEqual(kind === 'plugin-only' ? [] : ['claude-code']);
+    const onDisable = vi.fn();
+    const mounted = render(<MemoryRouter>
+      <ModelAdvancedDrawer provider={view} row={row} open onOpenChange={vi.fn()}
+        onDisable={onDisable} pricePresentationOf={() => null} disabled={false} paymentRequired={false} />
+      <Location />
+    </MemoryRouter>);
+    try {
+      const dialog = await screen.findByRole('dialog', { name: 'Acme Sonnet' });
+      const drawer = within(dialog);
+      if (kind === 'unbound') {
+        expect(drawer.queryByRole('group', { name: 'Factory Droid' })).toBeNull();
+        expect(listPluginEngines).not.toHaveBeenCalled();
+        return;
+      }
+      const plugin = within(drawer.getByRole('group', { name: 'Factory Droid' }));
+      expect(plugin.getByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeTruthy();
+      expect(plugin.queryByRole('switch')).toBeNull();
+      if (kind === 'mixed') {
+        await waitFor(() => expect(drawer.getByRole('group', { name: 'Factory Droid' }).querySelector('img')?.getAttribute('src')).toBe(engine.iconDataUrl));
+        expect(plugin.queryByText('newChat.pluginEngines.unavailable')).toBeNull();
+        expect(drawer.getByRole('switch', { name: 'Acme Sonnet · Claude Code' })).toBeTruthy();
+      } else {
+        expect(drawer.queryAllByRole('switch')).toHaveLength(0);
+        for (const section of ['capability', 'pricing', 'identity']) {
+          expect(drawer.getByRole('heading', { name: `settings.providers.models.advanced.${section}` })).toBeTruthy();
+        }
+        expect(drawer.getByText(modelId)).toBeTruthy();
+        fireEvent.click(drawer.getByRole('button', { name: 'settings.providers.models.disableModel' }));
+        expect(onDisable).toHaveBeenCalledExactlyOnceWith(row);
+        const reason = await plugin.findByText(message.slice(0, 200));
+        expect(reason.querySelector('a')).toBeNull();
+        fireEvent.click(plugin.getByRole('button', { name: 'pluginUi.settings' }));
+        expect(screen.getByLabelText('Location', { selector: 'output' }).textContent).toBe('/plugins?ghost=' + instanceId + '&section=settings&device=local');
+      }
+    } finally {
+      mounted.unmount();
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+      __resetInstalledGhostsStoreForTest();
+    }
   });
 });

@@ -5029,6 +5029,22 @@ describe('codex proxy host', () => {
   it('routes Guardian reviewer models per parent session without crossing providers', async () => {
     const host = await freshCodexProxyHost();
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    setCustomProviders([
+      buildUserProvider({
+        id: 'independent-chatgpt-account',
+        name: 'Independent ChatGPT account',
+        auth: { method: 'oauth', native: 'codex' },
+        runtimes: {
+          codex: {
+            baseUrl: 'https://api.openai.com/v1',
+            wireProtocol: 'openai-responses',
+            models: [{ id: 'gpt-5.5', name: 'GPT-5.5' }],
+          },
+        },
+      }),
+    ]);
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
       dispose: vi.fn(async () => undefined),
@@ -5038,8 +5054,14 @@ describe('codex proxy host', () => {
 
     host.registerReviewerRouteContext('session-xd-review', 'thread-xd-parent', 'deepseek/deepseek-v4');
     host.registerReviewerRouteContext('session-openai-review', 'thread-openai-parent', 'gpt-5.5');
+    host.registerReviewerRouteContext(
+      'session-independent-openai-review',
+      'thread-independent-openai-parent',
+      'gpt-5.5',
+    );
     setSessionProvider('session-xd-review', 'xd');
     setSessionProvider('session-openai-review', 'openai');
+    setSessionProvider('session-independent-openai-review', 'independent-chatgpt-account');
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
     const reviewerTransform = transforms[3];
@@ -5060,6 +5082,11 @@ describe('codex proxy host', () => {
       method: 'POST',
       url: '/responses',
       headers: guardianHeaders('thread-openai-parent'),
+    })).toBeNull();
+    expect(reviewerTransform(body, {
+      method: 'POST',
+      url: '/responses',
+      headers: guardianHeaders('thread-independent-openai-parent'),
     })).toBeNull();
     expect(reviewerTransform(body, {
       method: 'POST',
@@ -5091,6 +5118,8 @@ describe('codex proxy host', () => {
 
     clearSessionProvider('session-xd-review');
     clearSessionProvider('session-openai-review');
+    clearSessionProvider('session-independent-openai-review');
+    setCustomProviders([]);
   });
 
   it('keeps Guardian transforms aligned with a control-plane proxy frozen auth mode', async () => {
@@ -11417,6 +11446,53 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
     partial?.onData?.(failure.subarray(0, -2));
     partial.settle();
     expect(observed('turn-2')).toBe(false);
+  } finally {
+    host.unregister('session-a');
+    host.unregister('session-b');
+    await host.disposeCodexProxy();
+  }
+});
+
+it.each([
+  ['nested type', { error: { type: 'budget_exceeded' } }],
+  ['nested code', { error: { code: 'budget_exceeded' } }],
+  ['flat type', { type: 'budget_exceeded', message: 'ExceededBudget' }],
+  ['flat code', { code: 'budget_exceeded' }],
+] as const)('keeps the budget request ID only for an explicit 429 on the matching attempt (%s)', async (_label, budgetBody) => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('session-a', 'thread-a', '');
+  host.registerComposed('session-b', 'thread-b', '');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  let sequence = 0;
+  const start = async (thread: string, id: string, body: Record<string, unknown>) => {
+    const requestHeaders = { 'thread-id': thread, 'x-codex-turn-metadata': JSON.stringify({
+      thread_id: thread, turn_id: 'turn', request_kind: 'turn',
+    }) };
+    const ctx = { method: 'POST', url: '/v1/responses', reqId: ++sequence };
+    await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
+    const sink = proxy.responseObserver({ ...ctx, status: 429, requestHeaders, upstreamBase: 'https://example.test',
+      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id }, requestBody: Buffer.from('{}') });
+    return () => {
+      sink?.onData?.(Buffer.from(JSON.stringify(body)));
+      sink?.onEnd?.();
+      for (const transform of proxy.transformRequest) transform.onRequestSettled?.(ctx.reqId);
+    };
+  };
+  try {
+    const a = await start('thread-a', 'request-a', budgetBody);
+    const b = await start('thread-b', 'request-b', { type: 'rate_limit_exceeded', message: 'budget_exceeded' });
+    b();
+    a();
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBe('request-a');
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetRequestId('session-b', 'thread-b', 'turn')).toBeUndefined();
+    const stale = await start('thread-a', 'stale', budgetBody);
+    const current = await start('thread-a', 'current', { error: { type: 'rate_limit_exceeded' } });
+    current();
+    stale();
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBeUndefined();
   } finally {
     host.unregister('session-a');
     host.unregister('session-b');

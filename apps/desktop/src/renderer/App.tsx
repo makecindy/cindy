@@ -85,6 +85,7 @@ import {
   applyRemoteDraftModelGroupPreference,
   applyRemoteDraftPluginEnginePreference,
   subscribeDraft,
+  setDraftPermissionMode,
   setEffortForModel,
   setFastModeForModel,
   setWorktreePreference,
@@ -99,6 +100,7 @@ import {
 } from '@/state/appDefaultModelMirror';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
+import { listenForSessionModelPreferences } from '@/state/sessionModelPreference';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
 import {
   snapshotForSeed,
@@ -331,6 +333,7 @@ export function App() {
         taskProviderId,
         appDefaultSelection,
         modelGroup,
+        permissionMode,
         deviceId,
         agentDeviceId,
         agentDeviceName,
@@ -344,6 +347,9 @@ export function App() {
         if (!agent) {
           if (active && modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
+          }
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
           }
           return;
         }
@@ -365,6 +371,9 @@ export function App() {
                 effort,
               });
             }
+            if (permissionMode !== undefined) {
+              setDraftPermissionMode(permissionMode);
+            }
           }
           return;
         }
@@ -380,6 +389,9 @@ export function App() {
             fast,
             markModelChoice: active && markModelChoice !== false,
           });
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
+          }
           return;
         }
         const vendor = agentKindToVendor(agent);
@@ -416,6 +428,9 @@ export function App() {
           if (modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
           }
+          if (permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
+          }
         }
         if (effort !== undefined) {
           if (markModelChoice === true || (active && markModelChoice !== false)) {
@@ -434,22 +449,7 @@ export function App() {
         }
       },
     );
-    const offSession = window.electronAPI.onMakerSessionPrefApply(
-      ({ sessionId, agent, providerId, model, effort, fast }) => {
-        if (effort !== undefined) {
-          setProviderModelEffort(agent, providerId, model, effort as Effort);
-        }
-        if (fast !== undefined) setProviderModelFast(agent, providerId, model, fast);
-        window.electronAPI.syncSessionModelPref({
-          sessionId,
-          agent,
-          providerId,
-          model,
-          ...(effort !== undefined ? { effort } : {}),
-          ...(fast !== undefined ? { fast } : {}),
-        });
-      },
-    );
+    const offSession = listenForSessionModelPreferences(window.electronAPI);
     const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled }) => {
       setWorktreePreference(worktreeEnabled === true);
     });

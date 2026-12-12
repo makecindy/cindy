@@ -1,10 +1,11 @@
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { assistantKeyRoomId } from './groupAssistantSessionIdsCore.js';
 
 function readPrimary<T>(file: string, schema: z.ZodType<T>): T | null {
   try {
@@ -36,6 +37,26 @@ export function chatServerWorkspaces(endpoint: string, actorId: string, current:
     save(room: string, value: z.infer<typeof record>) {
       check(); mkdirSync(root, { recursive: true, mode: 0o700 });
       atomicWriteFileSync(file(room), JSON.stringify(record.parse(value)));
+    },
+    remove(room: string) {
+      check();
+      const target = file(room);
+      try {
+        rmSync(`${target}.bak`, { force: true });
+        rmSync(target, { force: true });
+      } catch {}
+    },
+    listRooms(): string[] {
+      check();
+      try {
+        return readdirSync(root).flatMap(entry => {
+          if (!entry.endsWith('.json')) return [];
+          const candidate = entry.slice(0, -5);
+          return z.string().uuid().safeParse(candidate).success ? [candidate] : [];
+        });
+      } catch {
+        return [];
+      }
     },
   };
 }
@@ -154,12 +175,23 @@ export function chatServerTaskCards(endpoint: string, actorId: string, current: 
       check(); mkdirSync(path.dirname(pendingFile), { recursive: true, mode: 0o700 });
       atomicWriteFileSync(pendingFile, JSON.stringify(pendingTaskCards.parse(value)));
     },
+    removeRoom(roomId: string) {
+      check();
+      const validId = z.string().uuid().parse(roomId);
+      const cards = this.read();
+      const keptCards = Object.fromEntries(Object.entries(cards).filter(([, entry]) => entry.roomId !== validId));
+      if (Object.keys(keptCards).length !== Object.keys(cards).length) this.save(keptCards);
+      const pending = this.readPendingCards();
+      const keptPending = Object.fromEntries(Object.entries(pending).filter(([, entry]) => entry.reply?.roomId !== validId));
+      if (Object.keys(keptPending).length !== Object.keys(pending).length) this.savePendingCards(keptPending);
+    },
   };
 }
 
 const assistantSession = z.object({
   sessionId: z.string().min(1), resolved: z.boolean().optional(), projectDir: z.string().nullable(),
   deliveredSeq: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
+  previousSessionIds: z.array(z.string().min(1)).optional(),
 });
 export type ChatAssistantSessionRecord = z.infer<typeof assistantSession>;
 export function chatServerAssistantSessions(endpoint: string, actorId: string, current: () => boolean) {
@@ -175,6 +207,20 @@ export function chatServerAssistantSessions(endpoint: string, actorId: string, c
     save(value: Record<string, ChatAssistantSessionRecord>) {
       check(); mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       atomicWriteFileSync(file, JSON.stringify(value));
+    },
+    remove(roomId: string): string[] {
+      check();
+      const validId = z.string().uuid().parse(roomId);
+      const sessions = this.read();
+      const removedIds = new Set<string>();
+      for (const [key, entry] of Object.entries(sessions)) {
+        if (assistantKeyRoomId(key) !== validId) continue;
+        removedIds.add(entry.sessionId);
+        for (const previousId of entry.previousSessionIds ?? []) removedIds.add(previousId);
+        delete sessions[key];
+      }
+      if (removedIds.size) this.save(sessions);
+      return [...removedIds];
     },
   };
 }

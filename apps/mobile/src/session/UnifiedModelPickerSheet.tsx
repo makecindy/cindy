@@ -34,7 +34,9 @@ import { useTranslation } from "react-i18next";
 import type { MobileProviderMarkProps } from "./MobileProviderMark";
 import type { AgentKind } from "@cindy/model-providers/types";
 import { isModelVisible } from "@cindy/model-providers/sections";
-import { listedSourceFolds, resolveStoredModelEntry, sameRunLocationProvider, type ProviderView, type UnifiedModelEntry } from "@cindy/model-providers";
+import type { ProviderView } from "@cindy/model-providers/registry";
+import { listedSourceFolds, sameRunLocationProvider } from "@cindy/model-providers/subscription-identity";
+import { resolveStoredModelEntry, type UnifiedModelEntry } from "@cindy/model-providers/unified-selection";
 import type { MobileAgentCapabilities } from "./agentCapabilities";
 import type { ModelPickerSheetProps } from "./ModelPickerSheet";
 import {
@@ -645,6 +647,12 @@ function UnifiedModelPickerSheetBody(
     };
   }, [p.visible, p.unified.scope, rememberRemote]);
   useEffect(() => {
+    if (!p.visible || !p.capabilities) return;
+    setCaps((current) =>
+      current[p.agentKind] === p.capabilities ? current : { ...current, [p.agentKind]: p.capabilities },
+    );
+  }, [p.visible, p.agentKind, p.capabilities]);
+  useEffect(() => {
     if (!p.visible) return;
     const openGen = opening.current;
     const pendingAgents = p.unified.agents.filter(
@@ -664,7 +672,7 @@ function UnifiedModelPickerSheetBody(
             loadedCapabilityAgentsRef.current.delete(agent);
         });
     }
-  }, [p.visible, p.unified.scope, rememberRemote, agentsKey]);
+  }, [p.visible, p.unified.scope, rememberRemote, agentsKey, p.capabilities]);
   const remoteCatalogs = p.unified.remote?.catalogs ?? NO_REMOTE_CATALOGS;
   const selectedDeviceId = p.unified.remote?.selectedDeviceId ?? null;
   const modelGroupOptions = p.unified.modelGroups;

@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   unread: {} as Record<string, number>,
   groupMessages: new Map<string, unknown[]>(),
   params: {} as { botId?: string; deviceId?: string },
+  pathname: null as string | null,
   refreshBotProfiles: vi.fn(),
   setBotHidden: vi.fn(async () => undefined),
   setBotPinned: vi.fn(async () => undefined),
@@ -86,9 +87,9 @@ vi.mock('@/hooks/useSessionRunningStatus', () => ({
 vi.mock('react-router-dom', async importOriginal => ({
   ...await importOriginal<typeof import('react-router-dom')>(),
   useNavigate: () => mocks.navigate,
-  useLocation: () => ({ pathname: mocks.params.deviceId
+  useLocation: () => ({ pathname: mocks.pathname ?? (mocks.params.deviceId
     ? `/bots/remote/${mocks.params.deviceId}/${mocks.params.botId}`
-    : mocks.params.botId ? `/bots/${mocks.params.botId}` : '/bots', search: '', hash: '' }),
+    : mocks.params.botId ? `/bots/${mocks.params.botId}` : '/bots'), search: '', hash: '' }),
 }));
 vi.mock('../botStore', async importOriginal => {
   const actual = await importOriginal<typeof import('../botStore')>();
@@ -923,17 +924,17 @@ describe('TeammatesSection rows', () => {
     expect(screen.queryByText('ccAgent.sidebar.inbox.inbox 1')).toBeNull();
     expect(screen.getByText(preview)).toBeTruthy();
     const taskButton = { name: (name: string) => name.includes(task.title) };
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
-
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', taskButton)).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
     expect(screen.getByText(preview)).toBeTruthy();
 
     fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', taskButton)).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
@@ -1773,4 +1774,90 @@ it('keeps a collapsed active partner tasks entry reachable when the teammates se
   expect(listCollapsedToggle.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(listCollapsedToggle);
   expect(screen.getByText('Build partner release')).toBeTruthy();
+});
+
+it('resets a target partner glance tab back to overview on click even when switching from another partner', async () => {
+  const glanceModule = await import('@/features/right-sidebar/lib/openBotGlanceTab');
+  const resetSpy = vi.spyOn(glanceModule, 'resetBotGlanceToOverview').mockResolvedValue(undefined);
+  try {
+    mocks.profiles = [
+      bot({ id: 'partner-a', name: 'Partner A' }),
+      bot({ id: 'partner-b', name: 'Partner B' }),
+      { ...bot({ id: 'partner-hidden', name: 'Partner Hidden' }), hiddenAt: 2 },
+    ];
+    mocks.remoteBots = [
+      {
+        id: 'remote-hidden',
+        deviceId: 'studio',
+        deviceName: 'Studio',
+        name: 'Remote Hidden',
+        avatar: '🤖',
+        avatarColor: 'violet',
+        description: '',
+        preview: 'Hi',
+        activityAt: 1,
+        sessionId: 'remote-hidden-chat',
+        online: true,
+      },
+    ];
+    writeHiddenRemoteBotKeys('fixture-owner', ['studio:remote-hidden']);
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+
+    mocks.params = { botId: 'partner-a' };
+    await renderSidebar();
+    fireEvent.click(await screen.findByText('Partner B'));
+    expect(resetSpy).toHaveBeenCalledExactlyOnceWith('partner-b-chat');
+
+    resetSpy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.hidden:{"count":2}' }));
+    fireEvent.click(await screen.findByText('Partner Hidden'));
+    expect(resetSpy).toHaveBeenCalledExactlyOnceWith('partner-hidden-chat');
+
+    resetSpy.mockClear();
+    fireEvent.click(await screen.findByText('Remote Hidden'));
+    expect(resetSpy).toHaveBeenCalledExactlyOnceWith('remote-hidden-chat');
+  } finally {
+    resetSpy.mockRestore();
+  }
+});
+
+it('does not expand a collapsed teammates section or steal scroll when opening a partner task from the lower list', async () => {
+  const runningTask = {
+    id: 'partner-active-open',
+    title: 'Partner project fix',
+    status: 'active',
+    workingDir: '/tmp/app',
+    createdAt: '2026-12-08T00:00:00.000Z',
+    updatedAt: '2026-12-08T01:00:00.000Z',
+    lastActivityAt: '2026-12-08T01:00:00.000Z',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'quiet-bot-chat',
+      botId: 'quiet-bot',
+      botName: 'Quiet Bot',
+    },
+  };
+  (window.electronAPI.localDb as Record<string, unknown>).sessions = {
+    list: vi.fn(async () => [runningTask]),
+  };
+  mocks.running = new Map([['partner-active-open', { isRunning: true }]]);
+  mocks.profiles = [bot({ id: 'quiet-bot', name: 'Quiet Bot' })];
+  writeTeammatesViewMode('fixture-owner', 'icons');
+  writeTeammatesSectionCollapsed('fixture-owner', true);
+
+  const scrollSpy = vi.mocked(HTMLElement.prototype.scrollIntoView);
+  scrollSpy.mockClear();
+
+  mocks.pathname = '/cc-agent/partner-active-open';
+  try {
+    await renderSidebar();
+
+    const toggle = await screen.findByTestId('bot-icons-active-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'bots.list.sectionExpand' }).getAttribute('aria-expanded')).toBe('false');
+    expect(scrollSpy).not.toHaveBeenCalled();
+  } finally {
+    mocks.pathname = null;
+  }
 });

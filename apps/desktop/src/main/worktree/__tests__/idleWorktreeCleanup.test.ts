@@ -1325,4 +1325,360 @@ describe('auto-cleanup policy & background sweep', () => {
     expect(capturedBackups).toEqual([lockedDirtyWt]);
     expect(removedPaths).toEqual([lockedDirtyWt]);
   });
+
+  it('trips consecutive status timeout circuit per scan with fail-closed results and disables fsmonitor on cold probes', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const totalWorktrees = 39;
+    const worktrees = Array.from({ length: totalWorktrees }, (_, index) => {
+      const dir = path.join(managedRoot, `wt-${String(index).padStart(2, '0')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    });
+    const porcelain = [
+      porcelainEntry(repo, 'main'),
+      ...worktrees.map((dir, index) => porcelainEntry(dir, `cindy/wt-${index}`)),
+    ].join('');
+
+    const statusOpts: Array<{ disableFsMonitor?: boolean } | undefined> = [];
+    const statusArgsFirst: string[] = [];
+    let statusCalls = 0;
+
+    const timeoutExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, _cwd, opts) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status') {
+        statusCalls += 1;
+        statusArgsFirst.push(args[0]);
+        statusOpts.push(opts as { disableFsMonitor?: boolean } | undefined);
+        await Promise.resolve();
+        throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out after 5000ms', timedOut: true });
+      }
+      if (args[0] === 'merge-base') return { stdout: '', stderr: '' };
+      if (args[0] === 'log') return { stdout: `${Math.floor(Date.UTC(2026, 10, 1) / 1000)}\n`, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${Math.floor(Date.UTC(2026, 10, 1) / 1000)}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    };
+
+    const candidates = await listWorktreeCleanupCandidates(repo, {
+      primaryRepoResolved: true,
+      gitExec: timeoutExec,
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      isMacOs: false,
+    });
+
+    expect(statusCalls).toBeLessThanOrEqual(4);
+    expect(statusArgsFirst.every((arg) => arg === 'status')).toBe(true);
+    expect(statusOpts.every((opts) => opts?.disableFsMonitor === true)).toBe(true);
+    expect(candidates.items).toHaveLength(totalWorktrees);
+    expect(candidates.items.every((item) => item.category === 'caution' && item.dirtyFiles === 1)).toBe(true);
+
+    statusCalls = 0;
+    const hostCandidates = await listWorktreeCleanupCandidates(repo, {
+      primaryRepoResolved: true,
+      protectUninspectable: true,
+      gitExec: timeoutExec,
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      isMacOs: false,
+    });
+
+    expect(statusCalls).toBeLessThanOrEqual(4);
+    expect(hostCandidates.items).toHaveLength(totalWorktrees);
+    expect(
+      hostCandidates.items.every(
+        (item) => item.category === 'protected' && item.protectedReason === 'check-unavailable',
+      ),
+    ).toBe(true);
+
+    let healthyStatusCalls = 0;
+    const healthyRes = await listWorktreeCleanupCandidates(repo, {
+      primaryRepoResolved: true,
+      gitExec: async (args) => {
+        if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+        if (args[0] === 'status') {
+          healthyStatusCalls += 1;
+          return { stdout: '', stderr: '' };
+        }
+        if (args[0] === 'merge-base') return { stdout: '', stderr: '' };
+        return { stdout: '', stderr: '' };
+      },
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      isMacOs: false,
+    });
+    expect(healthyStatusCalls).toBe(totalWorktrees);
+    expect(healthyRes.items.every((item) => item.category === 'safe')).toBe(true);
+  });
+
+  it('isolates breaker across repos, resets on non-timeout outcomes, skips auto-cleanup log/reflog after tripping, and never short-circuits single-target cleanup checks', async () => {
+    const slowRepo = makeFixtureRepo();
+    const healthyRepo = makeFixtureRepo();
+    const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const oldDate = new Date(nowMs - 20 * 24 * 60 * 60 * 1000);
+    const oldEpoch = Math.floor(oldDate.getTime() / 1000);
+
+    const slowWorktrees = Array.from({ length: 12 }, (_, index) => {
+      const dir = path.join(slowRepo.managedRoot, `slow-${String(index).padStart(2, '0')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.utimesSync(dir, oldDate, oldDate);
+      return dir;
+    });
+    const healthyWorktrees = Array.from({ length: 6 }, (_, index) => {
+      const dir = path.join(healthyRepo.managedRoot, `ok-${index}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.utimesSync(dir, oldDate, oldDate);
+      return dir;
+    });
+
+    const slowPorcelain = [
+      porcelainEntry(slowRepo.repo, 'main'),
+      ...slowWorktrees.map((dir, index) => porcelainEntry(dir, `cindy/slow-${index}`)),
+    ].join('');
+    const healthyPorcelain = [
+      porcelainEntry(healthyRepo.repo, 'main'),
+      ...healthyWorktrees.map((dir, index) => porcelainEntry(dir, `cindy/ok-${index}`)),
+    ].join('');
+
+    let slowStatusCalls = 0;
+    let slowLogCalls = 0;
+    let healthyStatusCalls = 0;
+    const removed: string[] = [];
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+
+    const autoExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && cwd) {
+        return { stdout: `${path.join(cwd, '.git')}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        return { stdout: cwd === slowRepo.repo ? slowPorcelain : healthyPorcelain, stderr: '' };
+      }
+      if (args[0] === 'status' && cwd) {
+        if (cwd.startsWith(slowRepo.managedRoot)) {
+          slowStatusCalls += 1;
+          await Promise.resolve();
+          throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out', timedOut: true });
+        }
+        healthyStatusCalls += 1;
+        if (cwd === healthyWorktrees[0] || cwd === healthyWorktrees[1]) {
+          throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out', timedOut: true });
+        }
+        if (cwd === healthyWorktrees[2]) {
+          throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: 'fatal: corrupt index' });
+        }
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'log' && cwd?.startsWith(slowRepo.managedRoot)) {
+        slowLogCalls += 1;
+        return { stdout: `${oldEpoch}\n`, stderr: '' };
+      }
+      if (args[0] === 'log') return { stdout: `${oldEpoch}\n`, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${oldEpoch}}`, stderr: '' };
+      if (args[0] === 'merge-base') return { stdout: '', stderr: '' };
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removed.push(args[args.length - 1]);
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+
+    const removedCount = await runIdleWorktreeAutoCleanupIfEnabled({
+      gitExec: autoExec,
+      listKnownBaseRepos: async () => [slowRepo.repo, healthyRepo.repo],
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 0, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      withLock: async (_p, fn) => fn(),
+      now: () => nowMs,
+      isMacOs: false,
+    });
+
+    expect(slowStatusCalls).toBe(3);
+    expect(slowLogCalls).toBeLessThanOrEqual(4);
+    expect(healthyStatusCalls).toBe(healthyWorktrees.length + 6);
+    expect(removedCount).toBe(3);
+    expect(removed.every((p) => p.startsWith(healthyRepo.managedRoot))).toBe(true);
+
+    let singleTargetStatusCalls = 0;
+    const singleResult = await cleanupIdleWorktrees(
+      { baseRepo: slowRepo.repo, paths: slowWorktrees.slice(0, 5) },
+      {
+        gitExec: async (args, cwd) => {
+          if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && cwd) {
+            return { stdout: `${path.join(cwd, '.git')}\n`, stderr: '' };
+          }
+          if (args[0] === 'worktree' && args[1] === 'list') {
+            return { stdout: slowPorcelain, stderr: '' };
+          }
+          if (args[0] === 'status') {
+            singleTargetStatusCalls += 1;
+            throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out', timedOut: true });
+          }
+          return { stdout: '', stderr: '' };
+        },
+        readActiveSessionPaths: async () => [],
+        loadLiveSessionKeys: async () => new Set<string>(),
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        hasKeepSentinel: () => false,
+        readDefaultRef: async () => 'refs/heads/main',
+        withLock: async (_p, fn) => fn(),
+        isMacOs: false,
+      },
+    );
+    expect(singleTargetStatusCalls).toBe(5);
+    expect(singleResult.removedCount).toBe(0);
+    expect(singleResult.results.every((item) => item.skippedReason === 'dirty')).toBe(true);
+  });
+
+  function makeStuckFixture(count: number, prefix: string, mtime?: Date) {
+    const fixture = makeFixtureRepo();
+    const worktrees = Array.from({ length: count }, (_, index) => {
+      const dir = path.join(fixture.managedRoot, `${prefix}-${String(index).padStart(2, '0')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      if (mtime) fs.utimesSync(dir, mtime, mtime);
+      return dir;
+    });
+    const porcelain = [
+      porcelainEntry(fixture.repo, 'main'),
+      ...worktrees.map((dir, index) => porcelainEntry(dir, `cindy/${prefix}-${index}`)),
+    ].join('');
+    return { ...fixture, worktrees, porcelain };
+  }
+
+  function countingExec(
+    porcelain: string,
+    respond: (args: readonly string[], cwd: string | undefined) => Promise<{ stdout: string; stderr: string }>,
+  ) {
+    const spawns = new Map<string, number>();
+    const spawnedWorktrees = new Set<string>();
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd, opts) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && cwd) {
+        return { stdout: `${path.join(cwd, '.git')}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      opts?.assertBeforeSpawn?.();
+      spawns.set(args[0], (spawns.get(args[0]) ?? 0) + 1);
+      if (cwd) spawnedWorktrees.add(cwd);
+      await Promise.resolve();
+      return respond(args, cwd);
+    };
+    const total = () => [...spawns.values()].reduce((sum, value) => sum + value, 0);
+    return { exec, spawns, spawnedWorktrees, total };
+  }
+
+  const timedOut = (args: readonly string[]) =>
+    new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out after 5000ms', timedOut: true });
+
+  const listDeps = (exec: NonNullable<IdleCleanupDeps['gitExec']>): IdleCleanupDeps => ({
+    primaryRepoResolved: true,
+    gitExec: exec,
+    readActiveSessionPaths: async () => [],
+    loadLiveSessionKeys: async () => new Set<string>(),
+    listFailedRecyclePaths: async () => [],
+    listKeptRecyclePaths: async () => [],
+    hasKeepSentinel: () => false,
+    estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+    readDefaultRef: async () => 'refs/heads/main',
+    isMacOs: false,
+  });
+
+  it('stops merge and idle git probes for every remaining worktree once the cleanup candidate scan circuit trips', async () => {
+    const stuck = makeStuckFixture(60, 'stuck', new Date(Date.UTC(2026, 9, 1)));
+    const stuckGit = countingExec(stuck.porcelain, async (args) => {
+      throw timedOut(args);
+    });
+
+    const res = await listWorktreeCleanupCandidates(stuck.repo, listDeps(stuckGit.exec));
+
+    expect(stuckGit.spawns.get('status') ?? 0).toBeLessThanOrEqual(4);
+    expect(stuckGit.spawnedWorktrees.size).toBeLessThanOrEqual(4);
+    expect(stuckGit.total()).toBeLessThanOrEqual(3 * 6);
+    expect(res.items).toHaveLength(60);
+    expect(
+      res.items.every(
+        (item) =>
+          item.category === 'caution' &&
+          item.dirtyFiles === 1 &&
+          item.merged === false &&
+          item.unpushedCommits === 1 &&
+          item.idleDays === 0,
+      ),
+    ).toBe(true);
+
+    const healthyEpoch = Math.floor(Date.UTC(2026, 10, 1) / 1000);
+    const healthyGit = countingExec(stuck.porcelain, async (args) => {
+      if (args[0] === 'log') return { stdout: `${healthyEpoch}\n`, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${healthyEpoch}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    const healthy = await listWorktreeCleanupCandidates(stuck.repo, listDeps(healthyGit.exec));
+    expect(Object.fromEntries(healthyGit.spawns)).toEqual({ status: 60, 'ls-files': 60, 'merge-base': 60, log: 60, reflog: 60 });
+    expect(healthy.items.every((item) => item.category === 'safe' && item.merged && item.idleDays > 0)).toBe(true);
+  });
+
+  it('fails the candidate scan closed once merge-base alone times out consecutively while upstream and rev-list probes keep succeeding', async () => {
+    const mergeStuck = makeStuckFixture(30, 'merge');
+    const mergeGit = countingExec(mergeStuck.porcelain, async (args) => {
+      if (args[0] === 'merge-base') throw timedOut(args);
+      if (args[0] === 'rev-parse') return { stdout: 'origin/feature\n', stderr: '' };
+      if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      if (args[0] === 'log' || args[0] === 'reflog') throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: 'fatal' });
+      return { stdout: '', stderr: '' };
+    });
+
+    const listed = await listWorktreeCleanupCandidates(mergeStuck.repo, listDeps(mergeGit.exec));
+
+    expect(mergeGit.spawns.get('merge-base') ?? 0).toBeLessThanOrEqual(4);
+    expect(listed.items).toHaveLength(30);
+    expect(listed.items.filter((item) => item.category === 'safe').length).toBeLessThanOrEqual(4);
+    expect(
+      listed.items
+        .filter((item) => item.category !== 'safe')
+        .every((item) => item.category === 'caution' && item.merged === false && item.unpushedCommits + item.dirtyFiles > 0),
+    ).toBe(true);
+  });
+
+  it('stops auto-cleanup idle probes once git log alone times out consecutively while reflog keeps answering', async () => {
+    const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const oldDate = new Date(nowMs - 20 * 24 * 60 * 60 * 1000);
+    const recentReflog = Math.floor((nowMs - 24 * 60 * 60 * 1000) / 1000);
+    const logStuck = makeStuckFixture(16, 'log', oldDate);
+    const logGit = countingExec(logStuck.porcelain, async (args) => {
+      if (args[0] === 'log') throw timedOut(args);
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${recentReflog}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+
+    const removedCount = await runIdleWorktreeAutoCleanupIfEnabled({
+      ...listDeps(logGit.exec),
+      primaryRepoResolved: undefined,
+      listKnownBaseRepos: async () => [logStuck.repo],
+      withLock: async (_p, fn) => fn(),
+      now: () => nowMs,
+    });
+
+    expect(removedCount).toBe(0);
+    expect(logGit.spawns.get('log') ?? 0).toBeLessThanOrEqual(4);
+    expect(logGit.spawns.get('status') ?? 0).toBe(0);
+  });
 });

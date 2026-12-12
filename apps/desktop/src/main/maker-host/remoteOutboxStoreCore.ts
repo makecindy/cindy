@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { isValidComposerDraftBlobUrl } from '@cindy/device-link';
+import {
+  DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  normalizeDesktopRemoteOutboxId,
+} from '../../shared/desktopRemoteOutboxContract.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export const DESKTOP_REMOTE_OUTBOX_MAX_ENTRIES = 200;
@@ -73,6 +79,7 @@ export interface DesktopRemoteOutboxWorktreeIntent {
   baseRepo?: string;
   sourceBranch?: string;
   name?: string;
+  sparseProfile?: string;
   recoveryKey: string;
   createdPath?: string;
   createdAt?: number;
@@ -135,10 +142,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function readNonEmptyString(value: unknown, maxLen = 256): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > maxLen) return null;
-  return trimmed;
+  return normalizeDesktopRemoteOutboxId(value, maxLen);
 }
 
 function readFiniteNumber(value: unknown): number | null {
@@ -187,7 +191,7 @@ function sanitizeAttachment(raw: unknown): DesktopRemoteOutboxAttachment | null 
 
 function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload | null {
   if (!isRecord(raw)) return null;
-  const clientId = readNonEmptyString(raw.clientId, 128);
+  const clientId = readNonEmptyString(raw.clientId, DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);
   const content = typeof raw.content === 'string' ? raw.content : null;
   const createdAt = readNonEmptyString(raw.createdAt, 64);
   if (!clientId || content === null || !createdAt) return null;
@@ -222,9 +226,9 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
 export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutboxRecord | null {
   if (!isRecord(raw)) return null;
   const kind = raw.kind;
-  const deviceId = readNonEmptyString(raw.deviceId, 160);
-  const sessionId = readNonEmptyString(raw.sessionId, 160);
-  const clientId = readNonEmptyString(raw.clientId, 128);
+  const deviceId = readNonEmptyString(raw.deviceId, DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH);
+  const sessionId = readNonEmptyString(raw.sessionId, DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH);
+  const clientId = readNonEmptyString(raw.clientId, DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);
   const createdAt = readFiniteNumber(raw.createdAt);
   const updatedAt = readFiniteNumber(raw.updatedAt) ?? createdAt;
   const localSeq = readFiniteNumber(raw.localSeq) ?? 0;
@@ -291,6 +295,9 @@ export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutbo
           ...(typeof raw.worktree.name === 'string' && raw.worktree.name.length <= 256
             ? { name: raw.worktree.name }
             : {}),
+          ...(typeof raw.worktree.sparseProfile === 'string' && raw.worktree.sparseProfile.length <= 64
+            ? { sparseProfile: raw.worktree.sparseProfile }
+            : {}),
           ...(typeof raw.worktree.createdPath === 'string'
             ? { createdPath: raw.worktree.createdPath }
             : {}),
@@ -356,6 +363,24 @@ function parseOutbox(raw: unknown): PersistedOutboxFile {
     return record;
   });
   return { version: 1, nextSeq: raw.nextSeq, records };
+}
+
+export function cleanupDraftStagedFile(stagedPath: string | undefined, ownerDirectory: string): void {
+  if (!stagedPath) return;
+  const drafts = path.join(ownerDirectory, 'chat-attachments', 'drafts');
+  if (path.dirname(path.resolve(stagedPath)) !== drafts) return;
+  const physicalOwner = fs.realpathSync(ownerDirectory);
+  if (fs.realpathSync(drafts) !== path.join(physicalOwner, 'chat-attachments', 'drafts')) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(ownerDirectory, 'desktop-remote-outbox.json'), 'utf8'));
+    for (const record of parseOutbox(raw).records) {
+      const input = record.kind === 'message' ? record.queued : record.firstMessage;
+      if (input.attachments?.some(file => file.path && path.resolve(file.path) === path.resolve(stagedPath))) return;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  fs.rmSync(stagedPath, { force: true });
 }
 
 export function outboxMediaUrls(raw: unknown): Set<string> {
@@ -513,8 +538,14 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     clientId: string;
     kind?: 'message' | 'creation';
   }): Promise<boolean> {
-    const sessionId = readNonEmptyString(params?.sessionId, 160);
-    const clientId = readNonEmptyString(params?.clientId, 128);
+    const sessionId = readNonEmptyString(
+      params?.sessionId,
+      DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+    );
+    const clientId = readNonEmptyString(
+      params?.clientId,
+      DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+    );
     if (!sessionId || !clientId) throwIpcError('INVALID_PARAMS', 'sessionId and clientId required');
     const target = currentScope();
     return runSerial(target, async beforePublish => {
@@ -534,7 +565,10 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
   }
 
   async function removeSession(sessionIdRaw: unknown): Promise<number> {
-    const sessionId = readNonEmptyString(sessionIdRaw, 160);
+    const sessionId = readNonEmptyString(
+      sessionIdRaw,
+      DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+    );
     if (!sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     const target = currentScope();
     return runSerial(target, async beforePublish => {

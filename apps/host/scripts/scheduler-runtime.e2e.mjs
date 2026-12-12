@@ -466,6 +466,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     readyWaitMs: 50,
     getManagedWorktreeReadinessForSession: async (_id, dir) =>
       fs.stat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     teammateProjects: {
       readModelChain: async () => [buddyRoute],
       async captureHome(id) {
@@ -1427,7 +1428,7 @@ setInterval(() => {}, 1000);
   let lastUserActionAt = null;
   const archive = createHostQuietRunArchive({
     assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
-    isBusy: () => false, hasPendingInput: () => false, publish() {},
+    isBusy: () => false, hasPendingInput: () => false, hasInflightScheduledRun: () => false, publish() {},
   });
   const readOne = database.queryOne;
   database.queryOne = async (sql, params) => {

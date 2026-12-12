@@ -36,6 +36,7 @@ import {
 } from '@/session/useNewSessionVoiceDictation';
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { buildOutboxItem, createOutboxClientId, outboxItemAttachments, outboxItemRetrying, outboxItemWithUpload, outboxItemWithUploadFailure } from '@/session/sessionOutbox';
 import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreationDraft';
@@ -64,6 +65,7 @@ import {
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
+  useRefreshProjectsWhenPickerOpens,
   useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
@@ -106,12 +108,18 @@ import {
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
+import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
+import {
+  createdSessionRouteParams,
+  releaseCreatedSessionEditorState,
+  replaceCreatedSessionRoute,
+} from '@/session/sessionDrawerNavigation';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
@@ -881,6 +889,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
     pluginEngineDraftEligible,
     pluginPushRefreshActive,
+    connectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (
@@ -929,7 +938,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [pinnedSourceDeviceId, setPinnedSourceDeviceId] = useState<string | null>(null);
   const sourcePinned = !!selectedDeviceId && pinnedSourceDeviceId === selectedDeviceId;
   const { payload: hostModelGroupsPayload, unsupported: hostModelGroupsUnsupported } =
-    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible);
+    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible, connectionEpoch);
   const hostModelGroups = hostModelGroupsPayload?.groups ?? null;
   const activeHostModelGroup = useMemo(
     () => (modelGroupChoice && modelGroupChoice.controlledDeviceId === selectedDeviceId
@@ -1075,6 +1084,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const createProjectPending = useRef(false);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
   const workspacePickerAnchorRef = useRef<ViewInstance>(null);
   const [workspacePickerFrame, setWorkspacePickerFrame] = useState<WorkspacePickerFrame | null>(null);
@@ -2258,7 +2268,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const composerAtQuery = composerTrigger.kind === 'at' ? composerTrigger.query : '';
   const visibleSlashCommands = useMemo(
     () => composerTrigger.kind === 'slash'
-      ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 5)
+      ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 'all')
       : [],
     [composerTrigger, slashCommands, t],
   );
@@ -5038,6 +5048,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setMediaAssetAttachments({});
   }, [selectedDeviceId, newSessionDraftSyncPaused]);
   const syncedComposerDraft = useSyncedComposerDraft({
+    localDeviceId: auth.deviceId ?? undefined,
     deviceId: selectedDeviceId || undefined,
     sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
     invoke,
@@ -5534,6 +5545,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             releaseUploadedSources(latestReady.map((a) => a.id));
             return saved;
           },
+          undefined,
+          (saved) => saved ? (localId) => {
+            const slot = saved.item.slotByLocalId[localId];
+            if (slot === undefined) return null;
+            return {
+              key: outboxUploadAdoptionKey(saved, slot),
+              prefix: outboxUploadAdoptionPrefix(saved),
+            };
+          } : undefined,
         );
         if (!savedRecord || !isCurrentOwner() || !ensureDeviceAlive()) return;
         const optimisticSession = {
@@ -5574,9 +5594,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           deferredWorktree: Boolean(worktreeCreationIntent),
         });
         if (navigation.isFocused()) {
-          router.replace({
-            pathname: '/sessions/[sessionId]',
-            params: { sessionId: fastSessionId, deviceId: deviceAtCreate, deviceName: selectedDeviceName },
+          replaceCreatedSessionRoute(navigation, router, {
+            sessionId: fastSessionId,
+            deviceId: deviceAtCreate,
+            deviceName: selectedDeviceName,
           });
         }
         return;
@@ -5826,9 +5847,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           }
           applyGuard(guardResult);
         }
-        if (useDurableCreation && effectiveDraft.workspaceKind === 'dialogue'
-          && !effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine
-          && !collabDraft && !resolveModelRoute && sendAttachments.length === 0) {
+        if (useDurableCreation) {
           endBackgroundDelivery = beginNewSessionBackgroundDelivery(
             authOwnerAtCreate, deviceIdSnapshot, sessionId, firstMessageClientId, holdBackgroundConnection,
           );
@@ -5933,8 +5952,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           releaseNavigationListener?.();
           releaseNavigationListener = undefined;
           if (index < 0 || index >= state.index) return;
-          navigation.dispatch({ type: 'RESET', target: state.key, payload: { ...state, index: state.index - 1,
-            routes: state.routes.filter(route => route.key !== origin) } });
+          const nextState = releaseCreatedSessionEditorState(state, origin);
+          if (!nextState) return;
+          navigation.dispatch({ type: 'RESET', target: state.key, payload: nextState });
         };
         const resetEditor = () => {
           releaseNavigationListener?.();
@@ -5992,7 +6012,23 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     const reserved = await reserveNewSessionCreation(input);
                     if (!reserved || !active() || !ensureDeviceAlive()) throw new Error(t('session.screen.createFailedDefault'));
                     return reserved;
-                  }, legacyPlan ? finishPickerUpload : undefined);
+                  }, legacyPlan ? finishPickerUpload : undefined, (reserved) => {
+                    if (legacyPlan || !reserved) return undefined;
+                    const saved = getCurrentMobileOutboxRecords().find(
+                      (r) => r.deviceId === reserved.deviceIdSnapshot
+                        && r.item.sessionId === reserved.sessionId
+                        && r.item.clientId === reserved.firstMessageClientId,
+                    );
+                    if (!saved) return undefined;
+                    return (localId) => {
+                      const slot = saved.item.slotByLocalId[localId];
+                      if (slot === undefined) return null;
+                      return {
+                        key: outboxUploadAdoptionKey(saved, slot),
+                        prefix: outboxUploadAdoptionPrefix(saved),
+                      };
+                    };
+                  });
                 } finally {
                   creationLeases.durable?.();
                 }
@@ -6071,10 +6107,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         syncedComposerDraftRef.current?.clearSyncedDraft('sent');
       }
       if (navigation.isFocused()) {
-        const destination = { pathname: '/sessions/[sessionId]' as const,
-          params: { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName } };
-        if (finishingAttachments) router.push(destination);
-        else router.replace(destination);
+        const destinationParams = { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName };
+        if (finishingAttachments) {
+          const pushParams = createdSessionRouteParams(navigation.getState(), destinationParams);
+          router.push({ pathname: '/sessions/[sessionId]' as const, params: pushParams });
+        } else {
+          replaceCreatedSessionRoute(navigation, router, destinationParams);
+        }
       }
     } catch (err) {
       if (!isCurrentOwner()) return;
@@ -6740,19 +6779,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setComposerVoiceHoldArmed(false);
       firstMessageInputRef.current?.blur();
       Keyboard.dismiss();
-      router.replace({
-        pathname: '/sessions/[sessionId]',
-        params: {
-          sessionId: result.sessionId,
-          deviceId: selectedDeviceId,
-          deviceName: selectedDeviceName,
-          ...(goalSetError ? {
-            goalError: goalSetError,
-            goalObjective: input.objective,
-            ...(input.limits ? { goalLimits: JSON.stringify(input.limits) } : {}),
-          } : {}),
-        },
-      });
+      const goalDestinationParams = {
+        sessionId: result.sessionId,
+        deviceId: selectedDeviceId,
+        deviceName: selectedDeviceName,
+        ...(goalSetError ? {
+          goalError: goalSetError,
+          goalObjective: input.objective,
+          ...(input.limits ? { goalLimits: JSON.stringify(input.limits) } : {}),
+        } : {}),
+      };
+      if (navigation.isFocused()) {
+        replaceCreatedSessionRoute(navigation, router, goalDestinationParams);
+      }
       handedOff = true;
     } catch (err) {
       if (!isCurrentOwner()) return;
@@ -6849,6 +6888,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     goalBusy,
     leaveForeignOutboxRecovery,
     maker,
+    navigation,
     openLink,
     patchDraft,
     router,
@@ -6953,7 +6993,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           ) : null}
 
           <View ref={workspacePickerHostRef} collapsable={false} onLayout={measureWorkspacePicker} style={{ flex: 1 }}>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.bottomCluster, composerDock.enabled && { paddingBottom: 0 }]}
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.bottomCluster}
             onScrollBeginDrag={() => setWorkspacePickerOpen(false)}
             keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.selectorStack}>
@@ -7589,6 +7629,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               ) : (
                 <Text style={styles.workspaceEmptyText}>{t('session.new.noProjects')}</Text>
               )}
+              {registeredProjects.incomplete ? (
+                <ProjectListIncompleteNotice
+                  refreshing={registeredProjects.refreshing}
+                  onRetry={registeredProjects.retry}
+                />
+              ) : null}
               <View style={styles.workspaceDivider} />
               <Pressable
                 accessibilityLabel={t('settings.projectInfo.createTitle')}
@@ -7807,6 +7853,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
         workspaces={recentWorkspaces}
+        workspaceListIncomplete={registeredProjects.incomplete}
+        workspaceListRefreshing={registeredProjects.refreshing}
+        onRetryWorkspaceList={registeredProjects.retry}
         workspaceKind={draft.workspaceKind}
         workingDir={draft.workingDir}
         path={browsePath}
