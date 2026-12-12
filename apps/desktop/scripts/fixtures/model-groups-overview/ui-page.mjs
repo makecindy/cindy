@@ -17,6 +17,7 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'remote-credits': { about: 'Read-only credits on same-account remote sources and separately identified accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
     'credits-enabled-narrow': { about: 'An opted-in account on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 560, height: 1080 } },
@@ -44,6 +45,27 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.remoteCredits) {
+      const single = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 A' });
+      const pool = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 B' });
+      await single.locator('[data-model-group-node-credits]').waitFor();
+      assert.equal(await pool.locator('[data-model-group-node-credits]').count(), 0);
+      for (const name of ['remote-single', 'remote-pool-one', 'remote-pool-two']) {
+        await page.locator('[data-model-group-node^="account:"]').filter({ hasText: name + '@example.com' })
+          .locator('[data-model-group-node-credits]').waitFor();
+      }
+      await ui.capture('remote-map');
+      await page.getByRole('button', { name: await ui.t('modelGroups.overview.openRoute', { name: 'OpenAI' }), exact: true }).click();
+      const singleRow = page.locator('[data-source-route-member="1"]');
+      const poolRow = page.locator('[data-source-route-member="2"]');
+      await singleRow.locator('[data-source-credits-balance]').waitFor();
+      assert.equal(await poolRow.locator('[data-source-credits-balance]').count(), 0);
+      assert.equal(await page.getByRole('checkbox', { name: await ui.t('modelGroups.settings.allowCredits') }).count(), 0);
+      const reads = await page.evaluate(() => window.overviewFixture.calls.remoteReads);
+      assert.deepEqual([...new Set(reads)].sort(), ['credits-pool:openai', 'credits-single:openai']);
+      await ui.capture('remote-settings');
+      return;
+    }
     if (ui.data.connectionDetail) {
       const panel = page.getByTestId('openai-account-group');
       const billing = await ui.t('openAiAccountGroup.billingPaused');

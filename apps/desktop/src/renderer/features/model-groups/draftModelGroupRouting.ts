@@ -6,6 +6,7 @@ import {
   type ModelGroupResolveResult,
   type ModelGroupSelection,
 } from '../../../shared/modelGroups';
+import { isExhaustedRemoteOpenAiFallback } from '../../../shared/providerQuotaSource';
 import { resolveModelGroup } from './modelGroupsClient';
 import { resolveDeviceModelGroup } from './remoteModelGroups';
 
@@ -18,9 +19,16 @@ export function modelGroupOwnerDevice(
 
 export function isExcludedDraftFallback(
   providers: readonly ProviderView[],
-  fallback: { providerId?: string | null; model: string; persistedAgentKind: ModelGroupAgentKind },
+  fallback: { providerId?: string | null; model: string; persistedAgentKind: ModelGroupAgentKind; agentDeviceId?: string | null },
   result: ModelGroupResolveResult | null,
 ): boolean {
+  if (fallback.agentDeviceId) {
+    return isExhaustedRemoteOpenAiFallback(result, providers.find(view => view.id === fallback.providerId), {
+      agentDeviceId: fallback.agentDeviceId,
+      agentKind: fallback.persistedAgentKind,
+      model: fallback.model,
+    });
+  }
   if (providers.some(view => view.id === fallback.providerId && view.subscriptionPoolAlias)) return true;
   if (result?.outcome !== 'unavailable') return false;
   if (result.trace.some(entry =>

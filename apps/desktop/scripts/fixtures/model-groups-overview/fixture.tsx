@@ -106,6 +106,30 @@ const REMOTE_POOLS: Record<string, unknown> = {
     account('second', 'ops@example.com', claudeUsage(60, 45), { accountKey: 'login-ops' }),
   ] },
 };
+const REMOTE_CREDITS_DEVICES = [
+  { deviceId: 'credits-single', name: '测试电脑 A' },
+  { deviceId: 'credits-pool', name: '测试电脑 B' },
+];
+const remoteCreditsAccounts = (id: string, balance: string) => account(id, `${id}@example.com`, {
+  codex: { ...codexUsage(15, 100).codex, credits: { hasCredits: true, unlimited: false, balance } },
+}, { status: 'limited' });
+REMOTE_POOLS['credits-single\u0000openai'] = {
+  providerId: 'openai', kind: 'openai', configured: true, strategy: 'expiring',
+  accounts: [remoteCreditsAccounts('remote-single', '33804.31')],
+};
+REMOTE_POOLS['credits-pool\u0000openai'] = {
+  providerId: 'openai', kind: 'openai', configured: true, strategy: 'expiring',
+  accounts: [remoteCreditsAccounts('remote-pool-one', '8700'), remoteCreditsAccounts('remote-pool-two', '1600')],
+};
+const remoteCreditsSources = [{ providerId: 'byok-1' }, ...REMOTE_CREDITS_DEVICES.map(({ deviceId }) =>
+  ({ providerId: 'openai', agentDeviceId: deviceId }))];
+const remoteCreditsConfig: ModelGroupsConfig = {
+  sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: remoteCreditsSources }],
+  routes: [{
+    id: 'src:gpt-6-sol', name: 'GPT-6-Sol', strategy: 'expiring', parent: { id: 'auto:openai', name: 'OpenAI' },
+    candidates: remoteCreditsSources.map(source => ({ agentKind: 'codex', model: 'gpt-6-sol', ...source })),
+  }],
+};
 const week = (remainingPercent: number) => ({ kind: 'week', label: null, remainingPercent, resetsAt: Date.now() + 3 * 86_400_000, windowMinutes: 10_080 });
 const SHARE_QUOTA: Record<string, unknown> = {
   [SHARES[0]!.slice('share:'.length)]: { version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
@@ -256,7 +280,7 @@ function StandaloneConnectionDetail() {
 }
 
 void mountPage({
-  host: (ctx) => (ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
+  host: (ctx) => (ctx.data.remoteCredits ? (saved = remoteCreditsConfig) : ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -329,6 +353,11 @@ void mountPage({
     decisions: async () => (ctx.data.empty === true ? [] : decisions),
     resolve: async ({ selection, cachedQuota }: { selection: ModelGroupSelection; cachedQuota?: boolean }) => {
       if (cachedQuota) calls.resolved.push(selection.id);
+      if (ctx.data.remoteCredits) return { outcome: 'routed', trace: remoteCreditsConfig.routes[0]!.candidates.map(candidate => ({
+        ...candidate, state: candidate.agentDeviceId ? 'skipped' : 'picked', why: candidate.agentDeviceId ? 'limited' : 'only',
+        sourceName: candidate.providerId, modelName: 'GPT-6-Sol',
+        quota: candidate.agentDeviceId ? { usedPercent: 100, resetAtMs: reset, windowMs: 7 * 86_400_000 } : null,
+      })) };
       if (ctx.data.commandQuota) return { outcome: 'routed', trace: commandRoute.routes[0]!.candidates.map(candidate => ({
         ...candidate, state: 'standby', why: 'order', modelName: candidate.providerId === 'kimi-ready' ? 'Kimi' : 'DeepSeek V4.1 Flash',
         sourceName: commandProviders.find(p => p.id === candidate.providerId)!.name,
@@ -347,6 +376,21 @@ void mountPage({
     },
   } }),
   render: (ctx) => {
+    if (ctx.data.remoteCredits) {
+      overviewFixture.local = catalog([local[1]!]);
+      overviewFixture.engines = [];
+      overviewFixture.editDevices = REMOTE_CREDITS_DEVICES;
+      Object.assign(overviewFixture.selectable, { devices: REMOTE_CREDITS_DEVICES.map(device => ({ ...device, online: true })) });
+      for (const { deviceId } of REMOTE_CREDITS_DEVICES) {
+        overviewFixture.remote[deviceId] = catalog([provider('openai', 'OpenAI', 'codex', GPT, {
+          auth: { method: 'oauth', native: 'codex' }, subscriptionAccountPool: 'openai', remoteInvocationEnabled: true,
+          subscriptionAccountKeys: deviceId === 'credits-single' ? ['single'] : ['one', 'two'],
+        })]);
+      }
+      return <ConfirmDialogProvider>
+        <main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main>
+      </ConfirmDialogProvider>;
+    }
     if (ctx.data.sourceStatus) {
       overviewFixture.engines = [];
       overviewFixture.local = ctx.data.exhausted ? catalog([ctx.data.codex ? provider('openai', exhaustedName, 'codex', GPT, { subscriptionAccountPool: 'openai' })
