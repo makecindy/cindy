@@ -80,7 +80,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   }, [entry]);
   const divider = useSessionPaneDivider({
     enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
-    left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: setSidebarWidth,
+    left: paneLayout.detail.x - paneLayout.sidebarGap, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: setSidebarWidth,
   });
   return <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>
