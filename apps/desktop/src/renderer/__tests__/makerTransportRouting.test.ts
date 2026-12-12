@@ -42,6 +42,7 @@ function stubElectron() {
   };
   const localMessages = {
     estimatedSessionValue: vi.fn().mockResolvedValue({ totalValueUsd: 0, entries: [] }),
+    navIndex: vi.fn().mockResolvedValue([]),
   };
   const localSessions = {
     resolveReferences: vi.fn(async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }]),
@@ -665,6 +666,134 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:plugins:get-state', ['collab', undefined]);
     await pluginEnableStateFor(undefined, 'collab', undefined);
     expect(makerSpies.plugins.getState).toHaveBeenCalledWith('collab', undefined);
+  });
+
+  it('navIndexFor:本机走 localDb.messages.navIndex，远程优先隧道新接口，旧被控端按通道拒绝码回退历史分页', async () => {
+    const { localMessages, invoke } = stubElectron();
+    const localEntries = [{ id: 'l1', preview: '本地问题', sender: {}, isOwn: true }];
+    localMessages.navIndex.mockResolvedValue(localEntries);
+    const { navIndexFor } = await import('@/lib/makerTransport');
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+
+    await expect(navIndexFor('local-s')).resolves.toEqual(localEntries);
+    expect(localMessages.navIndex).toHaveBeenCalledWith('local-s');
+    expect(invoke).not.toHaveBeenCalled();
+
+    remoteProjectsStore.setDeviceSessions('dev-new', 'NewMac', [sess('remote-new')]);
+    const remoteEntries = [{ id: 'r1', preview: '远程问题', sender: {}, isOwn: true }];
+    invoke.mockResolvedValueOnce(remoteEntries);
+    await expect(navIndexFor('remote-new')).resolves.toEqual(remoteEntries);
+    expect(invoke).toHaveBeenCalledWith('dev-new', 'local-db:messages:nav-index', ['remote-new']);
+
+    remoteProjectsStore.setDeviceSessions('dev-old', 'OldMac', [sess('remote-old')]);
+    const channelErr = new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not allowed');
+    invoke.mockRejectedValueOnce(channelErr);
+    invoke.mockResolvedValueOnce({
+      items: [
+        {
+          clientId: 'after-clear',
+          role: 'user',
+          content: '清空后提问',
+          agentMeta: null,
+          createdAt: 2000,
+        },
+        {
+          clientId: 'num-prompt',
+          role: 'user',
+          content: '123',
+          agentMeta: null,
+          createdAt: 2600,
+        },
+        {
+          clientId: 'json-prompt',
+          role: 'user',
+          content: '{"foo":"bar"}',
+          agentMeta: null,
+          createdAt: 2700,
+        },
+        {
+          clientId: 'img-only',
+          role: 'user',
+          content: { text: '', images: [{ url: 'xdt-image://1', mimeType: 'image/png' }] },
+          agentMeta: null,
+          createdAt: 2800,
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    });
+    invoke.mockResolvedValueOnce({
+      items: [
+        {
+          clientId: 'after-answer',
+          role: 'assistant',
+          content: '清空后回答',
+          agentMeta: { turnCompleted: true },
+          createdAt: 2500,
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    });
+    const fallbackEntries = await navIndexFor('remote-old', { clearedAtMs: 1500 });
+    expect(fallbackEntries).toEqual([
+      {
+        id: 'after-clear',
+        preview: '清空后提问',
+        sender: { createdAt: new Date(2000).toISOString() },
+        isOwn: true,
+        answerExcerpt: '清空后回答',
+      },
+      {
+        id: 'num-prompt',
+        preview: '123',
+        sender: { createdAt: new Date(2600).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'json-prompt',
+        preview: '{"foo":"bar"}',
+        sender: { createdAt: new Date(2700).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'img-only',
+        preview: '',
+        attachmentsOnly: 1,
+        sender: { createdAt: new Date(2800).toISOString() },
+        isOwn: true,
+      },
+    ]);
+    expect(invoke).toHaveBeenNthCalledWith(3, 'dev-old', 'local-db:history:messages', [
+      expect.objectContaining({
+        sessionId: 'remote-old',
+        fromMs: 1501,
+        roles: ['user'],
+        includeRewound: false,
+        order: 'asc',
+        contentCharLimit: null,
+      }),
+    ]);
+    expect(invoke).toHaveBeenNthCalledWith(4, 'dev-old', 'local-db:history:messages', [
+      expect.objectContaining({
+        sessionId: 'remote-old',
+        fromMs: 1501,
+        roles: ['assistant'],
+        includeRewound: false,
+        order: 'asc',
+        contentCharLimit: 1200,
+      }),
+    ]);
+
+    invoke.mockClear();
+    invoke.mockResolvedValueOnce({ items: [], hasMore: false, nextCursor: null });
+    await navIndexFor('remote-old', { clearedAtMs: 1500 });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith(
+      'dev-old',
+      'local-db:history:messages',
+      [expect.objectContaining({ roles: ['user'], contentCharLimit: null })],
+    );
   });
 });
 

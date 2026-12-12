@@ -17,6 +17,11 @@ import type { Message, Session } from '@/lib/ccAgent.types';
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
 import { extractIpcError } from '@/utils/ipcError';
+import {
+  deriveNavRailEntriesFromDbRows,
+  type NavIndexDbRow,
+  type NavRailEntry,
+} from '../../shared/messageNavIndex';
 import type { TurnChangeSetUpdatedPayload } from '../../shared/turnChangeSet';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest, LocalPluginConnectionRequest } from '../../shared/pluginOauth';
 import {
@@ -591,6 +596,129 @@ export function estimatedSessionValueFor(sessionId: string, options?: { includeB
     sessionId,
     ...(options ? [options] : []),
   ]) as ReturnType<typeof estimatedSessionValueFor>;
+}
+
+const NAV_INDEX_UNSUPPORTED_TTL_MS = 10 * 60 * 1000;
+const navIndexUnsupportedUntil = new Map<string, number>();
+
+const LEGACY_REMOTE_NAV_INDEX_PAGE_SIZE = 200;
+const LEGACY_REMOTE_NAV_INDEX_MAX_PAGES = 12;
+const LEGACY_REMOTE_NAV_INDEX_CONTENT_CHAR_LIMIT = 1200;
+
+interface LegacyHistoryCursor {
+  createdAt: number;
+  id: string;
+  rowid?: number;
+}
+
+interface LegacyHistoryPage {
+  items?: Array<{
+    id?: string;
+    clientId?: string;
+    sessionId?: string;
+    role?: string;
+    content?: unknown;
+    agentMeta?: unknown;
+    createdAt?: number;
+  }>;
+  nextCursor?: LegacyHistoryCursor | null;
+  hasMore?: boolean;
+}
+
+async function readLegacyRemoteHistoryRoleRows(
+  deviceId: string,
+  sessionId: string,
+  clearedAtMs: number | null,
+  role: 'user' | 'assistant',
+  contentCharLimit: number | null,
+): Promise<{ rows: Array<NavIndexDbRow & { seq: number }>; rawCount: number }> {
+  const rows: Array<NavIndexDbRow & { seq: number }> = [];
+  let cursor: LegacyHistoryCursor | null = null;
+  let rawCount = 0;
+  for (let pageIndex = 0; pageIndex < LEGACY_REMOTE_NAV_INDEX_MAX_PAGES; pageIndex++) {
+    const page = (await invokeRemote(deviceId, 'local-db:history:messages', [
+      {
+        sessionId,
+        workdir: null,
+        fromMs: clearedAtMs !== null && Number.isFinite(clearedAtMs) ? clearedAtMs + 1 : null,
+        toMs: null,
+        agentKind: null,
+        roles: [role],
+        includeRewound: false,
+        limit: LEGACY_REMOTE_NAV_INDEX_PAGE_SIZE,
+        cursor,
+        order: 'asc',
+        contentCharLimit,
+      },
+    ])) as LegacyHistoryPage | null;
+    const items = Array.isArray(page?.items) ? page.items : [];
+    for (const item of items) {
+      rawCount += 1;
+      if (typeof item.clientId !== 'string' || !item.clientId) continue;
+      if (item.role !== role) continue;
+      rows.push({
+        clientId: item.clientId,
+        role: item.role,
+        content: JSON.stringify(item.content ?? ''),
+        agentMeta: item.agentMeta == null ? null : JSON.stringify(item.agentMeta),
+        sessionId: typeof item.sessionId === 'string' && item.sessionId ? item.sessionId : sessionId,
+        createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+        seq: rows.length,
+      });
+    }
+    if (!page?.hasMore || !page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  return { rows, rawCount };
+}
+
+async function readLegacyRemoteNavIndex(
+  deviceId: string,
+  sessionId: string,
+  clearedAtMs: number | null,
+): Promise<NavRailEntry[]> {
+  const users = await readLegacyRemoteHistoryRoleRows(deviceId, sessionId, clearedAtMs, 'user', null);
+  if (users.rawCount > 0 && users.rows.length === 0) {
+    throw new Error('LEGACY_REMOTE_HISTORY_MISSING_CLIENT_ID');
+  }
+  if (users.rows.length === 0) return [];
+  const assistants = await readLegacyRemoteHistoryRoleRows(
+    deviceId,
+    sessionId,
+    clearedAtMs,
+    'assistant',
+    LEGACY_REMOTE_NAV_INDEX_CONTENT_CHAR_LIMIT,
+  );
+  const merged = [...users.rows, ...assistants.rows].sort(
+    (a, b) =>
+      a.createdAt - b.createdAt ||
+      (a.role === b.role ? a.seq - b.seq : a.role === 'user' ? -1 : 1),
+  );
+  return deriveNavRailEntriesFromDbRows(merged);
+}
+
+export async function navIndexFor(
+  sessionId: string,
+  options?: { clearedAtMs?: number | null },
+): Promise<NavRailEntry[]> {
+  const deviceId = getStickySessionDeviceId(sessionId);
+  if (!deviceId) return messageService.navIndex(sessionId);
+  const clearedAtMs = options?.clearedAtMs ?? null;
+  const blockedUntil = navIndexUnsupportedUntil.get(deviceId);
+  if (blockedUntil !== undefined && blockedUntil > Date.now()) {
+    return readLegacyRemoteNavIndex(deviceId, sessionId, clearedAtMs);
+  }
+  try {
+    return (await invokeRemote(deviceId, 'local-db:messages:nav-index', [
+      sessionId,
+    ])) as NavRailEntry[];
+  } catch (err) {
+    if (extractIpcError(err)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
+      navIndexUnsupportedUntil.set(deviceId, Date.now() + NAV_INDEX_UNSUPPORTED_TTL_MS);
+      return readLegacyRemoteNavIndex(deviceId, sessionId, clearedAtMs);
+    }
+    throw err;
+  }
 }
 
 export function pluginEnableStateFor(

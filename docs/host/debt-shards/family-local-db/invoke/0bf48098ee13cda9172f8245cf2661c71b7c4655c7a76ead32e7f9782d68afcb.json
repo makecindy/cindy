@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:messages:nav-index",
+  "row": "| `local-db:messages:nav-index` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |",
+  "retiredDebt": false
+}

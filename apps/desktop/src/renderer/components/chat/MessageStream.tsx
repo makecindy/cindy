@@ -365,11 +365,15 @@ import { useTopRightChipSlot } from './TopRightChipStack';
 import { usePrevUserMessageInView } from './usePrevUserMessageInView';
 import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
+import { navIndexFor } from '@/lib/makerTransport';
 import { MessageNavRail } from './MessageNavRail';
 import {
+  mergeNavRailEntries,
   NAV_RAIL_BACKFILL_MAX_ROUNDS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
   shouldBackfillForNavRail,
+  shouldFetchFullNavIndex,
+  type NavRailEntry,
 } from './messageNavRailModel';
 import { createMessageNavigationProjection } from './messageNavigationProjection';
 import { resolveUserDisplayText } from './userMessageDisplayText';
@@ -456,6 +460,7 @@ interface MessageStreamProps {
   historyLoaded: boolean;
   historyReadSource?: HistoryReadSource;
   historyCleared?: boolean;
+  historyClearedAtMs?: number | null;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
   isSessionStreaming?: boolean;
@@ -2932,6 +2937,7 @@ export function MessageStream({
   historyLoaded,
   historyReadSource,
   historyCleared = false,
+  historyClearedAtMs = null,
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming = false,
@@ -6089,15 +6095,102 @@ export function MessageStream({
 
   const prevUserMsgVisible = prevUserMsgId !== null;
 
-  const navRailEntries = useMemo(
+  const navIndexEnabled = navRailEnabled && !simplifiedBotConversation;
+  const loadedNavRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
+  );
+  const loadedNavEntryIds = useMemo(
+    () => new Set(loadedNavRailEntries.map((entry) => entry.id)),
+    [loadedNavRailEntries],
+  );
+  const [indexedNavRailEntries, setIndexedNavRailEntries] = useState<NavRailEntry[] | null>(null);
+  const [navIndexStatus, setNavIndexStatus] = useState<'idle' | 'ready' | 'unavailable'>('idle');
+  const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !sessionId) return;
+    if (typeof makerChatStore.subscribeToMessageRemovals !== 'function') return;
+    return makerChatStore.subscribeToMessageRemovals(sessionId, (removedClientIds) => {
+      const removed = new Set(removedClientIds);
+      if (removed.size > 0) {
+        setIndexedNavRailEntries((prev) =>
+          prev ? prev.filter((entry) => !removed.has(entry.id)) : prev,
+        );
+      }
+      setNavIndexRefreshTick((n) => n + 1);
+    });
+  }, [navIndexEnabled, sessionId]);
+
+  useEffect(() => {
+    if (
+      !shouldFetchFullNavIndex({
+        navRailEnabled,
+        simplifiedBotConversation,
+        sessionId,
+        historyLoaded,
+      })
+    ) {
+      setIndexedNavRailEntries(null);
+      setNavIndexStatus('idle');
+      return;
+    }
+    const activeSessionId = sessionId!;
+    let cancelled = false;
+    setNavIndexStatus('idle');
+    void navIndexFor(activeSessionId, { clearedAtMs: historyClearedAtMs }).then(
+      (rows) => {
+        if (cancelled) return;
+        if (Array.isArray(rows)) {
+          const filteredRows =
+            historyVisibleAfter !== undefined
+              ? rows.filter((entry) => {
+                  const ms = entry.sender.createdAt ? Date.parse(entry.sender.createdAt) : Number.NaN;
+                  return Number.isNaN(ms) || ms >= historyVisibleAfter;
+                })
+              : rows;
+          setIndexedNavRailEntries(filteredRows);
+          setNavIndexStatus('ready');
+        } else {
+          setIndexedNavRailEntries(null);
+          setNavIndexStatus('unavailable');
+        }
+      },
+      () => {
+        if (cancelled) return;
+        setIndexedNavRailEntries(null);
+        setNavIndexStatus('unavailable');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    navRailEnabled,
+    simplifiedBotConversation,
+    sessionId,
+    historyLoaded,
+    historyCleared,
+    historyClearedAtMs,
+    historyVisibleAfter,
+    navIndexRefreshTick,
+  ]);
+
+  const navRailEntries = useMemo(
+    () =>
+      mergeNavRailEntries(
+        indexedNavRailEntries,
+        loadedNavRailEntries,
+        Boolean(hasMoreMessages) || Boolean(historyWindowHasIsland),
+      ),
+    [indexedNavRailEntries, loadedNavRailEntries, hasMoreMessages, historyWindowHasIsland],
   );
 
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
     if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
+    if (navIndexStatus !== 'unavailable') return;
     if (
       !shouldBackfillForNavRail({
         entryCount: navRailEntries.length,
@@ -6126,6 +6219,7 @@ export function MessageStream({
     sessionId,
     navRailEnabled,
     simplifiedBotConversation,
+    navIndexStatus,
     navRailEntries.length,
     hasMoreMessages,
     isLoadingMore,
@@ -6134,7 +6228,11 @@ export function MessageStream({
   ]);
 
   const railJumpSeqRef = useRef(0);
-  const [railJumpRequest, setRailJumpRequest] = useState<{ id: string; seq: number } | null>(null);
+  const [railJumpRequest, setRailJumpRequest] = useState<{
+    id: string;
+    seq: number;
+    loading: boolean;
+  } | null>(null);
   const lastAppliedRailJumpRef = useRef(0);
   const handleNavRailJump = useCallback(
     (clientId: string) => {
@@ -6149,9 +6247,31 @@ export function MessageStream({
         setIsTurnTopAnchored(false);
       }
       railJumpSeqRef.current += 1;
-      setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });
+      const seq = railJumpSeqRef.current;
+      const alreadyLoaded = Boolean(renderItemKeyForClientId(allRenderItemsRef.current, clientId));
+      if (!alreadyLoaded && sessionId) {
+        setRailJumpRequest({ id: clientId, seq, loading: true });
+        void makerChatStore
+          .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
+          .then(
+            () => {
+              if (railJumpSeqRef.current !== seq) return;
+              setRailJumpRequest((prev) =>
+                prev && prev.seq === seq ? { ...prev, loading: false } : prev,
+              );
+            },
+            () => {
+              if (railJumpSeqRef.current !== seq) return;
+              setRailJumpRequest((prev) =>
+                prev && prev.seq === seq ? { ...prev, loading: false } : prev,
+              );
+            },
+          );
+        return;
+      }
+      setRailJumpRequest({ id: clientId, seq, loading: false });
     },
-    [cancelFocusJump],
+    [cancelFocusJump, sessionId],
   );
 
   useLayoutEffect(() => {
@@ -6159,7 +6279,9 @@ export function MessageStream({
     if (lastAppliedRailJumpRef.current === railJumpRequest.seq) return;
     const targetKey = renderItemKeyForClientId(allRenderItems, railJumpRequest.id);
     if (!targetKey) {
-      lastAppliedRailJumpRef.current = railJumpRequest.seq;
+      if (!railJumpRequest.loading) {
+        lastAppliedRailJumpRef.current = railJumpRequest.seq;
+      }
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
@@ -6778,6 +6900,7 @@ export function MessageStream({
             {navRailEnabled && (
               <MessageNavRail
                 entries={navRailEntries}
+                loadedEntryIds={loadedNavEntryIds}
                 scrollRef={scrollRef}
                 contentMaxWidth={getContentWidth?.() || 880}
                 getContentMaxWidth={getContentWidth}

@@ -62,6 +62,10 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:opencode-go')).toBe(true);
   });
 
+  it('allows the read-only session nav-index query for message navigation rail', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:messages:nav-index')).toBe(true);
+  });
+
   it('allows the read-only task context-window bounds query but no generic session write', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:get-context-window-bounds')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:set-context-window-budget')).toBe(true);
