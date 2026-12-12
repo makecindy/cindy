@@ -57,6 +57,7 @@ export interface RemoteResourceDisplay {
   generation?: { phase: string; startedAt: number | null };
   teammateActivity?: { phase: string; hasPendingChoice?: boolean };
   timestamp?: number;
+  previewRole?: 'user' | 'assistant';
   lastReplyAt?: number;
   lastReadAt?: number;
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };

@@ -1,3 +1,4 @@
+import { useMiniRowStatus } from './miniRowStatus';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -526,6 +527,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     hasQueuedInput,
     isSessionAutoContinueWaiting(session),
   );
+  useMiniRowStatus(session.id, session.deviceLinkDeviceId, rightStatusKind);
   const showRightStatus = rightStatusKind !== 'time';
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (
@@ -989,6 +991,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       meta={tooltipMeta}
       rowRef={rowRef}
       data-session-id={session.id}
+      data-session-status={rightStatusKind}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
       data-scroll-key={scrollAnchorKey ?? (navigationOnly ? undefined : `t:${session.id}`)}
       data-sidebar-navigation-row={navigationOnly ? 'true' : undefined}

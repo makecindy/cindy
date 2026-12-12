@@ -951,9 +951,21 @@ test('裸圆角统计覆盖 React style 对象的 camelCase borderRadius', (t) =
   assert.equal(result.bareRadii, 2, 'class and camelCase style both count, comments do not');
 });
 
+test('DS-8: desktop cat todo count uses a readable badge with matching line height', () => {
+  const css = fs.readFileSync(path.join(path.dirname(RENDERER_INDEX_PATH), 'cat-mini.css'), 'utf8');
+  const badge = /(?:^|\n)sup\s*\{([^}]+)\}/.exec(css)?.[1];
+  assert.ok(badge);
+  const declarations = new Map(badge.trim().split(';').map(entry => entry.trim().split(/:\s*/)));
+  assert.equal(declarations.get('font-size'), '10px');
+  assert.equal(declarations.get('min-width'), '16px');
+  assert.equal(declarations.get('height'), '16px');
+  assert.equal(declarations.get('line-height'), declarations.get('height'));
+});
+
 test('renderer 模块图入口双向核对: index.tsx 的参数→入口模块映射必须与 catalog 一致', () => {
   const actualEntries = extractRendererEntries(fs.readFileSync(RENDERER_INDEX_PATH, 'utf8'));
   assert.deepEqual(Object.fromEntries(actualEntries), {
+    catMini: './cat-mini-entry',
     view: './voice-input-overlay-entry',
     cloudLoginWindow: './cloud-login-entry',
     recordingPreview: './recording-preview-entry',

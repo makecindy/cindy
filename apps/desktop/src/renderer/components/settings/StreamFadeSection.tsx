@@ -23,6 +23,7 @@ import {
 } from '@/hooks/useRunningIndicatorPreference';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { cn } from '@/lib/utils';
+import { useDesktopCatSwitch } from '@/features/bots/useDesktopCatSwitch';
 import { RunningIndicator } from '@/features/cc-agent/RunningIndicator';
 import { RunningText, runningTextClass, useIndicatorAccent } from '@/features/cc-agent/RunningStatusText';
 import {
@@ -206,6 +207,7 @@ export function StreamFadeSection() {
   const { preference, setPreference } = useStreamFadePreference();
   const { style, setStyle } = useRunningIndicatorPreference();
   const enabled = preference === 'on';
+  const desktopCat = useDesktopCatSwitch();
   const indicatorSetting = appearanceSettings.runningIndicatorLabel;
 
   return (
@@ -222,6 +224,21 @@ export function StreamFadeSection() {
             />
           }
         />
+        {desktopCat.supported && (
+          <SettingsRow
+            id={appearanceSettings.desktopCat.targetId}
+            title={t('desktopCat.title')}
+            hint={t('desktopCat.hint')}
+            trailing={
+              <Switch
+                data-setting-id={appearanceSettings.desktopCat.id}
+                checked={desktopCat.on}
+                onCheckedChange={desktopCat.toggle}
+                aria-label={t('desktopCat.title')}
+              />
+            }
+          />
+        )}
         <SettingsField
           id={appearanceSettings.runningIndicatorLabel.targetId}
           title={t(indicatorSetting.titleKey)}

@@ -224,6 +224,21 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
   });
 
+  it('refreshes the desktop palette on the existing canvas without a theme service event', () => {
+    const { context, getContext } = mockWebGL();
+    const scene = render(<CindyCatSdfPet still paletteKey="first" />);
+    const canvas = scene.container.querySelector('canvas')!;
+    context.uniform4f.mockClear();
+    canvas.style.setProperty('--companion-black-cat-body', '#00ff00');
+    scene.rerender(<CindyCatSdfPet still paletteKey="second" />);
+    expect(context.uniform4f).toHaveBeenCalledWith('u_body', 0, 1, 0, 1);
+    expect(scene.container.querySelector('canvas')).toBe(canvas);
+    expect(getContext).toHaveBeenCalledTimes(1);
+    context.uniform4f.mockClear();
+    scene.rerender(<CindyCatSdfPet still paletteKey="second" />);
+    expect(context.uniform4f).not.toHaveBeenCalled();
+  });
+
   it('updates all four shader colors when switching themes within the same light mode', () => {
     const { context, getContext } = mockWebGL();
     const previous = themeService.getCurrentTheme() ?? defaultLight;
