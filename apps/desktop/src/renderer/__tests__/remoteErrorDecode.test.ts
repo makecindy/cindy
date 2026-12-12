@@ -7,6 +7,10 @@ import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
+  it('localizes a Claude Code SSH startup failure wrapped by the send path', () => {
+    const raw = 'LAZY_CREATE_FAILED: [SSH_EXEC_FAILED] SSH command channel open failed';
+    expect(decodeRemoteErrorMessage(raw)).toBe('Could not run the command over SSH. Try again in a moment.');
+  });
   it.each(['TIMEOUT', 'LINK_BUSY', 'UNRESPONSIVE'])('retains remote %s through an enqueue rejection without replay', async cause => {
     const code = `REMOTE_AGENT_${cause}`;
     const raw = `LAZY_CREATE_FAILED: [${code}] transport diagnostic`;

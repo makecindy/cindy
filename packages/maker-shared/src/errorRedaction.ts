@@ -657,9 +657,13 @@ const MCP_AUTO_BLOCK_REASONS = new Map<string, string>([
   ['Host-registered delegated task scope is missing or invalid.', 'DELEGATION_MISSING'],
 ]);
 
-export function parseAgentErrorCode(message: string): { code: string; fallback: string } | null {
+
+export function parseAgentErrorCode(
+  message: string,
+  additionalCodes: readonly string[] = [],
+): { code: string; fallback: string } | null {
   const match = /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?\[([A-Z0-9_]+)\]\s*([\s\S]*)$/.exec(message);
-  if (!match || (!/^REMOTE_[A-Z_]+$/.test(match[1]) && !AGENT_CHAT_ERROR_CODES.has(match[1]))) {
+  if (!match || (!/^REMOTE_[A-Z_]+$/.test(match[1]) && !AGENT_CHAT_ERROR_CODES.has(match[1]) && !additionalCodes.includes(match[1]))) {
     return null;
   }
   let code = match[1] === 'REMOTE_AGENT_INVALID'

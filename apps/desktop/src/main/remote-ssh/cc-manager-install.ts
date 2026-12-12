@@ -107,6 +107,17 @@ export function resolveProxyBundlePath(): string | null {
   return null;
 }
 
+function isSshProbeChannelRejected(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('(SSH) Channel open failure:');
+}
+
+function joinInstallAfterRejectedProbe(hostId: string, error: unknown): Promise<void> | undefined {
+  if (!isSshProbeChannelRejected(error)) return;
+  const installing = inFlightCcManagerInstall.get(hostId);
+  if (installing) return installing.promise;
+  throwIpcError('SSH_EXEC_FAILED', 'SSH command channel open failed');
+}
+
 export async function ensureCcManagerInstalledOrInstall(opts: {
   host: RemoteHost;
   installProxyOnDemand?: boolean;
@@ -114,6 +125,8 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
 }): Promise<void> {
   const { host, installProxyOnDemand = false, forceReinstall = false } = opts;
   const hostId = host.id;
+  const installing = inFlightCcManagerInstall.get(hostId);
+  if (!forceReinstall && installing) return installing.promise;
 
   if (!forceReinstall && ccManagerInstalledCache.has(hostId)) {
     try {
@@ -128,6 +141,8 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
       ccManagerInstalledCache.delete(hostId);
       claudeBinaryPathCache.delete(hostId);
     } catch (err) {
+      const install = joinInstallAfterRejectedProbe(hostId, err);
+      if (install) return install;
       log.warn('cc-mgr install: bundle stat failed (will fall through to full install)', {
         hostId,
         error: err instanceof Error ? err.message : String(err),
@@ -155,6 +170,8 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
         });
       }
     } catch (err) {
+      const install = joinInstallAfterRejectedProbe(hostId, err);
+      if (install) return install;
       claudeRuntimeReady = false;
       log.warn('cc-mgr install: Claude Code version probe failed (will attempt install)', {
         hostId,
@@ -205,6 +222,7 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
                 `then echo ALIVE; else echo DEAD; fi'`,
               { timeoutMs: 3_000, label: 'cc-mgr-daemon-alive-check' },
             ).catch((err) => {
+              if (isSshProbeChannelRejected(err)) throw err;
               log.warn('cc-mgr daemon-alive check failed (treating as alive to be safe)', {
                 hostId,
                 error: err instanceof Error ? err.message : String(err),
@@ -235,6 +253,8 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
         }
       }
     } catch (err) {
+      const install = joinInstallAfterRejectedProbe(hostId, err);
+      if (install) return install;
       log.warn('cc-mgr probe failed (will attempt install)', {
         hostId,
         error: err instanceof Error ? err.message : String(err),
@@ -334,23 +354,18 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
         phase: 'failed',
         message: msg,
       });
-      throw err;
+      log.error('cc-mgr install: failed', { hostId, error: msg });
+      if (err instanceof Error && (err as { code?: string }).code) throw err;
+      throwIpcError('SSH_INSTALL_FAILED', msg);
     }
-  })();
-
-  inFlightCcManagerInstall.set(hostId, { promise, withForceReinstall: forceReinstall });
-  try {
-    await promise;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.error('cc-mgr install: failed', { hostId, error: msg });
-    if (err instanceof Error && (err as { code?: string }).code) throw err;
-    throwIpcError('SSH_INSTALL_FAILED', msg);
-  } finally {
+  })().finally(() => {
     if (inFlightCcManagerInstall.get(hostId)?.promise === promise) {
       inFlightCcManagerInstall.delete(hostId);
     }
-  }
+  });
+
+  inFlightCcManagerInstall.set(hostId, { promise, withForceReinstall: forceReinstall });
+  await promise;
 }
 
 
