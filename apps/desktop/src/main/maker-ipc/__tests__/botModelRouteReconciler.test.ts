@@ -163,6 +163,41 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).toHaveBeenLastCalledWith('lane', expect.objectContaining({ model: 'haiku' }), state.current);
     expect(h.apply).toHaveBeenCalledTimes(2);
   });
+  it('reports an automatic source switch only after applying a changed route', async () => {
+    const h = harness();
+    const first = h.state.current;
+    const second = { ...first, providerId: 'backup' };
+    const state = {
+      ...h.state,
+      chain: [{ ...h.state.chain[0]!, modelGroup: 'openai-route' }],
+      modelGroupsSignature: 'both sources on',
+    };
+    let pickedRoute = first;
+    const reportSwitch = vi.fn(async () => {});
+    const commit = vi.fn();
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'app',
+      read: async () => state,
+      apply: h.apply,
+      pickModelGroup: async () => ({ route: pickedRoute, commit, reportSwitch }),
+    });
+
+    await reconcile('canonical');
+    expect(reportSwitch).not.toHaveBeenCalled();
+    pickedRoute = second;
+    state.modelGroupsSignature = 'first source off';
+    h.apply.mockRejectedValueOnce(new Error('switch failed'));
+    await expect(reconcile('canonical')).rejects.toThrow('switch failed');
+    expect(reportSwitch).not.toHaveBeenCalled();
+
+    await reconcile('canonical');
+    state.current = second;
+    await reconcile('canonical');
+    expect(reportSwitch).toHaveBeenCalledExactlyOnceWith('canonical', first);
+    expect(reportSwitch.mock.invocationCallOrder[0]).toBeGreaterThan(h.apply.mock.invocationCallOrder[1]);
+    expect(commit).toHaveBeenCalledTimes(2);
+  });
+
   it('does not pick again when only the saved model of a group entry is filled in', async () => {
     const h = harness();
     const state = { ...h.state, chain: [{ harness: 'codex', model: 'luna', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'night' }] as BotModelRoute[],
