@@ -493,35 +493,84 @@ async function copyMatchedFiles(
       continue;
     }
 
-    options.assertWriteAllowed?.();
-    try {
-      if (options.overwriteExisting === false) {
-        try {
-          await fsPromises.lstat(destAbs);
-          results.push({ relpath: rel, status: 'skipped-existing' });
-          continue;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-        }
+    const assertWrite = options.assertWriteAllowed;
+    assertWrite?.();
+    let failedError: unknown;
+    let didFail = false;
+    const runFsStep = async <T>(step: () => Promise<T>): Promise<T | undefined> => {
+      try {
+        return await step();
+      } catch (err) {
+        failedError = err;
+        didFail = true;
+        return undefined;
       }
-      await fsPromises.mkdir(path.dirname(destAbs), { recursive: true });
-      if (stat.isSymbolicLink()) {
-        const link = await fsPromises.readlink(srcAbs);
-        await fsPromises.unlink(destAbs).catch(() => undefined);
-        await fsPromises.symlink(link, destAbs);
-        results.push({ relpath: rel, status: 'copied-symlink' });
-      } else if (stat.isFile()) {
-        await fsPromises.copyFile(srcAbs, destAbs);
-        results.push({ relpath: rel, status: 'copied' });
-      } else {
-        results.push({ relpath: rel, status: 'skipped-not-exist' });
-      }
-    } catch (err) {
+    };
+    const pushFailed = (): void => {
       results.push({
         relpath: rel,
         status: 'failed',
-        error: err instanceof Error ? err.message : String(err),
+        error: failedError instanceof Error ? failedError.message : String(failedError),
       });
+    };
+
+    if (options.overwriteExisting === false) {
+      let exists = false;
+      await runFsStep(async () => {
+        try {
+          await fsPromises.lstat(destAbs);
+          exists = true;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      });
+      if (didFail) {
+        pushFailed();
+        continue;
+      }
+      if (exists) {
+        results.push({ relpath: rel, status: 'skipped-existing' });
+        continue;
+      }
+    }
+
+    if (stat.isSymbolicLink()) {
+      const link = await runFsStep(() => fsPromises.readlink(srcAbs));
+      if (didFail || link === undefined) {
+        pushFailed();
+        continue;
+      }
+      assertWrite?.();
+      await runFsStep(() => fsPromises.mkdir(path.dirname(destAbs), { recursive: true }));
+      if (didFail) {
+        pushFailed();
+        continue;
+      }
+      assertWrite?.();
+      await fsPromises.unlink(destAbs).catch(() => undefined);
+      assertWrite?.();
+      await runFsStep(() => fsPromises.symlink(link, destAbs));
+      if (didFail) {
+        pushFailed();
+        continue;
+      }
+      results.push({ relpath: rel, status: 'copied-symlink' });
+    } else if (stat.isFile()) {
+      assertWrite?.();
+      await runFsStep(() => fsPromises.mkdir(path.dirname(destAbs), { recursive: true }));
+      if (didFail) {
+        pushFailed();
+        continue;
+      }
+      assertWrite?.();
+      await runFsStep(() => fsPromises.copyFile(srcAbs, destAbs));
+      if (didFail) {
+        pushFailed();
+        continue;
+      }
+      results.push({ relpath: rel, status: 'copied' });
+    } else {
+      results.push({ relpath: rel, status: 'skipped-not-exist' });
     }
   }
 

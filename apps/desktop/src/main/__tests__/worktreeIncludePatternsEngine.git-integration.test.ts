@@ -691,4 +691,166 @@ describe('includePatternsEngine directory pruning and streaming comparison', () 
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('rechecks assertWriteAllowed after async mkdir and lstat without copying revoked files', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-auth-file-'));
+    const repo = path.join(tmpRoot, 'repo');
+    const wt = path.join(tmpRoot, 'wt');
+    try {
+      fs.mkdirSync(path.join(repo, 'nested'), { recursive: true });
+      fs.mkdirSync(wt, { recursive: true });
+      fs.writeFileSync(path.join(repo, 'nested', 'first.env'), 'A=1\n');
+      fs.writeFileSync(path.join(repo, 'nested', 'second.env'), 'B=2\n');
+
+      let allowed = true;
+      const origMkdir = fs.promises.mkdir.bind(fs.promises);
+      const mkdirSpy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+        const res = await origMkdir(...args);
+        allowed = false;
+        return res;
+      });
+      const copySpy = vi.spyOn(fs.promises, 'copyFile');
+      try {
+        await expect(
+          copyWorktreeIncludeFiles(repo, wt, ['nested/*.env'], {
+            assertWriteAllowed: () => {
+              if (!allowed) throw new Error('account switched');
+            },
+          }),
+        ).rejects.toThrow('account switched');
+        expect(copySpy).not.toHaveBeenCalled();
+        expect(fs.existsSync(path.join(wt, 'nested', 'first.env'))).toBe(false);
+        expect(fs.existsSync(path.join(wt, 'nested', 'second.env'))).toBe(false);
+      } finally {
+        mkdirSpy.mockRestore();
+        copySpy.mockRestore();
+      }
+
+      const wt2 = path.join(tmpRoot, 'wt2');
+      fs.mkdirSync(wt2, { recursive: true });
+      let allowedAfterLstat = true;
+      const destFirst = path.join(wt2, 'nested', 'first.env');
+      const origLstat = fs.promises.lstat.bind(fs.promises);
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target, opts) => {
+        if (String(target) === destFirst) {
+          allowedAfterLstat = false;
+        }
+        return origLstat(target, opts as never);
+      });
+      const mkdirSpy2 = vi.spyOn(fs.promises, 'mkdir');
+      try {
+        await expect(
+          copyWorktreeIncludeFiles(repo, wt2, ['nested/first.env'], {
+            overwriteExisting: false,
+            assertWriteAllowed: () => {
+              if (!allowedAfterLstat) throw new Error('revoked during lstat');
+            },
+          }),
+        ).rejects.toThrow('revoked during lstat');
+        expect(mkdirSpy2).not.toHaveBeenCalled();
+        expect(fs.existsSync(destFirst)).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+        mkdirSpy2.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rechecks assertWriteAllowed after async readlink and unlink for symlink entries', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-auth-link-'));
+    const repo = path.join(tmpRoot, 'repo');
+    const wt = path.join(tmpRoot, 'wt');
+    try {
+      fs.mkdirSync(path.join(repo, 'links'), { recursive: true });
+      fs.mkdirSync(path.join(wt, 'links'), { recursive: true });
+      const srcLink = path.join(repo, 'links', 'current.env');
+      const destLink = path.join(wt, 'links', 'current.env');
+      fs.writeFileSync(path.join(repo, 'links', 'target.env'), 'SECRET=1\n');
+      fs.writeFileSync(destLink, 'PREEXISTING=1\n');
+
+      let realSymlink = true;
+      try {
+        fs.symlinkSync('target.env', srcLink);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+        realSymlink = false;
+        fs.writeFileSync(srcLink, 'placeholder\n');
+      }
+
+      const mockSymlinkLstatIfNeeded = () => {
+        if (realSymlink) return undefined;
+        const origLstat = fs.promises.lstat.bind(fs.promises);
+        return vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target, opts) => {
+          const stat = await origLstat(target, opts as never);
+          if (String(target) === srcLink) {
+            return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+              isSymbolicLink: () => true,
+              isFile: () => false,
+            });
+          }
+          return stat;
+        });
+      };
+
+      const lstatSpy1 = mockSymlinkLstatIfNeeded();
+      const origReadlink = fs.promises.readlink.bind(fs.promises);
+      let allowedAfterReadlink = true;
+      const readlinkSpy = vi.spyOn(fs.promises, 'readlink').mockImplementation(async (target, opts) => {
+        const res = realSymlink ? await origReadlink(target, opts as never) : 'target.env';
+        allowedAfterReadlink = false;
+        return res as never;
+      });
+      const unlinkSpy = vi.spyOn(fs.promises, 'unlink');
+      const symlinkSpy = vi.spyOn(fs.promises, 'symlink');
+      try {
+        await expect(
+          copyWorktreeIncludeFiles(repo, wt, ['links/current.env'], {
+            assertWriteAllowed: () => {
+              if (!allowedAfterReadlink) throw new Error('revoked during readlink');
+            },
+          }),
+        ).rejects.toThrow('revoked during readlink');
+        expect(unlinkSpy).not.toHaveBeenCalled();
+        expect(symlinkSpy).not.toHaveBeenCalled();
+        expect(fs.readFileSync(destLink, 'utf8')).toBe('PREEXISTING=1\n');
+      } finally {
+        lstatSpy1?.mockRestore();
+        readlinkSpy.mockRestore();
+        unlinkSpy.mockRestore();
+        symlinkSpy.mockRestore();
+      }
+
+      const lstatSpy2 = mockSymlinkLstatIfNeeded();
+      const readlinkSpy2 = realSymlink
+        ? undefined
+        : vi.spyOn(fs.promises, 'readlink').mockResolvedValue('target.env' as never);
+      const origUnlink = fs.promises.unlink.bind(fs.promises);
+      let allowedAfterUnlink = true;
+      const unlinkSpy2 = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+        await origUnlink(target);
+        allowedAfterUnlink = false;
+      });
+      const symlinkSpy2 = vi.spyOn(fs.promises, 'symlink');
+      try {
+        await expect(
+          copyWorktreeIncludeFiles(repo, wt, ['links/current.env'], {
+            assertWriteAllowed: () => {
+              if (!allowedAfterUnlink) throw new Error('revoked during unlink');
+            },
+          }),
+        ).rejects.toThrow('revoked during unlink');
+        expect(symlinkSpy2).not.toHaveBeenCalled();
+        expect(fs.existsSync(destLink)).toBe(false);
+      } finally {
+        lstatSpy2?.mockRestore();
+        readlinkSpy2?.mockRestore();
+        unlinkSpy2.mockRestore();
+        symlinkSpy2.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
