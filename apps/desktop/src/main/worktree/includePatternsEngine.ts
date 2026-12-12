@@ -514,7 +514,8 @@ async function copyMatchedFiles(
       });
     };
 
-    if (options.overwriteExisting === false) {
+    const noOverwrite = options.overwriteExisting === false;
+    if (noOverwrite) {
       let exists = false;
       await runFsStep(async () => {
         try {
@@ -546,11 +547,17 @@ async function copyMatchedFiles(
         pushFailed();
         continue;
       }
-      assertWrite?.();
-      await fsPromises.unlink(destAbs).catch(() => undefined);
+      if (!noOverwrite) {
+        assertWrite?.();
+        await fsPromises.unlink(destAbs).catch(() => undefined);
+      }
       assertWrite?.();
       await runFsStep(() => fsPromises.symlink(link, destAbs));
       if (didFail) {
+        if (noOverwrite && (failedError as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          results.push({ relpath: rel, status: 'skipped-existing' });
+          continue;
+        }
         pushFailed();
         continue;
       }
@@ -563,8 +570,16 @@ async function copyMatchedFiles(
         continue;
       }
       assertWrite?.();
-      await runFsStep(() => fsPromises.copyFile(srcAbs, destAbs));
+      await runFsStep(() =>
+        noOverwrite
+          ? fsPromises.copyFile(srcAbs, destAbs, fs.constants.COPYFILE_EXCL)
+          : fsPromises.copyFile(srcAbs, destAbs),
+      );
       if (didFail) {
+        if (noOverwrite && (failedError as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          results.push({ relpath: rel, status: 'skipped-existing' });
+          continue;
+        }
         pushFailed();
         continue;
       }

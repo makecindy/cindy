@@ -853,4 +853,82 @@ describe('includePatternsEngine directory pruning and streaming comparison', () 
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('preserves files created concurrently during async mkdir when overwriteExisting is false', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-no-clobber-'));
+    const repo = path.join(tmpRoot, 'repo');
+    const wt = path.join(tmpRoot, 'wt');
+    try {
+      fs.mkdirSync(path.join(repo, 'nested'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'links'), { recursive: true });
+      fs.mkdirSync(wt, { recursive: true });
+      fs.writeFileSync(path.join(repo, 'nested', 'app.env'), 'FROM_BASE=1\n');
+      fs.writeFileSync(path.join(repo, 'links', 'target.env'), 'TARGET=1\n');
+      const srcLink = path.join(repo, 'links', 'current.env');
+      let realSymlink = true;
+      try {
+        fs.symlinkSync('target.env', srcLink);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+        realSymlink = false;
+        fs.writeFileSync(srcLink, 'placeholder\n');
+      }
+
+      const destFile = path.join(wt, 'nested', 'app.env');
+      const origMkdir = fs.promises.mkdir.bind(fs.promises);
+      const mkdirSpy1 = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+        const res = await origMkdir(...args);
+        fs.writeFileSync(destFile, 'PROTECTED_FILE=1\n');
+        return res;
+      });
+      try {
+        await expect(
+          copyWorktreeIncludeFiles(repo, wt, ['nested/app.env'], { overwriteExisting: false }),
+        ).resolves.toEqual([{ relpath: 'nested/app.env', status: 'skipped-existing' }]);
+        expect(fs.readFileSync(destFile, 'utf8')).toBe('PROTECTED_FILE=1\n');
+      } finally {
+        mkdirSpy1.mockRestore();
+      }
+
+      const destLink = path.join(wt, 'links', 'current.env');
+      const lstatSpy = realSymlink
+        ? undefined
+        : (() => {
+            const origLstat = fs.promises.lstat.bind(fs.promises);
+            return vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target, opts) => {
+              const stat = await origLstat(target, opts as never);
+              if (String(target) === srcLink) {
+                return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+                  isSymbolicLink: () => true,
+                  isFile: () => false,
+                });
+              }
+              return stat;
+            });
+          })();
+      const readlinkSpy = realSymlink
+        ? undefined
+        : vi.spyOn(fs.promises, 'readlink').mockResolvedValue('target.env' as never);
+      const mkdirSpy2 = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+        const res = await origMkdir(...args);
+        fs.writeFileSync(destLink, 'PROTECTED_LINK=1\n');
+        return res;
+      });
+      const unlinkSpy = vi.spyOn(fs.promises, 'unlink');
+      try {
+        await expect(
+          copyWorktreeIncludeFiles(repo, wt, ['links/current.env'], { overwriteExisting: false }),
+        ).resolves.toEqual([{ relpath: 'links/current.env', status: 'skipped-existing' }]);
+        expect(unlinkSpy).not.toHaveBeenCalled();
+        expect(fs.readFileSync(destLink, 'utf8')).toBe('PROTECTED_LINK=1\n');
+      } finally {
+        lstatSpy?.mockRestore();
+        readlinkSpy?.mockRestore();
+        mkdirSpy2.mockRestore();
+        unlinkSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
