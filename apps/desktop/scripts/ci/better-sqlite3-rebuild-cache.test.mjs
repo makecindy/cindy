@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prunePackagedRuntime } from '../../forge-prune-runtime';
 import {
+  BETTER_SQLITE3_CACHE_DIGEST_FILENAME,
+  BETTER_SQLITE3_CACHE_FILENAME,
   BETTER_SQLITE3_REBUILD_CACHE_DISABLE_ENV,
   computeBetterSqlite3CacheKey,
   rebuildOrRestoreBetterSqlite3,
@@ -123,8 +126,15 @@ describe('better-sqlite3-rebuild-cache', () => {
     expect(coldResult.rebuiltModules).toEqual(['better-sqlite3']);
     expect(coldRebuild).toHaveBeenCalledTimes(1);
     expect(coldResult.cachePath && fs.existsSync(coldResult.cachePath)).toBe(true);
-    const cacheFiles = fs.readdirSync(path.dirname(coldResult.cachePath));
-    expect(cacheFiles).toEqual(['better_sqlite3.node']);
+    const cacheFiles = fs.readdirSync(path.dirname(coldResult.cachePath)).sort();
+    expect(cacheFiles).toEqual([
+      BETTER_SQLITE3_CACHE_FILENAME,
+      BETTER_SQLITE3_CACHE_DIGEST_FILENAME,
+    ]);
+    const digestPath = path.join(path.dirname(coldResult.cachePath), BETTER_SQLITE3_CACHE_DIGEST_FILENAME);
+    expect(fs.readFileSync(digestPath, 'utf8').trim()).toBe(
+      createHash('sha256').update(expectedBinary).digest('hex'),
+    );
 
     const warmFixture = createSqliteBuildFixture();
     const staleDebug = path.join(
@@ -388,9 +398,15 @@ describe('better-sqlite3-rebuild-cache', () => {
         electronVersion: '42.11.16',
         electronAbi: '146',
       });
-      const cachedPath = path.join(cacheDir, descriptor.key, 'better_sqlite3.node');
+      const cachedPath = path.join(cacheDir, descriptor.key, BETTER_SQLITE3_CACHE_FILENAME);
+      const cachedDigestPath = path.join(cacheDir, descriptor.key, BETTER_SQLITE3_CACHE_DIGEST_FILENAME);
       fs.mkdirSync(path.dirname(cachedPath), { recursive: true });
       fs.writeFileSync(cachedPath, testCase.bad);
+      fs.writeFileSync(
+        cachedDigestPath,
+        `${createHash('sha256').update(testCase.bad).digest('hex')}\n`,
+        'utf8',
+      );
 
       const logger = createSilentLogger();
       const rebuild = vi.fn(async ({ buildPath }) => {
@@ -422,7 +438,196 @@ describe('better-sqlite3-rebuild-cache', () => {
       expect(logger.warn, testCase.name).toHaveBeenCalled();
       expect(fs.readFileSync(result.nativePath), testCase.name).toEqual(testCase.good);
       expect(fs.readFileSync(cachedPath), testCase.name).toEqual(testCase.good);
+      expect(fs.readFileSync(cachedDigestPath, 'utf8').trim(), testCase.name).toBe(
+        createHash('sha256').update(testCase.good).digest('hex'),
+      );
     }
+  });
+
+  it('rejects cached binary whose non-header payload bytes are corrupted even when header and ABI marker remain intact', async () => {
+    const cacheDir = path.join(rootDir, `payload-corrupt-${++fixtureSeq}`);
+    const logger = createSilentLogger();
+    const goodBinary = createPeBinary(0xaa64, 'node_register_module_v146', 'intact-payload-bytes');
+
+    const coldFixture = createSqliteBuildFixture();
+    const coldRebuild = vi.fn(async ({ buildPath }) => {
+      const out = path.join(
+        buildPath,
+        'node_modules',
+        'better-sqlite3',
+        'build',
+        'Release',
+        BETTER_SQLITE3_CACHE_FILENAME,
+      );
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, goodBinary);
+    });
+
+    const coldResult = await rebuildOrRestoreBetterSqlite3({
+      buildPath: coldFixture.buildPath,
+      electronVersion: '42.11.16',
+      platform: 'win32',
+      arch: 'arm64',
+      cacheDir,
+      env: {},
+      rebuild: coldRebuild,
+      logger,
+    });
+    expect(coldResult.cacheHit).toBe(false);
+    expect(coldResult.cachePath).not.toBeNull();
+
+    const tamperedBinary = Buffer.from(goodBinary);
+    tamperedBinary[tamperedBinary.length - 1] ^= 0xff;
+    fs.writeFileSync(coldResult.cachePath, tamperedBinary);
+
+    expect(
+      validateBetterSqlite3Binary(coldResult.cachePath, {
+        platform: 'win32',
+        arch: 'arm64',
+        expectedNodeAbi: '146',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateBetterSqlite3Binary(coldResult.cachePath, {
+        platform: 'win32',
+        arch: 'arm64',
+        expectedNodeAbi: '146',
+        expectedSha256: createHash('sha256').update(goodBinary).digest('hex'),
+      }).ok,
+    ).toBe(false);
+
+    const retryFixture = createSqliteBuildFixture();
+    const healedBinary = createPeBinary(0xaa64, 'node_register_module_v146', 'rebuilt-clean-payload');
+    const retryRebuild = vi.fn(async ({ buildPath }) => {
+      const out = path.join(
+        buildPath,
+        'node_modules',
+        'better-sqlite3',
+        'build',
+        'Release',
+        BETTER_SQLITE3_CACHE_FILENAME,
+      );
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, healedBinary);
+    });
+
+    const retryResult = await rebuildOrRestoreBetterSqlite3({
+      buildPath: retryFixture.buildPath,
+      electronVersion: '42.11.16',
+      platform: 'win32',
+      arch: 'arm64',
+      cacheDir,
+      env: {},
+      rebuild: retryRebuild,
+      logger,
+    });
+    expect(retryResult.cacheHit).toBe(false);
+    expect(retryRebuild).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('binary sha256'));
+    expect(fs.readFileSync(retryResult.nativePath)).toEqual(healedBinary);
+
+    const warmFixture = createSqliteBuildFixture();
+    const shouldNotRun = vi.fn();
+    const warmResult = await rebuildOrRestoreBetterSqlite3({
+      buildPath: warmFixture.buildPath,
+      electronVersion: '42.11.16',
+      platform: 'win32',
+      arch: 'arm64',
+      cacheDir,
+      env: {},
+      rebuild: shouldNotRun,
+      logger,
+    });
+    expect(warmResult.cacheHit).toBe(true);
+    expect(shouldNotRun).not.toHaveBeenCalled();
+    expect(fs.readFileSync(warmResult.nativePath)).toEqual(healedBinary);
+  });
+
+  it('rejects cached binary when digest sidecar is missing or malformed and heals cache after rebuild', async () => {
+    const cacheDir = path.join(rootDir, `digest-missing-${++fixtureSeq}`);
+    const logger = createSilentLogger();
+    const binaryV1 = createPeBinary(0xaa64, 'node_register_module_v146', 'digest-v1');
+    const binaryV2 = createPeBinary(0xaa64, 'node_register_module_v146', 'digest-v2');
+    const binaryV3 = createPeBinary(0xaa64, 'node_register_module_v146', 'digest-v3');
+
+    const writeOut = (payload) => async ({ buildPath }) => {
+      const out = path.join(
+        buildPath,
+        'node_modules',
+        'better-sqlite3',
+        'build',
+        'Release',
+        BETTER_SQLITE3_CACHE_FILENAME,
+      );
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, payload);
+    };
+
+    const run1 = createSqliteBuildFixture();
+    const res1 = await rebuildOrRestoreBetterSqlite3({
+      buildPath: run1.buildPath,
+      electronVersion: '42.11.16',
+      platform: 'win32',
+      arch: 'arm64',
+      cacheDir,
+      env: {},
+      rebuild: writeOut(binaryV1),
+      logger,
+    });
+    const digestPath = path.join(path.dirname(res1.cachePath), BETTER_SQLITE3_CACHE_DIGEST_FILENAME);
+    fs.rmSync(digestPath, { force: true });
+
+    const run2 = createSqliteBuildFixture();
+    const rebuildMissing = vi.fn(writeOut(binaryV2));
+    const res2 = await rebuildOrRestoreBetterSqlite3({
+      buildPath: run2.buildPath,
+      electronVersion: '42.11.16',
+      platform: 'win32',
+      arch: 'arm64',
+      cacheDir,
+      env: {},
+      rebuild: rebuildMissing,
+      logger,
+    });
+    expect(res2.cacheHit).toBe(false);
+    expect(rebuildMissing).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(res2.nativePath)).toEqual(binaryV2);
+    expect(fs.readFileSync(digestPath, 'utf8').trim()).toBe(
+      createHash('sha256').update(binaryV2).digest('hex'),
+    );
+
+    fs.writeFileSync(digestPath, 'not-a-valid-sha256\n', 'utf8');
+    const run3 = createSqliteBuildFixture();
+    const rebuildMalformed = vi.fn(writeOut(binaryV3));
+    const res3 = await rebuildOrRestoreBetterSqlite3({
+      buildPath: run3.buildPath,
+      electronVersion: '42.11.16',
+      platform: 'win32',
+      arch: 'arm64',
+      cacheDir,
+      env: {},
+      rebuild: rebuildMalformed,
+      logger,
+    });
+    expect(res3.cacheHit).toBe(false);
+    expect(rebuildMalformed).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(res3.nativePath)).toEqual(binaryV3);
+
+    const run4 = createSqliteBuildFixture();
+    const shouldNotRun = vi.fn();
+    const res4 = await rebuildOrRestoreBetterSqlite3({
+      buildPath: run4.buildPath,
+      electronVersion: '42.11.16',
+      platform: 'win32',
+      arch: 'arm64',
+      cacheDir,
+      env: {},
+      rebuild: shouldNotRun,
+      logger,
+    });
+    expect(res4.cacheHit).toBe(true);
+    expect(shouldNotRun).not.toHaveBeenCalled();
+    expect(fs.readFileSync(res4.nativePath)).toEqual(binaryV3);
   });
 
   it('accepts universal Mach-O binaries for matching darwin architectures', () => {

@@ -11,6 +11,7 @@ import {
 export const BETTER_SQLITE3_REBUILD_CACHE_SCHEMA_VERSION = 1;
 export const BETTER_SQLITE3_REBUILD_CACHE_DISABLE_ENV = 'CINDY_DISABLE_REBUILD_CACHE';
 export const BETTER_SQLITE3_CACHE_FILENAME = 'better_sqlite3.node';
+export const BETTER_SQLITE3_CACHE_DIGEST_FILENAME = 'better_sqlite3.node.sha256';
 
 export interface BetterSqlite3CacheKeyPayload {
   schemaVersion: number;
@@ -30,7 +31,7 @@ export interface BetterSqlite3CacheDescriptor {
 }
 
 export type BetterSqlite3BinaryValidationResult =
-  | { ok: true; info: BinaryInfo }
+  | { ok: true; info: BinaryInfo; sha256: string }
   | { ok: false; reason: string };
 
 export interface ElectronRebuildParams {
@@ -225,7 +226,12 @@ export function computeBetterSqlite3CacheKey(input: {
 
 export function validateBetterSqlite3Binary(
   filePath: string,
-  expected: { platform: string; arch: string; expectedNodeAbi: string },
+  expected: {
+    platform: string;
+    arch: string;
+    expectedNodeAbi: string;
+    expectedSha256?: string;
+  },
 ): BetterSqlite3BinaryValidationResult {
   const expectedFormat = expectedBinaryFormatForPlatform(expected.platform);
   if (!expectedFormat) {
@@ -250,6 +256,23 @@ export function validateBetterSqlite3Binary(
       ok: false,
       reason: `failed to read binary ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
     };
+  }
+
+  const sha256 = sha256Buffer(bytes);
+  if (expected.expectedSha256 !== undefined) {
+    const normalizedExpected = expected.expectedSha256.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(normalizedExpected)) {
+      return {
+        ok: false,
+        reason: `invalid expected sha256 digest for ${filePath}`,
+      };
+    }
+    if (sha256 !== normalizedExpected) {
+      return {
+        ok: false,
+        reason: `binary sha256 ${sha256} does not match expected ${normalizedExpected}`,
+      };
+    }
   }
 
   const info = describeBinary(bytes);
@@ -280,23 +303,55 @@ export function validateBetterSqlite3Binary(
       reason: `binary NODE_MODULE_VERSION ${info.abi.modules} does not match expected ${expected.expectedNodeAbi}`,
     };
   }
-  return { ok: true, info };
+  return { ok: true, info, sha256 };
 }
 
-function writeCacheBinaryAtomically(sourcePath: string, destinationPath: string): void {
+function readCacheBinaryDigest(digestPath: string): string | null {
+  try {
+    const raw = fs.readFileSync(digestPath, 'utf8').trim().toLowerCase();
+    return /^[0-9a-f]{64}$/.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function removeCacheEntryBestEffort(cachePath: string, digestPath: string): void {
+  for (const target of [cachePath, digestPath]) {
+    try {
+      fs.rmSync(target, { force: true });
+    } catch {
+    }
+  }
+}
+
+function writeCacheBinaryAtomically(
+  sourcePath: string,
+  destinationPath: string,
+  digestPath: string,
+  expectedSha256: string,
+): void {
   const dir = path.dirname(destinationPath);
   fs.mkdirSync(dir, { recursive: true });
-  const tempPath = path.join(
-    dir,
-    `.${BETTER_SQLITE3_CACHE_FILENAME}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
-  );
+  const suffix = `${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const tempBinaryPath = path.join(dir, `.${BETTER_SQLITE3_CACHE_FILENAME}.${suffix}`);
+  const tempDigestPath = path.join(dir, `.${BETTER_SQLITE3_CACHE_DIGEST_FILENAME}.${suffix}`);
   try {
-    fs.copyFileSync(sourcePath, tempPath);
-    fs.renameSync(tempPath, destinationPath);
+    fs.copyFileSync(sourcePath, tempBinaryPath);
+    const stagedSha256 = sha256Buffer(fs.readFileSync(tempBinaryPath));
+    if (stagedSha256 !== expectedSha256) {
+      throw new Error(
+        `staged binary sha256 ${stagedSha256} does not match validated ${expectedSha256}`,
+      );
+    }
+    fs.writeFileSync(tempDigestPath, `${expectedSha256}\n`, 'utf8');
+    fs.renameSync(tempBinaryPath, destinationPath);
+    fs.renameSync(tempDigestPath, digestPath);
   } catch (error) {
-    try {
-      fs.rmSync(tempPath, { force: true });
-    } catch {
+    for (const tempFile of [tempBinaryPath, tempDigestPath]) {
+      try {
+        fs.rmSync(tempFile, { force: true });
+      } catch {
+      }
     }
     throw error;
   }
@@ -331,13 +386,30 @@ export async function rebuildOrRestoreBetterSqlite3(
   const cachePath = descriptor
     ? path.join(cacheDir, descriptor.key, BETTER_SQLITE3_CACHE_FILENAME)
     : null;
+  const cacheDigestPath = descriptor
+    ? path.join(cacheDir, descriptor.key, BETTER_SQLITE3_CACHE_DIGEST_FILENAME)
+    : null;
 
-  if (!disabled && descriptor && electronAbi && cachePath && fs.existsSync(cachePath)) {
-    const validation = validateBetterSqlite3Binary(cachePath, {
-      platform: options.platform,
-      arch: options.arch,
-      expectedNodeAbi: electronAbi,
-    });
+  if (
+    !disabled &&
+    descriptor &&
+    electronAbi &&
+    cachePath &&
+    cacheDigestPath &&
+    fs.existsSync(cachePath)
+  ) {
+    const expectedSha256 = readCacheBinaryDigest(cacheDigestPath);
+    const validation: BetterSqlite3BinaryValidationResult = expectedSha256
+      ? validateBetterSqlite3Binary(cachePath, {
+          platform: options.platform,
+          arch: options.arch,
+          expectedNodeAbi: electronAbi,
+          expectedSha256,
+        })
+      : {
+          ok: false,
+          reason: `cache digest missing or invalid at ${cacheDigestPath}`,
+        };
     if (validation.ok) {
       let restoredFromCache = false;
       try {
@@ -346,6 +418,12 @@ export async function rebuildOrRestoreBetterSqlite3(
         fs.copyFileSync(cachePath, sqliteNative);
         if (!fs.existsSync(sqliteNative)) {
           throw new Error(`restored binary missing at ${sqliteNative}`);
+        }
+        const restoredSha256 = sha256Buffer(fs.readFileSync(sqliteNative));
+        if (restoredSha256 !== validation.sha256) {
+          throw new Error(
+            `restored binary sha256 ${restoredSha256} does not match expected ${validation.sha256}`,
+          );
         }
         restoredFromCache = true;
       } catch (error) {
@@ -382,10 +460,7 @@ export async function rebuildOrRestoreBetterSqlite3(
       logger.warn(
         `[forge:afterCopy] better-sqlite3 cache entry rejected (${validation.reason}); falling back to full rebuild`,
       );
-      try {
-        fs.rmSync(cachePath, { force: true });
-      } catch {
-      }
+      removeCacheEntryBestEffort(cachePath, cacheDigestPath);
     }
   } else if (disabled) {
     logger.log(
@@ -409,7 +484,7 @@ export async function rebuildOrRestoreBetterSqlite3(
     throw new Error(`[forge:afterCopy] rebuild reported success but ${sqliteNative} is missing`);
   }
 
-  if (descriptor && electronAbi && cachePath) {
+  if (descriptor && electronAbi && cachePath && cacheDigestPath) {
     const builtValidation = validateBetterSqlite3Binary(sqliteNative, {
       platform: options.platform,
       arch: options.arch,
@@ -417,7 +492,7 @@ export async function rebuildOrRestoreBetterSqlite3(
     });
     if (builtValidation.ok) {
       try {
-        writeCacheBinaryAtomically(sqliteNative, cachePath);
+        writeCacheBinaryAtomically(sqliteNative, cachePath, cacheDigestPath, builtValidation.sha256);
         logger.log(
           `[forge:afterCopy] cached better-sqlite3 rebuild (${descriptor.key.slice(0, 12)}) -> ${cachePath}`,
         );
