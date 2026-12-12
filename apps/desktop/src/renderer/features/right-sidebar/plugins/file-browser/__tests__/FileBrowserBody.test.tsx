@@ -17,6 +17,21 @@ vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', 
 }));
 afterEach(() => vi.unstubAllGlobals());
 
+/**
+ * 目录列表是虚拟滚动：视口尺寸取自元素的 offsetWidth/offsetHeight，jsdom 里恒为 0
+ * 会一行都不渲染。给出真实尺寸后列表才会出行；返回还原函数。
+ */
+function stubViewportSize() {
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, value: 600 });
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, value: 400 });
+  return () => {
+    if (height) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', height);
+    if (width) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', width);
+  };
+}
+
 function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state: FileBrowserState) => {}) {
   function Tab() {
     const [state, setState] = useState(initial);
@@ -361,5 +376,119 @@ it.each(['A', 'B'])('preserves the draft through a failed focus recheck and reco
   } finally {
     view.unmount();
     vi.useRealTimers();
+  }
+});
+
+// #14724, unit: the directory list offers the same "show in folder" action as the
+// project tree, so a file can be located on disk without the tree pane.
+it('reveals a listed file in the system file manager from the directory list', async () => {
+  const workdir = '/project';
+  const showItemInFolder = vi.fn(async () => ({ success: true }));
+  const listDir = vi.fn(async ({ relPath }: { relPath: string }) =>
+    relPath ? [] : [{ name: 'example.txt', relPath: 'example.txt', type: 'file', size: 12, mtimeMs: 1 }]);
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+    showItemInFolder,
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const restoreViewport = stubViewportSize();
+  try {
+    const view = mountBrowser(workdir, { selectedFilePath: null });
+    const row = await view.findByText('example.txt');
+    fireEvent.contextMenu(row.closest('button')!);
+    const action = await view.findByText(i18n.t('ccAgent.workdirBrowse.treeMenu.showInFolder'));
+    fireEvent.click(action);
+    await waitFor(() => expect(showItemInFolder).toHaveBeenCalledWith({ filePath: '/project/example.txt' }));
+    view.unmount();
+  } finally {
+    restoreViewport();
+  }
+});
+
+// #14724, unit: a remote session's files are on another computer — the local file
+// manager cannot open them, so no reveal action is offered there.
+it('offers no reveal action for a remote session listing', async () => {
+  const showItemInFolder = vi.fn(async () => ({ success: true }));
+  const listDir = vi.fn(async ({ relPath }: { relPath: string }) =>
+    relPath ? [] : [{ name: 'remote.txt', relPath: 'remote.txt', type: 'file', size: 12, mtimeMs: 1 }]);
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+    showItemInFolder,
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const restoreViewport = stubViewportSize();
+  try {
+    const ctx = { sessionId: 'ssh-files', tabId: 'remote-files', remoteHostId: 'ssh', deviceLinkDeviceId: null,
+      workdir: '/remote', patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+    const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} active />);
+    const row = await view.findByText('remote.txt');
+    fireEvent.contextMenu(row.closest('button')!);
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeMenu.showInFolder'))).toBeNull();
+    expect(showItemInFolder).not.toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    restoreViewport();
+  }
+});
+
+// #14724, unit: a device-link tab restored before remoteProjectsStore registers it has
+// unresolved ownership (deviceLinkDeviceId undefined, registry empty). isRemote is
+// false in that window, but the session may live on the controlled device — local-only
+// capabilities must fail closed (TabKindHostContext tri-state contract).
+it('offers no reveal action while device-link ownership is unresolved', async () => {
+  const showItemInFolder = vi.fn(async () => ({ success: true }));
+  const listDir = vi.fn(async ({ relPath }: { relPath: string }) =>
+    relPath ? [] : [{ name: 'pending.txt', relPath: 'pending.txt', type: 'file', size: 12, mtimeMs: 1 }]);
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+    showItemInFolder,
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const restoreViewport = stubViewportSize();
+  try {
+    // deviceLinkDeviceId 缺省(undefined)= 归属尚未解析;remoteHostId 为 null;
+    // sessionId 不在 remoteProjectsStore 注册表 → deviceId 解析为 undefined。
+    const ctx = { sessionId: 'unresolved-dl', tabId: 'dl-files', remoteHostId: null, deviceLinkDeviceId: undefined,
+      workdir: '/pending', patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+    const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} active />);
+    const row = await view.findByText('pending.txt');
+    fireEvent.contextMenu(row.closest('button')!);
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeMenu.showInFolder'))).toBeNull();
+    expect(showItemInFolder).not.toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    restoreViewport();
+  }
+});
+
+// #14724, unit: closing the context menu returns focus to the row that opened it.
+// The menu's trigger is a 0×0 placeholder, so without onCloseAutoFocus Radix would
+// drop focus to <body> and a keyboard user would lose their place in the list.
+it('returns focus to the row after the directory-list context menu closes', async () => {
+  const workdir = '/project';
+  const showItemInFolder = vi.fn(async () => ({ success: true }));
+  const listDir = vi.fn(async ({ relPath }: { relPath: string }) =>
+    relPath ? [] : [{ name: 'example.txt', relPath: 'example.txt', type: 'file', size: 12, mtimeMs: 1 }]);
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+    showItemInFolder,
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const restoreViewport = stubViewportSize();
+  try {
+    const view = mountBrowser(workdir, { selectedFilePath: null });
+    const row = await view.findByText('example.txt');
+    const button = row.closest('button')!;
+    fireEvent.contextMenu(button);
+    await view.findByText(i18n.t('ccAgent.workdirBrowse.treeMenu.showInFolder'));
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    view.unmount();
+  } finally {
+    restoreViewport();
   }
 });

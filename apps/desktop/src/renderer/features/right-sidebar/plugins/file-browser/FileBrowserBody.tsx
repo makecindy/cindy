@@ -103,6 +103,12 @@ function FileBrowserBodyWithWorkdir({
   const deviceId = ctx.deviceLinkDeviceId !== undefined ? ctx.deviceLinkDeviceId : registeredDeviceId ?? undefined;
   const remoteHostId = deviceId ? null : ctx.remoteHostId;
   const isRemote = Boolean(remoteHostId) || Boolean(deviceId);
+  // 归属三态契约(见 TabKindHostContext.deviceLinkDeviceId 与 CCAgentSessionView
+  // 的 rightSidebarDeviceLinkDeviceId):undefined = 归属尚未解析。此时 isRemote 为
+  // false 不代表本机 —— 冷启动 / 恢复竞态里 ctx 还没带上归属、注册表也还没登记,
+  // 会话可能是被控端的。本地-only 能力(系统文件管理器定位、缩略图、系统预览)
+  // 必须对未解析归属 fail closed,不能把远端路径交给本机。
+  const confirmedLocal = deviceId === null && !isRemote;
   const documentVisible = useDocumentVisible();
   const [windowHidden, setWindowHidden] = useState(isWindowHidden);
   useEffect(() => window.electronAPI?.onWindowHiddenChange?.(setWindowHidden), []);
@@ -563,9 +569,10 @@ function FileBrowserBodyWithWorkdir({
                 filter={directoryFilter}
                 setFilter={setDirectoryFilter}
                 previousEntry={previousEntry}
-                localWorkdir={isRemote ? undefined : workdir}
+                localWorkdir={confirmedLocal ? workdir : undefined}
                 onOpen={(entry) => entry.type === 'directory'
                   ? void browseDirectory(entry.relPath) : openFile(entry.relPath)}
+                onRevealInFolder={confirmedLocal ? handleRevealInFolder : undefined}
               />
             )}
           </div>
@@ -654,7 +661,7 @@ function FileBrowserBodyWithWorkdir({
                   onSelectFile={openFile}
                   onPreviewImage={handlePreviewImage}
                   onCopyFilePath={!isRemote ? handleCopyFilePath : undefined}
-                  onRevealInFolder={!isRemote ? handleRevealInFolder : undefined}
+                  onRevealInFolder={confirmedLocal ? handleRevealInFolder : undefined}
                   onOpenInFileBrowser={ctx.sessionId ? handleOpenInFileBrowser : undefined}
                   onOpenInSidebarBrowser={ctx.sessionId ? handleOpenInSidebarBrowser : undefined}
                   onOpenInBrowser={handleOpenInBrowser}

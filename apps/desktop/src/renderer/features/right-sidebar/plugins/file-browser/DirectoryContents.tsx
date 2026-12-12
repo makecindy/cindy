@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Folder, LayoutGrid, List } from 'lucide-react';
+import { Folder, FolderOpen, LayoutGrid, List } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
@@ -8,6 +8,12 @@ import { FileFilterInput } from '@/features/cc-agent/workdir-browse/FileFilterIn
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { pickFileIcon } from '@/components/ui/file-type-icon';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import type { DirEntry } from '@/features/cc-agent/workdir-browse/hooks/useFileTree';
 import { basename, formatBytes, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 
@@ -49,6 +55,7 @@ export function DirectoryContents({
   filter,
   setFilter,
   onOpen,
+  onRevealInFolder,
 }: {
   directory: string;
   entries?: readonly DirEntry[];
@@ -60,10 +67,21 @@ export function DirectoryContents({
   filter: string;
   setFilter: (value: string) => void;
   onOpen: (entry: DirEntry) => void;
+  /** 本机定位(在文件夹中显示)。远端会话不传 —— 文件不在本机,系统文件管理器打不开。 */
+  onRevealInFolder?: (entry: DirEntry) => void;
 }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  // 右键菜单:与项目文件树同款做法 —— 记下被右键的条目与鼠标位置,菜单挂在
+  // 一个 width/height=0 的占位元素上(Radix 负责边界翻转 / Esc / 焦点管理)。
+  const [menu, setMenu] = useState<{ entry: DirEntry; pos: { x: number; y: number } } | null>(null);
+  // 关闭菜单时把焦点还给被右键的行按钮(见 DropdownMenuContent 的
+  // onCloseAutoFocus)。用 ref 而不是 state:菜单关闭先 setMenu(null) 再卸载,
+  // 卸载时的回调读到的是新一轮渲染, state 里的 source 已经是 null。
+  const menuSourceRef = useRef<HTMLElement | null>(null);
+  // 右键菜单经由指针点击外部关闭时不抢焦点(用户点的才是目标)。
+  const menuOutsideRef = useRef(false);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -168,6 +186,22 @@ export function DirectoryContents({
                   data-file-index={row.index * columns + offset}
                   aria-current={entry.relPath === previousEntry || undefined}
                   onClick={() => onOpen(entry)}
+                  onContextMenu={(event) => {
+                    // 远端会话没有本机定位动作:不拦系统右键菜单,也不弹空菜单。
+                    if (!onRevealInFolder) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    // 键盘 Context Menu 键 / Shift+F10 派发的 contextmenu 坐标是
+                    // 0,0;锚到行按钮上,否则菜单会出现在视口左上角。
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const pos =
+                      event.clientX === 0 && event.clientY === 0
+                        ? { x: rect.left, y: rect.bottom }
+                        : { x: event.clientX, y: event.clientY };
+                    menuSourceRef.current = event.currentTarget;
+                    menuOutsideRef.current = false;
+                    setMenu({ entry, pos });
+                  }}
                   onKeyDown={(event) => {
                     const index = row.index * columns + offset;
                     const step: Record<string, number> = {
@@ -240,6 +274,56 @@ export function DirectoryContents({
           ))}
         </div>
       </div>
+      {/* 目录列表／缩略图网格的右键菜单:与项目文件树同一套定位动作(在文件夹中显示),
+          单击仍是打开／预览,不受影响。 */}
+      <DropdownMenu
+        open={menu !== null}
+        onOpenChange={(open) => {
+          if (!open) setMenu(null);
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <span
+            aria-hidden
+            style={{
+              position: 'fixed',
+              left: menu?.pos.x ?? 0,
+              top: menu?.pos.y ?? 0,
+              width: 0,
+              height: 0,
+              pointerEvents: 'none',
+            }}
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          sideOffset={2}
+          onInteractOutside={() => {
+            menuOutsideRef.current = true;
+          }}
+          onCloseAutoFocus={(event) => {
+            // Trigger 是 0×0 占位 span,Radix 默认把焦点还给它(实际落到 body);
+            // 还给被右键的行按钮,保住列表位置与键盘导航。指针点外部关闭时
+            // 不抢焦点 —— 用户点击的目标才是想去的地方。
+            const source = menuSourceRef.current;
+            if (source && !menuOutsideRef.current) {
+              event.preventDefault();
+              source.focus();
+            }
+          }}
+        >
+          <DropdownMenuItem
+            onClick={() => {
+              const entry = menu?.entry;
+              setMenu(null);
+              if (entry) onRevealInFolder?.(entry);
+            }}
+          >
+            <FolderOpen className="mr-2 h-3.5 w-3.5 shrink-0" />
+            {t('ccAgent.workdirBrowse.treeMenu.showInFolder')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </section>
   );
 }
