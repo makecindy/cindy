@@ -83,6 +83,13 @@ vi.mock('@/session/SentInlineAtomBody', async () => {
           ? createElement('span', { key: index }, renderText(token.text, index)) : null)) : null),
   };
 });
+vi.mock('@/session/CompanionTaskLinks', async () => {
+  const { createElement } = await import('react');
+  return { CompanionTaskLetterPill: ({ senderTitle, preview, expanded, onToggle }: {
+    senderTitle?: string | null; preview?: string; expanded?: boolean; onToggle?: () => void;
+  }) => createElement('button', { 'data-testid': 'companion.taskLetterPill', onClick: onToggle },
+    `${senderTitle ?? ''} ${preview ?? ''} expanded=${String(expanded ?? false)}`) };
+});
 vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null,
   useSentAttachmentThumbsVersion: () => 0 }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -134,11 +141,12 @@ function show(
   viewerDeviceId: string | null = null,
   busy = false,
   onSaveMaintenanceDraft?: PendingSendBubbleActions['onSaveMaintenanceDraft'],
+  taskLetter?: MobilePendingSendItem['taskLetter'],
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
     onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy, onSaveMaintenanceDraft };
-  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
+  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId} taskLetter={taskLetter}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
     renderText={() => <MessageBodyText testID="link" onPress={openLink}>link</MessageBodyText>} />));
@@ -147,6 +155,20 @@ function touch(type: 'Start' | 'Move' | 'End' | 'Cancel', x = 0, y = 0, count = 
   const handler = handlers.get('pendingSend.body.a')?.[`onTouch${type}`] as ((e: GestureResponderEvent) => void) | undefined;
   act(() => handler?.({ nativeEvent: { pageX: x, pageY: y, touches: Array(count).fill({}) } } as unknown as GestureResponderEvent));
 }
+
+it('renders a queued teammate handoff as a task letter pill instead of a user bubble', () => {
+  show({ text: '胶囊复现测试1/6\n第二行', source: { kind: 'teammate', label: '由伙伴「豆包」发送' } }, null, null, false, undefined,
+    { senderSessionId: 'dev-1::task-1', senderTitle: '豆包' });
+  const pill = host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+  expect(pill?.textContent).toContain('豆包');
+  expect(pill?.textContent).toContain('胶囊复现测试1/6');
+  expect(host.querySelector('[data-testid="pendingSend.body.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.source.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).toBeNull();
+  act(() => pill!.click());
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.queueStatus.a"]')).not.toBeNull();
+});
 
 it('edits the original maintenance-refused message without sending it', async () => {
   const record: DurableOutboxRecord = { version: 1, accountId: 'alice', deviceId: 'mac', createdAt: 1,

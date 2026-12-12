@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { getPendingQueueRowPresentation } from '../new-chat/pendingQueueRowPresentation';
 import { resolveQueueHoldRow } from '../new-chat/pendingQueueHold';
 import { UserMessage } from './UserMessage';
@@ -156,6 +157,9 @@ export function PendingQueueBubble({
       : presentation.isPlugin
         ? t('newChat.pendingQueue.pluginSenderFallback')
         : null);
+  const automationOrigin = presentation.isSession ? toMessageAutomationOrigin(entry.origin) : undefined;
+  const letterPending = simplifiedBotConversation && !editing && !entry.chatMessage.hookSource
+    && automationOrigin?.kind === 'session' && !automationOrigin.orca;
   const body = presentation.isSyntheticTrigger
     ? t(
         presentation.syntheticKind === 'continue'
@@ -166,7 +170,7 @@ export function PendingQueueBubble({
       ? (presentation.rangedSourceText ?? presentation.displayText)
       : entry.chatMessage.content;
   const status = (
-    <div className={`flex items-center justify-end gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
+    <div className={`flex items-center ${letterPending ? 'justify-start' : 'justify-end'} gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
       {entry.remoteDelivery ? <RemoteQueueStatus entry={entry} readOnly={readOnly} hideRetryDelivery={hideRetryDelivery}
         onRetryDelivery={onRetryDelivery} onDiscardDelivery={onDiscardDelivery} /> : editing ? (
         <>
@@ -295,7 +299,7 @@ export function PendingQueueBubble({
           </Tip>
         </div>
       )}
-      {senderLabel && (
+      {senderLabel && !letterPending && (
         <div className="mb-1 text-right text-12 text-[var(--text-secondary)]">{senderLabel}</div>
       )}
       <UserMessage
@@ -314,6 +318,7 @@ export function PendingQueueBubble({
         workingDir={entry.createOpts.workingDir ?? ''}
         sourceDevice={entry.sourceDevice ?? entry.chatMessage.sourceDevice}
         sourcePlugin={entry.sourcePlugin ?? entry.chatMessage.sourcePlugin}
+        automationOrigin={automationOrigin}
         pendingIndicator={
           retainedUnsent ? <CircleAlert size={14} aria-hidden className="text-[var(--error-fg)]" />
             : editing ? <Pencil size={14} /> : sending && statusShown && !entry.remoteDelivery ? <Spinner size={14} /> : null

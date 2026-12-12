@@ -40,6 +40,7 @@ function renderMessage(options: {
   simplifiedBotConversation?: boolean;
   embedded?: boolean;
   pluginUi?: PluginUiMessageCandidates;
+  pendingActions?: React.ReactNode;
 }) {
   const inner = (
     <MemoryRouter>
@@ -54,6 +55,7 @@ function renderMessage(options: {
               messageClientId="client-1"
               automationOrigin={options.automationOrigin}
               simplifiedBotConversation={options.simplifiedBotConversation}
+              pendingActions={options.pendingActions}
             />
           </ConfirmDialogProvider>
         </Tooltip.Provider>
@@ -114,6 +116,32 @@ describe('UserMessage scheduled automation collapse', () => {
     fireEvent.click(pill);
     expect(pill.getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByTestId('automation-request-body').classList.contains('hidden')).toBe(true);
+  });
+
+  it('keeps a pending session handoff collapsed as a task letter pill with its queue status visible', () => {
+    const { container } = renderMessage({
+      content: '胶囊复现测试1/6第一句\n第二行全文',
+      automationOrigin: {
+        kind: 'session',
+        senderSessionId: 'task-1',
+        senderSessionTitle: '豆包的任务',
+        senderMessageClientId: 'msg-1',
+      },
+      simplifiedBotConversation: true,
+      pendingActions: <span>排队中（测试）</span>,
+    });
+    const row = container.firstElementChild;
+    expect(row?.className).toContain('justify-start');
+    expect(container.querySelector('[data-plugin-appearance-region]')).toBeNull();
+    const pill = screen.getByRole('button', { name: /豆包的任务/ });
+    expect(pill.getAttribute('aria-expanded')).toBe('false');
+    expect(pill.textContent).toContain('回信');
+    expect(pill.textContent).toContain('胶囊复现测试1/6第一句');
+    expect(screen.getByText('排队中（测试）')).toBeTruthy();
+    expect(container.textContent).not.toContain('第二行全文');
+    fireEvent.click(pill);
+    expect(container.textContent).toContain('第二行全文');
+    expect(screen.getByText('排队中（测试）')).toBeTruthy();
   });
 
   it('shows user plugin actions when the left-aligned request is expanded', async () => {

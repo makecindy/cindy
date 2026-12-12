@@ -1286,11 +1286,11 @@ export function UserMessage({
             {imageAttachmentNodes}
             {fileAttachmentNodes}
             {historyNotice}
-            {letterExpanded && (
+            {pendingActions ?? (letterExpanded ? (
               <div className="opacity-0 transition-opacity group-hover/letter:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                 {messageActions}
               </div>
-            )}
+            ) : null)}
           </>
         ) : collapsedAutomationRequest && automationOrigin ? (
           <>
