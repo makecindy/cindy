@@ -71,10 +71,6 @@ export interface GoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
-  /**
-   * 模型吐 waiting 裁决(等会话外事件)进入等待的时刻(unix ms);非等待态为 null。
-   * 等待是 active 的子态(不落库,重启后丢失 → 打开会话时由 resume-on-open 唤醒补检)。
-   */
   waitingSince: number | null;
 }
 
@@ -166,16 +162,7 @@ export interface GoalControllerDeps {
   logger: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void; error(msg: string, meta?: unknown): void };
   now?: () => number;
   continuationDebounceMs?: number;
-  /**
-   * waiting(等会话外事件)状态下的安全网重检间隔毫秒(默认 30 分钟)。事件唤醒
-   * (intervention / resume / 打开会话)会提前取代它;间隔只兜"事件丢失永不醒"。
-   */
   waitingRecheckMs?: number;
-  /**
-   * 持久化一条 goal 发起的 user 消息(注入 createMessage)。仅**首轮**用它落一条
-   * 干净的目标文案,让对话有连贯起点;续轮不落(助手自然接着写,贴近 Codex 体验)。
-   * 发给模型的仍是完整 directive(含裁决约定),与落库文案分离(仿 scheduler silent-instruction)。
-   */
   persistUserMessage?: (
     sessionId: string,
     content: string,

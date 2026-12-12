@@ -256,10 +256,7 @@ function GoalEditor({
 export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactElement | null {
   const { t } = useTranslation();
   const goal = useGoalStatus(sessionId);
-  // waiting = active 的子态(模型在等会话外事件):不算"进行中",不 tick 时钟,
-  // 时长冻结在进入等待的那一刻。
   const waiting = goal?.status === 'active' && goal?.waitingSince != null;
-  // 实时运行时长:仅 active(非 waiting)时每秒 tick(非 active 冻结时长无意义,不显示也不计时)。
   const active = goal?.status === 'active' && !waiting;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -352,7 +349,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             ? t('goal.turns', { used: goal.turnsUsed })
             : t('goal.turnsWithMax', { used: goal.turnsUsed, max: goal.maxTurns })}
         </span>
-        {/* 实时运行时长(active 每秒刷新;waiting 冻结在进入等待时刻) */}
         {(active || waiting) && (
           <span
             className="shrink-0 tabular-nums"
@@ -377,7 +373,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             <Pause size={12} strokeWidth={2} />
           </button>
         )}
-        {/* 恢复 / 唤醒(paused / blocked / usageLimited 恢复;waiting 唤醒):保留计数继续推进 */}
         {(goal.status === 'paused' ||
           goal.status === 'blocked' ||
           goal.status === 'usageLimited' ||

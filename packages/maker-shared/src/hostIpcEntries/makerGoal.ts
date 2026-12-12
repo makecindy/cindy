@@ -19,6 +19,7 @@ export const MAKER_GOAL_IPC: readonly HostIpcEntry[] = [
         maxTurns: limit, noProgressLimit: limit, budgetTokens: limit,
         usageResetAt: { type: 'number', nullable: true },
         startedAt: { type: 'number' }, lastReason: { ...text, nullable: true },
+        waitingSince: { type: 'number', nullable: true, optional: true },
       },
     },
   },
