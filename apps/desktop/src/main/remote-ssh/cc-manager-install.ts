@@ -1,3 +1,4 @@
+import { createSshUpgradeRegistry } from './remoteSshUpgradeCore.js';
 import { app } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -59,67 +60,14 @@ export function getLocalCcMgrBundleVersion(): string {
   return CC_MGR_BUNDLE_VERSION;
 }
 
-interface PendingCcMgrUpgrade {
-  hostId: string;
-  currentVersion: string;
-  availableVersion: string;
-  agent: 'cc' | 'pi';
-}
-
-type PendingAgent = 'cc' | 'pi';
-
-const pendingUpgrade = new Map<string, Partial<Record<PendingAgent, PendingCcMgrUpgrade>>>();
-
-export function listPendingCcMgrUpgrades(): PendingCcMgrUpgrade[] {
-  return Array.from(pendingUpgrade.values()).flatMap((m) => Object.values(m));
-}
-
-export function getPendingCcMgrUpgrade(hostId: string, agent: PendingAgent): PendingCcMgrUpgrade | null {
-  return pendingUpgrade.get(hostId)?.[agent] ?? null;
-}
-
-export function dismissPendingCcMgrUpgrade(hostId: string, agent: PendingAgent = 'cc'): void {
-  const entry = pendingUpgrade.get(hostId);
-  if (entry && entry[agent]) {
-    delete entry[agent];
-    if (Object.keys(entry).length === 0) pendingUpgrade.delete(hostId);
-    broadcastCcMgrUpgradeAvailable({ hostId, available: null, agent });
-  }
-}
-
-export function clearPendingUpgrade(hostId: string, agent: PendingAgent): void {
-  dismissPendingCcMgrUpgrade(hostId, agent);
-}
-
-function setPending(p: PendingCcMgrUpgrade): void {
-  const entry = pendingUpgrade.get(p.hostId) ?? {};
-  const prev = entry[p.agent];
-  if (prev && prev.currentVersion === p.currentVersion && prev.availableVersion === p.availableVersion) {
-    return;
-  }
-  entry[p.agent] = p;
-  pendingUpgrade.set(p.hostId, entry);
-  broadcastCcMgrUpgradeAvailable({
-    hostId: p.hostId,
-    available: {
-      currentVersion: p.currentVersion,
-      availableVersion: p.availableVersion,
-    },
-    agent: p.agent,
-  });
-}
+const upgrades = createSshUpgradeRegistry(broadcastCcMgrUpgradeAvailable);
+export const { listPendingCcMgrUpgrades, getPendingCcMgrUpgrade, dismissPendingCcMgrUpgrade } = upgrades;
+export const clearPendingUpgrade = dismissPendingCcMgrUpgrade;
+const clearPending = dismissPendingCcMgrUpgrade;
+const { setPending } = upgrades;
 
 export function setPendingPiUpgrade(hostId: string, currentVersion: string, availableVersion: string): void {
   setPending({ hostId, currentVersion, availableVersion, agent: 'pi' });
-}
-
-function clearPending(hostId: string, agent: PendingAgent = 'cc'): void {
-  const entry = pendingUpgrade.get(hostId);
-  if (entry && entry[agent]) {
-    delete entry[agent];
-    if (Object.keys(entry).length === 0) pendingUpgrade.delete(hostId);
-    broadcastCcMgrUpgradeAvailable({ hostId, available: null, agent });
-  }
 }
 
 export function resolveCcManagerBundlePath(): string {
@@ -415,12 +363,7 @@ export function clearCcManagerInstallCache(hostId?: string): void {
   } else {
     ccManagerInstalledCache.clear();
     claudeBinaryPathCache.clear();
-    for (const [id, entry] of pendingUpgrade) {
-      for (const agent of Object.keys(entry) as PendingAgent[]) {
-        broadcastCcMgrUpgradeAvailable({ hostId: id, available: null, agent });
-      }
-    }
-    pendingUpgrade.clear();
+    upgrades.clearAll();
   }
 }
 

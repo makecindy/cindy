@@ -188,6 +188,8 @@
       "only": "A única disponível agora",
       "soonest": "Todas as fontes esgotaram a cota; esta recupera primeiro",
       "soonestUntil": "Todas as fontes esgotaram a cota; esta recupera primeiro ({{reset}})",
+      "creditsFallback": "A cota de todas as assinaturas acabou; continuando com créditos",
+      "creditsFallbackSource": "A cota de todas as assinaturas acabou; continuando com os créditos de {{source}}",
       "cheapest": "Menor preço de tabela",
       "cheapestFree": "Ainda há cota de assinatura, sem custo adicional",
       "drain": "Continua em uso até a cota acabar",

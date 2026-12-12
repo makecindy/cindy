@@ -552,6 +552,50 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
   });
 
+  it.each([
+    [{ providerId: 'openai' }, true],
+    [{}, false],
+    [{ providerId: 'custom-key' }, false],
+    [{ providerId: 'openai', remoteHostId: 'ssh-host' }, false],
+    [{ providerId: 'openai', deviceLinkDeviceId: 'device-1' }, false],
+    [{ providerId: 'openai', agentDeviceId: 'share:fixture' }, false],
+  ] as const)('routes recovery for an unsent Codex input to its model source (%j)', (source, localAction) => {
+    function Location() {
+      return <output>{useLocation().search}</output>;
+    }
+    const onRetry = vi.fn();
+    render(<MemoryRouter><ErrorBanner error="LAZY_CREATE_FAILED: codex not authenticated: no_oauth"
+      agentKind="codex" queuedSendRecovery inputNotDispatched retryText="original message" onRetry={onRetry}
+      getRecoveryClientId={() => 'original-id'} {...source} errorSourceProviderId={'providerId' in source ? source.providerId : null}
+      failedLocalCodexProviderId={localAction ? 'openai' : undefined} /><Location /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+    expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
+    const settings = screen.queryByRole('button', { name: 'logic.confirm.goToSettings' });
+    if (localAction) {
+      fireEvent.click(settings!);
+      expect(screen.getByText('?tab=providers&connect=openai')).toBeTruthy();
+    } else {
+      expect(settings).toBeNull();
+    }
+    expect(onRetry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry.mock.calls).toEqual([['original message', 'original-id']]);
+  });
+
+  it.each([{}, { providerId: 'openai', agentDeviceId: 'other-computer' }])(
+    'keeps the original authorization guidance after switching to local OpenAI (%j)', original => {
+      const props = { agentKind: 'codex', error: 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth',
+        inputNotDispatched: true, queuedSendRecovery: true, retryText: 'original', onRetry: vi.fn(),
+        failedLocalCodexProviderId: undefined } as const;
+      const first = render(<MemoryRouter><ErrorBanner {...props} {...original} /></MemoryRouter>);
+      first.unmount();
+      render(<MemoryRouter><ErrorBanner {...props} providerId="openai" errorSourceProviderId="openai" /></MemoryRouter>);
+      expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
+    },
+  );
+
   it('replaces an unsettled account boundary error with retry guidance', () => {
     const error =
       'LAZY_CREATE_FAILED: Ghost skill projection is not stable for the active owner';
@@ -1852,6 +1896,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     );
     expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
     expect(screen.queryByText(/Failed to authenticate/)).toBeNull();
+  });
+
+  it('localizes MODEL_IMAGE_INPUT_UNSUPPORTED cleanly without leaking raw marker text', () => {
+    render(
+      <ErrorBanner
+        error="[MODEL_IMAGE_INPUT_UNSUPPORTED] Image input is not enabled for the current model."
+        agentKind="codex"
+        retryText="describe the screenshot"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED')).toBeTruthy();
+    expect(screen.queryByText(/MODEL_IMAGE_INPUT_UNSUPPORTED\]/)).toBeNull();
   });
 });
 

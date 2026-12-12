@@ -2,7 +2,20 @@ import { expect, it } from 'vitest';
 import {
   encodeDatagrams, decodeDatagrams, MAX_FRAME_BYTES, buildAgentNetMediaKey, parseAgentNetMediaKey, isAgentNetMediaReference, agentNetStunServer,
   parseDirectMediaGrant, DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, DIRECT_ACCELERATE_PREFERENCE_TTL_MS,
+  sharingAccountPayload, sharingIdentityPayload, providerShareMembershipsValid, MAX_PROVIDER_SHARE_MEMBERSHIPS,
 } from '../index.js';
+it('separates account-only sharing identities from network sessions and validates membership answers', () => {
+  const key = 'A'.repeat(43);
+  expect(JSON.parse(sharingAccountPayload('device', key))[0]).not.toBe(JSON.parse(sharingIdentityPayload('network', key, 'device', key))[0]);
+  const membership = { shareId: 'share-1', networkId: 'network-1', rootPublicKey: key };
+  expect(providerShareMembershipsValid({ memberships: [] })).toBe(true);
+  expect(providerShareMembershipsValid({ memberships: [membership, { ...membership, shareId: 'share-2', status: 'future-field' }] })).toBe(true);
+  for (const invalid of [null, [], {}, { memberships: {} }, { memberships: [membership, membership] },
+    { memberships: [{ ...membership, rootPublicKey: 'B'.repeat(43) }] }, { memberships: [{ ...membership, networkId: '' }] },
+    { memberships: [{ ...membership, shareId: 7 }] }, { memberships: [null] },
+    { memberships: Array.from({ length: MAX_PROVIDER_SHARE_MEMBERSHIPS + 1 }, (_, i) => ({ ...membership, shareId: 'share-' + i })) }])
+    expect(providerShareMembershipsValid(invalid)).toBe(false);
+});
 it('round trips an addressed batch and rejects every incomplete boundary before delivering anything', () => {
   const packets = [Uint8Array.of(3, 4), Uint8Array.of(5, 6, 7)];
   const frame = encodeDatagrams('peer', packets);

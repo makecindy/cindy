@@ -1095,6 +1095,21 @@ describe('MakerScheduleRunner model selection', () => {
     expect(resolveModelSelection).not.toHaveBeenCalled();
   });
 
+  it('opts a new ordinary scheduled task into desktop personalization at startup', async () => {
+    const h = createSessionHarness();
+    const bootstrapSession = vi.fn(async (_options: Parameters<Maker['createSession']>[0],
+      _signal?: AbortSignal, _assertOwner?: () => void, inheritDesktopPrompt?: boolean) => {
+      expect(inheritDesktopPrompt).toBe(true);
+      return h.session;
+    });
+    const harness = createRunnerHarness(h, null, { bootstrapSession, resolveModelSelection: async choice => choice });
+    const fire = harness.runner.fire(baseSchedule({ model: h.session.model, providerId: 'provider-a' }), createFireContext());
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+    h.emit({ type: 'done', data: {} });
+    await fire;
+    expect(bootstrapSession).toHaveBeenCalledOnce();
+  });
+
   it('lets the ordinary startup funnel allocate a remote group and persists the selected member provider', async () => {
     const h = createSessionHarness();
     const bootstrapSession = vi.fn(async (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal) => {

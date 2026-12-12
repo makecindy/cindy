@@ -4,6 +4,10 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+} from '../../../shared/desktopRemoteOutboxContract.js';
+import {
   DESKTOP_REMOTE_OUTBOX_TTL_MS,
   createDesktopRemoteOutboxStore,
   type DesktopRemoteOutboxCreationRecord,
@@ -226,5 +230,24 @@ describe('remoteOutboxStoreCore', () => {
     expect(list[0]?.kind).toBe('creation');
     expect(list[0]?.clientId).toBe('c0');
     expect(list[205]?.clientId).toBe('c205');
+  });
+
+  it('rejects empty and over-limit sessionId/clientId in remove and removeSession using shared bounds', async () => {
+    const store = makeStore();
+    const maxClientId = 'c'.repeat(DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);
+    const maxSessionId = 's'.repeat(DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH);
+
+    expect(await store.remove({ sessionId: maxSessionId, clientId: maxClientId })).toBe(false);
+    expect(await store.removeSession(maxSessionId)).toBe(0);
+
+    await expect(store.remove({ sessionId: 's1', clientId: '' })).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(
+      store.remove({ sessionId: 's1', clientId: `${maxClientId}x` }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(
+      store.remove({ sessionId: `${maxSessionId}x`, clientId: 'c1' }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(store.removeSession('')).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(store.removeSession(`${maxSessionId}x`)).rejects.toThrow('[INVALID_PARAMS]');
   });
 });

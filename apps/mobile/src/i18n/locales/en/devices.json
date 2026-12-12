@@ -222,6 +222,19 @@
         "handheld": "Handheld"
       },
       "defaultDetectedHint": "Default · Detected {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Enable Agent-Net on this computer",
+      "enableDescription": "{{name}} is still using legacy Device Link. Turn on Agent-Net for faster, encrypted connections.",
+      "enableManualDescription": "{{name}} is still using legacy Device Link. Open Settings → Remote Control on that computer to turn on Agent-Net.",
+      "updateTitle": "Update Cindy for Agent-Net",
+      "updateDescription": "{{name}} is on an older version using legacy Device Link. Update Cindy on that computer to enable Agent-Net.",
+      "openSettings": "Open Agent-Net settings on computer",
+      "openSettingsShort": "Enable",
+      "opening": "Opening…",
+      "openedOnComputer": "Opened Remote Control settings on {{name}}.",
+      "openFailed": "Could not open settings on this computer. Open Settings → Remote Control on the computer.",
+      "dismiss": "Dismiss"
     }
   },
   "common": {
@@ -635,6 +648,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Adjust or reset Filters in Display settings.",
       "filterTeammatesHeading": "Buddies",
+      "showTeammateTasks": "Show buddy sessions",
       "filterAnySource": "All",
       "filterHideAutomations": "Hide automation sessions",
       "filterHideAllTeammates": "Hide all",
@@ -1244,7 +1258,7 @@
     "switchFailed": "Can’t change the main computer right now. Try again later.",
     "skillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Choose another computer.",
     "skillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Choose another computer.",
-    "unknownDevice": "another computer",
+    "unknownDevice": "Unnamed computer",
     "runsOn": "Runs on “{{device}}”",
     "homeTitle": "Main Computer",
     "moveTo": "Move to “{{device}}”",
@@ -1284,6 +1298,7 @@
     "emptyDescription": "Cindy can import sessions from these tools. After you use one of them, come back and scan again.",
     "noMatch": "No matching sessions",
     "dialogue": "Chat",
+    "folderUnconfirmed": "Folder status unconfirmed",
     "folderMissing": "Folder missing",
     "groupTasks_one": "{{count}} session",
     "groupTasks_other": "{{count}} sessions",

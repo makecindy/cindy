@@ -155,7 +155,7 @@ export function useSessionRunningStatus(
           isSessionTerminalNotificationOwnedByScheduler(sessionId);
         if (makerChatStore.wasLastStopGroupLane(sessionId)) continue;
         if (hasError) {
-          addSessionAttention(sessionId, 'error');
+          addSessionAttention(sessionId, 'error', undefined, { occurredAtMs: Date.now() });
           liveErrorMarkedRef.current.add(sessionId);
           if (!notificationOwnedByScheduler) {
             const turnAlertId = sessionAlertEventId('error', info?.turnStartedAt);

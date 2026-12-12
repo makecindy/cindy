@@ -2146,6 +2146,14 @@
           "supportsImageInput": true
         },
         {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "defaultEnabled": false,
+          "contextWindow": 1049000,
+          "maxOutputTokens": 256000,
+          "supportsImageInput": true
+        },
+        {
           "id": "deepseek-v4.1-flash-economy",
           "name": "DeepSeek V4.1 Flash Economy",
           "defaultEnabled": false,

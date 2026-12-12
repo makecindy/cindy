@@ -39,7 +39,10 @@ vi.mock('node:http', async () => {
       end: (data?: string) => {
         void Promise.resolve().then(() => fixture.handle(new URL(url).pathname.slice(3) + new URL(url).search, options.method, data ? JSON.parse(data) : undefined))
           .then(result => {
-            const response = Object.assign(new EventEmitter(), { statusCode: result?.status ?? 200 });
+            const response = Object.assign(new EventEmitter(), {
+              statusCode: result?.status ?? 200,
+              headers: (result as { headers?: Record<string, string> } | undefined)?.headers ?? {},
+            });
             callback(response);
             response.emit('data', Buffer.from(JSON.stringify(result?.body ?? {})));
             response.emit('end');
@@ -59,6 +62,7 @@ vi.mock('ws', async () => {
     close() { this.emit('close'); }
   } };
 });
+import { refresh as mockAuthRefresh } from '../../authManager.js';
 import { withChatServer } from '../chatServer.js';
 import { createHostGroupEntry } from '../../../../../host/src/agent/group-entry.js';
 import { BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
@@ -535,6 +539,501 @@ describe('server group feature parity', () => {
     const input = vi.mocked(deps.dispatch).mock.calls[0][0];
     expect(input.attachments?.map(a => a.id)).toEqual([151,150].map(n => `60000000-0000-4000-8000-${String(n).padStart(12,'0')}`));
     expect(fixture.urls.some(url => url.endsWith('before=151'))).toBe(true);
+  });
+
+  it('edits own message while preserving quote/media blocks, handles revision conflicts/deletions, and checks active execution leases', async () => {
+    arrange();
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const base = fixture.handle.getMockImplementation()!;
+    const msgId = execution.source_message_id;
+    const otherMsgId = '50000000-0000-4000-8000-000000000099';
+    const mediaId = '60000000-0000-4000-8000-000000000009';
+    const quoteBlock = {
+      type: 'card',
+      namespace: 'cindy.quote',
+      schemaRevision: 1,
+      fallback: '> Alice: hi',
+      data: { messageId: otherMsgId, authorName: 'Alice', authorKind: 'user', excerpt: 'hi', attachmentCount: 0, attachmentName: null, seq: '1' },
+    };
+    let storedMessage = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [quoteBlock, { type: 'text', text: 'original text' }, { type: 'media', mediaId, caption: 'spec.png' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    let forcePatchConflict = false;
+    let forcePatchTimeoutAfterCommit = false;
+    let editedOnce = false;
+    const editWrites: string[] = [];
+    const patchCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
+    const continueCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
+    let continueAttempts = 0;
+    let continueErrorMode: 'normal' | 'plan_open' | 'rate_limited' = 'normal';
+    let serverExecutions: Array<{ id: string; source_message_id: string; status: string; plan_id: string | null }> = [
+      { id: execution.id, source_message_id: msgId, status: 'running', plan_id: null },
+    ];
+    const leaseChecksAfterEdit: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.includes('/messages?') && method === 'GET') {
+        return { body: [storedMessage] };
+      }
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: serverExecutions };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${otherMsgId}` && method === 'GET') {
+        return { body: { ...storedMessage, id: otherMsgId, authorId: '30000000-0000-4000-8000-000000000002' } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        editWrites.push('PATCH');
+        patchCalls.push({ route, body: body as Record<string, unknown> });
+        if (forcePatchConflict) {
+          forcePatchConflict = false;
+          storedMessage = { ...storedMessage, revision: 3, content: [quoteBlock, { type: 'text', text: 'concurrent edit' }, { type: 'media', mediaId, caption: 'spec.png' }] };
+          return { status: 409, body: { error: { code: 'REVISION_CONFLICT' } } };
+        }
+        editedOnce = true;
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        if (forcePatchTimeoutAfterCommit) {
+          forcePatchTimeoutAfterCommit = false;
+          throw new Error('REQUEST_TIMEOUT');
+        }
+        return { body: { id: msgId, revision: storedMessage.revision } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
+        editWrites.push('continue');
+        continueCalls.push({ route, body: body as Record<string, unknown> });
+        if (continueErrorMode === 'plan_open') {
+          return { status: 409, body: { error: { code: 'PLAN_OPEN' } } };
+        }
+        if (continueErrorMode === 'rate_limited') {
+          return { status: 429, headers: { 'retry-after': '60' }, body: { error: { code: 'RATE_LIMITED' } } };
+        }
+        continueAttempts += 1;
+        if (continueAttempts === 1) {
+          return { status: 409, body: { error: { code: 'DISCUSSION_ACTIVE' } } };
+        }
+        return { body: { round: 2 } };
+      }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && (body as { action?: string } | undefined)?.action === 'heartbeat') {
+        if (editedOnce) {
+          leaseChecksAfterEdit.push(route);
+          return { status: 409, body: { error: { code: 'STOP_REQUESTED' } } };
+        }
+        return { body: { ok: true } };
+      }
+      return base(route, method, body);
+    });
+
+    fixture.download.mockImplementation(async (_room, id) => ({ id, name: 'spec.png', category: 'file', path: '/test/spec.png', url: null }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+
+    const unchanged = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'original text', expectedRevision: 1, clientId: 'edit-op-unchanged-1',
+    });
+    expect(unchanged).toEqual({ ok: true, revision: 1, unchanged: true });
+    expect(patchCalls).toHaveLength(0);
+
+    const editedPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'updated text', expectedRevision: 1, clientId: 'edit-op-normal-1',
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    const edited = await editedPromise;
+    expect(edited).toEqual({ ok: true, revision: 2, rerun: 'restarted' });
+    expect(editWrites).toEqual(['PATCH', 'continue', 'continue']);
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0]!.body).toEqual({
+      operationId: 'edit-op-normal-1',
+      expectedRevision: 1,
+      content: [quoteBlock, { type: 'text', text: 'updated text' }, { type: 'media', mediaId, caption: 'spec.png' }],
+    });
+    expect(continueCalls).toHaveLength(2);
+    expect(continueCalls[0]!.body.operationId).toBe(continueCalls[1]!.body.operationId);
+    await vi.waitFor(() => expect(leaseChecksAfterEdit.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(deps.abortLane).toHaveBeenCalled());
+
+    const idempotentRetry = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'updated text', expectedRevision: 1, clientId: 'edit-op-normal-1',
+    });
+    expect(idempotentRetry).toEqual({ ok: true, revision: 2, unchanged: true });
+    expect(patchCalls).toHaveLength(1);
+    expect(continueCalls).toHaveLength(2);
+
+    const precheckConflict = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'stale edit', expectedRevision: 1, clientId: 'edit-op-stale-1',
+    });
+    expect(precheckConflict).toEqual({
+      ok: false,
+      errorCode: 'REVISION_CONFLICT',
+      latestRevision: 2,
+      latestText: 'updated text',
+    });
+    expect(patchCalls).toHaveLength(1);
+
+    serverExecutions = [{ id: execution.id, source_message_id: msgId, status: 'running', plan_id: null }];
+    forcePatchTimeoutAfterCommit = true;
+    const lostResponse = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'retry rerun edit', expectedRevision: 2, clientId: 'edit-op-timeout-rerun-1', rerunIfActive: true,
+    });
+    expect(lostResponse.ok).toBe(false);
+    expect(storedMessage.revision).toBe(3);
+    expect(continueCalls).toHaveLength(2);
+    serverExecutions = [];
+    const resumedAfterTimeout = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'retry rerun edit', expectedRevision: 2, clientId: 'edit-op-timeout-rerun-1', rerunIfActive: true,
+    });
+    expect(resumedAfterTimeout).toEqual({ ok: true, revision: 3, unchanged: true });
+    expect(continueCalls).toHaveLength(2);
+
+    serverExecutions = [
+      { id: execution.id, source_message_id: msgId, status: 'succeeded', plan_id: null },
+      { id: '90000000-0000-4000-8000-000000000002', source_message_id: msgId, status: 'needs_input', plan_id: null },
+      { id: '90000000-0000-4000-8000-000000000003', source_message_id: msgId, status: 'stopping', plan_id: null },
+    ];
+    const finishedNoRerun = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'after finish edit', expectedRevision: 3, clientId: 'edit-op-finished-1', rerunIfActive: true,
+    });
+    expect(finishedNoRerun).toEqual({ ok: true, revision: 4 });
+    expect(continueCalls).toHaveLength(2);
+
+    serverExecutions = [{ id: execution.id, source_message_id: msgId, status: 'running', plan_id: null }];
+    continueErrorMode = 'plan_open';
+    const planBlocked = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'plan blocked edit', expectedRevision: 4, clientId: 'edit-op-plan-1', rerunIfActive: true,
+    });
+    expect(planBlocked).toEqual({ ok: true, revision: 5, rerun: 'blocked_by_plan' });
+    expect(continueCalls).toHaveLength(3);
+
+    continueErrorMode = 'rate_limited';
+    const rateLimited = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'rate limited edit', expectedRevision: 5, clientId: 'edit-op-rate-1', rerunIfActive: true,
+    });
+    expect(rateLimited).toEqual({ ok: true, revision: 6, rerun: 'stop_timeout' });
+    expect(continueCalls).toHaveLength(4);
+    continueErrorMode = 'normal';
+    serverExecutions = [];
+
+    forcePatchConflict = true;
+    const raceConflict = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'race edit', expectedRevision: 6, clientId: 'edit-op-race-1',
+    });
+    expect(raceConflict).toEqual({
+      ok: false,
+      errorCode: 'REVISION_CONFLICT',
+      latestRevision: 3,
+      latestText: 'concurrent edit',
+    });
+
+    const notAuthor = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: otherMsgId, text: 'hack', expectedRevision: 1, clientId: 'edit-op-other-1',
+    });
+    expect(notAuthor).toEqual({ ok: false, errorCode: 'AUTHOR_REQUIRED' });
+
+    storedMessage = { ...storedMessage, deleted: true };
+    const deleted = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'after delete', expectedRevision: 3, clientId: 'edit-op-del-1',
+    });
+    expect(deleted).toEqual({ ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true });
+  });
+
+  it('checks server executions when rerunIfActive is omitted and cancels waiting reruns on stop or newer edit', async () => {
+    arrange();
+    const msgId = '20000000-0000-4000-8000-000000000077';
+    let storedMessage = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'v1' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    const continueCalls: string[] = [];
+    let continueMode: 'ok' | 'active' = 'ok';
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: [{ id: execution.id, source_message_id: msgId, status: 'running', plan_id: null }] };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        return { body: { id: msgId, revision: storedMessage.revision } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
+        continueCalls.push((body as { operationId: string }).operationId);
+        if (continueMode === 'active') return { status: 409, body: { error: { code: 'DISCUSSION_ACTIVE' } } };
+        return { body: { round: 2 } };
+      }
+      if (route === `/conversations/${roomId}/plans` && method === 'GET') {
+        return { body: [] };
+      }
+      if (route === `/conversations/${roomId}/executions/${execution.id}/control` && method === 'POST') {
+        return { body: { ok: true } };
+      }
+      return base(route, method, body);
+    });
+
+    const implicitRerun = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v2', expectedRevision: 1, clientId: 'edit-implicit-rerun-1',
+    });
+    expect(implicitRerun).toEqual({ ok: true, revision: 2, rerun: 'restarted' });
+    expect(continueCalls).toHaveLength(1);
+
+    continueMode = 'active';
+    const waitingForStop = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v3', expectedRevision: 2, clientId: 'edit-stop-cancel-1',
+    });
+    await vi.waitFor(() => expect(continueCalls).toHaveLength(2));
+    await service.stopRound!(roomId);
+    expect(await waitingForStop).toEqual({ ok: true, revision: 3, rerun: 'skipped' });
+    expect(continueCalls).toHaveLength(2);
+
+    const firstWaiting = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v4', expectedRevision: 3, clientId: 'edit-superseded-1',
+    });
+    await vi.waitFor(() => expect(continueCalls).toHaveLength(3));
+    continueMode = 'ok';
+    const secondEdit = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v5', expectedRevision: 4, clientId: 'edit-superseded-2',
+    });
+    expect(secondEdit).toEqual({ ok: true, revision: 5, rerun: 'restarted' });
+    expect(await firstWaiting).toEqual({ ok: true, revision: 4, rerun: 'skipped' });
+    expect(continueCalls).toHaveLength(4);
+  });
+
+  it('preserves newer cached reactions when merging a delayed edit result', async () => {
+    const historyStates = new Map<string, unknown>();
+    deps.chatHistoryStore = () => ({
+      read: async (key: string) => historyStates.get(key) as never,
+      write: async (key: string, value: unknown) => {
+        if (value === null) historyStates.delete(key);
+        else historyStates.set(key, structuredClone(value));
+      },
+    });
+    service.dispose();
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    const msgId = '20000000-0000-4000-8000-000000000083';
+    let storedMessage: {
+      id: string;
+      seq: string;
+      authorId: string;
+      author: { kind: string; name: string };
+      content: Array<{ type: string; text: string }>;
+      createdAt: string;
+      deleted: boolean;
+      threadRootId: string | null;
+      revision: number;
+      origin: string;
+      reactions: Array<{ emoji: string; count: number; me: boolean }>;
+    } = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'v1 original' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+      reactions: [],
+    };
+    let releasePatch: (() => void) | null = null;
+    let holdNextGet = false;
+    let releaseGet: (() => void) | null = null;
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/snapshot` && method === 'GET') {
+        return {
+          body: {
+            room: room(roomId),
+            members: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }],
+            messages: [storedMessage],
+            cursor: '10',
+          },
+        };
+      }
+      if (route.startsWith(`/conversations/${roomId}/changes`) && method === 'GET') {
+        return { body: { cursor: '11', changes: [] } };
+      }
+      if (route.startsWith(`/conversations/${roomId}/messages?`) && method === 'GET') {
+        return { body: [storedMessage] };
+      }
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: [] };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        if (holdNextGet) {
+          holdNextGet = false;
+          const staleSnap = { ...storedMessage, reactions: [] };
+          return new Promise<{ body: typeof storedMessage }>((resolve) => {
+            releaseGet = () => resolve({ body: staleSnap });
+          }) as unknown as { status?: number; body?: unknown };
+        }
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        const nextContent = (body as { content: typeof storedMessage.content }).content;
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: nextContent };
+        const rev = storedMessage.revision;
+        return new Promise<{ body: { id: string; revision: number } }>((resolve) => {
+          releasePatch = () => resolve({ body: { id: msgId, revision: rev } });
+        }) as unknown as { status?: number; body?: unknown };
+      }
+      return base(route, method, body);
+    });
+
+    const initial = await service.getGroup(roomId);
+    expect(initial.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets.at(-1)!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('open');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const editPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v2 keeps reaction', expectedRevision: 1, clientId: 'edit-reaction-preserve-1',
+    });
+    await vi.waitFor(() => expect(releasePatch).not.toBeNull());
+
+    const reactionUpdate = {
+      ...storedMessage,
+      revision: 1,
+      content: [{ type: 'text', text: 'v1 original' }],
+      reactions: [{ emoji: '👍', count: 1, me: false }],
+    };
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '11',
+      changes: [{ type: 'reaction.changed', entityId: msgId, data: { message: reactionUpdate } }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    releasePatch!();
+    const edited = await editPromise;
+    expect(edited).toEqual({ ok: true, revision: 2 });
+
+    const persisted = historyStates.get(roomId) as { messages: Record<string, typeof storedMessage> } | undefined;
+    expect(persisted?.messages[msgId]).toMatchObject({
+      id: msgId,
+      revision: 2,
+      content: [{ type: 'text', text: 'v2 keeps reaction' }],
+      reactions: [{ emoji: '👍', count: 1, me: false }],
+    });
+
+    holdNextGet = true;
+    releaseGet = null;
+    const conflictPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'stale draft', expectedRevision: 1, clientId: 'edit-reaction-conflict-1',
+    });
+    await vi.waitFor(() => expect(releaseGet).not.toBeNull());
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '12',
+      changes: [{
+        type: 'reaction.changed',
+        entityId: msgId,
+        data: {
+          message: {
+            ...storedMessage,
+            revision: 2,
+            reactions: [{ emoji: '🔥', count: 1, me: false }],
+          },
+        },
+      }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    releaseGet!();
+    const conflictResult = await conflictPromise;
+    expect(conflictResult).toEqual({
+      ok: false,
+      errorCode: 'REVISION_CONFLICT',
+      latestRevision: 2,
+      latestText: 'v2 keeps reaction',
+    });
+    const persistedAfterConflict = historyStates.get(roomId) as { messages: Record<string, typeof storedMessage> } | undefined;
+    expect(persistedAfterConflict?.messages[msgId]?.reactions).toEqual([{ emoji: '🔥', count: 1, me: false }]);
+  });
+
+  it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {
+    arrange();
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const roomId = execution.conversation_id;
+    const msgId = execution.source_message_id;
+    let storedMessage = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'v1' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    const continueCalls: string[] = [];
+    const base = fixture.handle.getMockImplementation()!;
+    vi.mocked(deps.dispatch).mockImplementationOnce(async () => new Promise(() => {}));
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: [{ id: execution.id, source_message_id: msgId, status: 'stopping', plan_id: null }] };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        return { body: { id: msgId, revision: storedMessage.revision } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
+        continueCalls.push(route);
+        return { body: { round: 2 } };
+      }
+      return base(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+    const edited = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v2 after remote stop', expectedRevision: 1, clientId: 'edit-remote-stopped-1',
+    });
+    expect(edited).toEqual({ ok: true, revision: 2 });
+    expect(continueCalls).toHaveLength(0);
+  });
+
+  it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {
+    arrange();
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    let dispatchAttempts = 0;
+    vi.mocked(deps.dispatch).mockImplementation(async (input) => {
+      dispatchAttempts += 1;
+      if (dispatchAttempts === 1) {
+        throw new Error('Session restart is in progress');
+      }
+      await input.onAccepted?.();
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'group' };
+    });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(dispatchAttempts).toBeGreaterThanOrEqual(2);
   });
 
 });

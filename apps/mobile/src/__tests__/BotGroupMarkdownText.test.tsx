@@ -26,6 +26,8 @@ vi.mock('react-native', async () => {
     Text: host('span'),
     Pressable: ({ children, onPress, disabled, testID }: any) => React.createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
     Switch: () => null,
+    Modal: ({ children }: any) => React.createElement('div', {}, children),
+    Alert: { alert: () => undefined },
     AppState: { addEventListener: () => ({ remove() {} }) },
     ActivityIndicator: () => null,
     Linking: { openURL: actions.open },
@@ -49,9 +51,10 @@ vi.mock('@/session/SelectionMenuText', async () => ({ SelectionMenuText: (await 
 vi.mock('@/session/ShareMessageCheckbox', () => ({ useCancelShareSelectionRowTap: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Copy', 'CircleAlert', 'Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star'].map(name => [name, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['Copy', 'CircleAlert', 'Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Download', 'Grid2x2', 'Moon', 'Scan', 'Sun'].map(name => [name, () => null])));
 vi.mock('react-native-svg', () => Object.fromEntries(['default', 'Path', 'Rect', 'Ellipse', 'Polygon', 'Polyline', 'Line', 'Circle', 'Text'].map(name => [name, () => null])));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
+vi.mock('@/session/PreviewChrome', () => ({ PreviewHeader: () => null, PreviewFooter: ({ children }: any) => createElement('footer', {}, children), PreviewIconButton: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'group-rich-test' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/session/MessageRenderer', async () => {
@@ -152,6 +155,34 @@ it('reuses code coloring and block copy, diagram opening and formula rendering i
   expect(openDiagram).toHaveBeenCalledWith(diagram);
   expect(node.querySelector('[data-testid="botGroup.mathFormula"]')).not.toBeNull();
   expect(node.textContent).toContain('x²');
+});
+
+const GROUP_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="8" height="8" fill="#1976d2"/></svg>';
+const svgReply = '看图：\n\n```svg\n' + GROUP_SVG + '\n```';
+const byTestId = (id: string) => node.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+
+it('draws a closed svg fence in a rich group body and switches to its source', async () => {
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { authorKind: 'bot', richContent: true, content: svgReply })));
+  expect(byTestId('message.svgBlock')).not.toBeNull();
+  expect(byTestId('message.svgDrawing')).not.toBeNull();
+  expect(node.textContent).not.toContain('<rect');
+  await act(async () => byTestId('message.svgToggle')!.click());
+  expect(byTestId('message.svgDrawing')).toBeNull();
+  expect(node.textContent).toContain('<rect');
+});
+
+it('keeps a group svg drawing but offers no svg actions when the body is not interactive', async () => {
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { authorKind: 'bot', richContent: true, interactive: false, content: svgReply })));
+  expect(byTestId('message.svgDrawing')!.disabled).toBe(true);
+  expect(byTestId('message.svgToggle')).toBeNull();
+  expect(byTestId('message.svgCopy')).toBeNull();
+  expect(byTestId('message.svgViewOriginal')).toBeNull();
+});
+
+it('shows a group svg fence as plain source when rich content is off', async () => {
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { authorKind: 'bot', content: svgReply })));
+  expect(byTestId('message.svgBlock')).toBeNull();
+  expect(node.textContent).toContain('<rect');
 });
 
 it('keeps group image selection free of link, code-copy and diagram actions', async () => {

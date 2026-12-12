@@ -523,7 +523,7 @@ export function PluginEngineProviderDetail({
       : engine.hidden
         ? 'settings.providers.pill.hidden'
         : engineReady(engine) ? 'settings.providers.remote.statusReady' : 'settings.providers.wizard.engineState.unknown';
-  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name, pluginModels: engine.models.map(model => ({ id: model.id, name: model.displayName || model.id })) });
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name });
   return (
     <div ref={taskHeader.rootRef} data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader icon={<PluginEngineIcon size={18} iconDataUrl={engine.iconDataUrl} className=""/>} title={engine.name} titleMuted={engine.suspended} subtitle={engine.declaredName ? t('settings.providers.plugin.declaredName', { name: engine.declaredName }) : engine.description || t('settings.providers.plugin.source')} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}

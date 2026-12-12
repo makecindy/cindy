@@ -7,6 +7,9 @@ import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb
 
 export type RemoteBotSessionAccess = 'ordinary' | 'visible' | 'hidden' | 'background' | 'missing';
 
+const PR_REFS_LIST_ALL_CHANNEL = 'git-context:pr-refs:list-all';
+const REMOTE_PR_REFS_MAX_BYTES = 1024 * 1024;
+
 const BACKGROUND_EXCLUDED_LIST_CHANNELS = new Set([
   PROJECT_ARCHIVE_CHANNEL,
   'local-db:sessions:list',
@@ -118,9 +121,30 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
   }
   if (channel === DL_HISTORY_QUERY_CHANNEL) {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
-    const ids = record(record(args[0])?.args)?.session_ids;
+    const request = record(args[0]);
+    const query = record(request?.args);
+    const ids = query?.session_ids;
     if (ids !== undefined && (!Array.isArray(ids) || ids.length > 50 || ids.some((id) => typeof id !== 'string' || !id || id.length > 512))) {
       throw new Error('[INVALID_PARAMS] Invalid history session IDs');
+    }
+    if (request?.tool === 'list_tasks') {
+      const teammateId = query?.teammate_id;
+      if (teammateId !== undefined) {
+        if (typeof teammateId !== 'string' || !teammateId || teammateId.length > 256) {
+          throw new Error('[INVALID_PARAMS] Invalid history teammate ID');
+        }
+        if (await lookup(teammateId, 'bot') === 'hidden') throw new Error('[NOT_FOUND] History page is no longer available');
+      }
+      const originId = query?.origin_session_id;
+      if (originId !== undefined) {
+        if (typeof originId !== 'string' || !originId || originId.length > 512) {
+          throw new Error('[INVALID_PARAMS] Invalid history origin session ID');
+        }
+        if (!originId.includes('::')) {
+          const access = await lookup(originId, 'session');
+          if (access === 'hidden' || access === 'background') throw new Error('[NOT_FOUND] History page is no longer available');
+        }
+      }
     }
     return;
   }
@@ -207,6 +231,31 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     });
     return { ...row, results };
   }
+  if (channel === PR_REFS_LIST_ALL_CHANNEL) {
+    if (!Array.isArray(value)) return value;
+    if (!lookup) throw new Error('[HOST_NOT_READY] Task visibility is not ready');
+    const sessionOf = (item: unknown) => {
+      const id = record(item)?.sessionId;
+      return typeof id === 'string' && id ? id : null;
+    };
+    const ids = [...new Set(value.map(sessionOf).filter((id): id is string => id !== null))];
+    if (!ids.length) return [];
+    const access = batchLookup
+      ? await batchLookup(ids, 'session')
+      : new Map(await Promise.all(ids.map(async id => [id, await lookup!(id, 'session')] as const)));
+    const encoder = new TextEncoder();
+    const bounded: unknown[] = [];
+    let bytes = 2;
+    for (const item of value) {
+      const id = sessionOf(item);
+      const status = id === null ? undefined : access.get(id);
+      if (status !== 'ordinary' && status !== 'visible') continue;
+      bytes += encoder.encode(JSON.stringify(item)).length + 1;
+      if (bytes > REMOTE_PR_REFS_MAX_BYTES) break;
+      bounded.push(item);
+    }
+    return bounded;
+  }
   if (channel === DL_HISTORY_QUERY_CHANNEL) {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
     const row = record(value);
@@ -219,6 +268,38 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       await assertHistoryReferences([row.teammateId], 'bot');
       await assertHistoryReferences(row.relationships.map(item => record(item)?.sessionId), 'session');
       return value;
+    }
+    if (Array.isArray(row.tasks)) {
+      if (typeof row.teammate_id === 'string') {
+        await assertHistoryReferences([row.teammate_id], 'bot');
+      }
+      const recent = Array.isArray(row.recentInView) ? row.recentInView : null;
+      const taskRows = [...row.tasks, ...(recent ?? [])].map(record);
+      await assertHistoryReferences(taskRows.map(item => item?.id), 'session', false);
+      const botIds = [...new Set(taskRows.flatMap(item => [item?.ownerBotId, record(item?.companion)?.id])
+        .filter((id): id is string => typeof id === 'string'))];
+      if (!botIds.length) return value;
+      const visible = batchLookup
+        ? await batchLookup(botIds, 'bot')
+        : new Map(await Promise.all(botIds.map(async id => [id, await lookup!(id, 'bot')] as const)));
+      const projectTask = (item: unknown) => {
+        const { ownerBotId, companion, ...task } = record(item)!;
+        const companionRef = record(companion);
+        const companionId = companionRef?.id;
+        const canShowCompanion = typeof companionId === 'string' && visible.get(companionId) === 'visible';
+        if (!canShowCompanion && companionRef && (
+          companionRef.role !== 'collab' || task.kind === 'companion'
+            || (typeof companionRef.name === 'string' && task.title === companionRef.name.trim().slice(0, 100))
+        )) {
+          throw new Error('[NOT_FOUND] History page is no longer available');
+        }
+        return {
+          ...task,
+          ...(typeof ownerBotId === 'string' && visible.get(ownerBotId) === 'visible' ? { ownerBotId } : {}),
+          ...(canShowCompanion ? { companion } : {}),
+        };
+      };
+      return { ...row, tasks: row.tasks.map(projectTask), ...(recent ? { recentInView: recent.map(projectTask) } : {}) };
     }
     const listing = Array.isArray(row.sessions);
     if (!listing && !Array.isArray(row.hits)) throw new Error('[INVALID_PARAMS] Invalid history result');
@@ -367,15 +448,16 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   return projected;
 }
 
-async function assertHistoryReferences(ids: unknown[], kind: 'session' | 'bot'): Promise<void> {
+async function assertHistoryReferences(ids: unknown[], kind: 'session' | 'bot', allowBackground = true): Promise<void> {
   if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
   if (ids.length > 1000 || ids.some(id => typeof id !== 'string' || !id || id.length > 512))
     throw new Error('[INVALID_PARAMS] Invalid history result');
   const unique = [...new Set(ids as string[])];
   const access = batchLookup ? await batchLookup(unique, kind)
     : new Map(await Promise.all(unique.map(async id => [id, await lookup!(id, kind)] as const)));
-  if (unique.some(id => kind === 'bot' ? access.get(id) !== 'visible'
-    : !['ordinary', 'visible', 'background'].includes(access.get(id) ?? 'hidden')))
+  const allowed: RemoteBotSessionAccess[] = kind === 'bot' ? ['visible'] : ['ordinary', 'visible'];
+  if (kind === 'session' && allowBackground) allowed.push('background');
+  if (unique.some(id => !allowed.includes(access.get(id) ?? 'hidden')))
     throw new Error('[NOT_FOUND] History page is no longer available');
 }
 

@@ -84,9 +84,9 @@ function routableModels(provider: ProviderView, kind: AgentKind): CatalogModel[]
 
 function modelDetails(model: CatalogModel): NonNullable<OrcaWorkerProviderSnapshot['modelDetailsByModel']>[string] {
   const { description, contextWindow, efforts, defaultEffort, effortsUnknown, supportsFastMode,
-    supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing } = model;
+    supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing, membershipSource } = model;
   return { description, contextWindow, efforts, defaultEffort, effortsUnknown, supportsFastMode,
-    supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing };
+    supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing, membershipSource };
 }
 
 function deviceRoutableModels(views: ProviderView[], agent: AgentKind): CatalogModel[] {

@@ -540,6 +540,41 @@ describe('RoutedDeviceLinkClient', () => {
     h.client.stop();
   });
 
+  it('forwards Orca member writes to peers that omit orca-member-write-v1 from link-accept capabilities', async () => {
+    const h = await onlineSelfHosted();
+    const peer = 'same-account-device';
+    const socket = h.socketTo(RELAY);
+    const opening = h.client.openLink(peer, { controllerName: 'Test', protocolVersion: 1, appVersion: '1' });
+    await h.tick();
+    const request = socket.sent.filter(frame => frame.kind === 'link-open').at(-1)!;
+    socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: peer,
+      payload: { appVersion: '0.1.173', allowlistHash: 'hash', capabilities: ['history-view-v1', 'github-read-v1'] } });
+    await opening;
+
+    const memberWrites = [
+      { channel: 'maker:worker:switch-focus', args: [{ leadSessionId: 'lead-1', workerIdOrLabel: 'w-1' }] },
+      { channel: 'maker:worker:update', args: [{ leadSessionId: 'lead-1', workerId: 'w-1', label: 'review' }] },
+      { channel: 'maker:mark-orca-role', args: ['s-1', 'worker'] },
+    ];
+    for (const payload of memberWrites) {
+      const pending = h.client.invoke(peer, payload);
+      await h.tick();
+      const invoke = socket.sent.filter(frame => frame.kind === 'invoke').at(-1)!;
+      expect(invoke.payload).toMatchObject(payload);
+      socket.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: invoke.id, src: peer,
+        payload: { ok: true, result: { ok: true, channel: payload.channel } } });
+      expect(await pending).toMatchObject({ ok: true, result: { ok: true, channel: payload.channel } });
+    }
+
+    const rejected = h.client.invoke(peer, { channel: 'maker:worker:update', args: [{ leadSessionId: 'lead-1', workerId: 'w-1', label: 'old' }] });
+    await h.tick();
+    const rejectedInvoke = socket.sent.filter(frame => frame.kind === 'invoke').at(-1)!;
+    socket.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: rejectedInvoke.id, src: peer,
+      payload: { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'maker:worker:update' not allowed remotely" } } });
+    expect(await rejected).toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    h.client.stop();
+  });
+
   it('never lets a same-account peer reach this device through the official connection', async () => {
     const h = await onlineSelfHosted();
     const frames: Envelope[] = [];
@@ -1489,6 +1524,92 @@ describe('RoutedDeviceLinkClient', () => {
       payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
     });
     expect(frames.filter((f) => f.kind === 'link-open' && f.src === 'mac-peer')).toHaveLength(1);
+    client.stop();
+  });
+
+  it('replies on primary and clears stale legacy routing when a peer switches to primary even while useForPeer still returns true', async () => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url,
+      getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+    });
+    const client = new RoutedDeviceLinkClient(options('ws://v2-node'), undefined, {
+      active: () => true,
+      useForPeer: (peer) => peer === 'phone-peer',
+      options: options('ws://v1-relay'),
+    });
+    client.onFrame((frame) => {
+      if (frame.kind === 'link-open' && frame.src && frame.id) {
+        client.sendLinkAccept(frame.src, frame.id, { appVersion: '1', allowlistHash: 'unit' });
+      }
+      if (frame.kind === 'invoke' && frame.src && frame.id) {
+        client.sendInvokeResult(frame.src, frame.id, { ok: true, result: { id: frame.id } });
+      }
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primary = sockets.find((s) => s.url === 'ws://v2-node')!;
+    const legacy = sockets.find((s) => s.url === 'ws://v1-relay')!;
+    primary.ack();
+    legacy.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'legacy-open-1',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-1')).toBe(true);
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-1')).toBe(false);
+
+    primary.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'primary-open-1',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    primary.push({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      src: 'phone-peer',
+      id: 'primary-invoke-1',
+      payload: { channel: 'local-db:sessions:list', args: [] },
+    });
+    client.sendPush('phone-peer', 'local-db:sessions:patched', { sessionId: 's1' });
+
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'primary-open-1')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'primary-open-1')).toBe(false);
+    expect(primary.sent.some((f) => f.kind === 'invoke-result' && f.id === 'primary-invoke-1')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'invoke-result' && f.id === 'primary-invoke-1')).toBe(false);
+    expect(primary.sent.some((f) => f.kind === 'push' && f.dst === 'phone-peer')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'push' && f.dst === 'phone-peer')).toBe(false);
+
+    const seenCloses: string[] = [];
+    client.onFrame((frame) => {
+      if (frame.kind === 'link-close' && frame.src) {
+        seenCloses.push(`${frame.src}:${(frame.payload as { reason?: string } | undefined)?.reason}`);
+      }
+    });
+    legacy.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'user' } });
+    legacy.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'transport-timeout' } });
+    expect(seenCloses).toEqual([]);
+    primary.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'user' } });
+    expect(seenCloses).toEqual(['phone-peer:user']);
+
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'legacy-open-2',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(true);
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(false);
     client.stop();
   });
 });

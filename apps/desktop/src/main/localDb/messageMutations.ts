@@ -36,10 +36,22 @@ export async function writeMessageContentRow(
   content: unknown,
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   assertCommit?: () => void,
+  remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
   const serialized = safeStringify(content);
-  if (autoReviewAnswer !== undefined) {
+  if (remoteReadCursor !== undefined) {
+    const update = drizzleForWrite(client, assertCommit).update(messages)
+      .set({
+        content: serialized,
+        agentMeta: sql`json_set(CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END,
+          '$.remoteReadCursor', json(${JSON.stringify(remoteReadCursor)}))`,
+      })
+      .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
+        eq(messages.role, 'assistant'), isNull(messages.rewindAt)));
+    if (!client.drizzleWithPreSend) assertCommit?.();
+    if ((await update.run()).changes === 0) return undefined;
+  } else if (autoReviewAnswer !== undefined) {
     await db
       .update(messages)
       .set({

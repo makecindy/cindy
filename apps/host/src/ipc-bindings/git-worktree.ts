@@ -18,7 +18,8 @@ import {
   resolveSessionGitDirLive,
   type SessionGitDirResult,
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
-import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
@@ -486,7 +487,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     }),
     'git-context:pr-refs:list-all': (_args, ctx) => read(ctx, (admission) => {
       if (!admission.client.userId) return null;
-      return listAllPrRefs(admission.client.client).then(normalizePrRefs);
+      const remote = ctx.caller !== 'local' || isDeviceLinkInvoke();
+      return (remote ? listRemoteListablePrRefs : listAllPrRefs)(admission.client.client).then(normalizePrRefs);
     }),
     'worktree:branch-sync-status': (args, ctx) => read(ctx, async (admission) => {
       const request: BranchSyncRequest = parseBranchSyncRequest(args[0]);

@@ -2,7 +2,7 @@
 import { i18n } from '@/i18n';
 import { act, createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_NEW_SESSION_DRAFT,
   buildNewSessionProjectOptions,
@@ -15,12 +15,12 @@ import {
 } from '@/session/newSession';
 
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
-import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useStableNewSessionDefaultDeviceOptions, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
+import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useStableNewSessionDefaultDeviceOptions, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRefreshProjectsWhenPickerOpens, useRegisteredProjects, type RegisteredProjectsCatalog } from '@/session/useNewSessionWorkspace';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
-import type { RegisteredProjectRow } from '@/session/newSession';
 
 vi.mock('@/session/newSessionPreferenceStore', () => ({
   readNewSessionPreferences: vi.fn(),
@@ -347,19 +347,11 @@ describe('new task page reads the host project catalog', () => {
     invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
     initial: { availability?: boolean | null; deviceId?: string } = {},
   ) {
-    let catalog = {
-      rows: [] as RegisteredProjectRow[],
-      allRows: [] as Array<{ path: string; lastUsedAt: string; exists?: boolean }>,
-      authoritative: false,
-      settled: false,
-      refresh: () => {},
-    };
-    let refreshCatalog = () => {};
+    let catalog!: RegisteredProjectsCatalog;
     let availability = initial.availability ?? null;
     let deviceId = initial.deviceId ?? 'a';
     function Harness() {
       catalog = useRegisteredProjects(deviceId, invoke, availability, 0);
-      refreshCatalog = catalog.refresh;
       return null;
     }
     root = createRoot(document.createElement('div'));
@@ -369,8 +361,16 @@ describe('new task page reads the host project catalog', () => {
       get allRows() { return catalog.allRows; },
       get authoritative() { return catalog.authoritative; },
       get settled() { return catalog.settled; },
+      get incomplete() { return catalog.incomplete; },
+      get refreshing() { return catalog.refreshing; },
       async refresh() {
-        await act(async () => { refreshCatalog(); });
+        await act(async () => { catalog.refresh(); });
+      },
+      async refreshOnOpen() {
+        await act(async () => { catalog.refreshOnOpen(); });
+      },
+      async retry() {
+        await act(async () => { catalog.retry(); });
       },
       async setAvailability(next: boolean | null) {
         availability = next;
@@ -499,13 +499,14 @@ describe('new task page reads the host project catalog', () => {
         throw Object.assign(new Error('circuit open'), { code: 'DEVICE_UNRESPONSIVE' });
       });
       const page = await mountRegisteredProjects(invoke, { availability: true });
-      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke).not.toHaveBeenCalled();
       expect(page.rows).toEqual([]);
+      expect(page.settled).toBe(true);
 
       invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
       await act(async () => { unresponsiveDevicesStore.clearUnresponsive('a'); });
 
-      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenCalledTimes(1);
       expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
     } finally {
       unresponsiveDevicesStore.clearUnresponsive('a');
@@ -576,6 +577,265 @@ describe('new task page reads the host project catalog', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('picker refresh pacing', () => {
+    const startedAt = Date.UTC(2026, 11, 10, 0, 0, 0);
+    const catalogOf = (...paths: string[]) => paths.map((path) => ({ path, lastUsedAt: '2026-09-01T00:00:00Z', exists: true }));
+    const hardFailure = () => Object.assign(new Error('host failed'), { code: 'IPC_ERROR' });
+    const advance = async (ms: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(startedAt);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('re-reads in the background when the picker opens, at most once per 30 seconds', async () => {
+      let resolveRead!: (rows: unknown) => void;
+      const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+        .mockResolvedValueOnce(catalogOf('/projects/old'));
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await page.refreshOnOpen();
+      await advance(29_999);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await advance(1);
+      invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.refreshing).toBe(true);
+      expect(page.allRows.map((row) => row.path)).toEqual(['/projects/old']);
+
+      await act(async () => { resolveRead(catalogOf('/projects/old', '/projects/new')); });
+      expect(page.allRows.map((row) => row.path)).toEqual(['/projects/old', '/projects/new']);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('never runs two catalog reads for the same computer at once', async () => {
+      let resolveRead!: (rows: unknown) => void;
+      const invoke = vi.fn(() => new Promise<unknown>((resolve) => { resolveRead = resolve; }));
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      await advance(10 * 60_000);
+
+      for (let i = 0; i < 5; i += 1) {
+        await page.refreshOnOpen();
+        await page.retry();
+      }
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await page.refresh();
+      await page.refresh();
+      await act(async () => { resolveRead(catalogOf('/projects/a')); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => { resolveRead(catalogOf('/projects/a')); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('backs automatic re-reads off after consecutive failures and resets after a success', async () => {
+      const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => { throw hardFailure(); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      const gaps = [60_000, 120_000, 240_000, 300_000, 300_000];
+      for (const [index, gap] of gaps.entries()) {
+        await advance(gap - 1);
+        await page.refreshOnOpen();
+        expect(invoke).toHaveBeenCalledTimes(index + 1);
+        await advance(1);
+        await page.refreshOnOpen();
+        expect(invoke).toHaveBeenCalledTimes(index + 2);
+      }
+
+      invoke.mockResolvedValue(catalogOf('/projects/back'));
+      await advance(300_000);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(7);
+      expect(page.incomplete).toBe(false);
+
+      await advance(30_000);
+      await page.refreshOnOpen();
+      expect(invoke).toHaveBeenCalledTimes(8);
+    });
+
+    it('lets the retry button skip the backoff but not overlap or be spammed', async () => {
+      const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => { throw hardFailure(); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(page.incomplete).toBe(true);
+
+      await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 10; i += 1) await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(2);
+
+      await advance(3_000);
+      let resolveRead!: (rows: unknown) => void;
+      invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+      await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(page.refreshing).toBe(true);
+      expect(page.incomplete).toBe(true);
+      await advance(3_000);
+      await page.retry();
+      expect(invoke).toHaveBeenCalledTimes(3);
+
+      await act(async () => { resolveRead(catalogOf('/projects/back')); });
+      expect(page.incomplete).toBe(false);
+    });
+
+    it('caps one opening at the existing three transient attempts and never polls', async () => {
+      const invoke = vi.fn(async () => { throw Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      await advance(10_000);
+      expect(invoke).toHaveBeenCalledTimes(3);
+
+      await advance(50_000);
+      await page.refreshOnOpen();
+      await page.refreshOnOpen();
+      await advance(10_000);
+      expect(invoke).toHaveBeenCalledTimes(6);
+
+      await advance(60 * 60_000);
+      expect(invoke).toHaveBeenCalledTimes(6);
+    });
+
+    it('sends nothing while the computer is offline or its breaker is open', async () => {
+      const invoke = vi.fn(async () => catalogOf('/projects/a'));
+      const page = await mountRegisteredProjects(invoke, { availability: false });
+      await advance(10 * 60_000);
+      await page.refreshOnOpen();
+      await page.retry();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(page.incomplete).toBe(false);
+
+      await act(async () => { unresponsiveDevicesStore.markUnresponsive('a'); });
+      try {
+        await page.setAvailability(true);
+        await page.refreshOnOpen();
+        await page.retry();
+        expect(invoke).not.toHaveBeenCalled();
+        expect(page.incomplete).toBe(false);
+
+        await act(async () => { unresponsiveDevicesStore.clearUnresponsive('a'); });
+        expect(invoke).toHaveBeenCalledTimes(1);
+      } finally {
+        unresponsiveDevicesStore.clearUnresponsive('a');
+      }
+    });
+
+    it('keeps the last complete list when a re-read fails and records only coarse facts', async () => {
+      const sink = vi.fn();
+      setStructuredDiagnosticSink(sink);
+      try {
+        const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+          .mockResolvedValueOnce(catalogOf('/projects/kept'));
+        const page = await mountRegisteredProjects(invoke, { availability: true });
+        expect(page.incomplete).toBe(false);
+
+        invoke.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          throw Object.assign(new Error('could not read /projects/kept'), { code: 'IPC_ERROR' });
+        });
+        await advance(30_000);
+        await page.refreshOnOpen();
+        await advance(1_500);
+
+        expect(invoke).toHaveBeenCalledTimes(2);
+        expect(page.allRows.map((row) => row.path)).toEqual(['/projects/kept']);
+        expect(page.rows.map((row) => row.path)).toEqual(['/projects/kept']);
+        expect(page.authoritative).toBe(true);
+        expect(page.incomplete).toBe(true);
+        expect(sink).toHaveBeenCalledTimes(1);
+        const event = sink.mock.calls[0]?.[0];
+        expect(event).toMatchObject({
+          category: 'sync-error',
+          code: 'SYNC_FAILED',
+          message: 'project catalog read failed',
+          meta: { source: 'new-session', phase: 'project-catalog', durationMs: 1_500, retryCount: 1 },
+        });
+        expect(JSON.stringify(event)).not.toContain('/projects/kept');
+      } finally {
+        setStructuredDiagnosticSink(null);
+      }
+    });
+
+    it('offers no retry to a computer that cannot list projects', async () => {
+      const invoke = vi.fn(async () => { throw Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }); });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(page.settled).toBe(true);
+      expect(page.incomplete).toBe(false);
+    });
+
+    it('flags a malformed reply as incomplete', async () => {
+      const invoke = vi.fn(async () => [{ path: '', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(page.authoritative).toBe(false);
+      expect(page.incomplete).toBe(true);
+    });
+
+    it('re-reads once per picker opening, not on re-renders or catalog updates', async () => {
+      const invoke = vi.fn(async () => catalogOf('/projects/a'));
+      let open = false;
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useRefreshProjectsWhenPickerOpens(open, catalog.refreshOnOpen);
+        return null;
+      }
+      const render = async () => { await act(async () => { root!.render(createElement(Harness)); }); };
+      root = createRoot(document.createElement('div'));
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await advance(30_000);
+      open = true;
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 5; i += 1) await render();
+      await advance(10 * 60_000);
+      expect(invoke).toHaveBeenCalledTimes(2);
+
+      open = false;
+      await render();
+      open = true;
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(3);
+
+      open = false;
+      await render();
+      open = true;
+      await render();
+      expect(invoke).toHaveBeenCalledTimes(3);
+    });
+
+    it('fires the picker refresh only on the closed-to-open transition', async () => {
+      const refreshOnOpen = vi.fn();
+      let open = false;
+      function Harness() {
+        useRefreshProjectsWhenPickerOpens(open, () => refreshOnOpen());
+        return null;
+      }
+      const render = async () => { await act(async () => { root!.render(createElement(Harness)); }); };
+      root = createRoot(document.createElement('div'));
+      await render();
+      expect(refreshOnOpen).not.toHaveBeenCalled();
+      open = true;
+      await render();
+      await render();
+      await render();
+      expect(refreshOnOpen).toHaveBeenCalledTimes(1);
+      open = false;
+      await render();
+      open = true;
+      await render();
+      expect(refreshOnOpen).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('does not read the same computer again after switching back to it', async () => {

@@ -41,6 +41,7 @@ export interface DbSlimmingRequestRecord {
   beforeBytes: number;
   backupEnabled: boolean;
   backupDirectory?: string;
+  backupDirectoryIdentity?: string;
   phase: DbSlimmingRequestPhase;
   rollbackFailureReason?: DbSlimmingFailureReason;
 }

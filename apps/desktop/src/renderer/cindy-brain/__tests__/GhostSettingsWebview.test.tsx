@@ -566,4 +566,46 @@ describe('GhostSettingsWebview layout ownership', () => {
       loadGhostSettingsHeight('owner-a', ghost.manifest.id, ghost.manifest.version),
     ).toBeNull();
   });
+
+  it('reveals the settings guest without throwing when executeJavaScript throws synchronously', async () => {
+    vi.useFakeTimers();
+    const executeJavaScript = vi.fn(() => {
+      throw new Error(
+        'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.',
+      );
+    });
+    const originalCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((
+      tagName: string,
+      options?: ElementCreationOptions,
+    ) => {
+      const element = originalCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'webview') {
+        Object.assign(element, {
+          executeJavaScript,
+          insertCSS: vi.fn().mockResolvedValue('theme-css'),
+          removeInsertedCSS: vi.fn().mockResolvedValue(undefined),
+        });
+      }
+      return element;
+    }) as typeof document.createElement);
+    const ghost = {
+      enabled: true,
+      dir: '/tmp/example',
+      manifest: {
+        id: 'example-settings-sync-throw',
+        name: 'Example',
+        version: '1.0.0',
+        settingsHtml: 'settings.html',
+      },
+    } as InstalledGhost;
+
+    const view = render(<GhostSettingsWebview ghost={ghost} />);
+    const webview = view.container.querySelector<HTMLElement>('webview')!;
+    expect(() => webview.dispatchEvent(new Event('dom-ready'))).not.toThrow();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+    });
+    expect(webview.style.opacity).toBe('1');
+  });
 });

@@ -1,3 +1,4 @@
+import { PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,8 @@ import { createMailDraftRecordStore, type MailDraftRecordDocument } from '../mai
 import { createToolResultRetention } from '../toolResultRetention.js';
 import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 import { withGhostOauthMutationLock } from '../ghostOauthMutationLock.js';
+import { ghostUninstallPackageOptions, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 
 const scope = vi.hoisted(() => ({ dir: '' }));
@@ -336,10 +339,12 @@ it('completes source replacement and another plugin uninstall without reversing 
   expect(cleanup).toBeGreaterThan(cleanupStart);
   expect(cleanupEnd).toBeGreaterThan(cleanup);
   const code = ts.transpileModule(`return (async () => {
-    let releaseSync;
+    let releaseSync, releaseAdmission;
+    try {
     ${source.slice(start, cleanupStart)}
     ${source.slice(cleanup, cleanupEnd)}
     if (removalFailure) throw removalFailure.error;
+    } finally { releaseAdmission?.(); releaseSync?.(); }
   })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -348,8 +353,17 @@ it('completes source replacement and another plugin uninstall without reversing 
   const noOp = () => undefined;
   const dependencies = {
     manager,
+    pluginRetirement: new PluginRetirement({ identity: id => {
+      const ghost = manager.findInstalledInstance(id);
+      return ghost?.approval.state === 'approved' ? { owner: 'fixture', revision: ghost.approval.revision } : null;
+    }, invalidate() {}, revoke: async () => {} }),
     storagePart: '_root__other',
     relId: '_ns/_root/other',
+    id: '_root__other',
+    assertConfirmedGhostUninstallOwner: noOp,
+    ghostUninstallPackageOptions,
+    runGhostUninstallInApprovalLock,
+    throwIpcError,
     pluginTaskUninstaller: (id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
     throwUninstallError: (failure: { reason: string }) => { throw new Error(failure.reason); },
     currentPluginUsageService: () => ({ detach }),

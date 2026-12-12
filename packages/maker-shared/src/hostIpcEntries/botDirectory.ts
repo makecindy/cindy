@@ -110,6 +110,7 @@ const GROUP = {
     createdAt: number,
     updatedAt: number,
     teammateActivity: { type: 'object', optional: true, properties: { phase: text } },
+    assistantSessionIds: { type: 'array', items: text, optional: true },
     projectDir: nullOnly,
     speakingBotIds: { type: 'array', items: text, maxItems: 0 },
     planningBotId: nullOnly,

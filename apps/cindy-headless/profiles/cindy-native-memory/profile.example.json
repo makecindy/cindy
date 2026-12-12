@@ -5,7 +5,7 @@
   "changedDimensions": ["memoryMode"],
   "agentBackend": "claude-code",
   "agentBinaryPath": "/opt/cindy-headless/bin/claude",
-  "agentBinaryVersion": "2.1.337",
+  "agentBinaryVersion": "2.1.341",
   "supportedModelIds": ["claude-sonnet-4-6"],
   "model": {
     "provider": "anthropic",

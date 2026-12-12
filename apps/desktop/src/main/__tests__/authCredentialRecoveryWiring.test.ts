@@ -108,6 +108,7 @@ describe('production credential recovery wiring', () => {
         isCindyVersionLaunchPending: vi.fn(() => versionLaunchPending),
         recordDesktopDevAuthStartupResult: recordStartupResult,
         noteAuthColdStartState: vi.fn(),
+        noteStructuredDiagnosticsAuthSettled: vi.fn(),
       };
       new Function(...Object.keys(deps), compiled)(...Object.values(deps));
       if (rejects) await expect(handler()).rejects.toBe(outcome);
@@ -128,8 +129,49 @@ describe('production credential recovery wiring', () => {
         expect(recordStartupResult).not.toHaveBeenCalled();
         expect(getAuthState).not.toHaveBeenCalled();
       }
+      expect(deps.noteStructuredDiagnosticsAuthSettled).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('settles structured diagnostics when a cold-start completion rejects', async () => {
+    const start = bootstrap.indexOf("ipcMain.handle('auth:initialize',");
+    const end = bootstrap.indexOf("ipcMain.handle('auth:get-login-state',", start);
+    const compiled = transpileModule(bootstrap.slice(start, end), {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    let handler!: () => Promise<unknown>;
+    const outcome = { isAuthenticated: false };
+    const settle = vi.fn();
+    const coldStartFailure = new Error('cold-start owner failed');
+    const deps = {
+      hostClientMode: false,
+      syncHostMirrorOwner: null,
+      companyReporting: null,
+      ipcMain: {
+        handle: (_channel: string, callback: typeof handler) => {
+          handler = callback;
+        },
+      },
+      authManager: {
+        initialize: (options: { onColdStartPending?: (completion: Promise<unknown>) => void }) => {
+          const completion = Promise.reject(coldStartFailure);
+          options.onColdStartPending?.(completion);
+          return Promise.resolve(outcome);
+        },
+        requestStableOwnerPostCommit: vi.fn(),
+        getAuthState: () => outcome,
+      },
+      authCredentialRecovery: { request: vi.fn() },
+      app: { isPackaged: true },
+      isCindyVersionLaunchPending: vi.fn(() => false),
+      recordDesktopDevAuthStartupResult: vi.fn(),
+      noteAuthColdStartState: vi.fn(),
+      noteStructuredDiagnosticsAuthSettled: settle,
+    };
+    new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+    await expect(handler()).resolves.toBe(outcome);
+    await vi.waitFor(() => expect(settle).toHaveBeenCalledTimes(1));
+  });
 
   it('requests recovery after resume, and removes screen listeners on quit', () => {
     expect(bootstrap).toMatch(

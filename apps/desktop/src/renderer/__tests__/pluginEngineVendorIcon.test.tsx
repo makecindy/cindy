@@ -27,9 +27,12 @@ import { resetProviderShareStoreForTests } from '@/features/provider-share/provi
 import {
   DEVICE_PLUGIN_ENGINES_REREAD_MS,
   evictRemotePluginEngines,
+  hasRemotePluginEngineInterest,
   markRemotePluginEnginesStale,
+  notifyRemotePluginEnginesChanged,
   prefetchRemotePluginEngines,
   resetPluginEnginesStoreForTests,
+  useDevicesPluginEngines,
   usePluginEngineIdentity,
   usePluginEngines,
 } from '@/hooks/usePluginEngines';
@@ -203,6 +206,29 @@ describe('remote plugin engine icons in sidebar SessionStatusIcon', () => {
       });
       expect(invoke.mock.calls).toEqual([['device-a', PLUGIN_ENGINES_INVOKE.LIST, []]]);
       expect(view.getAllByTitle('DeepSeek Harness')).toHaveLength(2);
+    } finally {
+      setDataOwnerGeneration(before.dataOwnerId, before.generation);
+    }
+  });
+
+  it('uses the loaded plugin catalogue for task rows without demanding remote refreshes', async () => {
+    const before = getDataOwnerGeneration();
+    const deviceId = 'share:task-list';
+    const invoke = vi.fn(async () => [remoteEngine('dsh-plugin:dsh', 'DeepSeek Harness')]);
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    setDataOwnerGeneration('acct-1');
+    function TaskEngine() {
+      const { catalogues } = useDevicesPluginEngines([deviceId], 'observe');
+      return <span>{catalogues.get(deviceId)?.[0]?.name ?? 'Unknown engine'}</span>;
+    }
+    try {
+      const view = render(<TaskEngine />);
+      expect(view.getByText('Unknown engine')).toBeTruthy();
+      await act(() => prefetchRemotePluginEngines(deviceId));
+      expect(view.getByText('DeepSeek Harness')).toBeTruthy();
+      expect(hasRemotePluginEngineInterest(deviceId)).toBe(false);
+      act(() => notifyRemotePluginEnginesChanged(deviceId));
+      expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       setDataOwnerGeneration(before.dataOwnerId, before.generation);
     }

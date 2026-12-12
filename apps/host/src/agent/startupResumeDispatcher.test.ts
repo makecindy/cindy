@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { eq } from 'drizzle-orm';
+import { tryAcquireReviewSourceLease } from '../../../desktop/src/main/reviewer/reviewSourceLease.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import {
@@ -547,4 +548,27 @@ test('the connectivity probe asks the auth origin once and treats gateway errors
   f.seed('offline');
   assert.equal(await f.dispatcher.park('offline', 'item-offline', () => true), 'rejected');
   assert.deepEqual(f.networkWaits.readAllStrict(), []);
+});
+
+test('production startup recovery leaves a Desktop review card and its live lease intact', async t => {
+  const f = await fixture(t);
+  f.seed('source', { activeTurnStartedAt: null });
+  const owner = { instanceId: 'desktop', processId: process.pid };
+  assert.ok(await tryAcquireReviewSourceLease(f.client, { sourceSessionId: 'source', runId: 'old', owner, createdAt: 1 }));
+  const meta = { reviewRun: { version: 1, runId: 'old', sourceSessionId: 'source', startedAt: 1, targetKind: 'task', status: 'running', owner } };
+  await f.client.exec("INSERT INTO messages(id,client_id,session_id,role,created_at,content,agent_meta) VALUES ('card','review:old','source','assistant',1,'',?)",
+    [JSON.stringify(meta)]);
+  const rows = () => f.client.query("SELECT * FROM messages WHERE session_id='source' ORDER BY id");
+  const before = await rows();
+  const core = createStartupResumeCore(hostStartupResumePorts({
+    dispatcher: f.dispatcher, profileDir: f.root, isHeld: () => false, holdGeneration: () => 0,
+    isDeclared: () => true, canStart: () => true, companionShadow: () => null,
+    waitForCompanionShadow: async () => null, publish() {}, log: quiet,
+  }));
+  t.after(() => core.cancel());
+  core.start();
+  await core.summary();
+  assert.deepEqual(await rows(), before);
+  assert.deepEqual(await f.client.query('SELECT * FROM review_start_receipts'), []);
+  assert.deepEqual(f.sentSessions, []);
 });

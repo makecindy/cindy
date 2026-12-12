@@ -9,7 +9,8 @@ import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport, 
   parseAgentNetSharingInvitation,
   encodeAgentNetSharingInvitation, syncAgentNetSharingOrigins,
   grantAgentNetSharingExecutor, revokeAgentNetSharingExecutor, checkAgentNetSharingExecutor, type SharingExecutorInput,
-  type AgentNetSharingInvitation, type SharingRequestOptions } from '@cindy/agent-net';
+  type AgentNetSharingInvitation, type SharingRequestOptions, createProviderShareMembershipReader, type ProviderShareMembershipReader } from '@cindy/agent-net';
+import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation, verifySignature, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -119,11 +120,15 @@ interface Session {
   unavailableProviderOrigins: Set<string>;
   providerListReads: Set<ProviderListRead>;
   prunedRemovedRelays: Map<string, Set<RouteVersion>>;
+  pendingProviderDiscoveryScope?: string;
   originSyncGeneration: number;
   originSync?: Promise<void>;
   originDigest?: string;
   originSyncedAt?: number;
   originBackoff?: { base: string; digest: string; failures: number; retryAt: number; serverRetryAt: number };
+  membershipReader?: ProviderShareMembershipReader;
+  membershipChecks: Map<string, { failures: number; nextAt: number; serverRetryAt: number }>;
+  membershipSync?: Promise<void>;
   executorNotFoundBackoff: Map<string, { shareId: string; failures: number; retryAt: number; code: string }>;
   verifiedNativeAccountLists: Map<string, { confirmedAt: { wall: number; mono: number }; shareIds: Set<string> }>;
   transportControls: Map<string, TransportBackoffControl>;
@@ -228,6 +233,7 @@ function retire(state: Session): void {
   for (const connection of state.connections.values()) connection.stop();
   state.clients.clear(); state.leases.clear(); state.connections.clear(); state.sockets.clear();
   state.originBackoff = undefined; state.executorNotFoundBackoff.clear(); state.verifiedNativeAccountLists.clear();
+  state.membershipReader = undefined; state.membershipChecks.clear();
   state.transportControls.clear(); state.hostOnline.clear(); state.guestStatus.clear();
 }
 function providerAuthorityOwnerKey(): string {
@@ -251,7 +257,7 @@ function owner(forgettingRelayId?: string): Session {
     lists: providerAuthority.lists, providerListHealth: providerAuthority.providerListHealth,
     unqueriedFailures: providerAuthority.unqueriedFailures,
     unavailableProviderOrigins: new Set(), providerListReads: new Set(),
-    originSyncGeneration: 0,
+    originSyncGeneration: 0, membershipChecks: new Map(),
     executorNotFoundBackoff: new Map(), verifiedNativeAccountLists: new Map(),
     transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
   return session;
@@ -527,23 +533,28 @@ function assertPrivateGuest(route: AgentNetSharingRoute): void {
   if (route.kind === 'shared-task') throwIpcError('SHARED_TASK_SELF_JOIN', 'Use existing same-account device control');
   throwIpcError('PROVIDER_SHARE_SELF', 'This provider belongs to your own account');
 }
+function businessIdentity(state: Session, version: RouteVersion): Identity {
+  const identity = identityFromSeed('cindy-agent-net/sharing-business/2', state.vault.seeds[version], getDeviceId());
+  if (!fs.existsSync(state.files[version])) save(state, state.vault, version);
+  return identity;
+}
+function sharingIdentityCard(state: Session, nonce: string): Promise<{ card: string; expiresAt: string }> {
+  return serverApiFetch<{ card: string; expiresAt: string }>('/api/me/identity-card', { method: 'POST',
+    body: { audience: 'cindy-agent-net-sharing', purpose: 'network-session', nonce },
+    baseUrl: () => { state.guard(); return getClientEndpoint('authApiBaseUrl'); }, timeoutMs: 12_000,
+    cache: 'no-store', logLabel: '/api/me/identity-card', redactErrorDetails: true });
+}
 function business(state: Session, route: AgentNetSharingRoute): AgentNetSharingClient {
   state.guard();
   const member = hostClient(route);
   if (route.v === 3 && !route.memberId && !route.guest && !member) throw new Error('AGENT_NET_SHARING_MEMBER_UNAVAILABLE');
   const key = JSON.stringify([route.v, route.server, route.networkId, route.rootPublicKey, member?.certificate.signature ?? null]);
   const existing = state.clients.get(key); if (existing) return existing;
-  const identity = identityFromSeed('cindy-agent-net/sharing-business/2', state.vault.seeds[route.v], getDeviceId());
-  if (!fs.existsSync(state.files[route.v])) save(state, state.vault, route.v);
+  const identity = businessIdentity(state, route.v);
   const api = new AgentNetSharingClient({ privateSharing: route.v === 3, base: member?.base ?? route.server, networkId: route.networkId, rootPublicKey: route.rootPublicKey,
     signer: signer(identity), hash, assertCurrent: state.guard, fetch: outboundFetch, ownerPinnedHttp: !!member,
     memberAuthorization: member ? (method, path, body) => { state.guard(); return member.header(method, path, body); } : undefined,
-    async getIdentityCard(nonce) {
-      return serverApiFetch<{ card: string; expiresAt: string }>('/api/me/identity-card', { method: 'POST',
-        body: { audience: 'cindy-agent-net-sharing', purpose: 'network-session', nonce },
-        baseUrl: () => { state.guard(); return getClientEndpoint('authApiBaseUrl'); }, timeoutMs: 12_000,
-        cache: 'no-store', logLabel: '/api/me/identity-card', redactErrorDetails: true });
-    } });
+    getIdentityCard: nonce => sharingIdentityCard(state, nonce) });
   state.clients.set(key, api); return api;
 }
 export function agentNetSharingRoute(kind: Kind, resourceId: string): AgentNetSharingRoute | null {
@@ -650,6 +661,68 @@ export function rememberAgentNetSharingService(selected: AgentNetSharingRoute): 
   if (services.filter(r => r.v === selected.v).length >= 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
   save(state, { ...state.vault, services: [...services, selected] }, selected.v);
 }
+type SharingOrigin = { server: string; networkId: string; rootPublicKey: string; region: 'cn' | 'global' };
+function originDiscoveryRoute(origin: SharingOrigin): AgentNetSharingRoute {
+  return { ...origin, v: 2, kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' };
+}
+function mergeSharingOrigins(state: Session, found: readonly SharingOrigin[]): number {
+  let services = state.vault.services ?? [], added = 0;
+  for (const origin of found) {
+    const candidate = originDiscoveryRoute(origin);
+    if (isRemovedPrivateHostRoute(candidate)) continue;
+    if (!services.some(r => r.v === 2 && r.server === origin.server && r.networkId === origin.networkId && r.rootPublicKey === origin.rootPublicKey)) {
+      services = [...services, candidate]; added++;
+    }
+  }
+  if (services.filter(r => r.v === 2).length > 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
+  if (services !== state.vault.services && services.length) save(state, { ...state.vault, services }, 2);
+  return added;
+}
+const MEMBERSHIP_RECHECK_MS = 5 * 60_000;
+const MEMBERSHIP_TIMEOUT_MS = 5_000;
+const MEMBERSHIP_TRANSIENT_BACKOFF_MS = [15_000, 30_000, 60_000, 2 * 60_000, 5 * 60_000] as const;
+function membershipBases(): { server: string; region: 'cn' | 'global' }[] {
+  const server = officialAgentNetBase(); if (!server) return [];
+  const region = getActiveAuthRealm(), peer = getOfficialAgentNetPeerBase(server);
+  return [{ server, region }, ...(peer ? [{ server: peer, region: region === 'cn' ? 'global' as const : 'cn' as const }] : [])];
+}
+function membershipReader(state: Session): ProviderShareMembershipReader {
+  state.membershipReader ??= createProviderShareMembershipReader({ signer: signer(businessIdentity(state, 2)), hash,
+    assertCurrent: state.guard, fetch: outboundFetch, getIdentityCard: nonce => sharingIdentityCard(state, nonce) });
+  return state.membershipReader;
+}
+async function readMemberships(state: Session, reader: ProviderShareMembershipReader, generation: number,
+  { server, region }: { server: string; region: 'cn' | 'global' }): Promise<void> {
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), MEMBERSHIP_TIMEOUT_MS);
+  try {
+    const memberships = await reader.read(server, controller.signal); state.guard();
+    state.membershipChecks.set(server, { failures: 0, nextAt: Date.now() + MEMBERSHIP_RECHECK_MS, serverRetryAt: 0 });
+    if (!memberships?.length || state.originSyncGeneration !== generation) return;
+    const added = mergeSharingOrigins(state, memberships.map(m => ({ server, networkId: m.networkId, rootPublicKey: m.rootPublicKey, region }))
+      .filter(origin => routeValid(originDiscoveryRoute(origin))));
+    if (added) providerListLog.info('provider share memberships discovered', { region, origins: added });
+  } catch (error) {
+    if (session !== state) return;
+    const previous = state.membershipChecks.get(server), failedAt = Date.now(), status = httpStatusOf(error);
+    const failures = (previous?.failures ?? 0) + 1, serverRetryAt = Math.max(previous?.serverRetryAt ?? 0, retryAtOf(error) ?? 0);
+    const delay = status !== undefined && status >= 400 && status < 500 ? sharing4xxBackoffDelayMs(failures)
+      : MEMBERSHIP_TRANSIENT_BACKOFF_MS[Math.min(failures, MEMBERSHIP_TRANSIENT_BACKOFF_MS.length) - 1];
+    state.membershipChecks.set(server, { failures, nextAt: Math.max(serverRetryAt, failedAt + delay), serverRetryAt });
+    providerListLog.warn('provider share membership discovery failed', { region, status: status ?? null, failures,
+      code: errorCodeOf(error, 'AGENT_NET_SHARING_FAILED') });
+  } finally { clearTimeout(timer); }
+}
+async function discoverMemberships(state: Session): Promise<void> {
+  state.guard(); if (state.membershipSync) return state.membershipSync;
+  const now = Date.now(), due = membershipBases().filter(base => (state.membershipChecks.get(base.server)?.nextAt ?? 0) <= now);
+  if (!due.length) return;
+  const generation = state.originSyncGeneration;
+  const work = (async () => {
+    const reader = membershipReader(state);
+    await Promise.all(due.map(base => readMemberships(state, reader, generation, base)));
+  })().catch(() => undefined);
+  state.membershipSync = work; try { await work; } finally { if (state.membershipSync === work) state.membershipSync = undefined; }
+}
 async function syncOrigins(state: Session): Promise<void> {
   state.guard(); if (state.originSync) return state.originSync;
   const api = currentAgentNetClient(); if (!api || api.delegation) return;
@@ -677,16 +750,7 @@ async function syncOrigins(state: Session): Promise<void> {
     const found = await syncAgentNetSharingOrigins({ client: api, signer: signer(api.identity), origins: [...origins.values()],
       assertCurrent: state.guard, verifyCertificate, verifySignature }); state.guard();
     if (state.originSyncGeneration !== generation) return;
-    let services = state.vault.services ?? [];
-    for (const origin of found) {
-      const candidate: AgentNetSharingRoute = { ...origin, v: 2, kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' };
-      if (isRemovedPrivateHostRoute(candidate)) continue;
-      if (!services.some(r => r.v === 2 && r.server === origin.server && r.networkId === origin.networkId && r.rootPublicKey === origin.rootPublicKey)) {
-        services = [...services, candidate];
-      }
-    }
-    if (services.filter(r => r.v === 2).length > 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
-    if (services !== state.vault.services && services.length) save(state, { ...state.vault, services }, 2);
+    mergeSharingOrigins(state, found);
     state.originBackoff = undefined;
     state.originDigest = digest; state.originSyncedAt = Date.now();
   })().catch((error) => {
@@ -1440,6 +1504,15 @@ async function listLegacyProviderSharesWithoutVault(
   };
 }
 
+export function takePendingAgentNetProviderShareDiscovery(): boolean {
+  const state = session;
+  if (!state?.pendingProviderDiscoveryScope) return false;
+  try { state.guard(); } catch { return false; }
+  const pending = state.pendingProviderDiscoveryScope;
+  state.pendingProviderDiscoveryScope = undefined;
+  return pending === JSON.stringify([agentNetSelectionKey(), getClientEndpoint('deviceLinkApiBaseUrl')]);
+}
+
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
   const requested = { wall: Date.now(), mono: performance.now() };
   let state: Session;
@@ -1454,13 +1527,15 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const selected = selectedAgentNetSharingRoute('provider-share');
   const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const directoryScope = JSON.stringify([selection, endpoint]);
+  const discoveryPending = received && !selected && isAgentNetActive();
+  if (discoveryPending) state.pendingProviderDiscoveryScope = directoryScope;
   const assertListScope = () => {
     state.guard();
     if (session !== state || agentNetSelectionKey() !== selection || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
       throw new Error('AGENT_NET_OWNER_CHANGED');
     }
   };
-  await syncOrigins(state);
+  await Promise.all([syncOrigins(state), received ? discoverMemberships(state) : undefined]);
   assertListScope();
   const known = state.vault.routes.filter(r => r.kind === 'provider-share');
   const origins = new Map<string, AgentNetSharingRoute>();
@@ -1722,7 +1797,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, failures - 1));
   }
   const confirmedSources = new Set(activeSources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
-  const authorityIncomplete = failedSources.size > 0 || unavailableSources.size > 0;
+  const hasUnavailableSources = failedSources.size > 0 || unavailableSources.size > 0;
+  const authorityIncomplete = discoveryPending || hasUnavailableSources;
   const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
     incomplete: authorityIncomplete, unavailableSources,
     isCurrent: authorityCurrent });
@@ -1763,8 +1839,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     authorityCurrent,
     authoritySource: (shareId: string) => rowSources.get(shareId),
     authorityConfirmed: (sourceKey: string) => confirmedSources.has(sourceKey),
-    ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained],
-      retryAfterMs } : {}) };
+    ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained] } : {}),
+    ...(hasUnavailableSources ? { retryAfterMs } : {}) };
 }
 export async function joinAgentNetSharedTask(input: string, displayName: string): Promise<Awaited<ReturnType<SharedTaskApi['join']>> | null> {
   const parsed = parseAgentNetSharingInvitation(input, 'shared-task'); if (!parsed) return null;
@@ -2054,6 +2130,9 @@ export function wakeAgentNetSharing(): void {
       state.originBackoff = state.originBackoff.serverRetryAt > now
         ? { ...state.originBackoff, failures: 0, retryAt: state.originBackoff.serverRetryAt }
         : undefined;
+    }
+    for (const [server, check] of state.membershipChecks) {
+      if (check.failures) state.membershipChecks.set(server, { failures: 0, nextAt: check.serverRetryAt, serverRetryAt: check.serverRetryAt });
     }
     state.executorNotFoundBackoff.clear();
     for (const key of [...state.transportControls.keys()]) {

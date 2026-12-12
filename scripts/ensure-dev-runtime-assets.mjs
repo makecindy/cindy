@@ -141,7 +141,7 @@ async function ensureAgentBinaries() {
   const platform = currentPlatformKey();
   for (const kind of AGENT_KINDS) {
     try {
-      await ensureBinary(kind, platform);
+      await ensureBinary(kind, platform, { dirDistCdnFallback: true });
     } catch (e) {
       err(`无法准备 ${kind} 的 dev 二进制（${platform}）：${e.message}`);
       err(`请检查网络 / 上游可用性，或手动运行 "pnpm update:${updateScriptForKind(kind)}"。`);

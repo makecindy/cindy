@@ -222,6 +222,19 @@
         "handheld": "핸드헬드"
       },
       "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "이 컴퓨터에서 Agent-Net 활성화",
+      "enableDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 더 빠르고 안전한 암호화 연결을 위해 Agent-Net을 켜세요.",
+      "enableManualDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 컴퓨터의 설정 → 원격 제어에서 Agent-Net을 켜세요.",
+      "updateTitle": "Agent-Net 사용을 위해 Cindy 업데이트",
+      "updateDescription": "\"{{name}}\"의 버전이 낮아 기존 Device Link를 사용 중입니다. 해당 컴퓨터에서 Cindy를 업데이트한 뒤 Agent-Net을 켜세요.",
+      "openSettings": "컴퓨터에서 Agent-Net 설정 열기",
+      "openSettingsShort": "열기",
+      "opening": "여는 중…",
+      "openedOnComputer": "\"{{name}}\"에서 원격 제어 설정을 열었습니다.",
+      "openFailed": "설정을 열 수 없습니다. 컴퓨터에서 설정 → 원격 제어를 직접 열어 주세요.",
+      "dismiss": "닫기"
     }
   },
   "common": {
@@ -635,6 +648,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "표시 설정의 필터에서 조정하거나 재설정할 수 있습니다.",
       "filterTeammatesHeading": "동반자",
+      "showTeammateTasks": "동반자 작업 표시",
       "filterAnySource": "전체",
       "filterHideAutomations": "자동화 작업 숨기기",
       "filterHideAllTeammates": "모두 숨기기",
@@ -1244,7 +1258,7 @@
     "switchFailed": "지금은 주 컴퓨터를 바꿀 수 없습니다. 잠시 후 다시 시도하세요.",
     "skillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
     "skillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
-    "unknownDevice": "다른 컴퓨터",
+    "unknownDevice": "이름 없는 컴퓨터",
     "runsOn": "“{{device}}”에서 실행 중",
     "homeTitle": "주 컴퓨터",
     "moveTo": "“{{device}}”(으)로 옮기기",
@@ -1284,6 +1298,7 @@
     "emptyDescription": "Cindy는 아래 도구의 작업을 가져올 수 있습니다. 도구를 사용한 뒤 다시 스캔하세요.",
     "noMatch": "조건에 맞는 작업이 없습니다",
     "dialogue": "대화",
+    "folderUnconfirmed": "폴더 상태 미확인",
     "folderMissing": "원래 폴더 없음",
     "groupTasks_one": "작업 {{count}}개",
     "groupTasks_other": "작업 {{count}}개",

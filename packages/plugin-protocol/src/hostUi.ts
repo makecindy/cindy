@@ -3,7 +3,7 @@ import { PLUGIN_APPEARANCE_FIELDS, type PluginAppearanceField } from './appearan
 const EXTENDED_HOST_UI_POSITIONS = [
   'composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'composer.completion',
   'composer.attachment', 'sidebar.section',
-  'window.titlebar', 'workdir.menu',
+  'window.titlebar', 'workdir.menu', 'statusbar.trailing',
 ] as const;
 export const HOST_UI_POSITIONS = [
   'composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu',

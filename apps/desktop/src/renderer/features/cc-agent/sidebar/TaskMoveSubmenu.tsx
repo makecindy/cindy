@@ -17,6 +17,10 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
@@ -139,20 +143,27 @@ export function TaskMoveSubmenu({
     const source = session.deviceLinkDeviceId;
     void Promise.allSettled([
       otherComputers
-        ? window.electronAPI.deviceLink
-            .listDevices()
-            .then(({ devices: list }) => {
-              if (current())
-                setDevices(
-                  list.filter(
-                    (d) =>
-                      (source ? d.deviceId !== source : !d.isSelf) &&
-                      !['ios', 'android'].includes(d.platform ?? ''),
-                  ),
-                );
+        ? isDeviceLinkDirectoryStopped()
+            .then((stopped) => {
+              if (stopped) {
+                if (current()) setDevices([]);
+                return;
+              }
+              return window.electronAPI.deviceLink.listDevices().then(({ devices: list }) => {
+                if (current())
+                  setDevices(
+                    list.filter(
+                      (d) =>
+                        (source ? d.deviceId !== source : !d.isSelf) &&
+                        !['ios', 'android'].includes(d.platform ?? ''),
+                    ),
+                  );
+              });
             })
-            .catch(() => {
-              if (current()) setDeviceError(true);
+            .catch((err) => {
+              if (!current()) return;
+              if (isDeviceLinkPermissionDeniedError(err)) setDevices([]);
+              else setDeviceError(true);
             })
         : Promise.resolve(),
       session.deviceLinkDeviceId

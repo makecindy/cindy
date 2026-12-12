@@ -6,6 +6,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { SESSION_ERROR_ATTENTION_TTL_MS } from '@cindy/maker-shared/session-activity';
 
 import {
   formatRemoteError,
@@ -69,8 +70,52 @@ export function useViewedSessionSource(sessionId: string | undefined): string | 
 
 const listeners = new Set<() => void>();
 const attentionMap = new Map<string, AttentionKind>();
+const errorAttentionExpiresAt = new Map<string, number>();
+const MAX_ERROR_EXPIRY_TIMER_MS = 2_147_483_647;
+let errorExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let idSnapshot: ReadonlySet<string> = new Set();
 let kindSnapshot: ReadonlyMap<string, AttentionKind> = new Map();
+
+function clearErrorExpiryTimer(): void {
+  if (errorExpiryTimer === null) return;
+  clearTimeout(errorExpiryTimer);
+  errorExpiryTimer = null;
+}
+
+function expireStaleErrorAttention(now: number = Date.now()): void {
+  clearErrorExpiryTimer();
+  const expired: string[] = [];
+  for (const [sessionId, expiresAt] of errorAttentionExpiresAt) {
+    if (expiresAt <= now) expired.push(sessionId);
+  }
+  for (const sessionId of expired) {
+    errorAttentionExpiresAt.delete(sessionId);
+    if (attentionMap.get(sessionId) === 'error') {
+      clearSessionAttention(sessionId, { intent: 'explicit' });
+    }
+  }
+  scheduleErrorExpiryTimer();
+}
+
+function scheduleErrorExpiryTimer(): void {
+  clearErrorExpiryTimer();
+  if (errorAttentionExpiresAt.size === 0) return;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const expiresAt of errorAttentionExpiresAt.values()) {
+    if (expiresAt < earliest) earliest = expiresAt;
+  }
+  if (!Number.isFinite(earliest)) return;
+  const delay = Math.min(MAX_ERROR_EXPIRY_TIMER_MS, Math.max(0, earliest - Date.now()));
+  errorExpiryTimer = setTimeout(() => {
+    errorExpiryTimer = null;
+    expireStaleErrorAttention();
+  }, delay);
+}
+
+function dropErrorExpiry(sessionId: string): void {
+  if (!errorAttentionExpiresAt.delete(sessionId)) return;
+  scheduleErrorExpiryTimer();
+}
 
 function emit(): void {
   idSnapshot = new Set(attentionMap.keys());
@@ -446,6 +491,8 @@ const groupReplyAttention = new Map<string, GroupReply>();
 const readGroupReplies = new WeakSet<GroupReply>();
 subscribeDataOwnerGeneration(() => {
   groupReplyAttention.clear();
+  errorAttentionExpiresAt.clear();
+  clearErrorExpiryTimer();
   pendingRemoteReceipts.clear();
   remoteReceiptReadySessionIds.clear();
   remoteReceiptSyncGens.clear();
@@ -462,13 +509,36 @@ export function acknowledgeGroupReply(sessionId: string, source: GroupReply): vo
   }
 }
 
-export function addSessionAttention(sessionId: string, kind: AttentionKind = 'done', reply?: GroupReply): void {
+export function addSessionAttention(
+  sessionId: string,
+  kind: AttentionKind = 'done',
+  reply?: GroupReply,
+  options?: { occurredAtMs?: number; expires?: false },
+): void {
   if (reply && kind === 'done' && readGroupReplies.has(reply)) {
     if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
     return;
   }
   if (reply && kind === 'done' && !attentionMap.has(sessionId)) groupReplyAttention.set(sessionId, reply);
   else if (!reply || groupReplyAttention.get(sessionId) !== reply) groupReplyAttention.delete(sessionId);
+  if (kind !== 'error' || options?.expires === false) {
+    dropErrorExpiry(sessionId);
+  } else if (attentionMap.get(sessionId) !== 'error' || errorAttentionExpiresAt.has(sessionId)) {
+    const now = Date.now();
+    if (options?.occurredAtMs !== undefined && Number.isFinite(options.occurredAtMs)) {
+      const expiresAt = options.occurredAtMs + SESSION_ERROR_ATTENTION_TTL_MS;
+      if (expiresAt <= now) {
+        dropErrorExpiry(sessionId);
+        if (attentionMap.get(sessionId) === 'error') clearSessionAttention(sessionId, { intent: 'explicit' });
+        return;
+      }
+      errorAttentionExpiresAt.set(sessionId, expiresAt);
+      scheduleErrorExpiryTimer();
+    } else if (attentionMap.get(sessionId) !== 'error') {
+      errorAttentionExpiresAt.set(sessionId, now + SESSION_ERROR_ATTENTION_TTL_MS);
+      scheduleErrorExpiryTimer();
+    }
+  }
   if (attentionMap.get(sessionId) === kind) return;
   attentionMap.set(sessionId, kind);
   emit();
@@ -483,6 +553,7 @@ export function clearSessionAttention(
   const intent = options.intent ?? 'passive';
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return false;
   groupReplyAttention.delete(sessionId);
+  dropErrorExpiry(sessionId);
   const removed = attentionMap.delete(sessionId);
   if (removed) emit();
   if (removed || intent === 'explicit') persistDoneState([sessionId]);
@@ -495,6 +566,7 @@ export function clearSessionAttention(
 export function applyMainSessionAttentionCleared(sessionId: string, intent: AttentionClearIntent): void {
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return;
   groupReplyAttention.delete(sessionId);
+  dropErrorExpiry(sessionId);
   if (attentionMap.delete(sessionId)) emit();
   persistDoneState([sessionId]);
 }
@@ -519,10 +591,26 @@ const unsubscribeMainAttentionCleared = (() => {
   });
 })();
 
+const unsubscribeErrorExpiryWake = (() => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  const onWake = () => {
+    if (document.visibilityState === 'hidden') return;
+    if (errorAttentionExpiresAt.size > 0) expireStaleErrorAttention();
+  };
+  window.addEventListener('focus', onWake);
+  document.addEventListener('visibilitychange', onWake);
+  return () => {
+    window.removeEventListener('focus', onWake);
+    document.removeEventListener('visibilitychange', onWake);
+  };
+})();
+
 if (import.meta.hot) {
   import.meta.hot.accept(() => {});
   import.meta.hot.dispose(() => {
     unsubscribeMainAttentionCleared?.();
+    unsubscribeErrorExpiryWake?.();
+    clearErrorExpiryTimer();
   });
 }
 
@@ -532,14 +620,17 @@ export function clearSessionAttentionMany(
 ): number {
   const intent = options.intent ?? 'passive';
   let changed = 0;
+  let errorExpiryRemoved = false;
   const bridgeSessionIds: string[] = [];
   for (const sessionId of sessionIds) {
     if (intent === 'passive' && attentionMap.get(sessionId) === 'error') continue;
     groupReplyAttention.delete(sessionId);
+    if (errorAttentionExpiresAt.delete(sessionId)) errorExpiryRemoved = true;
     const removed = attentionMap.delete(sessionId);
     if (removed) changed += 1;
     if (removed || intent === 'explicit') bridgeSessionIds.push(sessionId);
   }
+  if (errorExpiryRemoved) scheduleErrorExpiryTimer();
   if (changed > 0) emit();
   if (bridgeSessionIds.length > 0) persistDoneState(bridgeSessionIds);
   for (const sessionId of bridgeSessionIds) clearSystemAttention(sessionId, intent);

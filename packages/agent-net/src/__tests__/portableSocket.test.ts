@@ -838,10 +838,11 @@ it('reconnects the relay at once when the network changes during its backoff', a
     .mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
     .mockImplementation(() => new Promise((resolve) => { pending = resolve; }));
   const networkChanged = vi.fn();
+  const refreshLocalCandidates = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
     userId: bootstrap.ownerCertificate.subject,
-    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, networkChanged, close: async () => undefined,
+    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, networkChanged, refreshLocalCandidates, close: async () => undefined,
       connect: async () => { throw new Error('No peer dial needed'); } }) },
   });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -851,6 +852,10 @@ it('reconnects the relay at once when the network changes during its backoff', a
     expect(connect).toHaveBeenCalledOnce();
     first.emit('close', 1006);
     await vi.advanceTimersByTimeAsync(500 + 1000 + 2000);
+    expect(connect).toHaveBeenCalledTimes(4);
+    socket.refreshLocalCandidates();
+    expect(refreshLocalCandidates).toHaveBeenCalledOnce();
+    expect(networkChanged).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledTimes(4);
     socket.networkChanged();
     expect(connect).toHaveBeenCalledTimes(5);
@@ -2290,3 +2295,154 @@ it.each(['retry-succeeds', 'retry-fails'] as const)(
     }
   },
 );
+
+it('clears tracked sentRequests on relay-error and evicts expired entries monotonically', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('local-sr');
+  const remote = generateIdentity('remote-sr');
+  const { root, bootstrap } = createPrivateNetwork('SentRequests cleanup', local);
+  const remoteView: DeviceView = {
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+    name: 'Remote Mac',
+    online: true,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [remoteView],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let onChannelData: ((bytes: Uint8Array) => void) | undefined;
+  const socket = await AgentNetSocket.openWithBindings({
+    userId: bootstrap.ownerCertificate.subject,
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local-sr',
+        dial: {},
+        connect: async () => ({
+          remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+          send() {},
+          onData(handler) { onChannelData = handler; },
+          onClose() {},
+          close() {},
+          path: () => 'direct',
+        }),
+        relayRoute: () => ({ via: 'websocket', rttMs: null }),
+        close: async () => undefined,
+      }),
+    },
+  });
+  const sentMap = (socket as unknown as { sentRequests: Map<string, Record<string, unknown>> }).sentRequests;
+  const delivered: Array<{ kind: string; id?: string; payload?: { code?: string; dst?: string } }> = [];
+  socket.on('message', (raw) => delivered.push(JSON.parse(raw.toString())));
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'Mac', platform: 'darwin', appVersion: '1', remoteControlEnabled: true, busy: false },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-prune-old',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: ['x'.repeat(4_096)] },
+    }));
+    expect(sentMap.has('req-prune-old')).toBe(true);
+    expect(sentMap.get('req-prune-old')).not.toHaveProperty('frame');
+
+    await vi.advanceTimersByTimeAsync(16 * 60 * 1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-prune-fresh',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    expect(sentMap.has('req-prune-old')).toBe(false);
+    expect(sentMap.has('req-prune-fresh')).toBe(true);
+
+    const errBody = Buffer.from(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'relay-error',
+      id: 'req-prune-fresh',
+      payload: { code: 'REMOTE_DISABLED', message: 'disabled' },
+    }));
+    const framed = Buffer.alloc(4 + errBody.length);
+    framed.writeUInt32BE(errBody.length, 0);
+    errBody.copy(framed, 4);
+    onChannelData?.(new Uint8Array(framed));
+    expect(sentMap.has('req-prune-fresh')).toBe(false);
+    expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-prune-fresh' && m.payload?.dst === remote.deviceId)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-1',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-2',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-3',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    await vi.advanceTimersByTimeAsync(14 * 60 * 1_000 - 2_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-1',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: ['retransmit'] },
+    }));
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-4',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    expect(sentMap.has('req-order-2')).toBe(false);
+    expect(sentMap.has('req-order-3')).toBe(false);
+    expect(sentMap.has('req-order-1')).toBe(true);
+    expect(sentMap.has('req-order-4')).toBe(true);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});

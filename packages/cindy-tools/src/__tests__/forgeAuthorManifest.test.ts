@@ -3,7 +3,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.8.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.10.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
@@ -28,7 +28,34 @@ it('validates the author example and structural invalid variants in both readers
     ...example, minCindyVersion: '0.1.122-beta',
     mcpApps: { ui: { resources: [{ uri: 'ui://example', file: 'ui/page.html', assetRoot, browserFeatures }], tools: {} } },
   });
+  const localPage = (localOnly: unknown) => ({
+    ...example, minCindyVersion: '0.1.122-beta',
+    mcpApps: { ui: { resources: [{ uri: 'ui://example', file: 'page.html', localOnly }], tools: {} } },
+  });
+  const oauthScopeParam = (scopeParam: unknown) => ({
+    ...example,
+    settingsHtml: 'settings.html',
+    network: {
+      hosts: ['slack.com'],
+      secrets: [{
+        key: 'slack_account',
+        label: 'Slack',
+        source: 'oauth',
+        inject: { header: 'Authorization', format: 'Bearer {value}' },
+        oauth: {
+          authorizeUrl: 'https://slack.com/oauth/v2/authorize',
+          tokenUrl: 'https://slack.com/api/oauth.v2.access',
+          scopes: ['search:read'],
+          scopeDelimiter: ',',
+          scopeParam,
+        },
+      }],
+    },
+  });
   const samples = [
+    [true, oauthScopeParam('scope')],
+    [true, oauthScopeParam('user_scope')],
+    [false, oauthScopeParam('bot_scope')],
     [true, relayManifest],
     [true, { ...relayManifest, harnesses: [{
       ...harness, hostModelRouting: { protocols: ['google-generative-ai'] },
@@ -41,6 +68,9 @@ it('validates the author example and structural invalid variants in both readers
     [true, bundledPage('ui', ['worker', 'wasm'])],
     [false, bundledPage('ui', ['worker', 'worker'])],
     [false, bundledPage('../ui')],
+    [true, localPage(true)],
+    [true, localPage(false)],
+    [false, localPage('true')],
     [true, example],
     [true, dynamic],
     [true, { ...dynamic, network: { ...dynamic.network, hosts: [] } }],

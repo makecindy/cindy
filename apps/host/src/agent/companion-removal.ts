@@ -45,8 +45,8 @@ export function createHostCompanionRemoval(ports: {
       assertCurrent,
       async finish() {
         assertCurrent();
-        const { sessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
-        const taskIds = [...sessionIds, ...projectSessionIds];
+        const { sessionIds, ownedSessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
+        const taskIds = [...new Set([...sessionIds, ...projectSessionIds])];
         await ports.withTaskInputSuspended(taskIds, async () => {
           for (const id of taskIds) await ports.stopTask(id, assertCurrent);
           await withSessionRouteLocks(taskIds, async () => {
@@ -63,7 +63,9 @@ export function createHostCompanionRemoval(ports: {
             if (parent && !parent.isDirectory()) throw new Error('INVALID_TEAMMATE_HOME');
             assertCurrent();
             await removeBotProfileFolder(owner.userDataDir, botId);
-            const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
+            const result = await commitBotProfileDeletion({
+              botId, sessionIds: ownedSessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent,
+            });
             owner.assertCurrent();
             for (const state of result.sessionStates) {
               cleanupSessionRuntimeForTerminalStatus(state.id, state.status);

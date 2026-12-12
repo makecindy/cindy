@@ -9,6 +9,17 @@ const syncErrors = {
   SYNC_REMOTE_DISABLED: ['REMOTE_DISABLED'],
   SYNC_AUTH_EXPIRED: ['TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_EXPIRED', 'UNAUTHORIZED', 'FORBIDDEN', 'HTTP_401', 'HTTP_403'],
   SYNC_ABORTED: ['AbortError', 'ABORT_ERR', 'ABORTED', 'CANCELLED', 'CANCELED', 'ERR_CANCELED', 'ERR_REQUEST_CANCELED', 'aborted', 'cancelled'],
+  SYNC_UNRESPONSIVE: ['DEVICE_UNRESPONSIVE'],
+  SYNC_CHANNEL_NOT_ALLOWED: ['CHANNEL_NOT_ALLOWED'],
+  SYNC_PAYLOAD_TOO_LARGE: ['PAYLOAD_TOO_LARGE'],
+  SYNC_RATE_LIMITED: ['RATE_LIMITED'],
+  SYNC_VERSION_MISMATCH: ['VERSION_MISMATCH'],
+  SYNC_NOT_FOUND: ['NOT_FOUND'],
+  SYNC_PERMISSION_DENIED: ['PERMISSION_DENIED'],
+  SYNC_PRECONDITION_FAILED: ['PRECONDITION_FAILED'],
+  SYNC_INVALID_PARAMS: ['INVALID_PARAMS'],
+  SYNC_INTERNAL: ['INTERNAL'],
+  SYNC_IPC_ERROR: ['IPC_ERROR'],
   SYNC_FAILED: [],
 } as const;
 
@@ -33,16 +44,16 @@ export function classifySyncErrorCode(error: unknown): SyncErrorCode {
         if (inner) return bySourceCode.get(inner[1]) ?? structured;
       }
     }
-    if (structured) return structured;
+    if (structured && structured !== 'SYNC_IPC_ERROR') return structured;
     if (record?.status === 401 || record?.status === 403 || record?.statusCode === 401 || record?.statusCode === 403) return 'SYNC_AUTH_EXPIRED';
     if (record?.name === 'AbortError') return 'SYNC_ABORTED';
     const message = typeof error === 'string' ? error : record?.message;
     if (typeof message === 'string') {
       const prefix = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_0-9]+)\]/.exec(message.slice(0, 80));
-      return bySourceCode.get(prefix?.[1] ?? message.slice(0, 80)) ?? 'SYNC_FAILED';
+      return bySourceCode.get(prefix?.[1] ?? message.slice(0, 80)) ?? structured ?? 'SYNC_FAILED';
     }
+    return structured ?? 'SYNC_FAILED';
   } catch {
     return 'SYNC_FAILED';
   }
-  return 'SYNC_FAILED';
 }

@@ -767,7 +767,8 @@ function runWindowsOpenExisting(parentFd: number, ghostId: string): Promise<Cust
   });
 }
 
-const WINDOWS_INIT_SCRIPT = String.raw`
+export function windowsRelativeFileScript(methods: string, invoke: string): string {
+  return String.raw`
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8
 Add-Type -TypeDefinition @'
@@ -777,7 +778,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
-public static class CindyLibraryInit {
+public static class CindyRelativeFiles {
   private const uint FILE_LIST_DIRECTORY = 0x00000001;
   private const uint FILE_ADD_FILE = 0x00000002;
   private const uint FILE_ADD_SUBDIRECTORY = 0x00000004;
@@ -797,6 +798,7 @@ public static class CindyLibraryInit {
   private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
   private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
   private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+  private const uint OBJ_CASE_INSENSITIVE = 0x00000040;
   private const int STATUS_OBJECT_NAME_COLLISION = unchecked((int)0xC0000035);
 
   [StructLayout(LayoutKind.Sequential)]
@@ -851,13 +853,13 @@ public static class CindyLibraryInit {
     return segment.IndexOf('/') < 0 && segment.IndexOf((char)92) < 0 && segment.IndexOf((char)0) < 0 && segment.IndexOf(':') < 0;
   }
 
-  private enum RelativeStatus { Ok, Collision, Reparse, Failed }
+  private enum RelativeStatus { Ok, Collision, Missing, Reparse, Failed }
   private struct RelativeOpen {
     public SafeFileHandle Handle;
     public RelativeStatus Status;
   }
 
-  private static RelativeOpen CreateRelative(IntPtr root, string name, bool directory, uint disposition, uint access) {
+  private static RelativeOpen CreateRelative(IntPtr root, string name, bool directory, uint disposition, uint access, bool caseInsensitive = false) {
     var failed = new RelativeOpen { Handle = null, Status = RelativeStatus.Failed };
     if (!ValidSegment(name)) return failed;
     IntPtr nameBuffer = IntPtr.Zero;
@@ -876,7 +878,7 @@ public static class CindyLibraryInit {
         Length = Marshal.SizeOf(typeof(OBJECT_ATTRIBUTES)),
         RootDirectory = root,
         ObjectName = unicodePointer,
-        Attributes = 0,
+        Attributes = caseInsensitive ? OBJ_CASE_INSENSITIVE : 0u,
         SecurityDescriptor = IntPtr.Zero,
         SecurityQualityOfService = IntPtr.Zero
       };
@@ -890,6 +892,10 @@ public static class CindyLibraryInit {
       if (status == STATUS_OBJECT_NAME_COLLISION) {
         if (opened != null) { opened.Dispose(); opened = null; }
         return new RelativeOpen { Handle = null, Status = RelativeStatus.Collision };
+      }
+      if (status == unchecked((int)0xC0000034) || status == unchecked((int)0xC000003A)) {
+        if (opened != null) opened.Dispose();
+        return new RelativeOpen { Status = RelativeStatus.Missing };
       }
       if (status < 0 || opened == null || opened.IsInvalid) {
         if (opened != null) { opened.Dispose(); opened = null; }
@@ -924,6 +930,14 @@ public static class CindyLibraryInit {
     }
   }
 
+${methods}
+}
+'@
+${invoke}
+`;
+}
+
+const WINDOWS_INIT_SCRIPT = windowsRelativeFileScript(String.raw`
   public static int Run(string ghostId, string metaJson) {
     if (!ValidSegment(ghostId)) return 2;
     if (metaJson == null || !Regex.IsMatch(metaJson, "^\\{\"version\":1,\"ghostId\":\"[A-Za-z0-9._-]{1,128}\",\"createdAt\":[0-9]{1,16}\\}$")) return 2;
@@ -973,17 +987,16 @@ public static class CindyLibraryInit {
       ghost.Handle.Dispose();
     }
   }
-}
-'@
+`, String.raw`
 try {
   $ghost = $env:CINDY_LIBRARY_GHOST_ID
   $meta = $env:CINDY_LIBRARY_META_JSON
-  $code = [CindyLibraryInit]::Run([string]$ghost, [string]$meta)
+  $code = [CindyRelativeFiles]::Run([string]$ghost, [string]$meta)
   exit $code
 } catch {
   exit 1
 }
-`;
+`);
 
 const WINDOWS_INIT_COMMAND = Buffer.from(WINDOWS_INIT_SCRIPT, 'utf16le').toString('base64');
 

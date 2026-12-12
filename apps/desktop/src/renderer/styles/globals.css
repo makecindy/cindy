@@ -1070,6 +1070,10 @@ html:lang(ko) {
   display: none;
 }
 
+[data-pool-tab-id][data-pool-presentation='visible'] {
+  pointer-events: auto;
+}
+
 body.resizing-pane #browser-webview-pool,
 body.resizing-pane [data-pool-tab-id],
 body.resizing-pane [data-ghost-webview] {

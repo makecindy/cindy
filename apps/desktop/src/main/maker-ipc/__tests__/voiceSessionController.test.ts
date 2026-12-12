@@ -520,6 +520,69 @@ describe('createVoiceSessionController', () => {
     expect(miss.recentInView?.[0]?.id).toBe('sess-billing');
   });
 
+  it('aligns voice listTasks with Task Inbox following and projectMuted rules', async () => {
+    const now = 1_700_000_000_000;
+    const h = createHarness({
+      now: () => now,
+      queryFollowingSessionIds: vi.fn(async () => new Set(['sess-followed'])),
+      isProjectMuted: (row) => row.projectDir === '/code/muted-repo',
+      queryVisibleSessions: vi.fn(async () => [
+        {
+          id: 'sess-followed',
+          title: 'PR 跟进任务',
+          status: 'active',
+          source: 'desktop',
+          workspaceKind: 'code',
+          workingDir: '/code/cindy',
+          projectDir: '/code/cindy',
+          summary: null,
+          listPreview: null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          userSendAt: now - 20_000,
+          lastActivityAt: now - 10_000,
+          inboxHandledAt: now - 5_000,
+          activeTurnStartedAt: null,
+          lastTurnEndedAt: now - 10_000,
+          clearedAt: null,
+          createdAt: now - 60_000,
+          companionRole: null,
+          companionName: null,
+        },
+        {
+          id: 'sess-muted',
+          title: '静音项目里的任务',
+          status: 'active',
+          source: 'desktop',
+          workspaceKind: 'code',
+          workingDir: '/code/muted-repo',
+          projectDir: '/code/muted-repo',
+          summary: null,
+          listPreview: null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          userSendAt: now - 20_000,
+          lastActivityAt: now - 10_000,
+          inboxHandledAt: null,
+          activeTurnStartedAt: null,
+          lastTurnEndedAt: now - 10_000,
+          clearedAt: null,
+          createdAt: now - 60_000,
+          companionRole: null,
+          companionName: null,
+        },
+      ]),
+      getSessionActivity: vi.fn(async (sid) => makeActivity({ sessionId: sid, phase: 'idle', attention: false })),
+    });
+
+    const working = await h.controller.listTasks!({ view: 'working', limit: 10 });
+    expect(working.ok).toBe(true);
+    expect(working.counts).toEqual({ inbox: 0, working: 1, needsAttention: 0 });
+    expect(working.tasks.map((t) => t.id)).toEqual(['sess-followed']);
+  });
+
   it('preserves unconfirmed stop statuses and projects redacted pendingInteraction summaries', async () => {
     const h = createHarness({
       stopSessionTurn: vi

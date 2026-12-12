@@ -134,10 +134,6 @@ export function createCloudImTarget(
     setXCompanion: () => Promise.reject(new Error('[UNSUPPORTED] teammates are set on the instance')),
     setProviderDefaultWorkspace: (provider, alias) =>
       call('maker:hook-control:set-provider-default-workspace', { provider, alias }),
-    bindStart: async () => {
-      await deps.authorization.start({ kind: 'slack' });
-      return { ok: true as const };
-    },
     bindRevoke: async () => {
       await call('maker:hook-control:set-enabled', { enabled: false });
       return { ok: true as const };

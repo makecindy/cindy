@@ -17,3 +17,5 @@ export const worktreeLifecycleFamily = {
   replyChannels: ['worktree:create', 'worktree:cancel-precreated', 'worktree:discard-precreated'],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
 } satisfies HostFamilyAssembly;
+
+export { createWorktreeMaintenanceCore as assembleWorktreeMaintenance } from '../agent/maintenance/worktreeMaintenanceCore.js';

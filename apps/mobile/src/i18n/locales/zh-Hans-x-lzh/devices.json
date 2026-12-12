@@ -222,6 +222,19 @@
         "handheld": "掌中器"
       },
       "defaultDetectedHint": "常制 · 辨为 {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "于此电脑启 Agent-Net",
+      "enableDescription": "「{{name}}」犹用旧制 Device Link，启 Agent-Net 则连线更速而密。",
+      "enableManualDescription": "「{{name}}」犹用旧制 Device Link，请于电脑入「设置 → 远程控制」启 Agent-Net。",
+      "updateTitle": "新此电脑以启 Agent-Net",
+      "updateDescription": "「{{name}}」版本尚旧且犹用旧制 Device Link，请先新该电脑之 Cindy，乃可启 Agent-Net。",
+      "openSettings": "于电脑启 Agent-Net 规制",
+      "openSettingsShort": "往启",
+      "opening": "方启…",
+      "openedOnComputer": "已于「{{name}}」启远程控制之规制。",
+      "openFailed": "未能遥启规制，请于电脑自入「设置 → 远程控制」。",
+      "dismiss": "闭此示"
     }
   },
   "common": {
@@ -635,6 +648,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可于显示规制之「筛」中调之或重设。",
       "filterTeammatesHeading": "同伴",
+      "showTeammateTasks": "示同伴之务",
       "filterAnySource": "全",
       "filterHideAutomations": "隐自动之务",
       "filterHideAllTeammates": "皆不示",
@@ -1244,7 +1258,7 @@
     "switchFailed": "主力之机暂不能更换，请稍后再试。",
     "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技艺。「{{name}}」仍行于原机。请另择一机。",
     "skillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请另择一机。",
-    "unknownDevice": "另一机",
+    "unknownDevice": "未名之机",
     "runsOn": "行于「{{device}}」",
     "homeTitle": "主力之机",
     "moveTo": "移至「{{device}}」",
@@ -1284,6 +1298,7 @@
     "emptyDescription": "Cindy 可纳下列诸器中之差事。君用过此等器后，归而再察即可。",
     "noMatch": "无合式之差事",
     "dialogue": "言谈",
+    "folderUnconfirmed": "目录存否未明",
     "folderMissing": "原卷匣已不存",
     "groupTasks_one": "差事 {{count}}",
     "groupTasks_other": "差事 {{count}}",

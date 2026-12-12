@@ -53,6 +53,7 @@ interface ChatMessageActionProps {
   members?: readonly BotGroupMemberView[]; reactionRevision?: string | number;
   onQuote?: () => void;
   onReply?: () => void;
+  onEdit?: () => void;
   replyCountShown?: boolean;
   copyText?: string;
   menuActions?: Parameters<typeof MessageActionBar>[0]['menuActions'];
@@ -148,7 +149,7 @@ function ReactionPicker({ controls, onChoose }: { controls: ReturnType<typeof us
   </>;
 }
 
-export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', toolbarPlacement = 'side', onQuote, onReply, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
+export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', toolbarPlacement = 'side', onQuote, onReply, onEdit, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
   const { t } = useTranslation();
   const [picker, setPicker] = useReactionPopover();
   return (
@@ -156,6 +157,8 @@ export function ChatMessageHoverActions({ groupId, shareScope, message, align = 
       <MessageActionBar pluginUi={pluginUi} copyText={copyText ?? message.content} menuActions={menuActions} createdAt={message.createdAt ? new Date(message.createdAt).toISOString() : undefined}
         align={align} messageRole={message.authorKind === 'user' && message.isSelf !== false ? 'user' : 'assistant'}
         hovered simplifiedBotConversation compact
+        onEdit={onEdit}
+        editInMenu={Boolean(onEdit)}
         onShareAsImage={() => shareSelectionStore.enter(shareScope, message.id)}
         quoteAction={onQuote ? { onClick: onQuote, label: t(key('quoteReply')) } : undefined}
         replyAction={onReply ? { onClick: onReply, count: replyCountShown ? undefined : message.replyCount,

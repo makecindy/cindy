@@ -38,7 +38,7 @@ if (current) {
       await delay(50);
     }
   } catch (error) {
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
+    if (child.pid && child.exitCode === null && child.signalCode === null && process.env.CINDY_TEST_MANAGED_STOP !== '1') {
       if (process.platform === 'win32') {
         const cleanup = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
         cleanup.on('error', () => {});

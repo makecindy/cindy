@@ -245,11 +245,18 @@ test('switching away and back after the restore completes refuses the prior wind
   assert.equal(h.posts.length, 1);
 });
 
-test('a committed restore with a missing revision has an unknown result and is never resent', async t => {
-  const h = await fixture(t);
-  h.state.missingRevision = true;
-  const result = await h.restore().then(value => value, error => error.code);
-  assert.deepEqual(await h.list(), { ok: true, groups: [] });
-  assert.equal(h.posts.length, 1);
-  assert.equal(result, 'RESULT_UNKNOWN');
-});
+for (const receiptFailure of ['missingRevision', 'lostUpstream'] as const) {
+  test('a committed restore with ' + receiptFailure + ' refreshes the warm directory without resending', async t => {
+    const h = await fixture(t);
+    const before = await h.roster();
+    assert.ok(before.ok);
+    assert.deepEqual(before.groups, []);
+    h.state[receiptFailure] = true;
+    await assert.rejects(h.restore(), { code: 'RESULT_UNKNOWN' });
+    assert.deepEqual(await h.list(), { ok: true, groups: [] });
+    const after = await h.roster();
+    assert.ok(after.ok);
+    assert.deepEqual(after.groups.map(group => group.id), [target]);
+    assert.equal(h.posts.length, 1);
+  });
+}

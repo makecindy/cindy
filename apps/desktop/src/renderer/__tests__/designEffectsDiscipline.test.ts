@@ -29,6 +29,7 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'components/chat/JumpToBottomChip.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/chat/NewMessageIndicator.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/chat/PlanReviewBubble.tsx': { count: 1, reason: '折叠正文的边缘渐隐遮罩' },
+  'components/chat/SvgOriginalLightbox.tsx': { count: 4, reason: 'SVG 查看原图的透明底棋盘格，不是视觉渐变（同 ImageDiffPreview）' },
   'components/login/LoginControls.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/new-chat/PickerSubTabs.tsx': { count: 1, reason: '模型选择器二级标签单行横滑的左右边缘渐隐遮罩（§2；2026-12-01 用户裁决方案 B）' },
   'components/settings/SubscriptionCapacityStrip.tsx': { count: 1, reason: '「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },

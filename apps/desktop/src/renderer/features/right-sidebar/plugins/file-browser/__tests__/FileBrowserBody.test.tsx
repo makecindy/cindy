@@ -100,14 +100,14 @@ it('restores the selected HTML view after the preview must be recreated', async 
   const save = vi.fn();
   const view = mountBrowser('/html-mode', { selectedFilePath: 'draft.html' }, save);
   fireEvent.click(await view.findByRole('button', { name: i18n.t('ccAgent.workdirBrowse.previewFile') }));
-  await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
+  await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
   view.unmount();
   const hydrate = getTabKind('file-browser')!.hydrateState!;
   const saved = hydrate(JSON.parse(JSON.stringify(save.mock.lastCall![0]))) as FileBrowserState;
   const reopened = mountBrowser('/html-mode', saved, save);
-  await waitFor(() => expect(reopened.container.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
+  await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
   fireEvent.click(reopened.getByRole('button', { name: i18n.t('chat.markdownRenderer.viewSourceFile') }));
-  expect(reopened.container.querySelector('webview')).toBeNull();
+  expect(document.querySelector('webview')).toBeNull();
   expect(hydrate(save.mock.lastCall![0])).not.toHaveProperty('previewHtmlPath');
   reopened.unmount();
 });
@@ -132,7 +132,7 @@ it('pauses remote directory reads while the sidebar preview is hidden', async ()
   expect(listDir).not.toHaveBeenCalled();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
   await waitFor(() => expect(listDir).toHaveBeenCalledTimes(1));
-  const guest = view.container.querySelector('webview');
+  const guest = document.querySelector('webview');
   expect(guest).not.toBeNull();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active shellVisible={false} />);
   listDir.mockClear();
@@ -144,7 +144,7 @@ it('pauses remote directory reads while the sidebar preview is hidden', async ()
   expect(listDir).not.toHaveBeenCalled();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
   await waitFor(() => expect(listDir).toHaveBeenCalledTimes(1));
-  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(document.querySelector('webview')).toBe(guest);
   view.unmount();
 });
 

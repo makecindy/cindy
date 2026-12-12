@@ -1,5 +1,12 @@
 export const BOT_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
+export const LIVE_BLACK_CAT_AVATAR = 'cindy://avatar/live/blackcat';
+
+export function isLiveBlackCatAvatar(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  return value.trim().toLowerCase() === LIVE_BLACK_CAT_AVATAR;
+}
+
 const MANAGED_BOT_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/;
 const CINDY_BOT_AVATAR_RE = /^cindy:\/\/avatar\/[a-z0-9](?:[a-z0-9/-]{0,79})$/;
 

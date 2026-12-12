@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Se ha transferido todo el historial de la conversación",
     "handoffCoverageCondensed": "Se han condensado los mensajes anteriores. El historial completo sigue disponible.",
     "handoffContentTitle": "Contenido del traspaso",
+    "resumedComplete": "Tarea reanudada con el historial intermedio",
+    "resumedCondensed": "Tarea reanudada con las novedades resumidas",
+    "workLogSize": "Registro de trabajo · {{total}}",
     "sessionResumedPill": "Tarea original reanudada",
     "handoffContentDesc": "Handoff: resumen de contexto enviado al nuevo motor al cambiar (no forma parte de la transcripción del chat; se muestra solo aquí)",
     "handoffContentDescEnglishSource": "Handoff: resumen de contexto enviado al nuevo motor al cambiar (no forma parte de la transcripción del chat; se muestra solo aquí)",
@@ -338,6 +341,24 @@
     "you": "Tú",
     "recentActivity": "Actividad reciente"
   },
+  "svg": {
+    "viewSource": "Ver fuente",
+    "viewImage": "Ver imagen",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "copyFailed": "No se pudo copiar",
+    "viewOriginal": "Ver original",
+    "lossyHint": "Algunos efectos no se muestran. Ver el original.",
+    "unsupported": "No se puede mostrar como imagen",
+    "background": "Fondo",
+    "backgroundLight": "Claro",
+    "backgroundDark": "Oscuro",
+    "backgroundChecker": "Cuadrícula",
+    "fit": "Ajustar a la ventana",
+    "actualSize": "1:1",
+    "download": "Descargar",
+    "downloadFailed": "No se pudo descargar"
+  },
   "actions": {
     "attachmentsPrefix": "Adjuntos: {{names}}",
     "justNow": "Justo ahora",
@@ -389,6 +410,7 @@
     "noRetryContent": "No hay contenido disponible para reenviar. Borra el error y vuelve a escribir tu mensaje.",
     "piRestoreTimeoutQueued": "Se agotó el tiempo para que Pi reanudara la tarea. Tu mensaje sigue en la cola, pendiente de envío.",
     "piImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo Pi actual. Cambia a un modelo que admita imágenes. Para un modelo personalizado, habilita “Admite entrada de imágenes” en la configuración del proveedor y luego inicia una nueva tarea Pi.",
+    "modelImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo actual. Cambia a un modelo que admita imágenes o activa “Admite entrada de imágenes” en la configuración del modelo y vuelve a intentarlo.",
     "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
     "credentialSwitchWait": "Esperando a que finalice otra tarea Codex; se enviará automáticamente una vez hecho",
     "aborting": "Deteniendo; los mensajes en cola permanecerán aquí",
@@ -739,8 +761,8 @@
       "summaryWithProvider": "Cindy envió tu solicitud tal cual, pero la política de seguridad y contenido de {{provider}} bloqueó la salida. No es una moderación de Cindy ni un bloqueo de complementos locales.",
       "cause1": "El mensaje, un archivo adjunto o el contexto previo activaron las reglas de seguridad del proveedor.",
       "cause2": "Un filtro de seguridad detuvo la respuesta del modelo a mitad de generación.",
-      "action1": "Reintentar exactamente igual suele volver a bloquearse; reformula la solicitud o retira la parte conflictiva antes de reenviar.",
-      "action2": "Si el bloqueo proviene del contexto anterior, inicia una tarea nueva o cambia a otro modelo."
+      "action1": "Usa «Cambiar de modelo y reintentar» para continuar con otro modelo (el mismo modelo suele volver a bloquearse) o reformula la solicitud antes de reenviar.",
+      "action2": "Con el cambio automático de Enrutamiento inteligente activado, los bloqueos de seguridad cambian automáticamente a otro modelo conservando el historial previo."
     },
     "overload": {
       "title": "Por qué el servicio está ocupado",

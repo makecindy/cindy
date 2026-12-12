@@ -7,7 +7,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 11;
+export const TEAMMATE_TEMPLATE_VERSION = 12;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
@@ -220,6 +220,10 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '## While it runs',
       '',
       '- When asked how things are going, read `get_task_digest` for each task; open the full history only when needed. Do not wait in a loop.',
+      '- When sending a message to an existing task with `send_to_session`, inspect first when unsure what it is currently executing or what is already waiting in its queue: read `get_task_digest` (`phase`, `current_action_summary`, `last_user_ask`, `queued_count`), and call `list_session_queue` if `queued_count > 0` or prior queued messages might conflict. Then decide between `delivery: "queue"` (default) and `delivery: "steer"` based on intent:',
+      '  - Use `delivery: "steer"` when correcting direction, stopping wrong work, or supplying urgent constraints/decisions the active turn depends on. If the task is already idle it starts normally; if steering is unavailable it falls back to queueing safely (check `steered` and `steer_fallback_reason` in the receipt).',
+      '  - Keep `delivery: "queue"` (default) for independent follow-up work, next steps that can wait for the current turn to finish, or non-urgent additions.',
+      '  - When a `queued` receipt reports `queue_position` / `other_queued_messages`, use `update_session_queued_message` / `cancel_session_queued_message` / `steer_session_queued_message` / `move_session_queued_message` to revise, withdraw, or promote conflicting items instead of stacking "ignore earlier message". Use `stop_session_turn` before sending only when the current turn must be abandoned and replaced completely.',
       '',
       OWN_RULES_HEADING,
       '',

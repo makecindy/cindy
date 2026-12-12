@@ -100,7 +100,7 @@ export interface ChatServerAgentToolsPorts {
   assistantActorId?(): string | null;
   canPostAsBot?(actorId: string): boolean;
   ensureAssistantSessionsReady(): Promise<void>;
-  assistantSessions?(): Record<string, { sessionId: string }>;
+  assistantSessions?(): Record<string, { sessionId: string; previousSessionIds?: string[] }>;
   taskCards?(): Record<string, { roomId: string; taskId: string; deviceId: string | null }>;
 }
 
@@ -353,7 +353,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     try {
       const assistants = ports.assistantSessions?.() ?? {};
       for (const [key, record] of Object.entries(assistants)) {
-        if (record.sessionId !== sessionId) continue;
+        if (record.sessionId !== sessionId && !record.previousSessionIds?.includes(sessionId)) continue;
         const [roomId, threadPart] = key.split(':thread:');
         if (!roomId || !chatId.safeParse(roomId).success) continue;
         const threadRootId = threadPart && chatId.safeParse(threadPart).success ? threadPart : undefined;

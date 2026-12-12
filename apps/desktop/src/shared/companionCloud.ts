@@ -67,7 +67,8 @@ export type CompanionCloudFailureCode =
   | 'PAUSED'
   | 'TARGET_OUTDATED'
   | 'SKILL_TARGET_OUTDATED'
-  | 'PROFILE_SNAPSHOT_MISSING';
+  | 'PROFILE_SNAPSHOT_MISSING'
+  | 'MODEL_UNAVAILABLE';
 
 export type CompanionCloudActionResult =
   | { ok: true }
@@ -113,10 +114,6 @@ export interface CompanionCindyCopy {
   name: string;
   homeDeviceId: string | null;
 }
-
-export type CompanionMergeResult =
-  | { ok: true; merged: number; messages: number; memories: number; skills: number; renamed: string[] }
-  | { ok: false; code: CompanionCloudFailureCode };
 
 export interface CompanionTransferTarget {
   deviceId: string;

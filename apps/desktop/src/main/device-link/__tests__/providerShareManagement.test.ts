@@ -82,7 +82,11 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
 }));
-vi.mock('../../authManager.js', () => ({ getDeviceId: () => 'host-device', getAuthState: () => ({ isAuthenticated: true }) }));
+vi.mock('../../authManager.js', () => ({
+  getDeviceId: () => 'host-device',
+  getAuthState: () => ({ isAuthenticated: true }),
+  getActiveAuthRealm: () => 'global',
+}));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 vi.mock('../../maker-host/active-catalog.js', async (importOriginal) => {
@@ -184,8 +188,10 @@ vi.mock('../providerShareHost.js', () => ({
     } catch { return false; }
   },
 }));
-const guest = vi.hoisted(() => ({ revision: 0, share: null as unknown }));
-vi.mock('../providerShareGuest.js', () => ({ startProviderShareGuest: vi.fn(), stopProviderShareGuest: vi.fn(), findReceivedShare: () => guest.share, providerShareAccessEpoch: () => guest.revision, providerShareReceivedChangeSequence: () => 7,
+const guest = vi.hoisted(() => ({ revision: 0, share: null as Partial<ProviderShareReceived> | null }));
+vi.mock('../providerShareGuest.js', () => ({ startProviderShareGuest: vi.fn(), stopProviderShareGuest: vi.fn(),
+  findReceivedShare: (id: string) => received.shares.find(share => share.shareId === id) ?? (guest.share?.shareId === id ? guest.share : null),
+  providerShareAccessEpoch: () => guest.revision, providerShareReceivedChangeSequence: () => 7,
   parseProviderShareAgentDeviceId: (id: string) => (id.startsWith('share:') ? id.slice(6) : null),
   getReceivedShares: () => received.shares, isReceivedSharesReady: () => received.ready, notifyReceivedShareCatalogChanged: vi.fn() }));
 vi.mock('../providerShareGuestPrefs.js', () => ({ configureProviderShareGuestPrefs: vi.fn(), invalidateProviderShareGuestPrefsCache: vi.fn() }));

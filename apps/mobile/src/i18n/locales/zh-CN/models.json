@@ -183,6 +183,8 @@
       "only": "现在只有它能用",
       "soonest": "所有来源的配额都用完了，它最早恢复",
       "soonestUntil": "所有来源的配额都用完了，它最早恢复（{{reset}}）",
+      "creditsFallback": "订阅配额都用完了，改用 credits 继续",
+      "creditsFallbackSource": "订阅配额都用完了，用 {{source}} 的 credits 继续",
       "cheapest": "标价最低",
       "cheapestFree": "订阅还有配额，不另外花钱",
       "drain": "接着用它，直到配额用完",

@@ -211,4 +211,38 @@ describe('device-link IPC diagnostics', () => {
     await expect(h.observed.invoke('peer', CHANNEL, [])).resolves.toEqual({ ok: true, result: [] });
     expect(() => h.diagnostics.flush()).not.toThrow();
   });
+
+  it('reports the first failure per bucket to structured diagnostics with a hashed peer', async () => {
+    const onFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 3);
+    const error = new DeviceLinkError('BACKPRESSURE', 'request timed out');
+    invoke.mockRejectedValue(error);
+    for (let i = 0; i < 5; i++) {
+      await expect(observed.invoke('private-peer-id', CHANNEL, [])).rejects.toBe(error);
+    }
+    invoke.mockResolvedValue({ ok: true, result: [] });
+    await observed.invoke('private-peer-id', CHANNEL, []);
+
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    const failure = onFailure.mock.calls[0]?.[0];
+    expect(failure).toMatchObject({ operation: 'invoke', channel: CHANNEL, code: 'BACKPRESSURE', rawError: 'request timed out' });
+    expect(failure.peer).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.stringify(failure)).not.toContain('private-peer-id');
+    diagnostics.flush();
+  });
+
+  it('keeps transport results intact when the structured sink throws', async () => {
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), () => {
+      throw new Error('sink down');
+    });
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const error = new DeviceLinkError('NOT_CONNECTED', 'offline');
+    invoke.mockRejectedValueOnce(error);
+    await expect(diagnostics.forWindow(deps, 4).invoke('peer', CHANNEL, [])).rejects.toBe(error);
+    diagnostics.flush();
+  });
 });

@@ -188,6 +188,8 @@
       "only": "A única disponível agora",
       "soonest": "Todas as fontes esgotaram a quota; esta recupera primeiro",
       "soonestUntil": "Todas as fontes esgotaram a quota; esta recupera primeiro ({{reset}})",
+      "creditsFallback": "A quota de todas as subscrições esgotou-se; a continuar com créditos",
+      "creditsFallbackSource": "A quota de todas as subscrições esgotou-se; a continuar com os créditos de {{source}}",
       "cheapest": "Preço de tabela mais baixo",
       "cheapestFree": "Ainda há quota de subscrição, sem custo adicional",
       "drain": "Continua a ser usada até se esgotar a quota",

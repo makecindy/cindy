@@ -319,7 +319,7 @@ export interface SessionRuntimeProfileProjection {
 export interface SessionRuntimePendingProjection {
   generation: number;
   source: 'agent' | 'fallback';
-  profile: SessionRuntimeProfileProjection;
+  profile: SessionRuntimeProfileProjection & { agentDeviceId?: string | null };
 }
 
 export type MessageRole =

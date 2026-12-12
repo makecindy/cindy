@@ -17,7 +17,7 @@ import type {
 import type { RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import type { Session } from '@/lib/ccAgent.types';
 import { fuzzyMatch } from '@/features/cc-agent/lib/fuzzyMatch';
-import { isTaskListSession } from '@/lib/orcaSessionIdentity';
+import { isSearchableSession } from '@/lib/orcaSessionIdentity';
 import {
   MACHINE_ALL,
   MACHINE_LOCAL,
@@ -326,7 +326,7 @@ export function searchCachedSessionsByTitle(
   }> = [];
 
   sessions.forEach((session, index) => {
-    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isTaskListSession(session)) return;
+    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isSearchableSession(session)) return;
     if (projectTasksOnly && session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return;
     if (allowed && !allowed.has(session.id)) return;
     if (!matchesPluginSessionSource(session, filters.pluginSource)) return;
@@ -438,7 +438,7 @@ export function filterResultsByRequestFilters(
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
       if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
       if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
-      if (!isTaskListSession(item.session)) return false;
+      if (!isSearchableSession(item.session)) return false;
       if (!matchesStatus(item.session.status, status)) return false;
       if (agentKind !== 'all' && item.session.agentKind !== agentKind) return false;
       if (activityCutoff !== null && sessionActivityMs(item.session) < activityCutoff) {

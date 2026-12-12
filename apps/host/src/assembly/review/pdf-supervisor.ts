@@ -2,7 +2,7 @@ import { execFile, fork, spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { createPdfWorkspace, pdfEnvironment, pdfWorkspace } from './pdf-workspace.ts';
-import { pdfWindowsCommand, pdfWindowsProcessScript, readPdfParserState } from './pdf-process.ts';
+import { pdfWindowsCommand, pdfWindowsProcessScript, readPdfParserState, sampleWindowsPdfParser } from './pdf-process.ts';
 import { Worker } from 'node:worker_threads';
 import { promisify } from 'node:util';
 
@@ -131,14 +131,34 @@ async function supervise() {
         if (/^State:\s+Z(?:\s|$)/m.test(status)) return;
         bytes = Number(/^VmRSS:\s+(\d+)\s+kB$/m.exec(status)?.[1]) * 1024;
       } else if (process.platform === 'win32') {
-        sampleWindows(pid);
-        return;
+        const sampled = sampleWindowsPdfParser(pid);
+        if (sampled === 'unavailable') {
+          sampleWindows(pid);
+          return;
+        }
+        if (sampled === 'exited') return;
+        if (sampled === 'unreadable') throw new Error('PDF worker memory is unavailable');
+        if (creationId && sampled.creationId !== creationId) {
+          stop('PDF worker identity unavailable');
+          return;
+        }
+        creationId = sampled.creationId;
+        bytes = sampled.workingSetBytes;
       } else if (process.platform === 'darwin') {
-        bytes = Number((await exec('/bin/ps', ['-p', String(pid), '-o', 'rss='], { timeout: 500 })).stdout.trim()) * 1024;
+        const { stdout } = await exec('/bin/ps', ['-p', String(pid), '-o', 'stat=,rss='], { timeout: 500 });
+        const row = /^([?DIRSTUZ][+<>AELNSsVWX]*)[ \t]+(\d+)$/.exec(stdout.trim());
+        const state = row?.[1];
+        if (state?.includes('E') || state?.startsWith('Z') || state?.startsWith('?')) return;
+        bytes = Number(row?.[2]) * 1024;
       } else throw new Error('Unsupported platform');
+      if (worker.exitCode !== null || worker.signalCode !== null) return;
       acceptSample(bytes);
       if (!finished) next = setTimeout(sample, Math.max(0, 100 - (performance.now() - started)));
     } catch {
+      if (worker.exitCode !== null || worker.signalCode !== null) return;
+      try { if (worker.pid) process.kill(worker.pid, 0); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+      }
       stop('PDF worker memory is unavailable');
     }
   }

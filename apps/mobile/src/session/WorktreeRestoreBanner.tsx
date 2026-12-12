@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { FolderX, RefreshCw, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   fontWeight,
   iconSize,
@@ -53,7 +53,7 @@ export function WorktreeRestoreBanner({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
 
   const [phase, setPhase] = useState<BannerPhase>('hidden');
   const [variant, setVariant] = useState<WorktreeRestoreBannerVariant>('missing');

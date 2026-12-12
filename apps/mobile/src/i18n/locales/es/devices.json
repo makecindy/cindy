@@ -222,6 +222,19 @@
         "handheld": "Consola portátil"
       },
       "defaultDetectedHint": "Predeterminado · {{label}} detectado"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Activar Agent-Net en este ordenador",
+      "enableDescription": "«{{name}}» aún usa el antiguo Device Link. Activa Agent-Net para conexiones cifradas más rápidas.",
+      "enableManualDescription": "«{{name}}» aún usa el antiguo Device Link. Ve a Ajustes → Control remoto en ese ordenador para activar Agent-Net.",
+      "updateTitle": "Actualiza Cindy para usar Agent-Net",
+      "updateDescription": "«{{name}}» tiene una versión antigua con Device Link. Actualiza Cindy en ese ordenador para activar Agent-Net.",
+      "openSettings": "Abrir ajustes de Agent-Net en el ordenador",
+      "openSettingsShort": "Abrir",
+      "opening": "Abriendo…",
+      "openedOnComputer": "Se abrieron los ajustes de control remoto en «{{name}}».",
+      "openFailed": "No se pudieron abrir los ajustes. Ve a Ajustes → Control remoto en ese ordenador.",
+      "dismiss": "Descartar"
     }
   },
   "common": {
@@ -638,6 +651,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Ajusta o restablece los filtros en la configuración de pantalla.",
       "filterTeammatesHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tareas de amigos",
       "filterAnySource": "Todo",
       "filterHideAutomations": "Ocultar tareas automatizadas",
       "filterHideAllTeammates": "Ocultar todo",
@@ -1254,7 +1268,7 @@
     "switchFailed": "No se puede cambiar la computadora principal en este momento. Vuelve a intentarlo más tarde.",
     "skillTargetOutdated": "“{{device}}” no puede recibir habilidades cuyo contenido supere 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro ordenador.",
     "skillTargetOutdated_skill": "“{{device}}” no puede recibir la habilidad “{{slug}}”. Su contenido ocupa {{bodyBytes, number}} bytes y supera el límite de 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro ordenador.",
-    "unknownDevice": "otra computadora",
+    "unknownDevice": "Computadora sin nombre",
     "runsOn": "Se ejecuta en “{{device}}”",
     "homeTitle": "Computadora principal",
     "moveTo": "Mover a “{{device}}”",
@@ -1297,6 +1311,7 @@
       "disk-full": "No se pudo importar: no hay suficiente espacio en disco",
       "native-unloadable": "No se pudo importar: el historial original no se puede cargar"
     },
+    "folderUnconfirmed": "Estado de la carpeta sin confirmar",
     "folderMissing": "Falta la carpeta",
     "retry": "Reintentar",
     "done": "Listo",

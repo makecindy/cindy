@@ -188,8 +188,9 @@ export class ScriptScheduleRunner {
         throw new Error('bound script execution requires session storage and scheduler');
       }
       const [owner] = await this.deps.getDb()
-        .select({ status: sessions.status, workingDir: sessions.workingDir, remoteHostId: sessions.remoteHostId,
-          source: sessions.source, orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
+        .select({ status: sessions.status, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath,
+          remoteHostId: sessions.remoteHostId, source: sessions.source, orcaRole: sessions.orcaRole,
+          orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
         .where(eq(sessions.id, schedule.targetSessionId)).limit(1);
       if (!owner || owner.status === 'deleted' || (owner.status === 'archived' && this.targets.isManagedScheduledTarget(owner))) {
         await this.deps.scheduler.pause(schedule.id, { exemptRunId: ctx.runId });
@@ -201,12 +202,19 @@ export class ScriptScheduleRunner {
         !!schedule.workingDir?.trim() &&
         isSameOrChildPath(schedule.workingDir, owner.workingDir);
       if (restore) {
-        await this.targets.restoreScheduledTarget(
+        const restoreOutcome = await this.targets.restoreScheduledTarget(
           schedule.targetSessionId,
           owner,
           ctx.signal,
           ...(scriptUsesOwnerWorktree ? [{ allowUnrestoredWorktreeFallback: false }] : []),
         );
+        if (restoreOutcome === 'archived') {
+          return {
+            sessionId: schedule.targetSessionId,
+            skipped: true,
+            resultText: 'Scheduled target archived during preparation',
+          };
+        }
       }
     }
 
@@ -266,6 +274,9 @@ export class ScriptScheduleRunner {
         },
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       hookState.preRunHookResult = hook;
       if (hook.aborted || ctx.signal.aborted) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {
@@ -744,6 +755,7 @@ export class ScriptScheduleRunner {
     try {
       await this.deps.notifier.notify(schedule, fauxRun);
     } catch {
+      return;
     }
   }
 }

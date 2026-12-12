@@ -121,7 +121,8 @@ it('ignores link-local addresses and ephemeral macOS P2P interfaces while still 
   };
   read.mockReturnValue({ en1: [wifiV4, linkLocalV6] });
   const changed = vi.fn();
-  const stop = watchTracked(changed);
+  const tunnelAddressesChanged = vi.fn();
+  const stop = watchTracked(changed, { onTunnelAddressesChanged: tunnelAddressesChanged });
 
   read.mockReturnValue({
     en1: [wifiV4, { ...linkLocalV6, address: 'fe80::1' }, linkLocalV4],
@@ -144,6 +145,50 @@ it('ignores link-local addresses and ephemeral macOS P2P interfaces while still 
   });
   vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
   expect(changed).toHaveBeenCalledTimes(1);
+  expect(tunnelAddressesChanged).not.toHaveBeenCalled();
+
+  const tunnelAddress = { ...linkLocalV6, address: 'fdbb:680d:fcd4::2', cidr: 'fdbb:680d:fcd4::2/64' };
+  read.mockReturnValue({
+    en1: [wifiV4],
+    utun12: [linkLocalV6, { ...wifiV4, address: '100.82.251.65', cidr: '100.82.251.65/32' }],
+    utun9: [linkLocalV6, tunnelAddress],
+  });
+  vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(tunnelAddressesChanged).toHaveBeenCalledTimes(1);
+
+  read.mockReturnValue({
+    en1: [wifiV4],
+    utun12: [linkLocalV6, { ...wifiV4, address: '100.82.251.65', cidr: '100.82.251.65/32' }],
+    utun10: [tunnelAddress],
+  });
+  vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(tunnelAddressesChanged).toHaveBeenCalledTimes(1);
+
+  read.mockReturnValue({
+    en1: [wifiV4],
+    utun12: [linkLocalV6, { ...wifiV4, address: '100.82.251.65', cidr: '100.82.251.65/32' }],
+  });
+  vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(tunnelAddressesChanged).toHaveBeenCalledTimes(2);
+
+  read.mockReturnValue({
+    en1: [wifiV4],
+    utun12: [linkLocalV6, { ...wifiV4, address: '100.82.251.65', cidr: '100.82.251.65/32' }],
+    utun10: [{ ...linkLocalV6, address: '2001:db8::1', cidr: '2001:db8::1/64' }],
+  });
+  vi.advanceTimersByTime(NETWORK_POLL_STEADY_MS);
+  expect(changed).toHaveBeenCalledTimes(2);
+
+  read.mockReturnValue({
+    en1: [wifiV4, { ...linkLocalV6, address: 'fdf2:4b99:c795:cb20::1', cidr: 'fdf2:4b99:c795:cb20::1/64' }],
+    utun12: [linkLocalV6, { ...wifiV4, address: '100.82.251.65', cidr: '100.82.251.65/32' }],
+    utun10: [{ ...linkLocalV6, address: '2001:db8::1', cidr: '2001:db8::1/64' }],
+  });
+  vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+  expect(changed).toHaveBeenCalledTimes(3);
 
   stop();
 });

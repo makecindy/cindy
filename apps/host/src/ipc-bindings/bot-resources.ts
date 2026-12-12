@@ -1,3 +1,5 @@
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -20,7 +22,44 @@ import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import type { HostIpcBinding, ResultFields } from './index.js';
 
+import { listBotProjectOptions } from '../../../desktop/src/main/maker-ipc/botProjectOptionsCore.js';
+import { listBotDelegationHistory } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
+import { normalizeLinkedProjectStore } from '../../../desktop/src/main/maker-ipc/botLinkedProjectStoreCore.js';
+import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
+import { listProjectAliases } from '../../../desktop/src/main/localDb/ipc/projectAliasesCore.js';
+import { listRecentWorkdirs } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { inspectSidebarHiddenProjectKeys } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
+
+import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBoundedFile.js';
+
 const base = 'local-db:bots:';
+const MAX_WORKBENCH_BYTES = 8 * 1024 * 1024;
+
+async function readOwnerLinkedProjects(profileDir: string, ownerId: string, botId: string) {
+  const profile = await realpath(profileDir);
+  const directory = botProfileDir(ownerScopedPath(profile, ownerId), botId);
+  const name = 'workbench.json';
+  const parts = [...path.relative(profile, directory).split(path.sep), name];
+  const flags = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+  const profileHandle = await open(profile, flags);
+  try {
+    const originalBuddyHandle = await open(directory, flags);
+    try {
+      const { attestOpenFileWithinDirectory } = await import('../../../../packages/lizi-im/src/feishu/outbound.js');
+      const bytes = await readBoundedFileNoFollow(path.join(directory, name), MAX_WORKBENCH_BYTES, {
+        nonBlocking: true, rejectHardLinks: true,
+        attestOpenFile: async fileDescriptor => await attestOpenFileWithinDirectory(fileDescriptor, profileHandle.fd, parts)
+          && await attestOpenFileWithinDirectory(fileDescriptor, originalBuddyHandle.fd, [name]),
+      });
+      const store = bytes && normalizeLinkedProjectStore(JSON.parse(bytes.toString('utf8')));
+      if (store) return store.directories;
+    } finally { await originalBuddyHandle.close(); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+  } finally { await profileHandle.close(); }
+  throwIpcError('PRECONDITION_FAILED', 'Buddy project metadata could not be safely read');
+}
+
 export interface HostBotResourcePorts extends HostTaskWriteAdmissionDeps {
   profileDir: string;
   refreshRuntime(sessionId: string): void;
@@ -93,7 +132,12 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       };
       await migrateHostBotSkillHomeExclusively({
         ownerRoot: scope.root, profileRoot: ports.profileDir, ownerId: scope.database.userId, botId: bot.botId,
-        projectMode: bot.projectMode, workspace: bot.workspace, assertWritable: check,
+        async readProjectMode() {
+          const mode = await readTeammateProjectMode(bot.botId, scope.database.client);
+          if (mode !== bot.projectMode) throwIpcError('PRECONDITION_FAILED', 'Buddy project mode changed; retry');
+          return mode;
+        },
+        assertWritable: check,
         async verifyBot() {
           const [row] = await scope.database.client.drizzle.select({ status: botProfiles.status })
             .from(botProfiles).where(eq(botProfiles.id, bot.botId)).limit(1);
@@ -172,6 +216,30 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
   }
 
   const bindings: Record<string, HostIpcBinding> = {
+    [base + 'projects:list']: async ([rawId], ctx) => {
+      const scope = capture(ctx, false);
+      const botId = (rawId as string).trim();
+      const db = scope.database.client;
+      const [profile] = await db.drizzle.select({ status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
+        .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+      scope.assertCurrent();
+      if (!profile || !isBotVisibleRemotely(profile)) throwIpcError('NOT_FOUND', 'Buddy not found');
+      const hiddenKeys = inspectSidebarHiddenProjectKeys(ports.profileDir);
+      if (!hiddenKeys) throwIpcError('PRECONDITION_FAILED', 'Sidebar settings are unavailable');
+      const [linked, registered, aliases] = await Promise.all([
+        readOwnerLinkedProjects(ports.profileDir, scope.database.userId, botId), listRecentWorkdirs(db, hiddenKeys), listProjectAliases(db),
+      ]);
+      const result = await listBotProjectOptions(linked, registered, aliases,
+        () => hiddenKeys, scope.assertCurrent);
+      scope.assertCurrent();
+      return result;
+    },
+    'maker:bot-delegations:list': async ([sessionId], ctx) => {
+      const scope = capture(ctx, false);
+      const result = await listBotDelegationHistory(sessionId as string, scope.database.client);
+      scope.assertCurrent();
+      return result;
+    },
     [base + 'skills:core']: (_args, ctx) => { capture(ctx, false); return readBotCoreSkill(); },
     [base + 'skills:list']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) =>
       (await listSkills(root, bot)).map(botSkillSettingsSummary)),
@@ -203,6 +271,20 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
 
 const skillFields = { slug: 'required', name: 'required', description: 'required', updatedAt: 'required', enabled: 'optional' } satisfies ResultFields<BotSkillSummary>;
 export const BOT_RESOURCES_RESULT_FIELDS = {
+  [`${base}projects:list`]: { 'result[]': { id: 'required', name: 'required', path: 'required', deviceId: 'optional', linked: 'required', available: 'required' } },
+  'maker:bot-delegations:list': {
+    'result|0': { ok: 'required', delegations: 'required' },
+    'result|0.delegations[]': {
+      id: 'required', requestingBotId: 'required', targetBotId: 'required', targetBotName: 'required', parentSessionId: 'required',
+      childSessionId: 'required', title: 'required', objective: 'required', contextRefs: 'required', permissionSnapshot: 'required',
+      lineage: 'required', targetProfileVersion: 'required', depth: 'required', status: 'required', pendingInteraction: 'required',
+      resultSummary: 'required', artifacts: 'required', lastError: 'required', createdAt: 'required', acceptedAt: 'required',
+      completedAt: 'required', updatedAt: 'required',
+    },
+    'result|0.delegations[].artifacts[]': { path: 'required', absolutePath: 'optional', status: 'required' },
+    'result|0.delegations[].pendingInteraction': { requestId: 'required', kind: 'required', summary: 'required', raisedAt: 'required' },
+    'result|1': { ok: 'required', errorCode: 'required', message: 'required' },
+  },
   [`${base}skills:core`]: { result: { name: 'required', description: 'required', body: 'required' } satisfies ResultFields<BotCoreSkill> },
   [`${base}skills:list`]: { 'result[]': skillFields },
   [`${base}skills:read`]: { result: { ...skillFields, body: 'required' } satisfies ResultFields<BotSkillDetail> },

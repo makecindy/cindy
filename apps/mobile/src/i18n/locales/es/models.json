@@ -188,6 +188,8 @@
       "only": "La única disponible ahora",
       "soonest": "Todas las fuentes agotaron su cuota; esta se recupera antes",
       "soonestUntil": "Todas las fuentes agotaron su cuota; esta se recupera antes ({{reset}})",
+      "creditsFallback": "Se agotó la cuota de todas las suscripciones; se continúa con créditos",
+      "creditsFallbackSource": "Se agotó la cuota de todas las suscripciones; se continúa con los créditos de {{source}}",
       "cheapest": "Precio de lista más bajo",
       "cheapestFree": "Queda cuota de suscripción, sin coste adicional",
       "drain": "Se sigue usando hasta que se agote su cuota",

@@ -12,7 +12,7 @@ import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import type { ProviderShareReceived } from '@cindy/device-link';
-import type { ProviderShareCommand } from '../../shared/providerShare';
+import type { ProviderShareCommand, ProviderShareReceivedSnapshot } from '../../shared/providerShare';
 import { evictDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 
 const {
@@ -54,7 +54,8 @@ vi.mock('@/components/settings/useProviderTasksInUse', () => ({
   }),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string, options?: { count?: number }) =>
@@ -302,7 +303,7 @@ afterEach(() => {
 });
 
 describe('ProvidersSection — 双栏管理', () => {
-  it('offers a retry for the selected received share after its list fails', async () => {
+  it.each(['cn', 'global'] as const)('keeps the selected share retry when another %s share expires after a list failure', async (region) => {
     const owner = getDataOwnerGeneration();
     const ownerStamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
     const share: ProviderShareReceived = {
@@ -310,7 +311,13 @@ describe('ProvidersSection — 双栏管理', () => {
       hostDeviceId: 'host', deviceName: 'Host', status: 'active', hostOnline: true, hostCapable: true,
       owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
     };
-    let snapshot = { ownerStamp, confirmedRegions: ['global'], received: [share], unavailableShareIds: [] as string[] };
+    const expiringShare: ProviderShareReceived = {
+      ...share, shareId: 'expiring', memberId: 'expiring-member', providerLabel: 'Expiring',
+      owner: { ...share.owner, region },
+    };
+    let snapshot: ProviderShareReceivedSnapshot = {
+      ownerStamp, confirmedRegions: ['cn', 'global'], received: [share, expiringShare], unavailableShareIds: [],
+    };
     const listeners = new Set<(received: ProviderShareReceived[]) => void>();
     const push = (received: ProviderShareReceived[]) => listeners.forEach(listener => listener(received));
     const deviceId = 'share:settings-retry';
@@ -330,13 +337,20 @@ describe('ProvidersSection — 双栏管理', () => {
     resetProviderShareStoreForTests();
     try {
       render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-      fireEvent.click(await screen.findByTestId('provider-share-received-row'));
+      fireEvent.click(await screen.findByRole('button', { name: /^Anthropic ·/ }));
       expect(await screen.findByTestId('provider-share-received-detail')).toBeTruthy();
 
+      vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
       await act(async () => {
-        snapshot = { ...snapshot, received: [], unavailableShareIds: [share.shareId] };
+        snapshot = {
+          ...snapshot, received: [expiringShare], unavailableShareIds: [share.shareId],
+          regionBudget: { [region]: { id: 'expiring-list', order: 1, remainingMs: 1_000, generatedAt: Date.now() } },
+        };
         push([]);
       });
+      expect(screen.getByTestId('provider-share-received-row').textContent).toContain('Expiring');
+      expect(screen.getByRole('button', { name: 'providerShare.received.retryModels' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
       expect(screen.queryByTestId('provider-share-received-row')).toBeNull();
       expect(screen.queryByTestId('provider-share-received-detail')).toBeNull();
       const retry = screen.getByRole('button', { name: 'providerShare.received.retryModels' });
@@ -345,13 +359,14 @@ describe('ProvidersSection — 双栏管理', () => {
       expect(command).toHaveBeenCalledWith({ action: 'retry-model-catalog', agentDeviceId: deviceId });
 
       await act(async () => {
-        snapshot = { ...snapshot, unavailableShareIds: [] };
+        snapshot = { ...snapshot, received: [], unavailableShareIds: [], regionBudget: undefined };
         push([]);
       });
       expect(screen.queryByRole('button', { name: 'providerShare.received.retryModels' })).toBeNull();
     } finally {
       cleanup();
       resetProviderShareStoreForTests();
+      vi.useRealTimers();
     }
   });
 

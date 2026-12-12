@@ -219,25 +219,6 @@ export function registerLocalModelHandlers(
     return result;
   });
 
-  registry.handle(
-    MAKER_INVOKE.LOCAL_MODEL_SET_IN_PICKER,
-    async (event, name: unknown, enabled: unknown) => {
-      deps.assertTrustedSender(event);
-      const pullName = requirePullName(name);
-      if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
-      const owner = deps.currentOwnerSession?.();
-      const result = throwManagedResult(
-        await service.setModelInPicker(pullName, enabled, {
-          owner,
-          ownerStillActive: () => ownerMatches(owner),
-        }),
-      );
-      await deps.refreshCatalog();
-      deps.broadcastChanged();
-      return result;
-    },
-  );
-
   registry.handle(MAKER_INVOKE.LOCAL_MODEL_DISCARD_PAUSED, async (event, name: unknown) => {
     deps.assertTrustedSender(event);
     await service.discardPaused(requirePullName(name));

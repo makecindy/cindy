@@ -17,25 +17,28 @@ function RightSidebarSessionIdRegistration({
   subagentsAvailable,
   initialCollapsed,
   writeInitialCollapsedRecord = false,
+  partnerScope,
   declare,
 }: {
   sessionId: string;
   subagentsAvailable?: boolean;
   initialCollapsed?: boolean;
   writeInitialCollapsedRecord?: boolean;
+  partnerScope?: boolean;
   declare: (
     sessionId: string | null,
     opts?: {
       initialCollapsed?: boolean;
       writeInitialCollapsedRecord?: boolean;
       subagentsAvailable?: boolean;
+      partnerScope?: boolean;
     },
   ) => void;
 }) {
   useLayoutEffect(() => {
-    declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable });
+    declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable, partnerScope });
     return () => declare(null);
-  }, [sessionId, subagentsAvailable, initialCollapsed, writeInitialCollapsedRecord, declare]);
+  }, [sessionId, subagentsAvailable, initialCollapsed, writeInitialCollapsedRecord, partnerScope, declare]);
   return null;
 }
 
@@ -71,8 +74,9 @@ interface Props {
   subagentsAvailable?: boolean;
   initialCollapsed?: boolean;
   writeInitialCollapsedRecord?: boolean;
+  partnerScope?: boolean;
   setAvailable?: (available: boolean) => void;
-  setSessionId?: (sessionId: string | null, opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean; subagentsAvailable?: boolean }) => void;
+  setSessionId?: (sessionId: string | null, opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean; subagentsAvailable?: boolean; partnerScope?: boolean }) => void;
   setWorkdir?: (workdir: string, remoteHostId?: string | null, deviceLinkDeviceId?: string | null) => void;
 }
 
@@ -85,6 +89,7 @@ export function SessionRightSidebarRegistration(props: Props) {
       subagentsAvailable={props.subagentsAvailable}
       initialCollapsed={props.initialCollapsed}
       writeInitialCollapsedRecord={props.writeInitialCollapsedRecord}
+      partnerScope={props.partnerScope}
       declare={props.setSessionId}
     />}
     {props.setWorkdir && <RightSidebarWorkdirRegistration

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { Maker, SendOrigin } from '@cindy/maker-core';
 import type { createMessage as createDbMessageType } from '../localDb/ipc/messages.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
+import { blockSharedGuestMemoryForTurn } from '../maker-host/sharedGuestMemoryGuard.js';
+import { continueSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
 import { SILENT_STOP_RESUME_PROMPT, type SilentStopAutoResumeGuard } from './silentStopAutoResume.js';
@@ -81,6 +83,7 @@ export async function handleSilentStopTurnEndWithPorts(
     });
     let undoMarker: (() => void) | undefined;
     let reservedGeneration: number | undefined;
+    const guestTurn = continueSharedGuestTurn(session, generation);
     try {
       productTurnWallClockTracker.preserveForContinuation(session.id);
       const clientId = randomUUID();
@@ -90,6 +93,12 @@ export async function handleSilentStopTurnEndWithPorts(
           origin: turnOrigin,
           onDispatching: () => advanceRuntimeRecoveryNotice(session),
           ...binding.sendOpts,
+          ...(guestTurn && {
+            afterTurnReserved: () => {
+              guestTurn();
+              blockSharedGuestMemoryForTurn(session);
+            },
+          }),
           ...(startContinuationMarker && {
             onTurnReserved: (reserved: number) => {
               binding.sendOpts.onTurnReserved(reserved);

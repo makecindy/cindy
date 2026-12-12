@@ -978,6 +978,7 @@ describe('binary version checks after an applied update', () => {
       ipcListeners.get('update-relaunch')?.({}, 'dark');
       await vi.waitFor(() => { expect(exitSpy).toHaveBeenCalledWith(0); });
       expect(order).toEqual(['freeze', 'destroyAll', 'exit']);
+      expect(service.isUpdateRelaunchImminent()).toBe(true);
     } finally {
       service.stopUpdateService();
       exitSpy.mockRestore();
@@ -2062,24 +2063,13 @@ describe('startup update relaunch safety', () => {
     }
   });
 
-  it('is true for a patch staged while auto-relaunch is on', async () => {
-    const service = await bootWithStagedPatch({ enabled: true });
+  it('is false when a ready update is deferred because tasks are busy', async () => {
+    const service = await bootWithStagedPatch();
     try {
+      service.setUpdateAutoRelaunchBusyProbe(() => true);
+      await vi.waitFor(() => expect(logInfo).toHaveBeenCalledWith('auto relaunch blocked (%s)', 'busy'));
       expect(service.getUpdateStatus()).toBe('ready');
-      expect(service.isUpdateRelaunchImminent()).toBe(true);
-    } finally {
-      service.stopUpdateService();
-    }
-  });
-
-  it('re-reads the auto-relaunch switch on every call', async () => {
-    const service = await bootWithStagedPatch({ enabled: true });
-    try {
-      expect(service.isUpdateRelaunchImminent()).toBe(true);
-      readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
       expect(service.isUpdateRelaunchImminent()).toBe(false);
-      readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: true });
-      expect(service.isUpdateRelaunchImminent()).toBe(true);
     } finally {
       service.stopUpdateService();
     }

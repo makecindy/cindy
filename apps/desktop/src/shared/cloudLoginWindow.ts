@@ -1,5 +1,6 @@
 import type { SupportedLocale } from './locale';
-import type { CloudSettingsRendererApi } from './cloudSettingsClient';
+import type { z } from 'zod';
+import type { CloudInstanceLoginView, cloudLoginDispatchSchema } from './cloudInstanceLogin';
 
 export const CLOUD_LOGIN_WINDOW = {
   open: 'cloud-login-window:open',
@@ -20,10 +21,12 @@ export interface CloudLoginWindowState {
   generation: number;
   target: { deviceId: string; name: string | null; ordinal: number | null } | null;
 }
-export type CloudLoginApi = Pick<
-  CloudSettingsRendererApi,
-  'instanceLoginStart' | 'instanceLoginDispatch' | 'instanceLoginPoll' | 'instanceLoginClose'
->;
+export interface CloudLoginApi {
+  instanceLoginStart(input: { deviceId: string }): Promise<CloudInstanceLoginView>;
+  instanceLoginDispatch(input: z.infer<typeof cloudLoginDispatchSchema>): Promise<CloudInstanceLoginView>;
+  instanceLoginPoll(input: { handle: string }): Promise<CloudInstanceLoginView>;
+  instanceLoginClose(input: { handle: string }): Promise<void>;
+}
 export interface CloudLoginWindowApi {
   open(input: { deviceId: string }): Promise<void>;
   onCompleted(cb: () => void): () => void;

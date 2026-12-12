@@ -19,11 +19,11 @@ function publisherIdentity({ kind, origin }: PluginPublisherProps): PublisherIde
           : origin === 'public' && kind === 'personal' ? 'community' : null;
 }
 
-function IdentityBadge({ identity }: { identity: PublisherIdentity }) {
+function IdentityBadge({ identity, labelOverride }: { identity: PublisherIdentity; labelOverride?: string }) {
   const { t } = useTranslation();
   const Icon = { official: BadgeCheck, community: Users, team: Building2, custom: Folder, local: Monitor }[identity];
-  const label = identity === 'official' || identity === 'community' ? t(`settings.ghosts.market.publisherKind.${identity}`)
-    : t(`settings.ghosts.page.origin.${identity === 'team' ? 'organization' : identity}`);
+  const label = labelOverride ?? (identity === 'official' || identity === 'community' ? t(`settings.ghosts.market.publisherKind.${identity}`)
+    : t(`settings.ghosts.page.origin.${identity === 'team' ? 'organization' : identity}`));
   const neutral = identity === 'local';
   return (
     <span
@@ -38,7 +38,9 @@ function IdentityBadge({ identity }: { identity: PublisherIdentity }) {
   );
 }
 
-export function PluginPublisherBadge({ sourceLabel, organizationAdopted, ...props }: PluginPublisherProps & { sourceLabel?: string }) {
+export function PluginPublisherBadge({ sourceLabel, organizationAdopted, byokManaged, ...props }: PluginPublisherProps & { sourceLabel?: string; byokManaged?: boolean }) {
+  const { t } = useTranslation();
+  if (byokManaged) return <IdentityBadge identity="team" labelOverride={t('newChat.pluginEngines.byokEnterpriseManaged')} />;
   const identity = publisherIdentity(props);
   const adopted = organizationAdopted === true && identity !== 'team' ? <IdentityBadge identity="team" /> : null;
   if (sourceLabel) {

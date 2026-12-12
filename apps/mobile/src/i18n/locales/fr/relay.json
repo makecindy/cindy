@@ -10,7 +10,13 @@
     "refused": "Agent-Net a refusé ce téléphone : il se connecte sans Agent-Net pour le moment. Rejoignez Agent-Net pour vous y reconnecter.",
     "rejoin": "Rejoindre Agent-Net",
     "rejoining": "Réintégration à Agent-Net en cours…",
-    "rejoinFailed": "Impossible de rejoindre Agent-Net. Vérifiez votre réseau et réessayez."
+    "rejoinFailed": "Impossible de rejoindre Agent-Net. Vérifiez votre réseau et réessayez.",
+    "refusedNeedsApproval": "L’identité Agent-Net de ce téléphone ne correspond pas à l’enregistrement cloud et il est repassé sur Device Link, empêchant les autres appareils Agent-Net de s’y connecter. Essayez de rejoindre ci-dessous ou supprimez d’abord ce téléphone dans Mes appareils depuis un autre appareil.",
+    "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de ce téléphone est encore active. Supprimez d’abord ce téléphone dans Mes appareils depuis un autre appareil, puis appuyez sur Rejoindre Agent-Net ici.",
+    "bannerTitle": "Échec de vérification Agent-Net",
+    "bannerHint": "Les autres appareils peuvent refuser la connexion. Ouvrez les réglages pour rejoindre Agent-Net.",
+    "bannerNeedsApprovalHint": "Identité différente du cloud. Ouvrez les réglages pour rejoindre Agent-Net.",
+    "openSettings": "Réglages"
   },
   "settings": {
     "sectionTitle": "Service de relais",

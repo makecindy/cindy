@@ -110,6 +110,7 @@ describe('smart routing pre-send fallback', () => {
 
     const result = await runModelGroupBeforeSend(
       {
+        commitRoutePick: () => {},
         readSession: async () => ({
           source: 'plugin',
           agentKind: 'cc',
@@ -166,6 +167,7 @@ describe('smart routing pre-send fallback', () => {
       const applySameEngineRoute = vi.fn(async () => routeOutcome);
 
       const result = await runModelGroupBeforeSend({
+        commitRoutePick: () => {},
         readSession: async () => ({ ...current, source: 'plugin' }),
         evaluateTurnRouting,
         applySameEngineRoute,
@@ -181,6 +183,7 @@ describe('smart routing pre-send fallback', () => {
   it('returns immediately for an unbound local task when the remote directory is offline', async () => {
     const locations = vi.fn(() => new Promise<never>(() => {}));
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['pi'],
@@ -230,6 +233,7 @@ describe('smart routing pre-send fallback', () => {
 
     let remoteReads = 0;
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['claude-code', 'codex', 'pi'],
@@ -330,6 +334,7 @@ describe('smart routing pre-send fallback', () => {
     const runRecovery = (scheduledModelBaseline: string, forceCurrentUnavailable = true, fallbackId = route.id) =>
       runModelGroupBeforeSend(
         {
+          commitRoutePick: () => {},
           readSession: async () => ({
             source,
             agentKind: 'acp',

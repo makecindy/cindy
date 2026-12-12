@@ -375,6 +375,15 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   promoteOnePlatform(version, platformKey, entry.binFile);
 }
 
+export async function unpackCdnDist({ archivePath, destDir, platformKey }) {
+  const entry = PLATFORMS.find((p) => p.key === platformKey);
+  if (!entry) throw new Error(`Unknown platform key for pi: ${platformKey}`);
+  fs.mkdirSync(destDir, { recursive: true });
+  await extractArchive(archivePath, destDir);
+  prepareExtractedPiDist(destDir, entry.binFile);
+  if (!entry.binFile.endsWith('.exe')) fs.chmodSync(path.join(destDir, entry.binFile), 0o755);
+}
+
 function parseArgs(argv) {
   const args = { version: null, force: false, platform: null };
   for (const a of argv) {

@@ -222,6 +222,19 @@
         "handheld": "Perangkat genggam"
       },
       "defaultDetectedHint": "Default · Terdeteksi {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Aktifkan Agent-Net di komputer ini",
+      "enableDescription": "\"{{name}}\" masih memakai Device Link lama. Aktifkan Agent-Net untuk koneksi terenkripsi yang lebih cepat.",
+      "enableManualDescription": "\"{{name}}\" masih memakai Device Link lama. Buka Pengaturan → Kontrol Jarak Jauh di komputer tersebut untuk mengaktifkan Agent-Net.",
+      "updateTitle": "Perbarui Cindy untuk Agent-Net",
+      "updateDescription": "\"{{name}}\" memakai versi lama dengan Device Link. Perbarui Cindy di komputer tersebut untuk mengaktifkan Agent-Net.",
+      "openSettings": "Buka pengaturan Agent-Net di komputer",
+      "openSettingsShort": "Buka",
+      "opening": "Membuka…",
+      "openedOnComputer": "Pengaturan Kontrol Jarak Jauh dibuka di \"{{name}}\".",
+      "openFailed": "Tidak dapat membuka pengaturan. Buka Pengaturan → Kontrol Jarak Jauh di komputer.",
+      "dismiss": "Tutup"
     }
   },
   "common": {
@@ -635,6 +648,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Bisa disesuaikan atau direset di “Filter” pada pengaturan tampilan.",
       "filterTeammatesHeading": "Rekan",
+      "showTeammateTasks": "Tampilkan tugas rekan",
       "filterAnySource": "Semua",
       "filterHideAutomations": "Sembunyikan tugas otomatisasi",
       "filterHideAllTeammates": "Sembunyikan semua",
@@ -1244,7 +1258,7 @@
     "switchFailed": "Belum bisa mengganti komputer utama. Coba lagi nanti.",
     "skillTargetOutdated": "Skill di {{name}} punya isi lebih dari 64 KB, yang tidak bisa diterima Cindy versi lama di “{{device}}”. Perbarui Cindy di komputer itu sebelum memindahkan buddy-mu. Buddy-mu tetap di komputer asal",
     "skillTargetOutdated_skill": "Cindy versi lama di “{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer tujuan lalu coba lagi.",
-    "unknownDevice": "komputer lain",
+    "unknownDevice": "Komputer tanpa nama",
     "runsOn": "Berjalan di “{{device}}”",
     "homeTitle": "Komputer utama",
     "moveTo": "Pindah ke “{{device}}”",
@@ -1284,6 +1298,7 @@
     "emptyDescription": "Cindy bisa mengimpor tugas dari alat berikut. Setelah memakai salah satunya, kembali dan pindai lagi.",
     "noMatch": "Tidak ada tugas yang cocok",
     "dialogue": "Obrolan",
+    "folderUnconfirmed": "Status folder belum dikonfirmasi",
     "folderMissing": "Folder asli sudah tidak ada",
     "groupTasks_one": "{{count}} tugas",
     "groupTasks_other": "{{count}} tugas",

@@ -1,18 +1,19 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { it, expect, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
-import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
+import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 import { configureUserDataDir } from '../../userDataPath.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { ghostSecretStorageKey } from '../../../shared/providerSecrets.js';
-import type { InstalledGhost } from '../../../shared/ghost.js';
-import { installedGhostPhysicalRelId, installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
+import { ghostInstallApprovalToken, type ConfirmedGhostUninstall, type InstalledGhost } from '../../../shared/ghost.js';
+import { findInstalledGhostByInstanceId, installedGhostPhysicalRelId, installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { GhostManager, type GhostManagerOptions, type InstallRejection } from '../GhostManager.js';
-import { readConfirmedGhostUninstall } from '../confirmedGhostUninstall.js';
+import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from '../confirmedGhostUninstall.js';
 import { PluginDownloadSlot } from '../downloadSlot.js';
 import { GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
 import { withGhostInstallLock } from '../ghostInstallLock.js';
@@ -42,7 +43,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
 it('uninstall waits for actual Node exit before removing plugin files and cache', () => {
   const start = source.indexOf('async function uninstallGhostAndCleanupLocked(');
   const body = source.slice(start, source.indexOf('\n}', start));
-  const wait = body.indexOf('await getGhostNodeRuntimeBroker().stopAndWait(storagePart)');
+  const wait = body.indexOf('await getGhostNodeRuntimeBroker().stopAndWait(storagePart,');
   expect(wait).toBeGreaterThan(0);
   expect(body.indexOf('runtime.stop(storagePart)')).toBeGreaterThan(0);
   expect(body.indexOf('runtime.stop(storagePart)')).toBeLessThan(wait);
@@ -114,9 +115,13 @@ it('quit awaits download drain and Node exit before removing captured anonymous 
 });
 
 const createUninstall = createGhostProductionCallbacks<{
-  uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean }): Promise<void>;
+  uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean; onNodeStopSettledLate?: () => void },
+    withMarketRemoval?: (remove: (commit: () => void) => Promise<void>) => Promise<void>,
+    marketTarget?: InstalledGhost): Promise<void>;
 }>({ functions: ['uninstallGhostAndCleanupLocked'] });
-it.each([false, true])('uninstall cannot delete private data before MCP exits (failed=%s)', async (failed) => {
+it.each([{ failed: false, market: false }, { failed: true, market: false },
+  { failed: false, market: true }, { failed: true, market: true }])(
+  'uninstall drains old work before removing files or committing the ledger ($failed/$market)', async ({ failed, market }) => {
   let finish!: () => void;
   const exit = new Promise<void>(resolve => { finish = resolve; });
   const events: string[] = [];
@@ -135,16 +140,25 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
   const manager = { list: () => [], runExclusiveMutation: async (run: (m: unknown) => Promise<void>) =>
     run({ uninstall: async (_id: string, options: { cleanupPrivateState?: boolean }) => {
+      expect(gate.admit('fixture')).not.toBeNull();
+      expect(() => gate.begin('fixture')).toThrow(PluginLifecycleInvalidated);
+      expect(old.generationCurrent()).toBe(false);
       expect(options.cleanupPrivateState).toBe(true);
       await cleanup('fixture', noop);
       events.push('package-removed');
       return { ok: true };
     } }) };
+  let retirementStarted!: () => void;
+  const retiring = new Promise<void>(resolve => { retirementStarted = resolve; });
+  const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }),
+    invalidate: retirementStarted, revoke: async () => {} });
+  const old = gate.begin('fixture');
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    pluginRetirement: gate,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     findGhostForInstanceId: () => ghost, getBotAuthorizationService: () => null,
-    getGhostManager: () => manager, getGhostRuntime: () => ({ stop: noop }),
+    getGhostManager: () => ({ ...manager, withInstallApprovalLock: (_id: string, run: () => Promise<void>) => run() }), getGhostRuntime: () => ({ stop: noop }),
     pluginDeviceSync: { beginMutation: () => noop },
     stopPluginAppInstance: async () => { await exit; if (failed) throw new Error('stop failed'); events.push('ui-revoked'); },
     getGhostNodeRuntimeBroker: () => ({ stopAndWait: async () => {} }),
@@ -160,18 +174,62 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     broadcastGhostsChanged: noop,
     captureManagedPluginOperation: () => () => { events.push('uninstall-reported'); },
   });
-  const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true });
+  const withLedger = market ? async (remove: (commit: () => void) => Promise<void>) =>
+    remove(() => { events.push('ledger-committed'); }) : undefined;
+  const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true }, withLedger);
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
-  await Promise.resolve(); expect(events).toEqual([]);
+  await retiring;
+  expect(events).toEqual([]);
+  expect(old.current()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(true);
-  finish(); await result;
+  expect(gate.admit('fixture')).not.toBeNull();
+  finish();
+  await Promise.resolve();
+  expect(events).toEqual([]);
+  old.release();
+  await result;
+  expect(old.generationCurrent()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(failed);
-  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', 'uninstall-reported']);
+  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', ...(market ? ['ledger-committed'] : []), 'uninstall-reported']);
+});
+
+it('releases a timed-out uninstall and hands off only after the Node worker exits', async () => {
+  const noop = () => {};
+  const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
+  const onNodeStopSettledLate = vi.fn();
+  const remove = vi.fn();
+  const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
+  const { uninstallGhostAndCleanupLocked } = createUninstall({
+    beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
+    findGhostForInstanceId: () => ghost, captureManagedPluginOperation: noop,
+    getBotAuthorizationService: () => null,
+    getGhostManager: () => ({
+      runExclusiveMutation: (run: (mutation: unknown) => Promise<void>) => run({ uninstall: remove }),
+      withInstallApprovalLock: (_id: string, run: () => Promise<void>) => run(),
+    }),
+    pluginRetirement: { holdAdmission: () => noop, retire: async () => {} },
+    getGhostRuntime: () => ({ stop: noop }),
+    pluginDeviceSync: { beginMutation: () => noop },
+    stopPluginAppInstance: async () => {},
+    getGhostNodeRuntimeBroker: () => ({
+      stopAndWait: async (_id: string, _reason: undefined, _update: undefined, done: () => void) => {
+        void exited.then(done);
+        throw new Error('Node stop timed out');
+      },
+    }),
+  });
+  await expect(uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true, onNodeStopSettledLate })).rejects.toThrow('Node stop timed out');
+  expect(remove).not.toHaveBeenCalled();
+  expect(onNodeStopSettledLate).not.toHaveBeenCalled();
+  exit();
+  await exited;
+  expect(onNodeStopSettledLate).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
 });
 
 const createDesktopUninstall = createGhostProductionCallbacks<{
   getGhostManager(): GhostManager;
-  uninstall(event: unknown, id: string): Promise<{ ok: true }>;
+  uninstall(event: unknown, id: string, confirmed?: ConfirmedGhostUninstall): Promise<{ ok: true }>;
   throwInstallError(rejection: InstallRejection): never;
 }>({
   functions: ['getGhostManager', 'uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'throwUninstallError', 'throwInstallError'],
@@ -182,9 +240,12 @@ const createDesktopUninstall = createGhostProductionCallbacks<{
 
 const createDesktopInstall = createGhostProductionCallbacks<{
   install(event: unknown, file: string, opts: unknown): Promise<{ ghost: InstalledGhost }>;
-}>({ variables: ['installLocalFile'], callbacks: { install: ['ipcMain.handle', 'ghosts:install'] } });
+}>({ variables: ['packageInspection', 'installLocalFile'], callbacks: { install: ['ipcMain.handle', 'ghosts:install'] } });
 
-it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] as const)('Desktop uninstall cleanup: %s', async scenario => {
+it.each([
+  'restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked',
+  'corrupt-before-check', 'corrupt-before-lock', 'corrupt-unchanged', 'legacy-confirmation',
+] as const)('Desktop uninstall cleanup: %s', async scenario => {
   const profile = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-uninstall-desktop-')));
   onTestFinished(async () => {
     electron.profile = '';
@@ -207,6 +268,8 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
   });
   const handoff = new GhostHandoffStore({ root: () => ownerScopedUserDataPath('ghost-handoff') });
   const marketLedger = new PluginMarketLedger(ownerScopedUserDataPath('plugin-market', 'ledger.v1.json'));
+  const invalidatePlugin = vi.fn();
+  const uninstallTasks = vi.fn(async (_id: string, run: () => Promise<void>) => run());
   const boot = () => {
     const desktop = createDesktopUninstall({
       GhostManager: class extends GhostManager {
@@ -229,12 +292,13 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
       assertTrustedAppRendererEvent: noop, readConfirmedGhostUninstall, throwIpcError, withGhostInstallLock, parsePluginInstanceId,
       requireGhostAvailableForActiveSession: noop,
       findGhostForInstanceId: (id: string): InstalledGhost | undefined => desktop.getGhostManager().findInstalledInstance(id),
-      getBotAuthorizationService: () => null, prepareGhostUninstallLedgerCompletion: null,
+      getBotAuthorizationService: () => ({ invalidatePlugin }), prepareGhostUninstallLedgerCompletion: null,
+      findInstalledGhostByInstanceId, assertConfirmedGhostUninstallOwner,
       getGhostRuntime: () => ({ stop: noop }), pluginDeviceSync: { beginMutation: () => noop },
       stopPluginAppInstance: async () => {}, getGhostNodeRuntimeBroker: () => ({ stopAndWait: async () => {} }),
       getGhostAgentSlot: () => stop, getGhostErrandSlot: () => stop, getGhostSubscriptionGateway: () => stop,
       getPluginSessionInstallationKey: () => undefined,
-      pluginTaskUninstaller: async (_id: string, run: () => Promise<void>) => run(), currentPluginUsageService: () => null,
+      pluginTaskUninstaller: uninstallTasks, currentPluginUsageService: () => null,
       getGhostLibrarySlot: () => stop, refreshMivoLibraryExtraDirGrant: async () => {},
       LibraryVault: class { async open() {} async markOrphaned() {} }, ledger: { removeRefs: async () => 0 },
       forgetGhostRecentUsage: () => null, forgetGhostRecommendations: noop, extinguishGhostUnread: noop,
@@ -250,12 +314,65 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
     entry: 'main.js', slots: ['tool'], tools: [{ name: 'noop', description: 'No-op' }],
   });
   const installed = await desktop.manager.install(packageFile, { namespace: LOCAL_PLUGIN_NAMESPACE });
-  const neighbor = await desktop.manager.install(packageFile, { namespace: 'neighbor' });
-  if (!('ghost' in installed) || !('ghost' in neighbor)) throw new Error('Plugin fixture install failed');
+  if (!('ghost' in installed)) throw new Error('Plugin fixture install failed');
   const { ghost } = installed;
   const part = installedGhostStoragePart(ghost);
   const relId = installedGhostPhysicalRelId(ghost);
   const receipts = new GhostInstallReceiptStore(() => desktop.manager.approvalStateRoot());
+
+  if (scenario.startsWith('corrupt-') || scenario === 'legacy-confirmation') {
+    const receipt = path.join(desktop.manager.approvalStateRoot(), relId + '.json');
+    const manifestFile = path.join(ghost.dir, 'ghost.json');
+    const originalManifest = fs.readFileSync(manifestFile);
+    const replacement = '{broken-b';
+    fs.writeFileSync(receipt, '{broken-a');
+    const approval = receipts.read(relId);
+    if (approval.state !== 'invalid' || !approval.fingerprint) throw new Error('Expected corrupt receipt fingerprint');
+    const confirmed: ConfirmedGhostUninstall = {
+      owner: getActiveDataOwnerPushStamp(), physicalId: relId, version: ghost.manifest.version,
+      approval: 'invalid', ...(scenario === 'legacy-confirmation' ? {} : { fingerprint: approval.fingerprint }),
+    };
+    const withApprovalLock = desktop.manager.withInstallApprovalLock.bind(desktop.manager);
+    const approvalLock = vi.spyOn(desktop.manager, 'withInstallApprovalLock');
+    if (scenario === 'corrupt-before-lock') {
+      approvalLock.mockImplementationOnce((id, run) => {
+        fs.writeFileSync(receipt, replacement);
+        return withApprovalLock(id, run);
+      });
+    } else if (scenario !== 'corrupt-unchanged') {
+      fs.writeFileSync(receipt, replacement);
+    }
+    const removal = desktop.uninstall({}, part, confirmed);
+    if (scenario === 'corrupt-before-check' || scenario === 'corrupt-before-lock') {
+      await expect(removal).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(approvalLock).toHaveBeenCalledTimes(scenario === 'corrupt-before-lock' ? 1 : 0);
+      expect(uninstallTasks).not.toHaveBeenCalled();
+      expect(invalidatePlugin).not.toHaveBeenCalled();
+      expect(fs.readFileSync(manifestFile)).toEqual(originalManifest);
+      expect(fs.readFileSync(receipt, 'utf8')).toBe(replacement);
+      expect(receipts.readPendingMutationSync(relId).state).toBe('missing');
+    } else if (scenario === 'legacy-confirmation') {
+      await expect(removal).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(uninstallTasks).not.toHaveBeenCalled();
+      expect(invalidatePlugin).not.toHaveBeenCalled();
+      expect(fs.readFileSync(manifestFile)).toEqual(originalManifest);
+      expect(fs.readFileSync(receipt, 'utf8')).toBe(replacement);
+      expect(receipts.readPendingMutationSync(relId).state).toBe('missing');
+    } else {
+      await expect(removal).resolves.toEqual({ ok: true });
+      expect(uninstallTasks).toHaveBeenCalledOnce();
+      expect(invalidatePlugin).toHaveBeenCalledOnce();
+      expect(fs.existsSync(ghost.dir)).toBe(false);
+      if (scenario === 'corrupt-unchanged') {
+        expect(fs.existsSync(receipt)).toBe(false);
+        expect(receipts.readPendingMutationSync(relId).state).toBe('missing');
+      }
+    }
+    return;
+  }
+
+  const neighbor = await desktop.manager.install(packageFile, { namespace: 'neighbor' });
+  if (!('ghost' in neighbor)) throw new Error('Neighbor fixture install failed');
   const kv = ownerScopedUserDataPath('ghost-kv', `${part}.json`);
   const secret = path.join(profile, 'safe-storage', `owner_${dataOwnerStorageKey(owner)}_${ghostSecretStorageKey(part, 'sample')}.enc`);
   const blocked = scenario === 'restart-credential' ? secret : kv;
@@ -320,7 +437,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
     expect(fs.existsSync(ghost.dir)).toBe(true);
   }
   const pending = {
-    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
+    state: 'valid', mutation: { kind: 'uninstall', approval: ghostInstallApprovalToken(ghost.approval), privateStateStoragePart: part },
   };
   expect(receipts.readPendingMutationSync(relId)).toEqual(pending);
 

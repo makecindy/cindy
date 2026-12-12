@@ -61,7 +61,7 @@ export function readPublishFile(root: string, file: string, remaining = 50 * 102
   if (!isPathWithin(root, resolved)) throw new Error('Skill file moved outside its source');
   const entry = fs.lstatSync(file, { bigint: true });
   if (!entry.isFile() || entry.ino <= 0n || entry.size > BigInt(remaining)) throw new Error('Invalid Skill file');
-  const fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  const fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
     if (opened.ino !== entry.ino || opened.dev !== entry.dev || !opened.isFile()) throw new Error('Skill file changed');

@@ -58,7 +58,7 @@ beforeEach(() => {
   } } } as unknown as typeof window.electronAPI;
 });
 
-it.each(['composer.toolbar', 'composer.header'] as const)('opens a %s page only on demand and releases it on close', async position => {
+it.each(['composer.toolbar', 'composer.header', 'statusbar', 'statusbar.trailing'] as const)('opens a %s page only on demand and releases it on close', async position => {
   const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
     approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
       kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
@@ -69,8 +69,17 @@ it.each(['composer.toolbar', 'composer.header'] as const)('opens a %s page only 
   installed.ghosts = [ghost];
   render(<PluginUiProvider><PluginUiSlot position={position} sessionId="task-a" /></PluginUiProvider>);
   expect(page.mounted).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Open here' }));
+  const trigger = screen.getByRole('button', { name: 'Open here' });
+  if (position === 'statusbar' || position === 'statusbar.trailing') {
+    expect([...trigger.classList]).toEqual(expect.arrayContaining([
+      'h-6', 'rounded-lg', 'border-0', 'px-1.5', 'first:-ms-1.5', 'last:-me-1.5', 'font-normal',
+    ]));
+  }
+  fireEvent.click(trigger);
   expect(await screen.findByText('Local page')).toBeTruthy();
+  const popup = screen.getByRole('dialog', { name: 'Open here' });
+  expect(popup.dataset.side).toBe('top');
+  expect(popup.dataset.align).toBe(position === 'statusbar.trailing' ? 'end' : 'start');
   await waitFor(() => expect(page.mounted).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole('button', { name: 'Open here' }));
   await waitFor(() => {
@@ -756,15 +765,15 @@ it('does not subscribe history when the installed plugin only matches another ki
   expect(screen.getByText('Original')).toBeTruthy(); expect(invoke).not.toHaveBeenCalled(); expect(context).not.toHaveBeenCalled();
 });
 
-it('shares a visible control source, applies its update, and releases it when the controls unmount', async () => {
+it.each(['statusbar', 'statusbar.trailing'] as const)('shares a visible %s status source and releases it after unmount', async position => {
   const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
     approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
       kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
         ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
-        host: { contributions: [{ id: 'progress', title: 'Ready', position: 'statusbar', kind: 'status' }] },
+        host: { contributions: [{ id: 'progress', title: 'Ready', position, kind: 'status' }] },
       } } };
   installed.ghosts = [ghost];
-  const view = render(<PluginUiProvider><PluginUiSlot position="statusbar" sessionId="task-a" /><PluginUiSlot position="statusbar" sessionId="task-a" /></PluginUiProvider>);
+  const view = render(<PluginUiProvider><PluginUiSlot position={position} sessionId="task-a" /><PluginUiSlot position={position} sessionId="task-a" /></PluginUiProvider>);
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
   expect(host.consumers('planner')).toHaveLength(1);
   await act(async () => { host.publish('planner', 'progress', undefined, () => ({ title: 'Working' })); });

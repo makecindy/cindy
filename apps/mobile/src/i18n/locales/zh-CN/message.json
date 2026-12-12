@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "已完整带上对话记录",
     "handoffCoverageCondensed": "已压缩较早的对话，原记录仍保留",
     "handoffContentTitle": "交接内容",
+    "resumedComplete": "已续接原任务，已补充期间记录",
+    "resumedCondensed": "已续接原任务，期间记录已压缩",
+    "workLogSize": "工作记录 · {{total}} 项",
     "sessionResumedPill": "已续接原任务",
     "handoffContentDesc": "交接内容——切换时发送给新引擎的上下文摘要（不计入对话记录，仅在此展示）",
     "handoffContentDescEnglishSource": "交接内容——切换时发送给新引擎的上下文摘要，原文为英文（不计入对话记录，仅在此展示）",
@@ -338,6 +341,24 @@
     "you": "你",
     "recentActivity": "最近活动"
   },
+  "svg": {
+    "viewSource": "查看源码",
+    "viewImage": "查看图片",
+    "copy": "复制",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
+    "viewOriginal": "查看原图",
+    "lossyHint": "部分效果未显示，可查看原图",
+    "unsupported": "无法显示为图片",
+    "background": "背景",
+    "backgroundLight": "浅色",
+    "backgroundDark": "深色",
+    "backgroundChecker": "棋盘格",
+    "fit": "适应窗口",
+    "actualSize": "1:1",
+    "download": "下载",
+    "downloadFailed": "下载失败"
+  },
   "actions": {
     "attachmentsPrefix": "附件：{{names}}",
     "justNow": "刚刚",
@@ -389,6 +410,7 @@
     "noRetryContent": "没有可重发的内容，请清除错误后重新输入。",
     "piRestoreTimeoutQueued": "Pi 恢复任务超时。消息未发送，仍在队列。",
     "piImageInputUnsupported": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启「支持图片输入」，然后新建 Pi 任务。",
+    "modelImageInputUnsupported": "当前模型不支持图片输入。请切换到支持图片的模型，或在模型设置中开启“支持图片输入”后重试。",
     "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试。",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
     "aborting": "正在停止，排队消息会保留在这里",
@@ -737,8 +759,8 @@
       "summaryWithProvider": "Cindy 已原样发送你的请求，但 {{provider}} 内置的安全与内容策略阻止了本次输出。这不是 Cindy 的审核或本地插件拦截。",
       "cause1": "请求内容、附件或前文上下文触发了供应商的安全审查规则。",
       "cause2": "模型在生成中途触发输出安全过滤并中断了返回。",
-      "action1": "原样重试通常会再次被拦，请先调整措辞，或去掉可能触发审查的片段后再发送。",
-      "action2": "如果前文上下文已触发拦截，可新建任务继续，或切换其他可用模型。"
+      "action1": "点按「换模型重试」切换其他模型继续（原模型通常仍会拦截），或调整措辞后再发送。",
+      "action2": "使用开启自动切换的智能路由时，命中安全拦截会自动换到其他模型重试并保留此前正常历史。"
     },
     "overload": {
       "title": "为什么提示服务繁忙",

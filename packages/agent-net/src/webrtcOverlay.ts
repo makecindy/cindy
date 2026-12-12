@@ -57,6 +57,8 @@ export interface AgentNetRtcSession {
 export interface AgentNetRtcRuntime {
   create(id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession;
   loadIceServers?(): Promise<readonly AgentNetIceServer[]>;
+  isAvailable?(): boolean;
+  onAvailabilityChanged?(cb: (available: boolean) => void): () => void;
   suspend?(): void;
 }
 
@@ -295,6 +297,7 @@ export class AgentNetWebRtcOverlay {
   private readonly slowerRetryMs: number;
   private readonly stableResetMs: number;
   private readonly now: () => number;
+  private readonly offAvailability: (() => void) | null;
   private closed = false;
   private nextAttemptSeq = 0;
   private nextPingSeq = 0;
@@ -312,6 +315,9 @@ export class AgentNetWebRtcOverlay {
         ? Math.max(0, options.stableResetMs)
         : 30_000;
     this.now = options.now ?? (() => performance.now());
+    this.offAvailability = options.runtime.onAvailabilityChanged?.((available) => {
+      this.handleAvailabilityChanged(available);
+    }) ?? null;
   }
 
   capabilityMessage(): { rtc: string[] } {
@@ -513,9 +519,42 @@ export class AgentNetWebRtcOverlay {
     }
   }
 
+  private isRuntimeAvailable(): boolean {
+    return this.options.runtime.isAvailable?.() !== false;
+  }
+
+  private handleAvailabilityChanged(available: boolean): void {
+    if (this.closed) return;
+    if (!available) {
+      for (const peer of this.peers.values()) {
+        if (peer.retryTimer) {
+          clearTimeout(peer.retryTimer);
+          peer.retryTimer = null;
+        }
+      }
+      return;
+    }
+    for (const peer of this.peers.values()) {
+      if (
+        this.options.role === 'initiator' &&
+        peer.capable &&
+        peer.peerResponds &&
+        !peer.relayPreferred &&
+        !peer.port.isRelayPreferred?.() &&
+        !peer.port.isDirectUdp?.() &&
+        !peer.attempt &&
+        !peer.retryTimer
+      ) {
+        peer.failures = 0;
+        this.startOffer(peer);
+      }
+    }
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.offAvailability?.();
     for (const peer of this.peers.values()) {
       this.cleanupPeer(peer, false);
     }
@@ -594,13 +633,24 @@ export class AgentNetWebRtcOverlay {
       clearTimeout(peer.retryTimer);
       peer.retryTimer = null;
     }
+    if (!this.isRuntimeAvailable()) {
+      if (this.offAvailability === null) this.scheduleRetry(peer, this.retryBaseMs);
+      return;
+    }
     const id = `rtc-${++this.nextAttemptSeq}-${Math.random().toString(36).slice(2, 8)}`;
-    const attempt = this.createAttempt(peer, id);
-    if (!attempt) {
+    const created = this.createAttempt(peer, id);
+    if (created === 'unavailable') {
+      if (this.isRuntimeAvailable() || this.offAvailability === null) {
+        this.scheduleRetry(peer, this.retryBaseMs);
+      }
+      return;
+    }
+    if (created === 'capacity') {
       this.logNegotiationFailure(peer, 'runtime-capacity', 0);
       this.scheduleFailureRetry(peer, 'runtime-capacity');
       return;
     }
+    const attempt = created;
     peer.attempt = attempt;
 
     void (async () => {
@@ -634,8 +684,10 @@ export class AgentNetWebRtcOverlay {
       if (!sent) {
         this.failAttempt(peer, attempt, 'signal-oversized', false);
       }
-    })().catch(() => {
-      this.failAttempt(peer, attempt, 'offer-failed');
+    })().catch((error: unknown) => {
+      const unavailable = !this.isRuntimeAvailable()
+        || (error instanceof Error && error.message === 'RTC_UNAVAILABLE');
+      this.failAttempt(peer, attempt, unavailable ? 'suspended' : 'offer-failed', !unavailable);
     });
   }
 
@@ -645,11 +697,16 @@ export class AgentNetWebRtcOverlay {
     offerSdp: string,
     peerIceServers?: readonly AgentNetIceServer[],
   ): void {
-    const attempt = this.createAttempt(peer, id);
-    if (!attempt) {
+    if (!this.isRuntimeAvailable()) {
       this.sendSignal(peer, { v: 1, id, action: 'close' });
       return;
     }
+    const created = this.createAttempt(peer, id);
+    if (typeof created === 'string') {
+      this.sendSignal(peer, { v: 1, id, action: 'close' });
+      return;
+    }
+    const attempt = created;
     peer.attempt = attempt;
     const iceServers = peerIceServers && peerIceServers.length > 0
       ? peerIceServers
@@ -671,7 +728,7 @@ export class AgentNetWebRtcOverlay {
     });
   }
 
-  private createAttempt(peer: PeerRtcState, id: string): ActiveAttempt | null {
+  private createAttempt(peer: PeerRtcState, id: string): ActiveAttempt | 'capacity' | 'unavailable' {
     const startedAt = this.now();
     const attempt: ActiveAttempt = {
       id,
@@ -736,9 +793,12 @@ export class AgentNetWebRtcOverlay {
           this.failAttempt(peer, attempt, reason ?? 'channel-closed', true);
         },
       });
-    } catch {
+    } catch (error) {
       attempt.closed = true;
-      return null;
+      if (!this.isRuntimeAvailable() || (error instanceof Error && error.message === 'RTC_UNAVAILABLE')) {
+        return 'unavailable';
+      }
+      return 'capacity';
     }
 
     attempt.negotiationTimer = setTimeout(() => {
@@ -1081,7 +1141,25 @@ export class AgentNetWebRtcOverlay {
     if (attempt.closed) return;
     const wasActive = peer.active;
     const elapsedMs = Math.max(0, Math.round(this.now() - attempt.startedAt));
+    const suspended = reason === 'suspended' || !this.isRuntimeAvailable();
     this.teardownAttempt(peer, attempt, notifyPeer);
+    if (suspended) {
+      if (
+        (this.isRuntimeAvailable() || this.offAvailability === null)
+        && this.options.role === 'initiator'
+        && !this.closed
+        && this.peers.get(peer.deviceId) === peer
+        && peer.capable
+        && peer.peerResponds
+        && !peer.relayPreferred
+        && !peer.port.isRelayPreferred?.()
+        && !peer.port.isDirectUdp?.()
+      ) {
+        peer.failures = 0;
+        this.scheduleRetry(peer, this.retryBaseMs);
+      }
+      return;
+    }
     if (wasActive) {
       this.options.onLog?.('warn', `agent-net webrtc fallback to relay peer=${peer.deviceId.slice(0, 8)} reason=${reason}`);
     } else {

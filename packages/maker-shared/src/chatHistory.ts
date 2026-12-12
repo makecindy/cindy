@@ -38,22 +38,6 @@ export interface ChatHistoryChange {
 export interface ChatHistoryBatch { cursor: string; changes: ChatHistoryChange[]; hasMore?: boolean }
 type Api = <T>(route: string) => Promise<T>;
 const isCursor = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
-export function mainChatReadAdvanced(reads: readonly ChatHistoryRead[] | undefined, changes: readonly unknown[],
-  isLocalRead?: (sequence: bigint) => boolean): boolean {
-  if (!reads) return false;
-  const previous = reads.find(read => read.thread_key === 'main')?.read_seq ?? '0';
-  if (!isCursor(previous)) return false;
-  return changes.some(change => {
-    if (!change || typeof change !== 'object') return false;
-    const read = change as Record<string, unknown>;
-    const key = read.threadKey ?? read.thread_key;
-    const root = read.threadRootId ?? read.thread_root_id;
-    const sequence = read.readSeq ?? read.read_seq;
-    return (key === undefined || key === 'main') && root == null
-      && (key === 'main' || read.threadRootId === null || read.thread_root_id === null)
-      && isCursor(sequence) && BigInt(sequence) > BigInt(previous) && !isLocalRead?.(BigInt(sequence));
-  });
-}
 
 const MAIN_PAGE_VERSION = 1;
 
@@ -595,6 +579,15 @@ export function createChatHistory(input: {
       if (!await apply(state, batch, 'push')) { await remove(room); return undefined; }
       await save(room, state);
       return state.cursor;
+    }),
+    mergeMessage: (room: string, message: ChatHistoryMessage): Promise<void> => serial(room, async () => {
+      const state = states.get(room) ?? await restore(room);
+      const existing = state?.messages[message.id];
+      if (!state || !existing) return;
+      if (existing.deleted && !message.deleted) return;
+      merge(state, message);
+      state.snapshot.messages = state.snapshot.messages.map(m => state.messages[m.id] ?? m);
+      await save(room, state);
     }),
     clear: (room: string) => serial(room, () => remove(room)),
   };

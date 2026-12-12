@@ -36,6 +36,7 @@ interface RuntimeLike {
   queueBlock?: TaskDigestActivity['queueBlock'];
   phase?: unknown;
   currentTurnActive?: unknown;
+  currentActionSummary?: unknown;
   source?: unknown;
   interactionKind?: unknown;
   startedAtMs?: unknown;
@@ -307,6 +308,9 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           queueBlock: runtime.queueBlock,
           phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
           ...(runtime.currentTurnActive === true ? { currentTurnActive: true } : {}),
+          ...(typeof runtime.currentActionSummary === 'string' && runtime.currentActionSummary.trim()
+            ? { currentActionSummary: runtime.currentActionSummary.trim() }
+            : {}),
           source: typeof runtime.source === 'string' ? runtime.source : undefined,
           interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
           startedAtMs: num(runtime.startedAtMs),
@@ -413,6 +417,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           sessionId?: unknown;
           isTurnRunning?: unknown;
           activityPhase?: unknown;
+          activityCurrentActionSummary?: unknown;
           activityStartedAtMs?: unknown;
           activityLastActivityAtMs?: unknown;
           worktreeProvisioningStatus?: unknown;
@@ -446,6 +451,9 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const lastActivityAtMs = num(row.activityLastActivityAtMs);
         return {
           phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle',
+          ...(typeof row.activityCurrentActionSummary === 'string' && row.activityCurrentActionSummary.trim()
+            ? { currentActionSummary: row.activityCurrentActionSummary.trim() }
+            : {}),
           ...(startedAtMs !== null ? { startedAtMs } : {}),
           ...(lastActivityAtMs !== null ? { lastActivityAtMs } : {}),
           ...(row.isTurnRunning === true ? { currentTurnActive: true } : {}),

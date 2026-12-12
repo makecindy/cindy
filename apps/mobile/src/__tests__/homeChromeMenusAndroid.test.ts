@@ -65,10 +65,14 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
       ["devices.list.menu.projectOrderHeading", [["projectOrder.activity", "off"], ["projectOrder.custom", "on"]]],
     ]);
     const filter = resolvePullDownSubmenu(actions, ["filter"]);
-    expect(buildPullDownMenuSections(filter?.subactions ?? []).map((sec) => sec.rows.map((row) => row.id))).toEqual([
+    const filterSections = buildPullDownMenuSections(filter?.subactions ?? []);
+    expect(filterSections.map((sec) => sec.rows.map((row) => row.id))).toEqual([
       ["filter.projects", "filter.teammates", "filter.vendor", "filter.lastActivity"],
       ["filter.reset"],
     ]);
+    const hide = resolvePullDownSubmenu(actions, ["hide"]);
+    const hideSections = buildPullDownMenuSections(hide?.subactions ?? []);
+    expect(hideSections.flatMap((sec) => sec.rows.map((row) => row.id))).toContain("hide.teammates");
     const projects = resolvePullDownSubmenu(actions, ["filter", "filter.projects"]);
     expect(buildPullDownMenuSections(projects?.subactions ?? []).map((section) => section.rows.map((row) => row.id)))
       .toEqual([["filter.projects.all"], ["filter.project:dialogue", "filter.project:p1"]]);

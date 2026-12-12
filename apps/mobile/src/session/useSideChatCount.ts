@@ -66,7 +66,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
       return cachedMembership;
     };
     let previous = membership();
-    const unsubscribe = remoteSessionStore.subscribe(() => {
+    const unsubscribe = (remoteSessionStore.subscribeSessionCatalog ?? remoteSessionStore.subscribe)(() => {
       const next = membership();
       if (previous === next) return;
       previous = next;

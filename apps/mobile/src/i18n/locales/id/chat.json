@@ -235,6 +235,8 @@
     "retryIn": "Mencoba ulang otomatis dalam {{seconds}} dtk"
   },
   "subscriptionAccountError": {
+    "poolCooling": "Akun untuk model ini sedang dalam masa tunggu. Coba lagi setelah masa tunggu berakhir.",
+    "poolVerification": "Buka pengaturan penyedia model di komputer yang menjalankan tugas, selesaikan verifikasi akun, lalu coba lagi.",
     "unreachable": "Layanan akun Codex sementara tidak terjangkau.",
     "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}.",
     "poolModelLimited": "Pemakaian langganan untuk model ini sudah mencapai batas. Kamu dapat mengganti model sekarang.",

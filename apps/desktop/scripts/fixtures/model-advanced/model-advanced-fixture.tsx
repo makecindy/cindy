@@ -1,6 +1,9 @@
+import { MemoryRouter } from 'react-router-dom';
+import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelAdvancedDrawer } from '../../../src/renderer/components/settings/ModelAdvancedDrawer';
-import { buildUnionRows } from '../../../src/renderer/components/settings/UnifiedModelList';
+import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
+import { buildUnionRows, UnifiedModelList } from '../../../src/renderer/components/settings/UnifiedModelList';
 import { BUNDLED_CATALOG, resolveModelMetadata, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import type { ModelPriceOverrideDesiredQuote, ModelPriceOverrideTarget } from '../../../src/shared/modelPriceOverride';
@@ -42,6 +45,41 @@ const contextView = (isClaude = false) => isClaude
       },
     });
 
+const droidInstance = '_ns__acme__droid';
+const byokModel: CatalogModel = { id: 'sonnet', name: 'Sonnet 5.5', contextWindow: 200000, efforts: [], defaultEffort: null, nativeApi: 'anthropic-messages' };
+
+const pluginOnlyModels: CatalogModel[] = [
+  { ...byokModel, id: 'claude-sonnet-droid', name: 'Sonnet 5.5 · Droid', supportsImageInput: true, currency: 'CNY' as const, cost: { input: 1, output: 2 } },
+  { ...byokModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', cost: { input: 0, output: 0 } },
+];
+
+function byokProvider(): ProviderView {
+  return {
+    id: 'byok-acme', name: 'Acme BYOK', source: 'organization', connected: true, auth: { method: 'apiKey' },
+    agents: ['claude-code'],
+    models: { 'claude-code': [byokModel] },
+    routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
+    byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    byokPluginModels: [byokModel, ...pluginOnlyModels].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    byokPluginInstallState: 'installed',
+  };
+}
+
+function droidEngine(pluginOnly: boolean): PluginEngineView {
+  return {
+    ghostId: droidInstance, key: droidInstance + ':droid', providerId: 'acp-plugin:' + droidInstance + ':droid',
+    harnessId: 'droid', name: 'Factory Droid', models: [],
+    iconDataUrl: 'data:image/svg+xml,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="16" rx="6" fill="gray"/><path d="M12 2v3" stroke="gray" stroke-width="2"/><path d="M8 12h1m6 0h1" stroke="white" stroke-width="2" stroke-linecap="round"/></svg>',
+    ),
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask', byokModelRelay: true,
+    hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
+    boundByokModels: { 'byok-acme': [byokModel.id, ...pluginOnlyModels.map(model => model.id)] },
+    availability: pluginOnly ? { state: 'unavailable', reason: 'not-signed-in',
+      message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。' } : { state: 'available' },
+  };
+}
+
 void mountPage({
   host: ctx => {
     if (ctx.case === 'owner-repair') setDataOwnerGeneration('fixture-owner', 1);
@@ -51,7 +89,14 @@ void mountPage({
         listener(state);
         queueMicrotask(() => finishOldImageSave?.());
       }),
+      ghosts: {
+        listSync: () => ({ ghosts: [{ manifest: { id: 'droid', settingsHtml: 'settings.html' },
+          namespace: 'acme', namespaceState: 'confirmed' }] }),
+        onChanged: subscription('ghostsChanged'),
+      },
       maker: {
+    listPluginEngines: async () => ctx.case.startsWith('byok-') ? [droidEngine(ctx.case === 'byok-plugin-only')] : [],
+    onPluginEnginesChanged: subscription('pluginEnginesChanged'),
     getModelPriceOverride: async (target: ModelPriceOverrideTarget) => priceView(target),
     setModelPriceOverride: async (target: ModelPriceOverrideTarget, desired: ModelPriceOverrideDesiredQuote) => {
       priceOverride = desired;
@@ -91,6 +136,12 @@ void mountPage({
     } };
   },
   render: ctx => {
+    if (ctx.case.startsWith('byok-')) {
+      const provider = byokProvider();
+      return <MemoryRouter><ConfirmDialogProvider>
+        <UnifiedModelList provider={provider} />
+      </ConfirmDialogProvider></MemoryRouter>;
+    }
     if (ctx.case === 'third-party-speed') {
       const provider = thirdPartySpeedProvider();
       return <ModelAdvancedDrawer provider={provider} row={buildUnionRows(provider)[0]}

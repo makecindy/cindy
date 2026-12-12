@@ -240,6 +240,7 @@ export function composerDocumentHasContent(document: ComposerDocument): boolean 
 export function reconcileComposerProjectedText(
   document: ComposerDocument,
   nextText: string,
+  plainEditor = false,
 ): ComposerDocument {
   if (!nextText) return emptyComposerDocument();
   const previousText = composerDocumentProjectedText(document);
@@ -262,6 +263,7 @@ export function reconcileComposerProjectedText(
     prefix,
     previousText.length - suffix,
     replacement ? [{ type: 'text', text: replacement }] : [],
+    undefined, plainEditor,
   );
 }
 
@@ -353,6 +355,7 @@ export function replaceComposerTextRange(
   to: number,
   replacement: readonly ComposerNode[],
   atomRange?: { start: number; end: number },
+  plainEditor = false,
 ): ComposerDocument {
   const start = Math.max(0, Math.min(from, to));
   const end = Math.max(start, Math.max(from, to));
@@ -383,11 +386,12 @@ export function replaceComposerTextRange(
       continue;
     }
 
-    if (node.type === 'text') {
+    if (node.type === 'text' || (plainEditor && text.length)) {
+      const fragment = node.type === 'text' ? node : { type: 'text' as const };
       const localStart = Math.max(0, start - nodeStart);
       const localEnd = Math.min(text.length, end - nodeStart);
-      if (localStart > 0) before.push({ ...node, text: text.slice(0, localStart) });
-      if (localEnd < text.length) after.unshift({ ...node, text: text.slice(localEnd) });
+      if (localStart > 0) before.push({ ...fragment, text: text.slice(0, localStart) });
+      if (localEnd < text.length) after.unshift({ ...fragment, text: text.slice(localEnd) });
     } else if (node.type === 'quote') {
       spanned.push(node);
     }

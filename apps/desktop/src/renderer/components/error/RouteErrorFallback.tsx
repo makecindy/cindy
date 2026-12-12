@@ -92,6 +92,12 @@ export function RouteErrorFallback({
   };
 
   return (
-    <AppCrashScreen variant={variant} message={message} stack={stack} onDiagnose={handleDiagnose} />
+    <AppCrashScreen
+      variant={variant}
+      message={message}
+      stack={stack}
+      onDiagnose={handleDiagnose}
+      diagnosticCode="REACT_ROUTE_CRASH"
+    />
   );
 }

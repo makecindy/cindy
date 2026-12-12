@@ -11,9 +11,13 @@ import {
   FolderOpen,
   FolderTree,
   Globe,
+  Package,
   PanelRight,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+
+import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
+import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 
 import { toast } from '@/lib/toast';
 import { formatFileLocation, type FileLocation } from '@/lib/fileLocation';
@@ -198,6 +202,10 @@ export function useFileChipContextMenu({
   async function handleOpenWithDefault(): Promise<void> {
     setMenuPos(null);
     const abs = await getAbsPath();
+    if (sidebarFileBrowserKind === 'file' && isCindyPackageFilePath(abs)) {
+      await openCindyPackageFile(abs, sessionFileCtx, { t });
+      return;
+    }
     if (remoteOrigin) {
       if (sidebarFileBrowserKind === 'directory') {
         await downloadRemoteChatEntry(remoteOrigin, sessionFileCtx.workingDir, abs);
@@ -236,11 +244,14 @@ export function useFileChipContextMenu({
     void action().catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
   };
   const canLocateInSidebar = Boolean(sidebarFileTargetSessionId && sessionFileCtx.workingDir);
+  const isCindyPackage =
+    sidebarFileBrowserKind === 'file' && isCindyPackageFilePath(fileName);
   const canOpenWithDefault =
     sidebarFileBrowserKind === 'file' &&
+    !isCindyPackage &&
     !(remoteOrigin && isDangerousAttachmentName(fileName));
   const hasOpenActions =
-    canOpenInBrowser || canLocateInSidebar || canOpenWithDefault;
+    canOpenInBrowser || isCindyPackage || canLocateInSidebar || canOpenWithDefault;
   const menu = (
     <>
       <DropdownMenu
@@ -281,6 +292,12 @@ export function useFileChipContextMenu({
             </>
           ) : (
             <>
+              {isCindyPackage ? (
+                <DropdownMenuItem onClick={run(handleOpenWithDefault)}>
+                  <Package className="mr-2 h-4 w-4" />
+                  {t('cindyFiles.installInCindy')}
+                </DropdownMenuItem>
+              ) : null}
               {canLocateInSidebar ? (
                 <DropdownMenuItem onClick={run(handleOpenInSidebarFileBrowser)}>
                   <FolderTree className="mr-2 h-4 w-4" />

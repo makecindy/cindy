@@ -19,7 +19,10 @@ import type {
   BackendResult,
   BrowserBackend,
 } from './types.js';
-import { RsbWebviewAutomation } from './rsb-webview-automation.js';
+import {
+  assertNonZeroGuestViewport,
+  RsbWebviewAutomation,
+} from './rsb-webview-automation.js';
 import { artifactSessionRoot, RsbWebviewArtifacts } from './rsb-webview-artifacts.js';
 import { RsbWebviewDialogs } from './rsb-webview-dialogs.js';
 import { RsbWebviewNetwork } from './rsb-webview-network.js';
@@ -49,6 +52,8 @@ export interface RsbWebviewBackendOptions {
   reattachWait?: { totalMs: number; pollMs: number };
   captureTimeoutMs?: number;
   pdfTimeoutMs?: number;
+  platform?: NodeJS.Platform;
+  readClipboardText?: () => string;
 }
 
 const TAB_REATTACH_TOTAL_MS = 5000;
@@ -305,6 +310,14 @@ export class RsbWebviewBackend implements BrowserBackend {
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
               this.assertActive();
+              if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
+                await assertNonZeroGuestViewport((commandMethod, commandParams) =>
+                  commandParams === undefined
+                    ? debuggerTransport.sendCommand(commandMethod)
+                    : debuggerTransport.sendCommand(commandMethod, commandParams),
+                );
+                this.assertActive();
+              }
               const result = await debuggerTransport.sendCommand(method, params);
               this.assertActive();
               return result;
@@ -926,15 +939,17 @@ export class RsbWebviewBackend implements BrowserBackend {
             this.assertActive();
             const sendInputEvent = (wc as unknown as {
               sendInputEvent?: (event: {
-                type: 'keyDown' | 'keyUp';
+                type: 'keyDown' | 'keyUp' | 'char';
                 keyCode: string;
                 modifiers?: string[];
               }) => void;
             }).sendInputEvent;
             if (!sendInputEvent) throw new Error('native keyboard input is unavailable');
-            sendInputEvent({ type, keyCode, modifiers });
+            sendInputEvent.call(wc, { type, keyCode, modifiers });
             this.assertActive();
           },
+          platform: this.opts.platform,
+          readClipboardText: this.opts.readClipboardText,
           waitForNetworkIdle: (timeoutMs) => this.network.waitForIdle(wc, { timeoutMs }),
         });
         if (!opening) return actionPromise;

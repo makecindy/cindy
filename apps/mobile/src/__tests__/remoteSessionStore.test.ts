@@ -1932,22 +1932,144 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getMessages('s1')[0].agentMeta).toEqual({ model: 'claude' });
   });
 
-  it('appends a fallback-tail final event to the accumulated streaming text', () => {
-    vi.useFakeTimers();
-    try {
-      pushMakerText('s1', 'persist-1', 'already visible ', false);
-      vi.runOnlyPendingTimers();
+  describe('per-block final confirmations without isFullText', () => {
+    function streamedContent(): unknown {
+      return remoteSessionStore.getMessages('s1').map((row) => row.content);
+    }
 
-      pushMakerText('s1', 'persist-1', 'recovered tail', true);
+    it('confirms a single streamed block without changing its text', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'Hello ', false);
+        pushMakerText('s1', 'persist-1', 'world', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'Hello world', true);
+
+        expect(remoteSessionStore.getMessages('s1')).toMatchObject([{
+          clientId: 'persist-1',
+          content: 'Hello world',
+          agentMeta: { isStreaming: true },
+        }]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not repeat the second streamed block when its own final arrives', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'First block. ', false);
+        vi.runOnlyPendingTimers();
+        pushMakerText('s1', 'persist-1', 'First block. ', true);
+        pushMakerText('s1', 'persist-1', 'Second ', false);
+        pushMakerText('s1', 'persist-1', 'block.', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'Second block.', true);
+
+        expect(streamedContent()).toEqual(['First block. Second block.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps streamed text when a final carries text unrelated to the accumulated prefix', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'already visible ', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'recovered tail', true);
+
+        expect(streamedContent()).toEqual(['already visible ']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('extends streamed text with a missing tail when the final starts with it', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'The answer is fort', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'The answer is forty-two.', true);
+
+        expect(streamedContent()).toEqual(['The answer is forty-two.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the longer streamed text when the final only repeats its prefix', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'Complete sentence.', false);
+        vi.runOnlyPendingTimers();
+
+        pushMakerText('s1', 'persist-1', 'Complete', true);
+
+        expect(streamedContent()).toEqual(['Complete sentence.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('uses the final text when no delta streamed before it', () => {
+      pushMakerText('s1', 'persist-1', 'Direct final reply', true);
 
       expect(remoteSessionStore.getMessages('s1')).toMatchObject([{
         clientId: 'persist-1',
-        content: 'already visible recovered tail',
-        agentMeta: { isStreaming: true },
+        content: 'Direct final reply',
       }]);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
+
+    it('replaces streamed text with a full-text final', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'Draft wording that ', false);
+        vi.runOnlyPendingTimers();
+
+        remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+          sessionId: 's1',
+          persistId: 'persist-1',
+          event: {
+            type: 'text',
+            data: { text: 'Corrected full reply', isFinal: true, isFullText: true },
+          },
+        });
+
+        expect(streamedContent()).toEqual(['Corrected full reply']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps multi-block streamed text when the final for a later block is truncated', () => {
+      vi.useFakeTimers();
+      try {
+        pushMakerText('s1', 'persist-1', 'First block. ', false);
+        vi.runOnlyPendingTimers();
+        pushMakerText('s1', 'persist-1', 'First block. ', true);
+        pushMakerText('s1', 'persist-1', 'Second block.', false);
+        vi.runOnlyPendingTimers();
+
+        remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+          sessionId: 's1',
+          persistId: 'persist-1',
+          event: {
+            type: 'text',
+            __deviceLinkTruncated: true,
+            data: { text: 'Second\n[device-link truncated]', isFinal: true, __deviceLinkTruncated: true },
+          },
+        });
+
+        expect(streamedContent()).toEqual(['First block. Second block.']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('emits once when done flushes text and closes the running turn', () => {
@@ -4933,7 +5055,7 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.captureInputProjectionAuthorityEpoch('s1')).not.toBe(authorityEpoch);
     expect(remoteSessionStore.captureInputProjectionRemoteEpoch('s1')).toBe(remoteEpoch);
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince('s1', 'q-local', remoteEpoch)).toBe(false);
-    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', local, authorityEpoch, remoteEpoch)).toBe(false);
+    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', local, authorityEpoch, { expectedRemoteEpoch: remoteEpoch })).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-local');
 
     remoteSessionStore.setInputProjection('s1', local);
@@ -4949,8 +5071,7 @@ describe('remoteSessionStore', () => {
       's1',
       projection('s1', 'q-old'),
       expectedEpoch,
-      expectedRemoteEpoch,
-      'q-accepted',
+      { expectedRemoteEpoch, acceptedClientId: 'q-accepted' },
     )).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-new');
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince(
@@ -4989,7 +5110,7 @@ describe('remoteSessionStore', () => {
 
     expect(remoteSessionStore.getInputProjection('s1').continuationTurnClientId).toBeNull();
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
-    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', { ...ownerProjection, pendingQueue: [] }, operationEpoch, operationRemoteEpoch, 'q-1')).toBe(false);
+    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', { ...ownerProjection, pendingQueue: [] }, operationEpoch, { expectedRemoteEpoch: operationRemoteEpoch, acceptedClientId: 'q-1' })).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-1');
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince('s1', 'q-1', operationRemoteEpoch)).toBe(true);
   });
@@ -7522,7 +7643,7 @@ describe('device-clock live row clamp (applyRemoteTextEvent createdAt, cross-clo
       pushMakerText('s1', undefined, 'O', false);
       vi.runOnlyPendingTimers();
       const provisionalCreatedAt = remoteSessionStore.getMessages('s1')[0]?.createdAt;
-      pushMakerText('s1', undefined, 'K', true);
+      pushMakerText('s1', undefined, 'OK', true);
 
       expect(remoteSessionStore.getMessages('s1')[0]).toMatchObject({
         content: 'OK',
@@ -7906,6 +8027,70 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     } else {
       remoteSessionStore.revertOptimisticSessionAttention('s1', second.incomingEpoch, second.receiptVersion);
       expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ attention: true, completionToken: 'overlap' });
+    }
+  });
+
+  it.each(['legacy', 'push', 'snapshot', 'future'])('expires remote errors using the %s deadline without a clear push', async (source) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+      const remainingMs = source === 'legacy' || source === 'future' ? SESSION_ERROR_ATTENTION_TTL_MS : 60_000;
+      const lastActivityAtMs = source === 'future'
+        ? Date.now() + 5 * 60 * 60 * 1000 : Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs;
+      const activityStartedAtMs = Date.now() - 1000;
+      remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s-err-ttl', { activeTurnStartedAt: activityStartedAtMs })]);
+      const activity = {
+        sessionId: 's-err-ttl',
+        phase: 'error',
+        attention: true,
+        compactDetail: 'boom',
+      };
+      const snapshot = {
+        sessionId: activity.sessionId,
+        isTurnRunning: false,
+        activityPhase: 'error',
+        activityAttention: true,
+        activityStartedAtMs,
+        ...(source === 'snapshot' || source === 'future' ? { activityLastActivityAtMs: lastActivityAtMs } : {}),
+      };
+      if (source === 'snapshot') remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      else remoteSessionStore.applySessionActivity('dev-1', {
+        ...activity,
+        ...(source === 'push' || source === 'future' ? { lastActivityAtMs } : {}),
+      });
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
+        phase: 'error',
+        attention: true,
+      });
+
+      vi.advanceTimersByTime(remainingMs - 1);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
+        phase: 'error',
+        attention: true,
+      });
+
+      vi.advanceTimersByTime(1);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      remoteSessionStore.applySessionActivity('dev-1', {
+        ...activity, ...(source !== 'legacy' ? { lastActivityAtMs } : {}),
+      });
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+
+      if (source === 'legacy') {
+        remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s-err-ttl', {
+          activeTurnStartedAt: Date.now() - 1000, lastTurnEndedAt: Date.now(),
+        })]);
+        expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')?.phase).toBe('error');
+      }
+
+      remoteSessionStore.applySessionActivity('dev-1', { ...activity, phase: 'completed', attention: false });
+      remoteSessionStore.applySessionActivity('dev-1', activity);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')?.phase).toBe('error');
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

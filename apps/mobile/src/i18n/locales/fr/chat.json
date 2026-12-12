@@ -252,6 +252,8 @@
     "retryIn": "Nouvelle tentative automatique dans {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "poolCooling": "Les comptes pour ce modèle sont temporairement en pause. Réessayez à la fin du délai.",
+    "poolVerification": "Ouvrez les paramètres du fournisseur de modèles sur l’ordinateur qui exécute la tâche, terminez la vérification du compte, puis réessayez.",
     "unreachable": "Le service de comptes Codex est temporairement inaccessible.",
     "rechecking": "Le service de comptes Codex est temporairement inaccessible. Nouvel essai à {{resetAt}}.",
     "poolModelLimited": "La limite d’utilisation de l’abonnement pour ce modèle est atteinte. Vous pouvez changer de modèle.",

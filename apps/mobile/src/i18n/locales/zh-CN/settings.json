@@ -191,7 +191,7 @@
     "checking": "检查中…",
     "checkingAccessibility": "正在检查更新",
     "testFlightCheckingAccessibility": "正在检查内容更新",
-    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装；可在 TestFlight 开启「自动更新」后台静默升级。",
     "testFlightNoContentUpdate": "当前没有可用的内容更新。",
     "testFlightContentUpdateUnavailable": "当前构建无法检查内容更新。",
     "googlePlayUpdateManaged": "新版本请在 Google Play 中更新。",

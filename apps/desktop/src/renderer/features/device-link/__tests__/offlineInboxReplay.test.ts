@@ -320,6 +320,7 @@ describe('offlineInboxIntents projection & replay', () => {
 
   it.each([
     { error: '[DEVICE_LINK_TIMEOUT] invoke timed out', queued: true },
+    { error: '[DEVICE_LINK_BUSY] local remote invoke queue is full', queued: true },
     { error: 'PRECONDITION_FAILED', queued: false },
   ])('handles a failed offline Done receipt: $error', async ({ error, queued }) => {
     const hostSession = makeSession({ pinnedAt: '2026-11-26T09:00:00.000Z', inboxHandledAt: null });

@@ -679,4 +679,26 @@ describe('durable chat history', () => {
     expect(f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot'))).toHaveLength(1);
     expect(snap.cursor).toBe('999');
   });
+
+  it('merges a single edited message in place without moving cursor or regressing revision', async () => {
+    const f = fixture(); const cache = f.open();
+    await cache.page('room', f.page);
+    const cursorBefore = cache.cursor('room');
+    await cache.mergeMessage('room', { ...f.message('1', 2), content: [{ type: 'text', text: 'edited' }] } as never);
+    expect(cache.cursor('room')).toBe(cursorBefore);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 2, content: [{ type: 'text', text: 'edited' }] });
+    await cache.mergeMessage('room', { ...f.message('1', 1), content: [{ type: 'text', text: 'stale' }] } as never);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 2, content: [{ type: 'text', text: 'edited' }] });
+    await cache.mergeMessage('room', { ...f.message('1', 2), reactions: [{ emoji: '👍', count: 1, me: false }] } as never);
+    await cache.mergeMessage('room', { id: '1', seq: '1', revision: 3, content: [{ type: 'text', text: 'edited again' }] } as never);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({
+      id: '1',
+      revision: 3,
+      content: [{ type: 'text', text: 'edited again' }],
+      reactions: [{ emoji: '👍', count: 1, me: false }],
+    });
+    await cache.mergeMessage('room', { id: '1', seq: '1', revision: 3, deleted: true });
+    await cache.mergeMessage('room', { id: '1', seq: '1', revision: 4, content: [{ type: 'text', text: 'late edit' }] } as never);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 3, deleted: true });
+  });
 });

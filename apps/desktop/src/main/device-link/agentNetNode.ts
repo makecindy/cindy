@@ -191,9 +191,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   async function openSocket(userId: string): Promise<AgentNetAppSocket | null> {
     try { return await openNodeSocket(userId); }
     catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (!/^AGENT_NET_UPGRADE_(401|403)$/.test(message) && (error as { code?: unknown } | null)?.code !== 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') throw error;
-      noteIdentityRefused(message || 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code !== 'DEVICE_REVOKED' && code !== 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') throw error;
+      noteIdentityRefused(error instanceof Error && error.message ? error.message : code);
       throw new Error('AGENT_NET_IDENTITY_REFUSED');
     }
   }
@@ -239,9 +239,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const initialPeerStun = allowPeerStun ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
     const stunServers = mergeStunServers(primaryStun, initialPeerStun);
     const bindPort = ports.bindPort?.();
-    const opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent, module, userId, stunServers, relayUdpServer,
+    const opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent: assertLatest, module, userId, stunServers, relayUdpServer,
       ...(bindPort !== undefined ? { bindPort } : {}),
-      cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt,
+      cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt, verifyUpgradeRefusal: true,
       ...(members ? { peerRule: members.rule() } : {}),
       onDirectory(directory) {
         liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));

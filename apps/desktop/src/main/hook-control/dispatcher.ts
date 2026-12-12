@@ -1,5 +1,6 @@
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { createHookQuestionPublisher } from './questionPublisher';
@@ -59,6 +60,7 @@ import {
 } from '@cindy/im';
 import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
 import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
+import { isSessionRunningError } from '../maker-ipc/compactDispatchReceiptCore.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
@@ -75,6 +77,7 @@ import {
   REMOTE_AGENT_LOGGABLE_ERROR_REASONS,
   remoteAgentFailureLogReason,
 } from '../im/shared/turnRetryNotice.js';
+import type { TurnProgressMeta } from '../im/shared/turnPresenter.js';
 import { imText } from '../im/shared/imText.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
@@ -121,7 +124,7 @@ export interface HookContinuationWatchRequest {
   laneKind?: 'dm' | 'group';
   isDirAuthorized?: (dir: string) => boolean;
   onClaim: () => void;
-  onProgress: (text: string) => void;
+  onProgress: (text: string, meta?: TurnProgressMeta) => void;
   onSettling?: (origin?: SendOrigin, completion?: AgentEvent) => void;
   onEnd: (outcome: HookRunOutcome) => void;
   onAbandon: () => void;
@@ -152,6 +155,7 @@ export interface HookRunRequest {
   title: string | null;
   prompt: string;
   attachments?: TaskAttachment[];
+  attachmentPreparationKey?: object;
   contextImages?: Array<{
     absPath: string;
     originalName: string;
@@ -165,7 +169,7 @@ export interface HookRunRequest {
   groupHistoryAccess?: GroupHistoryAccessScope;
   onProviderAccepted?: () => void | Promise<void>;
   onTurnTerminal?: () => void;
-  onProgress?: (text: string) => void;
+  onProgress?: (text: string, meta?: TurnProgressMeta) => void;
   onRuntimeRecovery?: (text: string) => Promise<boolean>;
   onQuestion?: (request: QuestionRequest, controls: QuestionControls) => Promise<void>;
   onInteraction?: (card: {
@@ -297,9 +301,25 @@ export interface HookDispatcher {
 
 export const HOOK_ROUTE_UNAVAILABLE_PREFIX = 'hook session route unavailable:';
 
+export const HOOK_SESSION_BUSY_BEFORE_DISPATCH = 'session-busy-before-dispatch';
+
+export const MAX_SESSION_BUSY_DEFERRALS = 30;
+
+export function sessionBusyBeforeDispatchOutcome(durationMs: number): HookRunOutcome {
+  return {
+    status: 'error',
+    finalText: '',
+    errorMessage: imText('imBot.text.hook.run.sessionBusyUndelivered'),
+    errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH,
+    durationMs,
+  };
+}
+
 const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
+  ['orca_worker_archived_mid_turn', 'orca_worker_archived_mid_turn'],
   ['upstream-overload', 'upstream-overload'],
   ['UPSTREAM_OVERLOADED', 'upstream-overload'],
+  [UPSTREAM_SERVER_ERROR_REASON, UPSTREAM_SERVER_ERROR_REASON],
   ['codex_reconnect_stalled', 'codex_reconnect_stalled'],
   ['upstream_response_idle_timeout', 'upstream_response_idle_timeout'],
   ['bridge_upstream_response_idle_timeout', 'upstream_response_idle_timeout'],
@@ -444,6 +464,7 @@ interface PendingTask {
     baseDir: string;
     handle: PendingWorktreeHandle;
   };
+  sessionBusyDeferrals?: number;
 }
 
 interface PendingTurnEnd {
@@ -903,21 +924,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     return features.includes(HOOK_FEATURE_MESSAGE_OPS) && features.includes(feature);
   };
 
-  function telegramTurnCarrier(
+  function createTurnCarrier(
     connectionId: string,
     requestId: string,
     externalKey: string,
     accountGeneration: number,
-    channel: 'telegram' | 'feishu' = 'telegram',
+    source: TaskSource | undefined,
   ): {
-    update(markdown: string): void;
+    update(text: string, meta?: TurnProgressMeta): void;
     finish(): void;
     publishFinal(
       input: ClientFinalInput,
       beforePublish?: () => boolean,
     ): Promise<TurnEndClientFinal | null>;
     close(): void;
-  } {
+  } | null {
+    const channel = source?.im;
+    if (channel !== 'telegram' && channel !== 'feishu') return null;
     let carrier: OfficialTelegramTurnCarrier | null = null;
     let progressLost = false;
     let stopped = false;
@@ -954,7 +977,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (carrier) activeTurnCarriers.delete(carrier);
     };
     return {
-      update(markdown) {
+      update(text, meta) {
         if (stopped || progressLost) return;
         const negotiated = telegramOpsNegotiated(connectionId, progressFeature);
         if (negotiated === undefined) return;
@@ -962,7 +985,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           if (carrier) progressLost = true;
           return;
         }
-        ensureCarrier().update(markdown);
+        const target = ensureCarrier();
+        if (channel === 'feishu' && meta?.plan) {
+          target.update(meta.textWithoutPlan, { plan: meta.plan });
+        } else {
+          target.update(text);
+        }
       },
       finish() {
         carrier?.finish();
@@ -972,7 +1000,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (stopped) return null;
         const negotiated =
           telegramOpsNegotiated(connectionId, finalFeature) === true;
-        if (!negotiated || !isClientFinalEligible(input)) {
+        const hasFeishuPlanOnly =
+          channel === 'feishu' &&
+          input.status === 'ok' &&
+          (input.attachments?.length ?? 0) === 0 &&
+          (input.process?.plan?.items.length ?? 0) > 0 &&
+          input.finalText.trim() === '';
+        if (!negotiated || (!isClientFinalEligible(input) && !hasFeishuPlanOnly)) {
           carrier?.finish();
           stop();
           return null;
@@ -1437,14 +1471,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       requestId,
       entry.source,
     );
-    const turnCarrier = messageLifecycle
-      ? telegramTurnCarrier(
-          entry.connectionId,
-          requestId,
-          entry.externalKey,
-          entry.accountGeneration,
-        )
-      : null;
+    const turnCarrier = createTurnCarrier(
+      entry.connectionId,
+      requestId,
+      entry.externalKey,
+      entry.accountGeneration,
+      entry.source,
+    );
     let claimed = false;
     let settledEarly = false;
     let revoked = false;
@@ -1490,22 +1523,40 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         pendingReopens.delete(sessionId);
         runningByRequest.set(requestKey, { sessionId, connectionId: entry.connectionId });
       },
-      onProgress: (text) => {
-        if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;
+      onProgress: (text, meta) => {
+        if (revoked || !claimed || settledEarly || !isCurrentGeneration(entry.accountGeneration)) return;
         if (messageLifecycle && !messageLifecycle.acceptProgress()) return;
         const send = sendFns.get(entry.connectionId);
         if (send) send(makeTurnProgress({ requestId, text }));
-        turnCarrier?.update(text);
+        turnCarrier?.update(text, meta);
       },
       onSettling: detach,
       onEnd: (outcome) => {
+        void (async () => {
         const wasCancelled = cancelRequested.has(requestKey);
-        if (!revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
-          turnCarrier?.finish();
-        }
-        cleanup();
-        if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;
         const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+        let clientFinal: TurnEndClientFinal | null = null;
+        try {
+          if (turnCarrier && !revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
+            clientFinal = await turnCarrier?.publishFinal({
+              status,
+              finalText: outcome.finalText,
+              ...(outcome.attachments !== undefined && outcome.attachments.length > 0
+                ? { attachments: outcome.attachments }
+                : {}),
+              ...(outcome.process ? { process: outcome.process } : {}),
+            }) ?? null;
+            if (!clientFinal) turnCarrier?.finish();
+          }
+        } catch (err) {
+          log.warn(
+            'hook continuation client final failed; falling back to turn.end: ' +
+              (err instanceof Error ? err.message : String(err)),
+          );
+        } finally {
+          cleanup();
+        }
+        if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;
         const isError = status === 'error';
         const finalIntent = messageLifecycle?.beginFinal() ?? null;
         const send = sendFns.get(entry.connectionId);
@@ -1522,6 +1573,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               ...(outcome.attachments !== undefined && outcome.attachments.length > 0
                 ? { attachments: outcome.attachments }
                 : {}),
+              ...(clientFinal ? { clientFinal } : {}),
             }),
           ) === true;
         if (!delivered) {
@@ -1551,6 +1603,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             true,
           );
         }
+        })();
       },
       onAbandon: () => {
         cleanup();
@@ -1599,29 +1652,20 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       task.requestId,
       task.run.source,
     );
-    const turnCarrier = messageLifecycle
-      ? telegramTurnCarrier(
-          task.connectionId,
-          task.requestId,
-          task.externalKey,
-          task.accountGeneration,
-        )
-      : task.run.source?.im === 'feishu'
-        ? telegramTurnCarrier(
-            task.connectionId,
-            task.requestId,
-            task.externalKey,
-            task.accountGeneration,
-            'feishu',
-          )
-        : null;
+    const turnCarrier = createTurnCarrier(
+      task.connectionId,
+      task.requestId,
+      task.externalKey,
+      task.accountGeneration,
+      task.run.source,
+    );
 
-    const onProgress = (text: string): void => {
+    const onProgress = (text: string, meta?: TurnProgressMeta): void => {
       if (!isCurrentGeneration(task.accountGeneration)) return;
       if (messageLifecycle && !messageLifecycle.acceptProgress()) return;
       const send = sendFns.get(task.connectionId);
       if (send) send(makeTurnProgress({ requestId: task.requestId, text }));
-      turnCarrier?.update(text);
+      turnCarrier?.update(text, meta);
     };
     const legacyCards: OfficialTelegramCardPublisherDeps['legacy'] = {
       open(card) {
@@ -1705,6 +1749,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     let runnerThrew = false;
     let sessionPersisted = !task.run.isNew;
     let cancelledBeforeRun = false;
+    let providerAccepted = false;
     if (task.pendingWorktree) {
       const { baseDir, handle } = task.pendingWorktree;
       handle.rebindSignal(runningEntry.cancelAbort.signal);
@@ -1782,6 +1827,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       try {
         outcome = await runner.run({
           ...task.run,
+          ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
@@ -1821,25 +1867,24 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(notices ? { onQuestion: notices.open } : {}),
           onInteraction,
           onInteractionCancel,
-          ...(task.commitContextCursor
-            ? {
-                onProviderAccepted: async () => {
-                  if (pendingGroupAdmission?.cancelled) return;
-                  if (pendingGroupAdmission) pendingGroupAdmission.accepted = true;
-                  await commitTaskContextCursor(task);
-                },
-              }
-            : {}),
+          onProviderAccepted: async () => {
+            providerAccepted = true;
+            if (!task.commitContextCursor || pendingGroupAdmission?.cancelled) return;
+            if (pendingGroupAdmission) pendingGroupAdmission.accepted = true;
+            await commitTaskContextCursor(task);
+          },
           isDirAuthorized: (dir) => dirStillAllowed(task.connectionId, dir, task.run.sessionId),
         });
       } catch (err) {
         runnerThrew = true;
-        outcome = {
-          status: 'error',
-          finalText: '',
-          errorMessage: err instanceof Error ? err.message : String(err),
-          durationMs: 0,
-        };
+        outcome = isSessionRunningError(err)
+          ? sessionBusyBeforeDispatchOutcome(0)
+          : {
+              status: 'error',
+              finalText: '',
+              errorMessage: err instanceof Error ? err.message : String(err),
+              durationMs: 0,
+            };
       }
     }
     runningByRequest.delete(requestKey);
@@ -1849,6 +1894,22 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       cancelRequested.delete(requestKey);
       running.delete(sessionId);
       return;
+    }
+    if (
+      outcome.errorReason === HOOK_SESSION_BUSY_BEFORE_DISPATCH &&
+      !providerAccepted &&
+      !task.run.isNew &&
+      !cancelRequested.has(requestKey) &&
+      (task.sessionBusyDeferrals ?? 0) < MAX_SESSION_BUSY_DEFERRALS
+    ) {
+      turnCarrier?.close();
+      waitForIdleSession(task);
+      return;
+    }
+    if (outcome.errorReason === HOOK_SESSION_BUSY_BEFORE_DISPATCH) {
+      log.warn(
+        `hook task ${task.requestId} gave up waiting for session ${sessionId}: still busy after ${task.sessionBusyDeferrals ?? 0} attempts`,
+      );
     }
     const wasCancelled = cancelRequested.delete(requestKey);
     let closedByArchiveOrDelete = false;
@@ -2009,8 +2070,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       } else {
         awaitingPersist.delete(sessionId);
       }
-      running.add(sessionId);
-      startExecution(next);
+      if (runner.isBusy(sessionId)) {
+        queues.set(sessionId, [next, ...(queues.get(sessionId) ?? [])]);
+        scheduleDrainPoll(sessionId);
+      } else {
+        running.add(sessionId);
+        startExecution(next);
+      }
     } else {
       if (
         task.run.isNew &&
@@ -2037,10 +2103,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   function startExecution(task: PendingTask): void {
-    ackReactions.onStarted(ackTaskOf(task), sendFns.get(task.connectionId) ?? OFFLINE_SEND);
+    if (!task.sessionBusyDeferrals) {
+      ackReactions.onStarted(ackTaskOf(task), sendFns.get(task.connectionId) ?? OFFLINE_SEND);
+    }
     const promise = execute(task);
     executing.add(promise);
     void promise.finally(() => executing.delete(promise));
+  }
+
+  function waitForIdleSession(task: PendingTask): void {
+    const sessionId = task.run.sessionId;
+    task.sessionBusyDeferrals = (task.sessionBusyDeferrals ?? 0) + 1;
+    running.delete(sessionId);
+    queues.set(sessionId, [task, ...(queues.get(sessionId) ?? [])]);
+    scheduleDrainPoll(sessionId);
+    log.info(
+      `hook task ${task.requestId} waits for busy session ${sessionId} (attempt ${task.sessionBusyDeferrals}/${MAX_SESSION_BUSY_DEFERRALS})`,
+    );
   }
 
   async function commitTaskContextCursor(

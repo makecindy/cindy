@@ -987,6 +987,50 @@ it('keeps a device id superseded for sharing a transport key known through the w
   await vi.waitFor(() => expect(socket.knowsPeer('b-controller')).toBe(true));
   expect([socket.supports('b-controller'), socket.knowsPeer('c-controller-renamed'), socket.certificateFor('b-controller')]).toEqual([false, true, undefined]);
 });
+it('reconnects an official worker with the same credential after repeated HTTP upgrade refusals', async () => {
+  const f = await network(false);
+  f.host.stop();
+  const refusingRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, verifyClient: () => false });
+  cleanup.push(() => new Promise<void>(resolve => refusingRelay.close(() => resolve())));
+  await once(refusingRelay, 'listening');
+  const refusalUrl = 'ws://127.0.0.1:' + (refusingRelay.address() as AddressInfo).port;
+  const attempts: number[] = [];
+  let hostSocket!: AgentNetWorkerSocket;
+  let live!: WebSocket;
+  f.a.transport.createWebSocket = (url, options) => {
+    attempts.push(performance.now());
+    const reject = attempts.length === 2 || attempts.length === 3;
+    live = new WebSocket(reject ? refusalUrl : url, options);
+    return live;
+  };
+  const host = new DeviceLinkClient({
+    getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'local-node-marker',
+    getHello: () => ({ deviceName: 'Host', platform: 'test', appVersion: 'test', remoteControlEnabled: true, busy: false }),
+    createWebSocket: async () => {
+      hostSocket = await AgentNetWorkerSocket.open({ workerFile: new URL('../../dist/node-worker.mjs', import.meta.url),
+        client: f.a, userId: f.bootstrap.ownerCertificate.subject, module: f.module, udp: false,
+        bindAddress: '127.0.0.1', lanDiscovery: false, verifyUpgradeRefusal: true });
+      return hostSocket;
+    },
+    timing: { reconnectBaseMs: 250, reconnectMaxMs: 2000 },
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  cleanup.push(() => host.stop());
+  serve(host);
+  host.start();
+  await host.waitUntilOnline(3000);
+  await vi.waitFor(() => expect(hostSocket.pathTo('b-controller')).toBe('relay'), { timeout: 3000 });
+  await expect(f.controller.openLink('a-host', openPayload), 'host reachable before restart').resolves.toMatchObject({ appVersion: 'test' });
+  expect(await f.controller.invoke('a-host', { channel: 'test:echo', args: ['before'] })).toMatchObject({ ok: true, result: 'before' });
+  live.close(1012, 'service restart');
+  await vi.waitFor(() => expect(attempts).toHaveLength(4), { timeout: 6000 });
+  await host.waitUntilOnline(3000);
+  await vi.waitFor(() => expect(hostSocket.pathTo('b-controller')).toBe('relay'), { timeout: 3000 });
+  expect(attempts[2] - attempts[1]).toBeGreaterThanOrEqual(170);
+  expect(attempts[3] - attempts[2]).toBeGreaterThanOrEqual(345);
+  await expect(f.controller.openLink('a-host', openPayload), 'host reachable after restart').resolves.toMatchObject({ appVersion: 'test' });
+  expect(await f.controller.invoke('a-host', { channel: 'test:echo', args: ['recovered'] })).toMatchObject({ ok: true, result: 'recovered' });
+});
 it('applies a member revocation immediately, rejects its cached restart and keeps another peer usable', async () => {
   const f = await network(false); serve(f.host);
   const identity = generateIdentity('c-controller');
@@ -1005,6 +1049,9 @@ it('applies a member revocation immediately, rejects its cached restart and keep
   expect(f.host.getStatus()).toBe('online');
   await expect(AgentNetSocket.open({ client: f.b, userId: f.bootstrap.ownerCertificate.subject, module: f.module,
     udp: false, cachedDirectory, directoryExpiresAt: Date.now() + 1000 })).rejects.toThrow('AGENT_NET_UPGRADE_401');
+  await expect(AgentNetWorkerSocket.open({ workerFile: new URL('../../dist/node-worker.mjs', import.meta.url),
+    client: f.b, module: f.module, userId: f.bootstrap.ownerCertificate.subject, udp: false, cachedDirectory,
+    verifyUpgradeRefusal: true })).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
 });
 it('keeps one usable encrypted connection after both endpoints dial at the same time', async () => {
   const f = await network(false); f.host.stop(); f.controller.stop();

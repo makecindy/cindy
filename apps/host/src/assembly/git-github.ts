@@ -69,3 +69,5 @@ export const connectAssembledGitWatch = (ctx: HostAssemblyContext, stream: strin
   githubFor(ctx).watches.connect(stream, owner);
 
 export const resumeAssembledGitWatches = (ctx: HostAssemblyContext) => githubFor(ctx).watches.resume();
+
+export const assembledPullRequestReader = (ctx: HostAssemblyContext) => githubFor(ctx).pulls;

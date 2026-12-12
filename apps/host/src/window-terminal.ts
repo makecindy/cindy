@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 export interface HostWindowTerminalDeps {
+  readonly assertNewWork?: () => void;
   readonly currentOwner: () => string | null;
   readonly currentRevision: () => string;
   readonly held: () => boolean;
@@ -35,7 +36,7 @@ interface TerminalOwnerStamp {
 }
 
 export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
-  const service = new HostTerminalService({ spawn: deps.spawn });
+  const service = new HostTerminalService({ spawn: deps.spawn, assertNewWork: deps.assertNewWork });
   const validShell = new Set<ShellId>([
     "auto",
     "zsh",

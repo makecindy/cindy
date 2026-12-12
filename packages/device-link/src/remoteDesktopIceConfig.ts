@@ -300,6 +300,8 @@ export function selectDesktopAnswerIce(
   } as const;
 }
 
+const ICE_CONFIG_HTTP_STATUS_FIELDS = ["status", "statusCode", "httpStatus"] as const;
+
 async function resolve<T>(
   fetchConfig: () => Promise<unknown>,
   parse: (value: unknown) => T,
@@ -329,9 +331,12 @@ async function resolve<T>(
   } catch (error) {
     if (validating) outcome = "invalid";
     if (error && typeof error === "object") {
-      const value = Object.getOwnPropertyDescriptor(error, "status")?.value;
-      if (Number.isInteger(value) && value >= 400 && value <= 599)
-        status = value;
+      status = ICE_CONFIG_HTTP_STATUS_FIELDS.map(
+        (field) => Object.getOwnPropertyDescriptor(error, field)?.value,
+      ).find(
+        (value): value is number =>
+          Number.isInteger(value) && value >= 400 && value <= 599,
+      );
     }
   } finally {
     clearTimeout(timer);

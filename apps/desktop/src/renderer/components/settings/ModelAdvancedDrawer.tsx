@@ -1,3 +1,12 @@
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { usePluginEngines } from '@/hooks/usePluginEngines';
+import { matchingHostRoutedPluginHarnesses } from '@/lib/pluginEngineSelection';
+import {
+  boundByokEngineMessage,
+  boundByokUnavailableKey,
+  BoundByokPluginSettingsButton,
+  findUnavailableBoundByokEngine,
+} from '@/components/BoundByokEngineDetails';
 import { modelImageInputDefault } from '../../../shared/modelImageInputOverride';
 import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/displayPricingFormat';
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
@@ -32,7 +41,7 @@ import { buildContextWindowBudgetOptions } from '../../../shared/sessionContextW
 import { ModelCompactionSettings } from './ModelCompactionSettings';
 import { providersSettings } from './ProvidersSection.settings-search';
 import {
-  modelAdvancedLayoutClasses, ModelAdvancedContent, ModelAdvancedFooter,
+  modelAdvancedLayoutClasses, ModelAdvancedColumns, ModelAdvancedContent, ModelAdvancedFooter,
   ModelAdvancedRow as Row, ModelAdvancedSection as Section,
 } from './ModelAdvancedLayout';
 import { modelPriceDetailRows, type ModelPricePresentation } from '@/lib/modelPriceFormat';
@@ -143,12 +152,41 @@ interface Props {
   row: UnionModelRow | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  pricePresentationOf: (agent: AgentKind, model: CatalogModel) => ModelPricePresentation | null;
+  pricePresentationOf: (agent: AgentKind | null, model: CatalogModel) => ModelPricePresentation | null;
   onDisable: (row: UnionModelRow) => void;
   onDeleteLocal?: (row: UnionModelRow) => void;
   disabled: boolean;
   canEnable?: boolean;
   paymentRequired: boolean;
+}
+
+function BoundByokEngineSupport({ provider, modelId }: { provider: ProviderView; modelId: string }) {
+  const { t } = useTranslation();
+  const engines = usePluginEngines();
+  const ready = provider.connected && !provider.suspended &&
+    provider.byokPluginInstallState !== 'confirmation-required'
+    ? matchingHostRoutedPluginHarnesses(engines, { providerId: provider.id, modelId, capabilities: {} }, null, provider)
+      .find(engine => engine.boundByokModels !== undefined)
+    : undefined;
+  const unavailable = ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
+  const engine = ready ?? unavailable;
+  const name = engine?.name || provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName');
+  const reason = ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
+  return (
+    <div role="group" aria-label={name} className="border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <PluginEngineIcon iconDataUrl={engine?.iconDataUrl} size={14} className="text-[var(--text-secondary)]" />
+        <span className="min-w-0 break-words text-13 text-[var(--text-primary)]">{name}</span>
+        <Badge>{t('newChat.pluginEngines.byokEnterpriseManaged')}</Badge>
+      </div>
+      {reason && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <p className="min-w-0 grow basis-44 text-12 leading-[1.33333] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{reason}</p>
+          {unavailable && <BoundByokPluginSettingsButton instanceId={unavailable.ghostId} />}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ModelAdvancedDrawer({
@@ -370,6 +408,182 @@ export function ModelAdvancedDrawer({
     void ctx.reset();
   }, [ctx, defaultWindow, localConfigurationBlocked]);
 
+  const boundModelId = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
+    ? provider.byokPluginModels?.find(model => model.id === row.id ||
+      row.avail.some(agent => row.byAgent[agent]?.id === model.id))?.id
+    : undefined;
+
+  const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
+    if (agent && subscriptionPlanModelDetails(provider, agent, model)) {
+      return (
+        <Section title={t('settings.providers.models.advanced.pricing')}>
+          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
+            {t('settings.providers.models.subscription')}
+          </Row>
+        </Section>
+      );
+    }
+    const price = pricePresentationOf(agent, model);
+    const discount =
+      (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
+      model.costDiscount;
+    return (
+      <Section title={t('settings.providers.models.advanced.pricing')}>
+        {model.displayPricing && model.currency ? (
+          <>
+            {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((role) => {
+              const quotes = model.displayPricing?.summary?.[role];
+              if (!quotes?.length) return null;
+              const components = quotes.map(quote => displayPricingComponent(quote.component));
+              const component = components.every(value => value === components[0]) ? components[0] : undefined;
+              return (
+                <Row
+                  key={role}
+                  label={component
+                    ? t(`newChat.modelSelector.displayPricing.roles.${component}.${role}`)
+                    : t(`settings.providers.models.advanced.price.${role === 'cacheWrite' ? 'cacheCreate' : role}`)}
+                >
+                  <span className="flex flex-col items-end gap-1">
+                    {quotes.map((quote, index) => (
+                      <DisplayPricingQuote
+                        key={index}
+                        quote={quote}
+                        currency={model.currency!}
+                        costDiscount={discount}
+                        componentLabel={!component && components[index]
+                          ? t(`newChat.modelSelector.displayPricing.components.${components[index]}`)
+                          : undefined}
+                      />
+                    ))}
+                  </span>
+                </Row>
+              );
+            })}
+          </>
+        ) : price === null ? (
+          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
+            {t(
+              provider.access?.kind === 'subscription'
+                ? 'settings.providers.models.subscription'
+                : 'settings.providers.models.advanced.noPricing',
+            )}
+          </Row>
+        ) : price.kind === 'free' ? (
+          <Row label={t('settings.providers.models.advanced.pricingLabel')}>
+            {t('newChat.modelSelector.pricing.free')}
+          </Row>
+        ) : (
+          modelPriceDetailRows(price.current, price.original).map((detail) => (
+            <Row
+              key={detail.kind}
+              label={t(`settings.providers.models.advanced.price.${detail.kind}`)}
+            >
+              {detail.value}
+              {detail.originalValue && (
+                <span className="ml-1.5 text-11 text-[var(--text-tertiary)] line-through">
+                  {detail.originalValue}
+                </span>
+              )}
+              <span className="ml-1 text-11 text-[var(--text-tertiary)]">
+                {t('settings.providers.models.advanced.perMtok')}
+              </span>
+            </Row>
+          ))
+        )}
+        {discount !== undefined && discount > 0 && discount <= 1 && (
+          <Row label={t('settings.providers.models.advanced.discount')}>
+            <span
+              className="inline-flex items-center rounded-full px-2 py-px text-10 font-medium"
+              style={{
+                color: EFFORT_TIER_COLORS.low,
+                backgroundColor: `color-mix(in srgb, ${EFFORT_TIER_COLORS.low} 14%, transparent)`,
+              }}
+            >
+              {`↓${Math.round(discount * 100)}%`}
+            </span>
+          </Row>
+        )}
+        {model.displayPricing && model.currency &&
+          !isDisplayPricingTableRedundant(model.displayPricing) && (
+            <div className={model.displayPricing.summary ? 'pt-3' : undefined}>
+              <DisplayPricingDetails model={model} />
+            </div>
+          )}
+      </Section>
+    );
+  };
+
+  const enableDisableButton = (modelRow: UnionModelRow) => (
+    <Button
+      variant="secondary"
+      size="md"
+      compact
+      type="button"
+      disabled={disabled && !canEnable}
+      data-settings-search-action="Enable or disable the displayed model group"
+      onClick={() => { if (!pricePendingRef.current) onDisable(modelRow); }}
+    >
+      {disabled
+        ? t('settings.providers.models.enableModel')
+        : t('settings.providers.models.disableModel')}
+    </Button>
+  );
+
+  if (row?.byokOnlyModel && boundModelId) {
+    const model = row.byokOnlyModel;
+    const brand = modelBrand(model);
+    const imageInput = model.supportsImageInput ?? model.modalities?.input.includes('image');
+    return (
+      <Dialog.Root open={open} onOpenChange={onOpenChange}>
+        <Dialog.Portal>
+          <ModelAdvancedContent title={localizedModelName(row.name, t)} providerName={providerDisplayName(provider, t)}>
+            <ModelAdvancedColumns
+              left={(
+                <Section id={providersSettings.modelEngines.targetId} title={t(providersSettings.modelEngines.titleKey)}
+                  hint={t(providersSettings.modelEngines.descriptionKey)}>
+                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} />
+                </Section>
+              )}
+              right={(
+                <>
+                  <Section title={t('settings.providers.models.advanced.capability')}
+                    hint={t('settings.providers.models.advanced.capabilityHint')}>
+                    <Row label={t('settings.providers.models.advanced.imageInput')}>
+                      <CapabilityValue state={imageInput} label={t(
+                        `settings.providers.models.advanced.vision.${imageInput === undefined ? 'unknown' : imageInput ? 'vision' : 'no-vision'}`,
+                      )} />
+                    </Row>
+                    {model.modalities && (['input', 'output'] as const).map(direction => (
+                      <Row key={direction} label={t(`settings.providers.models.advanced.${direction}Modalities`)}>
+                        {model.modalities?.[direction].map(modality =>
+                          ['text', 'image', 'audio', 'video', 'file'].includes(modality)
+                            ? t(`settings.providers.models.advanced.modalities.${modality}`)
+                            : modality,
+                        ).join(' · ') || t('settings.providers.models.advanced.undeclared')}
+                      </Row>
+                    ))}
+                  </Section>
+                  {referencePricing(model, null)}
+                  <Section title={t('settings.providers.models.advanced.identity')}>
+                    <Row label={t('settings.providers.models.advanced.modelId')}>
+                      <code className="select-text break-all text-12">{model.id}</code>
+                    </Row>
+                    {brand && (
+                      <Row label={t('settings.providers.models.management.brand')} muted>
+                        {localizedBrandName(brand, t)}
+                      </Row>
+                    )}
+                  </Section>
+                </>
+              )}
+            />
+            {!paymentRequired && <ModelAdvancedFooter>{enableDisableButton(row)}</ModelAdvancedFooter>}
+          </ModelAdvancedContent>
+        </Dialog.Portal>
+      </Dialog.Root>
+    );
+  }
+
   if (!row || !primaryAgent || !primaryModel) {
     return (
       <Dialog.Root open={false} onOpenChange={onOpenChange}>
@@ -524,105 +738,6 @@ export function ModelAdvancedDrawer({
 
   const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
 
-  const referencePricing = (model: CatalogModel, agent: AgentKind) => {
-    if (subscriptionPlanModelDetails(provider, agent, model)) {
-      return (
-        <Section title={t('settings.providers.models.advanced.pricing')}>
-          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
-            {t('settings.providers.models.subscription')}
-          </Row>
-        </Section>
-      );
-    }
-    const price = pricePresentationOf(agent, model);
-    const discount =
-      (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
-      model.costDiscount;
-    return (
-      <Section title={t('settings.providers.models.advanced.pricing')}>
-        {model.displayPricing && model.currency ? (
-          <>
-            {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((role) => {
-              const quotes = model.displayPricing?.summary?.[role];
-              if (!quotes?.length) return null;
-              const components = quotes.map(quote => displayPricingComponent(quote.component));
-              const component = components.every(value => value === components[0]) ? components[0] : undefined;
-              return (
-                <Row
-                  key={role}
-                  label={component
-                    ? t(`newChat.modelSelector.displayPricing.roles.${component}.${role}`)
-                    : t(`settings.providers.models.advanced.price.${role === 'cacheWrite' ? 'cacheCreate' : role}`)}
-                >
-                  <span className="flex flex-col items-end gap-1">
-                    {quotes.map((quote, index) => (
-                      <DisplayPricingQuote
-                        key={index}
-                        quote={quote}
-                        currency={model.currency!}
-                        costDiscount={discount}
-                        componentLabel={!component && components[index]
-                          ? t(`newChat.modelSelector.displayPricing.components.${components[index]}`)
-                          : undefined}
-                      />
-                    ))}
-                  </span>
-                </Row>
-              );
-            })}
-          </>
-        ) : price === null ? (
-          <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
-            {t(
-              provider.access?.kind === 'subscription'
-                ? 'settings.providers.models.subscription'
-                : 'settings.providers.models.advanced.noPricing',
-            )}
-          </Row>
-        ) : price.kind === 'free' ? (
-          <Row label={t('settings.providers.models.advanced.pricingLabel')}>
-            {t('newChat.modelSelector.pricing.free')}
-          </Row>
-        ) : (
-          modelPriceDetailRows(price.current, price.original).map((detail) => (
-            <Row
-              key={detail.kind}
-              label={t(`settings.providers.models.advanced.price.${detail.kind}`)}
-            >
-              {detail.value}
-              {detail.originalValue && (
-                <span className="ml-1.5 text-11 text-[var(--text-tertiary)] line-through">
-                  {detail.originalValue}
-                </span>
-              )}
-              <span className="ml-1 text-11 text-[var(--text-tertiary)]">
-                {t('settings.providers.models.advanced.perMtok')}
-              </span>
-            </Row>
-          ))
-        )}
-        {discount !== undefined && discount > 0 && discount <= 1 && (
-          <Row label={t('settings.providers.models.advanced.discount')}>
-            <span
-              className="inline-flex items-center rounded-full px-2 py-px text-10 font-medium"
-              style={{
-                color: EFFORT_TIER_COLORS.low,
-                backgroundColor: `color-mix(in srgb, ${EFFORT_TIER_COLORS.low} 14%, transparent)`,
-              }}
-            >
-              {`↓${Math.round(discount * 100)}%`}
-            </span>
-          </Row>
-        )}
-        {model.displayPricing && model.currency &&
-          !isDisplayPricingTableRedundant(model.displayPricing) && (
-            <div className={model.displayPricing.summary ? 'pt-3' : undefined}>
-              <DisplayPricingDetails model={model} />
-            </div>
-          )}
-      </Section>
-    );
-  };
 
   return (
     <>
@@ -663,7 +778,7 @@ export function ModelAdvancedDrawer({
             >
               <div className={modelAdvancedLayoutClasses.grid}>
                 <div className="min-w-0">
-                  {conversational && (
+                  {(conversational || boundModelId) && (
                     <Section
                       id={providersSettings.modelEngines.targetId}
                       title={t(providersSettings.modelEngines.titleKey)}
@@ -820,6 +935,7 @@ export function ModelAdvancedDrawer({
                           </div>
                         );
                       })}
+                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} />}
                       {visibilityCustomized && !paymentRequired && selectionAvailable && (
                         <ResetGroupButton
                           onClick={async () => {
@@ -1256,19 +1372,7 @@ export function ModelAdvancedDrawer({
 
             {!paymentRequired && (
               <ModelAdvancedFooter>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  compact
-                  type="button"
-                  disabled={disabled && !canEnable}
-                  data-settings-search-action="Enable or disable the displayed model group"
-                  onClick={() => { if (!pricePendingRef.current) onDisable(groupRow ?? row); }}
-                >
-                  {disabled
-                    ? t('settings.providers.models.enableModel')
-                    : t('settings.providers.models.disableModel')}
-                </Button>
+                {enableDisableButton(groupRow ?? row)}
                 {isLocalOllama && onDeleteLocal && (
                   <Button
                     variant="secondary"

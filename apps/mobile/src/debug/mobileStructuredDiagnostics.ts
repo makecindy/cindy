@@ -3,14 +3,15 @@ import * as Crypto from 'expo-crypto';
 import { fetch as expoFetch } from 'expo/fetch';
 import i18n from 'i18next';
 import { useSyncExternalStore } from 'react';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { readPrivacyConsentPermission } from '@/analytics/analyticsConsentStore';
 import { APP_BINARY_VERSION, AUTH_REGION, IS_TESTFLIGHT_BUILD } from '@/config/env';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { isTestFlightBuild } from '@/platform/appDistribution';
 import { hydrateBetaChannel, isBetaChannel, subscribeBetaChannel } from '@/update/betaChannelStore';
 import { hydrateCanaryChannel, isCanaryChannel, subscribeCanaryChannel } from '@/update/canaryChannelStore';
 import { startSevereJsStallMonitor } from './jsStallWatchdog';
-import { setStructuredDiagnosticSink } from './structuredDiagnosticEvents';
+import { mobileDiagnosticRoute, setStructuredDiagnosticSink } from './structuredDiagnosticEvents';
 import {
   createMobileStructuredDiagnostics,
   type AutoDiagnosticsAuthScope,
@@ -21,6 +22,12 @@ import {
 } from './structuredDiagnostics';
 
 const NETWORK_TYPES = new Set(['wifi', 'cellular', 'ethernet', 'vpn', 'bluetooth', 'wimax', 'other', 'none', 'unknown']);
+
+let currentRoute: string | null = null;
+
+export function setMobileDiagnosticsRoute(route: string | null): void {
+  currentRoute = route === null ? null : mobileDiagnosticRoute(route);
+}
 
 let networkType = 'unknown';
 let channelStoresReady = false;
@@ -51,6 +58,8 @@ function getController(): MobileStructuredDiagnostics {
     randomBytes: Crypto.getRandomBytes,
     randomId: Crypto.randomUUID,
     now: Date.now,
+    getRoute: () => currentRoute,
+    getAppState: getEffectiveAppState,
     scheduleTimer,
     readChannel: () => (channelStoresReady && testFlightKnown
       ? {
@@ -63,7 +72,7 @@ function getController(): MobileStructuredDiagnostics {
     readUploadPermission: readPrivacyConsentPermission,
     getLocale: () => i18n.resolvedLanguage ?? i18n.language ?? null,
     readSnapshotCounters: () => ({
-      appState: AppState.currentState ?? 'unknown',
+      appState: getEffectiveAppState(),
       networkType,
       ...(deviceLinkStatus ? { status: deviceLinkStatus } : {}),
     }),
@@ -103,7 +112,7 @@ export function startMobileStructuredDiagnostics(): () => void {
       if (!stopped) diagnostics.refreshDefault();
     })
     .catch(() => undefined);
-  const appState = AppState.addEventListener('change', (next) => diagnostics.handleAppStateChange(next));
+  const appState = subscribeAppForegroundState((next) => diagnostics.handleAppStateChange(next));
   const unsubscribeBeta = subscribeBetaChannel(() => diagnostics.refreshDefault());
   const unsubscribeCanary = subscribeCanaryChannel(() => diagnostics.refreshDefault());
   let network: { remove(): void } | undefined;

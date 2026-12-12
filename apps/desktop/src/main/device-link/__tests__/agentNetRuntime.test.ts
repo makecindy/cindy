@@ -364,8 +364,17 @@ it.each([true, false])('routes confirmed removal on a cached desktop identity (e
   vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
   vi.spyOn(fs, 'existsSync').mockReturnValue(true);
   const socket = Object.assign(new EventEmitter(), { close: vi.fn(), relayConnected: () => false });
-  vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValue(socket as unknown as AgentNetWorkerSocket);
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockRejectedValueOnce(new Error('AGENT_NET_UPGRADE_UNCONFIRMED'))
+    .mockResolvedValue(socket as unknown as AgentNetWorkerSocket);
   const legacy = vi.fn(() => 'device-link');
+  const removed = vi.fn();
+  const unsubscribe = onAgentNetRemoved(removed);
+  try {
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('AGENT_NET_UPGRADE_UNCONFIRMED');
+    expect(open.mock.calls[0][0]).toMatchObject({ client: api, verifyUpgradeRefusal: true });
+    expect(agentNetIdentityRefused()).toBe(false);
+    expect(removed).not.toHaveBeenCalled();
+  } finally { unsubscribe(); }
   if (onlyEncrypted) await expect(createAgentNetOrLegacySocket(legacy)).rejects.toBeInstanceOf(DeviceLinkRegistrationRemovedError);
   else {
     await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('AGENT_NET_IDENTITY_REFUSED');
@@ -775,6 +784,7 @@ it.each(['unit', ''])('never queries official STUN endpoints on a self-hosted re
     expect(requestedUrls).toEqual([base + '/api/agent-net/info']);
     expect(requestedUrls.some((url) => url.includes('cindy.app') || url.includes('cindy.com.cn'))).toBe(false);
     expect(open.mock.calls[0][0].stunServers).toEqual(['self-hosted.example.test:3479']);
+    expect(open.mock.calls[0][0].verifyUpgradeRefusal).toBe(false);
     expect(open.mock.calls[0][0].bindPort).toBe(credential === 'unit' ? 41641 : undefined);
   } finally { socket.close(); vi.mocked(outboundFetch).mockReset(); }
 });

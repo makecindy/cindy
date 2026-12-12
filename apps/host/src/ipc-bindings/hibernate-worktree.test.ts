@@ -18,7 +18,9 @@ import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/m
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { createHibernateTaskWorktreeService } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { readRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import * as store from '../../../desktop/src/main/worktree/worktreeStore.js';
 import { createHostScheduler } from '../agent/scheduler.js';
@@ -30,7 +32,10 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 const OWNER = 'host-hibernate-owner';
 
-async function createHostFixture(context: TestContext) {
+async function createHostFixture(
+  context: TestContext,
+  opts: { targetWorkingDir?: 'worktree' | 'repo' } = {},
+) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-hibernate-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -121,7 +126,7 @@ async function createHostFixture(context: TestContext) {
       id: 'target-host',
       title: 'target',
       agentKind: 'claude-code',
-      workingDir: worktreePath,
+      workingDir: opts.targetWorkingDir === 'repo' ? repo : worktreePath,
       projectDir: repo,
       worktreePath,
       status: 'active',
@@ -162,11 +167,21 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
       },
       profileHoldGeneration: () => holdGen,
     });
+  const ensureAttachedReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureAttachedReadyForSend(sessionId, workingDir, {
+      owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
+      client: getCurrentDbClientSnapshot(),
+      assertWritable: () => {
+        if (held) throw new Error('held');
+      },
+      profileHoldGeneration: () => holdGen,
+    });
 
   const workingDirectory = createHostWorkingDirectory({
     readBoundWorkingDir: async () => [f.worktreePath],
     listActiveSessions: () => [],
     restoreManagedWorktree: ensureReady,
+    ensureAttachedWorktreeReady: ensureAttachedReady,
     log: { debug() {}, info() {}, warn() {} },
   });
   const enqueuedPrompts: Array<{ sessionId: string; prompt: string }> = [];
@@ -208,6 +223,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
     } as never,
     restoreArchivedSessionForSend: async () => {},
     getManagedWorktreeReadinessForSession: ensureReady,
+    ensureAttachedWorktreeReadyForSession: ensureAttachedReady,
     createMessage: async () => {
       throw new Error('unused');
     },
@@ -386,4 +402,125 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
   const resumedAfterCrash = await workingDirectory.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
   assert.equal(resumedAfterCrash, true);
   assert.equal(fs.readFileSync(path.join(f.worktreePath, 'uncommitted.txt'), 'utf8'), 'host-dirty-payload\n');
+});
+
+test('Node Host auto-restores a hibernated attached worktree on send while keeping repo workingDir, and blocks send on restore failure', async (t) => {
+  const f = await createHostFixture(t, { targetWorkingDir: 'repo' });
+  const admission = {
+    owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+  };
+  const ensureReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureReadyForSend(sessionId, workingDir, admission);
+  const ensureAttachedReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureAttachedReadyForSend(sessionId, workingDir, admission);
+
+  const hibernateService = createHibernateTaskWorktreeService({
+    fsOps: fsp,
+    withAccountContext: async (_callerId, run) =>
+      run({ client: f.client, ownerId: OWNER, assertCurrent: () => {} }),
+    getScheduler: () => ({
+      getInflightRunAttributions: () => [],
+      withWorkingDirFence: (_fence, run) => run(),
+    }),
+    getWorktreeForSession: (id) =>
+      f.lifecycle.getForSession(id, { dataOwnerId: OWNER, ownerGeneration: 1 }, getCurrentDbClientSnapshot()),
+    isSessionBusy: () => false,
+    isSessionWaitingOrPending: async () => false,
+    isSessionSharedTaskActive: () => false,
+    hasLiveRuntime: () => false,
+    quiesceIdleRuntime: async () => {},
+    hibernateWorktree: (meta, params) => f.lifecycle.hibernate(meta, params),
+    onWorktreeChanged: () => {},
+  });
+
+  const preservedHead = f.git(f.worktreePath, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'attached-host-dirty\n');
+  const hib = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
+  assert.equal(hib.ok, true, JSON.stringify(hib));
+  assert.equal(hib.snapshotHead, preservedHead);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+
+  const wd = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [f.repo],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: ensureReady,
+    ensureAttachedWorktreeReady: ensureAttachedReady,
+    log: { debug() {}, info() {}, warn() {} },
+  });
+
+  assert.deepEqual(await ensureAttachedReady('caller-host', f.repo), { status: 'ready' });
+  assert.equal(fs.existsSync(f.worktreePath), false);
+
+  assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), true);
+  assert.equal(wd.resolveRecoveredWorkingDir('target-host', f.repo), f.repo);
+  assert.equal(fs.readFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'utf8'), 'attached-host-dirty\n');
+  assert.equal(f.git(f.worktreePath, 'rev-parse', 'HEAD'), preservedHead);
+  assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);
+
+  const hib2 = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
+  assert.equal(hib2.ok, true);
+  fs.writeFileSync(f.worktreePath, 'blocking-file');
+  assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), false);
+  assert.equal(wd.resolveRecoveredWorkingDir('target-host', f.repo), f.repo);
+  fs.rmSync(f.worktreePath, { force: true });
+  assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), true);
+  assert.equal(fs.readFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'utf8'), 'attached-host-dirty\n');
+
+  const journalFile = path.join(
+    f.profile,
+    'worktree-recycle',
+    `${worktreeResourceId(await physicalWorktreeKey(f.worktreePath))}.json`,
+  );
+  fs.writeFileSync(journalFile, '{invalid-json');
+  let markStatStarted!: () => void;
+  const statStarted = new Promise<void>((resolve) => {
+    markStatStarted = resolve;
+  });
+  let finishStalledStat!: (error: Error) => void;
+  const stalledStat = new Promise<never>((_resolve, reject) => {
+    finishStalledStat = reject;
+  });
+  let statCalls = 0;
+  const realStat = fsp.stat.bind(fsp);
+  const resolvedWorktree = path.resolve(f.worktreePath);
+  const statMock = t.mock.method(
+    fsp,
+    'stat',
+    ((target: fs.PathLike, options?: Parameters<typeof fsp.stat>[1]) => {
+      if (path.resolve(String(target)) === resolvedWorktree) {
+        statCalls += 1;
+        markStatStarted();
+        return stalledStat;
+      }
+      return realStat(target, options);
+    }) as typeof fsp.stat,
+  );
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const first = ensureAttachedReady('target-host', f.repo);
+    await statStarted;
+    t.mock.timers.tick(5000);
+    assert.deepEqual(await first, { status: 'retry', worktreePath: resolvedWorktree });
+    assert.equal(statCalls, 1);
+
+    assert.deepEqual(await ensureAttachedReady('target-host', f.repo), {
+      status: 'retry',
+      worktreePath: resolvedWorktree,
+    });
+    assert.equal(statCalls, 1);
+
+    assert.equal(
+      await runBoundedWorkdirOperation(f.repo, 'healthy-host-probe-after-retry', 5000, async () => 'ok'),
+      'ok',
+    );
+  } finally {
+    finishStalledStat(Object.assign(new Error('stalled stat cleanup'), { code: 'ENOENT' }));
+    await stalledStat.catch(() => {});
+    await Promise.resolve();
+    t.mock.timers.reset();
+    statMock.mock.restore();
+  }
 });

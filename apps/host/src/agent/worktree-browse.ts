@@ -2,7 +2,7 @@ import path from 'node:path';
 import { inspectRemovalPreview, listBranches, listWorktreeSparseProfiles, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
 import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
-import { type gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
+import { type gitExec, type GitExecOpts } from '../../../desktop/src/main/worktree/gitExec.js';
 import {
   estimateDirectoryDiskBytes,
   listWorktreeCleanupCandidates,
@@ -36,8 +36,15 @@ interface BrowseRepositoryScope extends BrowseScope {
   resolveMissingCheckout(path: string): Promise<string | null>;
 }
 
+function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undefined): ReadOnlyGitBudget {
+  const admit = opts?.assertBeforeSpawn;
+  if (!admit) return budget;
+  const inherited = budget.assertBeforeSpawn;
+  return { ...budget, assertBeforeSpawn: inherited ? () => { inherited(); admit(); } : admit };
+}
+
 function boundedGit(budget: ReadOnlyGitBudget): typeof gitExec {
-  return (args, cwd, opts) => readOnlyGitExec(args, cwd, budget, {
+  return (args, cwd, opts) => readOnlyGitExec(args, cwd, withSpawnAdmission(budget, opts), {
     maxBuffer: Math.min(opts?.maxBuffer ?? Infinity, 4 * 1024 * 1024),
     timeoutMs: Math.min(opts?.timeoutMs ?? Infinity, budget.timeoutMs ?? 10_000),
   });
@@ -49,7 +56,7 @@ function boundedStatusGit(budget: ReadOnlyGitBudget, checkoutFor: (dir: string) 
     if (args[0] !== 'status' || !cwd) return exec(args, cwd, opts);
     const checkout = checkoutFor(cwd);
     if (!checkout) throw new Error('Worktree status requires an admitted checkout');
-    const status = await readOnlyWorktreeStatusArgs(checkout, budget);
+    const status = await readOnlyWorktreeStatusArgs(checkout, withSpawnAdmission(budget, opts));
     const flags = args.slice(1).filter(arg => !arg.startsWith('--ignore-submodules'));
     return exec([...status, ...flags], cwd, opts);
   };

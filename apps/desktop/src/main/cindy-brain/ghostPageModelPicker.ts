@@ -1,7 +1,11 @@
 import type { WebContents } from 'electron';
 import {
+  isPluginDecisionModelPickerExtraOptions,
+  isPluginDecisionModelPickerInitial,
   isPluginModelPickerClearOption,
   isPluginModelPickerRect,
+  type PluginDecisionModelPickerPresentation,
+  type PluginDecisionModelPickerResult,
   type PluginModelPickerPresentation,
   type PluginModelPickerResult,
 } from '../../shared/pluginModelPicker.js';
@@ -13,12 +17,16 @@ export function installGhostPageModelPicker(deps: {
   instanceId: string;
   isCurrent(): boolean;
   picker(): GhostModelPicker;
+  issueReply(requestId: string, current: () => boolean): void;
   push(channel: string, payload: unknown): void;
 }): void {
   const { guest, host } = deps;
   guest.ipc.handle(
     'ghost-page:pick-model',
-    async (event, raw: unknown): Promise<PluginModelPickerResult> => {
+    async (
+      event,
+      raw: unknown,
+    ): Promise<PluginModelPickerResult | PluginDecisionModelPickerResult> => {
       const denied = (): PluginModelPickerResult => ({
         ok: false,
         errorCode: 'PERMISSION_DENIED',
@@ -35,8 +43,12 @@ export function installGhostPageModelPicker(deps: {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid model picker options' };
       const options = raw as Record<string, unknown>;
+      const isDecisions = options.kind === 'decisions';
+      const allowedKeys = isDecisions
+        ? ['kind', 'anchor', 'initial', 'allowRemote', 'clearOption', 'extraOptions']
+        : ['anchor', 'initial', 'allowRemote', 'clearOption'];
       if (
-        Object.keys(options).some((key) => !['anchor', 'initial', 'allowRemote', 'clearOption'].includes(key)) ||
+        Object.keys(options).some((key) => !allowedKeys.includes(key)) ||
         !isPluginModelPickerRect(options.anchor)
       )
         return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid model picker anchor' };
@@ -48,6 +60,17 @@ export function installGhostPageModelPicker(deps: {
           label: options.clearOption.label.trim(),
           selected: options.clearOption.selected === true,
         };
+      }
+      if (isDecisions) {
+        if (options.initial !== undefined && !isPluginDecisionModelPickerInitial(options.initial)) {
+          return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid decision model picker initial' };
+        }
+        if (
+          options.extraOptions !== undefined &&
+          !isPluginDecisionModelPickerExtraOptions(options.extraOptions)
+        ) {
+          return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid decision model picker extra options' };
+        }
       }
       const anchor = { ...options.anchor };
       const frame = guest.mainFrame;
@@ -77,7 +100,54 @@ export function installGhostPageModelPicker(deps: {
         contents.once('render-process-gone', cancel);
         contents.on('did-start-navigation', navigation);
       }
+      const makePageAnchor = () => ({
+        guestId: guest.id,
+        rect: anchor,
+        zoomFactor: guest.getZoomFactor() / host.getZoomFactor(),
+      });
+      const present = (presentation: PluginModelPickerPresentation | PluginDecisionModelPickerPresentation) => {
+        if (!current()) return false;
+        deps.issueReply(presentation.requestId, current);
+        deps.push('ghosts:model-picker:request', presentation);
+        presented = true;
+        return true;
+      };
       try {
+        if (isDecisions) {
+          const decorate = (
+            presentation: PluginDecisionModelPickerPresentation,
+          ): PluginDecisionModelPickerPresentation => ({
+            ...presentation,
+            pageAnchor: makePageAnchor(),
+            ...(clearOption ? { clearOption } : {}),
+          });
+          return await deps.picker().requestDecision(
+            deps.instanceId,
+            {
+              ...(options.initial !== undefined ? { initial: options.initial } : {}),
+              allowRemote: options.allowRemote ?? true,
+              ...(options.extraOptions !== undefined ? { extraOptions: options.extraOptions } : {}),
+            },
+            current,
+            controller.signal,
+            {
+              id: host.id,
+              supportsRemoteRoutes: true,
+              supportsDecisionPicker: true,
+              allowClear: Boolean(clearOption),
+              isCurrent: current,
+              send: () => false,
+              sendDecision: (presentation) => current() && present(decorate(presentation)),
+              updateDecision: (presentation) => {
+                if (!current()) return;
+                deps.push('ghosts:model-picker:request', decorate(presentation));
+              },
+              dismiss: (requestId) => {
+                if (!host.isDestroyed()) deps.push('ghosts:model-picker:dismissed', { requestId });
+              },
+            },
+          );
+        }
         return await deps.picker().request(
           deps.instanceId,
           {
@@ -95,16 +165,10 @@ export function installGhostPageModelPicker(deps: {
               if (!current()) return false;
               const presentation: PluginModelPickerPresentation = {
                 ...request,
-                pageAnchor: {
-                  guestId: guest.id,
-                  rect: anchor,
-                  zoomFactor: guest.getZoomFactor() / host.getZoomFactor(),
-                },
+                pageAnchor: makePageAnchor(),
                 ...(clearOption ? { clearOption } : {}),
               };
-              deps.push('ghosts:model-picker:request', presentation);
-              presented = true;
-              return true;
+              return present(presentation);
             },
             dismiss: (requestId) => {
               if (!host.isDestroyed()) deps.push('ghosts:model-picker:dismissed', { requestId });

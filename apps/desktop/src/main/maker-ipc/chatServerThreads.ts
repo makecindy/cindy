@@ -299,7 +299,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       roomId: string,
       messageIds: readonly string[],
       known: readonly M[],
-      options?: { notifyOnFail?: boolean; progressiveFlush?: boolean; cacheOnly?: boolean },
+      options?: { notifyOnFail?: boolean; progressiveFlush?: boolean },
     ): Map<string, M | null> {
       const fresh = new Map(known.map(message => [message.id, message]));
       const result = new Map<string, M | null>();
@@ -309,7 +309,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
         const cacheKey = key(roomId, messageId);
         if (fresh.has(messageId)) result.set(messageId, fresh.get(messageId)!);
         else if (sources.has(cacheKey)) result.set(messageId, sources.get(cacheKey)!);
-        else if (!options?.cacheOnly && !waiting(roomId, cacheKey)) missing.set(messageId, { cacheKey, item: messageId });
+        else if (!waiting(roomId, cacheKey)) missing.set(messageId, { cacheKey, item: messageId });
       }
       fill(roomId, [...missing.values()], async messageId => {
         const value = await io.message(roomId, messageId);

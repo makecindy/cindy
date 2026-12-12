@@ -45,6 +45,7 @@ import type { BotDelegationView } from '../../../shared/botDelegation';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { useBotDelegationRecords } from './botDelegationHistory';
 import { useBotGroupList } from './botGroupStore';
+import { useRemoteGroupAssistantSessionKeys } from './remoteGroupAssistantSessions';
 import {
   isSessionOwnedByExplicitPartner,
   matchesTaskCreators,
@@ -294,8 +295,10 @@ export function classifyBotWorkspaceTasks(
   const archived = shared.archived.map(toDesktopItem);
   const allTasks = [...inbox, ...working, ...snoozed, ...archived,
     ...shared.allTasks.filter((item) => item.bucket === null).map(toDesktopItem)];
-  const sidebarSessionSet = new Set(shared.sidebarTasks.map((item) => item.session));
-  const sidebarTasks = allTasks.filter((item) => sidebarSessionSet.has(item.session));
+  const desktopItemBySession = new Map(allTasks.map((item) => [item.session, item]));
+  const sidebarTasks = shared.sidebarTasks
+    .map((item) => desktopItemBySession.get(item.session))
+    .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
 
   return {
     allTasks,
@@ -444,10 +447,11 @@ export function useBotWorkspaceData(
   }, [hostsKey, refreshRemote]);
 
   const { groups: botGroups } = useBotGroupList();
+  const remoteGroupSessionKeys = useRemoteGroupAssistantSessionKeys();
   const groupOwnedSessionKeys = useMemo(() => {
     const activeGroups = botGroups.filter((group) => !group.archived && !group.dissolvedAt);
     if (activeGroups.length === 0) return null;
-    const byGroup = collectGroupAssistantSessions([...local, ...remote], activeGroups, creators);
+    const byGroup = collectGroupAssistantSessions([...local, ...remote], activeGroups, creators, remoteGroupSessionKeys);
     if (byGroup.size === 0) return null;
     const keys = new Set<string>();
     for (const list of byGroup.values()) {
@@ -456,7 +460,7 @@ export function useBotWorkspaceData(
       }
     }
     return keys;
-  }, [botGroups, local, remote, creators]);
+  }, [botGroups, local, remote, creators, remoteGroupSessionKeys]);
 
   const rawTasks = useMemo(
     () =>
@@ -736,9 +740,10 @@ export function collectGroupAssistantSessions(
 export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[]) {
   const index = useTaskCreatorIndex();
   const { groups } = useBotGroupList();
+  const remoteGroupSessionKeys = useRemoteGroupAssistantSessionKeys();
   return useMemo(
-    () => withGroupAssistantSessions(index, collectGroupAssistantSessions(sessions, groups, index)),
-    [index, sessions, groups],
+    () => withGroupAssistantSessions(index, collectGroupAssistantSessions(sessions, groups, index, remoteGroupSessionKeys)),
+    [index, sessions, groups, remoteGroupSessionKeys],
   );
 }
 
@@ -749,6 +754,7 @@ export function useGroupNestedTasksMap(
   const { sessions: local } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
   const creators = useTaskCreatorIndex();
+  const remoteGroupSessionKeys = useRemoteGroupAssistantSessionKeys();
 
   const allSessions = useMemo(
     () =>
@@ -780,6 +786,7 @@ export function useGroupNestedTasksMap(
       allSessions,
       groups,
       creators,
+      remoteGroupSessionKeys,
     );
     for (const [groupId, matched] of byGroup) {
       if (matched.length === 0) continue;
@@ -802,6 +809,7 @@ export function useGroupNestedTasksMap(
     nowMs,
     allSessions,
     creators,
+    remoteGroupSessionKeys,
     displayRunningSessionIds,
     attentionKinds,
     localActivityMap,
