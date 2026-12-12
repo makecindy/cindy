@@ -88,14 +88,21 @@ export function createSharedTaskJournal(db: Pick<DbClient, 'exec' | 'query'>, no
       await db.exec(`
         INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at)
         SELECT ?, ?, 0, 'local-close', 1, NULL, ?
-        WHERE NOT EXISTS (SELECT 1 FROM shared_task_events WHERE shared_task_id = ? AND session_id <> ?)
-        ON CONFLICT (shared_task_id, kind, revision) DO NOTHING
-      `, [checked.sharedTaskId, checked.sessionId, now(), checked.sharedTaskId, checked.sessionId]);
+        WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?)
+          AND NOT EXISTS (SELECT 1 FROM shared_task_events WHERE shared_task_id = ? AND session_id <> ?)
+        ON CONFLICT (shared_task_id, kind, revision) DO UPDATE SET terminal = 1, recorded_at = excluded.recorded_at
+      `, [checked.sharedTaskId, checked.sessionId, now(), checked.sessionId, checked.sharedTaskId, checked.sessionId]);
     },
     async latest(): Promise<SharedTaskJournalEntry[]> {
       const rows = await db.query<{ shared_task_id: string; session_id: string; terminal: number; snapshot: string | null }>(`
-        SELECT shared_task_id, session_id, terminal, snapshot FROM shared_task_events
-        WHERE id IN (SELECT MAX(id) FROM shared_task_events GROUP BY shared_task_id)
+        SELECT shared_task_id, session_id, terminal, snapshot
+        FROM (
+          SELECT shared_task_id, session_id, terminal, snapshot,
+            ROW_NUMBER() OVER (PARTITION BY shared_task_id ORDER BY terminal DESC, id DESC) AS rn
+          FROM shared_task_events
+          WHERE NOT (kind = 'local-close' AND revision = 0 AND terminal = 0)
+        )
+        WHERE rn = 1
       `);
       return rows.map((row) => {
         const snapshot = row.snapshot === null ? null : parseSharedTaskSnapshot(JSON.parse(row.snapshot));

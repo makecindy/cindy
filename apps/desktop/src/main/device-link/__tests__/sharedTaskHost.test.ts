@@ -1128,4 +1128,26 @@ describe('task host sharedTask lifecycle', () => {
     await expect(host.refresh('sharedTask')).rejects.toThrow('offline');
     expect(canRead()).toBe(true);
   });
+  it('closes an unaccepted local share using journal identity even when restore never admitted it', async () => {
+    await options.journal.recordAuthority(detail(3));
+    api.get.mockRejectedValue(new Error('Conflicting sharedTask revision'));
+    await expect(host.restore()).rejects.toThrow('Conflicting sharedTask revision');
+    expect(host.activeSharedTaskIds()).toEqual([]);
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(options.changed).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('closes an unaccepted local share resolved from server list even without a prior journal entry', async () => {
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('still refuses to close a share hosted on another device', async () => {
+    api.list.mockResolvedValue([{ ...detail(1), hostDeviceId: 'other-desktop' }]);
+    await expect(host.close('sharedTask')).rejects.toThrow('SharedTask is not hosted here');
+    expect(api.close).not.toHaveBeenCalled();
+  });
 });

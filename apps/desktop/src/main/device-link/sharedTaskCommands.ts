@@ -88,6 +88,7 @@ export async function executeSharedTaskSettingsCommand(raw: unknown, store: {
 
 export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedTaskApi, accountId?: string, deps?: {
   hostedIds?(): string[];
+  currentDeviceId?(): string | undefined;
   closeHosted?(sharedTaskId: string): Promise<void>;
 }): Promise<unknown> {
   const input = command(raw);
@@ -95,21 +96,42 @@ export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedT
   if (input.action === 'owned') {
     if (!accountId) return [] satisfies SharedTaskOwnedItem[];
     const hosted = deps?.hostedIds?.() ?? [];
+    const deviceId = deps?.currentDeviceId?.();
     return (await api.list())
       .filter((item) => item.ownerAccountId === accountId)
-      .map((item) => ({ ...item, local: hosted.includes(item.sharedTaskId) })) satisfies SharedTaskOwnedItem[];
+      .map((item) => ({
+        ...item,
+        local: hosted.includes(item.sharedTaskId) || (!!deviceId && item.hostDeviceId === deviceId),
+      })) satisfies SharedTaskOwnedItem[];
   }
   if (input.action === 'close') {
     const result: SharedTaskCloseResult = { closed: [], failed: [] };
-    const targets = input.all === true
-      ? (await api.list()).filter((item) => item.ownerAccountId === accountId).map((item) => item.sharedTaskId)
-      : [id(input.sharedTaskId)];
-    for (const sharedTaskId of targets) {
+    const deviceId = deps?.currentDeviceId?.();
+    const hosted = deps?.hostedIds?.() ?? [];
+    const targets: { sharedTaskId: string; local: boolean }[] = input.all === true
+      ? (await api.list())
+        .filter((item) => item.ownerAccountId === accountId)
+        .map((item) => ({
+          sharedTaskId: item.sharedTaskId,
+          local: hosted.includes(item.sharedTaskId) || (!!deviceId && item.hostDeviceId === deviceId),
+        }))
+      : (() => {
+        const sharedTaskId = id(input.sharedTaskId);
+        return [{ sharedTaskId, local: hosted.includes(sharedTaskId) }];
+      })();
+    for (const target of targets) {
       try {
-        if (deps?.hostedIds?.().includes(sharedTaskId) && deps.closeHosted) await deps.closeHosted(sharedTaskId);
-        else await api.close(sharedTaskId);
-        result.closed.push(sharedTaskId);
-      } catch { result.failed.push({ sharedTaskId }); }
+        let local = target.local;
+        if (!local && input.all !== true && deviceId && deps?.closeHosted) {
+          local = (await api.list()).some((item) =>
+            item.sharedTaskId === target.sharedTaskId
+            && item.ownerAccountId === accountId
+            && item.hostDeviceId === deviceId);
+        }
+        if (local && deps?.closeHosted) await deps.closeHosted(target.sharedTaskId);
+        else await api.close(target.sharedTaskId);
+        result.closed.push(target.sharedTaskId);
+      } catch { result.failed.push({ sharedTaskId: target.sharedTaskId }); }
     }
     return result;
   }

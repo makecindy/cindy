@@ -243,7 +243,7 @@ import { onVoiceInputDictionaryChanged } from '../voice-input/VoiceInputDataStor
 import { resetAll as resetSubscriptionRefs, snapshotSubscriptions } from './subscriptionRefcount';
 import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
-import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest } from './sharedTaskRuntime.js';
+import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, requestSharedTaskAuthoritySync } from './sharedTaskRuntime.js';
 import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
@@ -2280,6 +2280,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         if (client !== primaryFacade || !arbiter?.isOwner()) return;
         const refreshShares = takePendingAgentNetProviderShareDiscovery();
         bindAgentNetSharing(routedClient, connectionOptions);
+        requestSharedTaskAuthoritySync();
         if (refreshShares) void refreshReceivedSharesAfterCurrent('agent-net-ready');
       });
       try { bindAgentNetSharing(routedClient, connectionOptions); }

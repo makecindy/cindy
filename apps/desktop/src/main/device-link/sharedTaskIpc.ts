@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron';
-import { getCurrentUserId } from '../authManager.js';
+import { getCurrentUserId, getDeviceId } from '../authManager.js';
 import { SHARED_TASK_ACCOUNT_CHANNEL, SHARED_TASK_HOST_CHANNEL } from '@cindy/device-link';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -35,6 +35,7 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
     if (raw && typeof raw === 'object' && (raw as { fresh?: unknown }).fresh === true) forgetSharedTaskList();
     return executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, {
       hostedIds: () => { try { return requireSharedTaskHost().activeSharedTaskIds(); } catch { return []; } },
+      currentDeviceId: () => getDeviceId() || undefined,
       closeHosted: (sharedTaskId) => requireSharedTaskHost().close(sharedTaskId),
     });
   });
