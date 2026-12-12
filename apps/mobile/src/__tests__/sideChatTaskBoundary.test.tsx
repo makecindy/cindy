@@ -7,6 +7,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SideChatTaskBoundary } from '../session/SideChatTaskBoundary';
+import { createComposerDraftSource } from '../session/composerDraftSource';
+import { textComposerDocument } from '../session/composerDocument';
 import { useIncomingShareComposer } from '../session/useIncomingShareComposer';
 import { SessionTaskLayout, type SessionTaskChrome } from '../session/SessionTaskLayout';
 import { NewSessionLayout } from '../session/NewSessionLayout';
@@ -888,44 +890,108 @@ describe('side chat task lifecycle', () => {
     });
   });
 
+  function companionComposer() {
+    const draftSource = createComposerDraftSource(textComposerDocument(''));
+    const resource = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+    const disposed = vi.fn();
+    const work = { pending: 0, attached: 0, sending: false };
+    const enqueueUploads = vi.fn(() => { work.pending = 1; });
+    state.source = 'bot';
+    state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
+    let refresh!: () => void;
+    function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
+      const [, update] = React.useReducer(n => n + 1, 0);
+      refresh = update;
+      const deviceId = chrome.resolvedDeviceId;
+      const sessionId = chrome.resolvedSessionId ?? state.route.sessionId;
+      React.useEffect(() => () => disposed(deviceId, sessionId), [deviceId, sessionId]);
+      useIncomingShareComposer({
+        destination: incomingShareDestination(deviceId, sessionId, resource),
+        shareRouteHandoff: chrome.shareRouteHandoff,
+        sessionTarget: {
+          deviceId, sessionId, draftSource, resumeHomeMove: chrome.resumeHomeMove,
+          hasPendingAction: () => work.attached > 0 || work.sending,
+        },
+        ready: true, attachmentCount: work.attached, getPendingUploadCount: () => work.pending,
+        appendText: text => draftSource.setDocument(textComposerDocument(text)),
+        onError: vi.fn(), enqueueUploads,
+      });
+      return null;
+    }
+    const open = (deviceId: string, sessionId?: string) => {
+      state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
+      act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
+    };
+    return { draftSource, resource, disposed, work, enqueueUploads, open, updateComposer: () => refresh() };
+  }
+
+  it.each(['typed', 'quote', 'text', 'url', 'mixed'])('waits for the live %s draft before switching home', kind => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('share-owner');
+    try {
+      const { draftSource, resource, disposed, work, open, updateComposer } = companionComposer();
+      const ack = vi.fn();
+      const shared = kind === 'text' || kind === 'url';
+      if (shared) {
+        const batch = stageIncomingShareBatch([kind === 'url'
+          ? { value: 'https://example.com', contentUri: 'https://example.com', shareType: 'url', contentType: 'website',
+              contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null }
+          : { value: 'shared text', contentUri: null, shareType: 'text', contentType: 'text',
+              contentMimeType: 'text/plain', originalName: null, contentSize: null },
+        ], ack, 'shared-draft')!;
+        expect(selectIncomingShareDestination(batch.id, incomingShareDestination('a', 'old', resource))).toBe(true);
+      }
+      open('a', 'old');
+      if (kind === 'mixed') work.attached = 1;
+      if (kind === 'typed' || kind === 'mixed') draftSource.setDocument(textComposerDocument('typing'));
+      if (kind === 'quote') draftSource.setDocument({ version: 1, nodes: [{ type: 'quote', quote: { text: 'quoted' } }] });
+      if (shared) {
+        expect(currentIncomingShareBatch()).toBeNull();
+        expect(draftSource.getSnapshot().draft).toBe(kind === 'url' ? 'https://example.com' : 'shared text');
+      }
+      state.setParams.mockClear();
+      open('b', shared ? 'new' : undefined);
+      expect(state.resolverCalls).toEqual([]);
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'a', sessionId: 'old' });
+      open('c', 'final');
+      const renders = state.gateCalls.length;
+      act(() => {
+        draftSource.setDocument(textComposerDocument(''));
+        draftSource.setDocument(textComposerDocument('still editing'));
+        vi.advanceTimersToNextFrame();
+      });
+      expect(state.gateCalls).toHaveLength(renders);
+      expect(disposed).not.toHaveBeenCalled();
+      expect(state.setParams).not.toHaveBeenCalled();
+      act(() => {
+        draftSource.setDocument(textComposerDocument(''));
+        vi.advanceTimersToNextFrame();
+      });
+      if (kind === 'mixed') {
+        expect(disposed).not.toHaveBeenCalled();
+        work.attached = 0;
+        act(() => updateComposer());
+      }
+      expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+      expect(ack).toHaveBeenCalledTimes(shared ? 1 : 0);
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['known', 'lookup', 'switch'])('keeps a consumed upload on its composer until safe to move: %s', outcome => {
     setMobileAuthOwner('share-owner');
     try {
-      const resource = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+      const { resource, disposed, work, enqueueUploads, open, updateComposer } = companionComposer();
       const ack = vi.fn();
-      const disposed = vi.fn();
-      let pending = 0;
-      let attached = 0;
-      let sending = false;
-      const enqueueUploads = vi.fn(() => { pending = 1; });
       const batch = stageIncomingShareBatch([
         { value: 'file:///share/file.pdf', contentUri: 'file:///share/file.pdf', shareType: 'file', contentType: 'file',
           contentMimeType: 'application/pdf', originalName: 'file.pdf', contentSize: 5 },
       ], ack, 'in-flight-file', { hasNativeId: true })!;
       expect(selectIncomingShareDestination(batch.id, incomingShareDestination('a', 'old', resource))).toBe(true);
-      state.source = 'bot';
-      state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
-      let updateComposer!: () => void;
-      function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
-        const [, refresh] = React.useReducer(n => n + 1, 0);
-        updateComposer = refresh;
-        const deviceId = chrome.resolvedDeviceId;
-        const sessionId = chrome.resolvedSessionId ?? state.route.sessionId;
-        React.useEffect(() => () => disposed(deviceId, sessionId), [deviceId, sessionId]);
-        useIncomingShareComposer({
-          destination: incomingShareDestination(deviceId, sessionId, resource),
-          shareRouteHandoff: chrome.shareRouteHandoff,
-          sessionTarget: { deviceId, sessionId, resumeHomeMove: chrome.resumeHomeMove, hasUnsentWork: () => attached > 0 || sending },
-          ready: true, attachmentCount: attached, getPendingUploadCount: () => pending,
-          onError: vi.fn(), appendText: vi.fn(), enqueueUploads,
-        });
-        return null;
-      }
-      const open = (deviceId: string, sessionId?: string) => {
-        state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
-        act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
-      };
       open('a', 'old');
       expect(ack).toHaveBeenCalledOnce();
       expect(currentIncomingShareBatch()).toBeNull();
@@ -943,15 +1009,15 @@ describe('side chat task lifecycle', () => {
         open('c', 'other');
         expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'other' });
       } else {
-        pending = 0;
-        attached = 1;
+        work.pending = 0;
+        work.attached = 1;
         open('c', outcome === 'lookup' ? undefined : 'final');
         expect(disposed).not.toHaveBeenCalled();
-        attached = 0;
-        sending = true;
+        work.attached = 0;
+        work.sending = true;
         act(() => updateComposer());
         expect(state.setParams).not.toHaveBeenCalled();
-        sending = false;
+        work.sending = false;
         act(() => updateComposer());
         if (outcome === 'lookup') act(() => state.resolverCalls[0]!.onResolved('final'));
         expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });

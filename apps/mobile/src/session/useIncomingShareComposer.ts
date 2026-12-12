@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useIsFocused } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { MOBILE_MAX_ATTACHMENTS } from './attachments';
+import { composerDocumentHasContent } from './composerDocument';
+import type { ComposerDraftSource } from './composerDraftSource';
 import {
   abandonIncomingShareBatch,
   consumeIncomingShareBatch,
@@ -31,7 +33,13 @@ export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
   shareRouteHandoff?: ReturnType<typeof useIncomingShareRouteHandoff>;
-  sessionTarget?: { deviceId: string; sessionId: string; hasUnsentWork(): boolean; resumeHomeMove?: () => void };
+  sessionTarget?: {
+    deviceId: string;
+    sessionId: string;
+    draftSource: ComposerDraftSource;
+    hasPendingAction(): boolean;
+    resumeHomeMove?: () => void;
+  };
   canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
@@ -57,20 +65,30 @@ export function useIncomingShareComposer(options: {
 
   const targetDeviceId = options.sessionTarget?.deviceId;
   const targetSessionId = options.sessionTarget?.sessionId;
+  const hasUnsentWork = useCallback(() => {
+    const target = latest.current.sessionTarget;
+    return !!target && (latest.current.getPendingUploadCount() > 0
+      || target.hasPendingAction()
+      || composerDocumentHasContent(target.draftSource.getSnapshot().document));
+  }, []);
   useLayoutEffect(() => {
     if (!handoff || !targetDeviceId || !targetSessionId) return;
-    handoff.composer = {
-      deviceId: targetDeviceId,
-      sessionId: targetSessionId,
-      hasUnsentWork: () => latest.current.getPendingUploadCount() > 0 || !!latest.current.sessionTarget?.hasUnsentWork(),
-    };
+    handoff.composer = { deviceId: targetDeviceId, sessionId: targetSessionId, hasUnsentWork };
     return () => { handoff.composer = null; };
-  }, [handoff, targetDeviceId, targetSessionId]);
+  }, [handoff, targetDeviceId, targetSessionId, hasUnsentWork]);
   const resumeHomeMove = options.sessionTarget?.resumeHomeMove;
-  const busy = pendingCount > 0 || !!options.sessionTarget?.hasUnsentWork();
+  const draftSource = options.sessionTarget?.draftSource;
+  const busy = !!resumeHomeMove && hasUnsentWork();
   useLayoutEffect(() => {
-    if (!busy) resumeHomeMove?.();
-  }, [busy, resumeHomeMove]);
+    if (!resumeHomeMove) return;
+    if (!busy) {
+      resumeHomeMove();
+      return;
+    }
+    return draftSource?.subscribe(() => {
+      if (!hasUnsentWork()) resumeHomeMove();
+    });
+  }, [busy, draftSource, hasUnsentWork, resumeHomeMove]);
 
   useEffect(() => {
     const previous = pendingBatch.current;

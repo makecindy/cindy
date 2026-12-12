@@ -3412,8 +3412,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     canonicalRedirect: canonicalShareRedirect,
     shareRouteHandoff,
     sessionTarget: {
-      deviceId, sessionId, resumeHomeMove,
-      hasUnsentWork: () => attachmentsRef.current.length > 0 || sendInFlightRef.current || sending,
+      deviceId, sessionId, resumeHomeMove, draftSource: composerDraftSource,
+      hasPendingAction: () => attachmentsRef.current.length > 0 || sendInFlightRef.current || sending
+        || !!queueEditingRef.current || !!messageEditingRef.current,
     },
     ready: composerDraftHydrated && canUseComposer && companionEntry.ready
       && !queueEditing && !messageEditing && !queueEditingRef.current && !messageEditingRef.current,
