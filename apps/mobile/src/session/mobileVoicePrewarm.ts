@@ -126,10 +126,21 @@ async function buildPrewarm(
 
 function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>): AsrProvider {
   let firstStartConsumed = false;
+  let prewarmSettled = false;
+  let stopped = false;
   let transportDroppedWhileParked = false;
   let connectedWhileParked: number | null = null;
   let consumerCallback: ((event: AsrEvent) => void) | null = null;
+  void startPromise.then(
+    () => {
+      prewarmSettled = true;
+    },
+    () => {
+      prewarmSettled = true;
+    },
+  );
   provider.onEvent((event) => {
+    if (consumerCallback) return;
     if (event.type === 'connected') {
       connectedWhileParked = event.at;
     } else if (event.type === 'disconnected' || event.type === 'error') {
@@ -141,9 +152,14 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
     start(): Promise<void> {
       if (!firstStartConsumed) {
         firstStartConsumed = true;
+        const settledBeforeClaim = prewarmSettled;
         return startPromise.then(
           () => {
-            if (transportDroppedWhileParked) return provider.start();
+            if (stopped) throw new Error('Mobile prewarmed ASR provider stopped.');
+            if (transportDroppedWhileParked) {
+              transportDroppedWhileParked = false;
+              return provider.start();
+            }
             if (connectedWhileParked !== null) {
               const at = connectedWhileParked;
               connectedWhileParked = null;
@@ -152,14 +168,18 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
             return undefined;
           },
           (error: unknown) => {
-            if (isMobileVoiceRateLimited(error)) throw error;
+            if (stopped || isMobileVoiceRateLimited(error) || !settledBeforeClaim) {
+              throw error;
+            }
             return provider.start();
           },
         );
       }
+      stopped = false;
       return provider.start();
     },
     async stop(): Promise<void> {
+      stopped = true;
       await provider.stop();
     },
     appendAudio(chunk, trace): void {

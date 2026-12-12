@@ -165,8 +165,15 @@ class MobileFallbackAsrProvider implements AsrProvider {
       if (this.stopped) throw new Error('Mobile ASR fallback provider stopped.');
       const provider = candidate.create();
       this.pending = provider;
+      let connectedEvent: AsrEvent | null = null;
       provider.onEvent((event) => {
-        if (this.active === provider) this.callbacks.forEach((callback) => callback(event));
+        if (this.active === provider) {
+          this.callbacks.forEach((callback) => callback(event));
+          return;
+        }
+        if (this.pending === provider && event.type === 'connected' && !connectedEvent) {
+          connectedEvent = event;
+        }
       });
       try {
         await provider.start();
@@ -199,6 +206,11 @@ class MobileFallbackAsrProvider implements AsrProvider {
       });
       this.recover = provider.recover ? () => provider.recover!() : undefined;
       this.rotateSession = provider.rotateSession ? () => provider.rotateSession!() : undefined;
+      if (connectedEvent) {
+        const event = connectedEvent;
+        connectedEvent = null;
+        this.callbacks.forEach((callback) => callback(event));
+      }
       return;
     }
     throw lastError instanceof Error ? lastError : new Error('All mobile ASR providers failed to start.');

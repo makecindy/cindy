@@ -492,4 +492,57 @@ describe('mobileRealtimeAudio', () => {
     expect(native.start.mock.calls[2]?.[0]).toMatchObject({ voiceProcessing: true });
     expect(native.start.mock.calls[2]?.[0]).not.toHaveProperty('allowBackground');
   });
+
+  it('restarts native capture once when no first chunk arrives and fails if restart still produces no audio', async () => {
+    vi.useFakeTimers();
+    try {
+      type Packet = { captureId: string; chunkIndex: number; base64Pcm16: string; capturedAt: number; sampleRate: number; durationMs: number };
+      let listener!: (event: Packet) => void;
+      const startedIds: string[] = [];
+      const native = {
+        addListener: vi.fn((name: string, callback: (event: Packet) => void) => {
+          if (name === 'onAudioChunk') listener = callback;
+          return { remove: vi.fn() };
+        }),
+        start: vi.fn(async (options: { captureId: string }) => {
+          startedIds.push(options.captureId);
+          return { backend: 'ios-native' as const, inputPortTypes: ['BluetoothHFP'], inputSampleRate: 24000, inputChannels: 1 };
+        }),
+        stop: vi.fn(async () => undefined),
+      };
+      vi.mocked(requireNativeModule).mockReturnValue(native);
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      const onChunk = vi.fn();
+      const onError = vi.fn();
+
+      const stopFirst = await startMobileRealtimeAudio({ onChunk, onError });
+      expect(startedIds).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(native.stop).toHaveBeenCalledTimes(1);
+      expect(native.start).toHaveBeenCalledTimes(2);
+      expect(onError).not.toHaveBeenCalled();
+
+      listener({
+        captureId: startedIds[1]!,
+        chunkIndex: 0,
+        base64Pcm16: '6APoAw==',
+        capturedAt: 100,
+        sampleRate: 16000,
+        durationMs: 20,
+      });
+      expect(onChunk).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(onError).not.toHaveBeenCalled();
+      await stopFirst();
+
+      const stopSecond = await startMobileRealtimeAudio({ onChunk, onError });
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(onError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(onError).toHaveBeenCalledTimes(1);
+      await stopSecond();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

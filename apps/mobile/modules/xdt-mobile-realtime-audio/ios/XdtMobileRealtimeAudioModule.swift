@@ -46,6 +46,11 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var engineConfigObserver: NSObjectProtocol?
   private var interruptionTimeoutWorkItem: DispatchWorkItem?
   private let voiceInterruptionMaxSeconds: TimeInterval = 15
+  private var configRecoveryAttempts = 0
+  private let maxConfigRecoveryAttempts = 2
+  private var firstChunkRecoveryAttempted = false
+  private let firstChunkWatchdogSeconds: TimeInterval = 2.5
+  private var firstChunkWatchdogWorkItem: DispatchWorkItem?
   private var deactivateWorkItem: DispatchWorkItem?
   private let sessionKeepAliveSeconds: TimeInterval = 10
   private let sessionStateQueue = DispatchQueue(label: "com.xdtmaker.realtime-audio.session-state")
@@ -250,12 +255,15 @@ public class XdtMobileRealtimeAudioModule: Module {
     if isCapturing {
       return
     }
+    cancelFirstChunkWatchdogLocked()
     interruptedVoiceCall = false
     interruptionReason = nil
     awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
+    configRecoveryAttempts = 0
+    firstChunkRecoveryAttempted = false
 
     if let sampleRate = numericOption(options, key: "sampleRate"), sampleRate > 0 {
       targetSampleRate = sampleRate
@@ -305,6 +313,9 @@ public class XdtMobileRealtimeAudioModule: Module {
       allowBackgroundCapture = allowBackground
       installEngineConfigurationObserver()
       startDrainTimerLocked()
+      if !voiceProcessing {
+        scheduleFirstChunkWatchdogLocked()
+      }
     } catch {
       removeAudioSessionObservers()
       capture.stop()
@@ -404,6 +415,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       chunk["chunkIndex"] = effectiveIndex
       if effectiveIndex > highestChunkIndex {
         highestChunkIndex = effectiveIndex
+        cancelFirstChunkWatchdogLocked()
       }
       chunk["captureId"] = captureId
       recentChunks.append(chunk)
@@ -429,6 +441,7 @@ public class XdtMobileRealtimeAudioModule: Module {
 
   private func stopCaptureLocked(deactivateImmediately: Bool) {
     cancelInterruptionTimeoutLocked()
+    cancelFirstChunkWatchdogLocked()
     if deactivateImmediately { removeAudioSessionObservers() }
     drainTimer?.cancel()
     drainTimer = nil
@@ -441,6 +454,8 @@ public class XdtMobileRealtimeAudioModule: Module {
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
+    configRecoveryAttempts = 0
+    firstChunkRecoveryAttempted = false
     allowBackgroundCapture = false
     if deactivateImmediately || ownedVoiceProcessing {
       cancelScheduledDeactivateLocked()
@@ -602,26 +617,113 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
+  private func cancelFirstChunkWatchdogLocked() {
+    firstChunkWatchdogWorkItem?.cancel()
+    firstChunkWatchdogWorkItem = nil
+  }
+
+  private func scheduleFirstChunkWatchdogLocked() {
+    cancelFirstChunkWatchdogLocked()
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.firstChunkWatchdogWorkItem = nil
+      guard self.isCapturing, !self.ownedVoiceProcessing, self.highestChunkIndex < 0 else { return }
+      if !self.firstChunkRecoveryAttempted {
+        self.firstChunkRecoveryAttempted = true
+        self.recoverDictationCaptureLocked(
+          reason: "Microphone capture produced no audio frames.",
+          forceReactivate: true,
+          countAgainstConfigLimit: false
+        )
+        return
+      }
+      self.emitError("Microphone capture produced no audio frames.")
+      self.stopCaptureLocked(deactivateImmediately: true)
+    }
+    firstChunkWatchdogWorkItem = workItem
+    sessionStateQueue.asyncAfter(deadline: .now() + firstChunkWatchdogSeconds, execute: workItem)
+  }
+
+  private func recoverDictationCaptureLocked(
+    reason: String,
+    forceReactivate: Bool,
+    countAgainstConfigLimit: Bool
+  ) {
+    guard isCapturing, !ownedVoiceProcessing else { return }
+    if countAgainstConfigLimit {
+      guard configRecoveryAttempts < maxConfigRecoveryAttempts else {
+        emitError(reason)
+        stopCaptureLocked(deactivateImmediately: true)
+        return
+      }
+      configRecoveryAttempts += 1
+    }
+    cancelFirstChunkWatchdogLocked()
+    drainTimer?.cancel()
+    drainTimer = nil
+    capture.stop()
+    collectChunksLocked(emit: true)
+    chunkIndexBase = highestChunkIndex + 1
+    let session = AVAudioSession.sharedInstance()
+    do {
+      if forceReactivate {
+        try activateAudioSessionLocked(session, voiceProcessing: false, forceReactivate: true)
+      }
+      _ = try capture.start(
+        withSampleRate: targetSampleRate,
+        voiceProcessing: false,
+        playbackSampleRate: voicePlaybackSampleRate,
+        allowCarRouteFallback: isCarAudioRoute(session)
+      )
+      engineStartedAt = Date().timeIntervalSince1970 * 1000
+      installEngineConfigurationObserver()
+      startDrainTimerLocked()
+      if highestChunkIndex < 0 {
+        scheduleFirstChunkWatchdogLocked()
+      }
+    } catch {
+      emitError(reason)
+      stopCaptureLocked(deactivateImmediately: true)
+    }
+  }
+
   private func handleEngineConfigurationChange() {
     sessionStateQueue.async { [weak self] in
-      guard let self, self.isCapturing, self.ownedVoiceProcessing else { return }
-      guard !self.capture.engine.isRunning else { return }
-      self.emitError("Realtime audio route configuration changed.")
-      self.stopCaptureLocked(deactivateImmediately: true)
+      guard let self, self.isCapturing else { return }
+      if self.ownedVoiceProcessing {
+        guard !self.capture.engine.isRunning else { return }
+        self.emitError("Realtime audio route configuration changed.")
+        self.stopCaptureLocked(deactivateImmediately: true)
+        return
+      }
+      self.recoverDictationCaptureLocked(
+        reason: "Realtime audio route configuration changed.",
+        forceReactivate: false,
+        countAgainstConfigLimit: true
+      )
     }
   }
 
   private func handleAudioRouteChange(_ notification: Notification) {
     let rawReason = unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])
-    guard rawReason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else {
+    if rawReason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+      sessionStateQueue.async { [weak self] in
+        guard let self else { return }
+        if self.isCapturing || self.interruptedVoiceCall {
+          self.emitError("Realtime voice input microphone route became unavailable.")
+        }
+        self.stopCaptureLocked(deactivateImmediately: true)
+      }
       return
     }
     sessionStateQueue.async { [weak self] in
-      guard let self else { return }
-      if self.isCapturing || self.interruptedVoiceCall {
-        self.emitError("Realtime voice input microphone route became unavailable.")
-      }
-      self.stopCaptureLocked(deactivateImmediately: true)
+      guard let self, self.isCapturing, !self.ownedVoiceProcessing else { return }
+      guard !self.capture.engine.isRunning else { return }
+      self.recoverDictationCaptureLocked(
+        reason: "Realtime audio route configuration changed.",
+        forceReactivate: false,
+        countAgainstConfigLimit: true
+      )
     }
   }
 }

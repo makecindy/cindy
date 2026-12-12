@@ -114,6 +114,9 @@ describe('mobile native boundary contracts', () => {
     expect(swift).toContain('.allowBluetooth');
     expect(swift).toContain('sessionMatchesCaptureConfiguration(session)');
     expect(swift).toContain('try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)');
+    expect(swift).toContain('recoverDictationCaptureLocked');
+    expect(swift).toContain('scheduleFirstChunkWatchdogLocked');
+    expect(swift).toContain('cancelFirstChunkWatchdogLocked');
   });
 
   it('keeps iOS and Android full-duplex voice call AEC, playback, and capability probe wired', () => {
