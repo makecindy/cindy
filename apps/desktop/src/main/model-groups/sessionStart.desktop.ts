@@ -9,11 +9,11 @@ import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
+import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccountOn } from '../plugin-engine-accounts/runtime.js';
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
-import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
-import { localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
+import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccountOn, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
+import { localAccountSourceName, localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
 import { bindModelGroupSession } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
@@ -31,9 +31,9 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
   resolve: (request) => resolver.resolve(request),
-  commit: (decisionId) => {
+  commit: (decisionId, adopted) => {
     try {
-      resolver.commit(decisionId);
+      resolver.commit(decisionId, adopted);
     } catch (error) {
       log.warn('model group start commit failed', { error: String(error) });
     }
@@ -51,6 +51,10 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
     }
   },
+  readBoundAccount: (sessionId, providerId) => pluginEngineKeyFromProviderId(providerId)
+    ? readSessionBoundPluginEngineAccountOn(sessionId, providerId)
+    : readSessionBoundSubscriptionAccountOn(sessionId, providerId),
+  sourceNameFor: (candidate) => localAccountSourceName(candidate),
   writeNote: (sessionId, note, { clientId, anchorClientId }) => {
     void (async () => {
       const userAt = await userMessageAt(sessionId, anchorClientId).catch(() => null);

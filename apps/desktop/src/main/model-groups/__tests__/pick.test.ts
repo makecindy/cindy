@@ -446,6 +446,39 @@ describe('createModelGroupResolver', () => {
     expect(history[1].outcome).toBe('missing');
   });
 
+  it('records the account the task ended up on when it differs from the one the route picked', async () => {
+    const history: ModelGroupResolveResult[] = [];
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [view('a', 'ChatGPT Pro'), view('b', 'ChatGPT Plus', true)],
+      agents: () => ['codex'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+      recordDecision: (_selection, result) => { history.push(result); },
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: 'r1' } });
+    expect(resolved.outcome).toBe('routed');
+    if (resolved.outcome !== 'routed') return;
+    const adopted = { ...resolved, route: { ...resolved.route, accountId: 'first' }, sourceName: 'ChatGPT Pro · first@example.com' };
+    expect(resolver.commit(resolved.decisionId!, adopted)).toBe(true);
+    expect(history[0]).toMatchObject({
+      route: { accountId: 'first' },
+      sourceName: 'ChatGPT Pro · first@example.com',
+    });
+  });
+
+  it.each([
+    ['rotate', 'a'],
+    ['drain', 'b'],
+  ] as const)('%s advances from the adopted account, not the one the route picked', async (strategy, next) => {
+    const resolver = make({ routes: [route(strategy)] });
+    const first = await resolver.resolve({ selection: { type: 'route', id: 'r1' } });
+    expect(first).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
+    if (first.outcome !== 'routed') return;
+    expect(resolver.commit(first.decisionId!, { ...first, route: { ...first.route, providerId: 'b' } })).toBe(true);
+    expect(await resolver.resolve({ selection: { type: 'route', id: 'r1' } })).toMatchObject({
+      outcome: 'routed', route: { providerId: next },
+    });
+  });
+
   it.each([
     ['Claude Fable', 'claude-fable-5', '我的主力', 'b'],
     ['Fable 5', 'claude-fable-5', 'Fable', 'b'],

@@ -20,6 +20,8 @@ function ports(result: ModelGroupResolveResult) {
     resolve: async (request) => { calls.resolve.push(request); return result; },
     commit: calls.commit,
     bind: calls.bind,
+    readBoundAccount: () => undefined,
+    sourceNameFor: () => undefined,
     writeNote: calls.writeNote,
     t: (key, values) => (values ? `${key}:${JSON.stringify(values)}` : key),
     locale: () => 'en',
@@ -53,7 +55,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(calls.bind).toHaveBeenCalledWith('task-1', { type: 'route', id: 'daily' }, 'codex\u0000openai-work\u0000gpt-astra\u0000desk-2');
     expect(calls.commit).not.toHaveBeenCalled();
     start.dispatched('task-1', 'msg-1');
-    expect(calls.commit).toHaveBeenCalledWith('d1');
+    expect(calls.commit).toHaveBeenCalledWith('d1', undefined);
     expect(calls.bind).toHaveBeenCalledOnce();
     const [, note, options] = calls.writeNote.mock.calls[0]!;
     expect(note).toMatchObject({ pluginName: 'Daily mode', outcome: 'routed', source: 'model-group' });
@@ -133,6 +135,178 @@ describe('a mode picks the first source of a new task and is settled when its fi
     start.dispatched('s-flat', 'user-1');
     expect(innerChoice).not.toHaveBeenCalled();
     expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).toBe('GPT-6.2 · OpenAI · second@example.com · Codex');
+  });
+
+  it('keeps the account the task is already bound to when the route picks another one', async () => {
+    const pinned: Array<{ sessionId: string; route: { providerId: string; accountId?: string } }> = [];
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-late',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      pinLocalSource: (sessionId, route) => { pinned.push({ sessionId, route }); },
+      readBoundAccount: () => 'first',
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-late', prepared!.token);
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:first');
+    expect(pinned).toEqual([{ sessionId: 's-late', route: { providerId: 'acp-plugin:dsh:dsh', accountId: 'first' } }]);
+  });
+
+  it('names the account the task is already bound to, not the one the route picked', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-adopted',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: { usedPercent: 10, resetAtMs: 5_000, windowMs: 1_000 },
+      trace: [{ state: 'picked', why: 'expiring', quota: { usedPercent: 10, resetAtMs: 5_000, windowMs: 1_000 }, limitedUntilMs: 5_000 } as never],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: ({ accountId }) => `OpenAI · ${accountId}@example.com`,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-adopted', prepared!.token);
+    start.dispatched('s-adopted', 'user-1');
+    const note = base.calls.writeNote.mock.calls[0]?.[1];
+    expect(note?.modelName).toBe('DSH · OpenAI · first@example.com');
+    expect(note?.modelName).not.toContain('second@example.com');
+    expect(note?.reason).not.toMatch(/10%|% left|remaining/i);
+    expect(base.calls.commit).toHaveBeenCalledWith('dec-adopted', expect.objectContaining({
+      route: expect.objectContaining({ accountId: 'first' }),
+      sourceName: 'OpenAI · first@example.com',
+      quota: null,
+      trace: [expect.objectContaining({ state: 'picked', quota: null, limitedUntilMs: null })],
+    }));
+  });
+
+  it('drops the picked account label when the bound account has no name of its own', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-unnamed',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: () => undefined,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-unnamed', prepared!.token);
+    start.dispatched('s-unnamed', 'user-1');
+    expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).not.toContain('second@example.com');
+    expect(base.calls.commit).toHaveBeenCalledWith('dec-unnamed', expect.objectContaining({
+      route: expect.objectContaining({ accountId: 'first' }),
+      sourceName: '',
+    }));
+  });
+
+  it('binds the bound account even when naming it fails', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-name-fail',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: () => { throw new Error('engine list unavailable'); },
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    expect(() => start.attach('s-name-fail', prepared!.token)).not.toThrow();
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:first');
+  });
+
+  it('keeps the route account when the attach starts a fresh execution', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-fresh',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: ({ accountId }) => `OpenAI · ${accountId}@example.com`,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-fresh', prepared!.token, { freshExecution: true });
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:second');
+    start.dispatched('s-fresh', 'user-1');
+    expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).toBe('DSH · OpenAI · second@example.com');
+    expect(base.calls.commit).toHaveBeenCalledWith('dec-fresh', undefined);
+  });
+
+  it('leaves a route without an account to the engine pool even when the task is already bound', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-pool',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-pool', prepared!.token);
+    expect(base.calls.bind.mock.calls[0]?.[2]).not.toContain('acct:');
+  });
+
+  it('keeps the route account when reading the bound account fails', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-read-fail',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => { throw new Error('binding file unreadable'); },
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-read-fail', prepared!.token);
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:second');
   });
 
   it('formats switch-offer labels with the remote computer or share location name', () => {

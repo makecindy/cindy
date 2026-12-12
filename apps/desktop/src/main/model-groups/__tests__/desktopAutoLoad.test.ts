@@ -13,7 +13,7 @@ import type { LocalPluginEngineAccountSource } from '../../plugin-engine-account
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
-import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import { desktopModelGroupRuntime, localAccountSourceName, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
 import type { ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
@@ -1428,7 +1428,8 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
         quota: usedPercent === null ? null : { usedPercent },
       });
       const start = createModelGroupSessionStart({ resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(), t: key => key,
-        locale: () => 'en', locationName: id => id, now: () => now, createToken: () => 'qa' });
+        locale: () => 'en', locationName: id => id, now: () => now, createToken: () => 'qa',
+        readBoundAccount: () => undefined, sourceNameFor: () => undefined });
       const prepared = await start.prepare(selection.id, { keptModelName: 'fallback', throwOnResolveError: true });
       expect(prepared?.route).toMatchObject(expected);
       start.attach('qa-task', prepared!.token);
@@ -1508,4 +1509,21 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     await reader.settled();
     await select(gemini, true, null);
   } finally { reader.setOpen(false); }
+});
+
+it('names the engine or provider when the bound account left the local pool', async () => {
+  const engine: PluginEngineView = {
+    key: 'dsh:dsh', providerId: 'acp-plugin:dsh:dsh', ghostId: 'dsh', harnessId: 'dsh', name: 'DSH',
+    availability: { state: 'available' }, models: [{ id: 'dsh-v1', displayName: 'DSH' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  host.engines = [engine];
+  host.extraLocalProviders = [{
+    id: 'openai-named', name: 'OpenAI Named', source: 'user', connected: true, agents: ['codex'],
+    routing: { codex: { enabled: true } }, models: { codex: [{ id: 'gpt-6', name: 'GPT-6' }] },
+  } as unknown as ProviderView];
+  await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+
+  expect(localAccountSourceName({ agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', model: 'dsh-v1', accountId: 'acct-gone' })).toBe('DSH');
+  expect(localAccountSourceName({ agentKind: 'codex', providerId: 'openai-named', model: 'gpt-6', accountId: 'acct-gone' })).toBe('OpenAI Named');
 });

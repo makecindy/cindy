@@ -531,8 +531,18 @@ export async function bindSessionPluginEngineAccount(
 
 export function readSessionBoundPluginEngineAccount(sessionId: string, providerId: string): string | undefined {
   const ref = resolvePluginEngineProvider(providerId);
+  return ref ? readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId : undefined;
+}
+
+export function readSessionBoundPluginEngineAccountOn(sessionId: string, providerId: string): string | undefined {
+  const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return undefined;
-  return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
+  const binding = readPluginEngineBinding(ref.engineKey, `task:${sessionId}`);
+  if (!binding) return undefined;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const belongs = (binding.via ?? pluginEngineProviderId(ref.engineKey)) === providerId
+    || pluginEngineProviderId(ref.engineKey, accountSuffix(pool, binding.accountId)) === providerId;
+  return belongs ? binding.accountId : undefined;
 }
 
 function dirOf(ref: { ghostId: string; harnessId: string }, accountId: string): string | undefined {

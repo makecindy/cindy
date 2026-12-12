@@ -365,7 +365,7 @@ export function createDefaultRouteFollower(deps: {
     }
     await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, applied));
     if (e.modelGroupStart) {
-      getModelGroupStartBridge()?.attach(sessionId, e.modelGroupStart);
+      getModelGroupStartBridge()?.attach(sessionId, e.modelGroupStart, { freshExecution: true });
     }
     log.info(
       `default route followed session=...${sessionId.slice(-8)} ` +

@@ -83,6 +83,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  bindSessionPluginEngineAccount,
   canSwitchHostedPluginEngineAccount,
   checkBoundPluginAccountForNetworkRecovery,
   refreshPluginEngineAccountForSend,
@@ -94,6 +95,8 @@ const {
   readPluginEnginePoolView,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
+  readSessionBoundPluginEngineAccount,
+  readSessionBoundPluginEngineAccountOn,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
@@ -104,7 +107,8 @@ const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
-const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { bindModelGroupSession, readModelGroupRoutedAccount, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { createModelGroupSessionStart } = await import('../../model-groups/sessionStart.js');
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
 const { getSubscriptionCapacityStore, pluginCapacityAccountKey, observePluginEngineCapacityQuota } = await import('../../usage/subscriptionCapacityQuota.js');
@@ -909,6 +913,65 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'native:native-a')?.accountId).toBe(A);
     expect(handle.id).toBe('native-b');
     expect(unbindModelGroupSession(sid)).toBe(true);
+  });
+
+  it('keeps the account the engine bound when the model group attaches late and picks another one', async () => {
+    const sid = 'late-task';
+    const model = 'dsh-v1';
+    const start = vi.fn(async (_options: StartSessionOptions) => ({
+      id: 'native-late', events: async function* () {}, close: async () => {},
+    } as unknown as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+    await agent.startSession(options);
+    expect(readPluginEngineBinding(ENGINE, 'task:late-task')?.accountId).toBe(A);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-late')?.accountId).toBe(A);
+
+    const notes: string[] = [];
+    const group = createModelGroupSessionStart({
+      resolve: async () => ({
+        outcome: 'routed', decisionId: 'd-late', groupName: 'DSH', modelName: 'DSH', sourceName: `DSH · ${B}`,
+        route: { agentKind: 'acp', providerId: PROVIDER, model, accountId: B },
+        why: 'order', quota: null, trace: [],
+      }),
+      commit: () => {},
+      bind: (sessionId, selection, pickedKey) => { bindModelGroupSession(sessionId, selection, pickedKey, Date.now()); },
+      pinLocalSource: (sessionId, route) => {
+        if (route.accountId) void bindSessionPluginEngineAccount(sessionId, route.providerId, route.accountId).catch(() => undefined);
+      },
+      readBoundAccount: (sessionId, providerId) => readSessionBoundPluginEngineAccountOn(sessionId, providerId),
+      sourceNameFor: ({ accountId }) => `DSH · ${accountId}`,
+      writeNote: (_sessionId, note) => { notes.push(note.modelName); },
+      t: (key) => key,
+      locale: () => 'en',
+      locationName: () => 'Studio',
+      now: () => Date.now(),
+      createToken: () => 'tok-late',
+    });
+    const prepared = await group.prepare('dsh-route', { keptModelName: model });
+    group.attach(sid, prepared!.token);
+    expect(await readModelGroupRoutedAccount(sid, PROVIDER)).toBe(A);
+    expect(readPluginEngineBinding(ENGINE, 'task:late-task')?.accountId).toBe(A);
+    group.dispatched(sid, 'user-1');
+    expect(notes[0]).toContain(A);
+    expect(notes[0]).not.toContain(B);
+    await expect(agent.startSession({ ...options, resumeSessionId: 'native-late' })).resolves.toBeTruthy();
+  });
+
+  it('limits an inherited task account to its provider while explicit readers still see it', async () => {
+    const S = `${PROVIDER}~ab12cd34`;
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, providers: { ab12cd34: { strategy: 'order' } }, placement: { [B]: 'ab12cd34' },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:split-task'], B, S);
+    expect(readSessionBoundPluginEngineAccountOn('split-task', S)).toBe(B);
+    expect(readSessionBoundPluginEngineAccountOn('split-task', PROVIDER)).toBeUndefined();
+    expect(readSessionBoundPluginEngineAccount('split-task', PROVIDER)).toBe(B);
+
+    await writePluginEngineBindings(ENGINE, ['task:base-task'], A, PROVIDER);
+    expect(readSessionBoundPluginEngineAccountOn('base-task', PROVIDER)).toBe(A);
+    expect(readSessionBoundPluginEngineAccountOn('base-task', S)).toBeUndefined();
+    expect(readSessionBoundPluginEngineAccount('base-task', S)).toBe(A);
   });
 
   it('re-reads an idle task account before sending once its last answer is old, and moves the task when it signed out', async () => {
