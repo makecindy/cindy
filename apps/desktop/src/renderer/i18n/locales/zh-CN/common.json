@@ -1587,6 +1587,8 @@
     "TIMEOUT": "连接超时，请检查网络与基础 URL",
     "CERT_ERROR": "证书验证失败，请检查基础 URL 的主机名是否与证书匹配，以及证书链和企业 CA 信任配置",
     "UNKNOWN": "未知错误，请查看日志了解详情",
+    "UNKNOWN_WITH_DIAGNOSTICS": "未知错误（{{meta}}），请查看日志了解详情",
+    "openLogs": "打开日志",
     "upstreamToast": "供应商「{{provider}}」请求失败：{{message}}"
   },
   "appError": {

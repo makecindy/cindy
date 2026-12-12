@@ -774,6 +774,7 @@ function bridgeUpstreamErrorObserver(
         providerId,
         providerName,
         ...(sessionId ? { sessionId } : {}),
+        upstreamBase: route.routing.upstream,
         status,
         bodyText: body,
       });

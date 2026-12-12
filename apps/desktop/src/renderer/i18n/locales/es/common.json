@@ -1619,6 +1619,8 @@
     "TIMEOUT": "Se agotó el tiempo de conexión. Comprueba tu red y la URL base",
     "CERT_ERROR": "No se pudo verificar el certificado. Comprueba que el nombre de host de la URL base coincida con el certificado, así como la cadena de certificados y la configuración de confianza de la CA de tu organización.",
     "UNKNOWN": "Error desconocido. Consulta los registros para obtener más detalles.",
+    "UNKNOWN_WITH_DIAGNOSTICS": "Error desconocido ({{meta}}). Consulta los registros para obtener más detalles.",
+    "openLogs": "Abrir registros",
     "upstreamToast": "Error en la solicitud del proveedor “{{provider}}”: {{message}}"
   },
   "appError": {

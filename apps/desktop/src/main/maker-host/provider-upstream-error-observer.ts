@@ -1,6 +1,7 @@
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 
 import type { ResponseObserver, ResponseObserverCtx, ResponseObserverSink } from '@cindy/anthropic-compat-proxy';
+import type { Logger } from '@cindy/maker-core';
 import type { AgentKind } from '@cindy/model-providers';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
@@ -12,6 +13,51 @@ import {
 } from '../../shared/providerErrors.js';
 import type { OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
 import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../provider-group/cooling.js';
+import { createMakerLogger } from './logger-adapter.js';
+
+type UpstreamErrorLogger = Pick<Logger, 'warn'>;
+
+const defaultLog = createMakerLogger('provider-upstream-error');
+const UPSTREAM_ERROR_DETAIL_MAX_CHARS = 512;
+
+function sanitizeUpstreamErrorDetail(detail: string | undefined): string | undefined {
+  if (!detail) return undefined;
+  return redactSensitiveText(detail)
+    .replace(/(authorization|x-api-key|x-goog-api-key)(["'\s:=]+)(?:(?:bearer|basic|token|apikey)\s+)?[^\s"',}]+/gi, '$1$2<redacted>')
+    .slice(0, UPSTREAM_ERROR_DETAIL_MAX_CHARS);
+}
+
+function upstreamOriginForLog(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    return new URL(baseUrl).origin;
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
+function logProviderUpstreamError(
+  logger: UpstreamErrorLogger,
+  event: ProviderUpstreamErrorEvent,
+  upstreamBase?: string,
+): void {
+  try {
+    const upstream = upstreamOriginForLog(upstreamBase);
+    logger.warn('provider upstream request failed', {
+      agent: event.agent,
+      providerId: event.providerId,
+      ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+      ...(upstream ? { upstream } : {}),
+      status: event.status,
+      code: event.code,
+      retryable: event.retryable,
+      ...(event.errorType ? { errorType: event.errorType } : {}),
+      ...(event.reqId !== undefined ? { reqId: event.reqId } : {}),
+      ...(event.detail ? { detail: event.detail } : {}),
+    });
+  } catch {
+  }
+}
 
 export interface ProviderUpstreamErrorEvent {
   agent: AgentKind;
@@ -101,9 +147,11 @@ export function reportProviderUpstreamError(params: {
   providerId: string;
   providerName?: string;
   sessionId?: string;
+  upstreamBase?: string;
   status: number;
   bodyText: string;
   now?: () => number;
+  logger?: UpstreamErrorLogger;
 }): void {
   const now = params.now ?? Date.now;
   const cls = classifyProviderError({ status: params.status, bodyText: params.bodyText });
@@ -111,7 +159,7 @@ export function reportProviderUpstreamError(params: {
   const bucket = isRetryableUpstream5xx({ retryable: cls.retryable, status: params.status }) ? '5xx' : 'non5xx';
   const key = `${params.agent}:${sessionId ?? ''}:${params.providerId}:${cls.code}:${bucket}`;
   if (!tryAcquireThrottleSlot(bridgeLastEmit, key, now())) return;
-  _broadcast({
+  const event: ProviderUpstreamErrorEvent = {
     agent: params.agent,
     providerId: params.providerId,
     providerName: params.providerName ?? params.providerId,
@@ -119,9 +167,11 @@ export function reportProviderUpstreamError(params: {
     code: cls.code,
     retryable: cls.retryable,
     status: params.status,
-    detail: cls.detail,
+    detail: sanitizeUpstreamErrorDetail(cls.detail),
     errorType: extractErrorTypeFromBody(params.bodyText),
-  });
+  };
+  logProviderUpstreamError(params.logger ?? defaultLog, event, params.upstreamBase);
+  _broadcast(event);
 }
 
 export function decodeUpstreamErrorBody(buf: Buffer, encoding: string | undefined): string {
@@ -182,6 +232,7 @@ export interface ProviderUpstreamErrorObserverOptions {
   resolveUserProviderId: (requestHeaders: Readonly<Record<string, string>>) => string | null;
   resolveUserProviderName?: (providerId: string) => string | null;
   now?: () => number;
+  logger?: UpstreamErrorLogger;
 }
 
 export function createProviderUpstreamErrorObserver(
@@ -239,7 +290,7 @@ export function createProviderUpstreamErrorObserver(
         const bucket = isRetryableUpstream5xx({ retryable: cls.retryable, status: ctx.status }) ? '5xx' : 'non5xx';
         const key = `${sessionId ?? ''}:${providerId}:${cls.code}:${bucket}`;
         if (!tryAcquireThrottleSlot(lastEmit, key, now())) return;
-        _broadcast({
+        const event: ProviderUpstreamErrorEvent = {
           agent: opts.agent,
           providerId,
           providerName: opts.resolveUserProviderName?.(providerId) ?? providerId,
@@ -247,10 +298,12 @@ export function createProviderUpstreamErrorObserver(
           code: cls.code,
           retryable: cls.retryable,
           status: ctx.status,
-          detail: !observeHealth && cls.detail ? redactSensitiveText(cls.detail) : undefined,
+          detail: !observeHealth ? sanitizeUpstreamErrorDetail(cls.detail) : undefined,
           errorType: extractErrorTypeFromBody(bodyText),
           reqId: ctx.reqId,
-        });
+        };
+        logProviderUpstreamError(opts.logger ?? defaultLog, event, ctx.upstreamBase);
+        _broadcast(event);
       },
       onError: () => {},
     };

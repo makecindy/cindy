@@ -1600,6 +1600,8 @@
     "TIMEOUT": "Zeitüberschreitung der Verbindung. Prüfe dein Netzwerk und die Basis-URL",
     "CERT_ERROR": "Die Zertifikatsprüfung ist fehlgeschlagen. Prüfe, ob der Hostname der Basis-URL zum Zertifikat passt, sowie die Zertifikatskette und die CA-Vertrauenseinstellungen deiner Organisation.",
     "UNKNOWN": "Unbekannter Fehler. Weitere Informationen findest du in den Protokollen",
+    "UNKNOWN_WITH_DIAGNOSTICS": "Unbekannter Fehler ({{meta}}). Weitere Informationen findest du in den Protokollen",
+    "openLogs": "Protokolle öffnen",
     "upstreamToast": "Anfrage an Anbieter „{{provider}}“ fehlgeschlagen: {{message}}"
   },
   "appError": {
