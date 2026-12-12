@@ -26,8 +26,8 @@ import {
 import { reconcileStrandedOrcaLeads } from '../orcaStrandedLeadReconcile';
 import { initializeTaskTagPresets } from '../taskTagPresets';
 import { tx as runDbTransaction } from '../worker/opHandlers/tx';
+import { canRunMigrationReplay, loadSqliteVec } from './sqliteVecTestUtils';
 
-const canRunMigrationReplay = process.platform === 'win32' || process.platform === 'darwin';
 const describeMigrationReplay = canRunMigrationReplay ? describe : describe.skip;
 
 afterEach(async () => { await setImmediate(); });
@@ -38,23 +38,6 @@ function desktopRoot(): string {
 
 function drizzleDir(): string {
   return path.join(desktopRoot(), 'drizzle');
-}
-
-function sqliteVecFilename(): string {
-  if (process.platform === 'win32') return 'vec0.dll';
-  if (process.platform === 'darwin') return 'vec0.dylib';
-  throw new Error(`migration replay tests only support bundled sqlite-vec on macOS/Windows`);
-}
-
-function loadSqliteVec(db: Database.Database): void {
-  const extPath = path.join(
-    desktopRoot(),
-    'native',
-    'sqlite-vec',
-    `${process.platform}-${process.arch}`,
-    sqliteVecFilename(),
-  );
-  db.loadExtension(extPath);
 }
 
 function createTempDb(): { db: Database.Database; cleanup: () => void } {
