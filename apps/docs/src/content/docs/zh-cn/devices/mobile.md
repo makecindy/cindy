@@ -13,6 +13,7 @@ sources:
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/swipeRowRegistry.ts"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---
@@ -25,3 +26,5 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+在手机任务列表长按一个任务，点 **复制任务链接**，即可把这个任务的链接粘贴到需要的位置。

@@ -29,9 +29,11 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   openLink: vi.fn(async (_deviceId: string) => undefined),
   playHaptic: vi.fn(),
+  writeClipboardText: vi.fn(async (_text: string) => undefined),
   online: true,
   presenceEpochs: new Map<string, number>(),
 }));
+vi.mock('@/session/messageActions', () => ({ writeClipboardText: mocks.writeClipboardText }));
 vi.mock('@/platform/haptics', () => ({ playHaptic: mocks.playHaptic }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 vi.mock('@react-native-async-storage/async-storage', () => {
@@ -93,6 +95,14 @@ beforeEach(() => {
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => { act(() => root.unmount()); setMobileAuthOwner(null); });
+
+it('copies the selected task link using its canonical device while offline', () => {
+  mocks.online = false;
+  mount();
+  act(() => actions.showSessionOptions(task));
+  act(() => actions.handleSessionSheetAction('copyLink'));
+  expect(mocks.writeClipboardText).toHaveBeenCalledWith('cindy://session/task?device=host');
+});
 
 describe('fork from the task options sheet', () => {
   const row = { ...task, title: 'Original', status: 'active' as const, deviceLinkDeviceName: 'Mac' };

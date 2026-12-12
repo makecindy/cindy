@@ -6,7 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
-import { aiRenameFailureKey, sessionMenuAllowsRename } from './sessionMenu';
+import { aiRenameFailureKey, sessionMenuAllowsRename, sessionMenuCopyLink } from './sessionMenu';
+import { writeClipboardText } from './messageActions';
 import { isHostManagedSession } from './hostManagedSession';
 import { forkLatestSessionReply, sessionAllowsListFork } from './sessionListFork';
 import { remoteActionErrorI18nKey } from './agentErrorI18n';
@@ -45,6 +46,7 @@ import {
   type SessionSwipeAction,
   type SessionOptionsContext,
 } from '@/session/swipeRowRegistry';
+import type { MobileSessionBulkAction } from './sessionSelection';
 import type { RemoteSession } from '@/session/types';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
@@ -389,7 +391,7 @@ export function useSessionListActions(options?: {
 
   const runSwipeAction = useCallback((
     session: RemoteSession,
-    action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
+    action: MobileSessionBulkAction,
     options: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
@@ -601,7 +603,7 @@ export function useSessionListActions(options?: {
     ]);
   }, [invoke, preferredRpcDeviceId, t]);
 
-  const applySessionSheetAction = useCallback((session: RemoteSession, action: Exclude<SessionSwipeAction, 'fork'>) => {
+  const applySessionSheetAction = useCallback((session: RemoteSession, action: Exclude<SessionSwipeAction, 'fork' | 'copyLink'>) => {
     if (action === 'delete') {
       const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim()
         || t('devices.list.untitled');
@@ -646,6 +648,10 @@ export function useSessionListActions(options?: {
     const session = actionSheetSession;
     setActionSheetSession(null);
     if (!session) return;
+    if (action === 'copyLink') {
+      void writeClipboardText(sessionMenuCopyLink(session)).catch(() => Alert.alert(t('session.menu.copyFailed')));
+      return;
+    }
     if (action === 'fork') {
       const current = forkMenuScope.current;
       if (current && current() && sessionAllowsListFork(session)) {
@@ -658,7 +664,7 @@ export function useSessionListActions(options?: {
       return;
     }
     applySessionSheetAction(session, action);
-  }, [actionSheetSession, applySessionSheetAction, prepareFork]);
+  }, [actionSheetSession, applySessionSheetAction, prepareFork, t]);
 
   const handleSessionSheetClosed = useCallback(() => {
     const pending = pendingSheetActionRef.current;
