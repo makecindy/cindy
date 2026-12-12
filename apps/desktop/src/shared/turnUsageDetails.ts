@@ -28,6 +28,7 @@ export interface TurnUsageDetails extends UsageBillingSource {
   firstUserRound?: true;
   model?: string;
   perModelTokens?: ModelTokenUsage[];
+  hasUnpricedUsage?: true;
   models?: string[];
   perModelCost?: Array<{ model: string; money: RegionalMoney } & UsageBillingSource>;
   trace?: GenerationTrace;
@@ -47,6 +48,7 @@ export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
   model?: string | null;
   models?: Array<string | null | undefined> | readonly (string | null | undefined)[];
   perModelTokens?: readonly ModelTokenUsage[];
+  hasUnpricedUsage?: boolean;
   perModelCost?: ReadonlyArray<
     | (UsageBillingSource & {
         model?: string | null;
@@ -181,6 +183,7 @@ export function aggregateTurnUsageDetails(
     model: modelNames.length === 1 ? modelNames[0] : undefined,
     models: modelNames,
     perModelTokens: details.flatMap(item => item.perModelTokens ?? []),
+    hasUnpricedUsage: details.some(item => item.hasUnpricedUsage),
     perModelCost: perModel,
     userTurnAmounts: details.at(-1)?.userTurnAmounts,
     additionalCosts: [...details].reverse().find(detail => detail.additionalCosts)?.additionalCosts,
@@ -256,6 +259,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     ...(models ? { models } : {}),
     ...(perModelCost ? { perModelCost } : {}),
     ...(perModelTokens ? { perModelTokens } : {}),
+    ...(input.hasUnpricedUsage ? { hasUnpricedUsage: true } : {}),
     ...(input.firstUserRound === true ? { firstUserRound: true as const } : {}),
     ...(trace ? { trace } : {}),
   };
@@ -287,6 +291,7 @@ export function normalizeTurnUsageDetails(value: unknown): TurnUsageDetails | un
         typeof raw.stepContextTokens === 'number' ? raw.stepContextTokens : undefined,
       firstUserRound: raw.firstUserRound === true,
       perModelTokens: Array.isArray(raw.perModelTokens) ? raw.perModelTokens : undefined,
+      hasUnpricedUsage: raw.hasUnpricedUsage === true,
       trace: raw.trace,
       perModelCost: Array.isArray(raw.perModelCost)
         ? raw.perModelCost.map((e) =>

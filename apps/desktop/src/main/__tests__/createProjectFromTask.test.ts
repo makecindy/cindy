@@ -74,6 +74,23 @@ describe('createProjectFromTask', () => {
     expect(deps.hideProject).not.toHaveBeenCalled();
   });
 
+  it.each(['registerProject', 'moveTask'] as const)('keeps the files in the new folder when the calling lease retires during %s', async (step) => {
+    let current = true;
+    const retired = new Error('original document retired');
+    const assertCurrent = () => { if (!current) throw retired; };
+    const scope = { document: {}, assertCurrent, assertDelivery: assertCurrent };
+    if (step === 'registerProject') {
+      deps.registerProject.mockImplementation(async (_id: string, workingDir: string) => { current = false; return { ok: true as const, workingDir }; });
+    } else {
+      deps.moveTask.mockImplementation(async () => { current = false; return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'retired' }; });
+    }
+    await expect(createProjectFromTask(deps, { sessionId: 'task-1', name: 'my-app', parentDir: projects, createParent: false }, scope))
+      .rejects.toBe(retired);
+    expect((await readdir(path.join(projects, 'my-app'))).sort()).toEqual(['design.md', 'docs']);
+    expect(await readdir(dialogue)).toEqual([]);
+    expect(deps.hideProject).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['an existing folder', async () => mkdir(path.join(projects, 'my-app')), 'ALREADY_EXISTS'],
     ['a task that cannot move', async () => {

@@ -1466,7 +1466,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const pluginEnginesProps = useMemo(
     () => {
       if (!(
-        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length)) ||
+        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length
+          || localProviders.some(provider => provider.byokPluginModels?.length))) ||
         controlledPluginEnginesAllowed
       )) {
         return undefined;
@@ -1723,6 +1724,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEngineList,
       pluginEngineDevices,
       pluginEngineChoices,
+      localProviders,
       activePluginEngine,
       dlPluginEngine,
       readPluginEngineCatalogues,
@@ -9873,6 +9875,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           teamEnable={teamDraftAvailable ? {
             leadName: t('orca.newTaskTeam.lead'),
             newTask: {
+              draftKey: NEW_MAKER_DRAFT_KEY,
               seedDraft: readLegacyTeamMember(collab),
               recheckMembers: teamMembersToRecheck,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>

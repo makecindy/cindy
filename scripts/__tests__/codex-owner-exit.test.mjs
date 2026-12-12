@@ -138,7 +138,13 @@ async function reapOwnedPids(rootPid, members) {
   const ownedPids = [rootPid, ...members].filter(Boolean);
   for (const pid of ownedPids) {
     if (await running(pid) && await processField(pid, 'pgid=') === String(rootPid)) {
-      killOwnedGroup(rootPid);
+      try {
+        killOwnedGroup(rootPid);
+      } catch (error) {
+        if (error.code !== 'EPERM') throw error;
+        await Promise.all(ownedPids.map(waitForExit));
+        return;
+      }
       break;
     }
   }

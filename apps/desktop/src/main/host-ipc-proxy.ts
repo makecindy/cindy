@@ -99,9 +99,9 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
 );
 
-const GROUP_SCHEDULE_CHANNELS = new Set([
+const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
-  'maker:schedule:list-runs', 'maker:schedule:update',
+  'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
 ]);
 
 const HOST_STOPPING = 'host_stopping';
@@ -385,7 +385,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
       throw error;
     });
-    if (GROUP_SCHEDULE_CHANNELS.has(entry.channel)) {
+    if (SCHEDULE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
@@ -556,7 +556,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         args = args.slice(0, 4);
       }
-      const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
+      const sessionAction = entry.channel === 'maker:composer-draft:mutate' || entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
       if (sessionAction) {
         const origin = args.at(-1);
         if (deps.isOwnerBoundaryPending?.() || !isDataOwnerPushStamp(origin) || !origin.dataOwnerId || !before.owner.canEnterApp ||
