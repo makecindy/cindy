@@ -27848,7 +27848,7 @@
         "hint": "Mira qué fuente usaría ahora una tarea nueva. No se envía nada ni se gasta cuota.",
         "run": "Ver la elección",
         "picked": "Usar esta",
-        "standby": "En reserva",
+        "standby": "En espera",
         "skipped": "Omitida",
         "unavailable": "Ninguna fuente de esta ruta se puede usar ahora. Una tarea nueva usará el modelo que tenías seleccionado.",
         "failed": "No se pudo hacer la prueba. Inténtalo de nuevo.",

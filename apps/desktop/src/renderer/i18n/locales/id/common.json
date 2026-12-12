@@ -27486,7 +27486,7 @@
         "hint": "Lihat sumber mana yang akan dipakai tugas baru saat ini. Tidak ada yang dikirim dan tidak ada kuota terpakai.",
         "run": "Lihat pilihannya",
         "picked": "Pakai ini",
-        "standby": "Cadangan",
+        "standby": "Siaga",
         "skipped": "Dilewati",
         "unavailable": "Tidak ada sumber yang bisa dipakai di mode ini, jadi tugas baru akan memakai model yang kamu pilih sebelumnya.",
         "failed": "Pratinjau tidak dapat dijalankan. Coba lagi.",

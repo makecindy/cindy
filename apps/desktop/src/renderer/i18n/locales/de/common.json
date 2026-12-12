@@ -27525,7 +27525,7 @@
         "hint": "Sieh nach, welche Quelle eine neue Aufgabe jetzt verwenden würde. Es wird nichts gesendet und kein Kontingent verbraucht.",
         "run": "Auswahl ansehen",
         "picked": "Diese verwenden",
-        "standby": "Reserve",
+        "standby": "Bereit",
         "skipped": "Übersprungen",
         "unavailable": "Keine Quelle dieser Route ist gerade nutzbar. Eine neue Aufgabe verwendet das Modell, das du ausgewählt hattest.",
         "failed": "Die Vorschau konnte nicht ausgeführt werden. Versuche es erneut.",

@@ -27849,7 +27849,7 @@
         "hint": "Veja qual fonte uma nova tarefa usaria agora. Nada é enviado e nenhuma cota é gasta.",
         "run": "Ver a escolha",
         "picked": "Usar esta",
-        "standby": "De reserva",
+        "standby": "Em espera",
         "skipped": "Ignorada",
         "unavailable": "Nenhuma fonte desta rota pode ser usada agora. Uma nova tarefa usará o modelo que você tinha selecionado.",
         "failed": "Não foi possível fazer o teste. Tente novamente.",

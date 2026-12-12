@@ -27848,7 +27848,7 @@
         "hint": "Veja que fonte uma nova tarefa usaria agora. Nada é enviado e não se gasta quota.",
         "run": "Ver a escolha",
         "picked": "Usar esta",
-        "standby": "De reserva",
+        "standby": "Em espera",
         "skipped": "Ignorada",
         "unavailable": "Nenhuma fonte desta rota pode ser usada agora. Uma nova tarefa usará o modelo que tinha selecionado.",
         "failed": "Não foi possível fazer o teste. Tente novamente.",

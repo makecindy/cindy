@@ -27848,7 +27848,7 @@
         "hint": "Voyez quelle source une nouvelle tâche utiliserait maintenant. Rien n'est envoyé et aucun quota n'est consommé.",
         "run": "Voir le choix",
         "picked": "Utiliser celle-ci",
-        "standby": "En réserve",
+        "standby": "En attente",
         "skipped": "Ignorée",
         "unavailable": "Aucune source de cette route n'est utilisable pour l'instant. Une nouvelle tâche utilisera le modèle que vous aviez sélectionné.",
         "failed": "Impossible de lancer l'essai. Réessayez.",
