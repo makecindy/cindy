@@ -45,6 +45,7 @@ import {
   pageManualBuildInfo,
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
+  createWindowsHotfixZip,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
@@ -208,9 +209,13 @@ function findSetupExe(makeBaseDir) {
   return walk(makeBaseDir);
 }
 
-async function finishWindows({ artifactDir, baseName, appName, versionless, allowUnsigned, noSign }) {
+async function finishWindows({ artifactDir, baseName, appName, arch, versionless, allowUnsigned, noSign }) {
   const makeBaseDir = path.join(DESKTOP_ROOT, 'out', 'make');
-  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-x64`);
+  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-${arch}`);
+  if (!fs.existsSync(packagedDir)) {
+    console.error(`ERROR: ${packagedDir} not found`);
+    process.exit(1);
+  }
   const setupExe = findSetupExe(makeBaseDir);
   if (!setupExe) {
     console.error(`ERROR: No Setup.exe found under ${makeBaseDir}`);
@@ -266,16 +271,7 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   if (!versionless) {
     const hotfixZipPath = path.join(artifactDir, `${baseName}-hotfix.zip`);
     console.log('==> Creating hotfix ZIP from packaged app...');
-    if (fs.existsSync(hotfixZipPath)) fs.unlinkSync(hotfixZipPath);
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${psq(packagedDir)}\\*' -DestinationPath '${psq(hotfixZipPath)}'`,
-      ],
-      { stdio: 'inherit' },
-    );
+    createWindowsHotfixZip({ packagedDir, hotfixZipPath });
     files.push(fileEntry('hotfix', hotfixZipPath));
   }
 

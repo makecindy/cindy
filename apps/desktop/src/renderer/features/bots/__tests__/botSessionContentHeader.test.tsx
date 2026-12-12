@@ -9,6 +9,12 @@ import {
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { setRemoteBotsSnapshot } from '../remoteBotsSnapshot';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+import {
+  companionPresenceKey,
+  resetSidebarCompanionVisibilityForTest,
+  setSidebarCompanionVisibleForTest,
+} from '../companionSidebarVisibility';
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -17,6 +23,9 @@ afterAll(() => { HTMLElement.prototype.scrollIntoView = originalScrollIntoView; 
 const navigate = vi.fn();
 const deviceData = vi.hoisted(() => ({
   pathname: '/bots/bot-1/session/sess-1',
+  sessions: [] as import('@/lib/ccAgent.types').Session[],
+  remoteSessions: [] as import('@/lib/ccAgent.types').Session[],
+  attention: new Map<string, 'awaiting'>(),
   local: [] as import('../botStore').BotProfile[],
   remote: [] as import('../remoteBotRoster').RemoteBot[],
   activity: new Map<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity>(),
@@ -29,7 +38,7 @@ vi.mock('../botStore', () => ({
   canonicalBotSessionId: (bot: { sessions: Array<{ id: string; role?: unknown }> }) =>
     bot.sessions.find((session) => session.role === 'canonical')?.id,
 }));
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => deviceData.remote }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => deviceData.remote, useRemoteCindyIds: () => new Set<string>() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => [] }));
 vi.mock('@/state/agentIslandActivity', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/state/agentIslandActivity')>();
@@ -41,19 +50,33 @@ vi.mock('@/state/agentIslandActivity', async (importOriginal) => {
   };
 });
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => navigate,
   useLocation: () => ({ pathname: deviceData.pathname, search: '' }),
 }));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: deviceData.sessions }) }));
+vi.mock('@/features/device-link/remoteProjectsStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => deviceData.remoteSessions,
+}));
+vi.mock('@/lib/sessionAttentionStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/sessionAttentionStore')>(),
+  useSessionAttentionKinds: () => deviceData.attention,
+}));
 vi.mock('../BotAvatar', () => ({
-  BotAvatar: ({ motion }: { motion?: { ownerKey?: string; activity?: { phase: string; workingPhase?: string; lastActivityAtMs?: number | null } | null } }) => {
+  BotAvatar: ({ motion, liveState }: {
+    motion?: { ownerKey?: string; activity?: { phase: string; workingPhase?: string; lastActivityAtMs?: number | null } | null };
+    liveState?: string;
+  }) => {
     deviceData.avatarRenders += 1;
     return (
       <span
         data-testid="bot-avatar"
+        data-state={liveState}
         data-owner-key={motion?.ownerKey ?? ''}
         data-activity-phase={motion?.activity?.phase ?? ''}
         data-activity-working-phase={motion?.activity?.workingPhase ?? ''}
@@ -149,6 +172,9 @@ afterEach(() => {
   clearRemoteSessionActivity();
   setRemoteBotsSnapshot([]);
   navigate.mockClear();
+  deviceData.sessions = [];
+  deviceData.remoteSessions = [];
+  deviceData.attention = new Map();
   deviceData.local = [];
   setRemote([]);
   deviceData.activity = new Map();
@@ -539,5 +565,81 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getByTestId('bot-avatar').dataset.ownerKey)
       .toBe(companionPortraitHubKey(partnerKey, 'open-session'));
     expect(screen.getByTestId('bot-avatar').dataset.ownerKey).not.toBe(partnerKey);
+  });
+
+  it('hides the duplicate header live black cat when visible in sidebar and reveals it smoothly when sidebar hides or scrolls past it', () => {
+    const liveCatBot = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR };
+    const key = companionPresenceKey(liveCatBot.id);
+    setSidebarCompanionVisibleForTest(key, true);
+    render(<BotSessionContentHeader bot={liveCatBot} />);
+
+    const slot = screen.getByTestId('header-live-cat-slot');
+    expect(slot.getAttribute('data-visible')).toBe('false');
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(slot.getAttribute('data-visible')).toBe('true');
+    expect(screen.getByTestId('bot-avatar')).toBeTruthy();
+
+    resetSidebarCompanionVisibilityForTest();
+  });
+
+  it.each([false, true])('hands an unanswered canonical choice to the header after completion (remote=%s)', remote => {
+    const target = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR, sessionId: 'main', deviceId: remote ? 'desk' : undefined };
+    const project = (hasPendingChoice: boolean) => {
+      if (remote) deviceData.remote = [{ ...remoteCindy, ...target, deviceId: 'desk', hasPendingChoice, teammateActivity: { phase: 'completed' } }];
+      else deviceData.local = [{ ...localCindy, ...target, sessions: [], canonicalSessionId: 'main', lastMessageRole: 'assistant', hasPendingChoice }];
+    };
+    project(true);
+    const key = companionPresenceKey(bot.id, target.deviceId);
+    setSidebarCompanionVisibleForTest(key, true);
+    const view = render(<BotSessionContentHeader bot={target} />);
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('awaiting');
+    project(false);
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).not.toBe('awaiting');
+  });
+
+  it.each([false, true])('keeps a pending routine visible through header handoff (remote=%s)', remote => {
+    const deviceId = remote ? 'desk' : undefined;
+    const target = { ...bot, deviceId, sessionId: 'main', avatar: LIVE_BLACK_CAT_AVATAR };
+    deviceData.local = [{ ...localCindy, ...bot, templateId: undefined, sessions: [], avatar: target.avatar }];
+    if (remote) deviceData.remote = [{ ...remoteCindy, ...target, deviceId: 'desk' }];
+    const routine = { id: 'routine', title: 'Routine', source: 'bot', status: 'active', deviceLinkDeviceId: deviceId,
+      companion: { id: bot.id, role: 'routine' }, createdAt: new Date().toISOString() } as import('@/lib/ccAgent.types').Session;
+    if (remote) deviceData.remoteSessions = [routine]; else deviceData.sessions = [routine];
+    deviceData.attention = new Map([[routine.id, 'awaiting']]);
+    const key = companionPresenceKey(bot.id, deviceId);
+    setSidebarCompanionVisibleForTest(key, true);
+    const header = <BotSessionContentHeader bot={target} />;
+    const view = render(header);
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('awaiting');
+
+    deviceData.attention = new Map();
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
+  });
+
+  it('overlays live roster avatar onto stale route identity so header immediately switches to live black cat and hands off cleanly from sidebar', () => {
+    const staleRouteBot = { ...bot, avatar: '🤖' };
+    deviceData.local = [
+      { ...localCindy, id: bot.id, name: '能工智人', avatar: LIVE_BLACK_CAT_AVATAR },
+    ];
+    const key = companionPresenceKey(bot.id);
+    setSidebarCompanionVisibleForTest(key, true);
+    render(<BotSessionContentHeader bot={staleRouteBot} />);
+
+    const slot = screen.getByTestId('header-live-cat-slot');
+    expect(slot.getAttribute('data-visible')).toBe('false');
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(slot.getAttribute('data-visible')).toBe('true');
+    expect(screen.getByTestId('bot-avatar')).toBeTruthy();
+
+    resetSidebarCompanionVisibilityForTest();
   });
 });

@@ -38,6 +38,10 @@ const handoffCoverageKeys = {
 
 export function handoffCoverageKey(data?: Record<string, unknown>) {
   const coverage = data?.handoffCoverage;
+  if (data?.resumed === true && data.nativeHistory !== 'fallback') {
+    if (coverage === 'complete') return 'message.renderer.resumedComplete';
+    if (coverage === 'condensed') return 'message.renderer.resumedCondensed';
+  }
   return coverage === 'complete' || coverage === 'condensed' ? handoffCoverageKeys[coverage] : undefined;
 }
 

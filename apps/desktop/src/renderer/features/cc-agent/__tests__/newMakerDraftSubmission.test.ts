@@ -3012,6 +3012,45 @@ describe('homepage submission to Main admission and first-message handoff', () =
     if (entry === 'send') expect(kept.toastError).toHaveBeenCalledWith('newChat.modelSelector.remoteLoadFailed');
     else expect(String(kept.errors.at(-1))).toContain('newChat.modelSelector.remoteLoadFailed');
   });
+  describe.each(['send', 'goal'] as const)('%s with credits excluded from the route', entry => {
+    const providers = [provider(), provider('independent')];
+    const unavailable: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Saved',
+      trace: [{
+        agentKind: 'pi', providerId, accountId: 'spent', model: 'another-model',
+        modelName: 'Another model', sourceName: 'Spent account', state: 'skipped', why: 'limited', quota: null,
+      }],
+      creditsExcludedSources: [{ providerId, accountId: 'spent', soleAccount: true }],
+    };
+    it('keeps the draft when another model would use the same sole account', async () => {
+      const result = await submit({ entry, providers, modelGroupRoute: unavailable });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+      else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+    });
+    it('can still fall back to a different provider', async () => {
+      const result = await submit({ entry, providerId: 'independent', providers, modelGroupRoute: unavailable });
+      expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'independent' }));
+    });
+    it('uses the routed account once credits are approved', async () => {
+      const result = await submit({ entry, providers, modelGroupRoute: {
+        outcome: 'routed', groupName: 'Saved', route: { agentKind: 'pi', providerId, accountId: 'spent', model: modelId },
+        modelName: modelId, sourceName: 'Spent account', why: 'creditsFallback', quota: null, trace: [],
+      } });
+      expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ providerId, model: modelId }));
+    });
+  });
+
+  it('does not infer an account from the provider alone when the provider has several accounts', () => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Saved', trace: [],
+      creditsExcludedSources: [{ providerId, accountId: 'spent' }],
+    };
+    expect(isExcludedDraftFallback([provider()], { providerId, model: modelId, persistedAgentKind: 'pi' }, result)).toBe(false);
+  });
+
   describe.each(['send', 'goal'] as const)('%s with no eligible route accounts', entry => {
     const providers: ProviderView[] = [
       provider(), { ...provider('old-b'), subscriptionPoolAlias: true, subscriptionPoolTarget: providerId }, provider('independent'),

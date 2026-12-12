@@ -10,6 +10,7 @@ on:
     paths:
       - apps/desktop/src/main/**
       - docs/host/migration-direction-baseline.json
+      - scripts/host-channel-shards.mjs
       - scripts/check-host-migration-direction.mjs
       - scripts/__tests__/check-host-migration-direction.test.mjs
       - .github/workflows/host-migration-direction.yml
@@ -103,7 +104,7 @@ jobs:
           block=false
           unfinished=''
           status=0
-          git diff --quiet "$COMPARE_BASE" HEAD -- scripts/check-host-migration-direction.mjs \
+          git diff --quiet "$COMPARE_BASE" HEAD -- scripts/host-channel-shards.mjs scripts/check-host-migration-direction.mjs \
             scripts/__tests__/check-host-migration-direction.test.mjs || status=$?
           case "$status" in
             0) ;;

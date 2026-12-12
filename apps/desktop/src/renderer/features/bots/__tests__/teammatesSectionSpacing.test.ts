@@ -35,8 +35,7 @@ describe('伙伴行的间距基线', () => {
 
   it('头像与正文之间 10px', () => {
     expect(ROW_BUTTON_CLASS).toContain('gap-2.5');
-    expect(source).toContain('<span className="relative flex shrink-0">');
-    expect(source).toContain('<TeammateAvatar {...avatarPropsForBot(bot)} size="row" />');
+    expect(code.match(/<span className="relative flex shrink-0">\s*<TeammateAvatar\b/g)).toHaveLength(2);
     expect(code).not.toContain('<span className="relative shrink-0"><BotAvatar');
     expect(code).not.toContain('<span className="relative shrink-0"><TeammateAvatar');
   });
@@ -49,7 +48,7 @@ describe('伙伴行的间距基线', () => {
   it('五要素的字号与固定尺寸不漂', () => {
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
     expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
-    expect(source).toContain('<TeammateAvatar {...avatarPropsForBot(bot)} size="row" />');
+    expect(code.match(/<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size="row"\s*\/>/g)).toHaveLength(2);
     expect(source).toContain('<BotAvatar');
     expect(source).toMatch(/<RemoteCompanionAvatar\n\s+deviceId=\{deviceId\}/);
   });
@@ -128,7 +127,7 @@ describe('折叠头像条与列表行同一套头像契约', () => {
   it('折叠头像条经 TeammateAvatar 渲染，头像 props 来自 avatarPropsForBot，尺寸为 strip', () => {
     const strip = stripBlock();
     expect(strip).toMatch(
-      /<TeammateAvatar\n\s+\{\.\.\.avatarPropsForBot\(\(entry\.kind === 'cindy' \? currentCindy\?\.bot : entry\.bot\)!\)\}\n\s+size="strip"\n\s+\/>/,
+      /<TeammateAvatar\n\s+\{\.\.\.avatarPropsForBot\(stripBot, \{[\s\S]*?\}\)\}\n\s+size="strip"\n\s+\/>/,
     );
   });
 
@@ -158,10 +157,9 @@ describe('折叠头像条与列表行同一套头像契约', () => {
     const slots = code.split('<span className="relative flex shrink-0">').slice(1);
     expect(slots).toHaveLength(2);
     for (const slot of slots) {
-      expect(
-        slot.trimStart().startsWith('<TeammateAvatar {...avatarPropsForBot(bot)} size="row" />'),
-      ).toBe(true);
-      expect(slot.slice(0, slot.indexOf('/>') + 2)).not.toContain('<BotAvatar');
+      const element = slot.slice(0, slot.indexOf('/>') + 2);
+      expect(element.trimStart()).toMatch(/^<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size="row"\s*\/>$/);
+      expect(element).not.toContain('<BotAvatar');
     }
   });
 });

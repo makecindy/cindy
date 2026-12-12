@@ -13,8 +13,11 @@ import {
   exportAvatarCrop,
   type AvatarSource,
 } from '@/components/settings/avatarCropImage';
+import { cn } from '@/lib/utils';
+import { CindyCatSdfPet } from '@/features/cc-agent/CindyCatSdfPet';
 import { AnimatedCompanionPortrait } from './animated-avatar/AnimatedCompanionPortrait';
 import { BOT_PORTRAIT_COUNT, galleryPortrait, portraitTileStyle } from './animated-avatar/companionPortraitArt';
+import { LIVE_BLACK_CAT_AVATAR, isLiveBlackCatAvatar } from './botAvatarIdentity';
 
 export { BOT_PORTRAIT_COUNT, galleryPortrait };
 
@@ -24,6 +27,7 @@ export function BotPortraitPicker({
   value,
   token,
   disabled,
+  allowLiveAvatar = false,
   onChange,
   onPreparingChange,
   trigger,
@@ -32,6 +36,7 @@ export function BotPortraitPicker({
   value?: string;
   token?: string;
   disabled?: boolean;
+  allowLiveAvatar?: boolean;
   onChange: (value: string) => void;
   onPreparingChange?: (pending: boolean) => void;
   trigger?: ReactElement;
@@ -190,7 +195,14 @@ export function BotPortraitPicker({
                 aria-label={t('bots.profile.changeAvatar')}
                 className="relative flex h-24 w-24 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
-                {value ? (
+                {isLiveBlackCatAvatar(value) ? (
+                  <span
+                    data-testid="portrait-picker-live-cat"
+                    className="flex h-full w-full items-center justify-center overflow-visible rounded-full bg-[var(--surface-hover)]"
+                  >
+                    <CindyCatSdfPet companionState="idle" size={76} priority="high" />
+                  </span>
+                ) : value ? (
                   <img src={value} alt="" className="h-full w-full rounded-full object-cover" />
                 ) : (
                   (fallback ?? <Camera size={24} />)
@@ -209,6 +221,50 @@ export function BotPortraitPicker({
             collisionPadding={16}
             className="z-dropdown w-[360px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border-default)] bg-[var(--confirm-bg)] p-3"
           >
+            {allowLiveAvatar && (
+              <div
+                role="radiogroup"
+                aria-label={t('bots.guided.liveAvatars')}
+                className="mb-3 border-b border-[var(--border-default)] pb-3"
+              >
+                <div className="mb-2 text-11 font-medium text-[var(--text-tertiary)]">
+                  {t('bots.guided.liveAvatars')}
+                </div>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isLiveBlackCatAvatar(value)}
+                  data-testid="live-avatar-blackcat"
+                  onClick={() => {
+                    generation.current++;
+                    setError(false);
+                    onChange(LIVE_BLACK_CAT_AVATAR);
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    'flex w-full items-center gap-3 rounded-lg border px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                    isLiveBlackCatAvatar(value)
+                      ? 'border-[var(--text-primary)] bg-[var(--surface-hover)]'
+                      : 'border-[var(--border-default)] hover:bg-[var(--surface-hover)]',
+                  )}
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-visible">
+                    <CindyCatSdfPet companionState="idle" size={38} priority="high" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-13 font-medium text-[var(--text-primary)]">
+                      {t('bots.guided.liveBlackCat')}
+                    </span>
+                    <span className="block truncate text-11 text-[var(--text-secondary)]">
+                      {t('bots.guided.liveBlackCatHint')}
+                    </span>
+                  </span>
+                  {isLiveBlackCatAvatar(value) && (
+                    <Check size={15} className="shrink-0 text-[var(--text-primary)]" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-4 gap-2 min-[400px]:grid-cols-6">
               {Array.from({ length: BOT_PORTRAIT_COUNT }, (_, index) => {
                 const label = index === 0 ? 'Cindy' : t('bots.guided.portrait', { number: index });
