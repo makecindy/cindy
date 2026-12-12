@@ -245,4 +245,49 @@ do {
   precondition(!matcher.isMatch(pid: 42, now: 7) { _ in calls += 1; return ("/usr/bin/osascript", nil) })
   precondition(calls == 2)
 }
+do {
+  let screens: [(CGDirectDisplayID, CGRect)] = [
+    (4, CGRect(x: 0, y: 0, width: 3008, height: 1692)),
+    (1, CGRect(x: 3008, y: 277, width: 1736, height: 1133)),
+    (7, CGRect(x: -1000, y: -400, width: 1000, height: 800))
+  ]
+  precondition(windowDisplay(CGRect(x: 3010, y: 322, width: 1721, height: 1010), screens) == 1)
+  precondition(windowDisplay(CGRect(x: 643, y: 341, width: 1721, height: 1010), screens) == 4)
+  precondition(windowDisplay(CGRect(x: 2800, y: 300, width: 1000, height: 700), screens) == 1)
+  precondition(windowDisplay(CGRect(x: -800, y: -300, width: 900, height: 600), screens) == 7)
+  precondition(windowDisplay(CGRect(x: -800, y: -950, width: 400, height: 300), screens) == nil)
+  precondition(windowDisplay(.zero, screens) == nil)
+}
+do {
+  let detector = RemoteWindowFollower()
+  let application = URL(fileURLWithPath: "/Applications/Example.app")
+  let press: [String: Any] = ["kind": "button", "button": 0, "down": true, "x": 40.0, "y": 800.0, "windowSequence": 1]
+  var lift = press
+  lift["down"] = false
+  keys.removeAll()
+  precondition(detector.gesture(press, dockAt: { _ in application }) == nil)
+  guard case .dock(let url)? = detector.gesture(lift), url == application else { fatalError() }
+  precondition(detector.gesture(lift) == nil)
+  precondition(detector.gesture(press, dockAt: { _ in application }) == nil)
+  precondition(detector.gesture(["kind": "move", "x": 52.0, "y": 810.0]) == nil)
+  precondition(detector.gesture(lift) == nil)
+  func stroke(_ code: String, _ down: Bool) -> WindowIntent? {
+    let intent = detector.gesture(["kind": "key", "code": code, "down": down, "windowSequence": 5],
+      focusedPid: { 42 })
+    if down { keys.insert(keyCodes[code]!) } else { keys.remove(keyCodes[code]!) }
+    return intent
+  }
+  for cancel in [true, false] {
+    precondition(stroke("MetaLeft", true) == nil)
+    precondition(stroke("Tab", true) == nil)
+    precondition(stroke("Tab", false) == nil)
+    if cancel {
+      precondition(stroke("Escape", true) == nil)
+      precondition(stroke("Escape", false) == nil)
+      precondition(stroke("MetaLeft", false) == nil)
+    } else {
+      guard case .switched(42)? = stroke("MetaLeft", false) else { fatalError() }
+    }
+  }
+}
 print("native privacy gesture guard passed")

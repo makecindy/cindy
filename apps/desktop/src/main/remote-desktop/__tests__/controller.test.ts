@@ -44,6 +44,91 @@ function harness() {
       controller.request('phone', { op: 'start', displayId: '1' }) as Promise<RemoteDesktopLease>,
   };
 }
+function multiDisplayHarness() {
+  const context = harness();
+  const { deps } = context;
+  const capabilities = deps.capabilities;
+  const second = { id: '2', name: 'Built-in', width: 1736, height: 1133 };
+  deps.capabilities = async () => {
+    const caps = await capabilities();
+    return { ...caps, displays: [...caps.displays, second] };
+  };
+  const adapter = {
+    notify: vi.fn(),
+    switchInput: vi.fn(async () => true),
+    moveHere: vi.fn(async () => true),
+  };
+  deps.windowDisplay = adapter;
+  deps.pauseVideo = vi.fn(() => true);
+  deps.resumeVideo = vi.fn(async () => true);
+  deps.stopPrivacyScreen = vi.fn();
+  const click = (lease: string, sequence: number) =>
+    context.controller.request('phone', {
+      op: 'input', lease, sequence,
+      events: [{ kind: 'button', button: 0, x: 0.5, y: 0.9, down: false }],
+    });
+  return { ...context, adapter, second, click };
+}
+
+it('follows a remote click on the same lease without dropping privacy or moving a window', async () => {
+  const { controller, deps, start, click, adapter, second } = multiDisplayHarness();
+  await expect(controller.request('phone', { op: 'capabilities' })).resolves.toMatchObject({
+    windowDisplay: true,
+  });
+  const { lease } = await start();
+  await controller.request('phone', { op: 'control', lease, enabled: true });
+  vi.mocked(deps.stopVideo).mockClear();
+  vi.mocked(deps.stopPrivacyScreen!).mockClear();
+  controller.windowFocused('2', 1);
+  expect(adapter.notify).not.toHaveBeenCalled();
+  await click(lease, 1);
+  expect(deps.input).toHaveBeenCalledWith(expect.any(Array), 1);
+  controller.windowFocused('2', 1);
+  const hint = { id: '2', serial: 1 };
+  expect(adapter.notify).toHaveBeenCalledWith(lease, hint);
+  await expect(controller.request('phone', { op: 'heartbeat', lease })).resolves.toMatchObject({
+    controlling: true, windowDisplay: hint,
+  });
+  const request = { op: 'switchDisplay', lease, displayId: '2', serial: 1 };
+  await expect(controller.request('phone', request)).resolves.toEqual({
+    lease, display: second, controlling: true, videoKept: true,
+  });
+  expect(adapter.switchInput).toHaveBeenCalledWith('2');
+  expect(deps.resumeVideo).toHaveBeenCalledWith(second);
+  expect(deps.stopVideo).not.toHaveBeenCalled();
+  expect(deps.stopPrivacyScreen).not.toHaveBeenCalled();
+  expect(adapter.moveHere).not.toHaveBeenCalled();
+  await expect(controller.request('phone', request)).resolves.toBeNull();
+  await expect(controller.request('phone', { op: 'moveWindowHere', lease })).resolves.toEqual({
+    moved: true,
+  });
+  expect(adapter.moveHere).toHaveBeenCalledWith('2');
+});
+
+it('rejects stale focus hints after more input, a timeout or a control change', async () => {
+  const { controller, start, click, adapter, advance } = multiDisplayHarness();
+  const { lease } = await start();
+  const request = { op: 'switchDisplay', lease, displayId: '2', serial: 1 };
+  await expect(controller.request('phone', request)).rejects.toThrow('DESKTOP_VIEW_ONLY');
+  await expect(controller.request('phone', { op: 'moveWindowHere', lease })).rejects.toThrow('DESKTOP_VIEW_ONLY');
+  await controller.request('phone', { op: 'control', lease, enabled: true });
+  await click(lease, 1);
+  controller.windowFocused('2', 1);
+  await click(lease, 2);
+  controller.windowFocused('2', 1);
+  await expect(controller.request('phone', request)).resolves.toBeNull();
+  controller.windowFocused('2', 2);
+  advance(5001);
+  await expect(controller.request('phone', { ...request, serial: 2 })).resolves.toBeNull();
+  await click(lease, 3);
+  controller.windowFocused('2', 3);
+  await controller.request('phone', { op: 'control', lease, enabled: false });
+  await controller.request('phone', { op: 'control', lease, enabled: true });
+  await expect(controller.request('phone', { ...request, serial: 3 })).resolves.toBeNull();
+  expect(adapter.switchInput).not.toHaveBeenCalled();
+  expect(adapter.moveHere).not.toHaveBeenCalled();
+});
+
 it('uses only the authorized lease owner for the video ICE context', async () => {
   const h = harness();
   const { lease } = await h.start();

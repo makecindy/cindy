@@ -15,6 +15,8 @@ import {
   type RemoteDesktopDisplayMode,
   type RemoteDesktopCapabilities,
   type RemoteDesktopDisplay,
+  type RemoteWindowDisplay,
+  type RemoteDesktopRequest,
   type RemoteDesktopLease,
   type RemoteDesktopPermissions,
   type RemoteDesktopIceRequest,
@@ -162,7 +164,12 @@ export interface DesktopControllerDeps {
     open(plugin: string, id: string, ended: () => void, identity?: string): Promise<DesktopLiveScreen>;
     close(): void;
   };
-  input(events: DesktopInput[]): void | Promise<boolean>;
+  input(events: DesktopInput[], sequence?: number): void | Promise<boolean>;
+  windowDisplay?: {
+    switchInput(displayId: string): Promise<boolean>;
+    moveHere(displayId: string): Promise<boolean>;
+    notify(lease: string, target: RemoteWindowDisplay): void;
+  };
   stopInput(): void;
   releaseInput?(): Promise<void>;
   stopVideo(): void;
@@ -233,7 +240,9 @@ export class RemoteDesktopController {
   private active:
     | (RemoteDesktopLease & {
         peer: string;
-        readonly sourceDisplayId: string;
+        sourceDisplayId: string;
+        windowSequence?: number;
+        windowTarget?: { hint: RemoteWindowDisplay; expires: number };
         expires: number;
         lastInputAt: number;
         idleTimeoutMinutes?: number;
@@ -273,6 +282,7 @@ export class RemoteDesktopController {
   } | null = null;
   private resolutionWrite: Promise<void> | null = null;
   private displayChanging = false;
+  private switchingScreen = false;
   private viewerGeometryManaged = false;
   private locking = false;
   private lockAbort: AbortController | null = null;
@@ -300,7 +310,11 @@ export class RemoteDesktopController {
     }
   }
   private revokeControl(preserveSafety = false): Promise<void> {
-    if (this.active) this.active.controlling = false;
+    if (this.active) {
+      this.active.controlling = false;
+      this.active.windowSequence = undefined;
+      this.active.windowTarget = undefined;
+    }
     this.controlGeneration++;
     this.clipboardTransfer.reset();
     this.deps.stopInput();
@@ -333,7 +347,7 @@ export class RemoteDesktopController {
     return this.active?.lease ?? null;
   }
   get changingDisplay(): boolean {
-    return this.displayChanging;
+    return this.displayChanging && !this.switchingScreen;
   }
   displayGeometryMatches(id: string, width: number, height: number): boolean {
     const display = this.active?.display;
@@ -831,6 +845,70 @@ export class RemoteDesktopController {
       active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'media-accepted' });
     }
   }
+  windowFocused(id: string, serial: number): void {
+    this.tick();
+    const active = this.active;
+    if (!this.deps.windowDisplay || !active?.controlling || active.handoff || active.screen ||
+        active.backgroundViewing || this.displayChanging || active.windowSequence !== serial ||
+        active.display.id === id) return;
+    const hint = { id, serial };
+    active.windowTarget = { hint, expires: this.now() + 5000 };
+    this.deps.windowDisplay.notify(active.lease, hint);
+  }
+  private windowHint(active: NonNullable<RemoteDesktopController['active']>): RemoteWindowDisplay | undefined {
+    return active.controlling && !active.backgroundViewing && active.windowTarget &&
+      active.windowTarget.expires > this.now() ? active.windowTarget.hint : undefined;
+  }
+  private async switchDisplay(
+    peer: string,
+    active: NonNullable<RemoteDesktopController['active']>,
+    request: Extract<RemoteDesktopRequest, { op: 'switchDisplay' }>,
+  ): Promise<RemoteDesktopLease | null> {
+    if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+    const adapter = this.deps.windowDisplay;
+    if (!adapter) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+    const checkAvailable = () => {
+      if (this.displayChanging || this.inputStarting || this.clipboardPending ||
+          this.privacyOperation || this.locking || this.starting) throw new Error('DESKTOP_DISPLAY_BUSY');
+    };
+    checkAvailable();
+    if (this.viewerDisplay || this.originalResolution) return null;
+    const generation = this.controlGeneration;
+    const current = () => this.require(peer, request.lease) === active &&
+      generation === this.controlGeneration && active.controlling && !active.backgroundViewing;
+    const matches = () => {
+      const hint = this.windowHint(active);
+      return request.serial === undefined || (hint?.serial === request.serial && hint.id === request.displayId);
+    };
+    if (!matches()) return null;
+    const caps = await this.deps.capabilities();
+    const display = caps.displays.find((item) => item.id === request.displayId);
+    if (!current() || !caps.enabled || !caps.canControl) throw new Error('DESKTOP_LEASE_EXPIRED');
+    if (!matches()) return null;
+    if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+    checkAvailable();
+    if (this.viewerDisplay || this.originalResolution) return null;
+    this.switchingScreen = this.displayChanging = true;
+    active.lastClick = undefined;
+    active.windowSequence = undefined;
+    active.windowTarget = undefined;
+    try {
+      if (!(await adapter.switchInput(display.id)) || !current())
+        throw new Error('DESKTOP_DISPLAY_MISSING');
+      active.display = display;
+      active.sourceDisplayId = display.id;
+      this.viewerGeometryManaged = false;
+      const videoKept = this.holdVideo(true) && await this.resumeVideo(display);
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      this.deps.changed();
+      return { lease: active.lease, display, controlling: true, videoKept };
+    } catch (error) {
+      if (this.active === active) void this.stop(peer, false, 'display-failed');
+      throw error;
+    } finally {
+      this.switchingScreen = this.displayChanging = false;
+    }
+  }
   input(lease: string, sequence: number, events: unknown): void {
     const active = this.active;
     if (!active)
@@ -853,7 +931,12 @@ export class RemoteDesktopController {
     if (sequence <= active.sequence) return;
     active.sequence = sequence;
     const generation = this.controlGeneration;
-    const delivered = this.deps.input(request.events);
+    const follow = this.deps.windowDisplay && !active.handoff && !active.screen;
+    if (follow && request.events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+      active.windowSequence = sequence;
+      active.windowTarget = undefined;
+    }
+    const delivered = follow ? this.deps.input(request.events, sequence) : this.deps.input(request.events);
     const last = request.events.at(-1);
     active.lastClick =
       this.deps.editableAt && last?.kind === 'button' && last.button === 0 && !last.down
@@ -895,6 +978,7 @@ export class RemoteDesktopController {
         connectionTakeover: true,
         autoControl: caps.canControl === true,
         ...(this.deps.editableAt ? { editableClick: true } : {}),
+        ...(this.deps.windowDisplay && caps.canControl && publicDisplays.length > 1 ? { windowDisplay: true } : {}),
         resolutionRestore: Boolean(
           caps.displayModes && this.deps.resolution && this.deps.displayModes,
         ),
@@ -1163,6 +1247,20 @@ export class RemoteDesktopController {
     )
       throw new Error('DESKTOP_DISPLAY_BUSY');
     switch (request.op) {
+      case 'switchDisplay':
+        return this.switchDisplay(peer, active, request);
+      case 'moveWindowHere': {
+        if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+        if (!this.deps.windowDisplay) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+        if (this.locking || this.starting || this.privacyOperation || this.inputStarting)
+          throw new Error('DESKTOP_DISPLAY_BUSY');
+        active.windowTarget = undefined;
+        active.windowSequence = undefined;
+        active.lastInputAt = this.idleNow();
+        const moved = await this.deps.windowDisplay.moveHere(active.display.id);
+        this.require(peer, active.lease);
+        return { moved };
+      }
       case 'windowAction': {
         if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
         if (!this.deps.windowAction) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
@@ -1380,9 +1478,12 @@ export class RemoteDesktopController {
         active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'request-accepted' });
         {
           const shape = active.screen ? this.liveShape?.() : null;
-          return shape
-            ? { controlling: active.controlling, shape }
-            : { controlling: active.controlling };
+          const windowDisplay = this.windowHint(active);
+          return {
+            controlling: active.controlling,
+            ...(shape ? { shape } : {}),
+            ...(windowDisplay ? { windowDisplay } : {}),
+          };
         }
       case 'presentation': {
         this.setBackgroundViewing(active, request.enabled);

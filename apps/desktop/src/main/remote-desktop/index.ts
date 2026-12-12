@@ -544,6 +544,7 @@ const input = new DesktopInputHost(
   },
   undefined,
   (points) => controlledOverlay.viewerPointer(points),
+  process.platform === 'darwin' ? (id, serial) => remoteDesktop.windowFocused(id, serial) : undefined,
 );
 const clipboardCounter = new ClipboardCounter(resolveDesktopInputBinary);
 let videoPaused = false;
@@ -1668,13 +1669,13 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     if (window) await input.start(displayId, { windowId: window.windowId, pid: window.pid });
     else await input.start(displayId);
   },
-  input: (events) => {
+  input: (events, sequence) => {
     if (liveSession) {
       liveSession.input(events);
       return;
     }
     try {
-      return input.input(events);
+      return input.input(events, sequence);
     } catch (error) {
       void remoteDesktop.releaseControl(true);
       throw error;
@@ -1685,6 +1686,16 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     liveSession?.release();
   },
   releaseInput: () => input.release(),
+  windowDisplay: process.platform === 'darwin' ? {
+    switchInput: (id) => input.switchInput(id),
+    moveHere: (id) => input.moveWindowHere(id),
+    notify: (lease, windowDisplay) => {
+      if (lease === videoLease && host && !host.isDestroyed())
+        host.send(DESKTOP_LOCAL.COMMAND, {
+          id: randomUUID(), op: 'window-display', lease, windowDisplay,
+        } satisfies DesktopHostCommand);
+    },
+  } : undefined,
   pauseVideo,
   resumeVideo,
   ...(process.platform === 'darwin' ||

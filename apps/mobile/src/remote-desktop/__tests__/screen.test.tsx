@@ -5970,6 +5970,55 @@ describe("remote desktop controls", () => {
     ]);
     expect(button("connect")).not.toBeNull();
   });
+  it.each([false, true])("follows a remote window once and pauses after a manual screen choice (native menu: %s)", async (native) => {
+    fixture.nativeMenus = native;
+    const second = { id: "second", name: "Built-in", width: 1736, height: 1133 };
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return {
+          ...(await original(...args)),
+          platform: "darwin",
+          windowDisplay: true,
+          displays: [{ ...display, name: "External" }, second],
+        };
+      if (request.op === "switchDisplay")
+        return {
+          lease: "lease",
+          display: request.displayId === display.id ? display : second,
+          controlling: true,
+          videoKept: true,
+        };
+      return original(...args);
+    });
+    await connect();
+    const switches = () => requests().filter((request) => request.op === "switchDisplay");
+    await viewerMessage({ type: "windowDisplay", id: "second", serial: 1 });
+    expect(switches()).toEqual([
+      { op: "switchDisplay", displayId: "second", lease: "lease", serial: 1 },
+    ]);
+    expect(sent()).toContainEqual({
+      type: "displayGeometry", width: 1736, height: 1133, restore: true,
+    });
+    act(() => button("operations").click());
+    act(() =>
+      [...host.querySelectorAll("button")]
+        .find((item) => item.textContent?.includes("remoteDesktop.displaySettings"))!
+        .click(),
+    );
+    expect(host.textContent).toContain("remoteDesktop.moveWindowHere");
+    await act(async () => button("display").click());
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(
+        native ? '[data-testid="native-menu.display"]' : '[data-testid="remoteDesktop.display.display"]',
+      )!.click(),
+    );
+    await viewerMessage({ type: "windowDisplay", id: "second", serial: 2 });
+    expect(switches()).toHaveLength(2);
+    expect(switches()[1]).toEqual({ op: "switchDisplay", displayId: "display", lease: "lease" });
+    expect(requests().filter((request) => request.op === "start")).toHaveLength(1);
+  });
   it.each([false, true])(
     "keeps explicit display switching available on older hosts (native menu: %s)",
     async (native) => {

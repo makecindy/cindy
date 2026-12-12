@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RemoteDesktopRequest } from '@cindy/device-link';
+import type { RemoteDesktopLease, RemoteDesktopRequest } from '@cindy/device-link';
 import type {
   RememberedViewerResolution,
   RemoteDesktopViewerApi,
@@ -52,6 +52,15 @@ async function fixture(
   const control = vi.fn(async (enabled: boolean) => ({ controlling: enabled }));
   if (firstControl) control.mockImplementationOnce(() => firstControl);
   const heartbeat = vi.fn(async () => ({ controlling: true }));
+  const switchDisplay = vi.fn(
+    async (displayId: string, _serial?: number): Promise<RemoteDesktopLease | null> => ({
+      lease: 'lease',
+      display: { id: displayId, name: displayId, width: 1736, height: 1133 },
+      controlling: true,
+      videoKept: true,
+    }),
+  );
+  const moveWindowHere = vi.fn(async () => ({ moved: true }));
   const clipboard = vi.fn(async () => {});
   const resolution = vi.fn(async (modeId: string) => ({
     lease: 'lease',
@@ -111,6 +120,10 @@ async function fixture(
           return control(request.enabled);
         case 'heartbeat':
           return heartbeat();
+        case 'switchDisplay':
+          return switchDisplay(request.displayId, request.serial);
+        case 'moveWindowHere':
+          return moveWindowHere();
         case 'displayModes':
           return [
             { id: '640', width: 640, height: 1242, current: false },
@@ -144,7 +157,7 @@ async function fixture(
     snapshot = state;
   });
   await vi.advanceTimersByTimeAsync(0);
-  return { control, heartbeat, clipboard, resolution, memory, api };
+  return { control, heartbeat, clipboard, resolution, memory, api, switchDisplay, moveWindowHere };
 }
 const present = () => runtime.post?.({ type: 'streaming', epoch: 'lease' });
 const mode4k = { id: '4k', width: 3840, height: 2160, current: false };
@@ -152,6 +165,60 @@ const portrait = { id: '640', width: 640, height: 1242, current: false };
 const inputEnabled = () =>
   runtime.receive.mock.calls.filter(([message]) => message.type === 'control').at(-1)?.[0]
     .enabled ?? false;
+
+const multiDisplayCaps = {
+  windowDisplay: true,
+  displays: [
+    { id: 'one', name: 'External', width: 3008, height: 1692 },
+    { id: 'two', name: 'Built-in', width: 1736, height: 1133 },
+  ],
+};
+
+it('follows the remote window once, then respects a manual screen choice and move', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  const hint = { type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 1 };
+  runtime.post?.(hint);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.switchDisplay).toHaveBeenCalledWith('two', 1);
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'displayGeometry',
+    width: 1736,
+    height: 1133,
+    restore: true,
+  });
+  expect(snapshot).toMatchObject({ displayId: 'two', controlling: true, controlPending: false });
+  expect(inputEnabled()).toBe(true);
+  controller.selectDisplay('one');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.switchDisplay).toHaveBeenLastCalledWith('one', undefined);
+  expect(snapshot).toMatchObject({ displayId: 'one', followWindow: false });
+  runtime.post?.(hint);
+  expect(snapshot.windowTarget).toBeFalsy();
+  runtime.post?.({ ...hint, serial: 2 });
+  expect(snapshot.windowTarget).toBe('two');
+  await expect(controller.moveWindowHere()).resolves.toBe(true);
+  expect(current.moveWindowHere).toHaveBeenCalledOnce();
+  expect(snapshot.windowTarget).toBeNull();
+  expect(current.switchDisplay).toHaveBeenCalledTimes(2);
+});
+
+it('ignores old leases and offers a temporary jump when automatic switching is unavailable', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  const hint = { type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 7 };
+  runtime.post?.({ ...hint, epoch: 'old' });
+  expect(current.switchDisplay).not.toHaveBeenCalled();
+  current.switchDisplay.mockResolvedValueOnce(null);
+  runtime.post?.(hint);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'one', windowTarget: 'two', controlling: true });
+  expect(inputEnabled()).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(snapshot.windowTarget).toBeNull();
+  runtime.post?.(hint);
+  expect(current.switchDisplay).toHaveBeenCalledOnce();
+});
 
 it('keeps high-resolution system modes on a restorable lease', async () => {
   const f = await fixture(undefined, true);
