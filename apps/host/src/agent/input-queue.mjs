@@ -2067,6 +2067,25 @@ export function createInputQueue(deps) {
         return { inputDeliveryVersion: 1, deliveryReceipts,
           dispatchedInput: coordinator.getDispatchedInput(id, deliveryClientIds) };
       },
+      async hasKnownInput(id, clientId) {
+        await coordinator.ensureQueueRestored(id);
+        await flushed(id);
+        assertCurrent();
+        if (
+          coordinator.hasKnownClientId(id, clientId) ||
+          coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }) ||
+          executor.isRunning(id) ||
+          deps.getMaker?.()?.getSession(id)?.isTurnRunning?.() === true
+        ) return true;
+        if (deps.hasAnyPersistedMessage) {
+          const persisted = (await deps.hasAnyPersistedMessage(id)) === true;
+          assertCurrent();
+          return persisted;
+        }
+        const persisted = (await deps.getPersistedClientIds?.(id, [clientId]))?.has(clientId) === true;
+        assertCurrent();
+        return persisted;
+      },
       whenTurnErrorPersisted: (id, persistId) => executor.whenTurnErrorPersisted?.(id, persistId) ?? Promise.resolve(),
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),

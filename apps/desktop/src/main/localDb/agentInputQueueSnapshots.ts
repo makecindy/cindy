@@ -754,3 +754,13 @@ export async function getPersistedInputClientIds(
     .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds)));
   return new Set(rows.map((row) => row.clientId));
 }
+
+export async function hasAnyPersistedSessionMessage(sessionId: string): Promise<boolean> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(eq(messages.sessionId, sessionId))
+    .limit(1);
+  return rows.length > 0;
+}

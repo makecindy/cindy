@@ -704,6 +704,7 @@ import {
   awaitAgentInputQueueSnapshotPersistence as awaitQueuedSnapshotWrite,
   loadAgentInputQueueSnapshotState,
   getPersistedInputClientIds,
+  hasAnyPersistedSessionMessage,
   loadAgentInputQueueSnapshotCounts,
   listQueuedOrcaReportSessionIds,
   listResumableQueuedSessionIds,
@@ -8516,10 +8517,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     getRegisteredWorktree: (sessionId) => worktreeManager.getForSession(sessionId),
-    bindWorktreeToSession: async (sessionId, meta) => {
+    bindWorktreeToSession: async (sessionId, meta, assertCurrent) => {
       await withSessionRouteLock(sessionId, async () => {
-        await getDbClient()
-          .drizzle.update(sessions)
+        assertCurrent?.();
+        const client = getDbClient();
+        if (assertCurrent && !client.drizzleWithPreSend) {
+          throwIpcError('PRECONDITION_FAILED', 'Guarded worktree binding is unavailable');
+        }
+        const db = assertCurrent ? client.drizzleWithPreSend!(assertCurrent) : client.drizzle;
+        await db
+          .update(sessions)
           .set({ workingDir: meta.path, worktreePath: meta.path, updatedAt: Date.now() })
           .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active')))
           .run();
@@ -12136,8 +12143,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   registerDeviceLinkInvokeHandler(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async (rawRequest: unknown) => {
     const owner = getCurrentDbClientSnapshot();
+    const ownerDb = tryGetDbClient();
     const assertOwnerCurrent = () => {
-      if (!owner || owner !== getCurrentDbClientSnapshot()) {
+      if (!owner || owner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) {
         throwIpcError('PRECONDITION_FAILED', 'Account changed during session creation');
       }
     };
@@ -12146,7 +12154,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       createDispatchBackedSessionCreateAndEnqueuePorts({
         assertOwnerCurrent,
         getExistingSession: async (sessionId) => {
-          const row = await getSessionRowSnapshot(sessionId);
+          const row = await getSessionRowSnapshotStrict(sessionId);
           return row ? { id: sessionId, ...row, turnElapsedMs: null, imAttached: false } : null;
         },
         dispatchLocal: (channel, args) => dispatchLocalInvoke(channel, args),
@@ -12155,7 +12163,40 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         beginWorktreeProvisioning: handoffProvisioningHolder
           ? (input) => handoffProvisioningHolder!.beginProvisioning(input)
           : undefined,
-        deleteUnsentSession: (sessionId) => deleteUnsentSessionRow(sessionId).then(() => undefined),
+        getWorktreeProvisioning: () => handoffProvisioningHolder,
+        hasAcceptedInput: async (sessionId, clientId) => {
+          assertOwnerCurrent();
+          const coordinator = agentInputCoordinatorHolder;
+          if (coordinator) {
+            await coordinator.ensureQueueRestored(sessionId).catch(() => {
+              throwIpcError(
+                'INTERNAL',
+                'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input queue state unavailable',
+              );
+            });
+            assertOwnerCurrent();
+            if (
+              coordinator.hasKnownClientId(sessionId, clientId) ||
+              coordinator.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true })
+            ) {
+              return true;
+            }
+          }
+          if (maker.getSession(sessionId)?.isTurnRunning() === true) return true;
+          const persisted = await hasAnyPersistedSessionMessage(sessionId);
+          assertOwnerCurrent();
+          return persisted;
+        },
+        hasLiveSessionInput: (sessionId) =>
+          isSessionInTurn(sessionId) ||
+          maker.getSession(sessionId)?.isTurnRunning() === true ||
+          agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) === true ||
+          agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }) === true,
+        deleteUnsentSession: (sessionId) => {
+          assertOwnerCurrent();
+          if (!ownerDb) return Promise.resolve();
+          return deleteUnsentSessionRow(sessionId, ownerDb.drizzle).then(() => undefined);
+        },
         prepareDeferredSession: async (rawOpts) => {
           assertOwnerCurrent();
           const o = readCreateSessionOpts(rawOpts, {
