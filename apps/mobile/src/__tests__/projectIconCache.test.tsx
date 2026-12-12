@@ -129,7 +129,7 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     expect(invokeMock).toHaveBeenCalledTimes(1);
     expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [
       { projectKey: 'local:/repo/cindy', format: 'webp', maxSize: 96 },
-    ]);
+    ], { background: true });
     const savedFileUri = first.latest()?.result?.image;
     expect(savedFileUri).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.webp$/);
     await first.unmount();

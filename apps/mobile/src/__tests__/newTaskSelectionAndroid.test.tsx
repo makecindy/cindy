@@ -89,6 +89,11 @@ vi.mock("@/session/ContextSheet", () => ({
     </button>
   ),
 }));
+vi.mock("@/session/WorkspaceSearchField", () => ({
+  WorkspaceSearchField: ({ value, onChange }: any) => (
+    <input aria-label="workspace search" value={value} onChange={(event) => onChange(event.target.value)} />
+  ),
+}));
 vi.mock("@/session/newSessionMessages", () => ({
   newSessionText: (s: string) => s,
 }));
@@ -142,6 +147,46 @@ function click(id: string) {
     ).click(),
   );
 }
+it("selects a filtered project and shows an empty search result", async () => {
+  const onWorkspaceSearchChange = vi.fn();
+  render({ page: "workspace", workspaceQuery: "older", workspaceSearchPlaceholder: "Search", onWorkspaceSearchChange,
+    workspaces: [{ title: "Older", workingDir: "D:/original" }] });
+  const search = container.querySelector('input[aria-label="workspace search"]') as HTMLInputElement | null;
+  expect(search).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search!, "old");
+    search!.dispatchEvent(new Event("input", { bubbles: true }));
+    search!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(onWorkspaceSearchChange).toHaveBeenCalledWith("old");
+  click("workspaceProjectOption");
+  expect(props.onProject).toHaveBeenCalledWith("D:/original");
+  render({ workspaces: [] });
+  expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
+});
+
+it("keeps the empty search result hidden while the project catalog is pending", () => {
+  render({
+    page: "workspace",
+    workspaceQuery: "older",
+    workspaceSearchPlaceholder: "Search",
+    onWorkspaceSearchChange: vi.fn(),
+    workspaces: [],
+  });
+  expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
+  render({ workspaceCatalogPending: true });
+  expect(container.textContent).not.toContain("devices.presentation.sessionList.context.noResults");
+  expect(container.textContent).toContain("loading");
+});
+
+it("shows catalog progress only when there are no workspace rows", () => {
+  render({ page: "workspace", workspaceCatalogPending: true });
+  expect(container.textContent).toContain("Project");
+  expect(container.textContent).not.toContain("loading");
+  render({ workspaces: [] });
+  expect(container.textContent).toContain("loading");
+});
+
 it("selects a device and retains the native presentation until its closing animation finishes", () => {
   render();
   click("deviceOption");

@@ -26,6 +26,7 @@ import {
   buildNewSessionCreatePreview,
   buildRecentWorkspaceOptions,
   buildNewSessionProjectOptions,
+  filterRecentWorkspaceOptions,
   applyRemoteAgentPick,
   applyPluginEnginePick,
   resolveNewSessionSkillDraft,
@@ -63,6 +64,7 @@ import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache'
 import type { ProviderModelRow } from '@/session/providerModelSections';
 import type { RemoteSession } from '@/session/types';
 import type { NewSessionDraft, SubmitGuardCatalog } from '@/session/newSession';
+import type { RecentWorkspaceOption } from '@/session/newSessionTypes';
 
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
@@ -1802,6 +1804,52 @@ describe('new session model', () => {
         lastActivityAt: '2026-01-01T00:01:00.000Z',
       },
     ]);
+  });
+
+  it('searches older device projects across the full candidate list', () => {
+    const sessions = Array.from({ length: 7 }, (_, index) => remoteSession(`project-${index}`, {
+      workingDir: `/repo/project-${index}`,
+      userSendAt: `2026-01-01T00:0${index}:00.000Z`,
+      deviceLinkDeviceId: 'mac-a',
+    }));
+    const aliases = new Map([['device:mac-a:/repo/project-0', 'Special Alias']]);
+    const all = buildRecentWorkspaceOptions(sessions, 'mac-a', Infinity, aliases);
+    expect(filterRecentWorkspaceOptions(all, '')).toHaveLength(7);
+    expect(filterRecentWorkspaceOptions(all, '', 6)).toHaveLength(6);
+    for (const query of ['SPECIAL', 'project-0', '/REPO/project-0']) {
+      expect(filterRecentWorkspaceOptions(all, query)).toMatchObject([{ workingDir: '/repo/project-0' }]);
+    }
+    expect(filterRecentWorkspaceOptions(all, 'missing')).toEqual([]);
+  });
+
+  it('matches saved titles regardless of the locale casing rules', () => {
+    const all: RecentWorkspaceOption[] = [
+      { title: 'ITEM', workingDir: '/repo/portal-app', sessionCount: 1, lastActivityAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    const original = String.prototype.toLocaleLowerCase;
+    String.prototype.toLocaleLowerCase = function toTurkishCasing(this: string) {
+      return this.replaceAll('I', 'ı').toLowerCase();
+    };
+    try {
+      expect(filterRecentWorkspaceOptions(all, 'item')).toHaveLength(1);
+      expect(filterRecentWorkspaceOptions(all, 'ITEM')).toHaveLength(1);
+    } finally {
+      String.prototype.toLocaleLowerCase = original;
+    }
+  });
+
+  it('matches a Windows host path regardless of the separator the user typed', () => {
+    const sessions = [
+      remoteSession('win', { workingDir: 'D:\\work\\client', deviceLinkDeviceId: 'win-pc' }),
+      remoteSession('posix', { workingDir: '/repo/weird\\name', deviceLinkDeviceId: 'mac-a' }),
+    ];
+    const all = buildRecentWorkspaceOptions(sessions, 'win-pc', Infinity, new Map());
+    for (const query of ['D:/work/client', 'D:\\work\\client', 'work/client', 'work\\client']) {
+      expect(filterRecentWorkspaceOptions(all, query)).toMatchObject([{ workingDir: 'D:\\work\\client' }]);
+    }
+    const posix = buildRecentWorkspaceOptions(sessions, 'mac-a', Infinity, new Map());
+    expect(filterRecentWorkspaceOptions(posix, 'weird\\name')).toMatchObject([{ workingDir: '/repo/weird\\name' }]);
+    expect(filterRecentWorkspaceOptions(posix, 'weird/name')).toEqual([]);
   });
 
   it('uses the selected host alias for recent workspace quick picks', () => {

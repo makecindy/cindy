@@ -20,9 +20,14 @@ import {
 
 const EMPTY: RemoteProjectAliasIndex = new Map();
 
-export function useRemoteProjectAliases(
+export interface RemoteProjectAliasesState {
+  aliases: RemoteProjectAliasIndex;
+  settled: boolean;
+}
+
+export function useRemoteProjectAliasesState(
   deviceIds: readonly string[],
-): RemoteProjectAliasIndex {
+): RemoteProjectAliasesState {
   const { accountGeneration } = useAuth();
   const {
     invoke,
@@ -31,7 +36,7 @@ export function useRemoteProjectAliases(
     subscribe,
     unsubscribe,
     recoveringDeviceIds,
-    getPresenceAvailability,
+    getConnectionState,
   } = useDeviceLink();
   const unresponsive = useUnresponsiveDevices();
   const idsKey = JSON.stringify([...new Set(deviceIds.filter(Boolean))].sort());
@@ -40,7 +45,7 @@ export function useRemoteProjectAliases(
       (id) =>
         !unresponsive.has(id) &&
         !recoveringDeviceIds.has(id) &&
-        getPresenceAvailability?.(id) !== false,
+        (getConnectionState?.(id).status ?? status) === 'online',
     ),
   );
   const binding = JSON.stringify([
@@ -57,7 +62,6 @@ export function useRemoteProjectAliases(
   }>({ owner: accountGeneration, devices: new Map() });
 
   useEffect(() => {
-    if (status !== 'online') return;
     const ids = JSON.parse(reachableKey) as string[];
     const owner = getMobileAuthOwner();
     let disposed = false;
@@ -80,7 +84,7 @@ export function useRemoteProjectAliases(
       try {
         do {
           dirty.delete(id);
-          let aliases: RemoteProjectAliasIndex;
+          let aliases: RemoteProjectAliasIndex | undefined;
           try {
             aliases = parseHostProjectAliases(
               id,
@@ -94,25 +98,34 @@ export function useRemoteProjectAliases(
             else {
               const attempt = (attempts.get(id) ?? 0) + 1;
               attempts.set(id, attempt);
-              if (attempt < 3)
+              if (attempt < 3) {
                 timers.set(
                   id,
                   setTimeout(() => {
                     void refresh(id);
                   }, 2000),
                 );
-              return;
+                return;
+              }
+              aliases = undefined;
             }
           }
           if (!valid()) return;
           if (dirty.has(id)) continue;
           attempts.delete(id);
-          setState((previous) => ({
-            owner: accountGeneration,
-            devices: new Map(
-              previous.owner === accountGeneration ? previous.devices : [],
-            ).set(id, aliases),
-          }));
+          setState((previous) => {
+            const base =
+              previous.owner === accountGeneration
+                ? previous.devices
+                : undefined;
+            return {
+              owner: accountGeneration,
+              devices: new Map(base ?? []).set(
+                id,
+                aliases ?? base?.get(id) ?? EMPTY,
+              ),
+            };
+          });
         } while (dirty.has(id));
       } finally {
         pending.delete(id);
@@ -152,12 +165,24 @@ export function useRemoteProjectAliases(
   }, [binding, invoke, subscribe, unsubscribe]);
 
   return useMemo(() => {
-    if (state.owner !== accountGeneration) return EMPTY;
+    const ids = JSON.parse(idsKey) as string[];
     const aliases = new Map<string, string>();
-    for (const id of JSON.parse(idsKey) as string[]) {
-      for (const [key, alias] of state.devices.get(id) ?? [])
-        aliases.set(key, alias);
+    if (state.owner === accountGeneration) {
+      for (const id of ids) {
+        for (const [key, alias] of state.devices.get(id) ?? [])
+          aliases.set(key, alias);
+      }
     }
-    return aliases;
-  }, [state, accountGeneration, idsKey]);
+    const reachable = JSON.parse(reachableKey) as string[];
+    const settled =
+      state.owner === accountGeneration &&
+      reachable.every((id) => state.devices.has(id));
+    return { aliases, settled };
+  }, [state, accountGeneration, idsKey, reachableKey]);
+}
+
+export function useRemoteProjectAliases(
+  deviceIds: readonly string[],
+): RemoteProjectAliasIndex {
+  return useRemoteProjectAliasesState(deviceIds).aliases;
 }

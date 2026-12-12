@@ -39,6 +39,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     ...h.context,
     invoke: h.invoke,
     getPresenceAvailability: (id: string) => !h.offline.has(id),
+    getConnectionState: (id: string) => ({ status: h.offline.has(id) ? 'offline' : 'online' }),
   }),
   subscribeRemoteProjectAliasesChanged: (cb: typeof h.push) => {
     h.push = cb;
@@ -47,7 +48,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     };
   },
 }));
-import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
+import { useRemoteProjectAliases, useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { remoteProjectAlias } from '@cindy/maker-shared/mobile-home';
 let view: ReadonlyMap<string, string>;
@@ -162,4 +163,61 @@ it('rejects late old-account/device replies and clears old-account names immedia
   await render(['b']);
   await act(async () => resolve(rows('Private old name')));
   expect(view.size).toBe(0);
+});
+
+let settledView: boolean;
+function SettledProbe({ ids = ['a'] }: { ids?: string[] }) {
+  settledView = useRemoteProjectAliasesState(ids).settled;
+  return null;
+}
+function SnapshotProbe({ ids = ['a'] }: { ids?: string[] }) {
+  const state = useRemoteProjectAliasesState(ids);
+  view = state.aliases;
+  settledView = state.settled;
+  return null;
+}
+it('reports unsettled until every reachable device has been read once', async () => {
+  let resolve!: (rows: unknown) => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(false);
+  await act(async () => resolve(rows('Portal')));
+  expect(settledView).toBe(true);
+});
+it('reads aliases over a retained path while the link is globally offline', async () => {
+  h.context.status = 'offline';
+  await act(async () => root.render(createElement(SnapshotProbe)));
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
+  expect(settledView).toBe(true);
+});
+it('treats an unreachable device as settled instead of blocking the search', async () => {
+  h.offline.add('a');
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(true);
+});
+it('settles after the retry budget is exhausted instead of pending forever', async () => {
+  h.invoke.mockRejectedValue(new Error('timeout'));
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(false);
+  await act(async () => {
+    await vi.runAllTimersAsync();
+  });
+  expect(settledView).toBe(true);
+});
+it('keeps the last good alias snapshot when the retry budget runs out after a success', async () => {
+  await act(async () => root.render(createElement(SnapshotProbe)));
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
+  expect(settledView).toBe(true);
+  h.invoke.mockRejectedValue(new Error('timeout'));
+  await act(async () => {
+    h.push?.('a');
+    await vi.runAllTimersAsync();
+  });
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
+  expect(settledView).toBe(true);
 });

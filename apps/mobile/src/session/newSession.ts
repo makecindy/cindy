@@ -11,6 +11,7 @@ import {
 } from '@cindy/maker-shared/device-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { modelNeedsReselection } from './modelReselection';
+import { workspacePathMatchesQuery } from './workspaceSelection';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
@@ -554,6 +555,19 @@ export function buildRecentWorkspaceOptions(
     .slice(0, Math.max(0, limit));
 }
 
+export function filterRecentWorkspaceOptions(
+  workspaces: readonly RecentWorkspaceOption[],
+  query: string,
+  limit?: number,
+): RecentWorkspaceOption[] {
+  const normalized = query.trim();
+  const matches = normalized
+    ? workspaces.filter((workspace) =>
+        workspace.title.toLowerCase().includes(normalized.toLowerCase())
+        || workspacePathMatchesQuery(workspace.workingDir, normalized))
+    : workspaces;
+  return matches.slice(0, limit === undefined ? matches.length : Math.max(0, limit));
+}
 export interface RegisteredProjectRow {
   path: string;
   lastUsedAt: string;
