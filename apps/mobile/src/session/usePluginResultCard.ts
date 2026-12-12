@@ -81,8 +81,11 @@ function cardNeedsReloadForPrStatus(
         }
         const current = parsePushedPrStatusResult(record.status);
         if (!current) return true;
+        const incomingIsForwardMerge =
+          incoming.ok && incoming.status === 'merged' && current.ok && current.status !== 'merged';
         if (
           !options?.ignoreObservedAt
+          && !incomingIsForwardMerge
           && current.ok
           && incoming.ok
           && typeof current.observedAt === 'number'

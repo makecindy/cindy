@@ -79,8 +79,13 @@ const entries = new Map<string, Entry>();
 const listeners = new Map<string, Set<() => void>>();
 const invalidationListeners = new Map<string, Set<() => void>>();
 const deviceStatusListeners = new Map<string, Set<(status: PrStatusResult) => void>>();
+interface LatestDeviceStatusEntry {
+  status: PrStatusResult;
+  fromPush: boolean;
+}
+
 const lastPushSeq = new Map<string, number>();
-const latestDeviceStatuses = new Map<string, PrStatusResult>();
+const latestDeviceStatuses = new Map<string, LatestDeviceStatusEntry>();
 const lastCardSyncTrigger = new Map<string, string>();
 const remotePrPushOwnerGen = new Map<string, { dataOwnerId: string; ownerGeneration: number }>();
 let pushSeq = 0;
@@ -134,10 +139,11 @@ function samePrStatus(a: PrStatusResult | null | undefined, b: PrStatusResult | 
 }
 
 function isStaleByObservedAt(prev: PrStatusResult | null | undefined, next: PrStatusResult): boolean {
+  if (prev?.ok !== true || next.ok !== true) return false;
+  if (prev.status === 'merged' && next.status !== 'merged') return true;
+  if (prev.status !== 'merged' && next.status === 'merged') return false;
   return (
-    prev?.ok === true
-    && next.ok === true
-    && typeof prev.observedAt === 'number'
+    typeof prev.observedAt === 'number'
     && typeof next.observedAt === 'number'
     && next.observedAt < prev.observedAt
   );
@@ -300,16 +306,26 @@ export function resetMobilePrPushOwnerFence(deviceId?: string): void {
 }
 
 export function readLatestDevicePrStatus(scope: string, deviceId: string, prKey: string): PrStatusResult | undefined {
-  return latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
+  return latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey))?.status;
 }
 
-function recordLatestDeviceStatus(scope: string, deviceId: string, status: PrStatusResult): boolean {
+function recordLatestDeviceStatus(
+  scope: string,
+  deviceId: string,
+  status: PrStatusResult,
+  fromPush = false,
+): boolean {
   if (!status.ok && status.reason !== 'not-found') return false;
   const seqKey = statusPushSeqKey(scope, deviceId, prStatusKey(status));
   const existing = latestDeviceStatuses.get(seqKey);
-  if (isStaleByObservedAt(existing, status)) return false;
-  const changed = !samePrStatus(existing, status);
-  setBoundedMap(latestDeviceStatuses, seqKey, status, MAX_PUSH_SEQ_ENTRIES);
+  if (isStaleByObservedAt(existing?.status, status)) return false;
+  const changed = !samePrStatus(existing?.status, status);
+  setBoundedMap(
+    latestDeviceStatuses,
+    seqKey,
+    { status, fromPush: fromPush || existing?.fromPush === true },
+    MAX_PUSH_SEQ_ENTRIES,
+  );
   return changed;
 }
 
@@ -317,11 +333,11 @@ function updateEntriesWithStatus(
   scope: string,
   deviceId: string,
   status: PrStatusResult,
-  options?: { excludeKey?: string; recordPush?: 'always' | 'if-changed' | false },
+  options?: { excludeKey?: string; fromPush?: boolean; recordPush?: 'always' | 'if-changed' | false },
 ): boolean {
   if (!status.ok && status.reason !== 'not-found') return false;
   const prKey = prStatusKey(status);
-  const latestChanged = recordLatestDeviceStatus(scope, deviceId, status);
+  const latestChanged = recordLatestDeviceStatus(scope, deviceId, status, options?.fromPush === true);
   if (status.ok && status.status === 'merged') {
     confirmedMergedStatuses.add(status);
   }
@@ -357,9 +373,9 @@ function isStaleAgainstTrackedEntries(
   prKey: string,
   status: PrStatusResult,
 ): boolean {
-  if (!status.ok || typeof status.observedAt !== 'number') return false;
+  if (!status.ok) return false;
   const latest = latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
-  if (isStaleByObservedAt(latest, status)) return true;
+  if (isStaleByObservedAt(latest?.status, status)) return true;
   for (const [entryKey, entry] of entries) {
     if (!entry.value) continue;
     const parsed = parseHomeSessionPrCacheKey(entryKey);
@@ -380,9 +396,20 @@ export function applyHomeSessionPrStatus(
 ): boolean {
   if (!status.ok && status.reason !== 'not-found') return false;
   const prKey = prStatusKey(status);
+  const fromPush = options?.source !== 'card';
+  if (!fromPush) {
+    const latest = latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
+    const isForwardMerge =
+      latest?.status.ok === true
+      && latest.status.status !== 'merged'
+      && status.ok
+      && status.status === 'merged';
+    if (latest?.fromPush && !isForwardMerge) return false;
+  }
   if (isStaleAgainstTrackedEntries(scope, deviceId, prKey, status)) return false;
   const changed = updateEntriesWithStatus(scope, deviceId, status, {
-    recordPush: options?.source === 'card' ? 'if-changed' : 'always',
+    fromPush,
+    recordPush: fromPush ? 'always' : 'if-changed',
   });
   if (options?.notifyDeviceListeners !== false) {
     notifyDeviceStatusListeners(scope, deviceId, status);
@@ -554,7 +581,7 @@ export function refreshHomeSessionPr(
           const prKey = prStatusKey(row.ref);
           if (isStaleAgainstTrackedEntries(parsedKey.scope, parsedKey.deviceId, prKey, row.status)) continue;
           const prevStatus = knownByKey.get(prKey);
-          const latestBefore = latestDeviceStatuses.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey));
+          const latestBefore = latestDeviceStatuses.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey))?.status;
           recordLatestDeviceStatus(parsedKey.scope, parsedKey.deviceId, row.status);
           if (samePrStatus(prevStatus, row.status) || samePrStatus(latestBefore, row.status)) continue;
           updateEntriesWithStatus(parsedKey.scope, parsedKey.deviceId, row.status, { excludeKey: key });
@@ -591,7 +618,7 @@ function keepKnownStatus(
     const prKey = prStatusKey(row.ref);
     const entryKnown = knownRows.find((item) => prStatusKey(item.ref) === prKey)?.status ?? null;
     const deviceKnown = parsedKey
-      ? latestDeviceStatuses.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey)) ?? null
+      ? latestDeviceStatuses.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey))?.status ?? null
       : null;
     const knownStatus = fresherKnownStatus(entryKnown, deviceKnown);
     if (!row.status) return knownStatus ? { ...row, status: knownStatus } : row;

@@ -364,14 +364,14 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
   it('does not let a late in-flight poll with a higher observedAt revert a newer PR status push', async () => {
     const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-late')}:strip`;
     const ref136 = makeRef(136, 20);
-    const open1000 = makeStatus(136, 'open', { observedAt: 1000 });
-    const merged2000 = makeStatus(136, 'merged', { observedAt: 2000 });
-    const lateOpen3000 = makeStatus(136, 'open', { observedAt: 3000 });
-    const closed4000 = makeStatus(136, 'closed', { observedAt: 4000 });
+    const draft1000 = makeStatus(136, 'draft', { observedAt: 1000 });
+    const open2000 = makeStatus(136, 'open', { observedAt: 2000 });
+    const lateDraft3000 = makeStatus(136, 'draft', { observedAt: 3000 });
+    const merged4000 = makeStatus(136, 'merged', { observedAt: 4000 });
 
     refreshHomeSessionPr(
       stripKey,
-      () => Promise.resolve({ ref: ref136, status: open1000, additional: [] }),
+      () => Promise.resolve({ ref: ref136, status: draft1000, additional: [] }),
       { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
     );
     await flush();
@@ -383,20 +383,85 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
       { now: 20_000, refreshKey: 'v2', reuseTaskStatuses: false },
     );
 
-    applyHomeSessionPrStatus('1', 'mac', merged2000);
-    expect(readHomeSessionPr(stripKey)?.status).toEqual(merged2000);
+    applyHomeSessionPrStatus('1', 'mac', open2000);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(open2000);
 
-    resolveLatePoll({ ref: ref136, status: lateOpen3000, additional: [] });
+    resolveLatePoll({ ref: ref136, status: lateDraft3000, additional: [] });
     await flush();
-    expect(readHomeSessionPr(stripKey)?.status).toEqual(merged2000);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(open2000);
 
     refreshHomeSessionPr(
       stripKey,
-      () => Promise.resolve({ ref: ref136, status: closed4000, additional: [] }),
+      () => Promise.resolve({ ref: ref136, status: merged4000, additional: [] }),
       { now: 120_000, refreshKey: 'v3', reuseTaskStatuses: false },
     );
     await flush();
-    expect(readHomeSessionPr(stripKey)?.status).toEqual(closed4000);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(merged4000);
+  });
+
+  it('does not let a stale plugin card snapshot with higher observedAt revert a pushed PR status or poison later pushes', async () => {
+    const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-card-guard')}:strip`;
+    const ref136 = makeRef(136, 20);
+    const ref137 = makeRef(137, 25);
+    const open136 = makeStatus(136, 'open', { observedAt: 1000 });
+    const merged136 = makeStatus(136, 'merged', { observedAt: 2000 });
+    const staleOpen136 = makeStatus(136, 'open', { observedAt: 3500 });
+    const closed137 = makeStatus(137, 'closed', { observedAt: 2000 });
+    const staleOpen137 = makeStatus(137, 'open', { observedAt: 3500 });
+    const reopened137 = makeStatus(137, 'open', { observedAt: 2500 });
+    const merged137 = makeStatus(137, 'merged', { observedAt: 2600 });
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({
+        ref: ref136,
+        status: open136,
+        additional: [{ ref: ref137, status: makeStatus(137, 'open', { observedAt: 1000 }) }],
+      }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    await flush();
+
+    applyHomeSessionPrStatus('1', 'mac', merged136);
+    applyHomeSessionPrStatus('1', 'mac', closed137);
+
+    syncPluginCardPrStatuses('1', 'mac', 's-card-guard', [
+      {
+        id: 'actions',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          prStatus: [
+            { key: 'makecindy/cindy#136', status: staleOpen136 },
+            { key: 'makecindy/cindy#137', status: staleOpen137 },
+          ],
+        },
+      },
+    ]);
+
+    const rowsAfterCard = readHomeSessionPr(stripKey);
+    const byNum = new Map([rowsAfterCard!, ...(rowsAfterCard?.additional ?? [])].map((row) => [row.ref.prNumber, row.status]));
+    expect(byNum.get(136)).toEqual(merged136);
+    expect(byNum.get(137)).toEqual(closed137);
+
+    applyHomeSessionPrStatus('1', 'mac', reopened137);
+    const rowsAfterPush = readHomeSessionPr(stripKey);
+    const byNumAfterPush = new Map([rowsAfterPush!, ...(rowsAfterPush?.additional ?? [])].map((row) => [row.ref.prNumber, row.status]));
+    expect(byNumAfterPush.get(137)).toEqual(reopened137);
+
+    syncPluginCardPrStatuses('1', 'mac', 's-card-guard', [
+      {
+        id: 'actions',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          prStatus: [{ key: 'makecindy/cindy#137', status: merged137 }],
+        },
+      },
+    ]);
+    const rowsAfterCardMerge = readHomeSessionPr(stripKey);
+    const byNumAfterCardMerge = new Map([rowsAfterCardMerge!, ...(rowsAfterCardMerge?.additional ?? [])].map((row) => [row.ref.prNumber, row.status]));
+    expect(byNumAfterCardMerge.get(137)).toEqual(merged137);
   });
 
   it('deduplicates card invalidation per PR so sibling untracked cards do not alternate loops', async () => {
