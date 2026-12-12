@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Incremental settings discovery contract: new/changed controls need a registered
-// definition. Once a file adopts useSettingDefinition, all its controls are checked.
-// No editable baseline: legacy allowances come from the trusted Git base in CI.
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,8 +36,6 @@ const controls = new Set([
   "BehaviorRow",
   "OneshotModelPinPicker",
 ]);
-// These application controls do not spread DOM props by contract. Check their
-// implementation as well as every caller, including aliases and same-file controls.
 const customControls = new Set([
   "SegmentedControl", "FontFamilyPicker", "BotModelChainEditor", "VoiceInputSelect", "PillSelect", "Select", "BehaviorRow", "OneshotModelPinPicker", "ModelSelector",
 ]);
@@ -69,7 +64,9 @@ const walk = (node, visit) => {
   visit(node);
   ts.forEachChild(node, (child) => walk(child, visit));
 };
-const canonical = (node, source) => node.getText(source).replace(/\s+/g, " ");
+const printer = ts.createPrinter({ removeComments: true });
+const canonical = (node, source) =>
+  printer.printNode(ts.EmitHint.Unspecified, node, source).replace(/\s+/g, " ");
 
 function forwardedIdParameter(owner) {
   return owner.parameters.flatMap(({ name }) => ts.isObjectBindingPattern(name) ? name.elements : [])
@@ -102,7 +99,6 @@ function forwardsIdToDom(source, name, controlSources = new Map(), visited = new
     walk(owner.body, node => {
       if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
       const tag = node.tagName.getText(file);
-      // Intrinsic elements and the existing DOM-prop-forwarding UI primitives.
       if (!/^[a-z]/.test(tag) && tag !== "Button" && tag !== "Switch" && tag !== "Select.Trigger") {
         const nested = nestedControls.get(tag);
         if (!nested?.source || !forwardsIdToDom(nested.source, nested.name, controlSources, nextVisited)) return;
@@ -118,7 +114,6 @@ function forwardsIdToDom(source, name, controlSources = new Map(), visited = new
   return forwarded;
 }
 
-/** Pure checker; registry keys are module-specifier#named-export, supplied by the CLI. */
 export function inspectSettingsControls(
   source,
   previous = "",
@@ -237,8 +232,6 @@ export function inspectSettingsControls(
     hooks.size > 0 ||
     definitionImports.size > 0 ||
     /\buseSettingDefinition\b|\.settings-search['"]/.test(previous);
-  // Reusable controls may forward the caller's ID. Only accept a destructured
-  // data-setting-id in controls whose call sites this checker already validates.
   const forwardsSettingId = (node, value) => {
     if (!value || !ts.isIdentifier(value)) return false;
     for (let owner = node.parent; owner; owner = owner.parent) {
@@ -266,7 +259,6 @@ export function inspectSettingsControls(
           bindings.has(attribute.expression.expression.text)
         );
       }
-      // Ordinary actions (cancel, retry, navigation) may be excluded with a specific reason.
       if (
         ts.isJsxAttribute(attribute) &&
         attribute.name.getText(file) === "data-setting-id" &&
@@ -308,7 +300,6 @@ export function inspectSettingsControls(
   return errors;
 }
 
-/** A named definition collection must actually feed the discovered default catalog. */
 export function registeredDefinitionExports(source) {
   const file = parse(source);
   const defined = new Set();
@@ -355,16 +346,32 @@ export function indexedSettingsTextKeys(source) {
   const registered = registeredDefinitionExports(source);
   const collect = (rootNode) =>
     walk(rootNode, (node) => {
+      if (!ts.isPropertyAssignment(node)) return;
+      const property = node.name.getText();
       if (
-        !ts.isPropertyAssignment(node) ||
-        !/^(titleKey|sectionKey|descriptionKey|labelKey|keywordKeys)$/.test(
-          node.name.getText(),
+        /^(titleKey|sectionKey|descriptionKey|labelKey|keywordKeys)$/.test(
+          property,
         )
-      )
+      ) {
+        walk(node.initializer, (value) => {
+          if (ts.isStringLiteral(value)) keys.add(value.text);
+        });
         return;
-      walk(node.initializer, (value) => {
-        if (ts.isStringLiteral(value)) keys.add(value.text);
-      });
+      }
+      if (
+        property === "descriptionKeyForContext" &&
+        (ts.isArrowFunction(node.initializer) ||
+          ts.isFunctionExpression(node.initializer))
+      ) {
+        walk(node.initializer.body, (value) => {
+          if (
+            ts.isStringLiteral(value) &&
+            /^settings\./.test(value.text) &&
+            /(?:title|label|description|hint)$/i.test(value.text)
+          )
+            keys.add(value.text);
+        });
+      }
     });
   walk(parse(source), (node) => {
     if (ts.isExportAssignment(node) && !node.isExportEquals)
@@ -460,7 +467,6 @@ export function checkSettingsSearch(baseRef = "HEAD") {
     )
       continue;
     let previous = "";
-    // A missing path at a verified base is a new file; other Git failures remain errors.
     if (baseFiles.has(file)) previous = git(["show", `${baseRef}:${file}`]);
     const registered = new Set();
     const controlSources = new Map();
@@ -503,7 +509,6 @@ export function checkSettingsSearch(baseRef = "HEAD") {
       const resolved = from.startsWith("@/")
         ? path.join(root, "apps/desktop/src/renderer", from.slice(2) + ".ts")
         : path.resolve(root, path.dirname(file), from + ".ts");
-      // Only glob-discovered metadata counts; importing an arbitrary file cannot pass.
       const relative = path.relative(path.join(root, settingsDir), resolved);
       if (
         relative.startsWith("..") ||

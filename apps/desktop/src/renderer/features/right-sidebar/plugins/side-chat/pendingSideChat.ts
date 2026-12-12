@@ -9,7 +9,6 @@ export type PendingSideChatStatus = 'creating' | 'ready' | 'failed' | 'cancelled
 
 export interface PendingSideChatRecord {
   tabId: string;
-  /** Stable draft key kept across pending -> ready so ChatInput never resets mid-typing. */
   draftKey: string;
   parentSessionId: string;
   deviceId: string | null;
@@ -36,11 +35,6 @@ export function createPendingSideChatDraftKey(): string {
   return `side-chat-pending:${crypto.randomUUID()}`;
 }
 
-/**
- * Derive an optimistic side-chat snapshot from the parent task so the embedded
- * composer renders with the parent's model, effort, permission mode, and working
- * directory immediately while the host finishes forking.
- */
 export function buildPreviewSideChatSession(
   parentSessionId: string,
   parentSession: Session | null | undefined,

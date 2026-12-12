@@ -1,28 +1,9 @@
-/**
- * Markdown images whose local destination contains bare spaces.
- *
- * CommonMark only accepts a destination with spaces inside `<...>`, but agents
- * routinely write `![alt](/Users/me/Library/Application Support/x.png)`. Parsers
- * then leave the whole construct as plain text: the desktop chat does not show
- * the image and IM delivery sends the raw path without an attachment or notice.
- * Mobile already renders this form (`apps/mobile/src/session/messageMarkdown.ts`
- * `parseLocalMarkdownDestination`); this is the desktop counterpart, shared by
- * the main-process delivery parser and the renderer.
- *
- * Recovery uses original Markdown source so offsets map back to the reply and
- * an escaped `\![...](...)` stays literal. Code, HTML and links stay outside
- * recovery. Paths must be absolute (POSIX, Windows drive, or hostless
- * `xdt-image:///`) and end with an image extension. The original destination is
- * preserved without percent-decoding.
- */
-
 import type { PhrasingContent, Root } from 'mdast';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { SKIP, visit } from 'unist-util-visit';
 
 export interface BareSpaceLocalImage {
-  /** Offsets of the whole `![alt](...)` construct within the scanned text. */
   start: number;
   end: number;
   alt: string;
@@ -30,15 +11,11 @@ export interface BareSpaceLocalImage {
   title: string | null;
 }
 
-// One level of balanced parentheses, as in `shot (1).png`.
 const IMAGE_RE = /!\[([^[\]\n]*)\]\(((?:[^()\n<>]|\([^()\n<>]*\))+)\)/g;
-// The quoted class excludes backslashes so the two branches never overlap
-// (the mobile parser documents the catastrophic backtracking this avoids).
 const QUOTED_TITLE_RE = /^(.*\S)[ \t]+(["'])((?:[^\n\\]|\\.)*)\2$/;
 const LOCAL_PREFIX_RE = /^(?:\/(?!\/)|[A-Za-z]:[\\/]|xdt-image:\/\/\/)/i;
 const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg|heic|heif|avif)$/i;
 
-/** An odd run of backslashes before `index` escapes the character there. */
 function isEscaped(text: string, index: number): boolean {
   let backslashes = 0;
   for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) backslashes++;
@@ -86,7 +63,6 @@ function canRecoverAcross(node: PhrasingContent): boolean {
   );
 }
 
-/** Preserve CommonMark's decoding of any text left on either side of an image. */
 function textFragment(
   source: string,
   { node, start, end }: PositionedInline,
@@ -106,8 +82,6 @@ function textFragment(
   const first = children[0];
   let inner: PhrasingContent[] = core ? [{ type: 'text', value: core }] : [];
   if (children.length === 1 && first?.type === 'paragraph') inner = first.children;
-  // These fragments were parsed out of context. Their local offsets must never
-  // be mistaken for offsets in the full Markdown during the tree walk.
   for (const child of inner)
     visit(child, (descendant) => {
       delete descendant.position;
@@ -139,8 +113,6 @@ function recoverRun(
     while (run[scanStart]!.end <= imageStart) scanStart++;
     scanEnd = Math.max(scanStart, scanEnd);
     while (run[scanEnd]!.end < imageEnd) scanEnd++;
-    // Whole intervening emphasis nodes may be part of the image, but never
-    // cut through markup that belongs to surrounding prose.
     if (run[scanStart]!.node.type !== 'text' || run[scanEnd]!.node.type !== 'text') continue;
     while (childIndex < scanStart) {
       const child = run[childIndex++]!;
@@ -161,7 +133,6 @@ function recoverRun(
   return replacement;
 }
 
-/** Recover the same images for display and delivery, without opening any path. */
 export function recoverBareSpaceLocalImages(tree: Root, source: string): BareSpaceLocalImage[] {
   if (!source.includes('![')) return [];
 

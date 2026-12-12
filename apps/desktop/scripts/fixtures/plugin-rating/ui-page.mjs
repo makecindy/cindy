@@ -274,8 +274,6 @@ export default {
         const button = page.locator('button:has(.plugin-review-trigger-glyph)');
         const flight = button.locator('.plugin-review-flight');
         const satellites = flight.locator('.plugin-review-satellite');
-        // Capture the actual CSS keyframes without depending on screenshot
-        // latency. Resume before the next interaction or cleanup check.
         const seek = async (selector, time) => page.evaluate(({ selector, time }) => {
           const animations = [...document.querySelectorAll(selector)]
             .flatMap(element => element.getAnimations({ subtree: true }));

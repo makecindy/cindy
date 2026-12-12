@@ -82,7 +82,6 @@ describe('声明模型的可用性校验', () => {
       declaredModel: 'xai/grok-9.9',
       availableModelCount: 4,
     });
-    // 同命名空间的排前面。
     expect(r.diagnostics[0].suggestedModelIds.slice(0, 2)).toEqual(['xai/grok-4.5', 'xai/grok-4.3']);
   });
 
@@ -105,9 +104,6 @@ describe('声明模型的可用性校验', () => {
     expect(r.diagnostics).toHaveLength(1);
   });
 
-  // 裸别名能跑(所以不是 unknown-model),但二进制升级后别名会漂到下一代模型 —— 本仓踩过
-  // 「选 Sonnet 5 实际命中 4.6」(见 index.ts toSdkModelString)。既不拦也不改用户文件,
-  // 只出一条 alias-model 提示。
   it('平台裸别名不报 unknown,而是报 alias-model', () => {
     const r = resolveSubagentModelDefault({
       configuredDefault: undefined,
@@ -136,8 +132,6 @@ describe('声明模型的可用性校验', () => {
     expect(r.envSubagentModel).toBeUndefined();
   });
 
-  // 回归:maker-core 自己就把目录里的 claude-sonnet-5 转成 wire 串 claude-sonnet-5[1m]
-  // (toSdkModelString)。把这种能正常工作的写法报成 unknown 是假警报。
   it('带 [1m] wire 后缀的合法 id 不误报', () => {
     const r = resolveSubagentModelDefault({
       configuredDefault: undefined,
@@ -150,9 +144,6 @@ describe('声明模型的可用性校验', () => {
     expect(r.diagnostics).toEqual([]);
   });
 
-  // 回归:归一化必须发生在**分类之前**。`sonnet[1m]` 是 cc 认的历史 wire 形态
-  // (legacyToSdkModelString 曾产出它),不归一化会被判成 unknown —— 而它其实是个会漂移的
-  // 别名,是完全另一件事。
   it('带 [1m] 后缀的裸别名归到 alias-model,不误判成 unknown', () => {
     const r = resolveSubagentModelDefault({
       configuredDefault: undefined,
@@ -193,7 +184,6 @@ describe('声明模型的可用性校验', () => {
 });
 
 describe('suggestModelIds', () => {
-  // 实机踩过的坑:可用清单有 70+ 条,混着 embedding / image / audio 模型,全列既无用又误导。
   const many = [
     'claude-opus-5', 'claude-sonnet-5', 'chatgpt/gpt-5.5',
     'xai/grok-4.5', 'xai/grok-4.3', 'xai/grok-code-fast',
@@ -215,14 +205,11 @@ describe('suggestModelIds', () => {
     expect(suggestModelIds('nonsense', many)).toHaveLength(8);
   });
 
-  // 打分是同步的、且跑在扫描 deadline 之外,入参失控就是实打实的事件循环卡顿。
-  // 上界必须只与「可用清单长度 × 词干上限」有关,与仓库塞进来的串多长无关。
   it('超长 declared 串不放大打分成本(词干与参与字符都有上限)', () => {
     const evil = Array.from({ length: 4000 }, (_, i) => `seg${i}`).join('-');
     const started = Date.now();
     const s = suggestModelIds(evil, many);
     expect(s.length).toBeLessThanOrEqual(8);
-    // 不做精确计时断言(CI 机器抖动),只锁一个宽松上界:失控实现会是秒级。
     expect(Date.now() - started).toBeLessThan(200);
   });
 
@@ -265,9 +252,6 @@ describe('reportSubagentModelDiagnostics', () => {
     ).not.toThrow();
   });
 
-  // 回归:回调类型是 `=> void`,TS 在 void 位置接受任意返回值,host 完全可以传 async 函数。
-  // 那时 reject 落在调用点的 try 之外 → unhandled rejection → Node 默认结束进程,
-  // 与「上报失败不影响会话启动」的约定相反。必须对 thenable 显式挂 catch。
   it('async 回调的 reject 不逃逸成 unhandled rejection', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown): void => void unhandled.push(e);
@@ -279,7 +263,6 @@ describe('reportSubagentModelDiagnostics', () => {
         ) => void,
         one,
       );
-      // 让 microtask 队列跑完,unhandled rejection 若发生会在这之后被记上。
       await new Promise((r) => setTimeout(r, 20));
       expect(unhandled).toEqual([]);
     } finally {

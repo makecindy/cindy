@@ -1,25 +1,18 @@
-/**
- * Cindy 托管 Skill 的文件清单与内容指纹：任务所在电脑与 Agent 所在电脑用同一套规则，指纹相同就说明两边这个
- * Skill 的文件一字不差，Agent 所在电脑直接复制自己那份，不再经设备互联传一遍。
- */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-/** 超出这些上限的 Skill 不算指纹(总是整份传)，避免为一个异常大的目录做大量读盘。 */
 const MAX_FILES = 2048;
 const MAX_DEPTH = 8;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
 export interface ManagedSkillFile {
-  /** 相对 Skill 目录、用 `/` 分隔的路径。 */
   relative: string;
   local: string;
   size: number;
   mtimeMs: number;
 }
 
-/** Skill 目录下的全部普通文件(跟随链接，跳过 `.git` 与 `node_modules`)，按路径排序；超出上限返回 null。 */
 export async function listManagedSkillFiles(dir: string): Promise<ManagedSkillFile[] | null> {
   const out: ManagedSkillFile[] = [];
   let total = 0;
@@ -58,7 +51,6 @@ export async function listManagedSkillFiles(dir: string): Promise<ManagedSkillFi
 
 const cache = new Map<string, { signature: string; digest: string }>();
 
-/** 按文件清单算指纹(路径与内容)。清单的大小与修改时间没变就用上次的结果，不重读内容。 */
 export async function managedSkillDigest(dir: string, files?: readonly ManagedSkillFile[] | null): Promise<string | null> {
   const list = files === undefined ? await listManagedSkillFiles(dir) : files;
   if (!list) return null;

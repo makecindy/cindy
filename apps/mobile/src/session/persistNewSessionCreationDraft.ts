@@ -11,7 +11,6 @@ export type NewSessionDraftEdit = Partial<Pick<NewSessionDraft, 'firstMessage' |
   removeAttachmentId?: string;
 };
 
-/** User edits replace recovered content; an empty recovery is discarded permanently. */
 export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, edit: NewSessionDraftEdit): Promise<DurableOutboxRecord | null> {
   const owner = getMobileAuthOwner();
   const guard = () => {
@@ -49,13 +48,10 @@ export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, ed
       },
     };
   });
-  // Delete only bytes no longer referenced by the committed revision. Startup
-  // reconciliation already handles a failed local cleanup; do not undo the edit.
   if (removed?.uploads.length) await removeRetainedOutboxFiles(removed).catch(() => undefined);
   return saved;
 }
 
-/** Save attachment bytes before the form reserves a worktree or hands off creation. */
 export async function persistNewSessionCreationDraft({ record, recovering, getUploadedSource, pendingSources = [], isCurrent }: {
   record: DurableOutboxRecord;
   recovering: DurableOutboxRecord | null | undefined;
@@ -63,9 +59,12 @@ export async function persistNewSessionCreationDraft({ record, recovering, getUp
   pendingSources?: readonly PreparedOutboxAttachment[];
   isCurrent: () => boolean;
 }): Promise<DurableOutboxRecord | null> {
-  // Recovery may carry local-only slots or expired remote references. Delivery
-  // must materialize the retained bytes again after the new task is created.
-  let saved: DurableOutboxRecord = { ...record, refreshUploads: !!recovering, uploads: [] };
+  let saved: DurableOutboxRecord = {
+    ...record,
+    timelineAnchor: record.timelineAnchor ?? { firstInSession: true },
+    refreshUploads: !!recovering,
+    uploads: [],
+  };
   let committed = false;
   try {
     for (let slot = 0; slot < saved.item.attachmentSlots.length; slot++) {

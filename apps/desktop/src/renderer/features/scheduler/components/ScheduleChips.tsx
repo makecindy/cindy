@@ -15,8 +15,10 @@ import { Tip } from '@/components/ui/tooltip';
 import {
   addRecentFolder,
   FolderPickerPopover,
+  type FolderPickerDeviceScope,
   type FolderPickerOption,
 } from '@/components/new-chat/FolderPickerPopover';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useDetectCwd } from '@/hooks/useWorktreeQueries';
 import { useAgentCapabilities, type ModelDescriptor } from '@/hooks/useAgentCapabilities';
 import { useProviders } from '@/hooks/useProviders';
@@ -77,7 +79,6 @@ interface ChipButtonProps {
   active?: boolean;
   variant?: 'toolbar' | 'pill';
   className?: string;
-  /** 悬停 / 读屏的完整说明(label 会被截断时用)。 */
   title?: string;
   onClick?: () => void;
 }
@@ -134,6 +135,8 @@ export function ProjectChip({
   projectOptions,
   disabled,
   onChangeDestination,
+  deviceScope,
+  onRemoveRemoteProject,
 }: {
   value: string;
   workspaceKind: 'project' | 'dialogue';
@@ -142,13 +145,18 @@ export function ProjectChip({
   projectOptions: readonly FolderPickerOption[];
   disabled?: boolean;
   onChangeDestination?: (v: Destination) => void;
+  deviceScope?: FolderPickerDeviceScope;
+  onRemoveRemoteProject?: (option: FolderPickerOption) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const display = useMemo(() => {
     if (workspaceKind === 'dialogue') return t(getProjectPickerEmptyLabelKey('generic'));
-    return getProjectPickerDisplayName(value, projectOptions) ?? t('newChat.folderPicker.selectProject');
-  }, [projectOptions, t, value, workspaceKind]);
+    return (
+      getProjectPickerDisplayName(value, projectOptions, deviceScope?.deviceId ?? null) ??
+      t('newChat.folderPicker.selectProject')
+    );
+  }, [deviceScope?.deviceId, projectOptions, t, value, workspaceKind]);
 
   const handleSelect = (path: string, source: 'project' | 'recent' | 'browse' | 'dialogue') => {
     if (source === 'dialogue') {
@@ -157,7 +165,7 @@ export function ProjectChip({
       onChangeDestination?.('local');
       return;
     }
-    if (source !== 'project') addRecentFolder(path);
+    if (!deviceScope && source !== 'project') addRecentFolder(path);
     onChangeWorkspaceKind('project');
     onChange(path);
     onChangeDestination?.('local');
@@ -169,6 +177,8 @@ export function ProjectChip({
       onOpenChange={(v) => !disabled && setOpen(v)}
       onSelect={handleSelect}
       projectOptions={projectOptions}
+      deviceScope={deviceScope}
+      onRemoveRemoteProject={onRemoveRemoteProject}
       align="start"
       sideOffset={6}
       collisionPadding={16}
@@ -194,7 +204,6 @@ export function ScheduleSettingsButton({
   cwd: string | null;
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
-  /** true → 隐藏 worktree on/off toggle。 */
   lockEnabled?: boolean;
 }) {
   const { t } = useTranslation();
@@ -283,9 +292,6 @@ type EditableScheduleMenuMode =
   | 'custom';
 type ScheduleMenuMode = EditableScheduleMenuMode | 'exactInterval';
 
-// Note: these mode strings mirror codex i18n keys (settings.automations.scheduleMode.*),
-// kept stable as IDs. Display labels are looked up via t('scheduler.chips.scheduleMenu.<mode>').
-// Minutes 放最前 — 是最灵活 / 最高频的调度粒度，适合开发/调试场景
 const SCHEDULE_MENU_MODES: ReadonlyArray<EditableScheduleMenuMode> = [
   'intervalMinutes',
   'interval',
@@ -384,10 +390,7 @@ export function ScheduleChip({
       setConfig({ ...config, mode, customCron: cronExpr });
       return;
     }
-    // Re-selecting the visible mode is not an instruction to replace a legacy value.
-    // An exact interval has its own activeMode and can still enter a supported preset.
     if (mode === 'intervalMinutes' && mode === activeMode) return;
-    // Exact intervals have no preset config; their compatibility Cron is not authoritative.
     const presetConfig = activeMode === 'exactInterval' ? DEFAULT_CONFIG : config;
     const patch: Partial<CodexScheduleConfig> = { mode };
     if (mode === 'interval') patch.intervalHours = presetConfig.mode === 'interval' ? presetConfig.intervalHours : 1;
@@ -397,8 +400,6 @@ export function ScheduleChip({
     update(patch);
   };
 
-  // 点浮层里的空白收起：两卡之间的间隙与右卡下方的空白都属于承载两卡的横排，
-  // 与外层的空白判定一致(Issue 15195)。卡内的点击不收起。
   const closeOnBlankPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) setOpen(false);
   };
@@ -1028,7 +1029,6 @@ function inputPillClass(className?: string) {
 
 function normalizeScheduleConfig(config: CodexScheduleConfig): CodexScheduleConfig {
   if (config.mode === 'hourly') return { ...config, mode: 'interval', intervalHours: 1 };
-  // 'minute' (cron `* * * * *`) 现在归到 intervalMinutes(1)，让用户看到友好语义
   if (config.mode === 'minute') return { ...config, mode: 'intervalMinutes', intervalMinutes: 1 };
   if (config.mode === 'weekends') return { ...config, mode: 'custom', customCron: config.customCron || configToCron(config) };
   if (config.mode === 'interval') return { ...config, intervalHours: Math.max(1, config.intervalHours || 1) };
@@ -1060,6 +1060,7 @@ export function ModelEffortChip({
   onSelect,
   onFollowSession,
   hostOnly,
+  hostDeviceId,
   agentKind,
   agentDeviceId,
   modelValue,
@@ -1080,6 +1081,7 @@ export function ModelEffortChip({
   onSelect: NonNullable<React.ComponentProps<typeof ModelRouteSelectorContent>['onUnifiedSelect']>;
   onFollowSession: () => void;
   hostOnly?: boolean;
+  hostDeviceId?: string | null;
   agentKind: AgentKind;
   agentDeviceId?: string;
   modelValue: string;
@@ -1087,24 +1089,14 @@ export function ModelEffortChip({
   effortValue: EffortValue | '';
   onChangeEffort: (v: EffortValue | '') => void;
   disabled?: boolean;
-  /** Bound automations may explicitly inherit the session model when modelValue is empty. */
   followSession?: boolean;
   followModel?: { active: boolean; label: string; onFollow: () => void };
-  /** 显式选定来源(供应商)id;'' = 跟随该 agent 原生默认来源(no-break)。 */
   providerId: string;
-  /** 用户在来源轨选了某供应商时回调(等于原生默认时归一化为 '')。 */
   onChangeProviderId: (providerId: string) => void;
-  /** 0 个 / 引导连接来源时跳设置→供应商页;不传则来源轨不显示「连接」入口。 */
   onNavigateToProviders?: () => void;
-  /** Fast 模式状态 + 回调(与聊天一致,收进模型选择器 Edit 配置列)。绑定任务同样保存，下一次触发时应用。 */
   fastMode?: boolean | 'ultrafast';
   onChangeFast?: (v: boolean | 'ultrafast') => void;
-  /**
-   * 本机的插件引擎(docs/plans/acp-plugin-bridge.md)，只给每次新建任务、在本机运行的自动任务传。
-   * active 有值时触发器显示「引擎 · 模型 · 思考深度」。
-   */
   pluginEngines?: PluginEnginesPickerProps;
-  /** 模型组(model-groups.md §6.3)：选着模式时触发器写模式名，来源在新建任务时按模式选。 */
   modelGroups?: ModelGroupsPickerProps;
 }) {
   const { t } = useTranslation();
@@ -1114,8 +1106,6 @@ export function ModelEffortChip({
     openRef.current = next;
     setOpen(next);
   }, []);
-  // 与聊天的模型选择器同一套「发现在途」状态(理由见 useModelDiscoveryPending):
-  // 定时任务这边同样是打开就触发一次发现,静默的话用户看到的清单同样可能是上一轮的。
   const discovery = useModelDiscoveryPending();
   const readPluginEngineCatalogue = pluginEngines?.readCatalogue;
   const handleOpenChange = useCallback(
@@ -1125,24 +1115,23 @@ export function ModelEffortChip({
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen) {
         readPluginEngineCatalogue?.();
-        discovery.begin(() =>
-          window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
-        );
+        if (!hostDeviceId) {
+          discovery.begin(() =>
+            window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
+          );
+        }
       }
       if (!nextOpen) discovery.reset();
       setOpen(nextOpen);
     },
-    [disabled, discovery, readPluginEngineCatalogue],
+    [disabled, discovery, hostDeviceId, readPluginEngineCatalogue],
   );
-  const pickerAgents = useModelPickerAgents(agentKind, agentDeviceId || undefined);
-  const caps = useAgentCapabilities(agentKind, agentDeviceId || undefined);
-  // 触发器(trigger)展示用:仍按 openai-codex/ 与 codex/ 折扣模型的 XD 网关来源可见性过滤,算出当前
-  // 选中模型名。下拉内容本体改用聊天的 ModelSelectorContent(它内部按来源/api-key 自行
-  // 过滤 + 分组),这里只为 trigger 文案保留最小化 model 解析。
+  const catalogDeviceId = (agentDeviceId || hostDeviceId) || undefined;
+  const pickerAgents = useModelPickerAgents(agentKind, catalogDeviceId);
+  const caps = useAgentCapabilities(agentKind, catalogDeviceId);
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(agentDeviceId || undefined);
-  const { providers } = agentDeviceId ? remoteProviders : localProviders;
-  // 触发器的位置说明与统一选择器使用相同候选，沿用设备名称的统一回退规则。
+  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const { providers } = catalogDeviceId ? remoteProviders : localProviders;
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: null,
     leadAgentDeviceId: agentDeviceId,
@@ -1159,7 +1148,6 @@ export function ModelEffortChip({
       ),
     [availableModels, agentKind, xdConnected],
   );
-  // A partial bound override must remain visible instead of looking fully inherited.
   const isFollowingSession = isFollowingSessionSelection({
     followSession,
     model: modelValue,
@@ -1167,8 +1155,6 @@ export function ModelEffortChip({
     effort: effortValue,
   });
   const followsSessionModel = followModel?.active || usesBoundSessionModel({ followSession, model: modelValue });
-  // The form owns default resolution. Empty means no selected model, not permission
-  // to resolve another default from this chip's independent catalog snapshot.
   const effectiveId = followsSessionModel ? '' : modelValue;
   const effectiveProviderId = providerId || null;
   const current = models.find((m) => m.id === effectiveId);
@@ -1189,12 +1175,9 @@ export function ModelEffortChip({
     ].filter(Boolean).join(' · ')
     : [modelLabel, effectiveEffort ? effortLabel(effectiveEffort as EffortValue) : null,
       effectiveId && fastMode ? '⚡' : null].filter(Boolean).join(' · ');
-  // 胶囊上的 Harness 只画图标(model-selector-unified §1.1 两种按钮同序)，名字留在悬停与读屏里。
   const displayTitle = followModel?.active || followsSessionModel ? display : `${agentLabel} · ${display}`;
 
   const vendorKey = agentKind === 'claude-code' ? 'cc' : agentKind;
-  // The leading icon is the Agent identity (its name stays in the title); model/source
-  // branding remains in the model picker.
   const agentIcon = !followsSessionModel ? (
     <VendorIcon vendor={agentKindToVendor(agentKind)} size={14} colorClassName="text-current" />
   ) : undefined;
@@ -1202,7 +1185,6 @@ export function ModelEffortChip({
   const agentDeviceTitle = agentDeviceName
     ? t('newChat.modelSelector.trigger.agentDevice', { device: agentDeviceName })
     : null;
-  // 选中插件引擎时触发器写引擎自己的名字、模型与档位(插件停用后用通用名称)，不画内置 Harness 的标志。
   const activeEngineSelection = pluginEngines?.active ?? null;
   const activeEngine = activeEngineSelection
     ? pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, activeEngineSelection)) ?? null
@@ -1232,7 +1214,6 @@ export function ModelEffortChip({
         : engineDisplay)
     : undefined;
 
-  // 合并条目下的模型照常显示成「模型 · 合并的供应商」，不显示路由内部展开出来的那一条。
   const activeModelGroup = modelGroups?.active
     ? modelGroups.config.routes.find((route) => route.id === modelGroups.active?.id && !(modelGroups.onAttach && route.parent)) ?? null
     : null;
@@ -1261,7 +1242,6 @@ export function ModelEffortChip({
             ? (activeEngineDeviceId ? <RemoteSourceMark markSize={14}>{engineIcon}</RemoteSourceMark> : engineIcon)
             : agentDeviceId && agentIcon ? <RemoteSourceMark markSize={14}>{agentIcon}</RemoteSourceMark> : agentIcon}
           label={engineDisplay ?? display}
-          // 胶囊上只画 Harness 图标，读屏名仍从 Harness 名字读起。
           aria-label={engineDisplay ? undefined : displayTitle}
           title={engineTitle ?? (agentDeviceTitle ? `${displayTitle} · ${agentDeviceTitle}` : displayTitle)}
           active={open}
@@ -1275,21 +1255,16 @@ export function ModelEffortChip({
         sideOffset={8}
         collisionPadding={16}
         className={cn(
-          // 本 chip 在 ScheduleFormDialog 内:共享 PopoverContent 默认在 dropdown 层
-          // (10010),已盖过对话框;不要再局部降层,否则会渲染在对话框下层、点了"没反应"。
           'overflow-hidden rounded-xl p-0 shadow-[shadow:var(--shadow-menu)]',
-          // 高度不超过窗口可用高度(与聊天选择器同口径)：矮窗口里弹层顶到窗口外，最上面的模型组点不到。
           'flex min-h-0 max-h-[var(--radix-popover-content-available-height)] flex-col',
           'bg-[var(--model-dropdown-bg)] border border-[var(--model-dropdown-border)]',
-          // 宽度由内容自适应(单栏 320;Edit 展开 ~517 向左加宽),与聊天选择器同口径。
           'w-auto flex max-h-[var(--radix-popover-content-available-height)] flex-col',
         )}
         onWheel={stopWheel}
       >
-        {/* 直接复用聊天的下拉内容本体(唯一真源:聊天选择器改了这里跟着变)。
-            来源轨 / 模型分组 / 搜索 / effort / 空态全套自带;followSession 行为 opt-in。 */}
         <ModelRouteSelectorContent
           purpose="task-config"
+          deviceId={hostDeviceId || undefined}
           hostOnly={hostOnly}
           agentDeviceId={agentDeviceId || null}
           fastModeConfigurable={['codex', 'pi']}
@@ -1314,7 +1289,6 @@ export function ModelEffortChip({
             }
           }}
           onNavigateToProviders={onNavigateToProviders}
-          // An explicit selection always pins the connection, including the native default.
           reselectEmitsChange
           overlayContentClassName="z-modal-popover-nested"
           discoveringModels={discovery.pending}
@@ -1336,18 +1310,18 @@ export function ModelEffortChip({
   );
 }
 
-export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
-  /** 当前 form.targetSessionId;'__pending__' 占位在组件内映射为空选。 */
+export function ThreadPickerInline({
+  value,
+  onSelect,
+  onOpen,
+  reference,
+  deviceId = null,
+}: {
   value: string;
-  /**
-   * 选中会话(null = 选回占位)。回传整个 Session 对象,调用方需要 agentKind
-   * 做联动(锁 agent tabs / 映射 schedule agentKind)。
-   */
   onSelect: (session: Session | null) => void;
-  /** 已选真实会话时显示"打开会话"按钮;调用方负责 navigate + 关 dialog。 */
   onOpen?: (sessionId: string) => void;
-  /** 当前绑定由 main 层解析出的生命周期状态。 */
   reference?: SessionReference;
+  deviceId?: string | null;
 }) {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -1355,7 +1329,20 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (deviceId) {
+      const sync = () => {
+        const remote = remoteProjectsStore
+          .getDeviceSessions(deviceId, 'active')
+          .filter((session) => !isReviewSessionSource(session.source));
+        setSessions(remote);
+        setError(null);
+        setLoading(false);
+      };
+      sync();
+      return remoteProjectsStore.subscribe(sync);
+    }
     let alive = true;
+    setLoading(true);
     void sessionService
       .list(50, 'active')
       .then((list) => {
@@ -1370,14 +1357,12 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [deviceId]);
 
   const hasRealValue = !!value && value !== PENDING_SESSION_ID;
   const referenceUnavailable =
     reference?.state === 'deleted' || reference?.state === 'missing';
 
-  // 单行布局:select 占满 + 已选真实会话时右侧"打开会话"按钮。换选即换绑,
-  // 不需要单独的"解除绑定"——切换三态/重新选择都是非破坏性的(hook 层 remembered)。
   return (
     <div className="flex items-center gap-2">
       {loading ? (
@@ -1390,19 +1375,14 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
         <>
           <select
             aria-label={t('scheduler.editor.thread.label')}
-            // '__pending__' 占位映射为空选;真实 id 直接选中(含下方合成 option)
             value={value === PENDING_SESSION_ID ? '' : value}
             onChange={(e) => {
               const picked = sessions.find((s) => s.id === e.target.value) ?? null;
-              // 选回占位项 → onSelect(null),调用方写回 '__pending__'(绝不能写 '',
-              // 会被 deriveRunMode 判成 fresh 导致三态选择器跳态)
               onSelect(picked);
             }}
             className={cn(selectClass, 'min-w-0 flex-1')}
           >
             <option value="">{t('scheduler.editor.thread.selectPlaceholder')}</option>
-            {/* 编辑时绑定会话可能已归档(不在 active 列表):插入 disabled 合成
-                option 保住 select 显示,避免空白;disabled 防止 find 失败误写占位 */}
             {hasRealValue && !sessions.some((s) => s.id === value) && (
               <option value={value} disabled>
                 {referenceUnavailable

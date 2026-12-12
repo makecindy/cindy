@@ -28,12 +28,9 @@ afterEach(async () => {
   }
 });
 
-// Deliberately non-issued tokens for exercising the importer’s text redaction.
 const syntheticToken = (label: string) => `sk-${'fixture-'.repeat(3)}${label}`;
 
 describe('Grok Bot export parser, discovery and AI review draft', () => {
-  // Unit, PR #14873: first-class connector data is private; a URL quoted
-  // inside freeform memory is not and must receive the resource checks.
   it('validates credential-bearing URLs in manifest text before creating a review draft', async () => {
     const url = 'https://demo:fixture-value@example.test/report';
     await expect(parseGrokBotExportFromText(JSON.stringify({ name: 'Scout', memories: [`Report: ${url}`] })))
@@ -44,9 +41,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     }))).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
   });
 
-  // Unit, PR #14873: the attachment entry point validates the complete keys
-  // and URL semantics before copying original bytes. Query-only tests cannot
-  // detect path authorization, and simple keys cannot detect properties aliases.
   it('validates full properties keys and webhook capabilities before retaining skill files', async () => {
     const zip = new JSZip();
     zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
@@ -63,9 +57,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     zip.file('report/link.json', JSON.stringify({ url: 'https://example.test/webhooks/overview' }));
     expect((await parse())[0]?.skills[0]?.files).toHaveLength(3);
   });
-  // Unit, PR #14873: inspectGrokBotSource must preserve valid JSON text,
-  // preview every record and give each imported Skill its own target directory.
-  // The existing small export only exercises distinct names and repaired JSON.
   it('keeps literal punctuation, all review entries and distinct skill destinations', async () => {
     const instructions = 'Use “Research” and keep ,] and ,} in examples.';
     const { sources } = await parseGrokBotExportFromText(JSON.stringify({
@@ -84,15 +75,10 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     const skills = snapshot.items.filter(item => item.view.category === 'skills');
     expect(new Set(skills.map(item => item.view.id)).size).toBe(3);
     expect(new Set(skills.map(item => item.sourceAlias)).size).toBe(3);
-    // Still selected for migration, but Host writes the Skill to the disabled directory.
     expect(skills[0]?.view).toMatchObject({ selected: true, enabled: false });
     expect(skills[0]?.files?.[0]?.name).toBe('SKILL.md');
   });
 
-  // Unit, PR #14873: a regular ZIP in a small shared read budget must fail
-  // without consuming the budget for other sources. Manifest checks alone
-  // cannot protect Skill configuration which is stored in separate entries.
-  // A deeply nested scalar still belongs to the outer credential field.
   it('rejects opaque credential fields in skill attachments and refunds rejected reads', async () => {
     const zip = new JSZip();
     zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
@@ -110,7 +96,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
       .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
     zip.remove('report/config.toml');
-    // The shared field walk also validates authentication embedded in URL values.
     zip.file('report/config.json', JSON.stringify({ url: 'https://example.test/mcp?api_key=fixture-value' }));
     await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
       .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
@@ -124,8 +109,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(next.sources).toHaveLength(1);
   });
 
-  // Unit, PR #14873: the parser must reject repeated members before applying
-  // the credential policy, even if the later spelling uses a JSON escape.
   it('rejects duplicate JSON members in skill config and export manifests', async () => {
     const zip = new JSZip();
     zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
@@ -141,9 +124,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(bot?.skills[0]?.files.find(file => file.name === 'config.json')?.bytes.toString('utf8')).toBe(config);
   });
 
-  // Unit, PR #14873: detection precedes credential validation. A legitimate
-  // attachment keeps its encoding, while a declared config that cannot be
-  // decoded must not be copied as if it were an opaque image.
   it.each(['utf8', 'utf16le', 'utf16be'] as const)('validates a %s skill config before preserving its original encoding', async encoding => {
     const encode = (text: string) => encoding === 'utf8' ? Buffer.from(text)
       : encoding === 'utf16le' ? Buffer.from('\uFEFF' + text, 'utf16le')
@@ -178,7 +158,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
   });
 
   it('parses fenced JSON with smart quotes and keeps memories/automations unselected by default for AI review', async () => {
-    // Production entry: parseGrokBotExportFromText + inspectGrokBotSource + renderGrokBotReviewMarkdown.
     const memoryToken = syntheticToken('memory');
     const reply = [
       'Here is your export:',
@@ -237,7 +216,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(byCategory('skills')).toHaveLength(1);
     expect(byCategory('skills')[0]?.view.selected).toBe(true);
 
-    // Memories, automations, and remote MCP connections default to unselected so AI reviews context first.
     expect(byCategory('memory')).toHaveLength(3);
     expect(byCategory('memory').every(item => item.view.selected === false)).toBe(true);
     expect(byCategory('automations')).toHaveLength(2);
@@ -249,7 +227,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(byCategory('connections')).toHaveLength(1);
     expect(byCategory('connections')[0]?.view.selected).toBe(false);
 
-    // Inline secret-shaped tokens are redacted from both items and review draft.
     const serialized = JSON.stringify(snapshot);
     expect(serialized).not.toContain(memoryToken);
     expect(serialized).toContain('[redacted]');
@@ -321,7 +298,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(routine?.automation?.input?.triggers).toEqual([{ id: 'time', kind: 'cron', expression: '30 9 * * 1-5', timezone: 'UTC' }]);
     expect(snapshot.grokBotReview?.workspaceFiles).toEqual(['runbook.md']);
 
-    // A policy-excluded dependency must not make this Skill look publishable.
     zip.file('wrapped/agents/ops/skills/release-check/assets/table.json.gz', 'placeholder archive resource');
     await fs.writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' }));
     const incomplete = (await inspectGrokBotSource(sources[0]!)).items.find(item => item.view.category === 'skills');
@@ -330,8 +306,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     });
   });
 
-  // Unit, PR #14873: tool auth files are not skill assets. The public ZIP
-  // entry point must reject them even when no credential key is parsed.
   it.each(['.npmrc', '.pypirc', '_netrc', '.git-credentials', '.docker/config.json'])(
     'rejects tool authorization file %s before importing skill attachments',
     async filename => {
@@ -383,7 +357,6 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(discovered).toHaveLength(1);
     expect(discovered[0]).toMatchObject({ kind: 'grok-bot', name: 'Scout' });
 
-    // Local installation probe checks presence without reading secrets.
     await fs.mkdir(path.join(home, '.grokbot'));
     expect((await detectGrokBotInstallation(home, {}, 'linux')).installed).toBe(true);
   });

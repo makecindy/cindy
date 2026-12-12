@@ -1,0 +1,105 @@
+import type { AgentKind } from '@cindy/maker-core';
+import {
+  contextWindowBudgetTierPercent,
+  MAX_CONTEXT_WINDOW_BUDGET,
+  MIN_CONTEXT_WINDOW_BUDGET,
+  normalizeContextWindowBudget,
+  resolveContextWindowBudgetTiers,
+} from '../../shared/sessionContextWindowBudget.js';
+import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
+
+export interface SessionContextWindowSource {
+  agent: AgentKind;
+  providerId: string | null;
+  modelId: string;
+  bounds: SessionContextWindowBounds | null;
+  compactionPercent: number | null;
+  runtimeWindow?: number | null;
+}
+
+export interface SessionContextWindowOptionView {
+  tokens: number;
+  kind: 'default' | 'percent' | 'current';
+  percent: number | null;
+}
+
+export interface SessionContextWindowView {
+  harness: AgentKind;
+  model: string;
+  providerId: string | null;
+  available: boolean;
+  currentWindow: number | null;
+  defaultWindow: number | null;
+  maxWindow: number | null;
+  customized: boolean;
+  budget: number | null;
+  modelLimit: number | null;
+  options: SessionContextWindowOptionView[];
+  compactionPercent: number | null;
+}
+
+export function projectSessionContextWindow(source: SessionContextWindowSource): SessionContextWindowView {
+  const bounds = source.bounds;
+  const storedBudget = normalizeContextWindowBudget(bounds?.budget ?? null);
+  const tiers = resolveContextWindowBudgetTiers({
+    defaultWindow: bounds?.defaultWindow ?? null,
+    maxWindow: bounds?.maxWindow ?? null,
+    modelLimit: bounds?.modelLimit ?? null,
+    effectiveWindowsReported: bounds?.effectiveWindowsReported === true,
+    maxEffectiveWindow: bounds?.maxEffectiveWindow ?? null,
+    defaultEffectiveWindow: bounds?.defaultEffectiveWindow ?? null,
+    storedBudget,
+  });
+  const available = tiers.defaultTokens !== null && tiers.options.length > 0 && tiers.selectedTokens !== null;
+  const runtimeWindow = typeof source.runtimeWindow === 'number' && Number.isFinite(source.runtimeWindow)
+    && source.runtimeWindow > 0 ? Math.round(source.runtimeWindow) : null;
+  return {
+    harness: source.agent,
+    model: source.modelId,
+    providerId: bounds?.providerId ?? source.providerId,
+    available,
+    currentWindow: available ? tiers.selectedTokens : (runtimeWindow ?? tiers.selectedTokens),
+    defaultWindow: tiers.defaultTokens,
+    maxWindow: tiers.ceiling,
+    customized: bounds?.budgetCustomized === true && storedBudget !== null,
+    budget: storedBudget,
+    modelLimit: bounds?.modelLimit ?? null,
+    options: available
+      ? tiers.options.map((option) => ({
+          tokens: option.tokens,
+          kind: option.kind,
+          percent: option.kind === 'current' ? null : contextWindowBudgetTierPercent(option.tokens, tiers.percentBase),
+        }))
+      : [],
+    compactionPercent: source.compactionPercent,
+  };
+}
+
+export type SessionContextWindowRequest = number | 'default' | 'max';
+
+export function resolveSessionContextWindowBudget(
+  view: SessionContextWindowView,
+  request: SessionContextWindowRequest,
+): { ok: true; budget: number | null } | { ok: false; message: string } {
+  if (request === 'default') return { ok: true, budget: null };
+  if (!view.available) {
+    return { ok: false, message: '这个任务当前的模型路由没有可靠的窗口边界，只能恢复默认（window="default"）。' };
+  }
+  let tokens: number;
+  if (request === 'max') {
+    if (view.maxWindow === null) {
+      return { ok: false, message: '这条路由没有已知的窗口上限，请传具体的 tokens 数。' };
+    }
+    tokens = view.maxWindow;
+  } else {
+    if (!Number.isInteger(request) || request < MIN_CONTEXT_WINDOW_BUDGET || request > MAX_CONTEXT_WINDOW_BUDGET) {
+      return { ok: false, message: `窗口必须是 ${MIN_CONTEXT_WINDOW_BUDGET} 到 ${MAX_CONTEXT_WINDOW_BUDGET} 之间的整数 tokens，或 "default" / "max"。` };
+    }
+    if (request === view.defaultWindow) return { ok: true, budget: null };
+    if (view.maxWindow !== null && request > view.maxWindow) {
+      return { ok: false, message: `超过这个任务能用的上限 ${view.maxWindow} tokens。要更大的上限请先在模型设置里调整该模型的上下文上限。` };
+    }
+    tokens = request;
+  }
+  return { ok: true, budget: tokens === view.defaultWindow ? null : tokens };
+}

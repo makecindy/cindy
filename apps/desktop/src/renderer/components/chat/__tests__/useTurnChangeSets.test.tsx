@@ -251,8 +251,6 @@ describe('turn change card cache', () => {
     const old = deferred(), fresh = deferred();
     transport.remoteList.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
     const views = Array.from({ length: panes }, () => renderHook(() => useTurnChangeSets('a', null)));
-    // Each root can observe the connection transition separately while another
-    // pane still holds a subscription to the same cached entry.
     transport.connected = false;
     for (const notify of [...transport.originListeners]) act(() => notify());
     transport.connected = true;

@@ -49,7 +49,6 @@ describe('saved Hinoki refresh batch', () => {
       if (key === customProviderSecretStorageKey(provider.id, 'pi')) await keyGate;
       return 'fake-hinoki-key';
     });
-    // Synthetic provenance-marker response, not a claimed Hinoki API payload.
     const transport = vi.fn(async () => new Response(JSON.stringify({ data: [{
       id: 'future-model', owned_by: 'fake-source', magpie_label: 'Model · fake-source',
     }] })));
@@ -74,7 +73,6 @@ describe('saved Hinoki refresh batch', () => {
     }
     expect(snapshots.size).toBe(3);
     expect(results[0].result.models).not.toBe(results[1].result.models);
-    // A later user refresh is a fresh read, not a completed response cache.
     await fetchCustomProviderModelsForRefresh(provider, config);
     expect(transport).toHaveBeenCalledTimes(2);
   });
@@ -762,12 +760,9 @@ describe('providerViewToCustomProviderConfig', () => {
   });
 });
 
-// #11298: which saved models a complete refresh may offer for removal. The settings
-// flow test covers the dialog; these rows pin eligibility and the warning threshold.
 describe('findWithdrawnCustomProviderModels', () => {
   const listed = (id: string) => ({ id, name: id, discoveredMetadata: { name: id }, listedUpstream: true as const });
   it.each([
-    // Review P1: wizard/preset/speech-reference rows save `{}` metadata without the marker.
     ['unmarked rows (manual, wizard `{}`, renamed, routed) are never offered',
       [{ id: 'manual', name: 'Manual' }, { id: 'wizard', name: 'Wizard', discoveredMetadata: {} },
         { ...listed('renamed'), nameExplicit: true },
@@ -854,7 +849,6 @@ describe('appendDiscoveredCustomProviderModels', () => {
         listedUpstream: true,
       },
       { id: 'plain', name: 'Plain', discoveredMetadata: { name: 'Plain' }, listedUpstream: true },
-      // 非法值不落盘,回落保守默认
       { id: 'bogus', name: 'Bogus', discoveredMetadata: { name: 'Bogus' }, listedUpstream: true },
     ]);
   });

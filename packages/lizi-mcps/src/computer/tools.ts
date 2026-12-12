@@ -8,11 +8,6 @@ export interface ComputerToolDef {
   readOnly?: boolean;
 }
 
-/**
- * element_index 动作共用的快照 id 参数。get_window_state 每次成功观察都会返回
- * 一个新 snapshot_id;动作携带它即可在服务端做代际校验(过期 → STALE_SNAPSHOT,
- * 见 server.ts),避免观察和动作之间 UI 树变化时静默作用到错误元素。
- */
 const SNAPSHOT_ID_ARG = z
   .string()
   .optional()
@@ -33,7 +28,6 @@ export function isDesktopComputerTarget(args: Record<string, unknown>): boolean 
   return (args.target as { kind?: unknown } | undefined)?.kind === 'desktop';
 }
 
-/** Keep the new global-pointer route distinct from legacy exact-window input. */
 export function computerPointerTargetError(name: string, args: Record<string, unknown>): string | undefined {
   if (name !== 'click' && name !== 'drag') return;
   if (!isDesktopComputerTarget(args)) {
@@ -98,7 +92,6 @@ const POSTCONDITION = z
   .min(1)
   .max(8);
 
-/** These input actions may be followed by one read-only postcondition check. */
 export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "click",
   "double_click",
@@ -114,7 +107,6 @@ export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "set_window_frame",
 ]);
 
-/** Window-scoped action tools permitted inside a guarded run_steps batch. */
 export const RUN_STEPS_ALLOWED_TOOLS = [
   'click',
   'double_click',
@@ -149,7 +141,6 @@ const DESKTOP_CAPTURE_ID_ARG = z
     'Fresh capture_id from get_desktop_state. Only valid with target:{kind:"desktop",display_id:"primary"}; never pass a get_window_state capture_id or snapshot_id here.',
   );
 
-/** Keep an action's follow-up read in the same bounded window scope. */
 export const WINDOW_READ_SCOPE = {
   query: z.string().optional(),
   max_elements: z.number().int().positive().max(2000).optional().describe('Maximum AX nodes to walk (host default 200). Keep this and query/max_depth stable across rereads; increase only when truncated.'),
@@ -246,7 +237,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'verify_state',
-    description: 'Verify a bounded postcondition against an exact window after an action. Only status:satisfied proves the condition; unknown is not success. This observation invalidates previous element references: get_window_state again before the next element action.',
+    description: 'Verify a bounded postcondition against an exact window after an action. Only status:satisfied proves the condition; unknown is not success, and it is not failure either (POSTCONDITION_UNVERIFIABLE). Text predicates such as label_contains on web, Electron or other web-content windows stay unknown until timeout_ms; check those with get_window_state and query instead. This observation invalidates previous element references: get_window_state again before the next element action.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive(),
@@ -264,7 +255,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'click',
     description:
-      'Click a window by element or window-local coordinates. Always include pid for window input. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (which can be refused with select_menu_would_raise_window). For menu-bar/status items outside a window, use explicit target:{kind:"desktop",display_id:"primary"}, capture_id and screenshot pixels from get_desktop_state, with delivery_mode:"foreground" after user authorization. Do not reuse window elements for desktop input.',
+      'Click a window by element or window-local coordinates. Always include pid for window input. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (which can be refused with select_menu_would_raise_window). To select a run of rows in a list or table (Finder, Mail, a file dialog), click the first row, then press_key down/up with modifiers:["shift"] once per extra row, in the background; shift/cmd-click needs foreground delivery. Text observations do not show selection: confirm it with observe:{include_screenshot:true}. For menu-bar/status items outside a window, use explicit target:{kind:"desktop",display_id:"primary"}, capture_id and screenshot pixels from get_desktop_state, with delivery_mode:"foreground" after user authorization. Do not reuse window elements for desktop input.',
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
@@ -376,7 +367,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'press_key',
-    description: 'Press a single key in the target app.',
+    description: 'Press one physical key by name in the target app: return, tab, escape, space, delete, up/down/left/right, pageup/pagedown, home/end, f1-f12, a letter, a digit or unshifted punctuation; modifiers adds held keys such as shift, cmd, option or ctrl. A shifted character (*, ?, +) is hotkey with shift and its base key; text goes through type_text or set_value.',
     inputShape: {
       pid: z.number().int().positive(),
       key: z.string(),
@@ -391,7 +382,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'hotkey',
-    description: 'Press a keyboard shortcut in the target app, e.g. ["cmd","c"]. Session-level chords (lock screen, log out, sleep) are refused with HOTKEY_BLOCKED.',
+    description: 'Press a keyboard shortcut in the target app, e.g. ["cmd","c"]. In the background a shortcut only reaches the window that is key in its app; when it is refused (window_not_key) or nothing changes, run the same command through invoke_menu if the app has a menu item for it, instead of repeating the shortcut. Paste shortcuts are checked like typed text and refused into password fields. Session-level chords (lock screen, log out, sleep) are refused with HOTKEY_BLOCKED.',
     inputShape: {
       pid: z.number().int().positive(),
       keys: z.array(z.string()).min(2),
@@ -422,7 +413,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'invoke_menu',
     description:
-      'Invoke an application menu bar item by exact path (e.g. ["File", "Save"] or ["Edit", "Find", "Find..."]) without stealing focus or moving the real pointer. Always include pid and window_id.',
+      'Invoke an application menu bar item by exact path (e.g. ["File", "Save"] or ["Edit", "Find", "Find..."]) without moving the real pointer. For an app in the background the menu runs without raising it; when the app is already frontmost, macOS brings this window to the front and opens the menus visibly. Always include pid and window_id.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -461,7 +452,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'run_steps',
     description:
-      'Execute 1 to 8 sequential window-scoped actions against one exact window through Cindy\'s normal per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, user-input yield), with one optional final observe read. Stops immediately on the first refusal, error, or uncertain outcome. Cannot target the whole desktop or nest run_steps/replay_trajectory.',
+      'Execute 1 to 8 sequential window-scoped actions against one exact window through Cindy\'s normal per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, user-input yield), with one optional final observe read. A step delivered without confirmed effect (most background keys and clicks) does not stop the batch; it is listed in unverified_steps and the batch outcome is unknown until the final read shows the result. Stops immediately on the first refusal, error, partial or suspected no-op input. Cannot target the whole desktop or nest run_steps/replay_trajectory.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -573,7 +564,6 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
 ];
 
-/** Name the whole computer-use objective once; the host owns stable routing. */
 export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
   COMPUTER_TOOL_DEFINITIONS.map((tool) => ({
     ...tool,

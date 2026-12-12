@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 import type { MyPluginView } from '../../../shared/pluginContributions';
 
-/** Current facts stay independent of the historical release selection. */
 export function PluginVersionFacts({ plugin, localDetails, listedDetails }: {
   plugin: MyPluginView;
   localDetails?: ReactNode;

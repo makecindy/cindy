@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// PR #9496: real detached layout covered global pages whenever no task existed.
-// No prior root-layout test exercised that overlay; lower routing tests cannot.
-// Native window APIs and the heavy Shell are boundaries. Exercise the existing
-// Shell selection callback and native visibility event; tier: unit.
 import { useEffect } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -57,7 +53,6 @@ it('shows a global page without a task and retains the hidden-window placeholder
   render(<SidebarWindowLayout />);
   await act(async () => { h.visibility?.({ visible: true }); });
   expect(screen.queryByText('rightSidebar.window.followPlaceholder')).not.toBeNull();
-  // #9496 must not exempt legacy main/panel pages from the original no-task overlay.
   for (const id of ['legacy-main', 'legacy-panel']) {
     await act(async () => { h.selection?.(id); });
     expect(screen.queryByText('rightSidebar.window.followPlaceholder')).not.toBeNull();
@@ -72,9 +67,6 @@ it('shows a global page without a task and retains the hidden-window placeholder
   expect(screen.queryByText('rightSidebar.window.followPlaceholder')).not.toBeNull();
 });
 
-// The coordinator tests cover sender and destination checks, but cannot prove the
-// desktop layout exports its own memory-only bucket. One remote tab reproduces
-// the data loss on the real detached layout/IPC boundary (tier: unit).
 it('answers a task-window yield with the detached renderer’s own tab snapshot', async () => {
   const subscribe = () => () => {};
   const snapshot = {
@@ -115,13 +107,6 @@ it('answers a task-window yield with the detached renderer’s own tab snapshot'
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果:SidebarTabWindowLayout 收到 main 推送的 onTeardown 后先卸载
-//   RightSidebarShell(触发内部插件面板的 webview.remove() 与单活许可释放),再回执 teardownDone。
-// - Bug / 规则依据:makecindy/cindy#14942(独立窗合并回主窗须先优雅拆卸再关窗)。
-// - 现有覆盖缺口:SidebarTabWindowLayout 此前无优雅拆卸链路测试。
-// - 最小失败输入:指派一个插件页签后触发 onTeardown,断言 shell-unmounted 严格先于 teardown-done。
-// - tier:unit(jsdom,复用本文件轻壳桩)。
 it('unmounts SidebarTabWindowLayout shell before replying teardown-done', async () => {
   const order: string[] = [];
   h.onShellUnmount = () => order.push('shell-unmounted');

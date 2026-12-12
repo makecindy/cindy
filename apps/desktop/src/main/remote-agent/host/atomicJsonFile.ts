@@ -1,12 +1,3 @@
-/**
- * 远程 Agent / 供应商分享本地 JSON 账本的原子落盘与陈旧临时文件清理工具（纯 Node，无 Electron 依赖）。
- *
- * 职责：
- * - 统一使用 `<target>.<pid>.<uuid>.tmp` 写入并原子 `rename` 替换目标文件，失败时清理临时文件；
- * - 仅在 Windows 上对 `rename` 命中杀软／索引瞬时锁（EPERM / EBUSY / EACCES）做有界退避重试；
- * - 异步清理进程异常退出遗留的陈旧 `.tmp` 文件（死亡 PID 立即清理，同 PID／无 PID 条目按存活时间判定），
- *   跳过当前在途临时文件与非普通文件，不阻断主流程。
- */
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -34,14 +25,14 @@ export function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    // EPERM indicates the process exists under another privilege context.
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
-export async function renameAtomicFile(tmpPath: string, targetPath: string): Promise<void> {
+export async function renameAtomicFile(tmpPath: string, targetPath: string, beforeRename?: () => void): Promise<void> {
   const maxRetries = process.platform === 'win32' ? WIN_RENAME_RETRY_DELAYS_MS.length : 0;
   for (let attempt = 0; ; attempt++) {
+    beforeRename?.();
     try {
       await fsp.rename(tmpPath, targetPath);
       return;
@@ -74,10 +65,6 @@ export async function writeAtomicJsonFile(
   }
 }
 
-/**
- * Extract an embedded PID from `<baseName>.<pid>.<ts|uuid>.tmp` or
- * `<baseName>.delta.json.<pid>.<uuid>.tmp` when present.
- */
 function parseTmpPid(baseName: string, entryName: string): number | null {
   const prefix = `${baseName}.`;
   if (!entryName.startsWith(prefix) || !entryName.endsWith('.tmp')) return null;
@@ -89,7 +76,6 @@ function parseTmpPid(baseName: string, entryName: string): number | null {
   return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
-/** Best-effort async sweep of leftover `<baseName>.*.tmp` files from crashed runs. */
 export async function cleanupStaleTmpFiles(
   targetPath: string,
   options: StaleTmpCleanupOptions = {},
@@ -121,7 +107,6 @@ export async function cleanupStaleTmpFiles(
       await fsp.rm(fullPath, { force: true });
       removed++;
     } catch {
-      // Ignore concurrent deletion or transient permission errors on best-effort cleanup.
     }
   }
   return removed;

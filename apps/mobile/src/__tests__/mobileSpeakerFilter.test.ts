@@ -359,7 +359,7 @@ describe('mobile speaker filter', () => {
     expect(service.getMobileSpeakerFilterSnapshot().enabled).toBe(false);
     release();
     expect(await gate).toBeInstanceOf(SpeakerGate);
-    expect(loadSpeakerModels).not.toHaveBeenCalled(); // State only; native load stays lazy.
+    expect(loadSpeakerModels).not.toHaveBeenCalled();
   });
 
   it.each(['preferences', 'voiceprint'] as const)('retries a transient %s read on the next recording', async source => {
@@ -383,7 +383,6 @@ describe('mobile speaker filter', () => {
       storage.mockImplementation(read);
     }
 
-    // No process reset or account switch: the next recording must read again.
     expect(await service.createMobileSpeakerGate()).toBeInstanceOf(SpeakerGate);
     expect(service.getMobileSpeakerFilterSnapshot()).toMatchObject({
       hydrated: true, enabled: true, enrolled: true, strictness: 'strict', strictnessCustomized: true,

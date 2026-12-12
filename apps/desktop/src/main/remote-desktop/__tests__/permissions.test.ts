@@ -43,9 +43,6 @@ describe('remote desktop OS permissions', () => {
     service.dismiss();
     expect(service.guideOpen).toBe(false);
   });
-  // The main window no longer polls state() every second (RemoteDesktopHost):
-  // it re-reads only on this push, so each real open/close must notify exactly
-  // once and repeated calls without a transition must stay silent.
   it('notifies the main window once per guide open or close transition', () => {
     const { service, deps } = harness();
     service.dismiss();
@@ -84,7 +81,6 @@ describe('remote desktop OS permissions', () => {
     expect(deps.openSettings).toHaveBeenCalledWith('screenRecording', false);
     expect((await service.read()).screenRecording).toBe('missing');
   });
-  // A first-use system dialog can finish the grant without a trip to Settings.
   it('keeps the user in Cindy if the explicit native request confirms access', async () => {
     const { service, deps } = harness();
     deps.request.mockResolvedValue(true);
@@ -108,8 +104,6 @@ describe('remote desktop OS permissions', () => {
       ['screenRecording', true], ['screenRecording', false], ['screenRecording', false],
     ]);
   });
-  // Some versions of System Settings refuse a second instance. Both cases
-  // exercise the real guide action with the same failed Launch Services call.
   it('falls back to the usual settings pane if a separate window cannot open', async () => {
     const { service, deps } = harness();
     await service.open('screenRecording');

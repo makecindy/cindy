@@ -26,12 +26,6 @@ import {
 import { normalizePrTrigger } from '../pr-trigger.js';
 import { normalizeScheduleWebhookSource } from '../webhook-formats.js';
 
-// 测试价值
-// - 生产入口与可观察结果：toPluginWebhookEvent 生成落盘并注入提示词的门铃记录；subscribedEventPlugins 决定哪些插件保持监听。
-// - 规则依据：docs/product-rules/plugin-event-triggers.md「事件只是门铃」与「常驻只在有人订阅时」。
-// - 现有覆盖缺口：新模块；队列与调度器测试只覆盖匹配和范围，不覆盖字段预算与来源命名。
-// - 最小失败输入：两个插件用同一上游 ID；超出预算的字段；暂停或过期的自动化。
-// - tier：unit，纯函数。
 describe('plugin events', () => {
   it('namespaces delivery ids by plugin and bounds persisted fields', () => {
     const big = 'x'.repeat(PLUGIN_EVENT_LIMITS.persistedFieldValueChars + 50);
@@ -60,11 +54,9 @@ describe('plugin events', () => {
     const onlySelf = [{ plugin: 'public/chat', filters: [{ field: 'fromSelf', operator: 'equals' as const, value: 'true' }] }];
     expect(pluginPublishedEventMatches(notSelf, 'public/chat', published)).toBe(false);
     expect(pluginPublishedEventMatches(onlySelf, 'public/chat', published)).toBe(true);
-    // Even without priority hints, an omitted field must not satisfy `not-equals`.
     const unprioritized = toPluginWebhookEvent('public/chat', published, 10);
     expect(unprioritized.omittedFields).toContain('fromSelf');
     expect(pluginEventMatches(notSelf, unprioritized)).toBe(false);
-    // Prioritizing filter fields keeps `fromSelf` inside the persisted doorbell record.
     const prioritized = toPluginWebhookEvent('public/chat', published, 10, ['fromSelf']);
     expect(prioritized.fields?.fromSelf).toBe(true);
     expect(pluginEventMatches(onlySelf, prioritized)).toBe(true);
@@ -97,13 +89,6 @@ describe('plugin events', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：parseGithubItemReference / normalizeScheduleWebhookSource / issueChangeFromEvents，
-//   决定「指定 PR 或 Issue」输入框接受什么、保存成什么，以及编辑时能否还原条件。
-// - 规则依据：docs/product-rules/schedule-webhook-trigger.md（2026-11-24 一个输入框填编号或链接）。
-// - 现有覆盖缺口：新函数；表单测试只覆盖 owner/repo#编号一种写法。
-// - 最小失败输入：只填编号但没有仓库；/issues/ 链接（可能其实是 PR）；多个仓库加编号。
-// - tier：unit，纯函数。
 describe('specific GitHub PR or Issue', () => {
   it.each([
     ['42', 'example/project', { repository: 'example/project', number: 42 }],
@@ -111,7 +96,6 @@ describe('specific GitHub PR or Issue', () => {
     ['42', undefined, null],
     ['Owner/Repo#9', undefined, { repository: 'owner/repo', number: 9 }],
     ['https://github.com/Owner/Repo/pull/9/files', undefined, { repository: 'owner/repo', number: 9, kind: 'pr' }],
-    // An /issues/ link may still be a PR (GitHub redirects), so the type is left to the host lookup.
     ['https://github.com/owner/repo/issues/9', undefined, { repository: 'owner/repo', number: 9 }],
     ['https://gitlab.com/owner/repo/-/merge_requests/9', undefined, null],
     ['0', 'example/project', null],
@@ -129,8 +113,6 @@ describe('specific GitHub PR or Issue', () => {
   });
 });
 
-// 2026-11-24: GitLab numbers MRs (!N) and issues (#N) separately, so the one field needs a link or a sigil;
-// an MR becomes a state-followed prTrigger, an issue an address-based GitLab sender narrowed to project + number.
 describe('specific GitLab MR or issue', () => {
   const known = { host: 'gitlab.example.com', project: 'group/app' };
   it.each([
@@ -157,11 +139,6 @@ describe('specific GitLab MR or issue', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：表单「通过 GitLab 插件」保存成插件来源、打开时还原；GitLab 插件按这些条件决定轮询哪些对象。
-// - 规则依据：docs/product-rules/schedule-webhook-trigger.md（2026-11-24 GitLab 插件做事件来源）。
-// - 最小失败输入：项目链接带页面路径；Agent 写的其他条件组合不能被表单改写；指定 MR 不走这条路。
-// - tier：unit，纯函数。
 describe('GitLab through the GitLab plugin', () => {
   it.each([
     ['group/app', { project: 'group/app' }],

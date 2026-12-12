@@ -18,7 +18,6 @@ export function disposeIdleViewerCredentials(): void {
   idleNative = null;
 }
 
-/** Password entry, encryption and storage stay in the signed native helper. */
 export class ViewerCredentials {
   private native: RemoteCredentialHost | null = null;
   private revision = 0;
@@ -161,7 +160,6 @@ export class ViewerCredentials {
         result = await exchange(ciphertext);
       } catch (error) {
         if (!(error instanceof Error) || !['INVOKE_TIMEOUT', 'DEVICE_LINK_TIMEOUT'].includes(error.message)) throw error;
-        // Never replay a password after an uncertain response.
         result = await exchange(
           await call<string>('viewerAuthenticationStatus', { handle: local.handle }),
         );
@@ -179,7 +177,6 @@ export class ViewerCredentials {
               current,
             );
         } catch {
-          /* Lease and ordinary viewing do not depend on optional authentication. */
         }
       }
       if (revision === this.revision) {

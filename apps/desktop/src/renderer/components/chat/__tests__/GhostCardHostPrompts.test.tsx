@@ -8,7 +8,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 
 afterEach(cleanup);
 
-/** 点遮罩:mousedown 必须被 preventDefault(保住焦点),且不触发任何关闭回调。 */
 function pressScrim(): boolean {
   const scrim = screen.getByTestId('ghost-card-scrim');
   const down = createEvent.mouseDown(scrim);
@@ -44,4 +43,55 @@ it('prompt panel keeps typed text when the scrim is clicked and closes only via 
   expect(onCancel).toHaveBeenCalledTimes(2);
   fireEvent.keyDown(textarea, { key: 'Enter' });
   expect(onSubmit).toHaveBeenCalledTimes(1);
+});
+
+it('portals scrim and prompt panel to document.body outside a contained ancestor and tracks anchor viewport coords on scroll', () => {
+  let anchorTop = 240;
+  let anchorLeft = 360;
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'ghost-card-prompt-anchor') {
+        return new DOMRect(anchorLeft, anchorTop, 0, 0);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+  try {
+    const { container } = render(
+      <div data-testid="contained-scroll" style={{ contain: 'size layout style' }}>
+        <div style={{ position: 'relative' }}>
+          <GhostCardPromptPanel
+            top={48}
+            left={16}
+            placeholder=""
+            text="keep draft"
+            onTextChange={() => {}}
+            onSubmit={() => {}}
+            onCancel={() => {}}
+          />
+        </div>
+      </div>,
+    );
+
+    const contained = screen.getByTestId('contained-scroll');
+    const anchor = screen.getByTestId('ghost-card-prompt-anchor');
+    const scrim = screen.getByTestId('ghost-card-scrim');
+    const panel = screen.getByTestId('ghost-card-prompt-panel');
+
+    expect(contained.contains(anchor)).toBe(true);
+    expect(container.contains(scrim)).toBe(false);
+    expect(container.contains(panel)).toBe(false);
+    expect(scrim.parentElement).toBe(document.body);
+    expect(panel.parentElement).toBe(document.body);
+    expect(panel.style.top).toBe('240px');
+    expect(panel.style.left).toBe('360px');
+
+    anchorTop = 180;
+    anchorLeft = 340;
+    fireEvent.scroll(contained);
+    expect(panel.style.top).toBe('180px');
+    expect(panel.style.left).toBe('340px');
+  } finally {
+    rectSpy.mockRestore();
+  }
 });

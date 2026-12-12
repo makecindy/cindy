@@ -1,4 +1,3 @@
-/** Opt in with CINDY_TEST_CODEX_BINARY; uses a temporary home and loopback upstream, never real credentials. */
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -215,7 +214,7 @@ describe.skipIf(!binaryPath)('native Codex subscription speed enforcement', () =
         expect(errors).toEqual([]);
       };
       await turn();
-      expect(requests[0].service_tier).toBe('priority'); // Positive control: the real binary can send Fast.
+      expect(requests[0].service_tier).toBe('priority');
       prohibitDuringTurn = async () => {
         state.allowed = false;
         await update!();
@@ -225,7 +224,7 @@ describe.skipIf(!binaryPath)('native Codex subscription speed enforcement', () =
         await update!();
       };
       await turn();
-      expect(requests[1].service_tier).toBe('priority'); // Already admitted before the switch.
+      expect(requests[1].service_tier).toBe('priority');
       expect(requests[2].input).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ type: 'function_call_output', call_id: 'fixture-tool-2' }),

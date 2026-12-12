@@ -1,20 +1,9 @@
-/**
- * cross-agent-convert / IPC
- *
- * Channels:
- *   maker:cross-agent:detect(workingDir, agentKind) → DetectResult
- *   maker:cross-agent:convert(items)               → ConvertSummary（同时 push 进度事件）
- *   maker:cross-agent:step (push)                  → MigrationStepEvent
- *
- * 不再保留 dismiss/cooldown channel —— "同 session+wd 一次性"由 renderer 自管。
- */
-
 import { ipcMain, BrowserWindow } from 'electron';
 
 import { createLogger } from '../logger.js';
-import { detect, type DetectInput } from './detector.js';
-import { convertAll } from './converter.js';
-import type { AgentKind, DetectResult, MigrationItem, MigrationStepEvent } from './types.js';
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { createCrossAgentOperations } from './crossAgentOperationsCore.js';
+import type { MigrationStepEvent } from './types.js';
 
 const log = createLogger('cross-agent-convert:ipc');
 
@@ -37,26 +26,23 @@ function broadcastStep(ev: MigrationStepEvent): void {
 
 export function registerCrossAgentConvertIpc(): void {
   log.info('registering maker:cross-agent:* IPC handlers');
+  const operations = createCrossAgentOperations({ emitStep: (_caller, event) => broadcastStep(event) });
+  const callFor = (event: Electron.IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    const sender = event.sender;
+    return {
+      caller: `renderer:${sender.id}`,
+      assertCurrent: () => {
+        if (sender.isDestroyed()) throw new Error('[CALLER_GONE]');
+      },
+    };
+  };
 
-  ipcMain.handle(
-    CROSS_AGENT_CHANNELS.DETECT,
-    async (_e, workingDir: unknown, agentKind: unknown): Promise<DetectResult> => {
-      if (typeof workingDir !== 'string' || !workingDir) return { items: [] };
-      if (agentKind !== 'claude-code' && agentKind !== 'codex') return { items: [] };
-      return detect({ workingDir, agentKind: agentKind as AgentKind } satisfies DetectInput);
-    },
-  );
+  ipcMain.handle(CROSS_AGENT_CHANNELS.DETECT, async (event, workingDir: unknown, agentKind: unknown) =>
+    operations.detect(callFor(event), workingDir, agentKind));
 
-  ipcMain.handle(
-    CROSS_AGENT_CHANNELS.CONVERT,
-    async (_e, items: unknown) => {
-      if (!Array.isArray(items)) {
-        throw new Error('[INVALID_ITEMS]');
-      }
-      // 信任 renderer 传回来的 items（结构由 detector 产出）。converter 内部仍做安全二次校验。
-      return convertAll(items as MigrationItem[], broadcastStep);
-    },
-  );
+  ipcMain.handle(CROSS_AGENT_CHANNELS.CONVERT, async (event, items: unknown) =>
+    operations.convert(callFor(event), items));
 
   log.info('maker:cross-agent:* IPC handlers registered');
 }

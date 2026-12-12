@@ -1,29 +1,9 @@
 // @vitest-environment jsdom
-/**
- * Plugin engines in the model picker (docs/plans/acp-plugin-bridge.md).
- *
- * 测试价值
- * - 生产入口与可观察结果：真实的 ModelSelectorContent / ModelSelector 与草稿层的
- *   resolveActivePluginEngine + pluginEngineSessionCreateFields；用户看到的分组、禁用行与提示、
- *   trigger 上的引擎名，以及交给 local-db sessions:create 的引擎字段。
- * - 规则依据：acp-plugin-bridge 设计「模型选择器」与「硬约束：不影响内置 Agent」；未装插件时选择器不变。
- * - 现有覆盖缺口：PluginModelsSection / unifiedModelPanelRendering 只覆盖插件模型与内置目录，
- *   没有引擎分组、不可用引擎与 'acp' 任务的 trigger。
- * - 最小失败输入：不传 pluginEngines 仍出现分组；不可用引擎可选；选中后不是 agentKind 'acp' 或
- *   没有已知模型时不是 'default'；'acp' 任务的 trigger 写成内置 Harness 名。
- * - 2026-11-19 补：插件引擎的思考深度(行尾档位、配置浮层滑杆、建任务带档、任务内换档)；最小失败输入：
- *   行尾不显示档位、滑杆改档不回调、建任务丢档或带上模型不提供的档。
- * - PR #13993 评论：行尾拉杆保存被拒时仍显示目标档；现有用例只覆盖成功回调。
- *   最小失败输入：已存 max、调至 high、onSelectEffort 返回 false；unit 实际渲染入口。
- * - PR #11549：同名引擎装在不同电脑，各自使用各自的模型目录；退出账号后旧回包不更新当前选择器。
- * - 2026-11-20 补(第三期：自己其他电脑上开了「允许被远程调用」的引擎)：同一个插件装在两台电脑时引擎标识相同，
- *   靠所在电脑区分。最小失败输入：选了另一台的引擎却点亮／解析成本机同名引擎；建任务时丢了那台电脑；
- *   那台没开开关或报告不可用的引擎仍被列出。
- * - tier：unit(jsdom，渲染真实组件，外部 hook 用内存替身)。
- */
 import { GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { toast } from '@/lib/toast';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
@@ -40,6 +20,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
       const o = options ?? {};
       const table: Record<string, string> = {
         'modelGroups.picker.mergedLabel': `${o.name} · Route (${o.count})`,
+        'modelGroups.balance.cycleRemaining': `Cycle ${o.percent}%`,
         'newChat.modelSelector.modelListAria': 'Models',
         'newChat.modelSelector.options': 'Options',
         'newChat.modelSelector.search.placeholderAll': 'Search models',
@@ -59,11 +40,17 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.trigger.aria': `Select model. Current: ${o.model}`,
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.unresolved': 'Model details unavailable',
+        'pluginUi.settings': 'Plugin settings',
         'newChat.pluginEngines.group': 'Plugin engines',
         'newChat.pluginEngines.genericName': 'Plugin engine',
         'newChat.pluginEngines.defaultModel': 'Default model',
         'newChat.pluginEngines.defaultModelHint': 'Uses the engine’s own default',
         'newChat.pluginEngines.unavailable': 'Unavailable',
+        'newChat.pluginEngines.byokRetryInstall': 'Retry installation',
+        'newChat.pluginEngines.byokInstallFailed': 'Plugin installation failed',
+        'newChat.pluginEngines.byokReviewInstall': 'Review and install',
+        'newChat.pluginEngines.byokPermissionsBlocked': 'Unavailable: this plugin requests additional permissions.',
+        'newChat.pluginEngines.byokBindingUnconfirmed': 'Could not confirm the provider binding. Try again later.',
         'newChat.pluginEngines.engineMissing': 'The plugin that provides this engine is turned off or uninstalled.',
         'todaySpend.unit.day': 'd',
         'todaySpend.unit.hour': 'h',
@@ -94,13 +81,13 @@ vi.mock('@/hooks/useModelPricing', () => ({
   useGatewayModelPricing: () => null,
   useReferenceModelPricing: () => null,
 }));
-const catalog = vi.hoisted(() => [{
+const catalog = vi.hoisted((): ProviderView[] => [{
   id: 'anthropic',
   name: 'Anthropic',
   source: 'builtin',
   agents: ['claude-code'],
   auth: { method: 'oauth' },
-  routing: { 'claude-code': {} },
+  routing: { 'claude-code': { upstream: 'https://api.example.test', authStrategy: 'api-key-header' } },
   connected: true,
   models: {
     'claude-code': [{ id: 'claude-opus-5', name: 'Opus 5', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }],
@@ -114,8 +101,10 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   prefetchDeviceProviders: vi.fn(async () => {}),
   useDeviceProviders: () => ({ providers: [], loading: false, error: null, unsupported: false }),
 }));
+const visibility = vi.hoisted(() => ({ hiddenModels: new Set<string>() }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
-  isModelEnabled: () => true,
+  isModelEnabled: (_agent: AgentKind, _providerId: string, model: Pick<CatalogModel, 'id' | 'defaultEnabled'>) =>
+    !visibility.hiddenModels.has(model.id) && model.defaultEnabled !== false,
   useModelVisibilityVersion: () => 0,
 }));
 vi.mock('@/state/deviceLinkModelMirror', () => ({ useDeviceLinkModelMirrorVersion: () => 0 }));
@@ -162,8 +151,14 @@ import {
   usePluginEngineIdentity,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { matchingHostRoutedPluginHarnesses, PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { configurePluginHarnessRegistry } from '../../../../main/cindy-brain/pluginHarnesses';
+import { listPluginEngineViews } from '../../../../main/maker-ipc/pluginEnginesIpc';
+import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
+import type { InstalledGhost } from '../../../../shared/ghost';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { createIpcError } from '../../../../shared/ipc-errors';
+import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const modes: PluginEngineView['permissionModes'] = [
   { id: 'ask', displayName: 'Ask' },
@@ -190,7 +185,6 @@ const known = engine('oc-plugin:opencode', 'OpenCode', {
   availability: { state: 'unknown' },
   models: [{ id: 'oc-large', displayName: 'OC Large' }, { id: 'oc-small', displayName: 'OC Small' }],
 });
-// DSH 2026-11-19 实测的 reasoning_effort 是 off / low / high / max；插件只上报 Cindy 认得的档位。
 const leveled = engine('dsh-plugin:dsh', 'DeepSeek Harness', {
   models: [
     { id: 'pro', displayName: 'Pro', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
@@ -198,7 +192,6 @@ const leveled = engine('dsh-plugin:dsh', 'DeepSeek Harness', {
     { id: 'plain', displayName: 'Plain' },
   ],
 });
-// Antigravity(agy 1.5.12)公布 default / accept-edits / auto / plan；main 的引擎视图按 Agent 的顺序列出，末尾是「全部允许」。
 const agy = engine('agy-plugin:agy', 'Antigravity', {
   permissionModes: [
     { id: 'default', displayName: 'Default' }, { id: 'acceptEdits', displayName: 'Accept edits' },
@@ -282,12 +275,6 @@ it('reads the selected computer once and discards a former account’s directory
   }
 });
 
-// 生产入口与可观察结果：useRemotePluginEngines(deviceId, 'once') 与 refresh()；被控电脑草稿／会话先加载一次引擎目录，
-// 打开模型选择器时经 maker:refresh-plugin-engines 请被控电脑插件重报模型，并在 2.5s 后复读出完整模型列表。
-// 规则依据：acp-plugin-bridge 远程控制电脑模型刷新(对端 plugin-engines-changed 只推本机窗口，控制端须触发 refresh 后复读)
-// 与 server-channel-review 冷却门禁(60s 内重复开面板不连发 refresh；断线重连 markStale 后允许立即重刷)。
-// 覆盖缺口：此前 Desktop 控制端从未调用 maker:refresh-plugin-engines，被控电脑未在本机打开过面板时永远只有「默认模型」。
-// 最小失败输入与 tier：unit；被控电脑初始 models=[]，打开面板调用 refresh() 后不触发 REFRESH 或 2.5s 后仍为空模型列表。
 it('asks the controlled computer to republish plugin engine models on picker refresh and re-reads once after cooldown', async () => {
   vi.useFakeTimers();
   const initialDsh = engine('dsh-plugin:dsh', 'DeepSeek Harness', { models: [] });
@@ -312,14 +299,11 @@ it('asks the controlled computer to republish plugin engine models on picker ref
     expect(first.result.current.engines).toEqual([initialDsh]);
     expect(invoke.mock.calls).toEqual([['computer-b', PLUGIN_ENGINES_INVOKE.LIST, []]]);
 
-    // Entering a second task on the same controlled computer reuses the loaded catalogue.
     const second = renderHook(() => useRemotePluginEngines('computer-b', 'once'));
     await act(async () => { await Promise.resolve(); });
     expect(second.result.current.engines).toEqual([initialDsh]);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    // Opening the model picker reuses the fresh snapshot (<15s), triggers REFRESH once,
-    // and re-reads published models once at 2.5s.
     await act(async () => {
       first.result.current.refresh();
       await Promise.resolve();
@@ -334,7 +318,6 @@ it('asks the controlled computer to republish plugin engine models on picker ref
     expect(first.result.current.engines).toEqual([publishedDsh]);
     expect(invoke).toHaveBeenCalledTimes(3);
 
-    // Re-opening immediately within the 15s read window and 60s refresh cooldown makes zero extra calls.
     await act(async () => {
       first.result.current.refresh();
       await Promise.resolve();
@@ -343,7 +326,6 @@ it('asks the controlled computer to republish plugin engine models on picker ref
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(1);
 
-    // After the controlled computer reconnects (markStale), refresh re-reads LIST and asks REFRESH again.
     markRemotePluginEnginesStale('computer-b');
     await act(async () => {
       await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_REFRESH_MS);
@@ -352,7 +334,6 @@ it('asks the controlled computer to republish plugin engine models on picker ref
     });
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(2);
 
-    // Leaving or hiding the picker view cancels the pending 2.5s re-read even while sidebar rows remain mounted.
     const sidebarRow = renderHook(() => usePluginEngineIdentity(publishedDsh.providerId, 'computer-b'));
     const callsBeforeLeave = invoke.mock.calls.length;
     first.unmount();
@@ -370,14 +351,8 @@ it('asks the controlled computer to republish plugin engine models on picker ref
   }
 });
 
-// 生产入口与可观察结果：useRemotePluginEngines 空初始目录复读 + resolvePluginEngineSessionSwitchEffort；
-// 被控电脑初始无引擎时后续重开面板仍可发现新装插件，跨插件引擎切换模型使用目标模型默认档位而非旧引擎档位。
-// 规则依据：server-channel-review(15s 冷却后可重新读取空目录、离开页面后在途 refresh 不再安排定时器)与模型选择器行展示一致性。
-// 覆盖缺口：此前空目录未保留远程读取或离开后在途 refresh 仍挂定时器，且跨插件引擎切换误带入旧引擎的 high 档位。
-// 最小失败输入与 tier：unit；在途 refresh 返回前卸载视图仍触发延迟 LIST，或引擎 A(high)切到引擎 B(默认 low)提交了 high。
 it('discovers newly enabled remote engines after an initially empty list, stops in-flight refresh on leave, and keeps cross-engine default effort', async () => {
   vi.useFakeTimers();
-  // The old peer sends a generic ID and no icon, so only the name identifies Antigravity.
   const newlyEnabled = engine('legacy:cli', 'Antigravity', { models: [] });
   const newlyPublished = engine('legacy:cli', 'Antigravity', {
     models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'high'], defaultEffort: 'low' }],
@@ -409,19 +384,16 @@ it('discovers newly enabled remote engines after an initially empty list, stops 
     await act(async () => { await Promise.resolve(); });
     expect(draft.result.current.engines).toEqual([]);
 
-    // User installs/enables a plugin on computer B and opens the picker after the 15s read cooldown.
     hasEngineOnPeer = true;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_REREAD_MS);
       draft.result.current.refresh();
       await Promise.resolve();
     });
-    // A legacy peer can omit artwork and still report the old "Antigravity" provider name.
     const branding = { name: 'Google Gemini', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL, harnessBrand: 'antigravity' };
     expect(draft.result.current.engines).toEqual([{ ...newlyEnabled, ...branding }]);
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(1);
 
-    // Leaving before the in-flight REFRESH resolves prevents scheduling a delayed LIST download while away.
     const callsWhenLeaving = invoke.mock.calls.length;
     draft.rerender({ active: false });
     await act(async () => {
@@ -431,14 +403,12 @@ it('discovers newly enabled remote engines after an initially empty list, stops 
     });
     expect(invoke.mock.calls).toHaveLength(callsWhenLeaving);
 
-    // Returning within the 15s/60s cooldown completes the owed post-REFRESH LIST read once without re-sending REFRESH.
     draft.rerender({ active: true });
     await act(async () => { await Promise.resolve(); });
     expect(draft.result.current.engines).toEqual([{ ...newlyPublished, ...branding }]);
     expect(invoke.mock.calls).toHaveLength(callsWhenLeaving + 1);
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(1);
 
-    // Same plugin engine carries over explicit 'high'; switching to a different plugin engine uses its own 'low' default.
     expect(
       resolvePluginEngineSessionSwitchEffort(
         { providerId: newlyPublished.providerId, modelId: 'gemini-3-pro' },
@@ -476,11 +446,9 @@ describe('plugin engines in the new-task picker', () => {
     }
   });
 
-  // 2026-11-18 实机：停在某个供应商格时看不到插件引擎；随后要求和供应商一样每个引擎一格、用插件图标。
   it('gives each engine its own rail tab with the plugin icon, listing only that engine', () => {
     const onSelect = vi.fn();
     renderDraftPicker({ engines: [dsh, gemini, known], active: null, onSelect });
-    // 只看可见的模型列表；面板另有一份不可见的测宽副本。
     const list = () => screen.getByRole('listbox', { name: 'Models' });
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
     expect(within(list()).queryByRole('group', { name: 'Plugin engines' })).toBeNull();
@@ -488,7 +456,6 @@ describe('plugin engines in the new-task picker', () => {
 
     const dshTab = screen.getByRole('button', { name: 'DeepSeek Harness' });
     expect(dshTab.querySelector('img')?.getAttribute('src')).toBe(DSH_ICON);
-    // An engine whose plugin has no icon keeps the generic mark.
     expect(screen.getByRole('button', { name: 'OpenCode' }).querySelector('img')).toBeNull();
 
     fireEvent.click(dshTab);
@@ -499,31 +466,24 @@ describe('plugin engines in the new-task picker', () => {
     expect(onSelect).toHaveBeenCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL });
   });
 
-  // 2026-11-20 实机反馈：本机只安装了插件但尚未登录(unavailable)时不应在模型列表冗余占位；仅已选中的当前任务引擎保留状态提示。
   it('hides unavailable engines from the picker unless one is already the active task choice, and selects the engine default', () => {
     const onSelect = vi.fn();
     const view = renderDraftPicker({ engines: [dsh, gemini, known], active: null, onSelect });
     showAllModels();
     const group = screen.getByRole('group', { name: 'Plugin engines' });
 
-    // Unavailable and not active: completely omitted from both the rail and the model list.
     expect(within(group).queryByRole('group', { name: 'Gemini CLI' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Gemini CLI' })).toBeNull();
 
-    // 'unknown' is selectable and offers its last-seen models instead of a default entry. Like a
-    // built-in row, each row shows the model name and a source line (the engine).
     const ocGroup = within(group).getByRole('group', { name: 'OpenCode' });
     expect(within(ocGroup).getAllByRole('option').map((row) => row.textContent)).toEqual(['OC LargeOpenCode', 'OC SmallOpenCode']);
-    // Without a plugin icon the rows keep the generic engine mark (no image).
     expect(ocGroup.querySelector('img')).toBeNull();
 
-    // No models known yet: a single default entry, marked with the providing plugin's own icon.
     const dshGroup = within(group).getByRole('group', { name: 'DeepSeek Harness' });
     expect(dshGroup.querySelector('[role="option"] img')?.getAttribute('src')).toBe(DSH_ICON);
     fireEvent.click(within(dshGroup).getByRole('option', { name: /Default model/ }));
     expect(onSelect).toHaveBeenCalledWith({ providerId: 'acp-plugin:dsh-plugin:dsh', modelId: PLUGIN_ENGINE_DEFAULT_MODEL });
 
-    // Already-active task engine that later became unavailable stays visible with its disabled hint.
     view.unmount();
     renderDraftPicker({
       engines: [gemini],
@@ -538,10 +498,22 @@ describe('plugin engines in the new-task picker', () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  // 2026-11-22(插件引擎进入「设置 → 模型供应商」)：用户在那里隐藏的引擎不在选择器里占位，已选着它的任务照常显示；
-  // 另一台电脑把自己的引擎隐藏，是那台电脑选择器的事，开放给本机任务用的那一份照常列出。
-  // 依据：configuration-and-overrides.md「隐藏只改陈列」。最小失败输入：隐藏的引擎仍占一格；当前任务选着的引擎被
-  // 隐藏后从选择器里消失；主人隐藏后借用方也看不到。tier：unit(jsdom)。
+  it('omits the standalone default of a BYOK relay-only engine in All and search', async () => {
+    const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } });
+    const ordinary = { ...agy, hostModelRouting: { protocols: ['openai-chat' as const] } };
+    renderDraftPicker({ engines: [droid, ordinary], active: null, onSelect: vi.fn() });
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    const droidInAll = list.queryByRole('group', { name: 'Factory Droid' });
+    const ordinaryGroup = list.getByRole('group', { name: 'Antigravity' });
+    expect(within(ordinaryGroup).getByRole('option', { name: /Default model/ })).toBeTruthy();
+
+    const search = screen.getByRole('textbox', { name: 'Search models' });
+    await act(async () => { fireEvent.change(search, { target: { value: 'Factory Droid' } }); });
+    expect(list.queryByRole('group', { name: 'Factory Droid' })).toBeNull();
+    expect(droidInAll).toBeNull();
+  });
+
   it('keeps an engine the user hid out of the picker, except for the task already on it or a borrowing computer', () => {
     const hiddenDsh = { ...dsh, hidden: true as const };
     const view = renderDraftPicker({ engines: [hiddenDsh, known], active: null, onSelect: vi.fn() });
@@ -568,7 +540,6 @@ describe('plugin engines in the new-task picker', () => {
     expect(screen.getByRole('button', { name: 'DeepSeek Harness · Studio Mac' })).toBeTruthy();
   });
 
-  // 第三期(2026-11-20)：自己另一台电脑上的引擎。同一个插件两台都装时 providerId 相同，只有所在电脑不同。
   it('lists an engine of another computer under that computer and keeps it apart from this computer’s engine of the same plugin', () => {
     const onSelect = vi.fn();
     const onStudio = { ...dsh, deviceId: 'computer-b', deviceName: 'Studio Mac', remoteUse: { supported: true, enabled: true } };
@@ -579,12 +550,10 @@ describe('plugin engines in the new-task picker', () => {
     });
     const list = screen.getByRole('listbox', { name: 'Models' });
     const there = within(list).getByRole('group', { name: 'DeepSeek Harness · Studio Mac' });
-    // Opening lands on the engine on the other computer. Browsing the local engine does not change the selection.
     expect(within(there).getByRole('option').getAttribute('aria-selected')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
     const here = within(list).getByRole('group', { name: 'DeepSeek Harness' });
     expect(within(here).getByRole('option').getAttribute('aria-selected')).not.toBe('true');
-    // Each has its own rail tab; the other computer's one is marked as remote.
     expect(screen.getByRole('button', { name: 'DeepSeek Harness' }).querySelector('[data-remote-source-mark]')).toBeNull();
     expect(screen.getByRole('button', { name: 'DeepSeek Harness · Studio Mac' }).querySelector('[data-remote-source-mark]')).not.toBeNull();
 
@@ -595,10 +564,6 @@ describe('plugin engines in the new-task picker', () => {
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL, deviceId: 'computer-b' });
   });
 
-  // 生产入口与可观察结果：ModelSelector 触发器展开统一模型面板时才调用 pluginEngines.readCatalogue，关闭态不预读。
-  // Bug／规则依据：ModelSelector 直接渲染 ModelSelectorContentView 而跳过了 ModelSelectorContent，导致伙伴/新任务打开选择器时未触发插件重报模型与远端电脑引擎读取。
-  // 现有覆盖缺口：此前单测直接裸渲染 ModelSelectorContent，未经过 ModelSelector 弹层挂载路径。
-  // 最小失败输入与 tier：unit（jsdom），渲染关闭态 ModelSelector 后点击触发器打开统一面板。
   it('refreshes the plugin engine catalogue when opening ModelSelector, not while closed', async () => {
     const readCatalogue = vi.fn();
     render(
@@ -625,8 +590,6 @@ describe('plugin engines in the new-task picker', () => {
     expect(readCatalogue).toHaveBeenCalledTimes(1);
   });
 
-  // Unified selector §1.2: clicking an offered remote engine waits for host admission before
-  // closing. A slower failure leaves the same list available for a retry (jsdom unit).
   it('keeps the picker open while a remote choice is pending or fails, then closes on success', async () => {
     let finish!: (accepted: boolean) => void;
     const onSelect = vi.fn()
@@ -663,8 +626,6 @@ describe('plugin engines in the new-task picker', () => {
     expect(screen.queryByRole('group', { name: 'DeepSeek Harness · Studio' })).toBeNull();
   });
 
-  // The reconnect hook uses hasRemotePluginEngineSubscribers to decide whether a device needs an
-  // automatic list. A mounted picker candidate reads only when opened (engineering §8.3, unit).
   it('loads remote picker candidates on demand without registering them for reconnect prefetch', async () => {
     const deviceId = 'picker-candidate';
     const invoke = vi.fn(async () => [dsh]);
@@ -680,10 +641,6 @@ describe('plugin engines in the new-task picker', () => {
     }
   });
 
-  // 2026-11-23 用户反馈：A 远控 B 新建任务时看不到 B 收到的插件供应商分享(内置供应商分享可以)。
-  // 生产入口与可观察结果：controlledPluginEngineSources + useDevicesPluginEngines + remotePluginEngineChoices；
-  // B 名单里的同账号电脑与插件供应商分享成为候选，列表经 B 的 maker:model-catalog:read 读取，选中后 Agent 在那个来源运行；
-  // 内置供应商分享不列，旧版 B 拒绝代读时只是不列出。最小失败输入与 tier：unit(jsdom)，B 名单含插件分享 share:p。
   it('offers the engines of the task computer’s sources under remote control, read through that computer', async () => {
     const shared = { ...engine('dsh-acp:dsh', 'DeepSeek Harness'), remoteUse: { supported: true, shareSupported: true, enabled: true } };
     const sources = controlledPluginEngineSources('device-b', [
@@ -692,7 +649,6 @@ describe('plugin engines in the new-task picker', () => {
       { deviceId: 'share:builtin', name: 'Anthropic · Magi', favoriteSource: { providerId: 'anthropic' } },
     ], (id) => (id === 'share:p' ? '来自 Magi 的分享' : null));
     expect(sources.map((source) => [source.deviceId, source.name])).toEqual([['device-a', 'Studio'], ['share:p', '来自 Magi 的分享']]);
-    // The task computer has not listed its sources (older computer, or not read yet): nothing extra is offered.
     expect(controlledPluginEngineSources(undefined, [{ deviceId: 'device-a', name: 'Studio' }], () => null)).toEqual([]);
     const invoke = vi.fn(async (host: string, channel: string, args: unknown[]) => {
       if (host !== 'device-b' || channel !== 'maker:model-catalog:read') throw new Error('read outside the task computer');
@@ -716,8 +672,6 @@ describe('plugin engines in the new-task picker', () => {
     }
   });
 
-  // Browsing the task computer from a remote plugin engine must explicitly relocate when a
-  // local built-in model is selected, even when the panel starts by showing the task computer.
   it('returns to the task computer when selecting a local model from an active remote engine', async () => {
     const onRelocate = vi.fn(async () => true);
     const remote = { ...dsh, deviceId: 'studio', deviceName: 'Studio' };
@@ -751,17 +705,12 @@ describe('plugin engines in the new-task picker', () => {
     }));
   });
 
-  // 生产入口与可观察结果：remotePluginEngineChoices + ModelSelectorContent；使用端无需安装插件即可展示并选择同账号远程电脑
-  // 与朋友分享(`share:<id>`)开放的插件引擎；若本机装了但未登录(unavailable)则隐藏本机置灰项、只展示远端可用项；永不回落到本机引擎。
-  // 依据：2026-11-21 用户决定「同账号与朋友分享的远程插件引擎全面免装插件」。
-  // 最小失败输入与 tier：unit（jsdom），本机 installedEngines=[] 时仍展示远端与分享项；远端停供时 resolveActivePluginEngine 返回 null。
   it('offers another computer’s and a friend’s shared plugin engines install-free, hides an unauthenticated local copy, and never falls back to this computer’s engine', () => {
     const offered = { supported: true, enabled: true };
     const remoteCatalogues = new Map<string, readonly PluginEngineView[] | null>([
       ['computer-b', [
         { ...engine('_root__dsh-plugin:dsh', 'DeepSeek Harness'), remoteUse: offered },
         { ...engine('cursor-plugin:cursor', 'Cursor'), remoteUse: offered },
-        // Not opened for remote use, plugin without the mode, reported unavailable, an older Cindy: none is offered.
         { ...known, remoteUse: { supported: true, enabled: false } },
         { ...agy, remoteUse: { supported: false, enabled: false } },
         { ...gemini, remoteUse: offered },
@@ -770,11 +719,9 @@ describe('plugin engines in the new-task picker', () => {
       ['share:s1', [
         { ...engine('dsh-acp:dsh', 'DeepSeek Harness'), remoteUse: { supported: true, shareSupported: true, enabled: true } },
       ]],
-      // Share with all models filtered out by permissions: must not synthesize a default model or appear selectable.
       ['share:empty', [
         { ...engine('agy-acp:agy', 'Antigravity'), models: [], defaultModelAllowed: false, remoteUse: { supported: true, shareSupported: true, enabled: true } },
       ]],
-      // Not answered yet: offers nothing for now.
       ['computer-c', null],
     ]);
     const devices = [
@@ -784,7 +731,6 @@ describe('plugin engines in the new-task picker', () => {
       { deviceId: 'computer-c', name: null },
     ];
 
-    // Install-free: even with zero local plugins installed, all offered remote and shared engines appear.
     const choices = remotePluginEngineChoices(devices, remoteCatalogues, (id, name) => name ?? id, []);
     expect(choices.map((choice) => [choice.providerId, choice.deviceId, choice.deviceName])).toEqual([
       ['acp-plugin:_root__dsh-plugin:dsh', 'computer-b', 'Studio Mac'],
@@ -792,7 +738,6 @@ describe('plugin engines in the new-task picker', () => {
       ['acp-plugin:dsh-acp:dsh', 'share:s1', '来自 Magi 的分享'],
     ]);
 
-    // If a local copy is installed but unauthenticated / unavailable, the picker hides it and shows the usable remote/shared choices.
     const localUnauthenticatedDsh = engine('_ns__local__dsh-plugin:dsh', 'DeepSeek Harness', {
       availability: { state: 'unavailable', reason: 'not-signed-in', message: 'Please sign in' },
     });
@@ -813,16 +758,12 @@ describe('plugin engines in the new-task picker', () => {
     expect(pluginEngineSessionCreateFields(remote!)).toEqual({
       agentKind: 'acp', providerId: 'acp-plugin:_root__dsh-plugin:dsh', model: 'default', effort: '', agentDeviceId: 'computer-b',
     });
-    // The computer stopped offering it: the draft reads as "no engine chosen", not as this computer's engine.
     expect(resolveActivePluginEngine([dsh], {
       providerId: 'acp-plugin:_root__dsh-plugin:dsh', deviceId: 'computer-b', modelId: 'default',
     })).toBeNull();
-    // This computer's engine carries no computer.
     expect(pluginEngineSessionCreateFields(resolveActivePluginEngine([dsh, ...choices], { providerId: dsh.providerId, modelId: 'default' })!))
       .not.toHaveProperty('agentDeviceId');
 
-    // Local remote-disable / hide preferences hide or disable same-account remote plugin engines in pickers,
-    // without touching received shares or the currently active choice.
     const gated = remotePluginEngineChoices(devices, remoteCatalogues, (id, name) => name ?? id, [], {
       isDisabled: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:cursor-plugin:cursor',
       isHidden: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:_root__dsh-plugin:dsh',
@@ -837,7 +778,6 @@ describe('plugin engines in the new-task picker', () => {
     ]);
   });
 
-  // 2026-11-19 用户要求插件引擎可选思考深度，展示与内置模型一致，且插件基座通用。
   it('starts the task with the chosen level where the model offers it, else the model’s own default', () => {
     const create = (modelId: string, effort?: 'max') => pluginEngineSessionCreateFields(
       resolveActivePluginEngine([leveled], { providerId: leveled.providerId, modelId, ...(effort ? { effort } : {}) })!);
@@ -852,22 +792,18 @@ describe('plugin engines in the new-task picker', () => {
     renderDraftPicker({ engines: [leveled], active: { providerId: leveled.providerId, modelId: 'pro', effort: 'max' }, onSelect });
     const list = screen.getByRole('listbox', { name: 'Models' });
     const rows = within(within(list).getByRole('group', { name: 'DeepSeek Harness' })).getAllByRole('option');
-    // A row shows the level it would run with: the chosen one where offered, else its own default.
     expect(rows.map(levelOf)).toEqual(['max', 'low', null]);
-    // No configuration for a model without levels.
     expect(rows[2]!.querySelector('[data-row-customize]')).toBeNull();
 
     await act(async () => {
       fireEvent.click(rows[0]!.querySelector<HTMLElement>('[data-row-customize]')!);
     });
-    // The flyout is placed on the next frame (UnifiedFlyoutHost); its content exists before that.
     const slider = await screen.findByRole('slider', { hidden: true });
     expect(slider.getAttribute('aria-valuetext')).toBe('max');
     await act(async () => {
       fireEvent.keyDown(slider, { key: 'ArrowLeft' });
     });
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: leveled.providerId, modelId: 'pro', effort: 'high' });
-    // Changing a level is not a pick: the picker stays open.
     expect(screen.getByRole('listbox', { name: 'Models' })).toBeTruthy();
   });
 
@@ -930,7 +866,6 @@ describe('plugin engines in the new-task picker', () => {
   });
 });
 
-// 2026-11-19 用户决定：Agent 公布了自己的模式时，权限菜单显示这些模式并在末尾保留「全部允许」(插件基座通用)。
 describe('agent working modes of a plugin engine', () => {
   it('starts in the agent’s default mode, carries unified draft permissions and fails closed when unsupported', () => {
     const start = (permissionMode?: 'plan' | 'ask' | 'auto' | 'acceptEdits' | 'bypassPermissions', fallback?: 'ask' | 'auto' | 'acceptEdits' | 'bypassPermissions') =>
@@ -942,15 +877,12 @@ describe('agent working modes of a plugin engine', () => {
     expect(start()).toBe('default');
     expect(start('plan')).toBe('plan');
     expect(start('bypassPermissions')).toBe('bypassPermissions');
-    // Unified cross-harness fallback: built-in permission carries into Antigravity when selection omitted it.
     expect(start(undefined, 'bypassPermissions')).toBe('bypassPermissions');
     expect(start(undefined, 'auto')).toBe('auto');
     expect(start('bypassPermissions', 'auto')).toBe('auto');
     expect(start(undefined, 'acceptEdits')).toBe('acceptEdits');
-    // Cindy's canonical 'ask' is recognized as Antigravity's 'default' mode.
     expect(start('ask')).toBe('default');
     expect(start(undefined, 'ask')).toBe('default');
-    // Generic ACP without agent modes keeps bypassPermissions, recognizes 'default' as 'ask', and fails closed for 'auto'/'plan'.
     expect(pluginEnginePermissionMode('bypassPermissions', dsh)).toBe('bypassPermissions');
     expect(pluginEnginePermissionMode('default', dsh)).toBe('ask');
     expect(pluginEnginePermissionMode('auto', dsh)).toBe('ask');
@@ -982,6 +914,377 @@ describe('agent working modes of a plugin engine', () => {
   });
 });
 
+describe('host-routed plugin engine trigger', () => {
+  const grok = engine('grok-plugin:grok', 'Grok', { hostModelRouting: { protocols: ['openai-responses'] } });
+  const grokId = 'grok-4.7';
+  const row = (id: string, name: string): CatalogModel => ({
+    id, name, contextWindow: 200_000, efforts: [], defaultEffort: null,
+  });
+  const source = (id: string, model: CatalogModel, source: ProviderView['source']): ProviderView => ({
+    id, name: id, source, agents: ['codex'], auth: { method: 'oauth' }, connected: true,
+    routing: { codex: { wireProtocol: 'openai-responses', upstream: 'https://fixture.invalid', authStrategy: 'oauth-passthrough' } },
+    models: { codex: [model] },
+  });
+  const xai = source('xai', row(grokId, 'Grok 4.7'), 'builtin');
+  const renderTrigger = (view: PluginEngineView, hostProviderId: string, modelId: string, providers: ProviderView[]) =>
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: '', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: providers,
+      pluginEngines: {
+        engines: [view],
+        active: { providerId: pluginEngineHostRoutedProviderId(view.key, hostProviderId), modelId },
+        onSelect: vi.fn(),
+      },
+    }));
+
+  it('shows the selected model name from the chosen host provider', () => {
+    const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');
+    renderTrigger(grok, xai.id, grokId, [unrelated, xai]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' });
+    expect(trigger.textContent).toBe('Grok 4.7');
+  });
+
+  it('restores a selected non-prefixed xAI account from a BYOK and xAI allowlist', () => {
+    const provider: ProviderView = {
+      ...source('grok-account', row(grokId, 'Grok 4.7'), 'user'),
+      auth: { method: 'oauth', native: 'xai' },
+    };
+    const view = engine('grok-plugin:grok', 'Grok', {
+      hostModelRouting: { protocols: ['openai-responses'], providers: ['byok', 'xai'] },
+    });
+    const [picked] = matchingHostRoutedPluginHarnesses([view], {
+      providerId: provider.id,
+      capabilities: { codex: { outboundApi: 'openai-responses' } },
+    }, null, provider);
+    expect(picked).toBe(view);
+    const saved = { providerId: pluginEngineHostRoutedProviderId(picked!.key, provider.id), modelId: grokId };
+    const restored = resolveActivePluginEngine([view], saved, undefined, [provider]);
+    expect.soft(restored).toMatchObject({ engine: { providerId: saved.providerId }, modelId: grokId });
+
+    renderTrigger(view, provider.id, grokId, [provider]);
+    expect(screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' }).textContent).toBe('Grok 4.7');
+  });
+
+  const wireModelId = 'fixture-wire-id';
+  const boundModel = (id: string, name: string): CatalogModel => ({
+    ...row(id, name),
+    selectedInterface: {
+      profileId: 'fixture-interface', providerId: 'custom-host', revision: '1',
+      api: 'openai-responses', wireModelId,
+      route: { baseUrl: 'https://fixture.invalid', wireProtocol: 'openai-responses' },
+      defaults: {}, compatibility: [], preferred: true,
+    },
+  });
+
+  it('shows the catalog name for the saved wire ID of the host model interface', () => {
+    const provider = source('custom-host', boundModel('fixture-catalog-id', 'Host catalog model'), 'user');
+    renderTrigger(grok, provider.id, wireModelId, [provider]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Host catalog model' });
+    expect(trigger.textContent).toBe('Host catalog model');
+  });
+
+  it.each([
+    { piId: 'pi-catalog-id', piName: 'Pi catalog model', label: 'Model details unavailable' },
+    { piId: 'fixture-catalog-id', piName: 'Host catalog model', label: 'Host catalog model' },
+  ])('resolves cross-runtime interface bindings to $label', ({ piId, piName, label }) => {
+    const codexModel = boundModel('fixture-catalog-id', 'Host catalog model');
+    const primary = source('custom-host', codexModel, 'user');
+    const provider: ProviderView = {
+      ...primary, agents: ['codex', 'pi'],
+      models: { codex: [codexModel], pi: [boundModel(piId, piName)] },
+    };
+    renderTrigger(grok, provider.id, wireModelId, [provider]);
+    expect(screen.getByRole('button', { name: `Select model. Current: Grok · ${label}` })).toBeTruthy();
+    if (label === 'Model details unavailable') {
+      expect(screen.queryByText('Host catalog model')).toBeNull();
+      expect(screen.queryByText('Pi catalog model')).toBeNull();
+    }
+  });
+
+  it('keeps the unavailable label when only another source knows the model', () => {
+    const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');
+    renderTrigger(grok, xai.id, grokId, [unrelated]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Model details unavailable' });
+    expect(trigger.textContent).not.toContain(grokId);
+  });
+});
+
+describe('BYOK host-routed plugin engine trigger', () => {
+  const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } });
+  const sonnetId = 'byok-claude-code/claude-sonnet-5-5';
+  const row = (id: string, name: string): CatalogModel => ({
+    id, name, contextWindow: 200_000, efforts: [], defaultEffort: null,
+  });
+  const source = (id: string, agent: AgentKind, wireProtocol: 'anthropic-messages' | 'openai-responses',
+    model: CatalogModel, source: ProviderView['source']): ProviderView => ({
+    id, name: id, source, agents: [agent], auth: { method: 'oauth' }, connected: true,
+    routing: { [agent]: { wireProtocol, upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
+    models: { [agent]: [model] },
+  });
+  const byok = source('byok-claude-code', 'claude-code', 'anthropic-messages', row(sonnetId, 'Sonnet 5.5'), 'organization');
+  const renderTrigger = (view: PluginEngineView, hostProviderId: string, modelId: string, providers: ProviderView[]) =>
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: '', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: providers,
+      pluginEngines: {
+        engines: [view],
+        active: { providerId: pluginEngineHostRoutedProviderId(view.key, hostProviderId), modelId },
+        onSelect: vi.fn(),
+      },
+    }));
+
+  it.each([
+    { view: droid, host: byok, modelId: sonnetId, displayName: 'Sonnet 5.5' },
+  ])('shows the selected catalog model for $view.name', ({ view, host, modelId, displayName }) => {
+    const unrelated = source('other-source', 'claude-code', 'anthropic-messages', row(modelId, 'Wrong source name'), 'user');
+    renderTrigger(view, host.id, modelId, [unrelated, host]);
+    const trigger = screen.getByRole('button', { name: `Select model. Current: ${view.name} · ${displayName}` });
+    expect(trigger.textContent).toBe(displayName);
+  });
+
+  it('selects a plugin-only BYOK model through the picker without an invented built-in engine', async () => {
+    const secondId = 'droid-2';
+    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId, secondId, 'disabled-droid'] } };
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [row('normal', 'Built-in Sonnet')] },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [
+        { ...row(sonnetId, 'Bound Sonnet'), sortOrder: 1 }, row(secondId, 'Second Droid'),
+        { ...row('disabled-droid', 'Disabled Droid'), disabled: true },
+      ].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    };
+    const onSelect = vi.fn();
+    render(React.createElement(ModelSelectorContent, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+      pluginEngines: { engines: [view], active: null, onSelect },
+    }));
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    const group = list.getByRole('group', { name: provider.name });
+    const options = within(group);
+    expect(options.getAllByRole('option')).toHaveLength(3);
+    expect(options.getByRole('option', { name: /Built-in Sonnet/ })).toBeTruthy();
+    expect(options.getByRole('option', { name: /Second Droid/ })).toBeTruthy();
+    expect(options.queryByRole('option', { name: /Disabled Droid/ })).toBeNull();
+    const bound = options.getByRole('option', { name: /Bound Sonnet/ });
+    expect(within(bound).getByText(sonnetId)).toBeTruthy();
+    fireEvent.keyDown(bound, { key: 'Enter' });
+    const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+    expect(flyout.queryByRole('button', { name: /Claude Code/ })).toBeNull();
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Factory Droid' })); });
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId,
+    }));
+  });
+
+  it('does not restore hidden BYOK models as plugin-only rows', () => {
+    const memberHidden = row('member-hidden-sonnet', 'Member-hidden Sonnet');
+    const defaultHidden = { ...row('default-hidden-sonnet', 'Default-hidden Sonnet'), defaultEnabled: false };
+    const visible = row(sonnetId, 'Visible bound Sonnet');
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [memberHidden, defaultHidden] },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [memberHidden, defaultHidden, {
+        ...row('plugin-only-default-hidden', 'Default-hidden plugin-only Sonnet'), defaultEnabled: false,
+      }, visible].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    };
+    const view = { ...droid, boundByokModels: { [byok.id]: provider.byokPluginModels!.map(model => model.id) } };
+    catalog.push(provider);
+    visibility.hiddenModels.add(memberHidden.id);
+    try {
+      renderDraftPicker({ engines: [view], active: null, onSelect: vi.fn() });
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      expect(list.getByText('Visible bound Sonnet')).toBeTruthy();
+      expect(list.queryByText('Member-hidden Sonnet')).toBeNull();
+      expect(list.queryByText('Default-hidden Sonnet')).toBeNull();
+      expect(list.queryByText('Default-hidden plugin-only Sonnet')).toBeNull();
+    } finally {
+      visibility.hiddenModels.delete(memberHidden.id);
+      catalog.splice(catalog.indexOf(provider), 1);
+    }
+  });
+
+  it.each([
+    { reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。', settings: true },
+    { reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。 <a href="https://example.invalid">Login</a>', settings: false },
+    { reason: 'not-signed-in', message: '<b>Sign in</b> ' + 'x'.repeat(185), settings: true, builtIn: true },
+    { reason: 'not-signed-in', message: undefined, settings: true },
+    { reason: 'not-installed', message: 'Droid CLI missing', settings: true, failed: true },
+  ])('shows an unavailable bound Droid ($reason, settings=$settings, message=$message)', async ({ reason, message, settings, failed, builtIn }) => {
+    const bindingModelId = builtIn ? 'claude-sonnet-5-5' : sonnetId;
+    const wrongScopeId = 'byok-unrelated';
+    const ghost: InstalledGhost = {
+      manifest: { schemaVersion: 3, id: 'droid', name: 'Factory Droid', version: '1.0.0', kind: 'chip',
+        entry: 'main.js', launch: 'resident',
+        node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+        ...(settings ? { settingsHtml: 'settings.html' } : {}),
+        harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+          byokModelRelay: { protocol: 'anthropic-messages' } }],
+      },
+      dir: 'plugins/_ns/acme/droid', namespace: 'acme', namespaceState: 'confirmed',
+      iconDataUrl: 'data:image/png;base64,ZmFrZS1kcm9pZC1pY29u',
+      enabled: true, approval: { state: 'approved', revision: 'droid' }, approvedHarnesses: ['droid'],
+    };
+    const decoy: InstalledGhost = { ...ghost, dir: 'plugins/_ns/other/droid', namespace: 'other',
+      manifest: { ...ghost.manifest, settingsHtml: 'settings.html' } };
+    const instanceId = installedGhostStoragePart(ghost);
+    const makeProvider = (id: string, models: CatalogModel[]): ProviderView => ({
+      ...byok, id, name: id,
+      ...(builtIn && id === byok.id
+        ? { models: { 'claude-code': models } }
+        : { agents: [], routing: {}, models: {} }),
+      byokPluginInstallState: failed && id === byok.id ? 'failed' : 'installed',
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: models.map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    });
+    const previous = window.electronAPI;
+    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [] }));
+    window.electronAPI = { ...previous, modelAccess: { ...previous?.modelAccess, retryByok }, ghosts: {
+      ...previous?.ghosts,
+      listSync: () => ({ ghosts: [decoy, ghost] }),
+      onChanged: () => () => {},
+    } } as typeof window.electronAPI;
+    __resetInstalledGhostsStoreForTest();
+    const readAvailability = (id: string) => ({ harnesses: [{ id: 'droid', available: false,
+      reason, message: id === instanceId ? message : 'Different instance', }] });
+    const registry = {
+      listGhosts: () => [decoy, ghost], isAvailable: () => true, uiLocale: () => 'en',
+      readAvailability, spawn: vi.fn(async () => { throw new Error('Unexpected engine spawn'); }),
+      boundByokModels: (id: string) => id === instanceId ? { [byok.id]: [bindingModelId] } : { [wrongScopeId]: ['other-model'] },
+    };
+    configurePluginHarnessRegistry(registry);
+    const onSelect = vi.fn();
+    function Location() {
+      const location = useLocation();
+      return <output aria-label="location">{location.pathname + location.search}</output>;
+    }
+    try {
+      const mounted = render(<MemoryRouter>
+        <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+          onModelChange={vi.fn()} onEffortChange={vi.fn()} remoteAgent={undefined}
+          providersOverride={[
+            makeProvider(byok.id, [row(bindingModelId, 'Bound Sonnet'), row('other-model', 'Other model')]),
+            makeProvider(wrongScopeId, [row(bindingModelId, 'Other provider')]),
+          ]}
+          pluginEngines={{ engines: listPluginEngineViews(), active: null, onSelect }}
+        />
+        <Location />
+      </MemoryRouter>);
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      expect(list.getByText('Bound Sonnet')).toBeTruthy();
+      const boundOption = list.getByRole('option', { name: /Bound Sonnet/ });
+      fireEvent.click(builtIn ? within(boundOption).getByRole('button', { name: 'Customize' }) : boundOption);
+      const scope = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+      if (failed) {
+        expect(scope.getByText('Factory Droid · Plugin installation failed')).toBeTruthy();
+        expect(list.queryByText(message!, { exact: false })).toBeNull();
+        await act(async () => { fireEvent.click(scope.getByRole('button', { name: 'Retry installation' })); });
+        expect(retryByok).toHaveBeenCalledExactlyOnceWith('c' + 'a'.repeat(24));
+      } else {
+        const droidRow = scope.getByRole('group', { name: 'Factory Droid' });
+        const droidOption = within(droidRow).getByRole<HTMLButtonElement>('button', { name: 'Factory Droid' });
+        expect(droidOption.disabled).toBe(true);
+        const reasonText = within(droidRow).getByText(message?.slice(0, 200) ?? 'Unavailable');
+        expect(reasonText.id).toBe(droidOption.getAttribute('aria-describedby'));
+        expect(droidOption.querySelector('img')?.getAttribute('src')).toBe(ghost.iconDataUrl);
+        expect(droidRow.querySelector('a, b')).toBeNull();
+        if (builtIn) {
+          const claude = scope.getByRole('button', { name: /Claude Code/ });
+          expect(claude.getAttribute('aria-pressed')).toBe('true');
+          expect(claude.parentElement?.parentElement).toBe(droidRow.parentElement);
+          expect(claude.parentElement?.contains(droidRow)).toBe(false);
+        }
+        fireEvent.click(droidOption);
+        expect(scope.queryByRole('button', { name: 'Retry installation' })).toBeNull();
+      }
+      expect(list.getByText('Other model')).toBeTruthy();
+      expect(list.getByText('Other provider')).toBeTruthy();
+      expect(list.queryByText(/Different instance/)).toBeNull();
+      expect(list.queryByRole('link')).toBeNull();
+      expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
+      if (settings && !failed) {
+        const droidRow = scope.getByRole('group', { name: 'Factory Droid' });
+        fireEvent.click(within(droidRow).getByRole('button', { name: 'Plugin settings' }));
+        expect(screen.getByLabelText('location').textContent).toBe(`/plugins?ghost=${instanceId}&section=settings&device=local`);
+      } else {
+        expect(scope.queryByRole('button', { name: 'Plugin settings' })).toBeNull();
+      }
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(registry.spawn).not.toHaveBeenCalled();
+      mounted.unmount();
+    } finally {
+      configurePluginHarnessRegistry({ ...registry, listGhosts: () => [] });
+      window.electronAPI = previous;
+      __resetInstalledGhostsStoreForTest();
+    }
+  });
+
+  it.each([true, false])('reviews the exact plugin binding from a BYOK model row (confirmed=%s)', async confirmed => {
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [],
+      ...(confirmed ? {} : { bindingRetry: 'unconfirmed' as const }),
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, modelAccess: { ...prevApi?.modelAccess, retryByok } } as typeof window.electronAPI;
+    const pluginId = 'c' + 'a'.repeat(24);
+    const provider: ProviderView = {
+      ...byok, agents: [], routing: {}, models: {}, byokPluginInstallState: 'confirmation-required',
+      byokPluginEngine: { market: 'organization', pluginId, ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    try {
+      render(React.createElement(ModelSelectorContent, {
+        purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+        onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+        pluginEngines: { engines: [], active: null, onSelect: vi.fn() },
+      }));
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      fireEvent.click(list.getByRole('option', { name: /Bound Sonnet/ }));
+      const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+      await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Review and install' })); });
+      expect(retryByok).toHaveBeenCalledExactlyOnceWith(pluginId);
+      if (confirmed) expect(warning).not.toHaveBeenCalled();
+      else expect(warning).toHaveBeenCalledExactlyOnceWith('Could not confirm the provider binding. Try again later.');
+    } finally {
+      warning.mockRestore();
+      window.electronAPI = prevApi;
+    }
+  });
+
+  it('explains a blocked bridge without offering member approval or selecting its engine', async () => {
+    const provider: ProviderView = {
+      ...byok, agents: [], routing: {}, models: {}, byokPluginInstallState: 'permissions-blocked',
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    render(React.createElement(ModelSelectorContent, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+      pluginEngines: { engines: [], active: null, onSelect: vi.fn() },
+    }));
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    fireEvent.click(list.getByRole('option', { name: /Bound Sonnet/ }));
+    const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+    expect(flyout.getByText(/Unavailable: this plugin requests additional permissions/)).toBeTruthy();
+    expect(flyout.queryByRole('button', { name: 'Review and install' })).toBeNull();
+    expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
+  });
+
+  it('keeps the unavailable label when only another source knows the model', () => {
+    const unrelated = source('other-source', 'claude-code', 'anthropic-messages', row(sonnetId, 'Wrong source name'), 'user');
+    renderTrigger(droid, byok.id, sonnetId, [unrelated]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Factory Droid · Model details unavailable' });
+    expect(trigger.textContent).not.toContain(sonnetId);
+  });
+});
+
 describe('a task running on a plugin engine', () => {
   const renderTaskTrigger = (view: PluginEngineView | null, onSelectModel = vi.fn(async () => true)) =>
     render(
@@ -1007,8 +1310,6 @@ describe('a task running on a plugin engine', () => {
     const onSelectModel = vi.fn(async () => true);
     renderTaskTrigger(known, onSelectModel);
     const trigger = screen.getByRole('button', { name: 'Select model. Current: OpenCode · OC Large' });
-    // Aligned with built-in composer triggers and Mobile: leading engine icon + model name without
-    // redundant "OpenCode · " prefix; full "OpenCode · OC Large" remains in title and aria-label.
     expect(trigger.textContent).toBe('OC Large');
     expect(trigger.getAttribute('title')).toBe('OpenCode · OC Large');
     expect(trigger.textContent).not.toMatch(/Claude|Codex|Pi\b/);
@@ -1054,14 +1355,12 @@ describe('a task running on a plugin engine', () => {
     });
     expect(onSelectModel).toHaveBeenLastCalledWith('pro', 'high');
 
-    // Another model keeps the task's level where offered, else runs with its own default; none for a model without levels.
     await act(async () => {
       fireEvent.click(within(list).getByRole('option', { name: /Plain/ }));
     });
     expect(onSelectModel).toHaveBeenLastCalledWith('plain');
   });
 
-  // Unit: a task with no recorded effort follows the plugin default even after the draft default changes.
   it.each(['plugin panel', 'unified menu', 'unified menu with a pending engine switch'] as const)('keeps the plugin default for a running task in the %s', async (surface) => {
     const [pro, flash, plain] = leveled.models;
     const engine = {
@@ -1152,9 +1451,6 @@ describe('a task running on a plugin engine', () => {
     expect(engineIconKindOf(kind)).toBe(icon);
   });
 
-  // Unit: plugin engines declaring reportsUsage must surface their remaining quota or balance
-  // on the Desktop model picker group header through the shared usage reader. Minimal failing
-  // input: EngineBlock omits PluginEngineGroupQuota so no [data-plugin-engine-quota] renders.
   it('shows remaining quota on the plugin engine group header when reportsUsage is enabled', async () => {
     const getPluginEngineUsage = vi.fn(async () => ({
       updatedAt: Date.now(),
@@ -1193,12 +1489,6 @@ describe('a task running on a plugin engine', () => {
     expect(group.querySelector('[data-plugin-engine-quota]')).toBeNull();
   });
 
-  // 生产入口与可观察结果：真实的 ModelSelectorContent (UnifiedModelRail + PluginEnginesSection) 与 PluginEngineSessionPanel；
-  // Antigravity 上报 Gemini 与 Claude/GPT 两组独立配额时，左侧栏保持与内置供应商一致的单根 22×3px 进度条，
-  // 列表分组头内联分开显示 Gemini 与 Claude & GPT（不画双条进度条），各模型行 L2 展示自身所属配额池的倒计时与余量，
-  // 且侧栏与列表共享一次用量读取；远控电脑上的插件引擎走 deviceLink.invoke 读取被控端用量。
-  // 规则依据：用户需求「AntiGravity 在模型选择器展示余额进度条，Gemini 与其他模型分开显示，不要两根线，参照其他模型风格」。
-  // 最小失败输入与 tier：unit(jsdom)，侧栏画多根线、分组头未区分 Gemini/Claude & GPT、或模型行 L2 混用配额池。
   it('renders single rail quota bar and separates Gemini vs Claude & GPT quota across header and model rows for Antigravity', async () => {
     const now = Date.now();
     const getPluginEngineUsage = vi.fn(async () => ({
@@ -1223,8 +1513,6 @@ describe('a task running on a plugin engine', () => {
       renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
 
       showAllModels();
-      // Header focuses on the single active/first visible model's pool (Gemini 89% with 5h low),
-      // without surfacing unrelated Claude & GPT balances in the header.
       const quotaHeader = await screen.findByLabelText(/Gemini · 89%/);
       expect(quotaHeader.getAttribute('data-plugin-engine-quota')).toBe(agy.providerId);
       expect(within(quotaHeader).queryByRole('progressbar')).toBeNull();
@@ -1233,18 +1521,16 @@ describe('a task running on a plugin engine', () => {
       expect(groupParts).toHaveLength(1);
       expect(groupParts[0]?.textContent).toContain('Gemini');
       expect(groupParts[0]?.textContent).toContain('89%');
+      expect(groupParts[0]?.textContent).toContain('subscriptionAccounts.quotaFiveHourRemaining');
       expect(groupParts[0]?.textContent).not.toContain('Claude & GPT');
       expect(groupParts[0]?.querySelector('[data-quota-warning]')).toBeTruthy();
 
-      // Each model row shows its own pool's quota on L2, matching built-in ModelSourceDetails.
       const geminiRow = screen.getByRole('option', { name: /Gemini 4 Neon/ });
       const claudeRow = screen.getByRole('option', { name: /Claude Sonnet 5\.5/ });
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('8%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('89%');
       expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('84%');
-      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
+      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('89%');
 
-      // Left rail tab keeps one single 22×3px weekly bar for the tightest available pool (Claude & GPT 84%)
-      // and carries the low-5h warning dot for Gemini.
       const railTab = screen.getByRole('button', { name: 'Antigravity' });
       const railBars = [...railTab.querySelectorAll('[data-weekly-remaining]')];
       expect(railBars).toHaveLength(1);
@@ -1253,7 +1539,6 @@ describe('a task running on a plugin engine', () => {
       expect(railTab.getAttribute('aria-description')).toContain('Gemini');
       expect(railTab.getAttribute('aria-description')).toContain('Claude and GPT models');
 
-      // Rail + list header share one single cached usage read.
       expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
       expect(getPluginEngineUsage).toHaveBeenCalledWith(agy.key);
     } finally {
@@ -1318,9 +1603,6 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
-  // Regression (#12247 review + plugin display parity): while the Desktop picker remains open
-  // across a short window's reset time, the local display clock drops the expired 5h low warning
-  // while retaining the weekly primary readout without triggering extra usage IPC calls.
   it('advances the local clock while open to hide expired plugin windows without re-fetching', async () => {
     vi.useFakeTimers();
     const baseNow = new Date('2026-11-23T10:00:00.000Z').getTime();
@@ -1353,13 +1635,6 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
-  // 生产入口与可观察结果：真实 ModelSelectorContent + UnifiedModelRail + PluginEnginesSection +
-  // PluginEngineFavoriteRow + ModelSelector trigger；验证插件引擎左侧栏周配额条、组头可点按钮、
-  // 全量/收藏行按模型分组显示最紧配额、单引擎视图去重、以及远程控制电脑 / 分享隐私作用域。
-  // 规则依据：model-selector-unified 展示一致性与 remote-and-mobile-adaptation 远控/分享归属边界。
-  // 覆盖缺口：此前无插件引擎左侧栏周配额条、多模型分组行配额、以及 deviceId 远控不借本机用量的测试。
-  // 最小失败输入与 tier：unit(jsdom)；左侧栏无 data-weekly-remaining、Gemini 行混出 Claude 组配额、
-  // 或远控 deviceId="studio-mac" 时错误调本机 getPluginEngineUsage / 分享 share: 误发用量 IPC。
   it('aligns rail bar, clickable group header, per-model source rows, favorites, and remote/share usage scoping', async () => {
     const now = Date.now();
     const agyUsage = {
@@ -1406,14 +1681,12 @@ describe('a task running on a plugin engine', () => {
 
       renderDraftPicker({ engines: [agyEngine, sharedEngine], active: null, onSelect: vi.fn() });
       showAllModels();
-      // Rail button renders weekly remaining bar (tightest weekly = 60%) + short-low warning dot.
       const railButton = screen.getByRole('button', { name: 'Antigravity' });
       await act(async () => { await Promise.resolve(); });
       expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('60');
+      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-cycle-remaining')).toBeNull();
       expect(railButton.querySelector('[data-quota-warning="low"]')).toBeTruthy();
 
-      // Group header uses clickable [data-pool-quota-summary] focused on the single visible/active
-      // pool (Gemini 95%), without pulling unrelated Claude & GPT quota or warning into the header.
       const headerQuota = screen.getByLabelText(/Gemini · 95%/);
       expect(headerQuota.tagName).toBe('BUTTON');
       expect(headerQuota.hasAttribute('data-pool-quota-summary')).toBe(true);
@@ -1423,37 +1696,30 @@ describe('a task running on a plugin engine', () => {
       expect(poolParts).toHaveLength(1);
       expect(poolParts[0]?.querySelector('[data-quota-warning]')).toBeNull();
 
-      // In All view, each model row displays its own model group's tightest quota via [data-model-source-details],
-      // and an unmatched model shows only the engine label without borrowing another group's quota.
       const list = screen.getByRole('listbox', { name: 'Models' });
       const agyGroup = within(list).getByRole('group', { name: 'Antigravity' });
       const geminiRow = within(agyGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const claudeRow = within(agyGroup).getByRole('option', { name: /Claude Opus 4\.7/ });
       const unmatchedRow = within(agyGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
-      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('8%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('95%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('60%');
+      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('60%');
       expect(unmatchedRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
-      // Favorite rows mirror strict matching: Gemini keeps 80%, unmatched Orchestrator shows only Antigravity.
       showFavorites();
       const favGroup = within(list).getByRole('group', { name: 'Favorites' });
       const favRow = within(favGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const unmatchedFavRow = within(favGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
       await act(async () => { await Promise.resolve(); });
-      expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
+      expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('95%');
       expect(unmatchedFavRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
-      // Single-engine rail tab omits redundant [data-model-source-details] on model rows.
       fireEvent.click(railButton);
       const singleGroup = within(screen.getByRole('listbox', { name: 'Models' })).getByRole('group', { name: 'Antigravity' });
       expect(within(singleGroup).getByRole('option', { name: /Gemini 4 Neon/ }).querySelector('[data-model-source-details]')).toBeNull();
 
-      // Shared engine never leaks usage reads over deviceLink or local IPC.
       expect(invoke).not.toHaveBeenCalled();
 
-      // Remote-controlled computer (`deviceId="studio-mac"`): engines belonging to that computer
-      // (without their own `engine.deviceId`) read usage over deviceLink from `studio-mac`, never local.
       cleanup();
       getPluginEngineUsage.mockClear();
       invoke.mockClear();
@@ -1484,11 +1750,6 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
-  // 回归(2026-12-04 用户裁决 方案 2)：
-  // - 依据：看 Gemini 模型时不展示无关 Claude & GPT 余额；单池或模型组里有池用完/等待恢复时，
-  //   顶栏、模型行、悬停弹窗与左侧栏图标均不标红、不打红点。
-  // - 最小失败输入：Antigravity 上报 Gemini (5h 97%, weekly 19%) + Claude & GPT (5h 0% 92m 后重置, weekly 50%)。
-  // - tier: unit（jsdom，真实 ModelSelectorContent + UnifiedModelRail + PluginEnginesSection）。
   it('isolates the focused pool in header/tooltip, annotates exhausted rows calmly, and avoids red styling or rail red dots', async () => {
     const now = Date.now();
     const getPluginEngineUsage = vi.fn(async () => ({
@@ -1511,8 +1772,6 @@ describe('a task running on a plugin engine', () => {
         ],
       });
 
-      // 1) Viewing while Gemini is selected: header & tooltip show ONLY Gemini; rail keeps Gemini's 19% bar with no red dot;
-      //    exhausted Claude row carries a calm gray sub-line with no red styling.
       const view = renderDraftPicker({
         engines: [agy],
         active: { providerId: agy.providerId, modelId: 'gemini-4-neon' },
@@ -1528,12 +1787,10 @@ describe('a task running on a plugin engine', () => {
       expect(quotaHeader.textContent).not.toContain('50%');
       expect(quotaHeader.innerHTML).not.toContain('quota-bar-crit');
 
-      // Rail button uses the tightest still-available pool (Gemini 19%) and renders NO red corner dot.
       expect(railTab.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('19');
       expect(railTab.querySelector('[data-quota-warning]')).toBeNull();
       expect(railTab.innerHTML).not.toContain('quota-bar-crit');
 
-      // Single-engine list rows: Gemini stays clean; Claude shows calm neutral exhausted note without red.
       const list = screen.getByRole('listbox', { name: 'Models' });
       const group = within(list).getByRole('group', { name: 'Google Gemini' });
       const geminiRow = within(group).getByRole('option', { name: /Gemini 4 Neon/ });
@@ -1546,15 +1803,12 @@ describe('a task running on a plugin engine', () => {
       expect(exhaustedSub?.textContent).toContain('quotaCard.resetIn');
       expect(exhaustedSub?.className).not.toContain('quota-bar-crit');
 
-      // Clicking header opens details tooltip for ONLY Gemini (no Claude & GPT pool, no duplicate recovery line).
       fireEvent.click(quotaHeader);
       await waitFor(() => {
         expect(document.querySelector('[data-plugin-engine-quota-pool-details="label:gemini models"]')).not.toBeNull();
       });
       expect(document.querySelector('[data-plugin-engine-quota-pool-details="label:claude and gpt models"]')).toBeNull();
 
-      // 2) Switching active model to Claude Opus 4.6 focuses the header & tooltip on Claude & GPT,
-      //    showing calm exhausted reason + reset countdown with zero red styling and no misleading 50%.
       view.unmount();
       renderDraftPicker({
         engines: [agy],
@@ -1583,12 +1837,6 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
-  // 2026-12-04 review edge cases:
-  // - Searching "claude" while Gemini is selected switches the focused header pool to Claude & GPT.
-  // - When all pools are exhausted, rail falls back with earliest recovery in aria-description and no red dot.
-  // - Single-pool explicit `window.models[]` never leaks exhausted status to unaffected rows, and missing
-  //   resetsAt shows calm exhausted text without a duplicate window prefix in aria-label.
-  // - Actionable expiring-unused (`resetSoon`) reminders stay visible on focused multi-pool headers.
   it('handles search pool switching, all-pools exhausted earliest recovery, explicit single-pool models, and resetSoon', async () => {
     const now = Date.now();
     const getPluginEngineUsage = vi.fn(async (key: string) => {
@@ -1596,7 +1844,6 @@ describe('a task running on a plugin engine', () => {
         return {
           updatedAt: now,
           windows: [
-            // Gemini recovers sooner (30m) than Claude (90m), while Claude has the lower weekly % (10% vs 40%).
             { label: 'Gemini Models · weekly', remainingPercent: 40, resetsAt: now + 4 * 86_400_000, windowMinutes: 10080 },
             { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: now + 30 * 60_000, windowMinutes: 300 },
             { label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 6 * 86_400_000, windowMinutes: 10080 },
@@ -1626,7 +1873,6 @@ describe('a task running on a plugin engine', () => {
     const prevApi = window.electronAPI;
     window.electronAPI = { ...(prevApi ?? {}), maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage } } as typeof window.electronAPI;
     try {
-      // 1) All pools exhausted + dynamic search switch from Gemini to Claude & GPT
       const allExhausted = engine('all-exhausted:agy', 'Antigravity', {
         reportsUsage: true,
         models: [
@@ -1643,20 +1889,16 @@ describe('a task running on a plugin engine', () => {
       fireEvent.click(railTab);
       const geminiHeader = await screen.findByLabelText(/Gemini.*quotaCard\.exhausted/);
       expect(geminiHeader.innerHTML).not.toContain('quota-bar-crit');
-      // Rail tab uses earliest recovery (Gemini 30m) and shows no red dot.
       expect(railTab.querySelector('[data-quota-warning]')).toBeNull();
       expect(railTab.getAttribute('aria-description')).toContain('Gemini · subscriptionAccounts.quotaRecoverIn');
-      // Both rows show calm exhausted sub-lines.
       const list = screen.getByRole('listbox', { name: 'Models' });
       expect(list.querySelectorAll('[data-plugin-model-exhausted]')).toHaveLength(2);
-      // Searching "claude" switches the focused header pool to Claude & GPT.
       const searchInput = screen.getByRole('textbox');
       fireEvent.change(searchInput, { target: { value: 'claude' } });
       const switchedHeader = await screen.findByLabelText(/Claude & GPT.*quotaCard\.exhausted/);
       expect(switchedHeader.textContent).not.toContain('Gemini');
       v1.unmount();
 
-      // 2) Single-pool with explicit `window.models` and missing `resetsAt`
       const singleScoped = engine('single-scoped:dsh', 'Scoped Engine', {
         reportsUsage: true,
         models: [
@@ -1676,7 +1918,6 @@ describe('a task running on a plugin engine', () => {
       expect(rowB.querySelector('[data-plugin-model-exhausted]')).toBeNull();
       v2.unmount();
 
-      // 3) Focused multi-pool header preserves actionable expiring-unused (`resetSoon`) countdown
       const resetSoonEngine = engine('reset-soon:agy', 'Soon Engine', {
         reportsUsage: true,
         models: [
@@ -1698,19 +1939,7 @@ describe('a task running on a plugin engine', () => {
   });
 });
 
-// 生产入口与可观察结果：真实的 ModelSelectorContent + UnifiedModelPanel + PluginEnginesSection + modelFavorites；
-// 用户点击插件引擎模型行 ☆（或浮层 ☆）保存配置副本到「收藏」且不触发选中，收藏出现在「全部」顶部、「收藏」格和
-// 该插件引擎格（不出现在 Anthropic 格）；同模型不同推理强度可并存多条副本；浮层可编辑单条收藏档位与取消收藏；
-// 隐藏引擎的收藏仍可解析，不可用引擎/已移除模型的收藏隐藏但不删盘；official 入口隐藏星标与收藏；
-// 同账号其他电脑与收到分享的插件引擎收藏分别按 agent-device-favorite: / provider-share-favorite: 编码解析。
-// 规则依据：model-selector-unified §1.5「收藏 = 配置副本」与 protocol-compatibility/plugin-harnesses.md「插件引擎模型收藏」。
-// 覆盖缺口：此前插件引擎没有收藏按钮、不参与统一收藏区、也没有跨设备/分享收藏编码与解析测试。
-// 最小失败输入与 tier：unit(jsdom)，点击 ☆ 选中了模型、收藏不出现在「收藏」格或丢弃了档位/写成了不兼容的 agent:'acp'。
 describe('plugin engine favorites', () => {
-  // Regression: #14526 Windows shard finished successfully, then an async favorite
-  // completion scheduled a state update after cleanup. Existing tests only checked
-  // saved copies. Minimal input: star a real picker row, unmount before its save
-  // microtask returns; unit/jsdom + fake clock also covers an already-started flash.
   it.each(['before save completes', 'during feedback'] as const)(
     'stops favorite feedback on unmount %s', async (when) => {
       vi.useFakeTimers();
@@ -1725,8 +1954,6 @@ describe('plugin engine favorites', () => {
         if (when === 'during feedback') await act(async () => {});
         view.unmount();
         await act(async () => {});
-        // Scope this assertion to the feedback timer: other picker hooks can
-        // have their own queued work, unrelated to this state update.
         const feedback = schedule.mock.calls.flatMap((call, index) =>
           call[1] === 700 ? [schedule.mock.results[index]!.value] : []);
         if (when === 'before save completes') expect(feedback).toHaveLength(0);
@@ -1775,11 +2002,9 @@ describe('plugin engine favorites', () => {
     const list = () => screen.getByRole('listbox', { name: 'Models' });
     const dshGroup = within(list()).getByRole('group', { name: 'DeepSeek Harness' });
     const proRow = within(dshGroup).getByRole('option', { name: /Pro/ });
-    // Star Pro at its current effort (max) — must NOT trigger selection.
     fireEvent.click(within(proRow).getByRole('button', { name: 'Add favorite' }));
     expect(onSelect).not.toHaveBeenCalled();
 
-    // Stored with wire-compatible agent 'cc' + acp-plugin providerId + effort 'max'.
     expect(listModelFavorites()).toEqual([
       expect.objectContaining({
         providerId: leveled.providerId,
@@ -1789,9 +2014,7 @@ describe('plugin engine favorites', () => {
       }),
     ]);
 
-    // Also add a second favorite copy for the same model at effort 'low'.
     addModelFavorite({ providerId: leveled.providerId, modelId: 'pro', agent: 'cc', effort: 'low' });
-    // Re-render and open the Favorites tab to observe both copies.
     cleanup();
     renderDraftPicker({
       engines: [leveled, known],
@@ -1803,7 +2026,6 @@ describe('plugin engine favorites', () => {
     const favoriteRows = within(favGroup).getAllByRole('option');
     expect(favoriteRows.map(levelOf)).toEqual(['max', 'low']);
 
-    // Clicking a favorite selects that exact (providerId, modelId, effort).
     fireEvent.click(favoriteRows[1]!);
     expect(onSelect).toHaveBeenLastCalledWith({
       providerId: leveled.providerId,
@@ -1811,16 +2033,13 @@ describe('plugin engine favorites', () => {
       effort: 'low',
     });
 
-    // Engine's own rail tab shows its favorites above its model list.
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
     expect(within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option')).toHaveLength(2);
     expect(within(list()).getByRole('group', { name: 'DeepSeek Harness' })).toBeTruthy();
 
-    // Unrelated built-in provider tab excludes plugin engine favorites.
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
     expect(within(list()).queryByRole('group', { name: 'Favorites' })).toBeNull();
 
-    // Other plugin engine rail tab also excludes DeepSeek Harness favorites.
     fireEvent.click(screen.getByRole('button', { name: 'OpenCode' }));
     expect(within(list()).queryByRole('group', { name: 'Favorites' })).toBeNull();
   });
@@ -1842,7 +2061,6 @@ describe('plugin engine favorites', () => {
     });
     const flyout = await screen.findByRole('group', { name: 'Pro Options', hidden: true });
     const slider = within(flyout).getByRole('slider', { hidden: true });
-    // Bump active favorite from 'high' to 'max': applies live and updates only that favorite copy.
     await act(async () => {
       fireEvent.keyDown(slider, { key: 'ArrowRight' });
     });
@@ -1853,7 +2071,6 @@ describe('plugin engine favorites', () => {
     });
     expect(listModelFavorites().map((item) => item.effort)).toEqual(['max', 'low']);
 
-    // Removing the first favorite from the flyout leaves the second copy intact.
     await act(async () => {
       fireEvent.click(within(flyout).getAllByRole('button', { name: 'Remove favorite', hidden: true })[0]!);
     });
@@ -1875,13 +2092,11 @@ describe('plugin engine favorites', () => {
     const list = () => screen.getByRole('listbox', { name: 'Models' });
     showFavorites();
     const favRows = within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option');
-    // Only the hidden-but-selectable engine's listed model resolves; unavailable & removed stay hidden but stored.
     expect(favRows).toHaveLength(1);
     expect(favRows[0]!.getAttribute('data-plugin-engine-model')).toBe(`${hiddenLeveled.providerId}#pro`);
     expect(listModelFavorites()).toHaveLength(3);
     view.unmount();
 
-    // Official policy hides both star buttons and favorites.
     render(
       React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'claude-opus-5',
@@ -1934,6 +2149,9 @@ describe('plugin engine favorites', () => {
     );
     expect(resolvedRemote?.engine.deviceId).toBe('computer-b');
     expect(resolvedRemote?.effort).toBe('max');
+    expect(resolvePluginEngineFavorite(
+      { uid: 'fav-r1', ...remoteConfig! }, [leveled, remoteEngine], { localOnly: true, homeDeviceId: 'computer-b' },
+    )?.engine).toBe(leveled);
 
     const resolvedShared = resolvePluginEngineFavorite(
       { uid: 'fav-s1', ...sharedConfig! },
@@ -1942,23 +2160,15 @@ describe('plugin engine favorites', () => {
     );
     expect(resolvedShared?.engine.deviceId).toBe('share:s1');
     expect(resolvedShared?.effort).toBe('low');
+    expect(resolvePluginEngineFavorite(
+      { uid: 'fav-s1', ...sharedConfig! }, [leveled, sharedEngine], { localOnly: true, sharedFavoriteSources },
+    )).toBeNull();
 
-    // A revoked/absent share never falls back to the local engine of the same plugin.
     expect(
       resolvePluginEngineFavorite({ uid: 'fav-s1', ...sharedConfig! }, [leveled, remoteEngine, sharedEngine]),
     ).toBeNull();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 ModelSelector / ModelSelectorContent 渲染合并插件引擎路由（如 Antigravity · 路由），
-  //   覆盖两项用户直接可见能力：1) 调整思考强度后行尾档位与选中态立即反映待用路由、不回跳旧内置模型、触发器支持快捷调档、
-  //   onSelectEffort 不泄漏虚拟 sroute:；2) 源行与配置浮层均有 ☆ 收藏，去虚拟化落盘不泄漏 sroute:，收藏同时出现在收藏区与
-  //   「智能路由 → Antigravity」子页签并经路由选路。
-  // - 规则/Bug 依据：2026-12-02 Dash 反馈「智能路由的设置这里有 Bug，改了思考强度没有反应，反而会跳到 GPT 的模型去，
-  //   然后在这里也没有收藏功能」。
-  // - 现有覆盖缺口：PluginEnginesSection.test.tsx 此前仅测直连插件引擎收藏与调档，未覆盖合并插件引擎路由（sroute:）。
-  // - 最小失败输入：1 个本地 + 1 个远端 Antigravity 合并成 sroute:auto:antigravity，运行中内置任务在智能路由浮层改档或点星。
-  // - tier：unit（jsdom，渲染真实组件）。
   it('supports effort adjustments, pending selection projection, and favorites on merged plugin engine routes', async () => {
     const agyModels = [
       { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const, 'xhigh' as const], defaultEffort: 'high' as const },
@@ -2040,7 +2250,6 @@ describe('plugin engine favorites', () => {
       },
     }));
 
-    // 打开面板 → 智能路由 → Antigravity 子页签。
     await act(async () => {
       fireEvent.click(document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!);
     });
@@ -2054,7 +2263,6 @@ describe('plugin engine favorites', () => {
     const neonRow = () => within(mergedGroup()).getByRole('option', { name: /Gemini 4 Neon/ });
     expect(neonRow().querySelector('[data-route-source-mark]')).toBeTruthy();
 
-    // 1) 行上直接提供 ☆ 收藏按钮，配置浮层也提供 ☆ 与底栏，落盘去虚拟化（不泄漏 sroute:）。
     const rowStar = within(neonRow()).getByRole('button', { name: 'Add favorite' });
     fireEvent.click(rowStar);
     await act(async () => {});
@@ -2068,13 +2276,11 @@ describe('plugin engine favorites', () => {
         effort: 'high',
       }),
     ]);
-    // 刚收藏的条目立即出现在「智能路由 → Antigravity」顶部收藏区，并映射到合并路由条目且带智能路由角标。
     const routeFavGroup = within(list()).getByRole('group', { name: 'Favorites' });
     const routeFavRow = within(routeFavGroup).getByRole('option', { name: /Gemini 4 Neon/ });
     expect(routeFavRow.getAttribute('data-plugin-engine-model')).toBe('sroute:auto:antigravity#gemini-4-neon');
     expect(routeFavRow.querySelector('[data-route-source-mark]')).toBeTruthy();
 
-    // 打开配置浮层：浮层内也有 ☆ 收藏按钮；拖动滑杆到 xhigh 必须经 onPickMerged 带 taskEffort:true，绝不泄漏 sroute: 给原回调。
     await act(async () => {
       fireEvent.click(within(neonRow()).getByRole('button', { name: 'Customize' }));
     });
@@ -2087,8 +2293,6 @@ describe('plugin engine favorites', () => {
     expect(onRawPluginSelectEffort).not.toHaveBeenCalled();
     expect(onPickMerged).toHaveBeenLastCalledWith(routeSelection, { effort: 'xhigh', taskEffort: true });
 
-    // 2) 主进程登记待用路由（pendingSwitch:true, deferredEffort:'xhigh'）后：
-    // 即使 pluginEngines.active 为空、甚至 running 仍在旧档位 high，该行也立即高亮并显示 xhigh。
     view.rerender(React.createElement(ModelSelector, {
       ...baseProps,
       pluginEngines: {
@@ -2115,10 +2319,8 @@ describe('plugin engine favorites', () => {
     }));
     expect(neonRow().getAttribute('aria-selected')).toBe('true');
     expect(levelOf(neonRow())).toBe('xhigh');
-    // 待用合并插件引擎路由：收起态按钮也显示智能路由角标。
     expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
 
-    // 收起态右侧快捷强度按钮可用，调档调用 onEffortChange（点击它会关闭主面板，拿到它自己的快捷菜单滑杆）。
     const effortTrigger = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
     expect(effortTrigger).toBeTruthy();
     await act(async () => {
@@ -2132,7 +2334,6 @@ describe('plugin engine favorites', () => {
     });
     expect(onEffortChange).toHaveBeenCalledWith('high');
 
-    // 重新挂载打开面板：初始落点直接停在「智能路由 → Antigravity」，不再回跳到旧内置模型，且旧模型不高亮。
     view.unmount();
     render(React.createElement(ModelSelector, {
       ...baseProps,
@@ -2161,7 +2362,6 @@ describe('plugin engine favorites', () => {
     expect(reopenedNeonRow.getAttribute('aria-selected')).toBe('true');
     expect(levelOf(reopenedNeonRow)).toBe('xhigh');
 
-    // 点击收藏区里的合并路由收藏：经 onPickMerged 走路由并带上收藏档位。
     onPickMerged.mockClear();
     const reopenedFavRow = within(within(list()).getByRole('group', { name: 'Favorites' })).getByRole('option', { name: /Gemini 4 Neon/ });
     await act(async () => {
@@ -2169,7 +2369,6 @@ describe('plugin engine favorites', () => {
     });
     expect(onPickMerged).toHaveBeenCalledWith(routeSelection, { effort: 'high', taskEffort: true });
 
-    // 切到内置 Anthropic 格：旧内置模型不再被同时标记为选中；左栏单成员插件引擎行不带智能路由角标。
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Gemini 4 Neon/ }));
     });
@@ -2181,7 +2380,6 @@ describe('plugin engine favorites', () => {
     const directAgyRow = within(list()).getByRole('option', { name: /Gemini 4 Neon/ });
     expect(directAgyRow.querySelector('[data-route-source-mark]')).toBeNull();
 
-    // 3) 已落地运行中的合并插件引擎路由 vs 直选单成员插件引擎：底栏触发器靠 RouteSourceMark 与托管提示区分。
     cleanup();
     const settledView = render(React.createElement(ModelSelector, {
       ...baseProps,
@@ -2211,8 +2409,6 @@ describe('plugin engine favorites', () => {
     }));
     const settledTrigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
     expect(settledTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
-    // DESIGN §15.14: the 8px mark is reserved for Worker pills. This merged
-    // plugin route trigger introduced a 13px mark on main; retain its 9px mark.
     expect(settledTrigger.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width')).toBe('9');
     expect(settledTrigger.getAttribute('title')).toContain('Antigravity');
 
@@ -2237,8 +2433,61 @@ describe('plugin engine favorites', () => {
     expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeNull();
   });
 
-  // 测试价值：旧来源已断开(sourceDisconnected: true)时，切入待生效智能路由(pendingSwitch: true)后，
-  // ModelSelector 触发器与浮层顶部均不再显示旧来源的「已断开 / 重新连接」告警，解除托管后恢复提示。tier: unit。
+  it('passes a merged ACP model and its route through one settings callback', async () => {
+    const local = { ...agy, models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+    ], defaultModelAllowed: false };
+    const remote = { ...local, deviceId: 'mac-studio', deviceName: 'Mac Studio' };
+    const sourceRoute = { id: 'auto:antigravity', name: 'Antigravity' };
+    const sources = [
+      { providerId: local.providerId, agentDeviceId: remote.deviceId },
+      { providerId: local.providerId },
+    ];
+    const onSelect = vi.fn();
+    const onSelectMerged = vi.fn();
+    const onAttach = vi.fn();
+    render(React.createElement(ModelSelector, {
+      purpose: 'task-config',
+      modelId: 'claude-opus-5',
+      effort: '',
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      currentProviderId: 'anthropic',
+      onUnifiedSelect: vi.fn(),
+      vendorKey: 'cc',
+      actualRoute: true,
+      remoteAgent: undefined,
+      pluginEngines: { engines: [local, remote], active: null, onSelect, onSelectMerged },
+      modelGroups: {
+        config: {
+          sourceRoutes: [{ ...sourceRoute, sources, strategy: 'expiring', auto: true }],
+          routes: [{
+            id: 'src:agy-neon',
+            name: 'Gemini 4 Neon',
+            strategy: 'expiring',
+            parent: sourceRoute,
+            candidates: sources.map(source => ({ ...source, agentKind: 'acp' as const, model: 'gemini-4-neon' })),
+          }],
+        },
+        active: null,
+        onSelect: vi.fn(),
+        onAttach,
+      },
+    }));
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Select model/ })); });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="model-groups"]')!);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab="sroute:auto:antigravity"]')!);
+    const row = screen.getByRole('option', { name: /Gemini 4 Neon/ });
+    await act(async () => { fireEvent.click(row); });
+
+    expect(onSelectMerged).toHaveBeenCalledExactlyOnceWith({
+      providerId: local.providerId, modelId: 'gemini-4-neon', deviceId: 'mac-studio',
+    }, 'src:agy-neon');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onAttach).not.toHaveBeenCalled();
+  });
+
   it('suppresses disconnected source warning banner while a deferred smart route switch is pending', async () => {
     const deadProvider = {
       id: 'dead-source',
@@ -2293,7 +2542,6 @@ describe('plugin engine favorites', () => {
     await act(async () => { fireEvent.click(trigger); });
     expect(screen.queryByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeNull();
 
-    // Without pendingSwitch, the disconnected source reconnect banner is still rendered.
     view.rerender(React.createElement(ModelSelector, {
       ...baseProps,
       modelGroups: {

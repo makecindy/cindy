@@ -1,17 +1,3 @@
-/**
- * PiAgent.startSession 失败清理 —— 纯控制流单测(mock PiRpcProcess,不 spawn 真 pi)。
- *
- * 契约:MCP 桥身份 ctx 在 preparePiExtraSpawnConfig 阶段注册后,若 startSession 在
- * 交出 handle 之前失败,必须注销该 ctx(否则 `?session=` 路由永久残留),并关掉可能
- * 已 spawn 的子进程(否则僵尸 pi 仍持有 MCP 路由)。两条失败路径:
- *   1. proc 构造(spawn)同步抛 —— 此刻尚无 proc 可关,只注销 ctx。
- *   2. 启动期 RPC(get_state 等)拒绝 —— 注销 ctx + 关 proc。
- * 成功路径不得误注销。
- *
- * 用 mock 是因为真 pi 无法确定性地触发"构造同步抛 / 启动 RPC 拒绝"(pi 接受不存在的
- * resume 路径、启动 RPC 也不会即时拒),控制流本身才是被测对象。
- */
-
 import {
   existsSync,
   mkdirSync,
@@ -108,7 +94,6 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-// hoisted 控制旋钮:vi.mock 工厂被提升到 import 之上,不能闭包引用普通 let。
 const knobs = vi.hoisted(() => ({
   ctorThrows: false,
   rpcCtorThrows: false,
@@ -129,7 +114,6 @@ const knobs = vi.hoisted(() => ({
   closeCount: 0,
   onExit: null as null | ((info: { code: number | null; signal: string | null }) => void),
   onEvent: null as null | ((event: unknown) => void),
-  /** Everything the bridge pushed back to the Pi process. */
   sent: [] as Array<Record<string, unknown>>,
   spawnedEnvs: [] as Array<Record<string, string | undefined>>,
   spawnedArgs: [] as string[][],
@@ -143,7 +127,6 @@ vi.mock('../transport.js', () => ({
     env: Record<string, string | undefined>;
     onProcessSpawned?: (pid: number) => void | (() => void);
   }) => {
-    // spawn 参数/隔离 configHome 断言移到 transport 工厂(spawn 行为在 stdio transport)。
     knobs.spawnedEnvs.push({ ...(opts.env ?? {}) });
     knobs.spawnedArgs.push([...(opts.args ?? [])]);
     if (knobs.ctorThrows) throw new Error('spawn failed (mock)');
@@ -171,7 +154,6 @@ vi.mock('../rpc-client.js', async (importOriginal) => ({
     isClosed = false;
     constructor(opts: unknown) {
       if (knobs.rpcCtorThrows) throw new Error('RPC constructor failed (mock)');
-      // 捕获 onExit 以便单测模拟进程异常退出(crash)。
       const o = opts as
         | {
             onExit?: typeof knobs.onExit;
@@ -206,7 +188,6 @@ vi.mock('../rpc-client.js', async (importOriginal) => ({
       if (cmd.type === 'abort' && knobs.abortRejects) {
         return { success: false, error: 'abort rejected (mock)' };
       }
-      // switch_session / set_thinking_level / set_auto_compaction / get_entries 等一律成功。
       return { success: true, data: { entries: [] } };
     }
     send(message: unknown): void {
@@ -241,9 +222,6 @@ const noopLogger: Logger = {
   child: () => noopLogger,
 };
 
-// Durable approval assertions allow 3s for the 500ms poll and asynchronous delivery.
-// The default 1s wait races the second poll on loaded CI runners; permission assertions stay exact.
-// The same durable store feeds streaming foreground discovery and detached lease inspection.
 function mockRunDiscovery() {
   const list = vi.spyOn(piSubagentRuns, 'listPiSubagentRuns');
   vi.spyOn(piSubagentRuns, 'scanPiSubagentRuns').mockImplementation(async function* (root) {
@@ -292,15 +270,11 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     proxyGeneration++;
     preparedMcpContext = undefined;
     agentHome = mkdtempSync(path.join(tmpdir(), 'pi-cleanup-home-'));
-    // Match fs.promises.realpath used by launch-time validation. On Windows the
-    // non-native sync implementation may preserve an 8.3 alias (RUNNER~1)
-    // while the async native implementation returns the final long path.
     cwd = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'pi-cleanup-cwd-')));
     mkdirSync(path.join(cwd, '.git'));
   });
 
   afterEach(async () => {
-    // Drops this case's pending poll timers, so its supervisors stop with it.
     vi.useRealTimers();
     vi.restoreAllMocks();
     await waitForRunTmpSweeps(agentHome);
@@ -318,7 +292,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         getAuthEnv: async () => ({}),
       },
       runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
-      // 不存在的路径即可:BaseAgent 只校验非空;plan-mode 扩展 stat 落空 → 跳过 get_entries。
       binaryPath: path.join(agentHome, 'pi'),
       logger: noopLogger,
       capabilityAdditions: {
@@ -341,12 +314,8 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         return handle as never;
       },
       registerPiProxySession: () => () => {
-        // Detached Subagent leases intentionally dispose after close. Ignore a previous
-        // test's late lease callback instead of charging it to the next test's counters.
         if (generation === proxyGeneration) proxyDisposed++;
       },
-      // 注册身份并回传 disposeSessionCtx 探针；外部 MCP 描述只放 env 引用，真值
-      // 单独放 mcpEnv，供本文件断言 spawn / bash 隔离契约。
       preparePiExtraSpawnConfig: async (_providers, context) => {
         preparedMcpContext = context;
         return {
@@ -447,11 +416,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     return runTmpScanTracker.isWindows ? resolved.toLowerCase() : resolved;
   }
 
-  /**
-   * Background orphan sweeps hold an open fs.Dir handle on `<agentHome>/run-tmp`
-   * until iteration finishes and closes it. Drain scheduled/in-flight sweeps
-   * before fixture teardown so Windows rmSync cannot race an open scandir handle.
-   */
   async function waitForRunTmpSweeps(home: string): Promise<void> {
     const key = runTmpScanKey(home);
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -462,12 +426,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   }
 
-  /**
-   * Quarantine release starts local configHome and runtime-file removal without
-   * awaiting it, and replacement starts also schedule a background run-tmp
-   * orphan sweep. Wait for every spawned session's files under agentHome and
-   * any active run-tmp sweep to finish before afterEach deletes the fixture.
-   */
   async function waitForSpawnedRuntimeCleanup(): Promise<void> {
     const targets = knobs.spawnedEnvs.flatMap((env) => [
       env.PI_CODING_AGENT_DIR,
@@ -478,30 +436,13 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await waitForRunTmpSweeps(agentHome);
   }
 
-  /**
-   * Owner ids are `<host pid>:<session-instance scope>`; the pid half is what
-   * lets an agent-home-wide sweep tell this process's runs from a concurrent
-   * instance's. Fixtures owned by "this handle" must use the same shape.
-   */
   const ownerId = (scope = 'pi-instance-1') =>
     piSubagentRuns.piSubagentRuntimeOwnerId(process.pid, scope);
 
-  // Durable Subagent state is polled on timers: every 500 ms while the handle is
-  // open (2 s once idle) and every 250 ms by the detached supervisor after close.
-  // Tests that depend on those polls call useFakePollClock() before starting the
-  // session and drive the clock with the helpers below. That takes no wall time,
-  // and a slow runner cannot change how many polls ran before an assertion.
   function useFakePollClock(): void {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   }
 
-  /**
-   * Fire timers one at a time until `assertion` passes. Before each timer the
-   * assertion is retried after a real macrotask turn, so a result that needs no
-   * timer is seen before the clock moves. While a file request is in flight the
-   * clock stays put, so a poll's I/O finishes before the next poll fires however
-   * slow the disk is; otherwise the clock could race to the fake deadline first.
-   */
   async function pollUntil(assertion: () => void): Promise<void> {
     const fakeDeadline = Date.now() + 60_000;
     const realDeadline = performance.now() + 4_000;
@@ -522,11 +463,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   }
 
-  // FSReq* covers fs calls; a FileHandle close() is listed separately as CloseReq.
   const fileIoPending = (): boolean =>
     process.getActiveResourcesInfo().some((resource) => resource.startsWith('FSReq') || resource === 'CloseReq');
 
-  /** Drive the poll clock until `promise` settles; resolves or rejects with it. */
   async function settle<T>(promise: Promise<T>): Promise<T> {
     let settled = false;
     void promise.then(() => { settled = true; }, () => { settled = true; });
@@ -534,13 +473,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     return promise;
   }
 
-  /**
-   * Await a close() that needs no poll. Its real I/O gets up to 500 ms of real
-   * time before each clock move, so on the normal path no poll fires inside the
-   * close. The clock moves only when the close itself waits on a timer, such as
-   * the config-home removal retry after a Windows file lock; a plain `await`
-   * would hang there, because nothing else fires fake timers.
-   */
   async function closeWithoutPolls(promise: Promise<void>): Promise<void> {
     let settled = false;
     void promise.then(() => { settled = true; }, () => { settled = true; });
@@ -556,10 +488,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   }
 
-  /**
-   * Drive the poll clock until `spy` has `count` more calls for this test's run
-   * root. Supervisors left over from earlier cases poll other roots.
-   */
   async function morePolls(spy: { mock: { calls: unknown[][] } }, count: number): Promise<void> {
     const root = path.resolve(piSubagentRuns.piSubagentRunRoot(agentHome, opts().sessionId));
     const polls = () => spy.mock.calls.filter(([candidate]) => path.resolve(String(candidate)) === root).length;
@@ -603,7 +531,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     };
   }
 
-  /** Offer the first status only after the test attaches its approval surface. */
   function deferSubagentDiscovery(run: PiSubagentRunStatus) {
     const ownRunRoot = path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1');
     let publish!: () => void;
@@ -656,8 +583,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('keeps teammate-owned skills beside in-place project skills on project-context lanes', async () => {
-    // Regression: a V2 group lane outside the teammate workspace loaded project skills in place
-    // and dropped the teammate's own skills (PR #12128 review).
     mkdirSync(path.join(cwd, '.pi', 'skills', 'alpha'), { recursive: true });
     writeFileSync(path.join(cwd, '.pi', 'skills', 'alpha', 'SKILL.md'), '---\nname: alpha\n---\n');
     const ownRoot = mkdtempSync(path.join(tmpdir(), 'pi-own-skill-'));
@@ -704,7 +629,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(failure).toMatchObject({ cause: new Error('spawn failed (mock)') });
     expect(disposed).toBe(1);
     expect(proxyDisposed).toBe(2);
-    expect(knobs.closeCount).toBe(0); // 构造失败没有 proc 可关
+    expect(knobs.closeCount).toBe(0);
   });
 
   it('confirms a preparation failure before transport creation and permits a fresh attempt', async () => {
@@ -811,12 +736,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(failure.cause).toEqual(new Error('get_state rejected (mock)'));
     expect(disposed).toBe(1);
     expect(proxyDisposed).toBe(2);
-    expect(knobs.closeCount).toBe(1); // 已 spawn → 必须关掉,避免僵尸持有 ?session= 路由
+    expect(knobs.closeCount).toBe(1);
   });
 
-  // PR #10213 Windows CI: a failed initial durable scan logged through a deps
-  // alias assigned only after startup. Existing cases did not force scan failure
-  // before an RPC rejection, so they missed the unhandled TDZ error (unit tier).
   it('reports a durable scan failure without masking a failed startup', async () => {
     knobs.getStateRejects = true;
     vi.spyOn(piSubagentRuns, 'scanPiSubagentRuns').mockImplementation(async function* () {
@@ -835,9 +757,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(knobs.closeCount).toBe(1);
   });
 
-  // #9855: the startup error previously exposed only the RPC timeout. Exercise
-  // startSession, not a formatter; simulate SF_DATALESS metadata, not a real
-  // iCloud stall. Existing cases cover confirmed/unconfirmed cleanup separately.
   it.each(['local', 'remote', 'context-disabled', 'cleanup-unconfirmed', 'non-timeout', 'localized', 'localization-failed'] as const)(
     'adds cloud-file recovery guidance only to an eligible local startup timeout: %s', async (mode) => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -934,7 +853,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const stopped = vi.fn();
     void failure.whenStopped.then(stopped);
     expect(knobs.spawnedEnvs).toHaveLength(1);
-    // Same business id cannot spawn while the old proc still fails cleanup.
     await expect(agent.startSession(opts())).rejects.toThrow(/close unconfirmed/);
     expect(knobs.spawnedEnvs).toHaveLength(1);
     expect(stopped).not.toHaveBeenCalled();
@@ -1040,16 +958,11 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(disposed).toBe(0);
     expect(proxyDisposed).toBe(0);
     await handle.close();
-    // Pi RPC and Cindy's durable Subagent status poll are both session-owned.
     expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
-    expect(disposed).toBe(1); // close() 才注销
+    expect(disposed).toBe(1);
     expect(proxyDisposed).toBe(2);
   });
 
-  /**
-   * Durable run fixture on disk, owned by this test's runtime instance so the
-   * host-side approval/ownership fences accept it.
-   */
   function writeDurableRunStatus(
     runId: string,
     state: 'running' | 'completed',
@@ -1100,12 +1013,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('drains the approval set at the boundary instead of sampling it once', () => {
-    // Defence in depth, asserted on the source because it cannot be observed:
-    // the dispatch gate makes a second round impossible, so a single snapshot
-    // now happens to be sufficient and the two shapes behave identically. The
-    // loop is what keeps that true if the gate is ever weakened — sampling once
-    // is precisely how the previous version let an offer fired after the fence
-    // escape the wait.
     const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
       .replace(/\r\n/g, '\n');
     const teardown = source.slice(
@@ -1113,33 +1020,17 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     );
     const barrier = teardown.slice(0, teardown.indexOf('let proxyLeaseInitialInspection'));
     expect(barrier).toContain('while (converged && piSubagentApprovalDispatches.size > 0)');
-    // Still bounded, and the budget is shared by every round rather than
-    // restarted per round — a wedged resolver must not extend a logout.
     expect(barrier).toContain("setTimeout(() => resolve('timed-out'), 2_000)");
     expect([...barrier.matchAll(/setTimeout\(/g)]).toHaveLength(1);
-    // The gate itself: no offer may start once the fence is up, which is what
-    // makes a drain terminate at all.
     const dispatcher = source.slice(source.indexOf('const dispatchPiSubagentApproval = ('));
     const gate = dispatcher.indexOf('if (accountBoundaryTeardown) return;');
     const call = dispatcher.indexOf('resolvePiSubagentApproval(status, task)');
     expect(gate).toBeGreaterThan(-1);
     expect(call).toBeGreaterThan(gate);
-    // And every dispatch site goes through that one door.
     expect([...source.matchAll(/resolvePiSubagentApproval\(status, task\)/g)]).toHaveLength(1);
   });
 
   it('raises the account-boundary fence before close() awaits anything', () => {
-    // The fence used to be raised only inside
-    // `stopDetachedSubagentRunsForAccountBoundary`, which runs *after*
-    // `await piSubagentResumeTail`. A Pi process exiting inside that await ran
-    // `onExit` with the fence still down, and the supervisor it started handed
-    // the outgoing owner's proxy disposer to detached children and re-armed
-    // their approval surface — the handover the boundary exists to prevent.
-    //
-    // Asserted on the source because the window only exists while a resume is
-    // in flight; the behavioural fixtures here have an already-settled tail, so
-    // they cannot tell the two orderings apart. What has to hold is the order
-    // itself: the fence is raised before the first await on this path.
     const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
       .replace(/\r\n/g, '\n');
     const closeStart = source.indexOf("const accountBoundary = (closeOpts?.reason ?? 'account-boundary')");
@@ -1163,30 +1054,10 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(listed).toContain("provider: 'pi' as const");
   });
 
-  /**
-   * A parent that dies between publishing the `queued` status and spawning the
-   * runner leaves a record with no `runnerPid`. That is not a lease held to the
-   * supervisor's 24h ceiling, and this pins why:
-   *
-   *  - `classifyRunnerPresenceSync` answers `gone` for a missing/invalid pid
-   *    (`pi-subagent-runs.ts`) once the owner process is also gone, so after
-   *    the 15s heartbeat window `isPiSubagentRunStale` is true;
-   *  - `listPiSubagentRuns` drops stale records, so the supervisor's `active`
-   *    is false;
-   *  - its release also needs one of `directoryCount === 0` /
-   *    `allDirectoriesReadable` / past `unreadableDirectoryDeadline`. The first
-   *    two are false while the orphan directory sits there unreadable, but the
-   *    deadline is only 2s after the supervisor starts — so the release lands on
-   *    the first poll after staleness, not at the hard ceiling.
-   *
-   * Exposure is therefore bounded by the heartbeat window plus one 250ms poll.
-   */
   it('releases the lease for a queued orphan once its heartbeat lapses', async () => {
     useFakePollClock();
     const agent = new PiAgent(buildDeps());
     const handle = await agent.startSession(opts());
-    // Published `queued`, never spawned, and last touched longer ago than the
-    // heartbeat window — exactly what a parent dying mid-launch leaves behind.
     const runId = '123e4567-e89b-42d3-a456-4266141740f5';
     const runDir = path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1', runId);
     mkdirSync(runDir, { recursive: true });
@@ -1204,14 +1075,10 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     })}\n`);
 
     await closeWithoutPolls(handle.close({ reason: 'navigation' }));
-    // Not held: no runner pid means nothing to supervise, and the record is
-    // already past its heartbeat window.
     await pollUntil(() => expect(proxyDisposed).toBe(2));
   });
 
   it('keeps the lease while a queued record is still within its heartbeat window', async () => {
-    // The complement, so the case above cannot be "satisfied" by releasing on
-    // any queued record: a launch published moments ago may still be spawning.
     useFakePollClock();
     const supervisorRounds = vi.spyOn(piSubagentRuns, 'countPiSubagentRunDirectories');
     const agent = new PiAgent(buildDeps());
@@ -1239,9 +1106,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
   it('projects a diagnostic when a run dies without publishing a terminal status', async () => {
     useFakePollClock();
-    // The panel refreshes off change pushes. Dropping the run from the in-memory
-    // map without emitting one left the row reading `running` for good — the
-    // durable reconciler only runs when something asks it to.
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     const updates: unknown[] = [];
     void (async () => {
@@ -1256,8 +1120,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       () => expect(updates.some((u) => (u as { taskType?: string }).taskType === 'pi_subagent')).toBe(true),
     );
 
-    // The runner dies without writing a terminal status: an expired heartbeat
-    // over a pid that is provably gone is what "stale" means.
     writeDurableRunStatus(runId, 'running', {
       runnerPid: 4_194_303,
       updatedAt: Date.now() - 120_000,
@@ -1278,11 +1140,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('holds approval dedupe state through a status that is briefly unreadable', async () => {
-    // `listPiSubagentRuns` hides what it cannot parse, and a status.json is
-    // unreadable for a moment every time it is rewritten. Treating that as "the
-    // run is gone" cleared the dedupe records, so the same pendingApproval was
-    // offered again the instant the file parsed — two decisions racing for one
-    // request.
     useFakePollClock();
     const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
     const list = mockRunDiscovery().mockResolvedValue([run]);
@@ -1294,62 +1151,39 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     await pollUntil(() => expect(control).toHaveBeenCalledTimes(1));
 
-    // One refresh cannot read it — the directory is still there, so nothing is
-    // concluded — and then it reads again, unchanged. The third poll lets any
-    // second offer from that reread reach the mailbox mock.
     list.mockResolvedValueOnce([]);
     await morePolls(list, 3);
 
-    // Still exactly one decision for that approval.
     expect(control).toHaveBeenCalledTimes(1);
     await closeWithoutPolls(handle.close({ reason: 'navigation' }));
   });
 
   it('does not release the lease on an empty scan while Pi can still launch', async () => {
-    // Navigating away exactly as a subagent tool starts: the supervisor's first
-    // scan runs before the extension has created the run directory. Treating
-    // that emptiness as "no durable runs" revoked the proxy token and stopped
-    // approval supervision, and the run that appeared a moment later had its
-    // model requests fail with nobody to answer its approvals. Pi's own exit is
-    // the only honest boundary.
     useFakePollClock();
     const supervisorRounds = vi.spyOn(piSubagentRuns, 'countPiSubagentRunDirectories');
     const agent = new PiAgent(buildDeps());
     const handle = await agent.startSession(opts());
 
-    // Close with nothing on disk yet: the supervisor's first scan runs while Pi
-    // is still alive and sees an empty directory.
     const runId = '123e4567-e89b-42d3-a456-4266141740c1';
     await closeWithoutPolls(handle.close({ reason: 'navigation' }));
-    // The launch that was already in flight inside Pi lands now — after that
-    // first scan. The old code had already revoked the token by this point.
     writeDurableRunStatus(runId, 'running');
     await morePolls(supervisorRounds, 2);
     expect(proxyDisposed).toBe(0);
 
-    // And it is still supervised: settling it releases the lease as usual.
     writeDurableRunStatus(runId, 'completed');
     await pollUntil(() => expect(proxyDisposed).toBe(2));
   });
 
   it('keeps answering detached Subagent approvals after the parent handle closes', async () => {
-    // Regression: close() used to clear the only timer that refreshed
-    // pendingApproval *and* short-circuit the approval handler on `closed`,
-    // while the detached child and its proxy token survived to the durable run's
-    // own terminal state. The child then waited out its run timeout on a card
-    // nobody was consuming.
     useFakePollClock();
     const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
     mockRunDiscovery().mockResolvedValue([run]);
     vi.spyOn(piSubagentRuns, 'countPiSubagentRunDirectories').mockResolvedValue(1);
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     const handle = await new PiAgent(buildDeps()).startSession(opts());
-    // A resolver stays wired to the handle; only the parent handle is closing.
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
 
     await closeWithoutPolls(handle.close({ reason: 'navigation' }));
-    // The approval only appears after close, so nothing could have been
-    // consumed by the foreground refresh timer.
     handle.setInteractionResolver(resolver);
 
     await pollUntil(() => expect(control).toHaveBeenCalledWith(
@@ -1362,16 +1196,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       toolName: 'write',
       metadata: expect.objectContaining({ subagent: true }),
     }));
-    // The lease is still held: the detached run has not settled.
     expect(proxyDisposed).toBe(0);
   });
 
-  /**
-   * Production teardown: a real `Session` owns the handle, so closing it runs
-   * `performClose`, which clears `interactionListener` in its `finally`. The
-   * resolver the handle keeps then answers `no_listener_attached` — the exact
-   * path that used to turn "nobody was listening" into a system denial.
-   */
   function wrapInSession(handle: Awaited<ReturnType<PiAgent['startSession']>>): Session {
     return new Session({
       id: 's1',
@@ -1391,16 +1218,11 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     const session = wrapInSession(handle);
-    // No listener is ever attached: this is the torn-down surface, reached
-    // through the real Session resolver rather than by poking the handle.
     await closeWithoutPolls(session.close());
 
-    // Give the detached supervisor several poll cycles.
     await morePolls(supervisorRounds, 3);
 
-    // Nothing was delivered — in particular no `confirmed: false`.
     expect(control).not.toHaveBeenCalled();
-    // Still leased: the run is live and its question is still open.
     expect(proxyDisposed).toBe(0);
   });
 
@@ -1416,8 +1238,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await morePolls(supervisorRounds, 2);
     expect(control).not.toHaveBeenCalled();
 
-    // Re-attaching a Session re-wires the handle resolver (the same call the
-    // production rebuild path makes) and the parked question is offered again.
     const reattached = wrapInSession(handle);
     reattached.setInteractionListener(async () => ({
       kind: 'permission',
@@ -1433,8 +1253,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('still denies a detached Subagent approval when a real surface refuses it', async () => {
-    // fail-closed boundary is unchanged: "surface exists and said no" is a deny,
-    // only "nobody was listening" parks.
     useFakePollClock();
     const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
     mockRunDiscovery().mockResolvedValue([run]);
@@ -1458,8 +1276,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('parks an in-flight Subagent card when the session tears the surface down under it', async () => {
-    // The user had the card on screen and never answered; closing the session
-    // must not convert that into a denial for a child that is still running.
     useFakePollClock();
     const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
     mockRunDiscovery().mockResolvedValue([run]);
@@ -1469,7 +1285,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const session = wrapInSession(handle);
     let sawRequest!: () => void;
     const requestShown = new Promise<void>((resolve) => { sawRequest = resolve; });
-    // Never resolves: the card is up and the user is thinking.
     session.setInteractionListener((() => {
       sawRequest();
       return new Promise(() => {});
@@ -1498,24 +1313,18 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1'),
       { runtimeOwnerId: ownerId() },
     );
-    // No lease transfer: the old owner's gateway route is revoked immediately.
     expect(proxyDisposed).toBe(2);
     expect(disposed).toBe(1);
-    // Ownership boundary, not data removal.
     expect(existsSync(runDir)).toBe(true);
-    // The run stays live for several supervisor periods: nothing re-leases the token.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(proxyDisposed).toBe(2);
   });
 
   it('does not resurrect a detached supervisor when the process exits after an account boundary', async () => {
-    // proc.close() fires onExit after close() already stopped the runners; that
-    // exit must not start a supervisor that answers the outgoing owner's cards.
     useFakePollClock();
     const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
     mockRunDiscovery().mockResolvedValue([run]);
     vi.spyOn(piSubagentRuns, 'countPiSubagentRunDirectories').mockResolvedValue(1);
-    // A runner that misses its stop deadline is exactly the risky case.
     vi.spyOn(piSubagentRuns, 'stopPiSubagentRunsForAccountBoundary').mockResolvedValue(false);
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
@@ -1524,7 +1333,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     await closeWithoutPolls(handle.close({ reason: 'account-boundary' }));
     knobs.onExit?.({ code: 0, signal: null });
-    // A resurrected supervisor would answer within its first 250 ms rounds.
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(control).not.toHaveBeenCalled();
@@ -1532,18 +1340,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('leaves the supervisor when the account boundary is raised after it started', async () => {
-    // The other ordering (boundary first, exit second) is covered above. This
-    // is the one the supervisor could not see: Pi crashes, onExit starts the
-    // supervisor, and only then does the user switch accounts. The teardown
-    // stops the children, but one killed a moment ago still has an unexpired
-    // heartbeat, so the loop kept reading it as active — and went on answering
-    // its approvals through the outgoing account's resolver while holding that
-    // account's proxy lease.
     useFakePollClock();
     let approvalGeneration = 0;
     mockRunDiscovery().mockImplementation(async () => {
-      // A fresh approval id per poll: the supervisor's dedupe would otherwise
-      // hide a loop that is still very much running.
       approvalGeneration += 1;
       const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
       run.tasks[0]!.pendingApproval!.id = `approval-${approvalGeneration}`;
@@ -1551,7 +1350,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     });
     vi.spyOn(piSubagentRuns, 'countPiSubagentRunDirectories').mockResolvedValue(1);
     vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
-    // The risky case: the runner missed its stop deadline.
     vi.spyOn(piSubagentRuns, 'stopPiSubagentRunsForAccountBoundary').mockResolvedValue(false);
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
     const handle = await new PiAgent(buildDeps()).startSession(opts());
@@ -1561,23 +1359,14 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await pollUntil(() => expect(resolver.mock.calls.length).toBeGreaterThan(0));
     const answeredBeforeBoundary = resolver.mock.calls.length;
 
-    // close() waits for the supervisor, which notices the boundary on its next round.
     await settle(handle.close({ reason: 'account-boundary' }));
-    // Long enough for several 250ms supervisor rounds.
     await vi.advanceTimersByTimeAsync(1_000);
 
-    // The lease goes back to the outgoing account instead of riding the
-    // still-"active" run to the supervisor's 24h ceiling.
     expect(proxyDisposed).toBe(2);
     expect(resolver.mock.calls.length).toBe(answeredBeforeBoundary);
   });
 
   it('does not return from an account-boundary close while an approval write is still in flight', async () => {
-    // Raising the fence and stopping the children only starts the wind-down. An
-    // offer already dispatched keeps going on its own: it holds the outgoing
-    // owner's resolver and finishes by writing the child's control mailbox. So
-    // before the barrier, close() could return — the caller then revoking the
-    // token and handing the runtime over — with that write still in progress.
     useFakePollClock();
     let approvalGeneration = 0;
     mockRunDiscovery().mockImplementation(async () => {
@@ -1601,32 +1390,22 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     handle.setInteractionResolver(resolver);
 
     knobs.onExit?.({ code: 1, signal: null });
-    // A mailbox write is under way, and deliberately not finished yet.
     await pollUntil(() => expect(writesStarted).toBeGreaterThan(0));
     expect(writesFinished).toBe(0);
 
-    // The write takes 300 ms on the poll clock, well inside close()'s 2 s budget.
-    // Read the counter as close() resolves, before the clock can move again.
     let finishedAtClose = -1;
     await settle(handle.close({ reason: 'account-boundary' }).then(() => { finishedAtClose = writesFinished; }));
 
-    // Nothing of the outgoing owner's is still writing once close resolved.
     expect(finishedAtClose).toBe(writesStarted);
     const startedAtClose = writesStarted;
     const offersAtClose = resolver.mock.calls.length;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(writesStarted).toBe(startedAtClose);
     expect(resolver.mock.calls.length).toBe(offersAtClose);
-    // And the lease went back with it.
     expect(proxyDisposed).toBe(2);
   });
 
   it('does not dispatch an approval the boundary raised while a scan was in flight', async () => {
-    // The gap the barrier alone could not close: a supervisor round passes its
-    // fence check, then blocks in the directory scan. The fence goes up while
-    // it is in there, so the round's own check is already stale — and the
-    // offers it fires when the scan returns were never in the set the barrier
-    // sampled. Closing that means refusing at dispatch, not waiting harder.
     useFakePollClock();
     let openScan!: () => void;
     let releaseScan!: () => void;
@@ -1650,8 +1429,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     knobs.onExit?.({ code: 1, signal: null });
     await scanStarted;
-    // close() raises the fence before its first await, so it is up by the time
-    // the scan is allowed to finish.
     const closing = handle.close({ reason: 'account-boundary' });
     releaseScan();
     await settle(closing);
@@ -1681,7 +1458,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       }
       if (scenario === 'unavailable') throw new Error('Host storage unavailable');
       if (scenario === 'ordinary') return request;
-      // Prove a previously ordinary shortcut cannot cross a late Host change.
       if (permissionMode !== 'auto' && preparations === 1 && scenario.startsWith('late-')) return request;
       return active ? { ...request, delegatedTask: { source: 'approved-plugin', pluginId: 'eval', role: 'worker',
         task: 'Run the approved evaluation only', workingDir: cwd, authorizationRevision: revision } }
@@ -1762,11 +1538,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('refuses to deliver an answer decided before the boundary but ready after it', async () => {
-    // Auto-review reaches the mailbox without ever touching a user surface, so
-    // the offer is not parked when the session closes — it simply finishes its
-    // await and writes. Deciding under the outgoing account is fine; delivering
-    // to a child after that account stopped owning the runtime is not, so the
-    // fence is read again immediately before the write.
     useFakePollClock();
     let openReview!: () => void;
     let releaseReview!: () => void;
@@ -1818,7 +1589,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     if (boundary === 'navigation') await closeWithoutPolls(handle.close({ reason: 'navigation' }));
     else knobs.onExit?.({ code: 1, signal: null });
     releaseReview({ verdict });
-    // Several supervisor polls must not consume or repeatedly re-review the parked request.
     await morePolls(supervisorRounds, 3);
     expect(control).not.toHaveBeenCalled();
     expect(resolver).not.toHaveBeenCalled();
@@ -1833,7 +1603,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       await pollUntil(() => expect(control).toHaveBeenCalledOnce());
       expect(freshReview).toHaveBeenCalledOnce();
     } else {
-      // Rewiring the existing detached handle must not reuse its cached pre-close allow.
       review.mockResolvedValue({ verdict: 'block' });
       handle.setInteractionResolver(resolver);
       await pollUntil(() => expect(control).toHaveBeenCalledOnce());
@@ -1883,9 +1652,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await settle(handle.close({ reason: 'account-boundary' }));
     const writes = control.mock.calls.length;
 
-    // A second teardown must not re-enter the barrier's budget, which is what a
-    // leaked dispatch entry would cause, and must add no mailbox writes. Both
-    // are measured on the poll clock, where that budget is 2 s.
     const startedAt = Date.now();
     await settle(handle.close({ reason: 'account-boundary' }));
     expect(Date.now() - startedAt).toBeLessThan(1_000);
@@ -1949,10 +1715,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       expect.any(String),
       'tool-turn-change',
       'approval',
-      // `objectContaining`, not an exact match: the publish also passes the
-      // fence callbacks the helper consults next to each write. They are
-      // functions the helper calls, never fields it serialises — the mailbox
-      // payload's own shape is pinned in `pi-subagent-runs.test.ts`.
       expect.objectContaining({
         childId: `${runId}-1`,
         approvalId: 'capture-1',
@@ -1969,9 +1731,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await closeWithoutPolls(handle.close());
   });
 
-  // #7494: a child's internal `cindy:harness-hook` shares the extension_ui
-  // channel with permissions. It must be answered through the harness hook
-  // bridge, never surfaced as a `Subagent: tool` approval with `{}` input.
   type PendingFixture = NonNullable<PiSubagentRunStatus['tasks'][number]['pendingApproval']>;
   const harnessHook = (placeholder: string, id = 'hook-1'): PendingFixture => ({
     id, method: 'input', title: 'cindy:harness-hook', placeholder,
@@ -1988,10 +1747,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     ready: () => boolean,
     approvals: PendingFixture[] = [toolBeforeHook],
   ): void {
-    // Surface the child's requests only once the test is ready (handler wired),
-    // as in a live session where the handler is attached before tools run, and
-    // only to this test's own run root: a detached supervisor left draining by
-    // an earlier test must not answer them.
     const root = piSubagentRuns.piSubagentRunRoot(agentHome, opts().sessionId);
     mockRunDiscovery().mockImplementation(async (candidate) => candidate !== root || !ready() ? [] : [{
       version: 1,
@@ -2014,9 +1769,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }]);
   }
 
-  // The harness hook bridge was reverted, so the host no longer runs these
-  // hooks, but a child started by an older bridge can still raise one. Every
-  // `cindy:harness-hook` is answered `continue` and never becomes an approval.
   it.each([
     ['tool.before', toolBeforeHook],
     ['compaction.before', harnessHook(JSON.stringify({ name: 'compaction.before' }))],
@@ -2053,8 +1805,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
   it('keeps durable Subagent hooks out of Auto-review', async () => {
     useFakePollClock();
-    // #7494's symptom: the hook reached Auto-review as `tool` with `{}` input
-    // and was escalated as an unreviewable action.
     const runId = '123e4567-e89b-42d3-a456-42661417409c';
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     let ready = false;
@@ -2080,8 +1830,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
   it('still forwards a real cindy:permission with its tool and input next to a hook', async () => {
     useFakePollClock();
-    // The hook branch must only take `cindy:harness-hook`; a permission raised
-    // in the same run keeps its tool name and arguments and its approval card.
     const runId = '123e4567-e89b-42d3-a456-42661417409d';
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     let ready = false;
@@ -2124,18 +1872,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await closeWithoutPolls(handle.close());
   });
 
-  /**
-   * The caller-side fence check is not the write. Between them
-   * `controlPiSubagentRuns` discovers runs and guards the run directory —
-   * several awaits, long enough for a teardown to start *and finish its stop
-   * sweep*. The answer then landed anyway, and the child could act on an
-   * `allow` using the account that had already gone away.
-   *
-   * The check that closes that is inside the helper, next to the write (pinned
-   * in `pi-subagent-runs.test.ts`). What these two pin is the wiring: that this
-   * session hands the helper a predicate reading the *live* flag, and that the
-   * teardown waits for a publish already inside the helper before it sweeps.
-   */
   describe('an account boundary that rises inside an approval publish', () => {
     function pendingPublishFixture(): {
       publishStarted: Promise<void>;
@@ -2144,8 +1880,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       resolver: ReturnType<typeof vi.fn>;
     } {
       const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
-      // Navigation-close tests may still have a detached supervisor draining.
-      // Only this test's unique home owns the run and the captured write gate.
       const root = piSubagentRuns.piSubagentRunRoot(agentHome, opts().sessionId);
       mockRunDiscovery()
         .mockImplementation(async candidate => candidate === root ? [run] : []);
@@ -2156,8 +1890,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       const publishStarted = new Promise<void>((resolve) => { openPublish = resolve; });
       const publishGate = new Promise<void>((resolve) => { releasePublish = resolve; });
       let captured: (() => boolean) | undefined;
-      // Stands in for the helper's own multi-await stretch between the caller's
-      // check and the mailbox write.
       vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockImplementation(
         async (candidate, _taskId, _action, options) => {
           if (candidate !== root) return 0;
@@ -2186,16 +1918,12 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       let stalePublish: Promise<number> | undefined;
       try {
         await settle(fixture.publishStarted);
-        // Captured while the boundary is still down: it must answer "write".
         expect(fixture.gate()?.()).toBe(true);
-        // Reproduce a previous supervisor reaching the global mock late. Its
-        // still-open fence must not replace this handle's captured predicate.
         stalePublish = piSubagentRuns.controlPiSubagentRuns(
           piSubagentRuns.piSubagentRunRoot(path.join(agentHome, 'previous-test'), 's1'),
           'tool-subagent-approval', 'approval', { beforeMailboxWrite: () => true },
         );
         closing = handle.close({ reason: 'account-boundary' });
-        // Same closure, after the flag went up. A snapshot would still say true.
         expect(fixture.gate()?.()).toBe(false);
       } finally {
         fixture.releasePublish();
@@ -2205,11 +1933,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     });
 
     it('does not start the stop sweep until the publish has left the write phase', async () => {
-      // Ordering, not just refusal: a publish that passed the gate is an fs
-      // write in flight, and letting it land after the sweep is the hole the
-      // gate alone cannot close. The teardown drains the write phase first —
-      // that phase only, since acknowledgement waits on the very runner it is
-      // about to stop.
       useFakePollClock();
       const fixture = pendingPublishFixture();
       const sweep = vi.spyOn(piSubagentRuns, 'stopPiSubagentRunsForAccountBoundary')
@@ -2221,7 +1944,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       try {
         await settle(fixture.publishStarted);
         closing = handle.close({ reason: 'account-boundary' });
-        // Short of close()'s 2 s budget, which would end the drain on its own.
         await vi.advanceTimersByTimeAsync(1_000);
         expect(sweep).not.toHaveBeenCalled();
       } finally {
@@ -2232,12 +1954,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     });
   });
 
-  /**
-   * The live bridge is the other exit for the same decision. The durable path
-   * publishes into a mailbox; this one answers the running Pi process directly,
-   * and both used to release unconditionally after an await that can outlast
-   * the account it was authorised under.
-   */
   describe('the live extension bridge across an account boundary', () => {
     function responsesFor(id: string): Array<Record<string, unknown>> {
       return knobs.sent.filter((message) => (
@@ -2271,21 +1987,15 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       });
       await snapshotStarted;
 
-      // close() raises the fence before its first await, so it is up while the
-      // workspace snapshot is still running.
       const closing = handle.close({ reason: 'account-boundary' });
       releaseSnapshot();
       await settle(closing);
       await vi.advanceTimersByTimeAsync(1_000);
 
-      // Parked, not denied: nothing at all goes back for this request. The
-      // process it belongs to is being closed by the same teardown.
       expect(responsesFor('capture-live')).toEqual([]);
     });
 
     it('does not release a permission answer decided before the boundary', async () => {
-      // The longest await this bridge has is a human at a card. Every exit
-      // funnels through one send, which is where the fence sits.
       useFakePollClock();
       let openPrompt!: () => void;
       let releasePrompt!: () => void;
@@ -2317,8 +2027,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     });
 
     it('still answers when no boundary is crossed', async () => {
-      // The fence must not become a general mute: an ordinary capture on a live
-      // session releases exactly as before.
       const handle = await new PiAgent(buildDeps({
         turnChangeCapture: {
           beforeKnownFileWrite: vi.fn(async () => undefined),
@@ -2341,12 +2049,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('does not acknowledge a turn-change capture that finished after the account boundary', async () => {
-    // The capture branch acknowledges without ever asking the user, so it looked
-    // like it had no window — but `beforeKnownFileWrite` snapshots the file, and
-    // that await is as long as the workspace is large. A switch inside it left
-    // the outgoing account's surface telling a child of the outgoing account to
-    // go ahead and write. Same write-side fence check as the ordinary path; same
-    // fail-closed meaning, which here is *parked*: no confirmed, and no deny.
     useFakePollClock();
     const runId = '123e4567-e89b-42d3-a456-426614174097';
     let openCapture!: () => void;
@@ -2375,7 +2077,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
           id: 'capture-boundary',
           method: 'confirm',
           title: 'cindy:turn-change-capture',
-          // A known file write, so the long snapshot path is the one taken.
           message: JSON.stringify({ toolName: 'write', input: { path: 'a.txt' } }),
         },
       }],
@@ -2391,17 +2092,11 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     })).startSession(opts());
 
     await settle(captureStarted);
-    // close() raises the fence before its first await, so it is up while the
-    // snapshot is still running.
     const closing = handle.close({ reason: 'account-boundary' });
     releaseCapture();
     await settle(closing);
     await vi.advanceTimersByTimeAsync(1_000);
 
-    // Scoped to this session's run root. A supervisor left running by an
-    // earlier case in this file polls the same module-level spy, and it reads
-    // the run above too — but through the agent home *it* was built with, which
-    // a fresh `mkdtemp` per test makes distinct.
     const ownRunRoot = path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1');
     expect(control.mock.calls.filter((call) => call[0] === ownRunRoot)).toEqual([]);
   });
@@ -2414,8 +2109,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       toolName: 'bash',
       input: { command: 'printf fixture' },
     });
-    // Startup can discover this before the surface attaches. Depending on the
-    // real 500ms poll to re-offer it races vi.waitFor's 1s deadline under CI load.
     const discovery = deferSubagentDiscovery(run);
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior }) as const);
@@ -2594,8 +2287,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     useFakePollClock();
     const run = pendingSubagentRun(
       { toolName: 'write', input: { path: 'a.txt' } },
-      // A *different live* Cindy process: adoption requires same-process or a
-      // dead owner, so this stays refused.
       { runtimeOwnerId: piSubagentRuns.piSubagentRuntimeOwnerId(process.ppid, 'another-runtime') },
     );
     const list = mockRunDiscovery().mockResolvedValue([run]);
@@ -2604,7 +2295,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     handle.setInteractionResolver(resolver);
 
-    // Two refreshes with the resolver attached: the first could offer it, the second lets an offer land.
     await morePolls(list, 2);
     expect(control).not.toHaveBeenCalled();
     expect(resolver).not.toHaveBeenCalled();
@@ -2626,7 +2316,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     handle.setInteractionResolver(resolver);
 
-    // Two refreshes with the resolver attached: the first could offer it, the second lets an offer land.
     await morePolls(list, 2);
     expect(control).not.toHaveBeenCalled();
     expect(resolver).not.toHaveBeenCalled();
@@ -2635,12 +2324,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
   it('adopts an approval parked by an earlier handle of the same task', async () => {
     useFakePollClock();
-    // The reopened task gets a fresh sessionInstanceId, so the strict owner
-    // fence used to make the parked approval permanently unanswerable.
-    //
-    // Own session id: adoption keys on parentSessionId, so a detached supervisor
-    // left polling a never-terminal mock from an earlier case in this file would
-    // otherwise be a second, legitimate answerer.
     const run = pendingSubagentRun(
       { toolName: 'write', input: { path: 'a.txt' } },
       { runtimeOwnerId: ownerId('earlier-handle-instance'), parentSessionId: 'adopt-1' },
@@ -2658,8 +2341,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       'approval',
       expect.objectContaining({
         confirmed: true,
-        // The answer must carry the *run's* owner id or the mailbox filter
-        // would reject it.
         runtimeOwnerId: ownerId('earlier-handle-instance'),
       }),
     ));
@@ -2686,7 +2367,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await vi.waitFor(() => expect(control).toHaveBeenCalledWith(expect.any(String), run.taskId, 'approval', expect.objectContaining({ confirmed: verdict === 'allow' })), { timeout: 3_000 });
     expect(review).toHaveBeenCalledOnce();
     const request = review.mock.calls[0]?.[0];
-    expect(request?.userIntent).toBe(''); // Child text must never masquerade as human authorization.
+    expect(request?.userIntent).toBe('');
     expect(JSON.parse((request?.action as { description: string }).description)).toMatchObject({
       toolName: 'write',
       context: expect.stringContaining('Original user authorization and child cwd are unavailable'),
@@ -2700,9 +2381,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
   it('never lets a Full Access session auto-allow an adopted approval', async () => {
     useFakePollClock();
-    // Delivery surface only: the child was spawned under an earlier session's
-    // mode, so reopening under Full Access must not launder its pending
-    // approvals into a silent allow.
     const run = pendingSubagentRun(
       { toolName: 'bash', input: { command: 'rm -rf /tmp/x' } },
       { runtimeOwnerId: ownerId('earlier-handle-instance'), parentSessionId: 'adopt-2' },
@@ -2726,7 +2404,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       'approval',
       expect.objectContaining({ confirmed: false }),
     ));
-    // The user was asked, and neither Full Access nor the Auto reviewer ruled.
     expect(resolver).toHaveBeenCalledOnce();
     expect(review).not.toHaveBeenCalled();
     await closeWithoutPolls(handle.close({ reason: 'navigation' }));
@@ -2921,8 +2598,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   it('retries durable Subagent approval delivery without asking the user twice', async () => {
     useFakePollClock();
     const run = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
-    // Detached supervisors from earlier cases may still poll their own roots.
-    // Offer this request only to this handle, after its resolver is attached.
     const discovery = deferSubagentDiscovery(run);
     const ownRunRoot = path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1');
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns')
@@ -2953,7 +2628,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
   it('routes model resume through the same retained-session helper and returns its generation id', async () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
-    // #9705: resume must snapshot the live parent settings, not a stale child home.
     const settingsFile = path.join(knobs.spawnedEnvs.at(-1)!.PI_CODING_AGENT_DIR!, 'settings.json');
     const settings = { ...JSON.parse(readFileSync(settingsFile, 'utf8')),
       shellPath: '/fixture/current shell', shellCommandPrefix: ' export PREFIX=live\n' };
@@ -2976,10 +2650,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     } finally { await handle.close(); }
   });
 
-  // The runner exits right after publishing its terminal status (Desktop used to keep every
-  // finished runner resident). A status poll that lands after that exit must defer to the
-  // terminal record instead of reporting the run as dead (pi-harness §11); without a terminal
-  // record the host exit notice still reaches the foreground through the control protocol.
   it.each([
     { state: 'completed' as const, expected: { ok: true, confirmed: true } },
     { state: 'running' as const, expected: { ok: false, exited: true, error: 'Durable runner exited with code 0' } },
@@ -3084,12 +2754,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(proxyDisposed).toBe(2);
   });
 
-  /**
-   * Cindy Bot 会话的 Maker Memory scope key(`bot:<botId>`,由主进程
-   * botProfileRuntime 派生)必须随 MCP 桥 ctx 下发。prompt 段的记忆索引读的就是
-   * 这个 key;ctx 上丢掉它,cindy_memory 的 withStore 会回落到 workingDir 键,
-   * 于是「读伙伴记忆、写项目记忆」——伙伴记忆终验实测到的两张皮。
-   */
   it('threads makerMemoryScopeKey into the MCP bridge session ctx', async () => {
     const agent = new PiAgent(buildDeps());
     const handle = await agent.startSession({
@@ -3219,8 +2883,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(args).not.toContain('--no-skills');
     expect(args).not.toContain('--skill');
     expect(repeatedArgValues(args, '--extension')).toEqual([
-      // 轮 40-w4-t15:argv 里的 extension 路径是 posix join(远端派生路径统一
-      // POSIX),对比也用 posix —— 平台 path.join 在 Windows 拼反斜杠不匹配。
       path.posix.join(configHome, 'internal-extensions', 'cindy-bridge.ts'),
       path.posix.join(configHome, 'internal-extensions', 'cindy-subagent.ts'),
     ]);
@@ -3332,16 +2994,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await handle.close();
   });
 
-  // 测试价值
-  // - 生产入口与结果：PiAgent.startSession；验证恢复等待、session_id 发布、CAS fallback 和进程清理。
-  // - Bug／缺口：#7740；已有用例未覆盖慢恢复、超时不清除身份及恢复专属 RPC 预算。
-  // - 最小失败输入：存在的恢复文件，switch_session 延迟、超时或明确返回 success:false。
-  // - tier／实测耗时：unit（注入的进程与文件 fixture）；所选回归 3.05s，完整文件 6.88s（Subagent 轮询改用 fake clock 后）。
   it('waits for slow resume and publishes only the session identity confirmed by get_state', async () => {
     const resumeFile = path.join(cwd, 'slow-resume.jsonl');
     writeFileSync(resumeFile, '{}');
-    // get_state 必须返回一个**不同**的有效身份：如果它与入参 resumeSessionId 同值，
-    // 「跳过身份确认、直接把 resume 参数当最终 id」的实现也能把这条用例跑绿。
     const confirmedFile = path.join(cwd, 'confirmed-resume.jsonl');
     writeFileSync(confirmedFile, '{}');
     knobs.getStateSessionFile = confirmedFile;
@@ -3358,7 +3013,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       return handle;
     });
 
-    // 慢恢复期间必须仍在等：恢复专属预算给了 switch_session，且启动还没resolve。
     await vi.waitFor(() => expect(knobs.requestOptions).toContainEqual({
       commandType: 'switch_session',
       timeoutMs: 60_000,
@@ -3367,11 +3021,8 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     releaseSwitch();
     const handle = await startup;
-    // 发布的是 get_state 确认回来的身份，不是调用方传进来的恢复参数。
     expect(knobs.requests).toContain('get_state');
     expect(handle.id).toBe(confirmedFile);
-    // 恢复专属预算只给 switch_session；get_state 仍走默认预算，不为它顺手放宽。
-    // 这两条断言放在释放之后才有意义 —— 释放前 get_state 还没发出。
     expect(knobs.requestOptions).not.toContainEqual(expect.objectContaining({ timeoutMs: 60_000, commandType: 'get_state' }));
     expect(onInvalidResumeSession).not.toHaveBeenCalled();
     await handle.close();
@@ -3402,10 +3053,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const quarantinedHome = knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!;
     const { promises: fs } = await import('node:fs');
     const originalRm = fs.rm.bind(fs);
-    // Regression from #13567's Windows CI: quarantine release only confirms
-    // process exit. Its file cleanup can outlive the replacement handle, so
-    // hold that removal pending to reproduce the fixture teardown race without
-    // sleeps or a real Pi process (unit tier).
     let releaseRemoval!: () => void;
     const removalGate = new Promise<void>((resolve) => { releaseRemoval = resolve; });
     const pendingRemovals: Promise<void>[] = [];
@@ -3427,11 +3074,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       expect(existsSync(quarantinedHome)).toBe(true);
       await waitFor(() => runTmpScanTracker.pending.has(runTmpScanKey(agentHome)));
     } finally {
-      // Join the old runtime's removal before afterEach restores mocks and
-      // recursively deletes its parent. Closing `fresh` only joins its own home.
       releaseRemoval();
-      // The replacement's orphan sweep can also remove this home. Individual
-      // attempts may reject and retry; wait for the result, then drain the I/O.
       await waitForSpawnedRuntimeCleanup();
       await Promise.allSettled(pendingRemovals);
     }
@@ -3605,8 +3248,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('disposes proxy token + MCP ctx when the pi process exits unexpectedly (crash), idempotent with close()', async () => {
-    // codex review:崩溃时 onExit 只 end 队列、上层短路 close(),proxy token / MCP ctx
-    // 会滞留内存被本地进程盗用。onExit 必须幂等注销这些注册。
     const agent = new PiAgent(buildDeps());
     const handle = await agent.startSession(opts());
     expect(disposed).toBe(0);
@@ -3615,14 +3256,12 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
     knobs.onEvent?.({ type: 'message_start' });
 
-    knobs.onExit!({ code: 1, signal: null }); // 模拟进程异常退出
-    // Pi RPC and Cindy's durable Subagent status poll both release their timers.
+    knobs.onExit!({ code: 1, signal: null });
     expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
     expect(disposed).toBe(1);
     expect(closedInstance).toBe(1);
     await vi.waitFor(() => expect(proxyDisposed).toBe(2));
 
-    // 上层随后仍可能调用 close() —— 幂等,不得二次注销。
     await handle.close();
     expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
     expect(disposed).toBe(1);
@@ -3631,19 +3270,14 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('rejects a sessionId that would escape the runtime dir via the permission file path', async () => {
-    // codex review:sessionId 拼进 perm-<id>.json;`../../..` 经 path.join 逃出 runtimeDir。
     const agent = new PiAgent(buildDeps());
     await expect(
       agent.startSession({ sessionId: '../../../../tmp/evil', workingDir: cwd, model: 'm' }),
     ).rejects.toThrow(/unsafe sessionId/);
-    // 未注册任何东西 → 无泄漏。
     expect(disposed).toBe(0);
     expect(proxyDisposed).toBe(0);
   });
 
-  // codex review P2:并发普通会话不得共写 agentHome/models.json —— 第二次写入会在首次写完
-  // 到 spawn 之间截断/覆盖 provider 快照。每 startSession 用隔离的 configHome
-  // (PI_CODING_AGENT_DIR = agentHome/run-tmp/<hex>)承载 models.json,close/退出时清理。
   it('keeps staged ripgrep bytes private and removes them on close', async () => {
     const managedRg = path.join(agentHome, 'managed-rg');
     writeFileSync(managedRg, 'managed ripgrep fixture');
@@ -3703,10 +3337,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const s2Index = indexForSession('s2');
     const home1 = knobs.spawnedEnvs[s1Index].PI_CODING_AGENT_DIR as string;
     const home2 = knobs.spawnedEnvs[s2Index].PI_CODING_AGENT_DIR as string;
-    // 轮 40-w4-t5:configHome 用 posix join —— 对比也用 posix(平台 path.join 在
-    // Windows 拼 \ 与 / 不匹配)。
     const runTmp = path.posix.join(agentHome, 'run-tmp');
-    // 两个会话各自独立的 configHome(都在 run-tmp 下,hex 不同),各有自己的 models.json。
     expect(home1).not.toBe(home2);
     expect(home1.startsWith(runTmp)).toBe(true);
     expect(home2.startsWith(runTmp)).toBe(true);
@@ -3735,7 +3366,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       });
     });
 
-    // close 一个会话清理它的 configHome,另一个不受影响(cleanup 是 fire-and-forget,轮询等)。
     await h1.close();
     await waitFor(() => !existsSync(home1));
     expect(existsSync(path.join(home2, 'models.json'))).toBe(true);
@@ -3879,11 +3509,10 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     const home = knobs.spawnedEnvs[0].PI_CODING_AGENT_DIR as string;
     expect(existsSync(home)).toBe(true);
 
-    knobs.onExit!({ code: 1, signal: null }); // 模拟进程异常退出
+    knobs.onExit!({ code: 1, signal: null });
     await waitFor(() => !existsSync(home));
     expect(existsSync(home)).toBe(false);
 
-    // 上层随后仍可能调用 close() —— cleanup 幂等,不抛。
     await handle.close();
   });
 
@@ -3953,7 +3582,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       };
       return directory;
     });
-    // Ensure the first scheduled sweep can open run-tmp before either startup.
     mkdirSync(path.join(agentHome, 'run-tmp'), { recursive: true });
     const agent = new PiAgent(buildDeps());
     const starting = agent.startSession({ sessionId: 'publishing-owner', workingDir: cwd, model: 'm' });
@@ -4044,8 +3672,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       expect(serialized).not.toContain('timing-session-secret');
       expect(serialized).not.toContain('timing-prompt-secret');
       expect(serialized).not.toContain(cwd);
-      // The RPC receipt is not a model request. Only a native preparation hook
-      // may start request timings; test unknown metadata cannot leak into logs.
       expect(debug.mock.calls.filter(([message]) => message === 'pi request stage')).toEqual([]);
       const token = knobs.spawnedEnvs.at(-1)?.CINDY_PI_TURN_TOOL_POLICY;
       const notify = (suffix: string) => knobs.onEvent?.({
@@ -4073,8 +3699,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         stage: 'provider-request-prepared', wireEffort: null });
       expect(JSON.stringify(debug.mock.calls.filter(([message]) => message === 'pi request stage'))).not.toContain('private');
 
-      // An aborted/retry-exhausted turn can omit agent_settled. A new native
-      // turn must discard its clock, while repeated requests in that turn retain it.
       const clock = vi.spyOn(performance, 'now').mockReturnValue(5_000);
       try {
         knobs.onEvent?.({ type: 'agent_start' });
@@ -4086,8 +3710,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         clock.mockReturnValue(5_010);
         knobs.onEvent?.({ type: 'auto_retry_start', attempt: 1 });
         notify(`${token}:{"wireEffort":"low"}`);
-        // A zero-argument tool may never emit toolcall_delta. Its start is
-        // already observable output, and duplicate starts must log only once.
         const toolStart = { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0 } };
         knobs.onEvent?.(toolStart);
         knobs.onEvent?.(toolStart);
@@ -4141,9 +3763,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       if (staleHomeKeys.has(path.resolve(String(target)))) {
         staleRemovalCount += 1;
         if (staleRemovalCount === 1) {
-          // Observe live progress when timers next get a turn. The sweep budget is
-          // over inspected entries, not removals: an active/markerless home may
-          // make this value lower than 8, but it must never exceed the budget.
           setTimeout(() => { firstSweepYieldObservedAt = staleRemovalCount; }, 0);
         }
         announceRemovalStarted();
@@ -4174,8 +3793,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         () => expect(knobs.spawnedEnvs.some(
           (env) => env.CINDY_PI_SESSION_ID === 'bounded-stale-sweep',
         )).toBe(true),
-        // The contract is progress while deletion is blocked, not a 500 ms
-        // startup benchmark. Windows CI can spend longer in unrelated setup.
         { timeout: 3_000 },
       );
       expect(removalReleased).toBe(false);
@@ -4231,8 +3848,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     writeFileSync(path.join(ownerHome, '.cindy-owner.json'), JSON.stringify({
       version: 2,
       ownerPid: process.ppid,
-      // Earlier builds estimated this timestamp. Even a mismatch cannot prove
-      // whether the PID was reused or the wall clock changed since publication.
       ownerStartTimeSec: 1,
       createdAt: Date.now(),
       directoryName: runtimeId,
@@ -4382,7 +3997,6 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 });
 
-/** 轮询等待条件成立（onExit 等同步回调里的 configHome cleanup 仍是 fire-and-forget）。 */
 async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
   const start = Date.now();
   while (!cond()) {

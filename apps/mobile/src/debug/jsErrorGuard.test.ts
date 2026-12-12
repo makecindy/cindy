@@ -6,14 +6,6 @@ import {
   type ErrorUtilsLike,
 } from "./jsErrorGuard";
 
-// 测试价值
-// - 生产入口与可观察结果：createJsErrorGuard().install() 包住的全局处理函数——致命报错是否仍以
-//   致命交给 React Native（App 退出 / 热更回滚），还是降为非致命（App 继续运行）并留下记录。
-// - 依据：2026-11 线上崩溃日志里约一半 iOS 闪退是启动稳定后的 JS 致命错误；同时
-//   expo-updates 靠「首屏后 10 秒内的致命报错」回滚坏热更，这个窗口内的行为不能变。
-// - 现有覆盖缺口：此前没有任何 JS 报错兜底，也就没有对应测试。
-// - 最小失败输入：根布局提交后 LAUNCH_WINDOW_MS 前 / 后各来一次 isFatal=true 的报错。
-// - tier：unit（注入时钟与 ErrorUtils，不触碰真实全局）。
 function setup() {
   let clock = 1_000;
   const previous = vi.fn();
@@ -43,7 +35,7 @@ describe("JS error guard launch window", () => {
     const { guard, previous, record, report, advance } = setup();
     const error = new TypeError("boom");
     advance(60_000);
-    report(error, true); // root never committed: still starting up
+    report(error, true);
     guard.noteRootCommitted();
     advance(LAUNCH_WINDOW_MS - 1);
     report(error, true);
@@ -59,7 +51,7 @@ describe("JS error guard launch window", () => {
     const { guard, previous, record, report, advance } = setup();
     guard.noteRootCommitted();
     advance(LAUNCH_WINDOW_MS);
-    guard.noteRootCommitted(); // a retry remount must not reopen the window
+    guard.noteRootCommitted();
     const error = new TypeError("boom");
     report(error, true);
     expect(previous).toHaveBeenCalledExactlyOnceWith(error, false);

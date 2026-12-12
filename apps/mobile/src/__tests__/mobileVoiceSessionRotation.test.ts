@@ -25,11 +25,6 @@ import {
 } from '@/session/mobileCindyVoiceSession';
 import { MobileVolcengineSaucAsrProvider } from '@/session/mobileRealtimeAsrProvider';
 
-// 测试价值：验证移动端服务端 maxSessionMs 感知以及 MobileVolcengineSaucAsrProvider 先建后拆轮换与 429 回退。
-// 依据：语音输入优化 ⑤ 要求移动端同样支持 180s 前主动无感切流。
-// 缺口：既有移动单测未覆盖 maxSessionMs() 与移动端 SAUC rotateSession()。
-// 最小输入：带 maxSessionMs 的会话响应与假 WebSocket 工厂双连接切换。
-// tier: unit，纯内存执行，无原生模块或外部网络依赖。
 describe('MobileCindyVoiceRunContext.maxSessionMs', () => {
   it('defaults to 180s and adopts server-reported maxSessionMs', async () => {
     const apiFetch = vi.fn(async () => ({
@@ -140,7 +135,6 @@ describe('MobileVolcengineSaucAsrProvider.rotateSession', () => {
     sockets[0].onmessage?.({ data: buildVolcServerPacket('第一句。') });
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '第一句。' });
 
-    // Make-before-break rotation: socket[1] opens, socket[0] closes quietly, no disconnected event.
     await provider.rotateSession();
     expect(sockets).toHaveLength(2);
     expect(sockets[0].readyState).toBe(3);
@@ -149,10 +143,9 @@ describe('MobileVolcengineSaucAsrProvider.rotateSession', () => {
     sockets[1].onmessage?.({ data: buildVolcServerPacket('第二句。') });
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '第一句。第二句。' });
 
-    // Concurrency limit (429) triggers break-before-make fallback seamlessly.
     rejectConcurrentWith429 = true;
     await provider.rotateSession();
-    expect(sockets).toHaveLength(4); // sockets[2] rejected with 429 -> recover closes sockets[1] & opens sockets[3]
+    expect(sockets).toHaveLength(4);
     expect(sockets[3].readyState).toBe(1);
     sockets[3].onmessage?.({ data: buildVolcServerPacket('第三句。') });
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '第一句。第二句。第三句。' });

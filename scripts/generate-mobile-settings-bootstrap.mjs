@@ -1,4 +1,3 @@
-/** Keep the isolated settings bridge executable on Hermes without runtime source serialization. */
 import fs from "node:fs";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";

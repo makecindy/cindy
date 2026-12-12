@@ -5,8 +5,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
 
-// Exercise the production preflight and staging callback together, without mounting
-// the editor or starting native agents. Side effects remain observable at the IPC boundary.
 const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirname,
   '../components/new-chat/ChatInput.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
@@ -52,7 +50,7 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     resolveRequestedEffort: () => 'high', getRememberedEffort: () => undefined, resolveFastSupported: () => false,
     makerApiFor: () => ({ switchSessionAgent }), makerApiForDevice: () => ({ switchSessionAgent }),
     resolveAgentSwitchAckAction: () => 'apply-intent', isAgentSwitchEchoConfigConsistent: () => true,
-    syncSessionDraftModelPrefs: vi.fn(), rememberCatalogModelPrefs: vi.fn(), taskComputerModelMemory: null, mapIpcErrorToI18nKey: (error: unknown) => { throw error; },
+    syncSessionDraftModelPrefs: vi.fn(), syncRelocatedModelPrefs: vi.fn(), rememberCatalogModelPrefs: vi.fn(), taskComputerModelMemory: null, mapIpcErrorToI18nKey: (error: unknown) => { throw error; },
   };
   const compiled = ts.transpileModule(`const confirmModelSwitchContextGuard = ${callbacks.get('confirmModelSwitchContextGuard')};
     return ${callbacks.get('performAgentSwitch')};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -111,9 +109,6 @@ describe('Orca same-Agent window preflight', () => {
     }
   });
 
-  // 2026-11-18: the same pressured picker input that the old-host cases block
-  // should stage and show a notice on a capable owner host. Guard tier executes
-  // the actual renderer callback and checks the outgoing invoke has no numeric receipt.
   it('stages a pressured owner choice without confirmation numbers', async () => {
     const h = setup({ remote: true, agent: 'claude-code', ownerRebuild: true, used: 240000 });
     expect(await h.pick('claude-code', 'small', 'provider')).toBe(true);
@@ -166,8 +161,6 @@ describe('Orca same-Agent window preflight', () => {
   it('rechecks a pending route when selected again, while axis-only edits skip the warning', async () => {
     const h = setup({ agent: 'claude-code' });
     h.bindings.makerChatStore.getAgentSwitchIntent = () => ({ target: 'claude-code', model: 'old-model', providerId: 'old-provider' }) as never;
-    // The callback holds the same store object; a send rejected for a changed
-    // window must be recoverable by selecting the pending model again.
     expect(await h.pick('claude-code', 'old-model', 'old-provider')).toBe(true);
     expect(h.switchSessionAgent).toHaveBeenLastCalledWith('s1', 'claude-code', 'old-model', 'old-provider', 'high', false,
       { confirmedContextWindow: 200000 }, undefined);

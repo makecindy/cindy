@@ -1,18 +1,12 @@
-/**
- * Menu bar quota settings, persisted as overrides in <userData>/menubar-settings.json.
- *
- * Only values the user changed are written, so new defaults reach everyone else. Source
- * ids the user ordered or hid are kept even while that connection is gone, so reconnecting
- * an account puts it back where it was.
- */
-
 import { app } from 'electron';
 import path from 'node:path';
 
 import {
   DEFAULT_MENUBAR_SETTINGS,
+  MENUBAR_ROUTING_SCOPES,
   MENUBAR_STATUS_TEXT_MODES,
   MENUBAR_USAGE_SCOPES,
+  type MenubarRoutingScopeId,
   type MenubarSettings,
   type MenubarSettingsPatch,
 } from '../../shared/menubarQuota.js';
@@ -49,10 +43,10 @@ export function normalizeMenubarSettings(raw: unknown): MenubarSettings {
     privacy: typeof r.privacy === 'boolean' ? r.privacy : d.privacy,
     currency: r.currency === 'USD' || r.currency === 'CNY' ? r.currency : d.currency,
     scope: MENUBAR_USAGE_SCOPES.includes(r.scope as never) ? (r.scope as MenubarSettings['scope']) : d.scope,
+    ...(MENUBAR_ROUTING_SCOPES.includes(r.routingScope as never) ? { routingScope: r.routingScope as MenubarRoutingScopeId } : {}),
   };
 }
 
-/** Keeps only recognised keys with valid values; anything else in a patch is dropped. */
 export function sanitizeMenubarSettingsPatch(raw: unknown): MenubarSettingsPatch {
   if (!raw || typeof raw !== 'object') return {};
   const r = raw as Record<string, unknown>;
@@ -71,6 +65,7 @@ export function sanitizeMenubarSettingsPatch(raw: unknown): MenubarSettingsPatch
             : typeof r[key] === 'boolean';
     if (valid) (patch as Record<string, unknown>)[key] = normalized[key];
   }
+  if (normalized.routingScope && 'routingScope' in r) patch.routingScope = normalized.routingScope;
   return patch;
 }
 
@@ -111,7 +106,6 @@ function stripRemoteMenubarIds(values: Record<string, unknown>): Record<string, 
   return out;
 }
 
-/** New-computer setup: values the user changed here, minus device-bound `remote:` source ids (docs/product-rules/new-device-setup-migration.md). */
 export const menubarPortableSettings = portableOverrideSettings(store, {
   filter: stripRemoteMenubarIds,
 });

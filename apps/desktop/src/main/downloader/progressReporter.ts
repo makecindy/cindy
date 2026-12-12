@@ -1,14 +1,3 @@
-/**
- * Turns the downloader's raw callbacks into the shared `DownloadProgress` every surface shows.
- * ---------------------------------------------------------------------------
- * The downloader reports raw transport bytes per attempt (a server that ignores Range
- * restarts from zero). This layer owns what users see, so each surface no longer has to:
- *   - bytes and percent never go backwards within one download;
- *   - retries carry their attempt number and reason (slow / network / timeout / server);
- *   - verifying and installing are explicit phases instead of a frozen bar;
- *   - pushes are throttled, but phase changes and the final byte are sent at once.
- */
-
 import {
   type DownloadProgress,
   type DownloadProgressPhase,
@@ -19,32 +8,21 @@ import {
 import { DownloadError, type DownloadOptions } from './types';
 
 const DEFAULT_THROTTLE_MS = 200;
-/** Below the 100 that `downloadPercentLabel` reserves for finished work. */
 const HELD_COMPLETE_PERCENT = 99.9;
 
 export interface DownloadProgressReporterOptions {
-  /** Receives every visible change. Exceptions are swallowed so UI bugs never stop a download. */
   emit: (progress: DownloadProgress) => void;
   initialPhase?: DownloadProgressPhase;
-  /** Expected size when the caller already knows it (e.g. from a manifest). */
   total?: number | null;
   throttleMs?: number;
   now?: () => number;
-  /**
-   * The total may still grow (more parts discovered later), so stop short of 100% until
-   * `setPhase('completed')`. Ollama pulls only learn each layer's size when it starts.
-   */
   holdCompleteUntilDone?: boolean;
 }
 
 export interface DownloadProgressReporter {
-  /** Spread into `download()` options. */
   readonly callbacks: Required<Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>>;
-  /** Move to a phase the downloader cannot see (installing, completed, paused, …). */
   setPhase(phase: DownloadProgressPhase): void;
-  /** Bytes from a source other than the shared downloader (e.g. a runtime's own pull API). */
   setBytes(loaded: number, total: number | null, speedBps?: number): void;
-  /** Start a new download on the same surface; bytes may begin again from zero. */
   reset(phase?: DownloadProgressPhase, total?: number | null): void;
   snapshot(): DownloadProgress;
 }
@@ -73,7 +51,6 @@ export function createDownloadProgressReporter(
     try {
       options.emit({ ...state });
     } catch {
-      /* A rendering bug must not abort the transfer. */
     }
   };
 
@@ -84,9 +61,6 @@ export function createDownloadProgressReporter(
 
   const applyBytes = (rawLoaded: number, rawTotal: number | null, speedBps: number) => {
     const total = rawTotal ?? state.total;
-    // A restarted attempt reports fewer bytes; keep the bar where the user last saw it. A larger
-    // total means more work was discovered (e.g. another model layer): the old floor no longer
-    // describes the same job, so the percent may honestly drop.
     const sameWork = total === state.total;
     const loaded = sameWork ? Math.max(state.loaded, rawLoaded) : rawLoaded;
     const rawPercent = total && total > 0 ? (loaded / total) * 100 : null;
@@ -95,7 +69,6 @@ export function createDownloadProgressReporter(
       rawPercent === null
         ? null
         : Math.max(sameWork ? (state.percent ?? 0) : 0, Math.min(ceiling, rawPercent));
-    // Time left follows what this request still has to fetch, not the floor kept for display.
     const remaining = total === null ? null : Math.max(0, total - rawLoaded);
     const etaSeconds = remaining !== null && speedBps > 0 ? Math.ceil(remaining / speedBps) : null;
     const phaseChanged = state.phase !== 'downloading';
@@ -113,7 +86,6 @@ export function createDownloadProgressReporter(
     );
   };
 
-  // The downloader may still deliver a callback after the user paused or cancelled.
   const settled = () => !isDownloadProgressActive(state.phase);
 
   return {

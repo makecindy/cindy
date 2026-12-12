@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { EventEmitter } from 'node:events';
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'local-v1' as string | null,
   listAllPrRefs: vi.fn(),
   onPrRefsChanged: vi.fn(() => () => undefined),
+  log: { warn: vi.fn(), debug: vi.fn() },
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -15,13 +17,15 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }),
+  createLogger: () => mocks.log,
 }));
 
 import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@/lib/prStatus';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
+import { createRemoteReadBridge } from '../../../preload/remoteReadBridge';
 
 function RefCount() {
   return <div>{usePrRefsForSession('session-local').length}</div>;
@@ -77,9 +81,6 @@ function RemoteRefs() {
 
 describe('remote task association invalidation', () => {
   afterEach(cleanup);
-  // Unit regression: a manager mutation can finish after the last consumer
-  // leaves. Existing invalidation tests always kept a consumer registered.
-  // One cached (or in-flight) empty result must not suppress a remount within TTL.
   it.each([false, true])(
     'invalidates without consumers before remount (in flight: %s)',
     async (inFlight) => {
@@ -227,8 +228,6 @@ describe('remote task association invalidation', () => {
   );
 });
 
-/** A remote task's PR set is asked once per refresh interval. The manual refresh buttons in
- * these tests stand for a later trigger, so each click first steps the clock past that interval. */
 function statusClock() {
   let now = 1_000_000;
   const spy = vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -261,13 +260,6 @@ function StatusProbe({ later }: { later?: () => void }) {
   );
 }
 
-// 测试价值
-// - 生产入口与可观察结果:PrRefsProvider 的远程会话状态读取;对方电脑收到的 git-context:pr-status 次数。
-// - Bug／规则依据:2026-11-21 MacBook ↔ Mac Studio 联调日志,行挂载、悬停、聚焦每次都经中转重查,
-//   三小时约 800 次,688/795 个间隔不到 30 秒。
-// - 现有覆盖缺口:相邻用例未覆盖重复触发、或慢查询完成后恰逢定时刷新。
-// - 最小失败输入:读完立即再触发一次；第一次定时刷新前 80 秒收到上一轮结果（#11857）。
-// - tier:unit(进程内 fake invoke + 假时钟)。
 it('coalesces repeat PR reads and refreshes on the next tick after a slow read', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const clock = statusClock();
@@ -555,9 +547,6 @@ it('invalidates confirmed PR status on not-found across remounts and later trans
   unmount();
 });
 
-// Regression (unit): one merged PR in a task with an unrendered second PR must
-// not enable archive. The callback retained by leave-time preflight reads the
-// current store even after a refresh failure; old successful values cannot win.
 it('shares task-wide archive eligibility with the final preflight reader', async () => {
   const refs = [1, 2].map(prNumber => ({ id: `ref-${prNumber}`, sessionId: 'archive',
     owner: 'a', repo: 'b', prNumber, url: '', firstSeenAt: 1, lastSeenAt: 1 }));
@@ -594,8 +583,6 @@ it('shares task-wide archive eligibility with the final preflight reader', async
   unmount();
 });
 
-// Regression (unit): display surfaces show three PRs, but archive eligibility needs
-// every associated PR. Statuses beyond the first three must still be fetched, in bounded batches.
 it('fetches statuses for every associated PR beyond the displayed three', async () => {
   const refs = [1, 2, 3, 4, 5].map(prNumber => ({ id: `ref-${prNumber}`, sessionId: 'many',
     owner: 'a', repo: 'b', prNumber, url: '', firstSeenAt: 1, lastSeenAt: 1 }));
@@ -618,10 +605,6 @@ it('fetches statuses for every associated PR beyond the displayed three', async 
   unmount();
 });
 
-// Regression (unit): every refresh tick sent one PR read per visible row of the same remote
-// computer at once (logs: 3-4 concurrent ~1.3 s reads per tick to one MacBook), filling the
-// background invoke slots. Reads to one device must wait for the previous one; a failed
-// read must not hold the lane.
 it('sends background PR reads to one remote computer one at a time', async () => {
   const pending: Array<{ sessionId: string; settle: (fail: boolean) => void }> = [];
   const invoke = vi.fn((_device: string, channel: string, args: unknown[]) => {
@@ -658,9 +641,6 @@ it('sends background PR reads to one remote computer one at a time', async () =>
   unmount();
 });
 
-// Unit regression #10537: serialization tests kept every row mounted and one owner.
-// Queue refs and statuses behind one read, then remove consumers or switch identity;
-// the production provider must discard the queued work before invoking the device.
 it.each(['leave', 'owner'])('discards queued remote reads after %s', async (change) => {
   mocks.dataOwnerId = 'queue-old-owner';
   const sentOwners: Array<string | null> = [];
@@ -717,17 +697,12 @@ it.each(['leave', 'owner'])('discards queued remote reads after %s', async (chan
     );
   }
   await act(async () => finish([]));
-  // New-owner work may run, but the old queued refs + statuses must never send.
   expect(sentOwners.filter((owner) => owner === 'queue-old-owner')).toHaveLength(1);
   expect(invoke).toHaveBeenCalledTimes(change === 'leave' ? 1 : 2);
   if (change === 'owner') expect(invoke.mock.calls[1][1]).toBe('git-context:pr-status');
   view.unmount();
 });
 
-// Unit regression: main pushes live PR status updates via git-context:pr-status-changed so
-// topbar/sidebar/PR-card badges update without waiting for the 90s polling timer or triggering
-// extra IPC invokes. Must isolate remote device-link sessions, keep unrelated local rows stable,
-// and unsubscribe cleanly on owner switch/unmount.
 it('applies pushed PR status immediately to matching local sessions without affecting remote or unrelated rows', async () => {
   mocks.dataOwnerId = 'live-push-owner';
   const statusPushRef: { current: ((status: Record<string, unknown>) => void) | null } = { current: null };
@@ -835,7 +810,6 @@ it('applies pushed PR status immediately to matching local sessions without affe
   expect(getPrStatuses).toHaveBeenCalledTimes(readsBeforePush);
   expect(unrelatedRenders).toBe(rendersBeforePush);
 
-  // Switching to signed-out owner unsubscribes and ignores stale pushes.
   mocks.dataOwnerId = null;
   view.rerender(
     <PrRefsProvider>
@@ -860,11 +834,6 @@ it('applies pushed PR status immediately to matching local sessions without affe
   view.unmount();
 });
 
-// Unit regression (security + freshness):
-// 1) A late main→renderer push carrying an older account/generation ownerStamp must be dropped
-//    synchronously by isDataOwnerPushCurrent rather than contaminating the active owner.
-// 2) When a task has >10 PRs (multi-batch fetchStatusesForRefs), a live push arriving for a PR in
-//    batch 1 while batch 2 is still in flight must NOT be overwritten when all batches finish.
 it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query from overwriting a newer push', async () => {
   onTestFinished(() => dataOwnerGenerationTesting.reset());
   mocks.dataOwnerId = 'owner-b';
@@ -888,19 +857,16 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   let fetchCount = 0;
   const getPrStatuses = vi.fn((queries: Array<{ owner: string; repo: string; prNumber: number }>) => {
     fetchCount += 1;
-    // Batch 1 (PR #1..#10): resolves immediately with stale 'open'.
     if (fetchCount === 1) {
       return Promise.resolve(
         queries.map((q) => ({ ...q, ok: true, status: 'open', title: 't', htmlUrl: '', branch: 'b', observedAt: 1_000 })),
       );
     }
-    // Batch 2 (PR #11..#12): stays pending while a newer push lands for PR #1.
     if (fetchCount === 2) {
       return new Promise<Array<Record<string, unknown>>>((resolve) => {
         resolveSecondBatch = resolve;
       });
     }
-    // Later fresh refresh after the push can still update PR #1.
     return Promise.resolve(
       queries.map((q) => ({ ...q, ok: true, status: 'closed', title: 't', htmlUrl: '', branch: 'b', observedAt: 3_000 })),
     );
@@ -941,10 +907,8 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
     </PrRefsProvider>,
   );
 
-  // Wait until batch 1 finished and batch 2 is in flight.
   await waitFor(() => expect(getPrStatuses).toHaveBeenCalledTimes(2));
 
-  // Stale ownerStamp (wrong owner or older generation) must be rejected.
   await act(async () => {
     statusPushRef.current?.(
       { owner: 'makecindy', repo: 'cindy', prNumber: 1, ok: true, status: 'closed', title: 'wrong-owner', htmlUrl: '', branch: 'b', observedAt: 9_999 },
@@ -957,7 +921,6 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   });
   expect(screen.getByTestId('pr1').textContent).toBe('none');
 
-  // Current ownerStamp push updates PR #1 immediately while batch 2 is still awaiting.
   await act(async () => {
     statusPushRef.current?.(
       { owner: 'makecindy', repo: 'cindy', prNumber: 1, ok: true, status: 'merged', title: 'fresh', htmlUrl: '', branch: 'b', observedAt: 2_000 },
@@ -966,7 +929,6 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   });
   expect(screen.getByTestId('pr1').textContent).toBe('merged');
 
-  // Batch 2 completes: PR #12 applies, and batch 1's stale 'open' must NOT overwrite PR #1's 'merged'.
   await act(async () => {
     resolveSecondBatch(
       refs.slice(10).map((q) => ({ owner: q.owner, repo: q.repo, prNumber: q.prNumber, ok: true, status: 'open', title: 't', htmlUrl: '', branch: 'b', observedAt: 1_500 })),
@@ -975,7 +937,6 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   await waitFor(() => expect(screen.getByTestId('pr12').textContent).toBe('open'));
   expect(screen.getByTestId('pr1').textContent).toBe('merged');
 
-  // A brand-new refresh started AFTER the push can still update PR #1.
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
   await waitFor(() => expect(screen.getByTestId('pr1').textContent).toBe('closed'));
   view.unmount();
@@ -1090,90 +1051,138 @@ it('only escalates expired configured GitLab credentials (including fallback no-
   view.unmount();
 });
 
-it('backs off remote git-context:pr-refs:list per device when peer returns DEVICE_LINK_CHANNEL_NOT_ALLOWED', async () => {
-  const invoke = vi.fn().mockRejectedValue(
-    new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"),
-  );
+it('asks a Host without PR references once per link, keeps its tasks unarchivable and quiet, and still retries transient failures', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  mocks.dataOwnerId = 'host-owner';
+  mocks.log.warn.mockClear();
+  const ipcEvents = new EventEmitter();
+  const ref = (sessionId: string) => ({ id: `pr-${sessionId}`, sessionId, owner: 'a', repo: 'b', prNumber: 1,
+    url: 'https://github.com/a/b/pull/1', firstSeenAt: 1, lastSeenAt: 1 });
+  const transient = {
+    timeout: '[DEVICE_LINK_TIMEOUT] no result within 30000ms',
+    policy: '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required',
+  };
+  let peer: 'host' | keyof typeof transient | 'upgraded' = 'host';
+  const fail = (message: string) => new Error(`Error invoking remote method 'device-link:invoke': Error: ${message}`);
+  const ipcInvoke = vi.fn(async (_method: string, request: { channel: string; args: unknown[] }) => {
+    if (peer === 'host') throw fail(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${request.channel}' not allowed remotely`);
+    if (peer !== 'upgraded') throw fail(transient[peer]);
+    const query = request.args[0] as { sessionId: string } | string;
+    return request.channel === 'git-context:pr-refs:list'
+      ? [ref(query as string)]
+      : [{ ...ref((query as { sessionId: string }).sessionId), ok: true, status: 'merged' }];
+  });
+  const bridge = createRemoteReadBridge({ invoke: ipcInvoke, on: ipcEvents.on.bind(ipcEvents) });
   window.electronAPI = {
-    gitContext: {
-      listAllPrRefs: vi.fn().mockResolvedValue([]),
-      listPrRefs: vi.fn().mockResolvedValue([]),
-      onPrRefsChanged: vi.fn(() => () => undefined),
-      onPrStatusChanged: vi.fn(() => () => undefined),
-      getPrStatuses: vi.fn().mockResolvedValue([]),
-    },
-    deviceLink: { invoke },
+    gitContext: { listAllPrRefs: async () => [], onPrRefsChanged: () => () => {} },
+    deviceLink: { invoke: bridge.invoke },
   } as unknown as typeof window.electronAPI;
-
-  function Probe() {
+  function Row({ sessionId }: { sessionId: string }) {
     const { registerPrConsumer, invalidateRemotePrRefs } = usePrActions();
-    useEffect(() => registerPrConsumer('remote-old-sess', 'old-peer-device'), [registerPrConsumer]);
+    const { refreshError } = usePrStatuses(sessionId);
+    const { eligible } = useTaskPrArchiveEligibility(sessionId);
+    useEffect(() => registerPrConsumer(sessionId, 'host-device'), [registerPrConsumer, sessionId]);
     return (
-      <div>
-        <button onClick={() => registerPrConsumer('remote-old-sess-2', 'old-peer-device')}>register-second</button>
-        <button onClick={() => invalidateRemotePrRefs('remote-old-sess')}>invalidate</button>
-      </div>
-    );
-  }
-
-  const view = render(
-    <PrRefsProvider>
-      <Probe />
-    </PrRefsProvider>,
-  );
-  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
-
-  // Window focus and additional consumers on the same peer connection must not re-fire doomed RPCs.
-  await act(async () => {
-    window.dispatchEvent(new Event('focus'));
-    fireEvent.click(screen.getByRole('button', { name: 'register-second' }));
-  });
-  expect(invoke).toHaveBeenCalledTimes(1);
-
-  // Explicit invalidation clears the negative backoff so upgrades/retries can reprobe.
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'invalidate' }));
-  });
-  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
-  view.unmount();
-});
-
-it('does not back off remote git-context:pr-refs:list on recoverable transport policy refusals', async () => {
-  const invoke = vi.fn().mockRejectedValue(
-    new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required'),
-  );
-  window.electronAPI = {
-    gitContext: {
-      listAllPrRefs: vi.fn().mockResolvedValue([]),
-      listPrRefs: vi.fn().mockResolvedValue([]),
-      onPrRefsChanged: vi.fn(() => () => undefined),
-      onPrStatusChanged: vi.fn(() => () => undefined),
-      getPrStatuses: vi.fn().mockResolvedValue([]),
-    },
-    deviceLink: { invoke },
-  } as unknown as typeof window.electronAPI;
-
-  function Probe() {
-    const { registerPrConsumer } = usePrActions();
-    useEffect(() => registerPrConsumer('remote-policy-sess', 'policy-peer-device'), [registerPrConsumer]);
-    return (
-      <button onClick={() => registerPrConsumer('remote-policy-sess-2', 'policy-peer-device')}>
-        register-second-policy
+      <button onClick={() => invalidateRemotePrRefs(sessionId)}>
+        {sessionId}:{refreshError ? 'stale' : 'fresh'}:{eligible ? 'archivable' : 'kept'}
       </button>
     );
   }
+  const tree = (ids: string[]) => <PrRefsProvider>{ids.map((id) => <Row key={id} sessionId={id} />)}</PrRefsProvider>;
+  const refsWarnings = () => mocks.log.warn.mock.calls.filter(([message]) => message === 'remote pr refs fetch failed');
+  const refocus = () => act(async () => window.dispatchEvent(new Event('focus')));
+  const { rerender, unmount } = render(tree(['a', 'b']));
+  try {
+    await act(async () => {});
+    for (let round = 0; round < 3; round++) await refocus();
+    await act(async () => fireEvent.click(screen.getByText('a:stale:kept')));
+    rerender(tree(['a', 'b', 'c']));
+    await refocus();
+    expect(ipcInvoke).toHaveBeenCalledOnce();
+    expect(refsWarnings()).toHaveLength(0);
+    for (const id of ['a', 'b', 'c']) expect(screen.getByText(`${id}:stale:kept`)).toBeTruthy();
 
-  const view = render(
+    ipcEvents.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'host-device' });
+    let sends = 1;
+    for (const failure of ['timeout', 'policy', 'policy'] as const) {
+      peer = failure;
+      await refocus();
+      sends += 3;
+      expect(ipcInvoke).toHaveBeenCalledTimes(sends);
+      expect(refsWarnings()).toHaveLength(sends - 1);
+    }
+    peer = 'upgraded';
+    await refocus();
+    expect(await screen.findByText('a:fresh:archivable')).toBeTruthy();
+    expect(screen.getByText('b:fresh:archivable')).toBeTruthy();
+    expect(screen.getByText('c:fresh:archivable')).toBeTruthy();
+  } finally {
+    unmount();
+    focus.mockRestore();
+  }
+});
+
+it('deduplicates fresh remote PR status reads across sibling sessions on the same device and refreshes after the interval', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const clock = statusClock();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  let currentStatus: 'open' | 'merged' = 'open';
+  const statusCalls: Array<{ sessionId: string; prs: number[] }> = [];
+  const makeRef = (sessionId: string) => ({
+    id: `pr-${sessionId}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 42,
+    url: 'https://github.com/makecindy/cindy/pull/42',
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke: vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel === 'git-context:pr-refs:list') return [makeRef(String(args[0]))];
+        const req = args[0] as { sessionId: string; queries: Array<{ prNumber: number }> };
+        statusCalls.push({ sessionId: req.sessionId, prs: req.queries.map((q) => q.prNumber) });
+        return req.queries.map((q) => ({ ...makeRef(req.sessionId), ...q, ok: true, status: currentStatus }));
+      }),
+    },
+  } as unknown as typeof window.electronAPI;
+  function SessionStatus({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer } = usePrActions();
+    const status = usePrStatus(sessionId, 'makecindy/cindy#42');
+    useEffect(() => registerPrConsumer(sessionId, 'mac-studio'), [registerPrConsumer, sessionId]);
+    return <span data-testid={`status-${sessionId}`}>{status?.ok ? status.status : 'none'}</span>;
+  }
+  const { unmount } = render(
     <PrRefsProvider>
-      <Probe />
+      <SessionStatus sessionId="sess-a" />
+      <SessionStatus sessionId="sess-b" />
     </PrRefsProvider>,
   );
-  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+  try {
+    await act(async () => {});
+    expect(screen.getByTestId('status-sess-a').textContent).toBe('open');
+    expect(screen.getByTestId('status-sess-b').textContent).toBe('open');
+    expect(statusCalls).toEqual([{ sessionId: 'sess-a', prs: [42] }]);
 
-  // Recoverable transport policy errors must NOT trigger the 10-minute peer-allowlist backoff.
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'register-second-policy' }));
-  });
-  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
-  view.unmount();
+    currentStatus = 'merged';
+    clock.advance(PR_STATUS_REFRESH_INTERVAL_MS);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(screen.getByTestId('status-sess-a').textContent).toBe('merged');
+    expect(screen.getByTestId('status-sess-b').textContent).toBe('merged');
+    expect(statusCalls).toEqual([
+      { sessionId: 'sess-a', prs: [42] },
+      { sessionId: 'sess-a', prs: [42] },
+    ]);
+  } finally {
+    unmount();
+    focus.mockRestore();
+    clock.restore();
+    vi.useRealTimers();
+  }
 });

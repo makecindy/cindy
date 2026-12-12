@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：`UserMessage`（Desktop 唯一的 user 行入口）。宿主盖章的 Orca 行画成回复侧发送方一行 +
- *   细竖线 + Markdown 正文；长正文按实际高度折叠、短正文无展开控件；自动回传显示图标、正文去掉宿主说明行但复制仍是全文；
- *   异常终止为语义红；发送方是当前 Lead 的 Worker 时在协同面板选中，否则打开发送任务；文件操作不借用接收方侧栏。
- * - 规则依据：docs/product-rules/message-source.md「协同任务里 Agent 发来的消息（2026-12-04）」。
- * - 现有覆盖缺口：messageLinkActions.test.tsx 只验证合批正文完整，不覆盖折叠、自动回传、跳转与未盖章信封。
- * - 最小失败输入：未盖章的 `{"orcaSource":"worker"}` 信封（必须保持旧卡片，不显示发送方一行）；
- *   `[Auto-bridged: worker 异常终止]` 开头的盖章行（必须显示 failed、正文去掉前缀、复制保留前缀）；
- *   非当前分屏点击同设备发送方须先上报导航意图；目录在独立 worktree 解析后不能定位到接收方侧栏。
- * - tier：unit（jsdom，单独运行约 3s）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -47,7 +35,16 @@ import { agentSenderFileContext, findSenderWorker } from '../agentMessageSender'
 import { ChatSessionFileProvider, type ChatSessionFileContextValue } from '../ChatSessionFileContext';
 
 function Location() {
-  return <output data-testid="location">{useLocation().pathname}</output>;
+  const loc = useLocation();
+  const jump = (loc.state as { searchJump?: { sessionId?: string; messageClientId?: string } } | null)?.searchJump;
+  return (
+    <output
+      data-testid="location"
+      data-search-jump={jump ? `${jump.sessionId}:${jump.messageClientId}` : ''}
+    >
+      {loc.pathname}
+    </output>
+  );
 }
 
 function renderRow(
@@ -100,7 +97,6 @@ describe('agent messages in a collaboration', () => {
     expect(message.closest('.justify-end')).toBeNull();
     expect(message.querySelector('[data-agent-message-toggle]')).toBeNull();
     expect(document.querySelector('[data-agent-message-more]')).toBeNull();
-    // Not the person's own input: no fork, edit, rewind or delete.
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
   });
 
@@ -170,7 +166,7 @@ describe('agent messages in a collaboration', () => {
     const workerOpen = screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' });
     expect(workerOpen.hasAttribute('data-split-pane-route-action')).toBe(false);
     fireEvent.click(workerOpen);
-    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1' });
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1', searchJump: null });
     cleanup();
 
     vi.stubGlobal('electronAPI', { localDb: { sessions: { get: vi.fn().mockResolvedValue({ id: 'lead-9', orcaRole: 'lead' }) } } });
@@ -183,6 +179,67 @@ describe('agent messages in a collaboration', () => {
     fireEvent.click(taskOpen);
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-9'));
     expect(reportNavigation).toHaveBeenCalledWith('lead-9', 'lead-9');
+  });
+
+  it('forwards senderMessageClientId when opening local Worker, remote Worker, or Lead source', async () => {
+    mocks.workers = [
+      { workerId: 'w-local', sessionId: 'worker-1', role: 'frontend' },
+      {
+        workerId: 'w-remote',
+        sessionId: 'proxy-w-2',
+        role: 'qa',
+        executionDevice: { deviceId: 'dev-b', remoteSessionId: 'remote-w-2' },
+      },
+    ];
+    renderRow(report('local done'), {
+      kind: 'orca',
+      senderLabel: 'frontend',
+      senderSessionId: 'worker-1',
+      senderMessageClientId: 'w1-turn-5',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' }));
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', {
+      focusWorkerSessionId: 'worker-1',
+      searchJump: {
+        kind: 'conversation-search',
+        sessionId: 'worker-1',
+        messageId: 'w1-turn-5',
+        messageIdKind: 'clientId',
+        messageClientId: 'w1-turn-5',
+      },
+    });
+    cleanup();
+    mocks.reveal.mockClear();
+
+    renderRow(report('remote done'), {
+      kind: 'orca',
+      senderLabel: 'qa',
+      senderSessionId: 'dev-b::remote-w-2',
+      senderMessageClientId: 'rw2-turn-8',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' }));
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', {
+      focusWorkerSessionId: 'proxy-w-2',
+      searchJump: {
+        kind: 'conversation-search',
+        sessionId: 'remote-w-2',
+        messageId: 'rw2-turn-8',
+        messageIdKind: 'clientId',
+        messageClientId: 'rw2-turn-8',
+      },
+    });
+    cleanup();
+
+    vi.stubGlobal('electronAPI', { localDb: { sessions: { get: vi.fn().mockResolvedValue({ id: 'lead-9', orcaRole: 'lead' }) } } });
+    renderRow(JSON.stringify({ orcaSource: 'lead', content: 'please do' }), {
+      kind: 'orca',
+      senderLabel: 'Lead',
+      senderSessionId: 'lead-9',
+      senderMessageClientId: 'lead-turn-2',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-9'));
+    expect(screen.getByTestId('location').getAttribute('data-search-jump')).toBe('lead-9:lead-turn-2');
   });
 
   it.each([
@@ -231,7 +288,6 @@ describe('agent messages in a collaboration', () => {
   });
 });
 
-// Paths in a report are the sender's: never resolved against the receiving task's directory or device.
 describe('agent message file context', () => {
   const host: ChatSessionFileContextValue = { sessionId: 'lead-1', workingDir: '/lead', origin: { kind: 'local' }, localConfirmed: true };
   it.each<[string, Parameters<typeof agentSenderFileContext>[1], string | null, string | undefined, Partial<ChatSessionFileContextValue>]>([

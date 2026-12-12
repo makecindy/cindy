@@ -1,12 +1,3 @@
-/**
- * treeScrollStore — 文件树滚动锚点的存取与换算。
- *
- * 锁的不变量：
- *   - 锚点按 scope 分片（视口 + store key），互不污染；
- *   - 锚点是「顶部行 key + 行内偏移」，换一批行（切开关 / 刷新）后落到同一行；
- *   - scope 数有上限（LRU 淘汰），长期不关的会话不会无限堆积。
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { DirEntry } from '../../hooks/useFileTree';
@@ -37,7 +28,6 @@ const rows = flattenTree(
   null,
 );
 
-// 展开 src 后的行序：a.ts, src, src/x.ts, src/y.ts, z.ts
 const expandedRows = flattenTree(
   new Map([
     ['', [file('a.ts'), dir('src'), file('z.ts')]],
@@ -87,7 +77,6 @@ describe('treeScrollStore', () => {
     for (let i = 0; i < 127; i++) {
       saveTreeScrollAnchor(`s-${i}`, { rowKey: `r-${i}`, offset: 0 });
     }
-    // 再写一次 old，把它挪到队尾；随后再塞一条触发淘汰。
     saveTreeScrollAnchor('old', { rowKey: 'a2', offset: 0 });
     saveTreeScrollAnchor('newest', { rowKey: 'n', offset: 0 });
 
@@ -98,7 +87,6 @@ describe('treeScrollStore', () => {
 
 describe('computeTreeScrollAnchor / computeTreeRestoreScrollTop', () => {
   it('顶部行 + 行内偏移（含首尾留白）', () => {
-    // 顶部留白 8px，行 pitch 29：scrollTop = 8 + 2*29 + 5 → 第 3 行、行内 5px。
     expect(computeTreeScrollAnchor(expandedRows, 8 + 2 * 29 + 5)).toEqual({
       rowKey: 'src/x.ts',
       offset: 5,
@@ -112,7 +100,6 @@ describe('computeTreeScrollAnchor / computeTreeRestoreScrollTop', () => {
   it('滚动超出末尾时钳到最后一行，且 offset 不越界', () => {
     const anchor = computeTreeScrollAnchor(rows, 100_000);
     expect(anchor?.rowKey).toBe('z.ts');
-    // 不变量：0 ≤ offset < pitch（scrollTop 越界时也不能让锚点记录失真）。
     expect(anchor!.offset).toBeGreaterThanOrEqual(0);
     expect(anchor!.offset).toBeLessThan(TREE_ROW_PITCH);
   });
@@ -122,7 +109,6 @@ describe('computeTreeScrollAnchor / computeTreeRestoreScrollTop', () => {
   });
 
   it('锚点行换一批行后仍定位到同一行', () => {
-    // 展开 src 前后，z.ts 从索引 2 变 4。
     const anchor = computeTreeScrollAnchor(rows, 8 + 2 * 29);
     expect(anchor?.rowKey).toBe('z.ts');
     expect(computeTreeRestoreScrollTop(expandedRows, anchor!)).toBe(8 + 4 * 29);
@@ -131,7 +117,6 @@ describe('computeTreeScrollAnchor / computeTreeRestoreScrollTop', () => {
   it('锚点行不在当前树里返回 null（等数据 / 被折叠由调用方决定）', () => {
     const anchor = computeTreeScrollAnchor(expandedRows, 8 + 2 * 29);
     expect(anchor?.rowKey).toBe('src/x.ts');
-    // rows 没展开 src：src/x.ts 不可见。
     expect(computeTreeRestoreScrollTop(rows, anchor!)).toBeNull();
   });
 });

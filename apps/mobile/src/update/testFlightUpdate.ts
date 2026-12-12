@@ -1,16 +1,9 @@
-// TestFlight 专用外测包(0.999.0)应用内更新检测纯逻辑。
-//
-// 安全与隔离边界(绝对不影响 CN / Global 正式包):
-// 1. 三重硬门控: 仅当 platform === 'ios' && isTestFlightBuild === true && !isReviewMode
-//    && appBinaryVersion === '0.999.0' 时才启用。
-//    - 正式 App Store 包(含 Apple 审核沙盒环境, StoreKit 也会报 sandbox!) 版本号均为 0.1.xx,
-//      在门控入口直接返回 false, 0 网络请求、0 监听器、0 弹窗。
-// 2. 独立 CDN 指针: 只读 `${cdnBaseUrl}/mobile-ota/ios/tf-release.json`, 不触碰任何正式
-//    release.json / beta-release.json / canary-release.json。
-// 3. 白名单跳转: 只允许官方 TestFlight 链接 (https://testflight.apple.com/join/... 或 itms-beta://),
-//    拒绝任何企业签 itms-services:// 或三方域名, 绝不触发强更阻断屏。
-
 import type { ManualUpdateCheckOutcome } from './manualUpdateCheck';
+import type { ForcedUpdateTarget } from './forcedUpdateStore';
+import {
+  isTestFlightBuildDismissed,
+  pickHigherBuildNumber,
+} from './testFlightUpdateStorage';
 
 export const DEDICATED_TESTFLIGHT_VERSION = '0.999.0';
 export const TESTFLIGHT_FALLBACK_URL = 'itms-beta://';
@@ -22,19 +15,26 @@ const DIGITS_ONLY_PATTERN = /^\d+$/;
 const ALLOWED_TESTFLIGHT_JOIN_URL_PATTERN = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9_-]+(?:[/?#].*)?$/;
 const ALLOWED_TESTFLIGHT_SCHEME_PATTERN = /^itms-beta:\/\//i;
 
-export interface TestFlightGateInput {
+export interface DedicatedTestFlightIdentityInput {
   platform: string;
   isTestFlightBuild: boolean;
   isReviewMode: boolean;
   appBinaryVersion: string;
+}
+
+export interface TestFlightGateInput extends DedicatedTestFlightIdentityInput {
   cdnBaseUrl: string;
 }
+
+export type TestFlightUpdateTier = 'silent' | 'recommended' | 'forced';
 
 export interface TestFlightReleaseRecord {
   tfVersion: string;
   buildNumber: string;
   formalVersion?: string;
   noticeVersion?: string;
+  runtimeVersion?: string;
+  minBuildNumber?: string;
   testflightUrl: string;
   releaseNotes?: string;
   releaseNotesByLocale?: Record<string, string>;
@@ -45,25 +45,55 @@ export interface TestFlightUpdateTarget {
   buildNumber: string;
   formalVersion?: string;
   noticeVersion?: string;
+  runtimeVersion?: string;
+  minBuildNumber?: string;
+  nativeShellChanged?: boolean;
   testflightUrl: string;
   releaseNotes?: string;
 }
 
+export function toForcedTestFlightTarget(target: TestFlightUpdateTarget): ForcedUpdateTarget {
+  return {
+    version: target.formalVersion ?? target.tfVersion,
+    runtimeVersion: target.runtimeVersion ?? '',
+    installUrl: target.testflightUrl,
+    itmsUrl: '',
+    releaseNotes: target.releaseNotes,
+    source: 'testflight',
+    buildNumber: target.buildNumber,
+  };
+}
+
 export interface TestFlightUpdateEvaluation {
   needsUpdate: boolean;
+  forced: boolean;
+  tier: TestFlightUpdateTier | null;
+  nativeShellChanged: boolean;
   target: TestFlightUpdateTarget | null;
 }
 
 const NO_TF_UPDATE: TestFlightUpdateEvaluation = {
   needsUpdate: false,
+  forced: false,
+  tier: null,
+  nativeShellChanged: false,
   target: null,
 };
 
-/**
- * 仅对专用 0.999.0 TestFlight 构建放行。
- * Apple 正式包送审时 StoreKit 也会返回 sandbox(isTestFlightBuild=true),
- * 必须额外校验 appBinaryVersion === '0.999.0' 才能彻底隔离正式包与苹果审核机。
- */
+export function isDedicatedTestFlightBinary({
+  platform,
+  isTestFlightBuild,
+  isReviewMode,
+  appBinaryVersion,
+}: DedicatedTestFlightIdentityInput): boolean {
+  return (
+    platform === 'ios'
+    && isTestFlightBuild === true
+    && !isReviewMode
+    && String(appBinaryVersion ?? '').trim() === DEDICATED_TESTFLIGHT_VERSION
+  );
+}
+
 export function shouldCheckTestFlightUpdate({
   platform,
   isTestFlightBuild,
@@ -72,10 +102,12 @@ export function shouldCheckTestFlightUpdate({
   cdnBaseUrl,
 }: TestFlightGateInput): boolean {
   return (
-    platform === 'ios'
-    && isTestFlightBuild === true
-    && !isReviewMode
-    && String(appBinaryVersion ?? '').trim() === DEDICATED_TESTFLIGHT_VERSION
+    isDedicatedTestFlightBinary({
+      platform,
+      isTestFlightBuild,
+      isReviewMode,
+      appBinaryVersion,
+    })
     && String(cdnBaseUrl ?? '').trim() !== ''
   );
 }
@@ -111,6 +143,25 @@ export function parseTestFlightRelease(raw: unknown): TestFlightReleaseRecord | 
   }
   if (typeof v.noticeVersion === 'string' && SEMVER_PATTERN.test(v.noticeVersion.trim())) {
     record.noticeVersion = v.noticeVersion.trim();
+  }
+  if (typeof v.runtimeVersion === 'string' && v.runtimeVersion.trim()) {
+    record.runtimeVersion = v.runtimeVersion.trim();
+  }
+  if (v.minBuildNumber !== undefined && v.minBuildNumber !== null) {
+    const rawMinBuild = typeof v.minBuildNumber === 'string'
+      ? v.minBuildNumber.trim()
+      : typeof v.minBuildNumber === 'number' && Number.isSafeInteger(v.minBuildNumber) && v.minBuildNumber >= 0
+        ? String(v.minBuildNumber)
+        : null;
+    if (rawMinBuild === null) {
+      return null;
+    }
+    if (rawMinBuild) {
+      if (!DIGITS_ONLY_PATTERN.test(rawMinBuild)) {
+        return null;
+      }
+      record.minBuildNumber = rawMinBuild;
+    }
   }
   if (typeof v.releaseNotes === 'string' && v.releaseNotes.trim()) {
     record.releaseNotes = v.releaseNotes.trim();
@@ -187,7 +238,6 @@ export function pickTestFlightReleaseNotes(
       if (hit) return hit;
     }
 
-    // 非中文语种支持基础语言标签匹配地区变体（如当前语言 ja 匹配 releaseNotesByLocale 中的 ja-JP）
     if (primaryLang && primaryLang !== 'zh') {
       const prefix = `${primaryLang}-`;
       for (const [key, value] of normalizedEntries.entries()) {
@@ -211,11 +261,13 @@ export function pickTestFlightReleaseNotes(
 export function evaluateTestFlightUpdate({
   currentVersion,
   currentBuildNumber,
+  currentRuntimeVersion,
   latest,
   locale = '',
 }: {
   currentVersion: string | null | undefined;
   currentBuildNumber: string | null | undefined;
+  currentRuntimeVersion?: string | null;
   latest: unknown;
   locale?: string;
 }): TestFlightUpdateEvaluation {
@@ -233,14 +285,36 @@ export function evaluateTestFlightUpdate({
     return NO_TF_UPDATE;
   }
 
+  const forced = Boolean(
+    record.minBuildNumber
+    && BigInt(currentBuild) < BigInt(record.minBuildNumber)
+    && BigInt(record.buildNumber) >= BigInt(record.minBuildNumber),
+  );
+  const currentRuntime = String(currentRuntimeVersion ?? '').trim();
+  const remoteRuntime = record.runtimeVersion?.trim() ?? '';
+  const hasRuntimeComparison = Boolean(currentRuntime && remoteRuntime);
+  const sameRuntime = hasRuntimeComparison && remoteRuntime === currentRuntime;
+  const nativeShellChanged = hasRuntimeComparison && !sameRuntime;
+  const tier: TestFlightUpdateTier = forced
+    ? 'forced'
+    : sameRuntime
+      ? 'silent'
+      : 'recommended';
+
   const releaseNotes = pickTestFlightReleaseNotes(record, locale);
   return {
     needsUpdate: true,
+    forced,
+    tier,
+    nativeShellChanged,
     target: {
       tfVersion: record.tfVersion,
       buildNumber: record.buildNumber,
       ...(record.formalVersion ? { formalVersion: record.formalVersion } : {}),
       ...(record.noticeVersion ? { noticeVersion: record.noticeVersion } : {}),
+      ...(record.runtimeVersion ? { runtimeVersion: record.runtimeVersion } : {}),
+      ...(record.minBuildNumber ? { minBuildNumber: record.minBuildNumber } : {}),
+      nativeShellChanged,
       testflightUrl: record.testflightUrl,
       ...(releaseNotes ? { releaseNotes } : {}),
     },
@@ -287,8 +361,17 @@ export interface TestFlightCoordinatorDeps {
   fetchLatest: () => Promise<unknown | null>;
   getCurrentVersion: () => string | null;
   getCurrentBuildNumber: () => string | null;
+  getCurrentRuntimeVersion?: () => string | null | undefined;
   getLocale: () => string;
-  onUpdateAvailable: (target: TestFlightUpdateTarget, markDismissed: () => void) => void;
+  getDismissedBuildNumber?: () => string | null;
+  readDismissedBuildNumber?: () => Promise<string | null>;
+  writeDismissedBuildNumber?: (buildNumber: string) => Promise<boolean | void>;
+  onStateChange?: (state: {
+    evaluation: TestFlightUpdateEvaluation;
+    dismissedBuildNumber: string | null;
+  }) => void;
+  onForcedUpdate?: (target: TestFlightUpdateTarget) => void;
+  onUpdateAvailable?: (target: TestFlightUpdateTarget, markDismissed: () => void) => void;
   now?: () => number;
   cooldownMs?: number;
   isCurrent?: () => boolean;
@@ -305,9 +388,6 @@ interface InFlightTestFlightCheck {
   promise: Promise<TestFlightCheckOutcome>;
 }
 
-/**
- * 协调启动/前台恢复/设置页手动检查，负责并发请求复用与去重、30 分钟恢复节流与同构建号「稍后」防打扰。
- */
 export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDeps) {
   let inFlight: InFlightTestFlightCheck | null = null;
   let lastCheckAt = 0;
@@ -315,6 +395,25 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
   const now = deps.now ?? (() => Date.now());
   const cooldownMs = deps.cooldownMs ?? TESTFLIGHT_RESUME_COOLDOWN_MS;
   const defaultIsCurrent = deps.isCurrent ?? (() => true);
+
+  function rememberDismissed(buildNumber: string | null | undefined): void {
+    const higher = pickHigherBuildNumber(dismissedBuildNumber, buildNumber);
+    if (higher) {
+      dismissedBuildNumber = higher;
+    }
+  }
+
+  async function syncPersistedDismissed(): Promise<string | null> {
+    rememberDismissed(deps.getDismissedBuildNumber?.());
+    if (deps.readDismissedBuildNumber) {
+      try {
+        const persisted = await deps.readDismissedBuildNumber();
+        rememberDismissed(persisted);
+      } catch {
+      }
+    }
+    return dismissedBuildNumber || null;
+  }
 
   async function runCheck(
     mode: 'startup' | 'resume' | 'manual',
@@ -328,7 +427,6 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
       if (mode !== 'manual' || inFlight.hasManual) {
         return 'busy';
       }
-      // 自动检查进行中时收到设置页手动检查：复用同一请求并只弹窗一次，避免双请求双弹窗。
       inFlight.hasManual = true;
       inFlight.manualIsCurrent = callerIsCurrent;
       return inFlight.promise;
@@ -348,7 +446,10 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
 
     const promise = (async (): Promise<TestFlightCheckOutcome> => {
       try {
-        const latest = await deps.fetchLatest();
+        const [latest, persistedDismissed] = await Promise.all([
+          deps.fetchLatest(),
+          syncPersistedDismissed(),
+        ]);
         const manualActive = batch.hasManual && (batch.manualIsCurrent?.() ?? true);
         const autoActive = batch.autoIsCurrent !== null && batch.autoIsCurrent();
         if (!manualActive && !autoActive) return 'skipped';
@@ -356,19 +457,41 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
         const evaluation = evaluateTestFlightUpdate({
           currentVersion: deps.getCurrentVersion(),
           currentBuildNumber: deps.getCurrentBuildNumber(),
+          currentRuntimeVersion: deps.getCurrentRuntimeVersion?.() ?? null,
           latest,
           locale: deps.getLocale(),
+        });
+        const effectiveDismissed = pickHigherBuildNumber(
+          pickHigherBuildNumber(dismissedBuildNumber, persistedDismissed),
+          deps.getDismissedBuildNumber?.(),
+        );
+        deps.onStateChange?.({
+          evaluation,
+          dismissedBuildNumber: effectiveDismissed,
         });
         if (!evaluation.needsUpdate || !evaluation.target) {
           return 'up-to-date';
         }
-        if (!manualActive && dismissedBuildNumber === evaluation.target.buildNumber) {
+        const target = evaluation.target;
+        const markDismissed = () => {
+          rememberDismissed(target.buildNumber);
+          void deps.writeDismissedBuildNumber?.(target.buildNumber);
+        };
+        if (evaluation.forced) {
+          if (deps.onForcedUpdate) {
+            deps.onForcedUpdate(target);
+          } else {
+            deps.onUpdateAvailable?.(target, markDismissed);
+          }
+          return 'update-available';
+        }
+        if (manualActive) {
+          deps.onUpdateAvailable?.(target, markDismissed);
+          return 'update-available';
+        }
+        if (isTestFlightBuildDismissed(target.buildNumber, effectiveDismissed)) {
           return 'up-to-date';
         }
-        const target = evaluation.target;
-        deps.onUpdateAvailable(target, () => {
-          dismissedBuildNumber = target.buildNumber;
-        });
         return 'update-available';
       } catch {
         return 'error';
@@ -386,16 +509,14 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
 
   return {
     runCheck,
+    markDismissed(buildNumber: string) {
+      rememberDismissed(buildNumber);
+      void deps.writeDismissedBuildNumber?.(buildNumber);
+    },
     getDismissedBuildNumber: () => dismissedBuildNumber,
   };
 }
 
-/**
- * 合并手动检查路径中 TestFlight 指针检查与后续 JS OTA 检查的结果：
- * - TF 拉取失败时不阻断后续 JS OTA 检查（若确实存在 JS 热更，允许继续下载/重启）；
- * - 若后续 JS OTA 返回「无更新 / 不可用」，不得把 TF 拉取失败吞成「已是最新」，
- *   须按本目录「连不上 ≠ 无更新」合同向设置页返回失败结果。
- */
 export function reconcileTestFlightManualOutcome(
   tfOutcome: TestFlightCheckOutcome,
   manualOutcome: ManualUpdateCheckOutcome,

@@ -4,6 +4,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
   isSessionTailContinuationSuppressed,
@@ -13,7 +14,6 @@ import {
 } from '@/session/sessionTailBannerModel';
 import type { RemoteMessage } from '@/session/types';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -47,6 +47,40 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  it.each(['', '[IPC_ERROR] '])('guides a buddy without a usable model to settings on its main computer (%s)', (prefix) => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      message: `${prefix}[PRECONDITION_FAILED] 请先选择已开启的伙伴模型`,
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: '伙伴的主力电脑上没有可用的伙伴模型。请在那台电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」中选一个已开启的模型，再重试原消息。',
+      retryable: false,
+    });
+  });
+
+  it.each([true, false])('localizes only the Host-confirmed update in the visible tail (%s)', (update) => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'acp-agent-exited', message: update
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.',
+    })] }));
+    expect(state).toMatchObject({ kind: 'error-tail', reason: 'acp-agent-exited', text: i18n.t(update
+      ? 'session.tail.acpPluginUpdateInterrupted' : 'session.tail.replyFailed'), retryable: true });
+    if (update) expect(state && 'text' in state ? state.text : null)
+      .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
+  });
+  it('preserves a Desktop BYOK binding removal reason and details on mobile', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, message: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+      rawError: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+      text: i18n.t('session.tail.replyFailed'),
+      retryable: true,
+    });
+  });
+
   it('surfaces an undismissed trailing error row with retry semantics', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [
@@ -133,7 +167,6 @@ describe('resolveSessionTailBanner — error-tail', () => {
   });
 
   it('disables retry for codex stale-thread and invalid-encrypted tail errors', () => {
-    // 对齐桌面 ErrorBanner hide-Retry 门控:这两类重试必撞同一失败循环
     const stale = resolveSessionTailBanner(baseInput({
       messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
         message: 'stream error: Thread not found for id thr_123',
@@ -162,7 +195,6 @@ describe('resolveSessionTailBanner — error-tail', () => {
     expect((state as { text: string }).text).not.toContain(i18n.t('session.tail.remoteCompactEncryptedContent'));
   });
 
-  // Compact-specific failures can be rebuilt by the host, unlike bare ciphertext errors.
   it.each([
     ['context-overflow', 'Error running remote compact task: invalid_encrypted_content'],
     ['remote-compact-encrypted-content', 'Error running remote compact task: invalid_encrypted_content'],
@@ -232,14 +264,13 @@ describe('resolveSessionTailBanner — error-tail', () => {
         credentialSwitchWait: { blockedBySessionIds: ['other'] },
       },
     }))).toBeNull();
-    expect(resolveSessionTailBanner(baseInput({
-      messages,
-      projection: {
-        error: null,
-        credentialSwitchWait: null,
-        autoResumePending: { reason: 'codex_reconnect_stalled' },
-      },
-    }))).toBeNull();
+    for (const autoResumePending of [{ reason: 'codex_reconnect_stalled' }, { recoveryAction: 'switch-source' }]) {
+      expect(resolveSessionTailBanner(baseInput({
+        messages,
+        projection: { error: null, credentialSwitchWait: null, autoResumePending },
+      }))).toBeNull();
+    }
+    expect(resolveSessionTailBanner(baseInput({ messages }))?.kind).toBe('error-tail');
     expect(isSessionTailContinuationSuppressed({
       projection: {
         error: null,
@@ -250,21 +281,16 @@ describe('resolveSessionTailBanner — error-tail', () => {
       continuationInFlight: false,
     })).toBe(true);
     expect(resolveSessionTailBanner(baseInput({ messages, isSessionStreaming: true }))).toBeNull();
-    // 在途续跑(pendingQueue + settling 并集由调用方计算)是单点抑制输入
     expect(resolveSessionTailBanner(baseInput({ messages, continuationInFlight: true }))).toBeNull();
   });
 
   it('classifies queue/settling items as continuations by exact prompt match only', () => {
     expect(isContinuationQueueItem({ text: CONTINUE_AFTER_ERROR_PROMPT })).toBe(true);
     expect(isContinuationQueueItem({ text: '普通消息' })).toBe(false);
-    // 其它 UI trigger(Mivo 等)不推进失败 turn,前缀匹配会误抑制——必须精确匹配
     expect(isContinuationQueueItem({ text: '[UI_ACTION_TRIGGER] regenerate image' })).toBe(false);
   });
 });
 
-// Unit: after the tail notice is closed, the history card still needs a retry entry for transient
-// provider failures (user report 2026-11-29, aligned with Desktop ErrorMessageCard). Before the fix
-// a dismissed tail row had no retry anywhere; non-transient failures must stay without one.
 describe('findRetryableDismissedErrorTailClientId', () => {
   const overload = { message: 'The plugin engine service is temporarily busy.', reason: 'acp-overloaded' };
   it.each([
@@ -281,8 +307,6 @@ describe('findRetryableDismissedErrorTailClientId', () => {
     expect(findRetryableDismissedErrorTailClientId(rows, locallyDismissed)).toBe(expected);
   });
 
-  // The tail notice always carries a Retry button for these failures, so its copy must point to it
-  // instead of "try again later"; network failures were shown as a bare "reply failed" before.
   it.each([
     ['overload', overload, 'session.tail.overloadBusyRetry'],
     ['network', { message: 'fetch failed: ECONNRESET' }, 'session.tail.networkUnreachableRetry'],
@@ -298,6 +322,20 @@ describe('findRetryableDismissedErrorTailClientId', () => {
       message({ id: 'u2', role: 'user', content: { text: '换个方法' }, createdAt: '2026-01-01T00:00:03.000Z' }),
     ];
     expect(findRetryableDismissedErrorTailClientId(rows, new Set())).toBeNull();
+  });
+
+  it('marks provider safety refusal tail errors non-retryable on the same model', () => {
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+        reason: 'provider-safety-refusal',
+        message: 'This content was flagged for possible cybersecurity risk.',
+      })],
+    }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: i18n.t('session.tail.providerSafetyRefusal'),
+      retryable: false,
+    });
   });
 });
 
@@ -331,7 +369,6 @@ describe('resolveSessionTailBanner — interrupted(session 双时间戳)', () =>
         clearedAt: new Date(3000).toISOString(),
       },
     }))).toBeNull();
-    // 历史中断行(error-tail)优先;它被本视图隐藏时也不冒出 interrupted 双横幅
     expect(resolveSessionTailBanner(baseInput({
       messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' })],
       session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },

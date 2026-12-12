@@ -56,9 +56,6 @@ interface ArtifactCapture {
   reservedBytes: number;
 }
 
-// A click can schedule a download after the event handler returns (for
-// example, a page may first fetch a signed URL). Keep this wait bounded while
-// allowing normal deferred download starts to be observed.
 const DOWNLOAD_GRACE_MS = 2_000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
@@ -162,12 +159,6 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Captures downloads only while an agent-owned browser action is in flight.
- * Each action gets an isolated directory with bounded count and byte quotas.
- * Failed, cancelled, evicted, and disposed files are removed; completed files
- * remain available for later tool steps until the retention budget is reached.
- */
 export class RsbWebviewArtifacts {
   private readonly sessionListeners = new Map<SessionLike, (...args: unknown[]) => void>();
   private readonly captures = new Map<WebContents, ArtifactCapture>();
@@ -505,8 +496,6 @@ export class RsbWebviewArtifacts {
       return;
     }
     try {
-      // Capture directories live below a session directory. Reclaim that
-      // parent too once the last retained file for the session is gone.
       await fs.promises.rmdir(path.dirname(path.dirname(filePath)));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;

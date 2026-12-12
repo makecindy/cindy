@@ -1,8 +1,3 @@
-/** Compare two recorded component builds on one machine, sequentially.
- * AX is off in BOTH cases so the unfixed control can finish. This measures the
- * fixture, not production session-switch latency or accessibility performance.
- * node benchmark-component.mjs <baseline-build-root> <fixed-build-root>
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';

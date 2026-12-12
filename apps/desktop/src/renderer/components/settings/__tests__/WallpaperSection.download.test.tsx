@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   id: 'cindy-window' as WallpaperId,
   pending: false,
   failed: false,
+  playlist: false,
   progress: 0,
   retryReason: undefined as 'slow' | undefined,
   retry: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('@/hooks/useWallpaperSettings', () => ({
   useWallpaperSettings: () => ({
     ...DEFAULT_APPEARANCE_SETTINGS,
     wallpaperId: state.id,
+    singleWallpaperUrlDuringPlaylist: state.playlist ? '' : undefined,
     visibility: 1,
     downloadPending: state.pending,
     downloadFailed: state.failed,
@@ -39,6 +41,7 @@ beforeEach(() => {
   state.id = 'cindy-window';
   state.pending = false;
   state.failed = false;
+  state.playlist = false;
   state.progress = 0;
   state.retryReason = undefined;
   vi.stubGlobal(
@@ -58,9 +61,6 @@ afterEach(() => {
 });
 
 describe('wallpaper download feedback', () => {
-  // User request 2026-10-17: still-only originals share download progress/retry
-  // with scenes, but have no motion switch. Existing cases only exercised
-  // cindy-window; minimum additional input is night-launch (cindy-whisper gained motion on 2026-10-17); unit tier.
   it.each(['cindy-window', 'night-launch'] as const)(
     'shows progress for %s while keeping its tile visible',
     (id) => {
@@ -85,7 +85,6 @@ describe('wallpaper download feedback', () => {
         expect(status.getAttribute('aria-valuenow')).toBe(String(progress * 100));
         expect(within(tile).queryByText(String(progress * 100) + '%')).toBeNull();
       }
-      // A transfer that restarted for a retry says why to assistive technology.
       state.retryReason = 'slow';
       rerender(<WallpaperSection />);
       expect(status.getAttribute('aria-valuetext')).toBe('downloadProgress.retry.slow');
@@ -148,6 +147,22 @@ describe('wallpaper download feedback', () => {
     expect(state.retry).toHaveBeenCalledTimes(2);
     expect(state.select).not.toHaveBeenCalled();
     expect(screen.getAllByRole('radio').filter((radio) => radio.tabIndex === 0)).toEqual([tile]);
+  });
+
+  it('retries the playing playlist asset by pointer or keyboard without selecting a single wallpaper', async () => {
+    const user = userEvent.setup();
+    state.id = 'night-launch';
+    state.playlist = true;
+    state.failed = true;
+    render(<WallpaperSection />);
+    const tile = screen.getByRole('radio', { name: 'settings.appearance.wallpaper.options.night-launch' });
+    expect(tile.getAttribute('aria-checked')).toBe('false');
+    await user.click(tile);
+    await user.keyboard('{Enter}');
+    expect(state.retry).toHaveBeenCalledTimes(2);
+    expect(state.select).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('radio', { name: 'settings.appearance.wallpaper.options.dune-dawn' }));
+    expect(state.select).toHaveBeenCalledWith('dune-dawn');
   });
 
   it('does not show stale CDN feedback when no wallpaper is selected', () => {

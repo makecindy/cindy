@@ -1,7 +1,3 @@
-/**
- * app.config.js 使用的 CommonJS 端点自举加载器。
- * 与 client-endpoint-build-env.mjs 的 mobileClientBuildEnv 保持同一输出契约。
- */
 const fs = require('node:fs');
 const path = require('node:path');
 

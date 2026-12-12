@@ -639,7 +639,6 @@ describe('electronSandboxAdapter owner partition', () => {
     };
     const panelUrl = 'cindy-ghost://loopback-embed/panel.html';
     const page = 'http://127.0.0.1:50365/control?udid=x';
-    // 即使 referrer 原本可放行，原生帧 getter 已失效也必须取消本次请求。
     const disposed = (): never => {
       throw new Error('Render frame was disposed before WebFrameMain could be accessed');
     };
@@ -651,13 +650,10 @@ describe('electronSandboxAdapter owner partition', () => {
     ]) {
       expect(cancelled(details)).toBe(true);
     }
-    // 面板把本机页面装进 <iframe>
     expect(cancelled({ url: page, resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: panelUrl } } })).toBe(false);
     expect(cancelled({ url: page, resourceType: 'subFrame', referrer: panelUrl })).toBe(false);
-    // 本机页面自己的更深一层子帧(控制页把设备画面再套一层 iframe):同端口才放行
     expect(cancelled({ url: 'http://127.0.0.1:50365/simulators/x?handheld=1', resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: page } } })).toBe(false);
     expect(cancelled({ url: 'http://127.0.0.1:50365/simulators/x?handheld=1', resourceType: 'subFrame', referrer: page })).toBe(false);
-    // 子帧内回到同一主机:端口的资源与 WebSocket
     for (const [url, resourceType] of [
       ['http://127.0.0.1:50365/control.js', 'script'],
       ['http://127.0.0.1:50365/control.css', 'stylesheet'],
@@ -667,7 +663,6 @@ describe('electronSandboxAdapter owner partition', () => {
     ] as const) {
       expect(cancelled({ url, resourceType, frame: { url: page } }), `${resourceType} ${url}`).toBe(false);
     }
-    // 拒绝:顶层导航、面板页自己直连回环、换端口、换主机、非回环父帧、HTTPS 伪装
     for (const details of [
       { url: page, resourceType: 'mainFrame', frame: { url: panelUrl } },
       { url: 'http://127.0.0.1:50365/control-api', resourceType: 'xhr', frame: { url: panelUrl } },
@@ -677,7 +672,6 @@ describe('electronSandboxAdapter owner partition', () => {
       { url: 'http://10.0.0.5:50365/x', resourceType: 'xhr', frame: { url: page } },
       { url: page, resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: 'cindy-ghost://other-ghost/panel.html' } } },
       { url: page, resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: 'https://evil.example/' } } },
-      // 更深的子帧跨到另一个回环端口/主机:拒绝
       { url: 'http://127.0.0.1:1/control?udid=x', resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: page } } },
       { url: 'http://10.0.0.5:50365/control?udid=x', resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: page } } },
       { url: page, resourceType: 'subFrame' },
@@ -791,8 +785,6 @@ describe('electronSandboxAdapter owner partition', () => {
     handle.destroy();
   });
 
-  // 更新重启的 forceQuit 先逐个 destroy 全部 BrowserWindow,before-quit 才 destroyAll;
-  // 已销毁窗口再读 webContents 抛 Object has been destroyed,曾打断整个 destroyAll。
   it('收尾已被外部销毁的逻辑沙箱时不再访问窗口，且解除管子验身绑定', () => {
     const handle = electronSandboxAdapter.create(ghost('gone-first'));
     const win = harness.BrowserWindow.mock.results[0]!.value as {
@@ -820,8 +812,6 @@ describe('Host model picker endpoint', () => {
   beforeEach(() => {
     kvEndpoint.readBoundedBodyText.mockImplementation((request: Request) => request.text());
   });
-  // New interactive route: catalog tests cover GET only. Minimal POST must use the
-  // physical plugin identity; author-supplied remote origins must be rejected. Tier: unit.
   it('opens only from a same-instance POST and returns a credential-free selection', async () => {
     const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false };
     const provider = vi.fn().mockResolvedValue({ ok: true, route });
@@ -859,7 +849,6 @@ describe('Host model picker endpoint', () => {
 });
 
 describe('read-only agent model directory', () => {
-  // 测试价值：生产入口 protocolHandler GET /agent-models；#7452 远程位置/400/503/60s 缓存；原用例只覆盖无参。tier=unit
   it('identifies the organization instance when a root plugin has the same id', async () => {
     const provider = vi.fn().mockResolvedValue({ ok: true, models: [] });
     setGhostAgentModelsProvider(provider);
@@ -1049,18 +1038,6 @@ it('rejects failed in-flight model reads after owner changes', async () => {
 });
 
 describe('model favorites and recents (agent.modelPreferences)', () => {
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：插件同源 GET /model-preferences 与 POST /model-preferences/favorites，经真实
-   *   协议 handler 与生产 provider：未声明插件两个端点都 403 PERMISSION_DENIED 且不触达收藏桥；
-   *   声明的插件只拿到本机条目（其他电脑与分享来源被滤掉），写入经桥往返，不能写非本机来源，
-   *   被 App 拒绝回 409，桥不可用回 503。
-   * - Bug／规则依据：plugin-security-and-authoring.md「模型收藏与最近使用」（2026-11 产品决定）。
-   * - 现有覆盖缺口：新端点，此前无覆盖。
-   * - 最小失败输入：同一收藏表含本机、agent-device-favorite: 与 provider-share-favorite: 三条。
-   * - tier：unit（进程内 fake 桥，真实 handler + provider）。
-   * - 实测耗时：整文件 1.5 s（macOS arm64）。
-   */
   it('gates both endpoints on the declaration and only exposes this computer\'s entries', async () => {
     const local = { uid: 'fav-1', providerId: 'openai', modelId: 'gpt', agent: 'codex' as const, effort: 'high' };
     const remote = { ...local, uid: 'fav-2', providerId: agentDeviceFavoriteSource({ deviceId: 'box', providerId: 'openai' }) };
@@ -1120,8 +1097,6 @@ describe('model favorites and recents (agent.modelPreferences)', () => {
     expect([unavailable.status, (await unavailable.json()).errorCode]).toEqual([503, 'NOT_AVAILABLE']);
   });
 
-  // Review 2026-11-17 (Codex P1): an account switch while the write body was still being read
-  // let the old account's page change the new account's favorites, then answered 403.
   it('does not write favorites when the page went stale while its body was read', async () => {
     const apply = vi.fn(async () => []);
     const installed = { ...ghost('prefs-stale'), manifest: { ...ghost('prefs-stale').manifest, agent: { modelPreferences: true } } };

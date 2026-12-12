@@ -1,7 +1,6 @@
 import { unicodeListMarkerAtStart } from './remarkUnicodeListMarkers';
 
 export interface StreamingMarkdownChunk {
-  /** 原文中的稳定起点，可直接作为 React key 与淡入状态分片 key。 */
   start: number;
   content: string;
 }
@@ -43,13 +42,6 @@ const GLOBAL_MARKDOWN_DEF_LINE_RE = /^ {0,3}\[(?:\\[^\r\n]|[^\]\\\r\n])+\]:/;
 const POTENTIAL_HTML_BLOCK_LINE_RE =
   /^ {0,3}<(?:!--|\?|!\[CDATA\[|![A-Za-z]|\/?[A-Za-z][A-Za-z0-9-]*(?:[\t />]|$))/;
 
-/**
- * 多个标题不再强制整篇解析：流式期间标题 id 不在分片内各自计算，而是渲染后按
- * 文档顺序统一分配（streamingHeadingIds.ts），与整篇解析的去重结果一致。
- *
- * 缩进的围栏可能是列表中的闭围栏，也可能是顶层开围栏。遇到歧义后不再
- * 跳过后续行，避免把真实的链接定义或 HTML 块误当成代码。
- */
 function needsWholeDocumentContext(markdown: string): boolean {
   let fence: FenceState | null = null;
   let canSkipFencedContent = true;
@@ -86,15 +78,6 @@ function needsWholeDocumentContext(markdown: string): boolean {
 export const STREAMING_MARKDOWN_THROTTLE_BASE_MS = 100;
 export const STREAMING_MARKDOWN_THROTTLE_MAX_MS = 400;
 
-/**
- * Choose a bounded stream update interval from the amount of Markdown work.
- *
- * Documents with reference definitions or raw HTML stay one ReactMarkdown tree
- * so they keep their document-wide context.
- * Increasing the interval for those expensive trees reduces repeated parse /
- * highlight work without changing the rendered source or chunk boundaries.
- * The caller still flushes the latest value when streaming ends.
- */
 export function getStreamingMarkdownThrottleInterval(markdown: string): number {
   const length = markdown.length;
   let interval = STREAMING_MARKDOWN_THROTTLE_BASE_MS;
@@ -105,21 +88,9 @@ export function getStreamingMarkdownThrottleInterval(markdown: string): number {
   if (length > 160_000) interval = 325;
   if (length > 320_000) interval = STREAMING_MARKDOWN_THROTTLE_MAX_MS;
 
-  // Length is intentionally the only signal here. This function runs on
-  // every incoming token before the throttle can coalesce it; scanning for
-  // headings or HTML at that point would recreate the O(n) work we are trying
-  // to avoid. The length buckets conservatively cover long multi-heading,
-  // fenced-code, and HTML-heavy documents alike.
   return Math.min(interval, STREAMING_MARKDOWN_THROTTLE_MAX_MS);
 }
 
-/**
- * 把流式 Markdown 切成已经封口的顶层前缀块与仍在增长的尾块。
- *
- * 分界只落在代码围栏 / directive 外的空行，并且下一条非空行必须是新的顶层块；
- * 缩进、列表和引用的续行不会被拆开。这样已封口块可由 React.memo 永久复用，
- * 后续 token 只会让最后一个块重新走 Markdown 解析。
- */
 export function splitStreamingMarkdownChunks(markdown: string): StreamingMarkdownChunk[] {
   if (
     (!markdown.includes('\n\n') && !markdown.includes('\r\n\r\n')) ||

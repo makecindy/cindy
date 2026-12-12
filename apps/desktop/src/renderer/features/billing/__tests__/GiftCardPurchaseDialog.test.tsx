@@ -50,7 +50,6 @@ const offer = (amount: string): GiftCardOfferEntry => ({
   purchaseOptions: [{ id: 'listing_alipay', provider: 'alipay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' }],
 });
 
-// 买家自填面额的方案：后台范围 ¥50–¥800，与单张面额范围 ¥100–¥1000 取交集后可填 ¥100–¥800。
 const customOffer: GiftCardOfferEntry = {
   kind: 'custom',
   offer: {
@@ -70,7 +69,6 @@ const customOffer: GiftCardOfferEntry = {
   purchaseOptions: [{ id: 'listing_alipay', provider: 'alipay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' }],
 };
 
-// 国内支付宝单笔订单总额上限 ¥1000：¥500 面额一单最多 2 张，¥1000 面额只能 1 张。
 const policy: BillingGiftCardPurchasePolicy = {
   currency: BILLING_CURRENCY,
   dailyLimit: 5,
@@ -107,7 +105,6 @@ beforeEach(() => {
   api.getGiftCardPurchasePolicy.mockReset();
 });
 
-// 生产入口：计费页用 giftCardOffersOf 从目录取出弹窗里的面额选项。界面只放一个「自定义」，排在固定面额后面。
 describe('giftCardOffersOf', () => {
   it('lists fixed face values first and only one buyer-entered option', () => {
     const product = {
@@ -116,7 +113,6 @@ describe('giftCardOffersOf', () => {
         customOffer.offer,
         offer('100').offer,
         { ...customOffer.offer, code: 'gift_card_custom_2' },
-        // 卡按本区域余额币种发与入账：其它币种的方案不卖，免得按本币显示、按方案币种扣款。
         { ...offer('200').offer, code: 'gift_card_foreign', currency: BILLING_CURRENCY === 'usd' ? 'eur' : 'usd' },
       ],
     };
@@ -128,14 +124,11 @@ describe('giftCardOffersOf', () => {
   });
 });
 
-// 服务端金额可能带多位小数（如 100.000000000）：与两位小数的写法是同一个金额，不能因此禁用方案、
-// 漏掉范围或总额上限；去掉末尾 0 后仍超过两位小数的才不是合法面额。
 describe('gift card amounts written at a longer scale', () => {
   it('reads them as the same amount when limiting quantity, range and total', () => {
     expect(maxGiftCardQuantity({ ...policy, maxOrderAmount: '1000.000000000' }, '200.000000000')).toBe(5);
     expect(maxGiftCardQuantity({ ...policy, maxOrderAmount: '1000.000000000' }, '300.000000000')).toBe(3);
     expect(giftCardOrderTotal('100.500000000', 3)).toBe('301.50');
-    // 按分用 bigint 精确计算：12 位面额乘以张数也不丢一分（浮点会算成 …91.08）。
     expect(giftCardOrderTotal('999999999999.91', 99)).toBe('98999999999991.09');
     expect(maxGiftCardQuantity({ ...policy, maxOrderAmount: '999999999999.99' }, '333333333333.33')).toBe(3);
     const range = customGiftCardRange(
@@ -148,7 +141,6 @@ describe('gift card amounts written at a longer scale', () => {
     expect(parseCustomGiftCardAmount('250.50', range)).toEqual({ amount: '250.5' });
     expect(parseCustomGiftCardAmount('250.505', range)).toEqual({ issue: 'format' });
     expect(maxGiftCardQuantity({ ...policy, maxOrderAmount: '1000' }, '100.001')).toBe(0);
-    // 范围读不出来（比分还细）时不放行，不能跳过下限去下单。
     expect(parseCustomGiftCardAmount('1.00', { min: '1.005', max: '500' })).toEqual({ issue: 'range' });
   });
 });
@@ -190,8 +182,6 @@ describe('GiftCardPurchaseDialog', () => {
     expect(screen.getByText(/billing\.giftCardPurchase\.orderAmountCap/)).toBeTruthy();
   });
 
-  // 评审发现（PR #11412）：订单创建后二维码 / 跳转属于这张订单，付款弹窗的「面额 × 张数」要以订单为准，
-// 不能沿用下单前的意图（比如价格刚变了）；摊不成整分时不说面额。
 describe('giftCardCheckoutLine', () => {
   const intent = { unitAmount: '100', quantity: 2 };
   it('describes the created order, not the intent it came from', () => {
@@ -204,8 +194,6 @@ describe('giftCardCheckoutLine', () => {
   });
 });
 
-// 评审发现（PR #11412）：方案范围与单张面额范围不重叠时没有能填的面额，「自定义」不能看起来可选、
-  // 实际怎么填都不能付款。
   it('disables a buyer-entered offer whose range does not overlap the allowed face values', async () => {
     expect(customGiftCardRange({ minAmount: '20', maxAmount: '100' }, { minFaceValue: '200', maxFaceValue: '500' })).toBeNull();
     expect(customGiftCardRange({ minAmount: '20', maxAmount: '300' }, { minFaceValue: '200', maxFaceValue: '500' }))
@@ -225,7 +213,6 @@ describe('giftCardCheckoutLine', () => {
     fireEvent.click(button('billing.amount.custom'));
     const input = screen.getByRole('textbox', { name: 'billing.amount.custom' }) as HTMLInputElement;
     expect(document.activeElement).toBe(input);
-    // 还没填：不能付款，提示可填范围（后台范围与单张面额范围的交集）。
     expect(button('billing.giftCardPurchase.pay').hasAttribute('disabled')).toBe(true);
     expect(screen.getByText(/billing\.amount\.rangeHint/).textContent).toMatch(/100.*800/);
 
@@ -235,7 +222,6 @@ describe('giftCardCheckoutLine', () => {
     fireEvent.change(input, { target: { value: '120.555' } });
     expect(screen.getByText(/billing\.amount\.formatError/)).toBeTruthy();
 
-    // ¥450 一单最多 2 张（单笔总额 ¥1000）。
     fireEvent.change(input, { target: { value: '450.50' } });
     fireEvent.click(button('billing.giftCardPurchase.increase'));
     expect(button('billing.giftCardPurchase.increase').hasAttribute('disabled')).toBe(true);
@@ -255,8 +241,6 @@ describe('giftCardCheckoutLine', () => {
     );
   });
 
-  // 服务端没允许默认的 cindy 卡面：改用第一张允许的卡面下单；只允许本版本不认识的卡面时不能付款，
-  // 不退回全部本地卡面（否则提交的卡面会被服务端拒绝）。
   it.each([
     [['cat', 'bell'], 'cat'],
     [['snow'], null],
@@ -264,7 +248,6 @@ describe('giftCardCheckoutLine', () => {
     api.getGiftCardPurchasePolicy.mockResolvedValue({ ...policy, faces });
     const { onSubmit } = open();
     await screen.findByText(/billing\.giftCardPurchase\.quantityHint/);
-    // 署名默认值在读到规则后才填上：等它到位，付款按钮的状态只取决于卡面。
     const sender = screen.getByPlaceholderText('billing.giftCardPurchase.fields.senderPlaceholder') as HTMLInputElement;
     await waitFor(() => expect(sender.value).toBe('小鱼'));
     expect(screen.queryByRole('button', { name: /billing\.giftCardPurchase\.faces\.cindy/ })).toBeNull();
@@ -277,8 +260,6 @@ describe('giftCardCheckoutLine', () => {
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ faceCode: submitted }), '100');
   });
 
-  // 新服务端加了本版本没有的卡面：按服务端的顺序与名称列出，选中后用服务端底图预览并以它下单，
-  // 客户端不用发版。没有服务端卡面详情的卡面仍按内置卡面列出。
   it('offers a card face the server added after this build was released', async () => {
     const snow = {
       code: 'snow',
@@ -298,7 +279,6 @@ describe('giftCardCheckoutLine', () => {
       'billing.giftCardPurchase.faces.cindy:{"defaultValue":"cindy"}',
     ]);
     expect(button('Snow · Night').getAttribute('aria-pressed')).toBe('true');
-    // 预览大卡与缩略图都取服务端底图。
     expect(document.querySelectorAll(`img[src="${snow.imageUrl}"]`).length).toBeGreaterThanOrEqual(2);
 
     fireEvent.click(button('billing.giftCardPurchase.pay'));
@@ -312,7 +292,6 @@ describe('giftCardCheckoutLine', () => {
     expect(screen.getByText('billing.giftCardPurchase.refundNote')).toBeTruthy();
   });
 
-  // 依据:付款前须让买家看到并可打开《礼品卡购买与使用条款》;链接走系统浏览器,不在应用内跳转。
   it('links the gift card terms next to the pay button and opens them in the browser', async () => {
     const openExternal = vi.fn(async () => ({ success: true }));
     Object.assign(window, { electronAPI: { ...(window as { electronAPI?: object }).electronAPI, openExternal } });
@@ -332,7 +311,6 @@ describe('giftCardCheckoutLine', () => {
     expect(button('billing.giftCardPurchase.pay').hasAttribute('disabled')).toBe(true);
   });
 
-  // 没有昵称时界面上的名字会退成邮箱：不能把邮箱默认当署名发给别人。
   it('does not prefill an email address as the sender', async () => {
     api.getGiftCardPurchasePolicy.mockResolvedValue(policy);
     open('someone@example.com');
@@ -343,7 +321,6 @@ describe('giftCardCheckoutLine', () => {
     expect(button('billing.giftCardPurchase.pay').hasAttribute('disabled')).toBe(true);
   });
 
-  // 评审发现（PR #11412）：规则请求慢或失败后重试时署名框可以编辑，规则晚到不能把用户填的署名换回默认。
   it('keeps a sender the user typed while the limits were still loading', async () => {
     let resolvePolicy: (value: BillingGiftCardPurchasePolicy) => void = () => undefined;
     api.getGiftCardPurchasePolicy
@@ -359,8 +336,6 @@ describe('giftCardCheckoutLine', () => {
     expect(sender.value).toBe('阿杰');
   });
 
-  // 评审发现（PR #11412）：规则读到之前输入框按默认上限放行，读到的上限更小时已填内容不会被截断；
-  // 付款前要按读到的上限校验，超长时就地说明，不能提交给服务端才被拒。
   it('checks the sender and message against the limits once they load', async () => {
     let resolvePolicy: (value: BillingGiftCardPurchasePolicy) => void = () => undefined;
     api.getGiftCardPurchasePolicy.mockImplementationOnce(
@@ -387,7 +362,6 @@ describe('giftCardCheckoutLine', () => {
     expect(screen.queryByText(/billing\.giftCardPurchase\.fields\.tooLong/)).toBeNull();
   });
 
-  // 评审发现（PR #11412）：弹窗按本区域余额币种展示与换算，规则币种对不上时不能拿来付款。
   it('does not take payment when the limits are in another currency', async () => {
     api.getGiftCardPurchasePolicy.mockResolvedValue({ ...policy, currency: BILLING_CURRENCY === 'usd' ? 'eur' : 'usd' });
     open();

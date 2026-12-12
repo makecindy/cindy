@@ -27,7 +27,6 @@ type Sources = Pick<GhostManager, 'findInstalledInstance' | 'readInstanceForCont
   readApprovedInstallReceipt(id: string, revision: string): Pick<GhostInstallReceipt, 'id' | 'revision' | 'namespace' | 'packageSha256' | 'installOrigin'> | null;
 };
 
-/** Only the current owner's exact, verified Forge installation is eligible. */
 export function readForgeSimulationInstall(sources: Sources, instanceId: string): InstalledGhost | null {
   if (!isValidPluginStoragePart(instanceId)) return null;
   const ghost = sources.findInstalledInstance(instanceId);
@@ -60,6 +59,7 @@ const topics: Record<GhostDidEventName, GhostSubscribeTopic> = {
   'did-task-state-changed': 'task-state',
   'did-tool-execution': 'tool-execution',
   'did-native-recovery': 'native-recovery',
+  'did-composer-state-changed': 'composer-state',
 };
 
 function eventData(scenario: EventScenario): GhostDidEventData {
@@ -104,7 +104,6 @@ function authorityChanged() {
   return { ok: false, errorCode: 'SIMULATION_AUTHORITY_CHANGED', message: '账号、调用任务或目标安装已变化，请在当前账号中重新选择实例。' };
 }
 
-/** A fresh instance of the live dispatch logic backed only by an in-memory pipe. */
 export async function simulateForgePlugin(
   { instanceId, scenario }: Request,
   deps: { isCurrent(): boolean; readInstall(instanceId: string): InstalledGhost | null },
@@ -129,9 +128,6 @@ export async function simulateForgePlugin(
   let wouldDeliver = false;
   let failure = false;
   let timedOut = false;
-  // The replay never acts on its snapshot. Check the live installation at the
-  // simulated pipe and again before releasing the answer, rather than doing
-  // repeated filesystem projections inside the gateway's synchronous routing.
   const snapshot = () => ownerCurrent() ? pinned : null;
   const gateway = new GhostSubscriptionGateway({
     listGhosts: () => snapshot() ? [pinned] : [],
@@ -158,7 +154,6 @@ export async function simulateForgePlugin(
     const topic = topics[scenario.name];
     if (pinned.enabled && ghostTaskEventApproved(pinned, topic)) {
       gateway.publishIndexed([pinned], topic, scenario.name, eventData(scenario));
-      // A hypothetical cold or deferred delivery flushes on the simulated wake's microtask.
       await Promise.resolve();
     }
     return currentInstall() ? { ok: true, wouldDeliver, resultType: 'none' } : authorityChanged();

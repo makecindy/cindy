@@ -71,9 +71,6 @@ describe('incoming share copy expiry', () => {
     expect(fs.delete).toHaveBeenCalledTimes(4);
   });
 
-  // 入口/结果：真实 cleanupExpiredIncomingShares 扫描原生 Android 容器并回退 modificationTime；
-  // 依据：Android 无 appleSharedContainers 且 ext4/F2FS 下 creationTime 常为 null；缺口：原测试仅覆盖 iOS App Group + creationTime；
-  // 最小反例：仅存在 Android containerUri 且 creationTime=undefined、modificationTime=now-week 时须清理过期目录并保留新鲜目录。
   it('reclaims expired Android share directories using modificationTime when creationTime is unavailable', async () => {
     fs.containerUri = 'file:///data/user/0/com.xd.cindy/files/cindy-incoming-share';
     const expired = new fs.Directory(name, undefined, now - week);

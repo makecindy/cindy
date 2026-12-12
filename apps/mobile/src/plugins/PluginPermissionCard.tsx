@@ -64,7 +64,6 @@ const icons = {
   "live-screen": Smartphone,
 };
 
-/** Host owns the copy and permission meaning. Older Hosts retain a neutral icon. */
 export function PluginPermissionCard({
   permissions,
   showHeading = true,

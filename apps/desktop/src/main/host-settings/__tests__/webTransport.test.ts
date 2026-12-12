@@ -22,8 +22,6 @@ function fixture(options: { expires?: number; wrongRuntime?: boolean; failAck?: 
   return { transport, fetch, execute, now, changeContext(value: SettingsWebContext | null) { state = value; } };
 }
 describe('web settings Host transport', () => {
-  // A result the service asks to wait for is posted once, kept, and delivered again only when the
-  // wait is over; the command is not executed again and nothing else is polled meanwhile.
   it('holds a result the service asked to wait for and delivers only that result afterwards', async () => {
     vi.useFakeTimers();
     try {
@@ -46,8 +44,6 @@ describe('web settings Host transport', () => {
       f.transport.stop();
     } finally { vi.useRealTimers(); }
   });
-  // A result kept for redelivery survives a network failure on the way: it is delivered again after
-  // the backoff, the same result, with the command run once and no new command taken meanwhile.
   it('keeps a held result through a network failure and delivers it again afterwards', async () => {
     vi.useFakeTimers();
     try {
@@ -74,7 +70,6 @@ describe('web settings Host transport', () => {
       f.transport.stop();
     } finally { vi.useRealTimers(); }
   });
-  // The service's Retry-After sets the earliest next poll, for a minute or a quarter hour alike.
   it.each([60, 900])('waits out a %s s Retry-After before polling again', async seconds => {
     vi.useFakeTimers();
     try {

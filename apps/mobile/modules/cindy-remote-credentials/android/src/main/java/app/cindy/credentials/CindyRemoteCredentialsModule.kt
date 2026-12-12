@@ -21,11 +21,8 @@ class CindyRemoteCredentialsModule : Module() {
   }
   override fun definition() = ModuleDefinition {
     Name("CindyRemoteCredentials")
-    // Same capability flag as iOS: identities are local descriptors, so JS needs no access token.
-    // Older Android shells lack it and the unlock methods, which keeps automatic unlock hidden there.
     Constant("localUnlockIdentity") { true }
     Events("invalidated")
-    // Names, argument order and result shapes match the iOS module exactly.
     AsyncFunction("savedUnlockSettings") Coroutine { realm: String, member: String, authDevice: String, target: String ->
       guarded { client.savedSettings(realm, member, authDevice, target) }
     }

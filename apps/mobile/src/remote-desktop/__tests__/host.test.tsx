@@ -144,7 +144,6 @@ describe.each([false, true])(
       fixture.state = stack(home, windowView);
       render();
       expect(fixture.props.handoff).toBe("req1");
-      // The whole-desktop viewer of the same computer is replaced, not reused.
       expect(fixture.stopped).toHaveBeenCalledOnce();
       expect(fixture.mounted).toHaveBeenCalledTimes(2);
       act(() => fixture.props.onBack());
@@ -202,7 +201,6 @@ describe.each([false, true])(
       fixture.state = stack(home, task);
       render();
       expect(fixture.props.focused).toBe(false);
-      // A late completion from the old desktop must not pop this task.
       act(() => delayedBack());
       expect(fixture.state.routes).toEqual([home, task]);
       fixture.state = stack(...fixture.state.routes.slice(0, -1));

@@ -29,10 +29,6 @@ vi.mock('react-native', () => ({
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// P1-6. Mount the real provider and the style hooks that drive recycled message
-// rows. Store-only tests cannot catch an early splash release or an old palette
-// returned by a cached sheet. Minimal input: one pending load, followed by a
-// size choice and a status toggle without changing the system theme. Unit, in-memory.
 const make = (colors: ThemeColors) => ({
   body: textStyles.bodyLarge,
   code: textStyles.bodySmall,

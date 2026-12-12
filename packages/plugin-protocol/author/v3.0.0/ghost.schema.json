@@ -531,7 +531,7 @@
     },
     "slots": false,
     "card": {
-      "description": "card 能力；v3 空对象表示仅渲染、无外链。\nexternalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主确认框后打开浏览器。",
+      "description": "card 能力；v3 空对象表示仅渲染、无外链。\nexternalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostCardNeeds"
@@ -805,7 +805,7 @@
       "type": "object",
       "properties": {
         "hostTools": {
-          "description": "Independently approved groups of the same Host tools exposed to Agents.",
+          "description": "Whole-package install/update approved groups of the same Host tools exposed to Agents.",
           "type": "array",
           "items": {
             "type": "string"
@@ -896,7 +896,7 @@
           ]
         },
         "companions": {
-          "description": "只读查看伙伴(含主人其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。",
+          "description": "只读查看伙伴(含用户其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。",
           "anyOf": [
             {
               "const": false
@@ -1342,6 +1342,24 @@
           "additionalProperties": {
             "$ref": "#/definitions/GhostHarnessText"
           }
+        },
+        "hostModelRouting": {
+          "description": "Optional static declaration that this harness pairs with Cindy's own model providers via\nhost model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GhostHarnessHostModelRouting"
+            }
+          ]
+        },
+        "standaloneProvider": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
         }
       },
       "additionalProperties": {}
@@ -1354,6 +1372,38 @@
         },
         "description": {
           "type": "string"
+        }
+      }
+    },
+    "GhostHarnessHostModelRouting": {
+      "type": "object",
+      "required": [
+        "protocols"
+      ],
+      "properties": {
+        "protocols": {
+          "description": "Wire protocols the harness accepts on CINDY_HOST_MODEL_PROXY_URL.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "openai-responses"
+              },
+              {
+                "const": "openai-chat"
+              },
+              {
+                "const": "anthropic-messages"
+              }
+            ]
+          }
+        },
+        "providers": {
+          "description": "Optional provider family allowlist (e.g. `['xai']`). Absent = any Cindy provider whose model\nspeaks one of `protocols`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -2436,6 +2486,17 @@
         },
         "icon": {
           "type": "string"
+        },
+        "showPluginName": {
+          "description": "Append the plugin name to a sidebar.section title unless explicitly false.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
         },
         "fontSize": {
           "description": "Status bar button label in host typography steps. Unknown values use the default.",

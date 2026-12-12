@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 远程 Agent 从模型选择器左侧栏选择(2026-10-06 用户裁决:不再走设备菜单)。
- *
- * 锁三件事:远程供应商格与本机格互不串(同名供应商在本机与两台电脑上是三格);远程格用
- * 带信号波纹的 Logo、按「供应商 · 电脑」命名、每台电脑一段;列表筛选把远程格当作按供应商筛。
- */
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +14,6 @@ vi.mock('@/hooks/useRemoteDeviceUsage', () => ({
 vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
   useRemoteClaudeSubscriptionUsage: vi.fn(),
 }));
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', () => ({
@@ -129,7 +122,6 @@ describe('remote provider rail items', () => {
         items={items}
         active={{ kind: 'remote-provider', deviceId: 'office', providerId: 'openai' }}
         onSelect={onSelect}
-        // 正在浏览 office 的目录:本机格不能拿这份当自己的名字 / 图标。
         providers={[provider('anthropic', 'Office catalog')]}
         providerLabel={(id) => `current ${id}`}
         remoteSources={{
@@ -147,7 +139,6 @@ describe('remote provider rail items', () => {
     expect(remote.querySelector('[data-remote-source-mark]')).not.toBeNull();
     expect(remote.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: 'anthropic · Studio PC' })).toBeTruthy();
-    // 分隔线:全部之前一条 + 每台电脑的段首各一条。
     expect(container.querySelectorAll('div[aria-hidden].border-t').length).toBe(3);
 
     fireEvent.click(screen.getByRole('button', { name: 'anthropic · Studio PC' }));
@@ -159,8 +150,6 @@ describe('remote provider rail items', () => {
   });
 });
 
-// 辅助模型的选择器把自己排的路由合在 `sroute:mine` 一格：它本身画成路由图形，只有合并整个供应商的路由格才叠路由角标
-// (2026-11-26 用户反馈「智能路由」那格右上角又出现一次角标)。
 describe('route cells in the rail', () => {
   it('marks only the merged-provider route with the route badge, not the own-routes cell', () => {
     render(
@@ -177,8 +166,6 @@ describe('route cells in the rail', () => {
     expect(own.querySelectorAll('svg')).toHaveLength(1);
     const route = screen.getByRole('button', { name: 'sroute:openai' }).querySelector('[data-route-source-mark]');
     expect(route).not.toBeNull();
-    // The shared badge permits 8px in Worker pills (DESIGN §15.14);
-    // the rail is a 16px production entry and must keep its 10px mark.
     expect(route?.querySelector('svg:last-child')?.getAttribute('width')).toBe('10');
     expect(screen.getByRole('button', { name: 'openai' }).querySelector('[data-route-source-mark]')).toBeNull();
   });

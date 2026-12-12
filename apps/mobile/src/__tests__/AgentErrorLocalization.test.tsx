@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
-import { canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,8 +61,6 @@ const clickText = (text: string) => {
   expect(button).toBeTruthy(); button!.click();
 };
 
-// #10161, unit: an older history row with a bare deadline does not establish
-// whether the message was sent. Keep its generic summary on a cold task.
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
   await i18n.changeLanguage('zh-CN');
   const message = 'Snapshot operation deadline exceeded';
@@ -71,8 +69,57 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   expect(historical.rawError).toBe(message);
 });
 
-// #10854, unit: live and persisted mobile errors share the known-reason copy;
-// the host cause stays available to diagnosis instead of becoming a false claim.
+it.each(['openai', 'xd'])('shows confirmed request budget guidance in history and the live queue for %s', async providerId => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'This request exceeds the available budget.';
+  const reason = 'request_budget_exceeded';
+  const summary = '本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。';
+  const [historical, ordinary] = normalizeRemoteMessages([
+    { ...row(message), content: JSON.stringify({ message, reason, providerId }) },
+    { ...row('HTTP 429 Too Many Requests'), id: 'ordinary', clientId: 'ordinary' },
+  ]);
+  expect(historical.body).toBe(summary);
+  expect(ordinary.body).not.toBe(summary);
+
+  await act(async () => root.render(<InlineQueueSection providerId={providerId}
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
+  const explain = host.querySelector<HTMLButtonElement>('[data-testid="agentError.explain"]');
+  if (providerId === 'openai') {
+    expect(explain).toBeTruthy();
+    await act(async () => explain!.click());
+    const details = host.querySelector('[data-testid="notice-explain-details"]');
+    expect(details?.textContent).toContain(i18n.t('message.errorExplain.providerQuotaExceeded.title'));
+    expect(details?.textContent).toContain(summary);
+  } else {
+    expect(explain).toBeNull();
+  }
+});
+
+it.each([
+  { surface: 'live', startup: false }, { surface: 'tail', startup: false },
+  { surface: 'live', startup: true }, { surface: 'tail', startup: true },
+] as const)('shows confirmed update cause in the mobile $surface summary (startup=$startup)', async ({ surface, startup }) => {
+  await i18n.changeLanguage('zh-CN');
+  const message = (startup ? 'LAZY_CREATE_FAILED: ' : '') + ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  const reason = startup ? undefined : 'acp-agent-exited';
+  const errorRow = { ...row(message), content: JSON.stringify({ message, reason }) };
+  const state = resolveSessionTailBanner({ messages: [errorRow], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set() });
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection projection={{ error: message, errorReason: reason } as InputProjection}
+        onRetryError={vi.fn()} onContinueAfterError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
+    : <SessionTailBanner state={state!} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+  const copy = '引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。';
+  expect(host.textContent).toContain(copy);
+  expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
+  expect(host.textContent).not.toContain(message);
+  expect(normalizeRemoteMessages([errorRow])[0]!.body).toBe(copy);
+});
+
 it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preserves diagnosis', async surface => {
   await i18n.changeLanguage('en');
   const message = '检测到空响应，自动续跑已暂停。自动续跑请求未派发。\nsilentStopFailureCause=dispatch-not-accepted';
@@ -91,8 +138,6 @@ it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preser
   expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: message, reason }));
 });
 
-// Unit · a reconnect deadline can precede any assistant output. Live and restored
-// errors must offer continuation, and an accepted automatic attempt owns the tail.
 it('offers continuation for a reconnect stall until automatic recovery takes over', async () => {
   await i18n.changeLanguage('en');
   const reason = 'codex_reconnect_stalled';
@@ -119,7 +164,6 @@ it('offers continuation for a reconnect stall until automatic recovery takes ove
   })).toBeNull();
 });
 
-// 诊断入口只在展开详情后出现；预填给新任务的提示带出错任务链接，且与详情同样脱敏。
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
   await i18n.changeLanguage('en');
   const onDiagnose = vi.fn();
@@ -136,6 +180,20 @@ it('offers diagnosis after expanding details with a redacted prompt for the fail
   expect(prompt).toContain('reason: unexpected');
   expect(prompt).not.toContain('private-test-value');
   expect(prompt).not.toContain('private-reason-value');
+});
+
+it('shows buddy model setup in the live send error and waits for an explicit retry', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const retry = vi.fn();
+  const error = '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型';
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()}
+  />));
+  expect(host.textContent).toContain(i18n.t('session.tail.companionModelRequired'));
+  expect(retry).not.toHaveBeenCalled();
+  await act(async () => clickText(i18n.t('message.queue.retrySend')));
+  expect(retry).toHaveBeenCalledOnce();
 });
 
 describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
@@ -197,9 +255,6 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  // An account usage limit showed only "reply failed" on the phone, so the cause was hidden
-  // behind the details toggle. Entries: history projection and the live queue section.
-  // Minimal inputs: explicit limit text; an armed wait whose upstream text is not recognizable.
   it('names an account usage limit instead of a generic reply failure', async () => {
     await i18n.changeLanguage(locale);
     const summary = i18n.t('session.tail.usageLimitReached');
@@ -214,8 +269,6 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(host.querySelector('[data-testid="queue.inline.usageLimitWait"]')).toBeTruthy();
   });
 
-  // Plugin-engine account errors (`acp-usage-limit` / `acp-overloaded` / `acp-auth-required` and quota-reached copy)
-  // must localize across history and live surfaces instead of collapsing into replyFailed.
   it('localizes plugin-engine quota, overload and auth errors in history and live surfaces', async () => {
     await i18n.changeLanguage(locale);
     const quotaRaw =
@@ -234,9 +287,7 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));
     expect(overloaded.body).toBe(i18n.t('interaction.contextSheet.goalStatus.capacityLimited'));
     expect(authRequired.body).toBe(i18n.t('chat.subscriptionAccountError.loginRequired'));
-    // Antigravity's Google account check needs verification guidance, not "sign in again".
     expect(verification.body).toBe(i18n.t('chat.subscriptionAccountError.verificationRequired'));
-    // Google #3501 (no product license) explains the license instead of a bare "sign in again".
     expect(license.body).toBe(i18n.t('chat.subscriptionAccountError.licenseRequired'));
     await act(async () => root.render(<InlineQueueSection
       projection={{ error: quotaRaw, errorReason: 'acp-usage-limit', errorRetryText: 'original' } as InputProjection}
@@ -261,8 +312,6 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
 
 
 describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
-  // #7356 follow-up, component: the runtime cause must reach live, tail and
-  // history summaries in the active locale, without exposing reviewer text.
   it.each([
     ['User instructions changed; retry against the latest authorization.', 'INSTRUCTIONS_CHANGED'],
     ['Plugin or task Auto authorization is no longer active.', 'AUTHORIZATION_INACTIVE'],
@@ -295,8 +344,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     }
     expect(retry).not.toHaveBeenCalled();
   });
-  // #10187, unit: existing code-only cases missed the guest resume refusal.
-  // Exercise the real history, tail and live queue surfaces; no queue mutation.
   it('explains guest resume rejection without offering the same failed send', async () => {
     await i18n.changeLanguage(locale);
     const error = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
@@ -327,8 +374,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(retry).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
   });
-  // New member-budget refusal can be wrapped by the proxy; old cases only cover top-level codes.
-  // Minimal input is a 403 wrapper. Verify the production history projection in every locale; unit.
   it('keeps a wrapped member budget pause understandable in history and action errors', async () => {
     await i18n.changeLanguage(locale);
     const message = '403 proxy: [REMOTE_AGENT_MEMBER_BUDGET_PAUSED] technical fallback';
@@ -360,8 +405,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalized.body).toBe(i18n.t(key));
   });
 
-  // The fork action showed the raw "[IPC_ERROR] [REMOTE_AGENT_FORK_FAILED] …" string; it must use
-  // the localized remote copy, while unknown codes keep the caller's own fallback.
   it('localizes a remote fork failure in one-shot action errors', async () => {
     await i18n.changeLanguage(locale);
     expect(remoteActionErrorI18nKey('[IPC_ERROR] [REMOTE_AGENT_FORK_FAILED] the conversation could not be forked'))
@@ -386,8 +429,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(unclassifiedAgentErrorI18nKey('[CUSTOM_ERROR] private diagnostic')).toBe('session.tail.replyFailed');
   });
 
-  // #14699, unit: a missing expanded route has no display name. Keep a route
-  // explanation in live and restored errors instead of a provider/model error.
   it('explains a blocked selected route even when its name is unavailable', async () => {
     await i18n.changeLanguage(locale);
     const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":[]}';
@@ -397,7 +438,7 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
   });
 
-  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
+  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
     'preserves %s guidance across history, live and tail, including language changes', async code => {
       await i18n.changeLanguage(locale);
       const message = `Error invoking remote method 'maker:send': Error: [${code}] upstream diagnostic; api_key=private-test-value`;
@@ -496,9 +537,6 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
     expect(host.textContent).not.toContain(i18n.t(genericKey));
   });
 
-  // #10301, unit in every locale: 电脑端 Codex 已登录,但 Windows 普通权限下建不出指向
-  // 那份凭证的共享链接,宿主把稳定 reason 包在 LAZY_CREATE_FAILED 里送到手机端。文案要说清
-  // 卡点与能执行的动作 —— 未分类摘要只会叫人重新登录,而重登解决不了链接权限。
   it('explains an unreachable shared Codex login instead of an unclassified failure', async () => {
     await i18n.changeLanguage(locale);
     const error =
@@ -517,8 +555,6 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
       onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
     expect(host.textContent).toContain(localized);
     expect(host.textContent).not.toContain(reason);
-    // 电脑上把链接权限修好就能重试：这条不是「登录失效」，历史错误提示条必须留着「重试」
-    // 按钮，用户修好权限后才有地方再试一次（#10301 review P2）。
     const state = resolveSessionTailBanner({
       messages: [row(error)], session: null, projection: { error: null, credentialSwitchWait: null },
       isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
@@ -533,8 +569,18 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
   });
 });
 
-// Unit: model switching on mobile can leave a failed send at the queue head.
-// Exercise the visible banner, including its retry time and optional sign-in hint.
+it('shows plugin cooldown and viewer-local retry time in the mobile queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const until = Date.now() + 120_000;
+  const error = `LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=${until}\nCause: Error: No subscription account is available`;
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('订阅账号正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('PLUGIN_ENGINE_POOL_UNAVAILABLE');
+});
+
 it('explains a mixed subscription pool failure in the mobile queue', async () => {
   await i18n.changeLanguage('zh-CN');
   const until = Date.now() + 3_600_000;
@@ -544,11 +590,10 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain('当前模型的订阅额度已达上限');
   expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
-  expect(host.textContent).toContain('另有订阅账号已登出');
+  expect(host.textContent).toContain('另有订阅账号已退出登录');
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
 });
 
-// Unit regression: both live and historical mobile errors share this presenter.
 it('localizes bound-account exhaustion and old ambiguous startup errors', async () => {
   await i18n.changeLanguage('zh-CN');
   const error = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic\nresetAtMs=1900000000000';
@@ -568,8 +613,6 @@ it('localizes bound-account exhaustion and old ambiguous startup errors', async 
     .toBe(i18n.t('chat.subscriptionAccountError.legacy'));
 });
 
-// #10187, unit: a wrapped guest resume failure has recovery guidance on both
-// surfaces, rather than repeating the same failed queue item or suggesting updates.
 it.each(['live', 'tail'] as const)('explains rejected shared history on mobile %s without unchanged retry', async surface => {
   await i18n.changeLanguage('zh-CN');
   const error = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
@@ -589,7 +632,6 @@ it.each(['live', 'tail'] as const)('explains rejected shared history on mobile %
   expect(retry).not.toHaveBeenCalled();
 });
 
-// #8706 unit: mobile live and persisted history must both choose the quota translation.
 it.each(['live', 'tail'] as const)('renders quota guidance in the mobile %s surface', async surface => {
   await i18n.changeLanguage('zh-CN');
   const message = '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_PROVIDER_BODY';
@@ -649,7 +691,6 @@ it.each([
   }
 });
 
-// #14915 unit: remote message history and live input projection receive the original Pi error.
 it('shows certificate guidance on mobile for remote history and live errors', async () => {
   await i18n.changeLanguage('zh-CN');
   const error = 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)';
@@ -657,4 +698,107 @@ it('shows certificate guidance on mobile for remote history and live errors', as
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain(i18n.t('session.tail.certificateError'));
   expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.certificateError'));
+});
+
+it('shows an unsent Pi restore timeout only for the recovered queue head', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const timeout = 'LAZY_CREATE_FAILED: pi rpc timeout after 60000ms: switch_session';
+  const pendingQueue = [{ clientId: 'first' }, { clientId: 'second' }];
+  const recovery = { kind: 'queue-head', clientId: 'first' };
+  const render = async (error: string, owner: unknown, queue = pendingQueue) => {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error, recovery: owner, pendingQueue: queue, errorRetryText: 'original' } as InputProjection}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  };
+  await render(timeout, recovery);
+  expect(host.textContent).toContain('Pi 恢复任务超时。消息未发送，仍在队列。');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain(timeout);
+  for (const owner of [undefined, { kind: 'active-turn', item: pendingQueue[0] }, { ...recovery, clientId: 'second' }]) {
+    await render(timeout, owner);
+    expect(host.textContent).toContain('回复未完成');
+  }
+  await render(timeout, recovery, []);
+  expect(host.textContent).toContain('回复未完成');
+  await render(timeout.replace('switch_session', 'get_state'), recovery);
+  expect(host.textContent).toContain('回复未完成');
+});
+
+it.each(['live', 'tail'] as const)('offers switch-model-and-retry on mobile %s safety refusal and unlocks plain Retry after switching model', async surface => {
+  await i18n.changeLanguage('zh-CN');
+  const error = 'This content was flagged for possible cybersecurity risk.';
+  const retry = vi.fn();
+  const switchModelAndRetry = vi.fn();
+  const modelGroupSwitch = vi.fn();
+  const state = resolveSessionTailBanner({
+    messages: [{ ...row(error), content: { message: error, reason: 'provider-safety-refusal' } }],
+    session: null,
+    projection: { error: null, credentialSwitchWait: null },
+    isSessionStreaming: false,
+    continuationInFlight: false,
+    sessionMetadataSyncedForConnection: true,
+    interruptAcked: false,
+    hiddenErrorClientIds: new Set(),
+  });
+  expect(state?.kind === 'error-tail' && state.retryable).toBe(false);
+
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection
+        projection={{ error, errorReason: 'provider-safety-refusal', errorRetryText: 'blocked-prompt' } as InputProjection}
+        onRetryError={retry}
+        onClearError={vi.fn()}
+        onResume={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelGroupSwitchOffer={{ label: '换到 Claude Opus 4.6 继续', onPress: modelGroupSwitch }}
+      />
+    : <SessionTailBanner
+        state={state!}
+        onContinue={retry}
+        onDismiss={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelGroupSwitchOffer={{ label: '换到 Claude Opus 4.6 继续', onPress: modelGroupSwitch }}
+      />));
+
+  expect(host.textContent).toContain(i18n.t('session.tail.providerSafetyRefusal'));
+  expect(host.querySelector(surface === 'live' ? '[data-testid="queue.inline.retryButton"]' : '[data-testid="session.tailBanner.continue"]')).toBeNull();
+  const switchBtn = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.switchModelAndRetryButton"]'
+    : '[data-testid="session.tailBanner.switchModelAndRetry"]');
+  expect(switchBtn).not.toBeNull();
+  await act(async () => { (switchBtn as HTMLButtonElement).click(); });
+  expect(switchModelAndRetry).toHaveBeenCalledOnce();
+
+  const groupBtn = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.modelGroupSwitchButton"]'
+    : '[data-testid="session.tailBanner.modelGroupSwitch"]');
+  expect(groupBtn).not.toBeNull();
+  await act(async () => { (groupBtn as HTMLButtonElement).click(); });
+  expect(modelGroupSwitch).toHaveBeenCalledOnce();
+
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection
+        projection={{ error, errorReason: 'provider-safety-refusal', errorRetryText: 'blocked-prompt' } as InputProjection}
+        onRetryError={retry}
+        onClearError={vi.fn()}
+        onResume={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelSwitchedSinceRefusal
+      />
+    : <SessionTailBanner
+        state={state!}
+        onContinue={retry}
+        onDismiss={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelSwitchedSinceRefusal
+      />));
+
+  expect(host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.switchModelAndRetryButton"]'
+    : '[data-testid="session.tailBanner.switchModelAndRetry"]')).toBeNull();
+  const unlockedRetry = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.retryButton"]'
+    : '[data-testid="session.tailBanner.continue"]');
+  expect(unlockedRetry).not.toBeNull();
+  await act(async () => { (unlockedRetry as HTMLButtonElement).click(); });
+  expect(retry).toHaveBeenCalledOnce();
 });

@@ -1,14 +1,3 @@
-/**
- * file-service.ts — daemon 生产入口(esbuild 打包为 dist/file-service.mjs)。
- *
- * 运行形态:desktop 经 SSH exec 启动
- *   `<bundled-node> file-service.mjs [--rg <path>]`
- * stdio 即 RPC 通道;stdin EOF(channel 关闭)即自然退出,无常驻状态。
- *
- * `--version`:一行 JSON(bundleVersion + schemaVersion),安装器 probe 用,
- * 与 cc-mgr.mjs --version 的约定一致。
- */
-
 import {
   FILE_SERVICE_BUNDLE_VERSION,
   FILE_SERVICE_SCHEMA_VERSION,

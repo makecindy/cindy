@@ -150,13 +150,6 @@ describe("list_session_queue", () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：list_session_queue 支持 local:: 归一与 deviceId::sessionId 跨电脑查询，
-  //   透传 callerSessionId、拒绝畸形前缀并原样保留 REMOTE_UNSUPPORTED / REMOTE_DEVICE_OFFLINE（不再吞成 INTERNAL）。
-  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑输入队列查询与旧端报错边界）。
-  // - 现有覆盖缺口：此前 list_session_queue 仅覆盖本机且把非 NOT_FOUND/HOST_NOT_READY 错误全吞为 INTERNAL。
-  // - 最小失败输入：studio::r-1 返回 REMOTE_UNSUPPORTED、local::s-1 归一、a::b::c 拒参。
-  // - tier：unit（内存 mock，无网络与数据库）。
   it("supports cross-computer session ids and preserves remote error codes", async () => {
     const listSessionQueue = vi
       .fn<SessionQueueDeps["listSessionQueue"]>()
@@ -191,5 +184,82 @@ describe("list_session_queue", () => {
     expect(
       parse(await registry.call("list_session_queue", { session_id: "a::b::c" })),
     ).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
+  });
+
+  it("includes live target runtime snapshot when getSessionRuntime is available and degrades gracefully on failure", async () => {
+    const getSessionRuntime = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        runtime: {
+          sessionId: "s-live",
+          phase: "running",
+          startedAtMs: 1000,
+          lastActivityAtMs: 2000,
+          currentActionSummary: "  正在运行工具  ",
+          attention: false,
+          workflow: null,
+          turnGeneration: 2,
+          gracefulStopState: "waiting-for-safe-point",
+          source: "live",
+          queueBlock: { code: "NOT_FOUND", queuedMessageId: "q-1", nextAction: "list_session_queue" },
+        },
+      })
+      .mockRejectedValueOnce(new Error("runtime offline"));
+    const registry = new XdtHelperToolRegistry();
+    registerListSessionQueueTool(
+      registry,
+      {
+        listSessionQueue: vi.fn(async () => ({
+          ok: true as const,
+          messages: [
+            {
+              queuedMessageId: "q-1",
+              position: 0,
+              source: "session" as const,
+              sourceLabel: "Lead",
+              enqueuedAtMs: null,
+              content: "follow up",
+              consuming: false,
+            },
+          ],
+        })),
+        listSessionQueuedCounts: vi.fn(),
+        getSessionRuntime,
+      },
+      () => ({ sessionId: "caller-1", agentKind: "codex", workingDir: "/repo" }),
+    );
+
+    const live = parse(
+      await registry.call("list_session_queue", { session_id: "studio::s-live" }),
+    );
+    expect(live).toMatchObject({
+      ok: true,
+      session_id: "studio::s-live",
+      phase: "running",
+      active: true,
+      current_action_summary: "正在运行工具",
+      graceful_stop_state: "waiting-for-safe-point",
+      queue_block: { code: "NOT_FOUND", queuedMessageId: "q-1", nextAction: "list_session_queue" },
+      queued_count: 1,
+    });
+    expect(getSessionRuntime).toHaveBeenNthCalledWith(1, {
+      callerSessionId: "caller-1",
+      targetSessionId: "studio::s-live",
+    });
+
+    const degraded = parse(
+      await registry.call("list_session_queue", { session_id: "s-local" }),
+    );
+    expect(degraded).toMatchObject({
+      ok: true,
+      session_id: "s-local",
+      queued_count: 1,
+    });
+    expect(degraded).not.toHaveProperty("phase");
+    expect(degraded).not.toHaveProperty("active");
+    expect(getSessionRuntime).toHaveBeenNthCalledWith(2, {
+      targetSessionId: "s-local",
+    });
   });
 });

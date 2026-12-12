@@ -8,8 +8,6 @@ export interface SessionToolCatalogCallbacks {
     Promise<ControlResult<{ engine: string; result: unknown }, string>>;
 }
 
-// Native web transports only. A process server belongs in the plugin's own
-// approved Node worker, never in the harness's credential-bearing environment.
 const webServer = z.object({ url: z.url({ protocol: /^https?$/ }), headers: z.record(z.string(), z.string()).optional(),
   type: z.enum(['http', 'sse']).optional() }).passthrough().refine(config =>
   !['command', 'args', 'env', 'cwd', 'instance'].some(key => key in config), 'Only HTTP/SSE MCP configurations are supported.');

@@ -1,23 +1,10 @@
-/**
- * 一键把自建中转部署到用户自己的 Linux 服务器(docs/self-hosted-relay-plan.md §15 方式 C)。
- *
- * 走「设置 → 远程」里已配置的 SSH 主机,需要 root 或免密 sudo(没有就停下来提示,不索要密码)。
- * 服务器上:
- *   /opt/cindy-relay/node        Node 运行环境(版本与 SHA-256 写死,官方源失败退回国内镜像)
- *   /opt/cindy-relay/relay.mjs   与 Cindy 内运行的同一个中转内核(单文件)
- *   /var/lib/cindy-relay         中转数据(设备档案、证书),属 cindy-relay 系统用户,0700
- *   cindy-relay.service          systemd 服务,只放行绑定 80/443 的权限
- * 自动复用正在使用 80/443 的 Nginx；已有可信证书时沿用，否则由中转申请并续期后同步给 Nginx。
- *
- * 主人身份(中转 ID、主人凭证、主人密钥)只在这台电脑生成与保存;交给服务器的只有凭证哈希、
- * 主人公钥与主人证书。命令里不出现任何秘密,也不把服务器输出写进日志。
- */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
 import { RELAY_VERSION } from '@cindy/device-link-relay';
+import { configureTurn, ETURNAL_SHA256, stageTurnRuntime, stopTurn } from './selfHostedRelayTurnDeploy.js';
 import type { Bootstrap } from '@cindy/agent-net-relay';
 import { createLogger } from '../logger.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
@@ -45,7 +32,6 @@ export class RelayDeployError extends Error {
   }
 }
 
-/** 首次部署时在服务器上初始化中转用的参数(都不是秘密)。 */
 export interface RelayInitArgs {
   name: string;
   relayId: string;
@@ -61,28 +47,20 @@ export interface DeployParams {
   sshHostId: string;
   address: string;
   baseUrl: string;
-  /** 服务器上已有不属于这台电脑的中转时,是否清掉重来。 */
   replaceExisting: boolean;
-  /** 服务器上没有中转数据时用它初始化;已有本机主人的数据时保留原数据(升级)。 */
   init: RelayInitArgs;
-  /** 国内网络:先试镜像再试官方源。 */
   preferMirror: boolean;
   onStep(step: RelayDeployStep): void;
   onProgress?(message: RelayDeployProgressMessage): void;
-  /** 每次继续 SSH 操作前核对发起账号,避免连接等待期间换账号后取到另一份主机配置。 */
   assertCurrent?(): void;
-  /** 检查通过、第一次改动服务器之前调用:调用方此时才保存部署记录与主人身份。 */
   onServerChange?(): void;
-  /** Obtained only after the existing owner vault has been committed; contains public material only. */
   agentNetBootstrap?(): Bootstrap;
-  /** Public account issuer; no access token or account signing key is deployed. */
   agentNetAuthIssuer?: string;
   agentNetAuthRegion?: 'cn' | 'global';
   agentNetAuthPeer?: { issuer: string; region: 'cn' | 'global' };
   verifyAgentNet?(baseUrl: string): Promise<void>;
 }
 
-/** 只读检查的结论;检查不通过时抛出 RelayDeployError。 */
 export interface RelayServerCheck {
   system: string;
   plan: 'direct' | 'nginx';
@@ -93,7 +71,6 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** 中转程序单文件:开发时取包的构建产物,安装包里取 extraResource。 */
 export function resolveRelayBundlePath(): string | null {
   const appPath = app.getAppPath();
   const candidates = [
@@ -106,13 +83,11 @@ export function resolveRelayBundlePath(): string | null {
       const stat = fs.statSync(candidate);
       if (stat.isFile() && stat.size > 0) return candidate;
     } catch {
-      // try next
     }
   }
   return null;
 }
 
-/** 这个版本 Cindy 自带的中转版本;没带中转程序时为 null。 */
 export function bundledRelayVersion(): string | null {
   return resolveRelayBundlePath() ? RELAY_VERSION : null;
 }
@@ -148,7 +123,6 @@ class Remote {
     private readonly assertCurrent: () => void,
   ) {}
 
-  /** 以 root 运行一段脚本;参数逐个转义,脚本经 `bash -c` 传入,stdin 留给上传。 */
   async root(script: string, args: string[], options: { timeoutMs?: number; label: string; input?: Buffer; onProgress?: (message: RelayDeployProgressMessage) => void }) {
     this.assertCurrent();
     if (!this.privilege) throw new Error('privilege not determined');
@@ -162,7 +136,6 @@ class Remote {
     });
   }
 
-  /** 下载时边读边回报受控标记；原始输出只保留有界尾部用于现有错误判定。 */
   private async runtimeWithProgress(command: string, timeoutMs: number, onProgress: (message: RelayDeployProgressMessage) => void) {
     const stream = await this.host.execStream(command, { timeoutMs: Math.min(timeoutMs, 60_000) });
     try { this.assertCurrent(); } catch (error) { stream.kill(); throw error; }
@@ -183,7 +156,6 @@ class Remote {
       const timer = setTimeout(() => fail(new Error('runtime download timed out')), timeoutMs);
       off.push(stream.onStdout(chunk => {
         stdout = (stdout + chunk).slice(-65_536);
-        // 逐字符收行，防止远端无换行输出让解析缓冲无限增长。仅识别本脚本生成的事件。
         for (const char of chunk) {
           if (char === '\n') {
             const match = /^PROGRESS (runtime-cached|runtime-download|runtime-fallback|runtime-checksum|runtime-extract)\r?$/.exec(line);
@@ -246,6 +218,7 @@ const INSPECT_SCRIPT = `
 NODE=${INSTALL_DIR}/node/bin/node
 STATE=${DATA_DIR}/relay-state.json
 if [ -f /etc/cindy-relay/nginx/state.json ]; then echo "NGINX_MANAGED yes"; fi
+if [ -f /etc/systemd/system/cindy-relay-turn.service ]; then echo "TURN_MANAGED yes"; fi
 if [ -x "$NODE" ]; then echo "NODE $("$NODE" --version 2>/dev/null)"; fi
 if [ -f "$STATE" ]; then
   if [ -x "$NODE" ]; then
@@ -336,6 +309,7 @@ echo "SHA $(sha256sum ${INSTALL_DIR}/relay.new.mjs | cut -d' ' -f1)"
 const CONFIGURE_SCRIPT = `
 set -e
 ADDRESS="$1"; LISTEN="$2"; ACME_LISTEN="$2"; PUBLIC_URL="$3"; REPLACE="$4"; ACME_DIRECTORY="$5"; MODE="$6"; PORT="$7"; CHALLENGE_PORT="$8"; AGENT_NET="$9"; shift 9
+TURN_STAGED="$1"; shift
 if [ "$AGENT_NET" = 1 ] && [ "$MODE" = direct ]; then MODE=ingress; LISTEN=127.0.0.1; PORT=47820; fi
 NODE=${INSTALL_DIR}/node/bin/node
 if ! id cindy-relay >/dev/null 2>&1; then
@@ -343,7 +317,13 @@ if ! id cindy-relay >/dev/null 2>&1; then
     || useradd -r -d ${DATA_DIR} -s /sbin/nologin cindy-relay
 fi
 systemctl stop cindy-relay >/dev/null 2>&1 || true
-if [ "$REPLACE" = 1 ]; then rm -rf ${DATA_DIR}; fi
+if [ "$REPLACE" = 1 ]; then
+  rm -f ${INSTALL_DIR}/paired-turn.ready
+  if [ -f /etc/systemd/system/cindy-relay-turn.service ]; then
+    ${stopTurn}
+  fi
+  rm -rf ${DATA_DIR}
+fi
 install -d -m 700 -o cindy-relay -g cindy-relay ${DATA_DIR}
 mv -f ${INSTALL_DIR}/relay.new.mjs ${INSTALL_DIR}/relay.mjs
 if [ ! -f ${DATA_DIR}/relay-state.json ]; then
@@ -353,7 +333,8 @@ fi
 chown -R cindy-relay:cindy-relay ${DATA_DIR}
 rm -f ${DATA_DIR}/status.json
 EXTRA=""
-if [ "$MODE" = ingress ]; then EXTRA=" --tls-at-ingress"; fi
+if [ "$TURN_STAGED" = 1 ]; then EXTRA=" --paired-turn $MODE"; fi
+if [ "$MODE" = ingress ]; then EXTRA="$EXTRA --tls-at-ingress"; fi
 CAPS=""
 if [ "$MODE" != nginx-existing ]; then
   EXTRA="$EXTRA --acme-identifier $ADDRESS --acme-http-host $ACME_LISTEN --acme-http-port $CHALLENGE_PORT"
@@ -458,6 +439,7 @@ if [ -n "$3" ]; then AUTH=" --auth-issuer $3 --auth-region $4"; fi
 if [ -n "$5" ]; then AUTH="$AUTH --auth-peer-issuer $5 --auth-peer-region $6"; fi
 if [ "$1" = 1 ]; then
   GATEWAY=" --legacy-upstream http://127.0.0.1:47820 --tls-material ${DATA_DIR}/tls/material.json --gateway-host $2 --gateway-port 443"
+  if [ "$7" = 1 ]; then GATEWAY="$GATEWAY --paired-turn"; fi
   CAPS=CAP_NET_BIND_SERVICE
 fi
 umask 077
@@ -523,7 +505,7 @@ const UNINSTALL_SCRIPT = `
 set -e
 NODE=${INSTALL_DIR}/node/bin/node
 STATE=${DATA_DIR}/relay-state.json
-# 没有设备档案时只剩未完成部署留下的程序文件，无需核对主人；有档案就必须是本机这一份。
+# 没有设备档案时只剩未完成部署留下的程序文件，无需核对用户；有档案就必须是本机这一份。
 if [ -f "$STATE" ]; then
   if [ ! -x "$NODE" ]; then echo "RELAY_MISMATCH"; exit 22; fi
   "$NODE" -e 'try{const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(s.relayId!==process.argv[2]||s.ownerPublicKey!==process.argv[3])process.exit(22)}catch{process.exit(22)}' "$STATE" "$2" "$3" || { echo "RELAY_MISMATCH"; exit 22; }
@@ -535,6 +517,7 @@ if [ -f /etc/cindy-relay/nginx/state.json ]; then
   rm -f /etc/systemd/system/cindy-relay-nginx.timer /etc/systemd/system/cindy-relay-nginx.service
 fi
 systemctl disable --now cindy-relay >/dev/null 2>&1 || true
+${stopTurn}
 systemctl disable --now cindy-agent-net >/dev/null 2>&1 || true
 rm -f /etc/systemd/system/cindy-agent-net.service
 rm -f /etc/systemd/system/cindy-relay.service /etc/systemd/system/cindy-relay.service.new
@@ -554,19 +537,16 @@ function nodeUrls(arch: 'x64' | 'arm64', preferMirror: boolean): [string, string
   return preferMirror ? [mirror, official] : [official, mirror];
 }
 
-/** 服务器自报的文字只用于显示:只留可打印字符并限长。 */
 function displayText(value: string | undefined, max = 80): string {
   return [...(value ?? '')].filter((char) => char >= ' ' && char !== '\u007f').join('').trim().slice(0, max);
 }
 
-/** 连接并确认权限与系统;返回可用 root 执行的远端。 */
 async function prepare(
   sshHostId: string,
   assertCurrent: () => void,
 ): Promise<{ remote: Remote; arch: 'x64' | 'arm64'; ipv6: boolean; system: string }> {
   const base = await connect(sshHostId, assertCurrent);
   const probe = parseLines((await base.plain(PROBE_SCRIPT, 'relay-deploy-probe')).stdout);
-  // 连得上却一行都没跑出来:这个账号没有命令行(例如 Git 服务的 git 账号),不是系统不支持。
   if (!first(probe, 'OS')) throw new RelayDeployError('SHELL_UNAVAILABLE');
   const machine = first(probe, 'ARCH');
   const arch = machine === 'x86_64' || machine === 'amd64' ? 'x64' : machine === 'aarch64' || machine === 'arm64' ? 'arm64' : null;
@@ -582,10 +562,6 @@ async function prepare(
 
 const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
-/**
- * 80/443 的占用情况:系统里的 Nginx 自动接入;Docker 容器与其他程序都不碰,停下说明是谁占着。
- * 返回是否经已有 Nginx 接入。
- */
 function assessPorts(inspected: Map<string, string[]>): boolean {
   const containers = new Set<string>();
   const programs = new Set<string>();
@@ -608,13 +584,11 @@ function existingRelay(
   identity: { relayId: string; ownerPublicKey: string } | null,
 ): RelayServerCheck['existing'] {
   if (!state) return 'none';
-  // 设备档案还在、Node 已被保留数据卸载移除时读不出身份;部署时会先恢复 Node 再核对。
   if (state === 'unknown') return identity ? 'mine' : 'other';
   const [, relayId, ownerPublicKey] = state.split(' ');
   return identity && relayId === identity.relayId && ownerPublicKey === identity.ownerPublicKey ? 'mine' : 'other';
 }
 
-/** 只读检查服务器能否部署:不安装、不写文件、不改配置。 */
 export async function checkRelayServer(
   sshHostId: string,
   identity: { relayId: string; ownerPublicKey: string } | null,
@@ -637,7 +611,6 @@ function expectOk(result: { exitCode: number | null; stdout: string; stderr: str
 
 async function waitForCertificate(remote: Remote, onProgress?: (message: RelayDeployProgressMessage) => void): Promise<void> {
   const deadline = Date.now() + CERTIFICATE_WAIT_MS;
-  // 只是暂时连不上 CA 时中转会自己重试:继续等,到时间仍连不上才报 CA_UNREACHABLE。
   let unreachable: string | null = null;
   let reportedAt: string | undefined;
   while (Date.now() < deadline) {
@@ -695,7 +668,6 @@ async function verifyReachable(baseUrl: string, relayId: string, onRetry?: () =>
 
 async function existingHttpsCertificate(baseUrl: string): Promise<boolean> {
   try {
-    // 只验证 HTTPS 信任、地址与有效期；站点的 404/403 同样可以证明 TLS 可用。
     const response = await fetch(baseUrl, {
       method: 'HEAD',
       redirect: 'manual',
@@ -722,17 +694,14 @@ async function nginxAction(remote: Remote, action: string, args: string[] = []):
   try {
     parsed = JSON.parse(event ?? '{}') as Record<string, unknown>;
   } catch {
-    /* handled below */
   }
   if (result.exitCode !== 0 || parsed.event === 'error') {
-    // Node 启动失败时 CLI 还来不及输出 JSON；只提取稳定错误码，避免原始 stderr 进入界面。
     const runtimeCode = /\[(ERR_[A-Z0-9_]{1,80})\]/.exec(result.stderr)?.[1];
     throw new RelayDeployError('NGINX_FAILED', typeof parsed.message === 'string' ? parsed.message.slice(0, 300) : runtimeCode);
   }
   return parsed;
 }
 
-/** 部署或升级:服务器上已有本机主人的中转时保留数据,只换程序与配置。 */
 export async function deployRelayToServer(params: DeployParams): Promise<{ relayVersion: string }> {
   const authIssuer = params.agentNetAuthIssuer?.replace(/\/+$/, '') ?? '';
   const peerIssuer = params.agentNetAuthPeer?.issuer?.replace(/\/+$/, '') ?? '', authRegion = params.agentNetAuthRegion ?? 'global';
@@ -741,8 +710,6 @@ export async function deployRelayToServer(params: DeployParams): Promise<{ relay
   for (const authIssuer of [params.agentNetAuthIssuer, peerIssuer].filter((v): v is string => !!v)) {
     let url: URL;
     try { url = new URL(authIssuer); } catch { throw new RelayDeployError('DEPLOY_FAILED', 'Invalid account issuer'); }
-    // This value enters systemd's ExecStart (including its percent specifiers).
-    // Keep one URL argument and reject shell/control/systemd interpolation.
     if (url.username || url.password || url.search || url.hash || /[\s%"'`\\$]/.test(authIssuer)
       || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))))
       throw new RelayDeployError('DEPLOY_FAILED', 'Invalid account issuer');
@@ -779,7 +746,6 @@ export async function deployRelayToServer(params: DeployParams): Promise<{ relay
   });
   expectOk(runtime, 'DOWNLOAD_FAILED');
 
-  // 保留数据卸载会移除 Node。恢复运行环境后重读身份，上传和配置仍须等身份匹配。
   if (state === 'unknown' && !params.replaceExisting) {
     const restored = parseLines((await remote.root(INSPECT_SCRIPT, [], { label: 'relay-deploy-inspect' })).stdout);
     const restoredState = first(restored, 'STATE');
@@ -788,6 +754,14 @@ export async function deployRelayToServer(params: DeployParams): Promise<{ relay
   }
 
   params.onStep('upload');
+  const stagedTurn = useNginx ? null : await remote.root(stageTurnRuntime, [arch, ETURNAL_SHA256[arch]], {
+    timeoutMs: 60_000, label: 'relay-deploy-turn-runtime',
+  }).catch((error: unknown) => {
+    params.assertCurrent?.();
+    if (error instanceof Error && error.message === 'relay-deploy-turn-runtime timed out after 60000ms') return null;
+    throw error;
+  });
+  const hasTurn = stagedTurn?.exitCode === 0 && parseLines(stagedTurn.stdout).has('TURN_STAGED');
   const uploaded = expectOk(
     await remote.root(UPLOAD_SCRIPT, [], {
       input: bundle,
@@ -856,6 +830,7 @@ export async function deployRelayToServer(params: DeployParams): Promise<{ relay
         String(port),
         String(challengePort),
         agentNetBundle ? '1' : '0',
+        hasTurn ? '1' : '0',
         ...initArgs,
       ],
       { timeoutMs: 180_000, label: 'relay-deploy-configure' },
@@ -871,14 +846,12 @@ export async function deployRelayToServer(params: DeployParams): Promise<{ relay
       params.onProgress?.('certificate-wait');
       await waitForCertificate(remote, params.onProgress);
     }
-    // The direct gateway loads TLS material at startup. Do not start it until
-    // certificate issuance (including cached material) has completed successfully.
     if (agentNetBundle && params.agentNetBootstrap) {
       params.assertCurrent?.();
       const bootstrap = params.agentNetBootstrap();
       if (bootstrap.networkId !== 'private:' + init.relayId || bootstrap.rootPublicKey !== init.ownerPublicKey) throw new RelayDeployError('RELAY_MISMATCH');
       expectOk(await remote.root(AGENT_NET_CONFIGURE_SCRIPT, [useNginx ? '0' : '1', ipv6 ? '::' : '0.0.0.0', authIssuer,
-        authRegion, peerIssuer, params.agentNetAuthPeer?.region ?? ''], {
+        authRegion, peerIssuer, params.agentNetAuthPeer?.region ?? '', hasTurn ? '1' : '0'], {
         input: Buffer.from(JSON.stringify(bootstrap)), timeoutMs: 120_000, label: 'relay-deploy-agent-net-configure',
       }), 'AGENT_NET_START_FAILED');
     }
@@ -891,7 +864,21 @@ export async function deployRelayToServer(params: DeployParams): Promise<{ relay
       try { await params.verifyAgentNet(params.baseUrl); }
       catch { throw new RelayDeployError('AGENT_NET_VERIFY_FAILED'); }
     }
-    if (useNginx) await nginxAction(remote, 'commit');
+    if (useNginx) { await nginxAction(remote, 'commit'); nginxPrepared = false; }
+    if (hasTurn) {
+      const media = await remote.root(configureTurn, [params.replaceExisting ? '1' : '0', init.relayId], {
+        timeoutMs: 60_000, label: 'relay-deploy-turn-configure',
+      }).catch((error: unknown) => {
+        params.assertCurrent?.();
+        if (error instanceof Error && error.message === 'relay-deploy-turn-configure timed out after 60000ms') return null;
+        throw error;
+      });
+      if (media?.exitCode !== 0) {
+        expectOk(await remote.root(stopTurn, [], { label: 'relay-deploy-turn-disable' }), 'DEPLOY_FAILED');
+      }
+    } else if (first(inspected, 'TURN_MANAGED') === 'yes') {
+      expectOk(await remote.root(stopTurn, [], { label: 'relay-deploy-turn-disable' }), 'DEPLOY_FAILED');
+    }
     return { relayVersion: RELAY_VERSION };
   } catch (error) {
     if (nginxPrepared) {

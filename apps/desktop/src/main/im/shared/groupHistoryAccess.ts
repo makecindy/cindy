@@ -1,24 +1,12 @@
-/**
- * Telegram 群历史检索的逐 turn 权限租约。
- *
- * MCP 工具不信任模型参数或持久 session 配置来判断 owner。个人/官方 Telegram
- * 只在 provider 真正开始当前 turn 前登记作用域，终态、重排或失败时同步释放。
- * sessionInstanceId 阻断同一业务 session 重建后，旧 MCP 请求借用新实例权限。
- */
-
 import type { GroupHistorySearchLane } from './groupHistorySearch';
 
 export type GroupHistoryAccessLevel = 'lane' | 'owner';
 
 export interface GroupHistoryAccessScope {
   access: GroupHistoryAccessLevel;
-  /** 当前 bot 的存储命名空间；owner 无当前群 lane 的 DM 轮次仍需要它。 */
   provider: string;
-  /** 当前群/topic lane；owner DM 轮次为 null。 */
   lane: GroupHistorySearchLane | null;
-  /** Bound to the current connection, never supplied by model arguments. */
   readImage?: (fileId: string) => Promise<Buffer | null>;
-  /** Native history lookup, already bound to this exact chat/topic and bot connection. */
   readMessageImages?: (messageId: string) => Promise<import('@cindy/im').IMAttachment[]>;
 }
 
@@ -69,7 +57,6 @@ export function readGroupHistoryAccess(args: {
   return active.scope;
 }
 
-/** 测试/进程级 teardown；生产授权仍必须通过租约 release 收口。 */
 export function resetGroupHistoryAccessForTests(): void {
   activeBySession.clear();
 }

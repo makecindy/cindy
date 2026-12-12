@@ -39,8 +39,6 @@ describe("optional recommendation contract", () => {
     ].map((value) => ({ value })),
   )("rejects invalid or quota-controlling author content", ({ value }) => {
     expect(validateGhostRecommendations(value).ok).toBe(false);
-    // This was historically an opaque extension. Invalid recommendations must not reject
-    // an otherwise valid installed plugin or change its approved manifest contents.
     const parsed = validateGhostManifest({
       ...manifest,
       recommendations: value,
@@ -87,7 +85,6 @@ describe("optional recommendation contract", () => {
     };
     expect(localizeGhostRecommendation(translated, "zh-TW").label).toBe("郵件");
     expect(localizeGhostRecommendation(translated, "ko").label).toBe("English");
-    // Unit: the previous validator rejected a French recommendation before localization.
     expect(validateGhostRecommendations([translated]).ok).toBe(true);
     expect(localizeGhostRecommendation(translated, "fr").label).toBe("Courrier");
   });

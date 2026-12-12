@@ -10,7 +10,6 @@ type TranslateOutputLimit = (
   options?: { outputTokens: number; reasoningTokens?: number },
 ) => string;
 
-/** Shared by the live banner and restored error cards. */
 export function localizeOutputLimit(t: TranslateOutputLimit, value: unknown): string {
   const details = parseOutputLimitDetails(value);
   const guidance = t(

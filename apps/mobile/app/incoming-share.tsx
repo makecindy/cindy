@@ -52,6 +52,7 @@ import { useHomeRosterReader } from '@/session/HomeRosterContext';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
 import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
 import { botGroupRoute } from '@/session/botGroupNavigation';
@@ -143,14 +144,13 @@ function IncomingShareGroupTile({
       ]}
       onPress={onPress}
     >
-      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" />
+      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" picture={{ name, url: botGroupPictureFromAvatar(row.item.display.avatar) }} />
       <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
       <Text numberOfLines={1} style={styles.metadata}>{subtitle}</Text>
     </Pressable>
   );
 }
 
-/** A destination chooser, not a second sending pipeline. Nothing is sent by selecting a row. */
 export default function IncomingShareScreen() {
   const unassignedBatches = useUnassignedIncomingShareBatches();
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
@@ -226,7 +226,9 @@ export default function IncomingShareScreen() {
       const options = listed.filter((item) => item.canOpen).map(({ device }) => ({ deviceId: device.deviceId, name: device.name }));
       const taskGroups: Task[][] = listed.map(({ device, canOpen }) => (canOpen
         ? remoteSessionStore.getSessions()
-          .filter((session) => session.deviceLinkDeviceId === device.deviceId && session.status === 'active'
+          .filter((session) =>
+            (session.deviceLinkDeviceId === device.deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === device.deviceId))
+            && session.status === 'active'
             && session.source !== 'bot' && session.orcaRole !== 'worker')
           .map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }))
         : []));
@@ -336,8 +338,6 @@ export default function IncomingShareScreen() {
 
   const [leaving, setLeaving] = useState(false);
   const [releaseError, setReleaseError] = useState(false);
-  // Explicit cancel releases this screen's batch before popping. Guard against
-  // discarding a different queued share if the mailbox advances during removal.
   const cancelReleasedRef = useRef(false);
   useEffect(() => {
     if (focused) {
@@ -363,11 +363,7 @@ export default function IncomingShareScreen() {
     }
   };
 
-  // Removing the chooser during a handoff retains the batch for its composer.
-  // Header/gesture cancellation releases owned copies through the native tombstone.
   usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
-    // repeat releases this screen's prevention before replaying the action.
-    // The batch deliberately survives handoff or a failed native cancellation.
     setLeaving(true);
     leaveIncomingShareChooser(
       isChooserClosing() ? null : (activeBatch?.id ?? null),
@@ -608,16 +604,31 @@ export default function IncomingShareScreen() {
                 const openNewTask = () => {
                   if (!selectedDevice) return;
                   const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
-                  const hasOpenNewTask = navigation.getState?.()?.routes?.some((route) => route.name === 'sessions/new') ?? false;
-                  choose('new', () => router.dismissTo(hasOpenNewTask && !explicitDevice ? '/sessions/new' : {
-                    pathname: '/sessions/new',
-                    params: {
-                      deviceId: selectedDevice.deviceId,
-                      deviceName: selectedDevice.name,
-                      deviceOptions: serializeNewSessionDeviceOptions(devices),
-                      ...(explicitDevice ? { deviceExplicit: '1' } : {}),
-                    },
-                  }), explicitDevice);
+                  const state = navigation.getState?.();
+                  let existingNewRoute;
+                  if (state) {
+                    for (let index = state.index; index >= 0; index -= 1) {
+                      const route = state.routes[index];
+                      if (route?.name !== 'sessions/new') continue;
+                      existingNewRoute = route;
+                      break;
+                    }
+                  }
+                  const existingParams = existingNewRoute?.params as Record<string, string | undefined> | undefined;
+                  const nextRoute = existingNewRoute && !explicitDevice
+                    ? existingParams && Object.keys(existingParams).length > 0
+                      ? { pathname: '/sessions/new' as const, params: existingParams }
+                      : '/sessions/new' as const
+                    : {
+                      pathname: '/sessions/new' as const,
+                      params: {
+                        deviceId: selectedDevice.deviceId,
+                        deviceName: selectedDevice.name,
+                        deviceOptions: serializeNewSessionDeviceOptions(devices),
+                        ...(explicitDevice ? { deviceExplicit: '1' } : {}),
+                      },
+                    };
+                  choose('new', () => router.dismissTo(nextRoute), explicitDevice);
                 };
                 return (
                   <View style={styles.newTaskRowWrap}>

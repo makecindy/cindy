@@ -59,6 +59,10 @@
       "desc": "contain Chrome spawn errors in bootstrap and launch, revalidate automatic executables and rediscover once after ENOENT"
     },
     {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "carry the host launch guard across profile writes and every managed Chrome spawn"
+    },
+    {
       "file": "extension/src/browser/config.ts",
       "desc": "preserve narrow fake-IP SSRF allowances from the host config without enabling general private-network access"
     },
@@ -144,7 +148,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "cf2f3fa3db0b3497df2e05d67c36a8c01dcf87b29db23a78bbabeb5e386117ef",
+  "contentHash": "26b8b974b7dfa0183321568d09f54158dff4690608a493c8f40b087aaae49b29",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

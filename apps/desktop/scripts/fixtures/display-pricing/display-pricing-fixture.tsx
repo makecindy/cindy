@@ -54,7 +54,6 @@ const mixed: ModelDisplayPricing = {
   },
 };
 
-// Short quotes must stay on separate lines even when both fit horizontally.
 const compact: ModelDisplayPricing = {
   ...video,
   summary: {

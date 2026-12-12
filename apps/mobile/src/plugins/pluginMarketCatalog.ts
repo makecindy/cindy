@@ -5,18 +5,12 @@ import {
   type ManagedMarketItem,
 } from "./pluginManagementTypes";
 
-/**
- * Mobile projection of the Host `management:snapshot {read:'catalog'}` page.
- * The executing computer owns query, source, version and installed-state facts;
- * the phone only browses one page at a time and never falls back to a full read.
- */
 export type PluginMarketScope =
   | "all"
   | "public"
   | "organization"
   | "personal"
   | "custom";
-/** Source filter shown to the user; official/community are publisher subsets of public. */
 export type PluginMarketFilter =
   | "all"
   | "official"
@@ -37,9 +31,9 @@ export interface PluginMarketCounts {
   organization: number;
   personal: number;
   custom: number;
-  /** Subsets of public; older Hosts omit the breakdown. */
   official?: number;
   community?: number;
+  organizationAdopted?: number;
 }
 export interface PluginMarketPage {
   items: ManagedMarketItem[];
@@ -67,11 +61,12 @@ function invalid(): never {
 function parseCounts(value: unknown): PluginMarketCounts | null {
   if (value === undefined || value === null) return null;
   if (!record(value) || !COUNT_KEYS.every((key) => count(value[key]))) invalid();
-  for (const key of ["official", "community"] as const)
+  for (const key of ["official", "community", "organizationAdopted"] as const)
     if (value[key] !== undefined && !count(value[key])) invalid();
   const counts = value as unknown as PluginMarketCounts;
   if (
     (counts.official ?? 0) + (counts.community ?? 0) > counts.public ||
+    (counts.organizationAdopted ?? 0) > counts.public ||
     counts.all !==
       counts.public + counts.organization + counts.personal + counts.custom
   )
@@ -84,18 +79,22 @@ function parseCounts(value: unknown): PluginMarketCounts | null {
     custom: counts.custom,
     ...(counts.official !== undefined ? { official: counts.official } : {}),
     ...(counts.community !== undefined ? { community: counts.community } : {}),
+    ...(counts.organizationAdopted !== undefined ? { organizationAdopted: counts.organizationAdopted } : {}),
   };
 }
 
-const ITEM_FIELDS = ["pluginId", "ghostId", "namespace", "name", "description", "author", "publisherKind", "scope",
+export function pluginMarketFilterCount(counts: PluginMarketCounts | null, filter: PluginMarketFilter): number | undefined {
+  if (!counts) return undefined;
+  return filter === "organization" ? counts.organization + (counts.organizationAdopted ?? 0) : counts[filter];
+}
+
+const ITEM_FIELDS = ["pluginId", "ghostId", "namespace", "name", "description", "author", "publisherKind", "marketCategory", "scope",
   "organizationId", "defaultInstall", "releaseId", "version", "publishedAt", "icon", "installState", "enabled",
   "sourceType", "sourceMarketName", "updateRequiresConsent", "sourceIdentity", "installedSourceId", "installedOperationId",
   "installedOperationAttribution"] as const;
-/** Keep only the list fields the phone shows or sends back; extra Host fields are not retained. */
 function marketItemFields(item: ManagedMarketItem): ManagedMarketItem {
   const picked: Record<string, unknown> = {};
   for (const key of ITEM_FIELDS) if (Object.hasOwn(item, key)) picked[key] = item[key];
-  // Additive identity: an unusable value is dropped (source checks then fail closed).
   if (picked.sourceIdentity !== undefined && !isPluginMarketSourceIdentity(picked.sourceIdentity)) delete picked.sourceIdentity;
   if (picked.installedSourceId !== undefined && !isPluginMarketSourceId(picked.installedSourceId)) delete picked.installedSourceId;
   const attribution = receivedInstallAttribution(picked);
@@ -104,11 +103,6 @@ function marketItemFields(item: ManagedMarketItem): ManagedMarketItem {
   return picked as unknown as ManagedMarketItem;
 }
 
-/**
- * Bounded, whitelisted page parser. Fields added after the first paging Host
- * (`publisherKind`, `organizationAccessError`, `counts`, `nextCursor`) are optional:
- * missing means "not known", never a crash. Present but malformed data is rejected.
- */
 export function parsePluginMarketPage(value: unknown): PluginMarketPage {
   if (!isBoundedPluginResponse(value) || !record(value) || !Array.isArray(value.items)
     || value.items.length > PAGE_ITEMS_MAX) invalid();
@@ -138,7 +132,6 @@ export function parsePluginMarketPage(value: unknown): PluginMarketPage {
   };
 }
 
-/** Validates the outgoing query against the Host contract before it is sent. */
 export function pluginMarketQueryInput(input: PluginMarketQuery): Record<string, unknown> {
   const query = (input.query ?? "").trim();
   const limit = input.limit ?? 20;
@@ -156,7 +149,6 @@ export function pluginMarketQueryInput(input: PluginMarketQuery): Record<string,
   };
 }
 
-/** Publisher tabs browse the same public pages, filtered locally, as on the computer. */
 export function pluginMarketRequest(filter: PluginMarketFilter, query: string): { scope: PluginMarketScope; limit: number } {
   if (query.trim()) return { scope: "all", limit: 20 };
   if (filter === "official" || filter === "community") return { scope: "public", limit: 100 };
@@ -168,17 +160,12 @@ export function pluginMarketPublisher(item: Pick<ManagedMarketItem, "scope" | "s
   return item.publisherKind === "official" ? "official" : item.publisherKind === "personal" ? "community" : null;
 }
 
-/** Source label next to the name: official / community / team shared / custom. */
 export function pluginMarketOrigin(item: ManagedMarketItem): "official" | "community" | "organization" | "custom" | null {
   if (item.sourceType !== "server") return "custom";
   if (item.scope === "organization") return "organization";
   return pluginMarketPublisher(item);
 }
 
-/**
- * A custom-market item from a Host that does not name the item's repository (older Host). A new install from the
- * phone is not offered: the confirmation could only show the marketplace name, and two repositories can share it.
- */
 export function pluginMarketSourceUnverified(item: Pick<ManagedMarketItem, "sourceType" | "sourceIdentity">): boolean {
   return item.sourceType !== "server" && !item.sourceIdentity;
 }
@@ -187,25 +174,26 @@ export function pluginMarketMatchesFilter(item: ManagedMarketItem, filter: Plugi
   return filter === "official" || filter === "community" ? pluginMarketPublisher(item) === filter : true;
 }
 
-/** Public community authors stay anonymous, matching the computer's presentation. */
 export function pluginMarketAuthor(item: ManagedMarketItem): string | null {
   return item.sourceType === "server" && item.scope === "public" && item.publisherKind !== "official" ? null : item.author;
 }
 
-/** Only short-lived HTTPS links from the market are loaded; custom markets have no remote icon. */
-export function pluginMarketIconUri(item: Pick<ManagedMarketItem, "icon">, now = Date.now()): string | undefined {
+export function pluginMarketIconUri(
+  item: Pick<ManagedMarketItem, "icon">,
+  field: "url" | "thumbnailUrl" = "url",
+): string | undefined {
   const icon = item.icon;
-  if (!icon) return undefined;
+  const uri = icon?.[field];
+  if (!icon || typeof uri !== "string" || !uri || uri.length > 32768) return undefined;
   const expiresAt = Date.parse(icon.expiresAt);
-  if (!Number.isFinite(expiresAt) || expiresAt <= now) return undefined;
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return undefined;
   try {
-    return new URL(icon.url).protocol === "https:" ? icon.url : undefined;
+    return new URL(uri).protocol === "https:" ? uri : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** Host and controller error codes → mobile copy keys, aligned with the computer's market errors. */
 export function pluginMarketErrorKey(code: string | null | undefined): string {
   switch (code) {
     case "PLUGIN_NAMESPACE_CLIENT_REQUIRED":
@@ -248,14 +236,10 @@ export function pluginMarketOrganizationErrorKey(code: string | null | undefined
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
-/** "Public · v1.4.2 · Cindy" under the name; community authors are omitted. */
-/** Under the name, as on the computer: the author only (the badge beside the name already says where it comes from,
- *  the version is in the details). Empty when the author is not shown. */
 export function pluginMarketSubtitle(item: ManagedMarketItem): string {
   return pluginMarketAuthor(item) ?? "";
 }
 
-/** The computer's community notice shows for public plugins by community authors; the phone shows it too. */
 export function pluginMarketShowsCommunityNotice(item: ManagedMarketItem): boolean {
   return pluginMarketPublisher(item) === "community";
 }
@@ -265,7 +249,6 @@ export function pluginMarketPublisherKey(item: ManagedMarketItem): string | null
   return origin ? "plugins.market.publisherDescription." + origin : null;
 }
 
-/** Tool names declared by the release manifest; malformed declarations are simply not shown. */
 export function pluginMarketTools(manifest: Record<string, unknown> | undefined): Array<{ name: string; description: string }> {
   const tools = manifest?.tools;
   if (!Array.isArray(tools) || tools.length > 200) return [];
@@ -275,8 +258,6 @@ export function pluginMarketTools(manifest: Record<string, unknown> | undefined)
 
 export function pluginMarketFacts(item: ManagedMarketItem, t: Translate): Array<{ key: string; title: string; value: string }> {
   return [
-    // Same facts and labels as the computer's market detail: version with v, author when shown, the source as public
-    // market or organization; a custom market keeps its own name (more telling than "Custom" on a small screen).
     { key: "version", title: t("plugins.detail.version"), value: formatPluginVersion(item.version) },
     { key: "author", title: t("plugins.detail.author"), value: pluginMarketAuthor(item) ?? "" },
     { key: "source", title: t("plugins.market.source"),
@@ -287,11 +268,6 @@ export function pluginMarketFacts(item: ManagedMarketItem, t: Translate): Array<
   ].filter((fact) => fact.value);
 }
 
-/**
- * The one way a plugin version is shown on the phone (dispatcher M-4), as the computer shows it: "v1.4.2". Empty for no
- * version; a version that already starts with "v" is left as it is. The one exception is the update action's label,
- * the computer's own string copied verbatim ("Update to v{{version}}"), which carries the "v" itself.
- */
 export function formatPluginVersion(version: string | null | undefined): string {
   const value = (version ?? "").trim();
   return !value ? "" : /^v/i.test(value) ? value : "v" + value;

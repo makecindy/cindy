@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildAttachmentPayload,
@@ -23,6 +24,8 @@ import {
   summarizeMessagePayload,
   type PayloadToolDiffLike,
 } from '../payloadSummary';
+import { formatByteSize } from '../filePreview';
+import { formatToolResultCompactionBytes } from '../toolResultCompaction';
 
 describe('payloadSummary', () => {
   const diff: PayloadToolDiffLike = {
@@ -158,7 +161,6 @@ describe('payloadSummary', () => {
       ],
     });
 
-    // 中间空行计入改动行；结尾换行不额外多算一行。
     expect(buildPayloadToolDiff('Write', { file_path: '/repo/a.txt', content: 'a\n\nb' })?.insertions).toBe(3);
     expect(buildPayloadToolDiff('Write', { file_path: '/repo/a.txt', content: 'a\n' })?.insertions).toBe(1);
 
@@ -167,7 +169,6 @@ describe('payloadSummary', () => {
   });
 
   it('builds pi edit diffs from both the declared edits[] and the legacy top-level shape', () => {
-    // 声明 schema 形态:{ path, edits: [{ oldText, newText }] }。
     expect(buildPayloadToolDiff('edit', {
       path: '/repo/app.ts',
       edits: [
@@ -184,7 +185,6 @@ describe('payloadSummary', () => {
       ],
     });
 
-    // legacy 顶层单段:{ path, oldText, newText } —— 必须产出真实 diff 而非空段。
     expect(buildPayloadToolDiff('edit', {
       path: '/repo/app.ts',
       oldText: 'old A\nold B',
@@ -196,7 +196,6 @@ describe('payloadSummary', () => {
       segments: [{ key: 'edit:0', oldString: 'old A\nold B', newString: 'new A' }],
     });
 
-    // pi write 用 path + content。
     expect(buildPayloadToolDiff('write', {
       path: '/repo/new.ts',
       content: 'line A\nline B',
@@ -415,8 +414,6 @@ describe('payloadSummary', () => {
       previewText: '内联图片数据 · PNG · 2 B',
     });
 
-    // 约 1 MiB 的内联图片:档位要按取整后的展示值选,不能留在 KB 档显示 "1024 KB"。
-    // 1048575 字节的 base64 载荷,按解码后的字节数计(无 padding)。
     const nearMibB64 = 'A'.repeat(1398100);
     expect(summarizeMessagePayloadBody(buildAttachmentPayload({
       kind: 'image',
@@ -577,7 +574,6 @@ describe('payloadSummary', () => {
     expect(media).toEqual([
       { kind: 'audio', previewable: false, title: '雨后城市', url: 'cindy-media://blobs/aa.mp3' },
     ]);
-    // fallback 数组同样双协议。
     expect(extractPayloadToolResultMedia(JSON.stringify({
       xdt_audio_urls: ['cindy-media://blobs/bb.mp3', 'file:///etc/x.mp3'],
     }))).toEqual([
@@ -611,7 +607,6 @@ describe('payloadSummary', () => {
         url: 'cindy-media://blobs/1122334455aa.mp4',
       },
     ]);
-    // 非托管协议仍然被过滤,不放行任意 scheme
     expect(extractPayloadToolResultMedia(JSON.stringify({
       xdt_image_url: 'file:///etc/passwd',
       xdt_image_urls: ['javascript:alert(1)'],
@@ -654,19 +649,11 @@ describe('payloadSummary', () => {
 
     expect(payloadMediaKindLabel('audio')).toBe('音频');
     expect(isPayloadDesktopLocalMediaUrl('xdt-audio://track')).toBe(true);
-    // 媒体总仓 blob 地址走 remote-media resolver 取件,同属"桌面端本机媒体"
     expect(isPayloadDesktopLocalMediaUrl('cindy-media://blobs/aa11bb22.png')).toBe(true);
     expect(isPayloadDirectPreviewableUrl('cindy-media://blobs/aa11bb22.png')).toBe(false);
     expect(isPayloadDirectPreviewableUrl('data:image/png;base64,aaa')).toBe(true);
   });
 
-  // Test value: parseToolResultPayload runs on every tool result when desktop
-  // builds ask-user context and when mobile normalizes a transcript. It now
-  // skips JSON.parse unless the first non-whitespace character is `{`, since
-  // plain-text tool output would otherwise throw (~10us each). Nothing else
-  // tested this parser directly. These cases fix the boundary: JSON objects
-  // led by RFC 8259 whitespace still parse; text, arrays and other JSON values
-  // stay null. Minimal failing input: "\n {...}". Tier: unit.
   it('parses tool result objects led by JSON whitespace and rejects everything else', () => {
     const envelope = { ok: true, result: { xdt_card_turn_end: true, xdt_card_id: 'card-1' } };
     for (const text of [JSON.stringify(envelope), ` \t\r\n${JSON.stringify(envelope, null, 2)}\n`]) {
@@ -677,5 +664,87 @@ describe('payloadSummary', () => {
       expect(parseToolResultPayload(text)).toBeNull();
       expect(extractPayloadTurnEndCardIds(text)).toEqual([]);
     }
+  });
+});
+
+describe('properties from fix history', () => {
+  const UNIT = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 } as Record<string, number>;
+  const parseLabel = (label: string) => {
+    const match = /^(\d+(?:\.\d+)?) (B|KB|MB|GB)$/.exec(label);
+    expect(match, label).not.toBeNull();
+    return { value: Number(match![1]), unit: match![2], bytes: Number(match![1]) * UNIT[match![2]] };
+  };
+  const bytes = fc.oneof(
+    fc.integer({ min: 1, max: 4 * 1024 ** 3 }),
+    fc
+      .tuple(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 1, max: 1023 }), fc.integer({ min: -600, max: 600 }))
+      .map(([unit, k, delta]) => Math.max(1, k * 1024 ** unit + delta)),
+    fc.integer({ min: 1, max: 3 }).map((unit) => 1024 ** unit - 1),
+  );
+  const formatters: Array<[string, (n: number) => string, string]> = [
+    ['formatByteSize', formatByteSize, 'GB'],
+    ['formatToolResultCompactionBytes', formatToolResultCompactionBytes, 'GB'],
+  ];
+
+  it.each(formatters)('%s never shows a value the next unit owns, stays within 5%% and is monotonic', (_name, format, top) => {
+    fc.assert(
+      fc.property(bytes, bytes, (a, b) => {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        const low = parseLabel(format(lo));
+        const high = parseLabel(format(hi));
+        if (low.unit !== top) expect(low.value).toBeLessThan(1024);
+        expect(Math.abs(low.bytes - lo) / lo).toBeLessThanOrEqual(0.05);
+        expect(low.bytes).toBeLessThanOrEqual(high.bytes);
+      }),
+      { seed: 20261230, numRuns: 500 },
+    );
+  });
+
+  it('inline image payload sizes follow the same unit rule', () => {
+    const size = fc.oneof(
+      fc.integer({ min: 1, max: 4096 }),
+      fc.integer({ min: -400, max: 400 }).map((delta) => 1024 ** 2 + delta),
+      fc.integer({ min: 1, max: 2 * 1024 ** 2 }),
+    );
+    fc.assert(
+      fc.property(size, (n) => {
+        const b64 = 'A'.repeat(Math.ceil((n * 4) / 3));
+        const decoded = Math.floor((b64.length * 3) / 4);
+        const body = summarizeMessagePayloadBody(buildAttachmentPayload({
+          kind: 'image', name: 'x.png', previewable: true, uri: `data:image/png;base64,${b64}`,
+        }));
+        const label = /· ([\d.]+ (?:B|KB|MB))$/.exec(String((body as { bodyText?: string }).bodyText))?.[1];
+        const parsed = parseLabel(label ?? '');
+        if (parsed.unit !== 'MB') expect(parsed.value).toBeLessThan(1024);
+        expect(Math.abs(parsed.bytes - decoded) / decoded).toBeLessThanOrEqual(0.05);
+      }),
+      { seed: 20261231, numRuns: 40 },
+    );
+  });
+
+  it('Write / Edit / MultiEdit +N/-N equal the line count of the text, blank lines included', () => {
+    const text = fc
+      .array(fc.constantFrom('a', 'bb', '', ' ', '中文', '\t'), { maxLength: 12 })
+      .chain((lines) => fc.boolean().map((trailing) => (lines.length === 0 ? '' : lines.join('\n') + (trailing ? '\n' : ''))));
+    const reference = (value: string) => {
+      if (value === '') return 0;
+      const lines = value.split('\n');
+      return value.endsWith('\n') ? lines.length - 1 : lines.length;
+    };
+    fc.assert(
+      fc.property(text, text, fc.array(fc.tuple(text, text), { maxLength: 3 }), (before, after, edits) => {
+        const write = buildPayloadToolDiff('Write', { file_path: '/a.ts', content: after });
+        expect([write?.insertions, write?.deletions]).toEqual([reference(after), 0]);
+        const edit = buildPayloadToolDiff('Edit', { file_path: '/a.ts', old_string: before, new_string: after });
+        expect([edit?.insertions, edit?.deletions]).toEqual([reference(after), reference(before)]);
+        const multi = buildPayloadToolDiff('MultiEdit', {
+          file_path: '/a.ts',
+          edits: edits.map(([oldString, newString]) => ({ old_string: oldString, new_string: newString })),
+        });
+        expect(multi?.insertions).toBe(edits.reduce((sum, [, n]) => sum + reference(n), 0));
+        expect(multi?.deletions).toBe(edits.reduce((sum, [o]) => sum + reference(o), 0));
+      }),
+      { seed: 20261232, numRuns: 400 },
+    );
   });
 });

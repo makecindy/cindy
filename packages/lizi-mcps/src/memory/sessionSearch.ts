@@ -1,19 +1,3 @@
-/**
- * memory/sessionSearch.ts — session_search tool
- *
- * 跨 session 历史对话 FTS5 检索 (Hermes 风格). 数据在 desktop messages 表的 FTS5
- * 影子表 (messages_fts), 通过 deps.searchSessions 注入访问。
- *
- * 只在 host 启用了 searchSessions 时注册 — 跟 art video registry 同模式: host 没
- * 提供能力的 tool 不暴露给 LLM, 避免出现"工具存在但调了永远 500"的状态。
- *
- * 跟 memory_search 区别:
- *  - memory_search: 搜提炼后的 memory 分片 (短、稀疏、值得反复回看)
- *  - session_search: 搜原始对话历史 (长、稠密、噪声多)
- *
- * 用途: LLM 想回忆 "上次怎么解决这个 bug" / "用户提到过的某事在哪轮聊的" 时调。
- */
-
 import { z } from 'zod';
 
 import { buildJsonResult } from './_shared.js';
@@ -26,7 +10,6 @@ export function registerSessionSearchTool(
   deps: MemoryMcpDeps,
 ): void {
   if (!deps.searchSessions) {
-    // host 没接 messages_fts → 不注册, list_tools 也看不到。
     return;
   }
   const searchFn = deps.searchSessions;

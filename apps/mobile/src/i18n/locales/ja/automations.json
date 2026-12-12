@@ -52,7 +52,10 @@
     "expandPrompt": "全文を表示",
     "collapsePrompt": "折りたたむ",
     "loadMoreRuns": "さらに履歴を読み込む",
-    "loadConfigError": "自動化の詳細設定を読み込めませんでした。もう一度お試しください。"
+    "loadConfigError": "自動化の詳細設定を読み込めませんでした。もう一度お試しください。",
+    "groupDelivery": "グループに送信",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "仲間"
   },
   "form": {
     "createTitle": "新規自動化",

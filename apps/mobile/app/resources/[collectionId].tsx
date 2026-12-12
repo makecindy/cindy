@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import {
   resolveRemoteText,
 } from '@cindy/device-link';
+import { resolveChatRowPreview } from '@/chat/chatServerClient';
 
 import { Text } from '@/components/AppText';
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
@@ -55,7 +56,6 @@ export default function RemoteCollectionScreen() {
   return <RemoteCollectionScreenContent />;
 }
 
-/** Old links to the teammate list: teammates now live at the top of the home. */
 function LegacyTeammatesHomeRedirect() {
   const navigation = useTeammateNavigation();
   const focused = useIsFocused();
@@ -128,7 +128,6 @@ function RemoteCollectionScreenContent() {
           keyExtractor={(item) => item.key}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor={colors.textSecondary} />}
           ListHeaderComponent={(error && items.length > 0 ? (
-            // 已有内容时加载失败:列表保持可读,顶部行内提示 + 重试(与伙伴列表同一呈现)。
             <View style={styles.noticeRow}>
               <Text accessibilityRole="alert" style={styles.noticeText} testID="remoteResources.error">
                 {t('devices.resources.stale')}
@@ -151,8 +150,8 @@ function RemoteCollectionScreenContent() {
           renderItem={({ item: hosted }) => {
             const display = hosted.item.display;
             const titleText = resolveRemoteText(display.title, i18n.language);
-            const subtitle = display.preview
-              ? resolveRemoteText(display.preview, i18n.language)
+            const subtitle = display.preview || hosted.chatPreview
+              ? resolveChatRowPreview(hosted, i18n.language)
               : display.subtitle
                 ? resolveRemoteText(display.subtitle, i18n.language)
                 : '';
@@ -193,7 +192,6 @@ function RemoteCollectionScreenContent() {
           }}
           ListEmptyComponent={(
             error ? (
-              // 无内容时加载失败:错误态而非空态,附重试。
               <MainWindowEmptyState
                 centered
                 copy={error}

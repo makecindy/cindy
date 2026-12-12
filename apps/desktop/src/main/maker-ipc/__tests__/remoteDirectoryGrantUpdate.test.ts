@@ -51,8 +51,6 @@ describe('remote directory grant atomic update', () => {
     expect(state.persist).not.toHaveBeenCalled();
   });
 
-  // Unit regression: pending Host edits must not update the profile after Desktop takes it.
-  // Exercise the grant transaction on either side of the asynchronous runtime update.
   it.each([true, false])('rejects a takeover before persistence (already held: %s)', async initiallyHeld => {
     let held = initiallyHeld;
     const state = createState(['/previous'], [], () => {
@@ -68,7 +66,6 @@ describe('remote directory grant atomic update', () => {
     expect(state.persist).not.toHaveBeenCalled();
   });
 
-  // Unit regression: a controller edits user roots while the execution side owns the library slot.
   it('retains the persisted library when replacing user roots', async () => {
     const previous = ['/old', 'cindy-library:/library'];
     const state = createState(previous);

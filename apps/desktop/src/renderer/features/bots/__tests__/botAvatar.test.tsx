@@ -36,7 +36,6 @@ describe('Bot avatar hue family', () => {
     for (const legacy of ['violet', 'blue', 'amber', 'graphite'] as const) {
       expect(normalizeBotAvatarHue(legacy)).toBe(legacy);
     }
-    // graphite is the neutral step of the new family, not a chromatic guess.
     expect(botAvatarHueToken('graphite')).toBe('var(--bot-avatar-graphite-bg)');
   });
 
@@ -45,7 +44,6 @@ describe('Bot avatar hue family', () => {
     const unknown = normalizeBotAvatarHue('chartreuse');
     expect(BOT_AVATAR_HUES).toContain(empty);
     expect(BOT_AVATAR_HUES).toContain(unknown);
-    // Unknown values stay deterministic instead of collapsing onto one hue.
     expect(normalizeBotAvatarHue('chartreuse')).toBe(unknown);
     expect(normalizeBotAvatarHue('VIOLET')).toBe('violet');
     expect(normalizeBotAvatarHue(undefined)).toBe('violet');
@@ -58,8 +56,6 @@ describe('Bot avatar auto assignment', () => {
     const second = botAvatarAssignment('Release Steward');
     expect(second).toEqual(first);
     expect(BOT_AVATAR_HUES).toContain(first.hue);
-    // A fresh Bot starts on the hue tint plus its name's initial — no
-    // auto-assigned character or emoji.
     expect(first.emoji).toBe('');
   });
 
@@ -176,10 +172,18 @@ describe('BotAvatar rendering', () => {
     expect(botAvatarInitial('')).toBe('?');
   });
 
+  it('renders the avatar glyph inside a size container with a tight line height', () => {
+    const { container } = render(
+      <BotAvatar bot={{ name: 'join', avatar: 'j', avatarColor: 'teal' }} size="sm" />,
+    );
+    const mark = container.firstElementChild as HTMLElement;
+    expect(mark.getAttribute('style')).toContain('container-type: size');
+    const glyph = mark.querySelector('span') as HTMLElement;
+    expect(glyph.className).toContain('leading-none');
+    expect(mark.textContent).toBe('j');
+  });
+
   it('falls back to the initial for a sentinel this build cannot (or no longer) resolve', () => {
-    // An older client meeting a preset a newer client minted — or any
-    // now-unresolvable legacy sentinel (official mark, retired preset) — must
-    // never paint the raw `cindy://avatar/…` string as if it were an emoji.
     for (const value of [
       'cindy://avatar/preset/unicorn',
       'cindy://avatar/official',
@@ -208,7 +212,6 @@ describe('Local copies of avatars held elsewhere', () => {
   it('shows the local copy first', async () => {
     install(async () => copy);
     const { container } = render(<BotAvatar bot={{ name: 'Miao', avatar: cloud, avatarColor: 'violet' }} />);
-    // Lookup in progress: the tint only, no initial flashing before the image.
     expect(container.textContent).toBe('');
     await vi.waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(copy));
   });
@@ -219,7 +222,6 @@ describe('Local copies of avatars held elsewhere', () => {
     await vi.waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(cloud));
     await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith({ avatar: cloud, deviceId: null, fetch: true }));
     cleanup();
-    // The next avatar of the same companion comes from this computer.
     const next = render(<BotAvatar bot={{ name: 'Miao', avatar: cloud, avatarColor: 'violet' }} />);
     expect(next.container.querySelector('img')?.getAttribute('src')).toBe(copy);
   });
@@ -240,7 +242,6 @@ describe('Local copies of avatars held elsewhere', () => {
   it('falls back to the original address when the local copy cannot load', async () => {
     const resolve = install(async () => copy);
     const { container } = render(<BotAvatar bot={{ name: 'Miao', avatar: cloud, avatarColor: 'violet' }} />);
-    // Flush the local lookup and React effects before dispatching an image error.
     await act(async () => {
       await resolve.mock.results[0]!.value;
     });

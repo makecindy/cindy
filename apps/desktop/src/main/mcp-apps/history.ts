@@ -1,7 +1,6 @@
 import { parseMcpAppHistory, projectMcpAppContent, isExceptionalPluginSource } from '@cindy/maker-shared/mcp-apps';
 import { uiText } from '../uiText.js';
 
-/** Public provenance is a creation-time snapshot, never a new View grant. */
 export function projectMcpAppHistory(content: unknown, marked = false): unknown {
   const projected = projectMcpAppContent(content, marked);
   if (!marked) return projected;

@@ -1,6 +1,3 @@
-/** Test-only facade: re-export the real device-link submodules used by the continuity graph.
- * Importing the package root here would load client/relay/direct/transfer assembly that this
- * unit test never executes. Keep every value sourced from the real SDK modules. */
 export {
   PROTOCOL_VERSION,
   isScopedPeer,

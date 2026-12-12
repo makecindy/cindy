@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import {
   compareSessionListStrings,
   buildRemoteSessionListContext,
@@ -10,6 +11,7 @@ import {
   deviceSessionEmptyState,
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
+  isAutomationHiddenSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
@@ -117,14 +119,10 @@ describe('sessionList', () => {
     expect(sections.map((section) => [section.key, section.title, section.data.map((item) => item.session.id)])).toEqual([
       ['project:/repo/app', 'app', ['worktree', 'main-repo']],
     ]);
-    // worktree 身份不丢:仍由会话行副标题标出。
     expect(sections[0].data[0].worktreeLabel).toBe('Worktree serene-lovelace');
   });
 
   it('未起名会话用调用方给的本地化文案,不回落工作目录路径', () => {
-    // 哨兵若按「无标题」处理,会回落 workingDir 把完整路径当标题显示,与 desktop 的
-    // 「未命名任务」不一致(PR #1031 review P1)。文案由调用方按当前 locale 传入 ——
-    // 共享层不能兜中文串,mobile 还支持 en / ja / ko。
     const now = new Date('2026-01-01T00:10:00.000Z').getTime();
     const sentinel = session('s-sentinel', {
       title: 'New Maker',
@@ -134,14 +132,11 @@ describe('sessionList', () => {
     expect(
       toRemoteSessionListItem(sentinel, now, undefined, 0, null, null, '未命名任务').title,
     ).toBe('未命名任务');
-    // 同一条会话换 locale → 换文案(锁住「不在共享层写死中文」)。
     expect(
       toRemoteSessionListItem(sentinel, now, undefined, 0, null, null, 'Untitled session').title,
     ).toBe('Untitled session');
-    // 调用方没给文案时回落既有链(workingDir),而不是悄悄显示中文。
     expect(toRemoteSessionListItem(sentinel, now).title).toBe('/Users/dash/Code/Cindy/cindy');
 
-    // 空标题(非哨兵)不受影响,仍走既有兜底链。
     const emptyTitle = toRemoteSessionListItem(
       session('s-empty', { title: '', workingDir: '/Users/dash/Code/Cindy/cindy' }),
       now,
@@ -155,7 +150,6 @@ describe('sessionList', () => {
   });
 
   it('buildRemoteSessionSections 把 unnamedLabel 透传到列表行', () => {
-    // 设备详情页与首页都经 options 传 locale 文案;漏传就会在 en/ja/ko 下露出中文或路径。
     const [section] = buildRemoteSessionSections(
       [session('s-sentinel', { title: 'New Maker', workingDir: '/repo' })],
       new Date('2026-01-01T00:10:00.000Z').getTime(),
@@ -164,9 +158,6 @@ describe('sessionList', () => {
     expect(section.data[0].title).toBe('Untitled session');
   });
 
-  // 搜索 haystack 与行上显示的串必须同源(PR #1031 review P1)。两条断言方向相反,
-  // 缺哪一条都会留下一半的错位:只补 label 会让内部哨兵继续可搜,只删哨兵会让
-  // 界面上看得见的文案搜不到。
   it('未起名会话能按行上显示的兜底文案搜到', () => {
     const sections = buildRemoteSessionSections(
       [
@@ -192,8 +183,6 @@ describe('sessionList', () => {
   });
 
   it('automation 会话按剥掉前缀后的可见标题可搜', () => {
-    // 投影替掉的是原始 title 那一项;`[Schedule] ` 前缀本来就不显示,剥掉后的串
-    // 由 haystack 里的 automationDisplayTitle 继续覆盖。
     const sections = buildRemoteSessionSections(
       [session('s-auto', { title: '[Schedule] 每日巡检', workingDir: '/repo' })],
       new Date('2026-01-01T00:10:00.000Z').getTime(),
@@ -254,7 +243,6 @@ describe('sessionList', () => {
   });
 
   it('labels pi sessions as Pi instead of falling back to Claude Code', () => {
-    // codex review 回归:共享标签映射二元化会让桌面创建的 Pi 会话在手机端显示成 Claude Code。
     const item = toRemoteSessionListItem(session('s-pi', {
       title: '',
       workingDir: null,
@@ -340,7 +328,6 @@ describe('sessionList', () => {
       '旧的消息摘要',
     );
 
-    // needs-interaction 时不透传过期的 tool 状态行(如 'ask_user_question running...')
     expect(buildRemoteSessionCardPreview({
       ...base,
       liveActivity: {
@@ -372,7 +359,6 @@ describe('sessionList', () => {
       },
     }, { running: true })).toBe('等待计划审阅');
 
-    // relay 断连时靠 pendingInteractionCount 兜底,kind 未知给通用文案
     expect(buildRemoteSessionCardPreview({
       ...base,
       pendingInteractionCount: 1,
@@ -392,9 +378,6 @@ describe('sessionList', () => {
   });
 
   it('reads the device-link preview field via sessionRowMessagePreview for idle rows', () => {
-    // 首页会话经 device-link(local-db:sessions:list)注水,桌面把最近一条消息纯文本放在
-    // session.preview;首页构建时经 sessionRowMessagePreview 流入 item.messagePreview,
-    // idle 行据此显示最后回答文字 —— 无需服务端改动,可纯 OTA。
     const withPreview = session('s2', { title: '打招呼', preview: '你好，帮我看下登录失败' });
     expect(sessionRowMessagePreview(withPreview)).toBe('你好，帮我看下登录失败');
     const item = toRemoteSessionListItem(
@@ -408,7 +391,6 @@ describe('sessionList', () => {
   });
 
   it('preserves a JSON-looking device-link preview as plain text (no re-parse)', () => {
-    // session.preview 已是桌面提炼好的纯文本;用户消息正文恰好是 JSON 形时不能被再解析丢原文。
     const jsonish = session('jsonish', { preview: '{"error":"login failed"}' });
     expect(sessionRowMessagePreview(jsonish)).toBe('{"error":"login failed"}');
   });
@@ -474,7 +456,6 @@ describe('sessionList', () => {
 
     expect(index.get('s1')?.nextFireAt).toBe(nextFireAt);
     expect(index.get('s2')).not.toHaveProperty('nextFireAt');
-    // 持久绑定会话没有 run 也要带上下次运行时间(ISO 时间戳归一为毫秒)。
     expect(index.get('s3')?.nextFireAt).toBe(nextFireAt);
   });
 
@@ -561,7 +542,6 @@ describe('sessionList', () => {
     ], now, { scheduleIndex, groupAutomations: false });
 
     const rows = sections.flatMap((section) => section.data);
-    // 不折叠:两个 run 各自成行,无 automationGroup 包裹。
     expect(rows.some((item) => item.automationGroup)).toBe(false);
     expect(rows.map((item) => item.session.id).sort()).toEqual(['normal', 'old', 'running']);
   });
@@ -886,15 +866,12 @@ describe('sessionList', () => {
   });
 
   it('never leaks hidden synthetic trigger prompts into session previews', () => {
-    // 桌面「失败后继续」的隐藏续跑 prompt(带 [UI_ACTION_TRIGGER] 前缀)常是会话
-    // 最后一条 user 行:预览必须回落到上一条可见消息,而不是把裸英文指令亮出来。
     const messagePreviewIndex = buildSessionMessagePreviewIndex(['s1'], (sessionId) => [
       message(sessionId, 'm1', 'assistant', '上一条可见回答', '2026-01-01T00:01:00.000Z'),
       message(sessionId, 'm2', 'user', { text: CONTINUE_AFTER_ERROR_PROMPT, images: [], files: [] }, '2026-01-01T00:02:00.000Z'),
     ]);
     expect(messagePreviewIndex.get('s1')).toBe('上一条可见回答');
 
-    // raw string 与 JSON 字符串包裹形态同样被挡
     const rawIndex = buildSessionMessagePreviewIndex(['s2'], (sessionId) => [
       message(sessionId, 'm1', 'user', CONTINUE_AFTER_ERROR_PROMPT, '2026-01-01T00:01:00.000Z'),
     ]);
@@ -905,8 +882,6 @@ describe('sessionList', () => {
     } as Partial<RemoteSession>);
     expect(sessionRowMessagePreview(rowWithSynthetic)).toBeNull();
 
-    // silent-stop 自动续跑行(agentMeta.autoResume)同样不进预览——回落上一条可见消息。
-    // 按标记过滤而非文本:用户真发「继续」两个字是合法消息,不能误伤。
     const autoResumeIndex = buildSessionMessagePreviewIndex(['s4'], (sessionId) => [
       message(sessionId, 'm1', 'assistant', '任务推进到一半', '2026-01-01T00:01:00.000Z'),
       {
@@ -979,7 +954,6 @@ describe('sessionList', () => {
 
 describe('getRemoteSessionPreviewCollapse', () => {
   const nowMs = Date.parse('2026-01-10T12:00:00.000Z');
-  // 超出 24h 豁免窗口的旧活动时间与窗口内的近期活动时间。
   const staleIso = '2026-01-05T00:00:00.000Z';
   const recentIso = '2026-01-10T11:00:00.000Z';
 
@@ -1075,7 +1049,6 @@ describe('getRemoteSessionPreviewCollapse', () => {
 
   it('keeps an automation group visible when a non-primary member run is running or needs attention', () => {
     const items = ['s1', 's2', 's3', 's4', 's5'].map((id) => listItem(id, staleIso));
-    // 组行本体(primary)完全陈旧空闲,只有组内非 primary 成员分别命中宿主运行态 / live attention。
     const groupOf = (id: string, members: ReturnType<typeof listItem>[]) => ({
       ...listItem(id, staleIso),
       automationGroup: {
@@ -1185,7 +1158,6 @@ describe('project sections fold Windows path spelling', () => {
     const projectSections = sections.filter((section) => section.key.startsWith('project:'));
     expect(projectSections).toHaveLength(1);
     expect(projectSections[0].data).toHaveLength(2);
-    // 标题取组内首条会话的原始写法，不能被分组键的小写归一覆盖。
     expect(projectSections[0].title).toBe('App');
     expect(summarizeRemoteSessionOverview(sessions, new Map(), new Map()).projectCount).toBe(1);
   });
@@ -1226,8 +1198,6 @@ describe('trim whitespace before grouping', () => {
   });
 });
 
-// Unit: existing group lanes retain their own cwd but belong to the buddy project on phones.
-// Covers the zero-message failure path absent from ordinary project fixtures.
 it('groups companion lanes by owner project even when execution is dialogue-only', () => {
   const lane = session('old-group', { source: 'bot', workspaceKind: 'dialogue', workingDir: '/isolated/chat',
     companion: { taskProjectDir: '/buddy/workspace' }, _count: { messages: 0 } });
@@ -1238,7 +1208,6 @@ it('groups companion lanes by owner project even when execution is dialogue-only
 
 it('derives an active follow-up from active current targets, independently of the latest run', () => {
   const bound = schedule('active', { targetSessionId: 's1' });
-  // 2026-11-18 user decision: any active automation bound to the task counts, not only PR follow-ups.
   expect(buildSessionScheduleIndex([schedule('routine', { targetSessionId: 's1' })], new Map()).get('s1')?.hasActiveFollowUp).toBe(true);
   const stopped = schedule('paused', { targetSessionId: 's1', status: 'paused' });
   const runs = new Map([
@@ -1255,8 +1224,114 @@ it('derives an active follow-up from active current targets, independently of th
   expect(retargeted.get('new-task')).toMatchObject({ hasActiveFollowUp: true, running: false, latestRunAt: 0 });
 });
 
-// Unit: unified IM task classifier covers built-in personal/official channels (incl. X), companion IM lanes,
-// and host-projected plugin/Slack imChannel while excluding internal companion groups, ordinary plugins, and desktop tasks.
+describe('properties from fix history', () => {
+  const now = new Date('2026-01-01T00:10:00.000Z').getTime();
+  const opts = (seed: number, numRuns = 150) => ({ seed, numRuns });
+  const seg = fc.constantFrom('Repo', 'app', 'Work Space', '项目', 'a.b', 'X1');
+  const projectSections = (sections: ReturnType<typeof buildRemoteSessionSections>) =>
+    sections.filter((section) => section.key.startsWith('project:'));
+  const randomCase = (text: string, flips: boolean[]) =>
+    [...text].map((ch, i) => (flips[i % flips.length] ? ch.toUpperCase() : ch.toLowerCase())).join('');
+  const windowsSpelling = fc.record({
+    sep: fc.constantFrom('\\', '/'),
+    flips: fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }),
+    trailing: fc.constantFrom('', '\\', '/', '//'),
+    pad: fc.constantFrom('', ' ', '  \t'),
+    worktree: fc.option(fc.tuple(fc.constantFrom('.cindy-worktrees', '.xdt-worktrees', '.worktrees'), fc.constantFrom('brave-turing', 'x')), { nil: undefined }),
+  });
+  const spell = (drive: string, segs: string[], w: { sep: string; flips: boolean[]; trailing: string; pad: string; worktree?: [string, string] }) => {
+    const parts = [`${drive}:`, ...segs, ...(w.worktree ?? [])];
+    return `${w.pad}${randomCase(parts.join(w.sep), w.flips)}${w.trailing}${w.pad}`;
+  };
+
+  it('every spelling of one Windows project lands in exactly one section, counted once', () => {
+    fc.assert(
+      fc.property(fc.constantFrom('C', 'd'), fc.array(seg, { minLength: 1, maxLength: 3 }), fc.array(windowsSpelling, { minLength: 2, maxLength: 5 }), (drive, segs, spellings) => {
+        const sessions = spellings.map((w, i) => session(`s${i}`, { workingDir: spell(drive, segs, w) }));
+        const sections = projectSections(buildRemoteSessionSections(sessions, now));
+        expect([sessions.map((row) => row.workingDir), sections.length]).toEqual([sessions.map((row) => row.workingDir), 1]);
+        expect(sections[0].data.length).toBe(sessions.length);
+        expect(summarizeRemoteSessionOverview(sessions, new Map(), new Map()).projectCount).toBe(1);
+        expect(sections[0].title.toLowerCase()).toBe(segs.at(-1)!.toLowerCase());
+      }),
+      opts(0x4e01),
+    );
+  });
+
+  it('the overview project count always equals the number of project sections', () => {
+    const dir = fc.oneof(
+      fc.tuple(fc.constantFrom('C', 'd'), fc.array(seg, { minLength: 1, maxLength: 2 }), windowsSpelling).map(([d, segs, w]) => spell(d, segs, w)),
+      fc.tuple(fc.array(seg, { minLength: 1, maxLength: 2 }), fc.constantFrom('', '/'), fc.constantFrom('', ' ')).map(([segs, t, pad]) => `${pad}/${segs.join('/')}${t}${pad}`),
+      fc.array(seg, { minLength: 1, maxLength: 2 }).map((segs) => `\\${segs.join('\\')}`),
+    );
+    fc.assert(
+      fc.property(fc.array(fc.tuple(dir, fc.option(dir, { nil: undefined })), { minLength: 1, maxLength: 8 }), (rows) => {
+        const sessions = rows.map(([workingDir, projectDir], i) => session(`s${i}`, { workingDir, ...(projectDir ? { projectDir } : {}) }));
+        const sections = projectSections(buildRemoteSessionSections(sessions, now));
+        expect(summarizeRemoteSessionOverview(sessions, new Map(), new Map()).projectCount).toBe(sections.length);
+        for (const section of sections) expect(section.title.trim()).not.toBe('');
+      }),
+      opts(0x4e02),
+    );
+  });
+
+  it('POSIX paths (including a leading single backslash) keep case-distinct projects apart', () => {
+    fc.assert(
+      fc.property(fc.array(seg, { minLength: 1, maxLength: 3 }), fc.constantFrom('/', '\\'), (segs, lead) => {
+        fc.pre(segs.join('') !== segs.join('').toLowerCase());
+        const path = `${lead}${segs.join(lead)}`;
+        const sessions = [session('upper', { workingDir: path }), session('lower', { workingDir: path.toLowerCase() })];
+        expect(projectSections(buildRemoteSessionSections(sessions, now))).toHaveLength(2);
+        expect(summarizeRemoteSessionOverview(sessions, new Map(), new Map()).projectCount).toBe(2);
+      }),
+      opts(0x4e03),
+    );
+  });
+
+  it('attachment previews show only the basename for any path spelling', () => {
+    const name = fc.tuple(fc.constantFrom('report', '报告 final', 'a.b'), fc.constantFrom('.pdf', '.png', '')).map(([b, e]) => `${b}${e}`);
+    fc.assert(
+      fc.property(fc.array(seg, { maxLength: 3 }), name, fc.constantFrom('C:\\', '/', '\\\\nas\\share\\', ''), fc.constantFrom('\\', '/'), fc.constantFrom('path', 'name', 'fileName'), (segs, file, root, sep, key) => {
+        const full = `${root}${[...segs, file].join(sep)}`;
+        const index = buildSessionMessagePreviewIndex(['s'], () => [
+          message('s', 'm1', 'user', { files: [{ [key]: full }] }, '2026-01-01T00:01:00.000Z'),
+        ]);
+        expect(index.get('s')).toBe(`附件 ${file}`);
+      }),
+      opts(0x4e04),
+    );
+  });
+
+  it('project titles do not change under search or status filters', () => {
+    const projectAliases = new Map([['device:computer-a:/repo/Alpha', 'Alias Alpha']]);
+    const row = fc.record({
+      dir: fc.constantFrom('/repo/Alpha', '/repo/Alpha/', '/repo/Alpha/.cindy-worktrees/w1', '/repo/Beta'),
+      ssh: fc.boolean(),
+      archived: fc.boolean(),
+      title: fc.constantFrom('one', 'two', 'three'),
+    });
+    fc.assert(
+      fc.property(fc.array(row, { minLength: 1, maxLength: 6 }), fc.constantFrom('', 'one', 'two'), fc.constantFrom('all', 'active', 'archived'), (rows, searchQuery, statusFilter) => {
+        const sessions = rows.map((r, i) => session(`s${i}`, {
+          title: r.title,
+          workingDir: r.dir,
+          deviceLinkDeviceId: 'computer-a',
+          status: r.archived ? 'archived' : 'active',
+          ...(r.ssh ? { remoteHostId: 'ssh-a' } : {}),
+        } as Partial<RemoteSession>));
+        const unfiltered = new Map(projectSections(buildRemoteSessionSections(sessions, now, { projectAliases })).map((section) => [section.key, section.title]));
+        const filtered = projectSections(buildRemoteSessionSections(sessions, now, {
+          projectAliases,
+          searchQuery,
+          statusFilter: statusFilter as 'all' | 'active' | 'archived',
+        }));
+        for (const section of filtered) expect([section.key, section.title]).toEqual([section.key, unfiltered.get(section.key)]);
+      }),
+      opts(0x4e05),
+    );
+  });
+});
+
 describe('isImSidebarSession / getImSidebarSessionChannel', () => {
   it.each([
     ['personal wechat', { source: 'wechat' }, 'wechat'],
@@ -1277,5 +1352,16 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
   ] as const)('classifies %s', (_label, input, expectedChannel) => {
     expect(getImSidebarSessionChannel(input)).toBe(expectedChannel);
     expect(isImSidebarSession(input)).toBe(expectedChannel !== null);
+  });
+});
+
+describe('isAutomationHiddenSidebarSession', () => {
+  it('hides only automation-generated sessions and keeps ordinary follow-up tasks visible', () => {
+    expect(isAutomationHiddenSidebarSession({ source: 'scheduler', title: 'Daily' })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '[Schedule] Nightly' })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Routine', companion: { role: 'routine' } })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717' })).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' })).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } })).toBe(false);
   });
 });

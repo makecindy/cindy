@@ -59,7 +59,7 @@ describe('subscription replay scheduler', () => {
 
     it('recovers after reconnect without a presence event or replaying a healthy peer', async () => {
       presence.set(deviceId, true);
-      presence.clear(); // The old connection verdict is invalidated on disconnect.
+      presence.clear();
       refs.push({ deviceId: 'device-b', topics: ['sessions'] });
       const healthy = deferred<unknown>();
       let attempts = 0;
@@ -92,8 +92,6 @@ describe('subscription replay scheduler', () => {
       }
     });
 
-    // Unit: actual scheduler with a retained M and an offline neighbour. Previously
-    // relay/presence gates blocked even the first replay; lease loss must end retries.
     it('replays only the healthy retained data peer during signaling loss and stops when that proof expires', async () => {
       relayOnline = false; retained.add(deviceId); presence.set(deviceId, false);
       refs.push({ deviceId: 'other', topics: ['sessions'] });

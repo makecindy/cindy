@@ -22,7 +22,6 @@ vi.mock('@react-native-async-storage/async-storage', () => {
   } };
 });
 
-// Execute the production callbacks without mounting the entire native screen.
 function callback(file: string, name: string, bindings: Record<string, unknown>) {
   const source = ts.createSourceFile(file, readFileSync(resolve(process.cwd(), file), 'utf8'),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -79,11 +78,6 @@ const gone = () => new Error('[NOT_FOUND] Session does not exist');
 const tick = () => new Promise((done) => setTimeout(done, 0));
 
 describe('orphan task status actions', () => {
-  // Unit, PR #6863 r4353910575: the detail menu used to perform confirmation
-  // outside the list transaction. Existing list tests missed that entrypoint.
-  // Holding its decision must hide the list, retain detail, and navigate only
-  // after confirmation; cancellation, a newer status, or leaving the page must
-  // release the preview without writing or restoring an old metadata snapshot.
   it.each(['confirm', 'cancel', 'superseded', 'left-page', 'fail'] as const)(
     'detail archive shares the list transaction during %s', async (outcome) => {
       const f = fixture();
@@ -124,10 +118,6 @@ describe('orphan task status actions', () => {
     },
   );
 
-  // Unit regression: in dual-pane mode, archiving or deleting from detail must
-  // snapshot the sidebar order BEFORE beginSessionListRemovalPreview hides the
-  // row, switch to the next task on commit without returning to Home, and fall
-  // back to goBackToHome only when no next task remains.
   it.each([
     { status: 'archived' as const, hasNext: true, outcome: 'confirm' as const },
     { status: 'archived' as const, hasNext: false, outcome: 'confirm' as const },
@@ -201,9 +191,6 @@ describe('orphan task status actions', () => {
     }
   });
 
-  // Unit regression: archive must leave the list while its remote schedule
-  // lookup is pending, without committing before confirmation. Existing cases
-  // exercised only the RPC result, not the pre-write wait/cancel boundary.
   it.each(['cancel', 'superseded', 'fail'] as const)('optimistic archive handles preflight %s', async (outcome) => {
     const f = fixture();
     let finish!: (confirmed: boolean) => void;
@@ -228,9 +215,6 @@ describe('orphan task status actions', () => {
     expect(f.store.beginSessionListRemovalPreview.mock.results[0].value).toHaveBeenCalledOnce();
   });
 
-  // PR #6863 review r4353650369: the real field guard used to invalidate a
-  // pending title/pin write before archive confirmation. Existing fixtures only
-  // mocked isLatest, so they could not observe the lost retry eligibility.
   it.each(['title', 'pinnedAt', 'status'] as const)('cancelled archive preserves a pending %s write', async (field) => {
     const f = fixture();
     const guard = createLatestWriteGuard();
@@ -290,8 +274,6 @@ describe('orphan task status actions', () => {
     expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', updatedRow);
   });
 
-  // Production list transitions may defer their callback until a layout effect.
-  // A fast confirmation must not leave an unpaired hidden-row preview behind.
   it('pairs a cancelled preview with its release when list animation defers the mutation', async () => {
     const f = fixture();
     const controller = createDisclosureController();
@@ -347,17 +329,14 @@ describe('orphan task status actions', () => {
     patch({ status });
     await tick();
     expect(f.bindings.goBackToHome).toHaveBeenCalledTimes(1);
-    // The user may already have opened a different task by the time the RPC fails.
     f.reject(gone());
     await tick();
     expect(f.bindings.goBackToHome).toHaveBeenCalledTimes(1);
-    // This generic miss is also used for hidden resources.
     expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', session);
     expect(f.bindings.Alert.alert).toHaveBeenCalledWith('session.screen.operationFailed', expect.any(String));
     expect(f.release).toHaveBeenCalled();
   });
 
-  // Unit, #14359: a passing list-hook test missed the session-detail delete handler.
   it('detail delete preserves only the appropriate cold rows', async () => {
     for (const missing of [true, false]) {
       const f = fixture();

@@ -1,10 +1,3 @@
-/**
- * Per-file diff reader for git-review.
- *
- * M1 reads plain unified diffs and classifies files that should not be rendered
- * or partially selected by later M2 operations.
- */
-
 import { runGit, GitRunError } from './gitRunner.js';
 import { parseGitDiff, parseGitDiffs } from './diffParser.js';
 import {
@@ -198,8 +191,6 @@ async function classify(
   if (file.isSubmodule) return { kind: 'submodule', size: null, error: 'Submodule diff is not rendered in M1' };
   const sizeMap = await readClassificationSizeMap(repoRoot, source, [file]);
   const size = sizeMap.get(file.path) ?? null;
-  // Match image/markdown preview semantics: exactly-at-limit still loads; one
-  // byte over the limit is too large.
   if (size !== null && size > TOO_LARGE_THRESHOLD_BYTES) {
     return { kind: 'too-large', size, error: 'File is too large to render' };
   }
@@ -319,7 +310,6 @@ async function readIndexBlobSizeMap(repoRoot: string, files: readonly FileStatus
       })), REVIEW_DIFF_IO_CONCURRENCY);
       for (const [key, size] of batchSizes) out.set(key, size);
     } catch {
-      // Fall through to single-path lookups for any missing entries.
     }
   }
   await mapWithConcurrency(files.filter((file) => !out.has(file.path)), REVIEW_DIFF_IO_CONCURRENCY, async (file) => {

@@ -10,9 +10,6 @@ import {
 } from '../worktreePaths.js';
 
 describe('worktreePaths', () => {
-  // #7644 (unit): existing cases only use lowercase containers. A Windows path such as
-  // C:/Repo/.CINDY-WORKTREES/topic must group under C:/Repo without becoming managed.
-  // These are cross-device path strings, not paths accessed on the test host.
   it.each([
     ['C:/Repo/.CINDY-WORKTREES/topic', 'C:/Repo'],
     [String.raw`C:\Repo\.Cindy-Worktrees\topic`, String.raw`C:\Repo`],
@@ -60,10 +57,8 @@ describe('worktreePaths', () => {
   it('returns null when the path is not a worktree path', () => {
     expect(groupingWorktreeBaseRepo('/repo')).toBeNull();
     expect(groupingWorktreeBaseRepo('/repo/src/.cindy-worktreesish/name')).toBeNull();
-    // 容器目录本身(后面没有 worktree 名)不是 worktree 路径。
     expect(groupingWorktreeBaseRepo('/repo/.cindy-worktrees')).toBeNull();
     expect(groupingWorktreeBaseRepo('/repo/.cindy-worktrees/')).toBeNull();
-    // 相对路径直接以容器目录开头时定不出 base repo。
     expect(groupingWorktreeBaseRepo('.cindy-worktrees/serene-lovelace')).toBeNull();
   });
 
@@ -71,7 +66,6 @@ describe('worktreePaths', () => {
     expect(groupingWorktreeBaseRepo('/.cindy-worktrees/name')).toBe('/');
     expect(groupingWorktreeBaseRepo('C:/.cindy-worktrees/name')).toBe('C:/');
     expect(groupingWorktreeBaseRepo(String.raw`C:\.cindy-worktrees\name`)).toBe('C:\\');
-    // 重复分隔符不该跟着漏进盘符根。
     expect(groupingWorktreeBaseRepo('C://.cindy-worktrees/name')).toBe('C:/');
   });
 
@@ -85,7 +79,6 @@ describe('worktreePaths', () => {
   });
 
   it('does not treat literal backslashes in POSIX directory names as separators', () => {
-    // POSIX 下反斜杠是合法文件名字符:`weird\.worktrees` 是一个目录名,不是容器目录。
     expect(groupingWorktreeBaseRepo(String.raw`/repo/weird\.worktrees/name`)).toBeNull();
     expect(groupingWorktreeBaseRepo(String.raw`/Users/me/a\b/.xdt-worktrees/auto/src`))
       .toBe(String.raw`/Users/me/a\b`);
@@ -110,9 +103,6 @@ describe('worktreePaths', () => {
   });
 });
 
-// Unit: inbox icons must use the same project across both clients. Existing path
-// tests don't exercise session membership: a sibling worktree, dialogue cwd, or
-// companion lane can otherwise fetch the wrong project's icon.
 describe('inbox project icon identity', () => {
   it.each([
     [{ workingDir: '/repo/.cindy-worktrees/topic' }, '/repo'],

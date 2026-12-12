@@ -1,4 +1,3 @@
-/** Preserve Forge/watchers while giving a native personal build a LaunchServices identity. */
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import fs from 'node:fs';
@@ -19,7 +18,6 @@ export function assertPersonalLaunchActive(env) {
   let record;
   try { record = JSON.parse(fs.readFileSync(status, 'utf8')); }
   catch (error) {
-    // Once readiness is acknowledged, a normal Forge relaunch has no status file.
     if (error.code === 'ENOENT') return;
     throw error;
   }

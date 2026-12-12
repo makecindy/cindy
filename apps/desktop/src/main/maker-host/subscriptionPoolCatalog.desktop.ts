@@ -1,4 +1,3 @@
-/** Desktop account readers shared by provider views and Pi's startup/refresh catalog. */
 import type { Catalog } from '@cindy/model-providers';
 import { readPool, readProviderBoundAccountIds } from '../subscription-accounts/store.js';
 import { accountProviderId, readMergedProviderAccount } from '../subscription-accounts/placement.js';
@@ -23,7 +22,6 @@ export function projectDesktopSubscriptionPoolCatalog(catalog: Catalog, routingC
   }, routingCatalog, include, includeLastConfirmed);
 }
 
-/** Full routing membership retains metadata needed by bound historical tasks. */
 export function getDesktopProviderModelAccessCatalog(): Catalog {
   return projectDesktopSubscriptionPoolCatalog(getActiveCatalog(), true);
 }

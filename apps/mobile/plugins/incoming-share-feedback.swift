@@ -1,9 +1,5 @@
-// Appended to Expo's generated controller by with-incoming-share-feedback.js.
-// UIKit's standard alert owns Light/Dark colors, Dynamic Type and accessibility.
 private extension ShareIntoViewController {
   func showShareProgress() {
-    // Delay the receiving overlay by 250ms (matching Android's PROGRESS_DELAY_MS)
-    // so fast text/URL/single-photo shares jump straight into Cindy without flashing.
     view.backgroundColor = .clear
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
       guard let self, !self.shareClosed, self.presentedViewController == nil else { return }
@@ -43,17 +39,16 @@ private extension ShareIntoViewController {
     if opened {
       close()
     } else {
-      // The payload remains in the existing App Group slot for manual opening.
       showShareFeedback(received: true)
     }
   }
 
-  func showShareFeedback(received: Bool, tooMany: Bool = false) {
+  func showShareFeedback(received: Bool, tooMany: Bool = false, messageKey: String? = nil) {
     guard !shareClosed else { return }
     let prefix = tooMany ? "tooMany" : received ? "received" : "failed"
     let alert = UIAlertController(
       title: shareString(prefix + "Title"),
-      message: shareString(prefix + "Message"),
+      message: shareString(messageKey ?? (prefix + "Message")),
       preferredStyle: .alert
     )
     alert.addAction(UIAlertAction(title: shareString("done"), style: .default) { [weak self] _ in

@@ -1,14 +1,7 @@
-/**
- * Generic Agent Client Protocol (ACP v1) engine.
- *
- * See docs/plans/acp-plugin-bridge.md. Hosts register AcpAgent under the
- * 'acp' engine kind only while at least one plugin provides an ACP harness;
- * the built-in engines never import this module.
- */
-
 export {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_PROTOCOL_VERSION,
+  ACP_SET_MCP_SERVERS_METHOD,
   readAcpCindyRequestUsage,
   type AcpAuthMethod,
   type AcpCindyRequestUsage,
@@ -56,6 +49,7 @@ export {
   type AcpContextWatermarkState,
   type AcpContextWatermarkStore,
   type AcpDurableBriefingRefreshResult,
+  type AcpMcpSyncResolution,
   type AcpResumeOutcome,
   type AcpReportedModelDetails,
   type OpenAcpSessionOptions,
@@ -64,8 +58,10 @@ export {
   ACP_PLUGIN_PROVIDER_PREFIX,
   AcpAgent,
   acpHarnessKeyFromProviderId,
+  acpHostProviderIdFromProviderId,
   acpMcpServersFromBridge,
   acpProviderIdForHarness,
+  acpProviderIdForHostRoutedHarness,
   type AcpAgentDeps,
   type AcpEndpointConnectOptions,
   type AcpEndpointLauncher,
@@ -87,6 +83,10 @@ export {
   type PluginEngineDirectoryGrantFormatOptions,
   type PluginEngineWireMessage,
 } from './briefing.js';
+export {
+  expandMessageContentSlashInvocation,
+  expandPluginEngineSkillInvocation,
+} from './skill-invocation.js';
 export {
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   canonicalizeMcpToolInput,

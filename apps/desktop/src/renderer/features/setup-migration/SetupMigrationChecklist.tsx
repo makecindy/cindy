@@ -1,7 +1,3 @@
-/**
- * One-time setup items for this computer (accounts, keys, permissions…). Each row opens the
- * Settings page where the item is done; nothing here asks for or shows secret values.
- */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -57,7 +53,6 @@ const ICONS: Record<SetupMigrationChecklistKind, LucideIcon> = {
 
 type Translate = ReturnType<typeof useTranslation>['t'];
 
-/** Kinds whose row explains why the item cannot be done automatically. */
 const KINDS_WITH_DETAIL: ReadonlySet<SetupMigrationChecklistKind> = new Set([
   'plugin-manual',
   'market-source',
@@ -73,7 +68,6 @@ const KINDS_WITH_DETAIL: ReadonlySet<SetupMigrationChecklistKind> = new Set([
   'ssh-host',
 ]);
 
-/** Reuse the names the IM settings pages already show. */
 const IM_CHANNEL_NAME_KEYS: Record<string, string> = {
   telegram: 'settings.telegramBot.title',
   feishu: 'settings.sections.feishuBot',
@@ -106,7 +100,6 @@ export function checklistItemTitle(t: Translate, item: SetupMigrationChecklistIt
   });
 }
 
-/** Opens the first pending item and walks the rest with the bottom bar. */
 export function startChecklistWalkthrough(
   items: readonly SetupMigrationChecklistItem[],
   open: (item: SetupMigrationChecklistItem) => void,
@@ -128,7 +121,6 @@ export function SetupMigrationChecklist({
   variant: 'dialog' | 'settings';
   onOpen: (item: SetupMigrationChecklistItem) => void;
   onMarkDone?: (item: SetupMigrationChecklistItem) => void;
-  /** Shown when two or more items are left: walk them one by one. */
   onStartAll?: () => void;
 }) {
   const pendingItems = items.filter((item) => !item.done);

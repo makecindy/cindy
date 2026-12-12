@@ -14,7 +14,6 @@ const promptFile = 'apps/desktop/src/main/plugin-oauth/prompt.ts';
 const wiringFiles = targets.filter(relative => relative !== promptFile);
 const base = '  unchanged engine prompt\n';
 
-// Runs the real transformed prompt.ts with only its two imports stubbed.
 function loadTransformedPrompt(instance) {
   const code = transformCloudSource(read(promptFile), promptFile);
   const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;

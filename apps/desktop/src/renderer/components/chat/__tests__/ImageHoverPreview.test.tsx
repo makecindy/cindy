@@ -162,7 +162,6 @@ describe('ImageHoverPreview', () => {
       />,
     );
     const image = screen.getByRole('img', { name: 'tray.png' });
-    // 尺寸未知前不画叠加层(避免错位的一帧)。
     expect(document.body.querySelector('[data-annotation-layer]')).toBeNull();
     Object.defineProperties(image, {
       naturalWidth: { configurable: true, value: 400 },

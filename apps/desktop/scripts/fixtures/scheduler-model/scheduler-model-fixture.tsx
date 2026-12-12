@@ -5,9 +5,6 @@ import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { ModelEffortChip } from '../../../src/renderer/features/scheduler/components/ScheduleChips';
 import { ScheduleFormDialog } from '../../../src/renderer/features/scheduler/components/ScheduleFormDialog';
 
-// UI integration: exercise the real editor and picker, including the modal's
-// stacking context. The fixture save boundary round-trips the submitted JSON;
-// it deliberately does not write to the user's scheduler or execute a task.
 let reviewConfig: Partial<ProjectScheduleConfig> = { id: 'future-default-task', model: 'gpt-6.1-sol', providerId: 'openai' };
 function SpeedEditor() {
   const buddy = ctx.case === 'buddy';

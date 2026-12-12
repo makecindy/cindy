@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
-import { MessageSquare, Send, Timer } from 'lucide-react';
+import { ChevronDown, ChevronRight, MessageSquare, Send, Timer } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -23,18 +23,16 @@ import {
 import { botGroupSourcePath, joinSourceTooltip } from '@/lib/messageSourceLabel';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { useSessionLinkTarget } from './SessionLinkChip';
+import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 
 import { imLabel } from './HookTaskCard';
 
-/**
- * 来源任务的实时标题：远程任务查所在设备的任务镜像，本机任务查本机任务列表，
- * 都按 id 索引取值（不随无关任务变化逐条扫描）；拿不到返回 null，由调用方回退快照。
- */
 function useLiveSessionTitle(sessionId: string | undefined, remote: boolean): string | null {
   const localTitle = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
@@ -47,10 +45,6 @@ function useLiveSessionTitle(sessionId: string | undefined, remote: boolean): st
 const sourceLabelClassName =
   'inline-flex max-w-full items-center gap-1 text-11 text-[var(--cmd-palette-item-meta)]';
 
-/**
- * 气泡上方来源标签的统一外壳：可点击时是按钮（悬停变色，按需带下划线），否则是静态文字。
- * 悬停提示首行说明点击去向，其后逐行列出对应 id。
- */
 export function MessageSourceLabelShell({
   kind,
   icon,
@@ -63,9 +57,7 @@ export function MessageSourceLabelShell({
   icon: ReactNode;
   label: string;
   tooltip?: string;
-  /** null / undefined：只展示，不可点击（embedded 视图、已脱敏或无去向）。 */
   onOpen?: (() => void) | null;
-  /** 为 true 且可点击时常显下划线，表达来源本身是可点跳转链接。 */
   underlined?: boolean;
 }) {
   const content = (
@@ -101,25 +93,17 @@ export function MessageSourceLabelShell({
   );
 }
 
-/** 这条来源是否会出标签（Orca 来源只在记下发送方任务时出）。 */
 export function hasAutomationOriginBadge(origin: MessageAutomationOrigin): boolean {
   return !(origin.kind === 'session' && origin.orca && !origin.senderSessionId);
 }
 
-/**
- * 非用户手动输入的消息来源标签：自动化发送的跳自动化页，其他任务经工具发送的
- * 跳来源任务。embedded 会话中只展示身份，不拥有跳转主窗口路由的能力。
- * Hook 渠道消息复用自动化来源，这里显示渠道（「来自 Slack」），不可点击。
- */
 export function AutomationOriginBadge({
   automationOrigin,
   hostSessionId,
   hookIm,
 }: {
   automationOrigin: MessageAutomationOrigin;
-  /** 标签所在的任务；远程任务据此把来源任务钉到同一台设备再跳转。 */
   hostSessionId?: string;
-  /** Hook 消息的 IM 平台（hookSource.im）；有它时渠道名取平台名。 */
   hookIm?: string;
 }) {
   const { t } = useTranslation();
@@ -128,14 +112,19 @@ export function AutomationOriginBadge({
   const reportSessionNavigation = useSessionNavigationIntent();
   const senderSessionId =
     automationOrigin.kind === 'session' ? automationOrigin.senderSessionId : undefined;
+  const senderMessageClientId =
+    automationOrigin.kind === 'session' ? automationOrigin.senderMessageClientId : undefined;
   const sourceTarget = parseSourceSessionTarget(senderSessionId);
   const { openTarget: openCrossDeviceTarget } = useSessionLinkTarget(
-    sourceTarget?.deviceId ? buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId }) : '',
+    sourceTarget?.deviceId
+      ? senderMessageClientId
+        ? buildSessionMessageDeepLink(sourceTarget.sessionId, senderMessageClientId, {
+            deviceId: sourceTarget.deviceId,
+          })
+        : buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId })
+      : '',
   );
   const botProfiles = useBotProfiles();
-  // 远程任务的来源任务与伙伴资料都在那台设备上，本机同 id 资料不可信（与 BotDirectMessageCard 同口径）。
-  // 粘滞归属：relay 瞬时重连会清空镜像索引，此窗口内仍要把远程任务当远程处理，
-  // 否则来源任务会被当成本机任务打开。
   const hostDeviceId = getStickySessionDeviceId(hostSessionId);
   const liveSenderTitle = useLiveSessionTitle(sourceTarget?.deviceId ? undefined : senderSessionId, Boolean(hostDeviceId));
   const senderBot =
@@ -158,8 +147,12 @@ export function AutomationOriginBadge({
     automationOrigin.kind === 'session' ? automationOrigin : {};
   const groupOrigin = groupRequest ?? groupThread;
   if (groupOrigin) {
-    const groupPath = botGroupSourcePath(groupOrigin.groupId);
-    const interactive = navigationMode !== 'sidebar-embedded' && groupPath !== null;
+    const groupBasePath = botGroupSourcePath(groupOrigin.groupId);
+    const groupJumpPath = botGroupSourcePath(groupOrigin.groupId, {
+      messageId: groupOrigin.messageId,
+      threadRootId: groupOrigin.threadRootId,
+    });
+    const interactive = navigationMode !== 'sidebar-embedded' && groupBasePath !== null && groupJumpPath !== null;
     return (
       <MessageSourceLabelShell
         kind={groupRequest ? 'group-request' : 'group-thread'}
@@ -183,8 +176,8 @@ export function AutomationOriginBadge({
         onOpen={
           interactive
             ? () => {
-                reportSessionNavigation?.(groupPath, groupPath);
-                navigate(groupPath);
+                reportSessionNavigation?.(groupBasePath, groupBasePath);
+                navigate(groupJumpPath);
               }
             : null
         }
@@ -206,7 +199,6 @@ export function AutomationOriginBadge({
   let label: string;
   let viewTitle: string;
   const idLines: string[] = [];
-  // null：来源身份已被主机脱敏（共享任务访客），只展示不可点击的通用文案。
   let open: (() => void) | null;
   if (automationOrigin.kind === 'session') {
     const targetSessionId = automationOrigin.senderSessionId;
@@ -223,16 +215,30 @@ export function AutomationOriginBadge({
     if (targetSessionId) {
       idLines.push(t('chat.userMessage.sourceIds.session', { id: targetSessionId }));
     }
-    // 带设备的来源复用任务深链导航，支持返回本机及打开尚未同步的远程任务。
     open = sourceTarget?.deviceId
       ? () => {
           void openCrossDeviceTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
         }
       : targetSessionId && sourceTarget
       ? () => {
-          // 其余来源任务与当前任务在同一台设备上：远程任务的来源任务也在那台设备上。
           if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, targetSessionId);
-          navigate(`/cc-agent/${encodeURIComponent(targetSessionId)}`);
+          reportSessionNavigation?.(targetSessionId, targetSessionId);
+          const route = `/cc-agent/${encodeURIComponent(targetSessionId)}`;
+          if (senderMessageClientId) {
+            navigate(route, {
+              state: {
+                searchJump: {
+                  kind: 'conversation-search',
+                  sessionId: targetSessionId,
+                  messageId: senderMessageClientId,
+                  messageIdKind: 'clientId',
+                  messageClientId: senderMessageClientId,
+                },
+              },
+            });
+            return;
+          }
+          navigate(route);
         }
       : null;
   } else {
@@ -244,7 +250,6 @@ export function AutomationOriginBadge({
     if (scheduleId) {
       idLines.push(t('chat.userMessage.sourceIds.automation', { id: scheduleId }));
     }
-    // 共享任务访客收到的自动化来源已脱敏（无 id）：没有可跳转的自动化条目。
     open = scheduleId ? () => navigate(scheduleFocusPath(scheduleId)) : null;
   }
 
@@ -264,5 +269,77 @@ export function AutomationOriginBadge({
       tooltip={joinSourceTooltip([interactive && viewTitle, ...idLines])}
       onOpen={interactive ? open : null}
     />
+  );
+}
+
+export function AutomationRequestPill({
+  automationOrigin,
+  expanded,
+  onToggle,
+}: {
+  automationOrigin: MessageAutomationOrigin;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const scheduleName = automationOrigin.kind === 'scheduler' ? automationOrigin.scheduleName?.trim() : undefined;
+  const scheduleId = automationOrigin.kind === 'scheduler' ? automationOrigin.scheduleId?.trim() : undefined;
+  const label = scheduleName
+    ? t('chat.userMessage.automationSentNamed', { name: scheduleName })
+    : t('chat.userMessage.automationSent');
+  const tooltip = joinSourceTooltip([
+    label,
+    scheduleId && t('chat.userMessage.sourceIds.automation', { id: scheduleId }),
+  ]);
+  return (
+    <button
+      type="button"
+      data-testid="automation-request-pill"
+      data-message-origin="scheduler"
+      aria-expanded={expanded}
+      title={tooltip}
+      onClick={onToggle}
+      className={cn(
+        sourceLabelClassName,
+        '-mx-1 min-w-0 cursor-pointer rounded px-1 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]',
+        CHAT_FOCUS_CLASS,
+        CHAT_COLOR_TRANSITION_CLASS,
+      )}
+    >
+      <Timer size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
+      <span className="min-w-0 truncate">{label}</span>
+      {expanded
+        ? <ChevronDown size={11} aria-hidden className="shrink-0 opacity-70" />
+        : <ChevronRight size={11} aria-hidden className="shrink-0 opacity-70" />}
+    </button>
+  );
+}
+
+export function AutomationRequestOpen({
+  automationOrigin,
+}: {
+  automationOrigin: MessageAutomationOrigin;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const scheduleId = automationOrigin.kind === 'scheduler' ? automationOrigin.scheduleId?.trim() : undefined;
+  if (!scheduleId || navigationMode === 'sidebar-embedded') return null;
+  return (
+    <button
+      type="button"
+      data-split-pane-route-action=""
+      data-testid="automation-request-open"
+      {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+      onClick={() => navigate(scheduleFocusPath(scheduleId))}
+      className={cn(
+        'inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] text-12 text-[var(--text-secondary)] hover:text-[var(--msg-assistant-text)]',
+        CHAT_FOCUS_CLASS,
+        CHAT_COLOR_TRANSITION_CLASS,
+      )}
+    >
+      {t('chat.userMessage.automationViewTask')}
+      <ChevronRight size={12} aria-hidden className="shrink-0" />
+    </button>
   );
 }

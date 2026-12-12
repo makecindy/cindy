@@ -3,14 +3,10 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.0.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.10.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
-// Value: the downloadable schema and Forge's protocol parser must agree on
-// new manifests, including forward-compatible declarations. The existing parser suite
-// does not validate the downloadable bytes. Minimum failure: a current v3 fixture is
-// rejected, or an invalid v3 capability is accepted by the public schema. Tier: unit.
 it('validates the author example and structural invalid variants in both readers', () => {
   const schema = readJson(artifacts, 'ghost.schema.json');
   const validate = new AjvJsonSchemaValidator().getValidator(schema);
@@ -19,7 +15,62 @@ it('validates the author example and structural invalid variants in both readers
     connections: [{ key: 'service', label: 'Service', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
   } };
   const setup = { requires: [{ anyOf: ['connection:service', { kv: 'endpoint', label: 'Endpoint' }] }] };
+  const harness = {
+    id: 'fixture-engine', name: 'Fixture engine', protocol: 'acp', entry: 'engine.js',
+  };
+  const relayHarness = { ...harness, byokModelRelay: { protocol: 'anthropic-messages' } };
+  const relayManifest = {
+    ...example,
+    node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+    harnesses: [relayHarness],
+  };
+  const bundledPage = (assetRoot: string, browserFeatures?: string[]) => ({
+    ...example, minCindyVersion: '0.1.122-beta',
+    mcpApps: { ui: { resources: [{ uri: 'ui://example', file: 'ui/page.html', assetRoot, browserFeatures }], tools: {} } },
+  });
+  const localPage = (localOnly: unknown) => ({
+    ...example, minCindyVersion: '0.1.122-beta',
+    mcpApps: { ui: { resources: [{ uri: 'ui://example', file: 'page.html', localOnly }], tools: {} } },
+  });
+  const oauthScopeParam = (scopeParam: unknown) => ({
+    ...example,
+    settingsHtml: 'settings.html',
+    network: {
+      hosts: ['slack.com'],
+      secrets: [{
+        key: 'slack_account',
+        label: 'Slack',
+        source: 'oauth',
+        inject: { header: 'Authorization', format: 'Bearer {value}' },
+        oauth: {
+          authorizeUrl: 'https://slack.com/oauth/v2/authorize',
+          tokenUrl: 'https://slack.com/api/oauth.v2.access',
+          scopes: ['search:read'],
+          scopeDelimiter: ',',
+          scopeParam,
+        },
+      }],
+    },
+  });
   const samples = [
+    [true, oauthScopeParam('scope')],
+    [true, oauthScopeParam('user_scope')],
+    [false, oauthScopeParam('bot_scope')],
+    [true, relayManifest],
+    [true, { ...relayManifest, harnesses: [{
+      ...harness, hostModelRouting: { protocols: ['google-generative-ai'] },
+    }] }],
+    [false, { ...relayManifest, harnesses: [{
+      ...relayHarness, byokModelRelay: { ...relayHarness.byokModelRelay, enabled: true },
+    }] }],
+
+    [true, bundledPage('ui')],
+    [true, bundledPage('ui', ['worker', 'wasm'])],
+    [false, bundledPage('ui', ['worker', 'worker'])],
+    [false, bundledPage('../ui')],
+    [true, localPage(true)],
+    [true, localPage(false)],
+    [false, localPage('true')],
     [true, example],
     [true, dynamic],
     [true, { ...dynamic, network: { ...dynamic.network, hosts: [] } }],

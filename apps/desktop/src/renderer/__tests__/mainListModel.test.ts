@@ -1,9 +1,4 @@
-/**
- * mainListModel — 主列表混排模型单测(sidebar-redesign D 期)。
- * 覆盖:混排口径(项目行与散排对话平级竞争位置)、任务排序、对话组开关、
- * flat 平铺、自定义项目顺序只管项目行的收窄语义。
- */
-
+import fc from 'fast-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const feature = vi.hoisted(() => ({ enabled: true }));
@@ -23,6 +18,7 @@ import {
   getMainListEntrySessions,
   holdViewedPriorityRank,
   sessionPriorityRecencyMs,
+  sessionNaturalPriorityRank,
   sessionPriorityRank,
   sortSessionsForMainList,
   partitionCindyMakeSessions,
@@ -31,6 +27,11 @@ import {
   splitEntriesByDevice,
   type MainListEntry,
 } from '../features/cc-agent/lib/mainListModel';
+import {
+  getAutomationSidebarGroupInfo,
+  groupAutomationSidebarEntries,
+} from '../features/cc-agent/lib/automationSidebarGrouping';
+import { sessionRowKey } from '../features/cc-agent/sidebar/sessionRowKey';
 
 let seq = 0;
 function session(overrides: Partial<Session> & { updatedAt: string }): Session {
@@ -284,7 +285,6 @@ describe('buildMainListEntries — 混排(recency)', () => {
       sortBy: 'recency',
       manualProjectOrder: [],
     });
-    // 两分钟前活跃的对话排在昨天的项目上面——项目不是特权层级。
     expect(labels(entries)).toEqual(['p:alpha', 's:mid-dlg', 'p:beta']);
   });
 
@@ -300,13 +300,11 @@ describe('buildMainListEntries — 混排(recency)', () => {
       sortBy: 'recency',
       manualProjectOrder: [],
     });
-    // 对话组按组内最新活动(dlgA)参与排序 → 排在项目前。
     expect(labels(entries)).toEqual(['dlg-group', 'p:alpha']);
     const group = entries[0];
     expect(group.kind === 'dialogue-group' && group.sessions).toHaveLength(2);
   });
 
-  // A plugin page uses the dialogue workspace, but its source controls grouping.
   it.each(['project', 'flat'] as const)('groups plugin pages independently of dialogues in %s mode', (groupBy) => {
     const regular = session({ source: 'desktop', title: 'Same title', updatedAt: '2026-11-27T10:00:00Z' });
     const legacy = session({ source: 'plugin', updatedAt: '2026-11-27T09:00:00Z' });
@@ -640,7 +638,6 @@ describe('automations sidebar group', () => {
       'dlg-group',
       'p:/saved',
     ]);
-    // Off: runs stay where they ran; a teammate project with tasks is shown as before.
     expect(labels(buildMainListEntries(input))).toEqual([
       `p:${teammateDir}`, 'p:/repo', 'dlg-group', 'p:/saved',
     ]);
@@ -664,8 +661,6 @@ describe('automations sidebar group', () => {
 });
 
 describe('buildMainListEntries — 排序口径', () => {
-  // 2026-08-12 用户裁决:「最早优先」(旧 sortBy 'time')删除,时间排序只保留
-  // 最近活动在前一档(recency,菜单文案「按时间排序」)。
   it("sorts newest-first under 'recency'", () => {
     const projNew = project('alpha', [session({ updatedAt: '2026-08-12T10:00:00Z' })]);
     const dlgOld = session({ updatedAt: '2026-08-01T10:00:00Z', title: 'old' });
@@ -681,7 +676,6 @@ describe('buildMainListEntries — 排序口径', () => {
   });
 
   it("floats waiting > unread > running > rest under 'priority', recency within tiers", () => {
-    // 四档对齐 Codex(waiting:0 / unread:1 / active:2 / idle:3,2026-08-13 裁决)。
     const waiting = session({ updatedAt: '2026-07-20T00:00:00Z', title: 'needs-input' });
     const unread = session({ updatedAt: '2026-08-01T00:00:00Z', title: 'done-unread' });
     const running = session({ updatedAt: '2026-08-05T00:00:00Z', title: 'running' });
@@ -708,8 +702,6 @@ describe('buildMainListEntries — 排序口径', () => {
   });
 
   it('keeps a just-sent session at the top of running before the agent is actually live', () => {
-    // 组装层把 starting 并进 runningSessionIds。新发送比已在跑的更新,应压在运行中档顶;
-    // 更新的空闲任务仍在其余档,不能因为它更新就插到运行中前面。
     const justSent = session({ updatedAt: '2026-08-12T12:00:00Z', title: 'just-sent' });
     const runningOlder = session({ updatedAt: '2026-08-12T11:00:00Z', title: 'running-older' });
     const idleNewer = session({ updatedAt: '2026-08-12T13:00:00Z', title: 'idle-newer' });
@@ -1094,8 +1086,6 @@ describe('buildMainListEntries — 排序口径', () => {
   });
 
   it('re-sorts project and dialogue groups by recency even when input is active-first', () => {
-    // groupSessions 会先把 active 排在 archived 前。状态=全部时若组内沿用该序,
-    // 刚归档的任务会沉到陈旧活跃任务下面,项目组和对话组都不符合「按时间」。
     const archivedNew = session({
       updatedAt: '2026-08-13T00:00:00Z',
       title: 'archived-new',
@@ -1196,7 +1186,6 @@ describe('buildMainListEntries — 排序口径', () => {
       manualProjectOrder: ['local:beta', 'local:alpha'],
       priorityContext: NO_PRIORITY,
     });
-    // 项目按自定义顺序;最新的散排对话也排在项目之后(自定义只管项目行)。
     expect(labels(entries)).toEqual(['p:beta', 'p:alpha', 's:newest-dlg']);
   });
 
@@ -1224,6 +1213,35 @@ describe('buildMainListEntries — 排序口径', () => {
 });
 
 describe('splitEntriesByDevice — 拆段后按本段重排', () => {
+  it('keeps saved Windows UNC custom positions in mixed and per-device lists when a key changes spelling', () => {
+    const makeProject = (workingDir: string) => ({
+      ...project(workingDir, []),
+      scope: 'remote' as const,
+      deviceLinkDeviceId: 'win',
+      projectKey: 'device:win:' + workingDir,
+      isPersistentRemote: true,
+    });
+    const repo = makeProject('//SERVER/SHARE/Repo');
+    const other = makeProject('//server/share/Other');
+    const options = {
+      projectOrder: 'custom' as const,
+      sortBy: 'recency' as const,
+      manualProjectOrder: ['device:win://server/share/Repo', other.projectKey],
+      projectKeyScope: {
+        localPlatform: 'darwin',
+        remotePlatforms: new Map([['win', { platform: 'win32' }]]),
+      },
+    };
+    const mixed = buildMainListEntries({
+      ...options, projects: [other, repo], dialogues: [], unclassified: [],
+      groupBy: 'project', groupDialogue: true, groupAutomation: true,
+    });
+    const expected = ['p://SERVER/SHARE/Repo', 'p://server/share/Other'];
+    expect(labels(mixed)).toEqual(expected);
+    const sections = splitEntriesByDevice([...mixed].reverse(), ['win'], options);
+    expect(labels(sections[0].entries)).toEqual(expected);
+  });
+
   it('retains online empty devices in device order and removes them after going offline', () => {
     const devices = new Map([
       ['online', { online: true }],
@@ -1257,13 +1275,10 @@ describe('splitEntriesByDevice — 拆段后按本段重排', () => {
       ['a', { online: true }],
       ['b', { online: true }],
     ]);
-    // 单机范围选中一台正在首次读取 / 读取失败的远程设备:空段头不能遮掉整屏提示。
     expect(hasSettledOnlineDeviceSection(devices, ['a'], new Set(['a']))).toBe(false);
     expect(hasSettledOnlineDeviceSection(devices, ['a', 'b'], new Set(['a', 'b']))).toBe(false);
-    // 读取就绪后,在线空段照常算作已有内容。
     expect(hasSettledOnlineDeviceSection(devices, ['a'], new Set())).toBe(true);
     expect(hasSettledOnlineDeviceSection(devices, ['a', 'b'], new Set(['a']))).toBe(true);
-    // 本机段不受远程读取状态影响。
     expect(hasSettledOnlineDeviceSection(devices, ['local'], new Set(['a']))).toBe(true);
     expect(hasSettledOnlineDeviceSection(devices, 'all', new Set(['a', 'b']))).toBe(true);
   });
@@ -1484,9 +1499,259 @@ describe('per-sort numeric keys', () => {
   });
 });
 
-// Unit: groupIm partitions built-in IM, official X/Slack, companion IM channels, and IM plugin tasks into a
-// dedicated im-group across projects/dialogues, splits per device, and excludes them from dialogue batch actions.
+describe('properties from fix history', () => {
+  const HOUR = 3_600_000;
+  const BASE = Date.UTC(2026, 10, 1);
+  const iso = (hours: number) => new Date(BASE + hours * HOUR).toISOString();
+  type Place = 'p1' | 'p2' | 'dialogue' | 'unclassified';
+  interface Spec {
+    id: string;
+    device: string | undefined;
+    activity: number;
+    created: number;
+    source: 'desktop' | 'scheduler' | 'plugin-page';
+    title: string;
+    place: Place;
+  }
+  const specArb: fc.Arbitrary<Spec> = fc.record({
+    id: fc.constantFrom('a', 'b', 'c', 'd'),
+    device: fc.constantFrom<string | undefined>(undefined, 'd1', 'd2'),
+    activity: fc.integer({ min: 0, max: 5 }),
+    created: fc.integer({ min: 0, max: 5 }),
+    source: fc.constantFrom<Spec['source']>('desktop', 'scheduler', 'plugin-page'),
+    title: fc.constantFrom('x', 'y'),
+    place: fc.constantFrom<Place>('p1', 'p2', 'dialogue', 'unclassified'),
+  }).map((spec) => (spec.place === 'p1' || spec.place === 'p2' ? { ...spec, device: undefined } : spec));
+  const specsArb = fc.uniqueArray(specArb, { maxLength: 10, selector: (spec) => `${spec.device ?? ''}:${spec.id}` });
+  const toSession = (spec: Spec) =>
+    session({
+      id: spec.id,
+      title: spec.title,
+      source: spec.source,
+      updatedAt: iso(spec.activity),
+      createdAt: iso(spec.created),
+      workspaceKind: spec.place === 'p1' || spec.place === 'p2' ? 'project' : 'dialogue',
+      workingDir: spec.place === 'p1' || spec.place === 'p2' ? `/${spec.place}` : null,
+      ...(spec.device ? { deviceLinkDeviceId: spec.device } : {}),
+    });
+  const build = (specs: Spec[]) => {
+    const sessions = specs.map(toSession);
+    const at = (place: Place) => sessions.filter((_, i) => specs[i].place === place);
+    const projects = (['p1', 'p2'] as const).filter((key) => at(key).length > 0).map((key) => project(key, at(key)));
+    return { sessions, projects, dialogues: at('dialogue'), unclassified: at('unclassified') };
+  };
+  const rowKeys = (sessions: readonly Session[]) => sessions.map(sessionRowKey).sort();
+  const sortByArb = fc.constantFrom('recency' as const, 'created' as const, 'priority' as const);
+
+  it('sortSessionsForMainList is a permutation ordered by the selected clock', () => {
+    fc.assert(
+      fc.property(specsArb, sortByArb, (specs, sortBy) => {
+        const sessions = specs.map(toSession);
+        const sorted = sortSessionsForMainList(sessions, sortBy, NO_PRIORITY);
+        expect(rowKeys(sorted)).toEqual(rowKeys(sessions));
+        for (let i = 1; i < sorted.length; i += 1) {
+          const [prev, next] = [sorted[i - 1], sorted[i]];
+          const clock = (s: Session) => Date.parse(sortBy === 'created' ? s.createdAt as string : s.updatedAt as string);
+          expect(clock(prev)).toBeGreaterThanOrEqual(clock(next));
+          if (sortBy === 'recency' && clock(prev) === clock(next)) {
+            expect(sessions.indexOf(prev)).toBeLessThan(sessions.indexOf(next));
+          }
+        }
+      }),
+      { seed: 0x9a01, numRuns: 200 },
+    );
+  });
+
+  it('buildMainListEntries and splitEntriesByDevice partition the rows for any switch combination', () => {
+    fc.assert(
+      fc.property(
+        specsArb,
+        fc.record({
+          groupBy: fc.constantFrom('project' as const, 'flat' as const),
+          groupDialogue: fc.boolean(),
+          groupAutomation: fc.boolean(),
+          groupPlugin: fc.boolean(),
+          sortBy: sortByArb,
+        }),
+        (specs, flags) => {
+          const { sessions, projects, dialogues, unclassified } = build(specs);
+          const entries = buildMainListEntries({
+            projects, dialogues, unclassified, manualProjectOrder: [], ...flags,
+          });
+          expect(rowKeys(entries.flatMap(getMainListEntrySessions))).toEqual(rowKeys(sessions));
+          for (const entry of entries) expect(getMainListEntrySessions(entry).length).toBeGreaterThan(0);
+
+          const automations = entries.filter((entry) => entry.kind === 'automations-group');
+          if (flags.groupAutomation) {
+            expect(rowKeys(automations.flatMap(getMainListEntrySessions))).toEqual(
+              rowKeys(sessions.filter((s) => getAutomationSidebarGroupInfo(s) !== null)),
+            );
+          } else {
+            expect(automations).toEqual([]);
+          }
+          const dialogueGroup = entries.filter((entry) => entry.kind === 'dialogue-group').flatMap(getMainListEntrySessions);
+          if (flags.groupDialogue && flags.groupBy === 'project') {
+            expect(rowKeys(dialogueGroup)).toEqual(
+              rowKeys(dialogueGroupActionSessions(dialogues, { groupAutomation: flags.groupAutomation })),
+            );
+          }
+          const dialogueRows = new Set(dialogues.map(sessionRowKey));
+          for (const row of dialogueGroup) expect(dialogueRows.has(sessionRowKey(row))).toBe(true);
+
+          const sections = splitEntriesByDevice(entries, ['d1', 'd2'], { sortBy: flags.sortBy });
+          expect(rowKeys(sections.flatMap((section) => section.entries.flatMap(getMainListEntrySessions)))).toEqual(
+            rowKeys(sessions),
+          );
+          for (const section of sections) {
+            for (const row of section.entries.flatMap(getMainListEntrySessions)) {
+              expect(row.deviceLinkDeviceId ?? null).toBe(section.deviceId);
+            }
+          }
+        },
+      ),
+      { seed: 0x9a02, numRuns: 300 },
+    );
+  });
+
+  it('groupAutomationSidebarEntries partitions rows into single-key, single-device groups', () => {
+    fc.assert(
+      fc.property(specsArb, (specs) => {
+        const sessions = specs.map(toSession);
+        const entries = groupAutomationSidebarEntries(sessions, { notifications: new Set() });
+        const members = entries.flatMap((entry) => (entry.kind === 'session' ? [entry.session] : entry.group.sessions));
+        expect(rowKeys(members)).toEqual(rowKeys(sessions));
+        let lastFirstIndex = -1;
+        for (const entry of entries) {
+          const group = entry.kind === 'session' ? [entry.session] : entry.group.sessions;
+          if (entry.kind === 'automation-group') {
+            expect(group.length).toBeGreaterThan(1);
+            const keys = new Set(group.map((s) => getAutomationSidebarGroupInfo(s)?.key));
+            expect(keys.size).toBe(1);
+            expect(new Set(group.map((s) => s.deviceLinkDeviceId ?? null)).size).toBe(1);
+          }
+          const firstIndex = Math.min(...group.map((s) => sessions.indexOf(s)));
+          expect(firstIndex).toBeGreaterThan(lastFirstIndex);
+          lastFirstIndex = firstIndex;
+        }
+      }),
+      { seed: 0x9a03, numRuns: 300 },
+    );
+  });
+
+  type PriorityEvent =
+    | { kind: 'notify'; id: string; waiting: boolean }
+    | { kind: 'run'; id: string; on: boolean }
+    | { kind: 'open'; id: string }
+    | { kind: 'leave' };
+  const ids = ['a', 'b', 'c', 'd'];
+  const eventsOver = (idArb: fc.Arbitrary<string>, maxLength: number): fc.Arbitrary<PriorityEvent[]> =>
+    fc.array(
+      fc.oneof(
+        fc.record({ kind: fc.constant('notify' as const), id: idArb, waiting: fc.boolean() }),
+        fc.record({ kind: fc.constant('run' as const), id: idArb, on: fc.boolean() }),
+        fc.record({ kind: fc.constant('open' as const), id: idArb }),
+        fc.record({ kind: fc.constant('leave' as const) }),
+      ),
+      { maxLength },
+    );
+  const eventsArb = eventsOver(fc.constantFrom(...ids), 25);
+  const focusedId = fc.constantFrom('a', 'b');
+  const focusedEventsArb: fc.Arbitrary<PriorityEvent[]> = fc.array(
+    fc.oneof(
+      { arbitrary: fc.record({ kind: fc.constant('notify' as const), id: focusedId, waiting: fc.boolean() }), weight: 3 },
+      { arbitrary: fc.record({ kind: fc.constant('open' as const), id: focusedId }), weight: 3 },
+      { arbitrary: fc.record({ kind: fc.constant('leave' as const) }), weight: 1 },
+    ),
+    { maxLength: 8 },
+  );
+  const runPriorityModel = (activity: number[], events: PriorityEvent[], quiet: boolean) => {
+    const sessions = ids.map((id, i) => session({ id, updatedAt: iso(activity[i]) }));
+    const running = new Set<string>();
+    const attention = new Set<string>();
+    const waiting = new Set<string>();
+    const state = { heldPriorityRanks: new Map<string, number>(), recentlyViewedAtMs: new Map<string, number>() } as Parameters<typeof advanceViewedPriorityHold>[0];
+    let viewing: string | undefined;
+    let now = BASE + 100 * HOUR;
+    const ctx = () => ({
+      runningSessionIds: running, attentionSessionIds: attention, waitingSessionIds: waiting,
+      heldPriorityRanks: state.heldPriorityRanks, recentlyViewedAtMs: state.recentlyViewedAtMs,
+    });
+    const order = () => sortSessionsForMainList(sessions, 'priority', ctx()).map((s) => s.id);
+    for (const event of events) {
+      now += 60_000;
+      if (event.kind === 'notify' && !quiet) {
+        attention.add(event.id);
+        if (event.waiting) waiting.add(event.id);
+      } else if (event.kind === 'run' && !quiet) {
+        if (event.on) running.add(event.id);
+        else running.delete(event.id);
+      } else if (event.kind === 'leave') {
+        advanceViewedPriorityHold(state, undefined, ctx(), now);
+        viewing = undefined;
+      } else if (event.kind === 'open') {
+        advanceViewedPriorityHold(state, undefined, ctx(), now);
+        holdViewedPriorityRank(state, event.id, ctx());
+        const before = order();
+        attention.delete(event.id);
+        waiting.delete(event.id);
+        advanceViewedPriorityHold(state, event.id, ctx(), now);
+        viewing = event.id;
+        if (!running.has(event.id)) expect(order()).toEqual(before);
+      }
+      for (const s of sessions) {
+        if (running.has(s.id)) expect(sessionPriorityRank(s, ctx())).toBe(sessionNaturalPriorityRank(s, ctx()));
+      }
+      if (quiet) expect(order()).toEqual(sortSessionsForMainList(sessions, 'recency').map((s) => s.id));
+    }
+    return viewing;
+  };
+  const activityArb = fc.array(fc.integer({ min: 0, max: 50 }), { minLength: 4, maxLength: 4 });
+
+  it('opening a task never reorders the priority list before leaving, and running ignores old holds', () => {
+    fc.assert(
+      fc.property(activityArb, eventsArb, (activity, events) => {
+        runPriorityModel(activity, events, false);
+      }),
+      { seed: 0x9a04, numRuns: 300 },
+    );
+    fc.assert(
+      fc.property(activityArb, focusedEventsArb, (activity, events) => {
+        runPriorityModel(activity, events, false);
+      }),
+      { seed: 0x9a06, numRuns: 1500 },
+    );
+  });
+
+  it('browsing tasks that never need attention keeps the priority list equal to recency', () => {
+    fc.assert(
+      fc.property(activityArb, eventsArb, (activity, events) => {
+        runPriorityModel(activity, events, true);
+      }),
+      { seed: 0x9a05, numRuns: 200 },
+    );
+  });
+});
+
 describe('IM sidebar group (groupIm)', () => {
+  it('preserves a cloud project row when its only task is moved into the IM section', () => {
+    const task = session({ id: 'cloud-im', source: 'desktop', imChannel: 'slack',
+      deviceLinkDeviceId: 'cloud', updatedAt: '2026-12-03T08:00:00Z' });
+    const cloud = {
+      ...project('Cloud workspace', [task]),
+      projectKey: 'device:cloud:/workspace',
+      scope: 'remote' as const,
+      deviceLinkDeviceId: 'cloud',
+      isPersistentRemote: true,
+    };
+    const entries = buildMainListEntries({
+      projects: [cloud], dialogues: [], groupBy: 'project', groupDialogue: true,
+      groupIm: true, sortBy: 'recency', manualProjectOrder: [],
+    });
+    expect(entries.find(entry => entry.kind === 'project')).toMatchObject({
+      project: { projectKey: cloud.projectKey, sessions: [] },
+    });
+  });
+
   it('groups IM sessions from projects and dialogues while leaving desktop, ordinary plugin, and bot groups intact', () => {
     const wechatPlugin = session({ id: 'im-plugin', title: 'WeChat group', source: 'plugin', imChannel: 'wechat', updatedAt: '2026-12-03T10:00:00Z' });
     const officialX = session({ id: 'im-x', title: 'X mention', source: 'x', updatedAt: '2026-12-03T09:00:00Z' });
@@ -1521,6 +1786,19 @@ describe('IM sidebar group (groupIm)', () => {
       'im-bot',
       'desktop',
     ]);
+  });
+
+  it('keeps WeCom project tasks under their project when both groupings are enabled', () => {
+    const updatedAt = '2026-12-07T03:00:00Z';
+    const bound = session({ id: 'bound', title: 'Bound', source: 'wecom', workspaceKind: 'project', workingDir: '/repos/Cindy', updatedAt });
+    const dm = session({ id: 'dm', title: 'DM', source: 'wecom', workspaceKind: 'dialogue', updatedAt });
+    const input = { projects: [project('Cindy', [bound])], dialogues: [dm], groupDialogue: true,
+      groupIm: true, sortBy: 'recency' as const, manualProjectOrder: [] };
+    const grouped = buildMainListEntries({ ...input, groupBy: 'project' });
+    expect(grouped.find(e => e.kind === 'project')?.project.sessions).toEqual([bound]);
+    expect(grouped.find(e => e.kind === 'im-group')?.sessions).toEqual([dm]);
+    const flat = buildMainListEntries({ ...input, groupBy: 'flat' });
+    expect(flat.find(e => e.kind === 'im-group')?.sessions).toHaveLength(2);
   });
 
   it('splits im-group sessions by device when device grouping is active', () => {

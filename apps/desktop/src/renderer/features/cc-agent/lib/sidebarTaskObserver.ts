@@ -1,4 +1,3 @@
-/** Coalesce sidebar and portal mutations without observing the chat subtree. */
 export function observeSidebarTaskChanges(sidebarRoot: HTMLElement, publish: () => void): () => void {
   let frame: number | null = null;
   const schedulePublish = () => {
@@ -15,12 +14,8 @@ export function observeSidebarTaskChanges(sidebarRoot: HTMLElement, publish: () 
     attributeFilter: ['class', 'hidden', 'aria-hidden'],
   };
   const observer = new MutationObserver(schedulePublish);
-  // In rail mode Cmd/Ctrl+B changes only Sidebar's outer shell: the feature's
-  // collapsed context and both inner trees can remain unchanged.
   const sidebarShell = sidebarRoot.closest('aside') ?? sidebarRoot;
   observer.observe(sidebarShell, observerOptions);
-  // The first RAF can still see the old opacity/visibility during Sidebar's
-  // 200ms fade. Re-read once its ancestor transition reaches the final state.
   const onVisibilityTransitionEnd = (event: TransitionEvent) => {
     if (
       (event.propertyName === 'opacity' || event.propertyName === 'visibility') &&

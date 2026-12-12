@@ -31,7 +31,6 @@ class CindyCompressionModule : Module() {
       throw CodedException("GZIP_DECODE_FAILED", "gzip decode failed", null)
     }
 
-    // Any valid or invalid UTF-8 stream uses at most 3 bytes per UTF-16 code unit.
     val maxUtf8Bytes = minOf(maxChars, Int.MAX_VALUE / 3) * 3
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(CHUNK_SIZE)

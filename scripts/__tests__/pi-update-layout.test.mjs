@@ -12,8 +12,12 @@ import {
   extractArchive,
   flattenExtractedDir,
   hasPiThemeAssets,
+  prepareExtractedPiDist,
+  requiredDirDistFiles,
   readCachedAssetDigest,
 } from '../../tools/pi/update.mjs';
+import { isValidDirDist } from '../ensure-agent-binaries.mjs';
+import { verifyDirDistManifest, writeDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-layout-'));
@@ -41,8 +45,26 @@ test('Pi updater still flattens the nested Unix release layout', (t) => {
   assert.ok(fs.statSync(path.join(dir, 'theme')).isDirectory());
 });
 
-test('Pi updater supplies fallback themes when an archive omits them', () => {
+test('Pi requires Photon beside the executable even when the directory matches its manifest', (t) => {
   const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, 'pi.exe');
+  fs.writeFileSync(exe, Buffer.alloc(4096));
+  ensurePiThemeAssets(dir);
+  writeDirDistManifest(dir);
+  assert.equal(verifyDirDistManifest(dir), true);
+  assert.equal(isValidDirDist(dir, exe, requiredDirDistFiles), false);
+  assert.throws(() => prepareExtractedPiDist(dir, 'pi.exe'), /missing required file: .*photon_rs_bg\.wasm/);
+
+  fs.writeFileSync(path.join(dir, 'photon_rs_bg.wasm'), Buffer.from('0061736d01000000', 'hex'));
+  prepareExtractedPiDist(dir, 'pi.exe');
+  writeDirDistManifest(dir);
+  assert.equal(isValidDirDist(dir, exe, requiredDirDistFiles), true);
+});
+
+test('Pi updater supplies fallback themes when an archive omits them', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   assert.equal(hasPiThemeAssets(dir), false);
   ensurePiThemeAssets(dir);
   assert.equal(hasPiThemeAssets(dir), true);
@@ -112,7 +134,6 @@ test('Pi updater rejects corrupt streamed archives', async (t) => {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const archive = path.join(root, 'corrupt.tar.gz');
   const outputDir = path.join(root, 'output');
-  // Keep the source multi-chunk so the pipeline also covers tar closing before all input is written.
   fs.writeFileSync(archive, Buffer.alloc(4 * 1024 * 1024, 0x61));
   fs.mkdirSync(outputDir);
 
@@ -137,15 +158,12 @@ test('Pi updater re-verifies same-tag asset digest so a swapped upstream asset i
   const digest = 'c'.repeat(64);
   fs.writeFileSync(path.join(dir, '.asset-digest.bin'), `sha256:${digest}\n`);
 
-  // 读回归一化(容忍 sha256: 前缀 / 大小写 / 结尾换行)。
   assert.equal(readCachedAssetDigest(dir), digest);
-  assert.equal(readCachedAssetDigest(tempDir()), null); // 无标记(旧缓存)→ null
+  assert.equal(readCachedAssetDigest(tempDir()), null);
 
   const asset = { digest: `sha256:${digest}` };
   assert.equal(assetDigestMatchesUpstream(readCachedAssetDigest(dir), asset), true);
-  // 同 tag 资产被替换:上游 digest 变 → 不匹配,快速路径/跳过分支据此重下。
   assert.equal(assetDigestMatchesUpstream(readCachedAssetDigest(dir), { digest: `sha256:${'d'.repeat(64)}` }), false);
-  // 缓存无标记 或 上游无 digest → 一律 false(fail-closed,重下核验)。
   assert.equal(assetDigestMatchesUpstream(null, asset), false);
   assert.equal(assetDigestMatchesUpstream(digest, { digest: undefined }), false);
 });

@@ -21,10 +21,6 @@ vi.mock('../outbound-proxy-resolver.js', () => ({
   resolveDesktopOutboundProxy: async () => null,
 }));
 
-// Skill discovery, companion DB runtime, subscription pools, local Ollama preflight,
-// and offline Pi binary catalog probing are covered by dedicated suites, not this
-// prompt/proxy/remote-probe fixture. Keeping them out avoids pulling localDb /
-// usageBroadcaster into collection and prevents spawning `pi --list-models` per case.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
@@ -84,7 +80,6 @@ vi.mock('../piNativeProvidersCore.js', async (importOriginal) => {
       }),
   };
 });
-// Account discovery persistence is outside this runtime/route fixture.
 vi.mock('../model-discovery/xai.js', () => ({
   discardXaiModelsDiskCache: vi.fn(async () => {}),
 }));
@@ -101,7 +96,6 @@ vi.mock('../../agent-binaries/index.js', () => ({
 
 vi.mock('../runtime-configs.js', () => ({
   getRipgrepBinaryPath: () => state.ripgrepPath,
-  // Cache route identities now resolve the real upstream even for local Pi.
   claudeUpstreamEndpoint: () => 'https://upstream.test/v1',
 }));
 
@@ -117,7 +111,6 @@ vi.mock('../auth-adapters.js', () => ({
 
 vi.mock('../anthropic-compat-proxy-host.js', () => ({
   getClaudeEndpoint: () => 'http://127.0.0.1:9',
-  // This prompt-assembly fixture represents an already-running local proxy.
   isAnthropicCompatProxyHandleReady: () => true,
 }));
 
@@ -174,8 +167,6 @@ vi.mock('../../logger.js', () => ({
   }),
 }));
 
-// args 经 createTransport → createPiStdioTransport 传递(不在 PiRpcProcess 构造
-// 参数里, 自轮 22 起); 测试从 stdio transport 的 opts 捕获 spawn args。
 vi.mock('../../../../../../packages/maker-core/src/agents/pi/transport.js', () => ({
   createPiStdioTransport: (opts: { args: string[]; env: Record<string, string | undefined> }) => {
     state.args = opts.args;
@@ -224,8 +215,6 @@ const logger = {
 };
 
 describe('buildPiAgent roster prompt assembly', () => {
-  // File-level temp root with per-case subdirectories keeps every case isolated
-  // without running synchronous `rmSync` trees inside `afterEach`.
   let suiteRoot = '';
   let caseIndex = 0;
   let root = '';
@@ -273,9 +262,6 @@ describe('buildPiAgent roster prompt assembly', () => {
     }
   });
 
-  // #9148, unit: real Desktop factory -> native provider resolver -> PiAgent
-  // must carry the SSH probe. Previously only xAI forwarding was wired; absent
-  // hooks would keep reachable BYOM statically blocked. No native RPC/SSH claimed.
   it('passes the selected remote BYOM to the execution-host reachability probe', async () => {
     state.remoteByom = true;
     const probe = vi.fn(async () => false);
@@ -292,8 +278,6 @@ describe('buildPiAgent roster prompt assembly', () => {
     } finally { await agent!.dispose(); }
   });
 
-  // GUI launch has no shell proxy. The bridge transport tests cover PAC/CONNECT;
-  // this unit test checks the environment that actually reaches the Pi executable.
   it.each([undefined, 'http://explicit.example:3128'])('starts Pi with the system or explicit HTTPS proxy (%s)', async explicit => {
     for (const key of ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) {
       vi.stubEnv(key, undefined);
@@ -376,8 +360,6 @@ describe('buildPiAgent roster prompt assembly', () => {
       expect(prompt).toContain(
         '<ghost-roster>\n{"id":"art"}\n</ghost-roster>',
       );
-      // Production startup must carry the shared plan guidance once, while keeping
-      // Pi's MCP gateway instructions and native prompt. Previously Pi missed plans.
       expect(prompt.match(/## User-facing plans/gu)).toHaveLength(1);
       expect(prompt).toContain('Name the real action and visible result instead.');
       expect(prompt).toContain('cindy_mcp_list_tools');

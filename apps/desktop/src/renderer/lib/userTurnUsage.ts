@@ -9,11 +9,6 @@ function isUserTurnBoundary(message: ChatMessage): boolean {
   );
 }
 
-/**
- * Return the token/model details for the visible user turn containing an
- * assistant message. If the loaded history starts in the middle of a turn,
- * keep the target segment only instead of accidentally merging an older turn.
- */
 export function aggregateAssistantTurnUsageDetails(
   messages: readonly ChatMessage[],
   assistantClientId: string,
@@ -40,11 +35,6 @@ export function aggregateAssistantTurnUsageDetails(
   return aggregateTurnUsageDetails(segments.reverse()) ?? targetDetails;
 }
 
-/**
- * Build user-turn usage for selected assistant messages in one linear pass.
- * MessageStream calls this while tokens stream, so repeated backward scans
- * would make long histories quadratic even though only final answers consume it.
- */
 export function collectAssistantTurnUsageDetails(
   messages: readonly ChatMessage[],
   assistantClientIds: ReadonlySet<string>,

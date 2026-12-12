@@ -1,5 +1,3 @@
-/** Incremental text only; reasoning, tool calls and provider diagnostics are not
- * exposed to a call's transcript. Buffered endpoints keep their existing path. */
 export function streamTextDelta(line: string): string {
   if (!line.startsWith('data:')) return '';
   const payload = line.slice(5).trim();

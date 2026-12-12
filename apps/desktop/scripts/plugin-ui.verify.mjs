@@ -1,4 +1,3 @@
-/** Runs the standard real Electron Host with a plugin virtual service in a unique profile. */
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 for (const extra of [[], ['--raw'], ['--author=static'], ['--author=loader'], ['--author=files']]) {

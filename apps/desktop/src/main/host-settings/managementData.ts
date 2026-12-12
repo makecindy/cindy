@@ -158,7 +158,6 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
       )
         throw new Error('MANAGEMENT_CHANGED');
     };
-    // Existing URLs can contain credentials. They stay on the Host; replacement is explicit.
     const url = new URL(server.url),
       safeUrl = !url.username && !url.password && !url.search && !url.hash;
     const actions: ManagementAction[] = [
@@ -171,7 +170,6 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
         async run(values, execution) {
           await check(execution);
           const next = config(values, server);
-          // Prevent an existing bearer/header credential from being sent to a changed destination.
           if (next.url !== server.url && (hadToken || Object.keys(server.headers).length))
             throw new Error('MANAGEMENT_MCP_CLEAR_CREDENTIALS_FIRST');
           await invoke('maker:mcp:custom:update', [next], execution);

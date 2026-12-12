@@ -1,19 +1,36 @@
 import { GHOST_CONTROL_POINTS, type GhostControlPointData, type GhostControlPointFailureAction, type GhostOptimizingFailureAction, type GhostRuntimeControlPointResult } from '../../shared/ghost.js';
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../shared/pluginRuntime.js';
+export interface PayloadPluginScope {
+  grant: string;
+  isConversationCurrent(): Promise<boolean>;
+  isGrantCurrent(): boolean;
+  prepareDelivery?(data: GhostControlPointData, installationCurrent: () => boolean): {
+    data: GhostControlPointData;
+    restoreRequest(request: Record<string, unknown>): Record<string, unknown>;
+  } | undefined;
+}
+
+export type CompanionPayloadTarget = RuntimePluginTarget & { payloadScope: PayloadPluginScope };
+export interface NewTaskPluginScope {
+  signal: AbortSignal;
+  dispatchCurrent(): boolean;
+  resolutionCurrent(): boolean;
+}
+export type RuntimePluginDispatchTarget = RuntimePluginTarget & {
+  payloadScope?: PayloadPluginScope;
+  newTaskScope?: NewTaskPluginScope;
+};
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
-/** Host-only approval guard; never part of the plugin's wire verdict. */
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');
 export type RuntimePluginControlResult = GhostRuntimeControlPointResult & { [RUNTIME_PLUGIN_RESULT_CURRENT]?: () => boolean };
 
-/** Drop the blocking half of a default-on plugin's tool verdict; rewrites stay. */
 function withoutDecision<T extends { decision?: 'deny' | 'ask'; reason?: string }>(verdict: T): Omit<T, 'decision' | 'reason'> {
   const copy: Record<string, unknown> = { ...verdict };
   delete copy.decision;
   delete copy.reason;
   return copy as Omit<T, 'decision' | 'reason'>;
 }
-/** Parallel provider waits share wall time; host work between waits is excluded. */
 function createWaitBudget(limitMs: number, now: () => number) {
   let remaining = limitMs;
   let active = 0;
@@ -40,15 +57,12 @@ export class RuntimePluginControlError extends Error {
   }
 }
 
-/** Selection and effects are host-owned. The gateway owns delivery, approval and timeout. */
 export function createRuntimePluginControl(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
-  /** 只读任务自己的选择。`will-model-request` 的选模阶段只问任务选定的插件,默认生效的纯优化插件只进载荷阶段。 */
   readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   captureOwner(): () => boolean;
-  screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
+  screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginDispatchTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
   onApplied?(pluginId: string, sessionId: string): void;
-  /** Optional Forge observation before a host failure is handled by task policy. */
   onHostFailure?(): void;
   warmSession?(sessionId: string): void;
   now?(): number;
@@ -65,7 +79,6 @@ export function createRuntimePluginControl(deps: {
     warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
     requestBudget: () => createWaitBudget(1_000, now),
-    /** Undefined is deliberately synchronous: no selection adds no await or data lookup. */
     run<Data extends GhostControlPointData>(
       point: RuntimeControlPoint,
       sessionId: string,
@@ -79,24 +92,31 @@ export function createRuntimePluginControl(deps: {
       signal?: AbortSignal,
       inputError?: Error,
       requestBudget?: WaitBudget,
-      scope?: { taskSelectionOnly?: boolean },
+      scope?: {
+        taskSelectionOnly?: boolean;
+        explicitTaskSelection?: boolean;
+        companionPayloadTargets?: readonly CompanionPayloadTarget[];
+        onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
+      },
     ): Promise<Data> | undefined {
-      // 选模阶段只问任务显式选定的插件：默认生效的插件只做优化，不应答选模。
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
-      const read = taskOnly && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
-      const targets = read(sessionId)?.[point];
-      // 默认生效的插件只做优化：它不在任务自己的选择里，阻断与跳过都降级为放行。
-      // 提供任务级读取口时，`undefined`（从未写过设置）与 `{}` 同义：没有任务自己的选择。
-      // 只有旧接线（无任务级读取口）才把视图里的插件都算任务自己选的。
+      const explicit = taskOnly || (point === 'will-model-request' && scope?.explicitTaskSelection === true);
+      const read = explicit && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      const selected = read(sessionId)?.[point];
+      const companionTargets = point === 'will-model-request' && !taskOnly
+        ? scope?.companionPayloadTargets?.filter(target => !selected?.some(item => item.pluginId === target.pluginId))
+        : undefined;
+      const targets: readonly RuntimePluginDispatchTarget[] | undefined = companionTargets?.length
+        ? [...(selected ?? []), ...companionTargets] : selected;
       const taskPicked = new Set((deps.readTaskSettings
         ? deps.readTaskSettings(sessionId)?.[point] ?? []
-        : targets ?? []).map(target => target.pluginId));
+        : selected ?? []).map(target => target.pluginId));
       if (!targets?.length) return undefined;
       const saved = turns.get(sessionId);
       const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
         ? createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now)
         : saved?.current() ? saved.budget : beginTurn(sessionId);
-      const selection = JSON.stringify(targets);
+      const selection = JSON.stringify(selected);
       const ownerCurrent = deps.captureOwner();
       const assertCurrent = () => {
         if (signal?.aborted || !ownerCurrent()
@@ -107,13 +127,16 @@ export function createRuntimePluginControl(deps: {
       return (async () => {
         assertCurrent();
         let data = await readData();
+        let beforeScoped: Data | undefined;
+        const scopedTransforms: Array<{ scope: PayloadPluginScope; installationCurrent?: () => boolean }> = [];
         const appliedControls = new Map<string, () => boolean>();
+        const appliedScopedControls = new Map<string, () => boolean>();
         const noteApplied = (pluginId: string, current: () => boolean) => {
           try {
             if (deps.onApplied && current()) deps.onApplied(pluginId, sessionId);
-          } catch { /* Metering is optional. */ }
+          } catch { }
         };
-        const ask = async (target: RuntimePluginTarget) => {
+        const ask = async (target: RuntimePluginDispatchTarget) => {
           assertCurrent();
           if (inputError) throw inputError;
           const budgets = requestBudget ? [turnBudget, requestBudget] : [turnBudget];
@@ -124,7 +147,7 @@ export function createRuntimePluginControl(deps: {
             return await deps.screen(point, data, target, timeoutMs);
           } finally { for (const finish of release) finish(); }
         };
-        const applyResult = async (target: RuntimePluginTarget, answer: { result?: RuntimePluginControlResult; error?: unknown }) => {
+        const applyResult = async (target: RuntimePluginDispatchTarget, answer: { result?: RuntimePluginControlResult; error?: unknown }) => {
           let decisionCurrent: (() => boolean) | undefined;
           try {
             if ('error' in answer) throw answer.error;
@@ -142,13 +165,13 @@ export function createRuntimePluginControl(deps: {
             assertResultCurrent();
             decisionCurrent = () => current?.() !== false;
             if (result.action === 'skip' || result.action === 'block' || result.action === 'skip-optimization') {
-              // 默认生效的插件只做优化:`skip` 与 `block` 都不采用,一律降级为放行本次请求。
+              if (target.payloadScope) return;
               const action = result.action !== 'skip-optimization' && !taskPicked.has(target.pluginId)
                 ? 'skip-optimization' : result.action;
               throw new RuntimePluginControlError(action, target.pluginId, result.failure, result.reason);
             }
-            // 默认生效(不在任务自己的选择里)的插件只做优化:它的阻断决定不采用,
-            // 但 `input`/`result`/`additionalContext` 这类改写照常应用(decision 是可选字段)。
+            if (target.payloadScope && result.action === 'transform'
+              && 'request' in data && result.request?.model !== data.request?.model) return;
             const ownChoice = taskPicked.has(target.pluginId);
             const applied = result.action === 'tool' && !ownChoice && result.tool
               ? { ...result, tool: withoutDecision(result.tool) }
@@ -156,12 +179,14 @@ export function createRuntimePluginControl(deps: {
             let adopted = false;
             const next = await apply(applied, data, assertResultCurrent, () => { adopted = true; });
             assertResultCurrent();
+            if (next && target.payloadScope && result.action === 'transform') {
+              scopedTransforms.push({ scope: target.payloadScope, installationCurrent: current });
+            }
             if (deps.onApplied && (adopted || (next !== undefined && next !== data))) {
-              appliedControls.set(target.pluginId, decisionCurrent);
+              (target.payloadScope ? appliedScopedControls : appliedControls).set(target.pluginId, decisionCurrent);
             }
             data = next ?? data;
           } catch (error) {
-            // An owner/selection/cancellation boundary always wins, including allow-on-failure.
             assertCurrent();
             if (error instanceof RuntimePluginControlError) {
               if (!error.failure && error.action !== 'skip-optimization' && decisionCurrent)
@@ -181,11 +206,49 @@ export function createRuntimePluginControl(deps: {
           }));
           for (let i = 0; i < targets.length; i++) await applyResult(targets[i], answers[i]);
         } else for (const target of targets) {
+          if (target.payloadScope) beforeScoped ??= data;
           if ((point === 'will-tool-call' || point === 'did-tool-result') && turnBudget.remaining() <= 0) break;
           let answer;
           try { answer = { result: await ask(target) }; }
           catch (error) { answer = { error }; }
           await applyResult(target, answer);
+        }
+        if (scopedTransforms.length) {
+          const conversations = new Set(scopedTransforms.map(({ scope }) => scope.isConversationCurrent));
+          const isCurrent = async () => {
+            const remaining = Math.min(turnBudget.remaining(), requestBudget?.remaining() ?? Infinity);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), remaining); });
+            try {
+              const current = await Promise.race([
+                Promise.all([...conversations].map(check => check().catch(() => false)))
+                  .then(results => results.every(Boolean)),
+                timeout,
+              ]);
+              assertCurrent();
+              return current && scopedTransforms.every(({ scope, installationCurrent }) =>
+                scope.isGrantCurrent() && installationCurrent?.() !== false);
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+          if (!await isCurrent()) {
+            data = beforeScoped ?? data;
+          } else {
+            const noteScopedApplied = () => {
+              for (const [pluginId, current] of appliedScopedControls) noteApplied(pluginId, current);
+              appliedScopedControls.clear();
+            };
+            if (scope?.onCompanionRewrite) {
+              scope.onCompanionRewrite(async () => {
+                const current = await isCurrent();
+                if (current) noteScopedApplied();
+                return current;
+              });
+            } else {
+              noteScopedApplied();
+            }
+          }
         }
         for (const [pluginId, current] of appliedControls) {
           noteApplied(pluginId, current);

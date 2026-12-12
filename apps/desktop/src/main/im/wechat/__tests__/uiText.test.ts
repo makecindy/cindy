@@ -76,7 +76,6 @@ describe('WeChat UI text', () => {
     });
     expect(prompt).toContain('The tool “Bash” needs your confirmation.');
     expect(prompt).toContain('Reply “allow” to run it once');
-    // The English reply token the prompt advertises is accepted by the parser.
     expect(
       __testing.parseWechatInteractionReply(
         { kind: 'permission', requestId: 'r-en', toolName: 'Bash', input: {} },

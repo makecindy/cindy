@@ -9,8 +9,6 @@ const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const list = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
-// Free-form server descriptions, endpoint/route objects, account identities and auth
-// descriptors never enter this representation. Reject URLs and common pasted secrets even in labels.
 function text(v: unknown, max = 160): string | undefined {
   if (typeof v !== 'string' || !v.trim() || v.length > max
     || /[\u0000-\u001f\u007f]|:\/\/|(?:https?|file|data|urn|mailto):|(?:^|\s)Bearer\s|-----BEGIN|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[A-Za-z0-9_-]{8,}|eyJ[\w-]+\.[\w-]+\./i.test(v)) return undefined;
@@ -43,8 +41,6 @@ function providerRow(input: unknown, stored: boolean) {
   const p = record(input);
   if (!coldStartId(p.id) || !['builtin', 'user', 'organization'].includes(String(p.source))
     || typeof p.connected !== 'boolean' || !Array.isArray(p.agents) || !p.models) return [];
-  // agents on disk are precisely the enabled host runtimes. A disabled or missing
-  // live route must not become a selectable source when reconstructed.
   const routes = record(p.routing);
   const engines = validAgents(p.agents).filter(agent => stored || (routes[agent] && record(routes[agent]).disabled !== true));
   const models: ProviderView['models'] = {};
@@ -74,7 +70,6 @@ function providers(value: unknown, stored = false) {
   if (!Array.isArray(raw.providers)) return null;
   const rows = raw.providers.flatMap(p => providerRow(p, stored));
   const overrides: Record<string, boolean> = {};
-  // Only persist visibility entries corresponding to a model actually being shown.
   const visibility = record(raw.modelVisibilityOverrides);
   for (const row of rows) for (const agent of row.agents) for (const model of row.models[agent] ?? []) {
     const key = [agent, row.id, model.id].join(':');
@@ -86,8 +81,6 @@ const displayPayloads = new WeakMap<object, DeviceProvidersPayload>();
 export function displayProviderPayload(value: NonNullable<ReturnType<typeof providers>>): DeviceProvidersPayload {
   const previous = displayPayloads.get(value);
   if (previous) return previous;
-  // The shared picker checks for runtime presence. Give it a local presentation
-  // descriptor for enabled agents, without copying any executable endpoint or headers.
   const payload: DeviceProvidersPayload = { ...value, providers: value.providers.map(p => ({
     ...p, auth: { method: 'none' },
     routing: Object.fromEntries(p.agents.map(agent => [agent, { upstream: '', authStrategy: 'none' }])),

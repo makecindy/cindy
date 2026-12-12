@@ -6,7 +6,6 @@ export interface BackgroundConnectionDiagnostic {
   generation: number;
   elapsedMs: number;
   reason?: "grace" | "suspended" | "hold-released";
-  /** Background work the person asked for is keeping the connection. */
   held?: boolean;
   releases?: number;
   transitions?: number;
@@ -19,12 +18,7 @@ interface BackgroundConnectionOptions {
   releaseTopics(): Promise<void>[];
   pendingTransitions?(): Promise<void>[];
   stop(): void;
-  /** `hold`: a notification action needs the connection while the app stays in the background. */
   connect(reason: "active" | "hold"): void;
-  /**
-   * Background work the person asked for (answering from a notification) currently
-   * needs the connection. Owned by the caller so that it outlives a replaced client.
-   */
   isHeld?(): boolean;
   graceMs: number;
   releaseWaitMs: number;
@@ -32,7 +26,6 @@ interface BackgroundConnectionOptions {
   report?(event: BackgroundConnectionDiagnostic): void;
 }
 
-/** Owns the background grace period, including the async unsubscribe tail after its timer fires. */
 export function createBackgroundConnection(
   options: BackgroundConnectionOptions,
 ) {
@@ -44,7 +37,6 @@ export function createBackgroundConnection(
     phase: BackgroundConnectionDiagnostic["phase"],
     extra: Partial<BackgroundConnectionDiagnostic> = {},
   ) => {
-    // Diagnostics must never prevent stop/connect or create an unhandled async tail.
     try {
       options.report?.({
         phase,
@@ -54,7 +46,6 @@ export function createBackgroundConnection(
         ...extra,
       });
     } catch {
-      /* best-effort diagnostic */
     }
   };
   const clearTimers = () => {
@@ -82,8 +73,6 @@ export function createBackgroundConnection(
         if (!options.isBackground() || generation !== captured) return;
         const transitions = options.pendingTransitions?.() ?? [];
         report("grace-fired", { transitions: transitions.length });
-        // A media handoff must finish host authorization before signaling stops.
-        // This does not retain subscriptions or extend the media/lease deadline.
         const topicReleases = options.releaseTopics();
         const releases = Promise.allSettled([...topicReleases, ...transitions]);
         const remainingTransitionMs = transitions.length
@@ -102,7 +91,6 @@ export function createBackgroundConnection(
           if (generation !== captured) return;
           clearTimers();
           if (options.isBackground() && options.isHeld?.()) {
-            // The last hold stops the connection when it is released.
             report("grace-fired", { held: true });
           } else if (options.isBackground()) {
             report("stop", {
@@ -129,10 +117,6 @@ export function createBackgroundConnection(
       backgroundAt = null;
       generation += 1;
       clearTimers();
-      // A timer reference cannot tell whether the socket was actually stopped:
-      // JS can be suspended while the final unsubscribe is still awaiting ACK.
-      // When an explicit background hold (e.g. an active CarPlay voice call) kept the
-      // connection alive, returning to foreground must not tear down the live socket.
       if (elapsed > options.suspendMs && !options.isHeld?.()) {
         report("stop", {
           reason: "suspended",
@@ -143,19 +127,9 @@ export function createBackgroundConnection(
       }
       options.connect("active");
     },
-    /**
-     * A hold began: bounded background work the person asked for needs the
-     * connection. One the grace period already stopped is started again;
-     * nothing is resubscribed.
-     */
     held() {
       if (options.isBackground()) options.connect("hold");
     },
-    /**
-     * The last hold ended. Still in the background, the connection stops as the
-     * grace period would have stopped it; a pending grace or unsubscribe tail
-     * keeps the stop for itself.
-     */
     unheld() {
       if (stopTimer !== null || releaseTimer !== null) return;
       if (!options.isBackground() || options.isHeld?.()) return;

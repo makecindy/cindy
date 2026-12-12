@@ -1,3 +1,4 @@
+import type { DomesticImScope } from './im/domesticImOwnershipCore.js';
 import { ipcMain, net } from 'electron';
 import { createHmac, randomBytes } from 'node:crypto';
 import { OverrideSettingsError, type OverrideSettingsCommitOptions } from './maker-host/override-settings-file.js';
@@ -151,7 +152,6 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
       value: { enabled: override !== 'false' }, defaults: { enabled: true }, customizedKeys: override === null ? [] : ['enabled'], isCustomized: override !== null };
   }
 
-  /** Owner-scoped boolean only; webhook and masked credential never leave this service. */
   inspectEnabledPreference() {
     if (captureImAccountGeneration() === null) return { status: 'unavailable' as const, revision: null };
     try { return this.enabledSnapshot(this.readPreferenceSecret(WEBHOOK_SECRET_NAME), this.readPreferenceSecret(ENABLED_SETTING_NAME)); }
@@ -182,8 +182,6 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
     try {
       return {
         configured: true,
-        // Existing configurations predate the persisted master switch and
-        // remain enabled until the user explicitly turns them off.
         enabled: this.secrets.read(ENABLED_SETTING_NAME) !== 'false',
         maskedKey: maskWebhookKey(parseWebhookUrl(stored)),
       };
@@ -193,10 +191,11 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
     }
   }
 
-  setEnabled(enabled: boolean): WecomGroupNotificationState {
+  setEnabled(enabled: boolean, scope?: DomesticImScope): WecomGroupNotificationState {
     this.configGeneration += 1;
     const state = this.getState();
     if (!state.configured) throw new Error('WECOM_GROUP_WEBHOOK_NOT_CONFIGURED');
+    scope?.assertCurrent();
     if (!this.secrets.write(ENABLED_SETTING_NAME, String(enabled))) {
       throw new Error('WECOM_GROUP_ENABLED_SAVE_FAILED');
     }
@@ -207,17 +206,21 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
     rawUrl: string,
     testMessage: string,
     isAccountCurrent: () => boolean = () => true,
+    scope?: DomesticImScope,
   ): Promise<WecomGroupNotificationState> {
     const url = parseWebhookUrl(rawUrl);
     const message = parseTestMessage(testMessage);
+    scope?.assertCurrent();
     const configGeneration = (this.configGeneration += 1);
     await this.enqueue(() => {
+      scope?.assertCurrent();
       if (!isAccountCurrent()) throw new ImAccountScopeClosedError();
       if (configGeneration !== this.configGeneration) {
         throw new Error('WECOM_GROUP_CONFIG_CHANGED');
       }
       return this.send(url, message);
     });
+    scope?.assertCurrent();
     if (!isAccountCurrent()) {
       throw new ImAccountScopeClosedError();
     }
@@ -226,22 +229,31 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
     }
     const previousUrl = this.secrets.read(WEBHOOK_SECRET_NAME);
     const previousEnabled = this.secrets.read(ENABLED_SETTING_NAME);
+    scope?.assertCurrent();
     const saved =
       this.secrets.write(WEBHOOK_SECRET_NAME, url.toString()) &&
-      this.secrets.write(ENABLED_SETTING_NAME, 'true');
+      this.writeEnabledAfterTest(scope);
     if (!saved) {
+      scope?.assertCurrent();
       this.restoreValue(WEBHOOK_SECRET_NAME, previousUrl);
+      scope?.assertCurrent();
       this.restoreValue(ENABLED_SETTING_NAME, previousEnabled);
       throw new Error('WECOM_GROUP_WEBHOOK_SAVE_FAILED');
     }
     return { configured: true, enabled: true, maskedKey: maskWebhookKey(url) };
   }
 
-  async test(testMessage: string, isAccountCurrent: () => boolean = () => true): Promise<void> {
+  private writeEnabledAfterTest(scope?: DomesticImScope): boolean {
+    scope?.assertCurrent();
+    return this.secrets.write(ENABLED_SETTING_NAME, 'true');
+  }
+
+  async test(testMessage: string, isAccountCurrent: () => boolean = () => true, scope?: DomesticImScope): Promise<void> {
     const url = this.requireStoredUrl();
     const message = parseTestMessage(testMessage);
     const configGeneration = this.configGeneration;
     await this.enqueue(() => {
+      scope?.assertCurrent();
       if (!isAccountCurrent()) throw new ImAccountScopeClosedError();
       if (configGeneration !== this.configGeneration) {
         throw new Error('WECOM_GROUP_CONFIG_CHANGED');
@@ -250,9 +262,11 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
     });
   }
 
-  clear(): WecomGroupNotificationState {
+  clear(scope?: DomesticImScope): WecomGroupNotificationState {
+    scope?.assertCurrent();
     this.configGeneration += 1;
     this.secrets.remove(WEBHOOK_SECRET_NAME);
+    scope?.assertCurrent();
     this.secrets.remove(ENABLED_SETTING_NAME);
     return { configured: false, enabled: false };
   }
@@ -280,7 +294,6 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
   private enqueue(operation: () => Promise<void>): Promise<void> {
     const queued = this.publishTail
       .catch(() => {
-        // A failed notification must not block later notifications.
       })
       .then(operation);
     this.publishTail = queued;
@@ -364,8 +377,6 @@ export function initWecomGroupNotificationIpc(): void {
       runAccountScoped(() => wecomGroupNotificationService.clear()),
   };
   for (const [channel, handler] of Object.entries(handlers)) {
-    // Cloud settings reach only the compiled management allowlist; set-enabled stays
-    // on the owner-scoped settings domain.
     registerCloudDomainCall(channel, handler);
     ipcMain.handle(channel, (event, ...args) => {
       assertTrustedAppRendererEvent(event);

@@ -1,6 +1,3 @@
-// Integration (§3.2, release table 8i). Use the production logic-page adapter and shared gateway.
-// Losing a page before admission and losing its reply after admission have different native-tool
-// outcomes. Only the Playwright process boundary is replaced. No Chromium or profile is opened.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -78,9 +75,6 @@ test('a lost reply after logic-page admission follows the native hook deadline o
   assert.equal(envelopes.length, 1);
 });
 
-// §3.2, integration: compare both control points under all three task policies.
-// Electron's port reports synchronous admission. A renderer error after that
-// admission and a silent renderer both leave the original deadline pending.
 test('Host control failure directions match the desktop gateway', async t => {
   const { sandbox } = fixture(t);
   let failureMode, delivered;

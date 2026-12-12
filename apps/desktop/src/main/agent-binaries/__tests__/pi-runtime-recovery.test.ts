@@ -189,13 +189,7 @@ describe('Pi runtime recovery', () => {
   });
 });
 
-// Startup used to report Pi ready without registering it in a Maker created by IM/plugins.
-// Existing recovery tests only covered failed prepare. These unit cases exercise the
-// production startup boundary with controlled readiness, without downloads or Electron.
 describe('optional Pi startup', () => {
-  // #8589 follow-up: successful prepare plus failed registration used to report
-  // passed, so bootstrap never enabled recovery. Exercise the production startup
-  // and recovery entries with a real Maker; fake timers keep this in the unit tier.
   it('recovers failed startup registration after successful preparation', async () => {
     vi.useFakeTimers();
     const maker = new Maker({
@@ -281,7 +275,6 @@ describe('optional Pi startup', () => {
   });
 
   it('keeps a prepared runtime available when Maker has not been constructed yet', async () => {
-    // Bootstrap reports success without trying to register before Maker exists.
     const register = vi.fn(() => true);
     await expect(prepareOptionalPiRuntime({
       prepare: async () => ({ ready: true, path: '/managed/pi' }),

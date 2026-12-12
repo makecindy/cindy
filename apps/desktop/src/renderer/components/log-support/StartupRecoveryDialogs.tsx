@@ -14,7 +14,8 @@ import type { CrashDiagnosisSummary } from '../../../shared/crashDiagnosis';
 const log = createLogger('crash-diagnosis');
 const _notifiedStartupAutoResumeOwners = new Set<string | null>();
 
-/** Startup notices: unattended interrupted tasks auto-resume with a lightweight toast (falling back to the modal only if auto-resume is disabled), then crash diagnosis. */
+export const STARTUP_AUTO_RESUME_NOTICE_MS = 5_000;
+
 export function StartupRecoveryDialogs({ suspended = false }: { suspended?: boolean }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -27,6 +28,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     typeof window.electronAPI.consumeStartupResumeInterruptedTasks === 'function' ? null : false
   ));
   const [autoResumeDisabled, setAutoResumeDisabled] = useState(false);
+  const [autoResumeSettled, setAutoResumeSettled] = useState(false);
   const [pendingAutoResumeToast, setPendingAutoResumeToast] = useState<{
     mode: 'resumed' | 'waiting-network';
     count: number;
@@ -65,12 +67,12 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     let active = true;
     const reader = window.electronAPI.localDb?.sessions?.startupAutoResumeSummary;
     if (!reader) {
-      // Legacy/test preload without main startup auto-resume falls back to the manual dialog.
       setAutoResumeDisabled(true);
       setPendingAutoResumeToast(null);
       return;
     }
     setAutoResumeDisabled(false);
+    setAutoResumeSettled(false);
     setPendingAutoResumeToast(null);
     setResumePending(true);
     void reader()
@@ -81,7 +83,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
           return;
         }
         setAutoResumeDisabled(false);
-        setResumePending(false);
+        setAutoResumeSettled(true);
         if (
           summary.count > 0 &&
           (summary.mode === 'resumed' || summary.mode === 'waiting-network') &&
@@ -93,7 +95,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       .catch(() => {
         if (!active) return;
         setAutoResumeDisabled(false);
-        setResumePending(false);
+        setAutoResumeSettled(true);
       });
     return () => {
       active = false;
@@ -113,7 +115,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
         : t('chat.interruptedAutoResume.resumedToast', {
             count: pendingAutoResumeToast.count,
           });
-    toast.info(msg);
+    toast.info(msg, { duration: STARTUP_AUTO_RESUME_NOTICE_MS });
     setPendingAutoResumeToast(null);
   }, [dataOwnerId, hidden, pendingAutoResumeToast, t]);
 
@@ -131,12 +133,12 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       const evidence = await window.electronAPI.prepareCrashDiagnosis();
       if (!alive.current) return;
       if (!evidence) { dismiss(); return; }
-      prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, null, {
+      const state = prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, null, {
         message: t('crashDiagnosis.title'),
         details: `${evidence.details}\n\n${t('crashDiagnosis.logExcerpt')}\n${evidence.logsUnavailable ? t('crashDiagnosis.logsUnavailable') : evidence.logs}`,
       }));
       dismiss();
-      navigate('/cc-agent/new');
+      navigate('/cc-agent/new', { state });
     } catch {
       if (alive.current) toast.error(t('crashDiagnosis.failed'));
     } finally {
@@ -156,8 +158,10 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       loading={loading}
       onConfirm={() => { void diagnose(); }}
     />
-    {autoResumeDisabled && (
+    {autoResumeDisabled ? (
       <InterruptedTasksResumeDialog suspended={hidden} autoContinue={autoContinueInterrupted} onPendingChange={setResumePending} />
+    ) : autoResumeSettled && (
+      <InterruptedTasksResumeDialog suspended={hidden} autoContinue={false} onPendingChange={setResumePending} />
     )}
   </>;
 }

@@ -1,27 +1,10 @@
-/**
- * WorkBuddy 来源适配器（换引擎续做）。
- *
- * WorkBuddy 基于 CodeBuddy，没有公开的存储说明，读取尽量宽容：
- * - 历史：`~/.workbuddy/projects/<目录转码>/<会话编号>.jsonl`（也兼容 `~/.workbuddy-ai/`）；
- *   只走 projects/，不碰 mcp.json、连接器状态、密钥等其它文件；
- * - 每行一条记录，兼容两种写法：
- *   · CodeBuddy 风格：`message`（role + input_text / output_text 内容）、`function_call`、
- *     `function_call_result`、`custom-title` / `topic` / `ai-title`（标题）；`providerData.skipRun`
- *     的是注入的提示，跳过；
- *   · 用户那一轮里，WorkBuddy 把整段上下文写成 `<system-reminder data-role="user-context">…`，
- *     真正的提问包在 `<user_query>` 里：由公共清洗（cleanUserText）去掉前者、拆开后者；
- *   · Claude Code 风格：`user` / `assistant` 带 `message`；
- * - 读不出任何消息时由导入执行层标为失败，不会生成空任务。
- */
-
+import { withDecodedProjectPaths } from '../directoryProbe.js';
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type { NormalizedMessage, ReadContext, ScanContext, SourceAdapter, SourceListResult, SourceSession } from '../types.js';
 import {
   anthropicBlocks,
-  decodeDashedPath,
-  dirExistsSync,
   firstNonEmpty,
   isRecord,
   isTimestampTitle,
@@ -82,7 +65,6 @@ async function head(file: string): Promise<{ title: string; cwd: string; firstAt
     if (!obj) continue;
     const type = str(obj.type);
     if (type === 'custom-title') customTitle = firstNonEmpty(obj.customTitle, obj.title) || customTitle;
-    // 只有日期时间的 topic 是占位名，换用 WorkBuddy 自己起的标题或用户第一句话。
     if (type === 'topic' && str(obj.topic).trim() && !isTimestampTitle(str(obj.topic))) topic = str(obj.topic);
     if (type === 'ai-title') aiTitle = firstNonEmpty(obj.aiTitle, obj.title) || aiTitle;
     cwd = cwd || str(obj.cwd);
@@ -96,7 +78,7 @@ async function head(file: string): Promise<{ title: string; cwd: string; firstAt
   return { title: makeTitle(customTitle, '') || makeTitle(topic, '') || makeTitle(aiTitle, '') || firstUser, cwd, firstAt, id };
 }
 
-async function list(ctx: ScanContext): Promise<SourceListResult> {
+async function list(ctx: ScanContext, decode: (name: string) => Promise<string | null>): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   const seen = new Set<string>();
   let internalCount = 0;
@@ -105,7 +87,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     const projects = path.join(ctx.homeDir, root, 'projects');
     const files = await walkFiles(projects, (name) => name.endsWith('.jsonl'), { maxDepth: 3 });
     for (const f of files) {
-      // 与 Claude Code 一样，子 Agent 记录在会话旁挂目录的 subagents/ 下。
       if (f.file.includes(`${path.sep}subagents${path.sep}`)) {
         internalCount += 1;
         continue;
@@ -122,7 +103,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
           source: 'workbuddy',
           sourceSessionId: id,
           title,
-          cwd: h.cwd || decodeDashedPath(path.basename(path.dirname(f.file)), dirExistsSync),
+          cwd: h.cwd || await decode(path.basename(path.dirname(f.file))),
           createdAt: h.firstAt || Math.floor(f.mtimeMs),
           updatedAt: Math.floor(f.mtimeMs),
           archived: false,
@@ -147,4 +128,4 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   }
 }
 
-export const workbuddyAdapter: SourceAdapter = { id: 'workbuddy', label: 'WorkBuddy', list, read };
+export const workbuddyAdapter: SourceAdapter = { id: 'workbuddy', label: 'WorkBuddy', list: withDecodedProjectPaths(list), read };

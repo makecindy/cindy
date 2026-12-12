@@ -1,15 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BotGroupSidebarAvatar } from '../BotGroupAvatars';
+import { BotGroupAvatarStack, BotGroupSidebarAvatar } from '../BotGroupAvatars';
 import { BotGroupPlanCard, BotGroupPlanFollowUpRow } from '../BotGroupPlan';
 import type { BotGroupMemberView, BotGroupPlanView } from '../../../../shared/botGroupChat';
 
 afterEach(cleanup);
 
-// #5759 acceptance: the real plan card and next-step row must retain cloud artwork.
-// Existing stack tests use initials only. Minimal failing input: avatar='' with avatarUrl set.
-// Unit tier; render the actual BotAvatar so dropping the URL becomes a visible missing image.
 it('shows the member artwork in plan steps and next-step prompts, with a removed-member fallback', async () => {
   const member: BotGroupMemberView = {
     botId: 'filo', name: 'Filo', avatar: '', avatarColor: 'violet', status: 'active',
@@ -36,13 +33,29 @@ it('shows the member artwork in plan steps and next-step prompts, with a removed
   expect(container.querySelector('[data-testid="bot-group-plan-follow-up"]')?.textContent).toContain('Filo');
 });
 
-// Deliberately not alphabetical: the group's order must survive rendering.
+it('shows the group picture in place of the member collage everywhere it is set', async () => {
+  const group = { name: 'Design crew', avatarUrl: 'https://cdn.example.com/group.png' };
+  const avatarMembers = [
+    { botId: 'a', name: 'Alpha', avatar: '', avatarColor: 'violet' },
+    { botId: 'b', name: 'Bravo', avatar: '', avatarColor: 'violet' },
+  ];
+  const { container, rerender } = render(<>
+    <BotGroupSidebarAvatar members={avatarMembers} group={group} />
+    <BotGroupAvatarStack members={avatarMembers} group={group} />
+  </>);
+  await waitFor(() => expect(Array.from(container.querySelectorAll('img'), img => img.getAttribute('src'))).toEqual([group.avatarUrl, group.avatarUrl]));
+  rerender(<>
+    <BotGroupSidebarAvatar members={avatarMembers} group={{ ...group, avatarUrl: null }} />
+    <BotGroupAvatarStack members={avatarMembers} group={{ ...group, avatarUrl: null }} />
+  </>);
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.textContent).toBe('BAAB');
+});
+
 const members = ['Zulu', 'Alpha', 'Mike', 'Quebec', 'Bravo', 'Echo', 'Charlie', 'Delta'].map(
   (name) => ({ botId: name, name, avatar: '', avatarColor: 'violet' }),
 );
 
-// Positioned siblings paint back to front in DOM order. Read the visible stack
-// from the complete foreground avatar backwards, not left to right in the DOM.
 function frontToBackInitials(container: HTMLElement) {
   return Array.from(container.firstElementChild!.children)
     .reverse()

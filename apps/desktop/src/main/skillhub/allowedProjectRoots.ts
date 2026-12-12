@@ -17,14 +17,8 @@ export function deriveAllowedSkillhubProjectRoots(
   )];
 }
 
-/**
- * Project roots that Main currently owns through active local project sessions.
- * Renderer-provided SkillHub scan requests must be a subset of this catalogue.
- */
-export async function listAllowedSkillhubProjectRoots(
-  requestedAliases?: Map<string, string>,
-): Promise<string[]> {
-  const rows = await getDbClient().drizzle
+function activeProjectRows() {
+  return getDbClient().drizzle
     .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
     .from(sessions)
     .where(
@@ -36,6 +30,16 @@ export async function listAllowedSkillhubProjectRoots(
         isNull(sessions.remoteHostId),
       ),
     );
+}
+
+export function listAllowedSkillhubProjectRootsSync(): string[] {
+  return deriveAllowedSkillhubProjectRoots(activeProjectRows().all().map(row => row.workingDir));
+}
+
+export async function listAllowedSkillhubProjectRoots(
+  requestedAliases?: Map<string, string>,
+): Promise<string[]> {
+  const rows = await activeProjectRows();
 
   const roots = deriveAllowedSkillhubProjectRoots(rows.map((row) => row.workingDir));
   if (process.platform === 'win32' && requestedAliases?.size) {
@@ -46,10 +50,8 @@ export async function listAllowedSkillhubProjectRoots(
       if (known.has(key) || !requestedAliases.has(key) || requestedAliases.get(key)) continue;
       try {
         const [registered, active] = await Promise.all([realpath(projectDir), realpath(workingDir)]);
-        // Scan through the owned cwd even if the registered junction is subsequently redirected.
         if (registered === active) requestedAliases.set(key, workingDir);
       } catch {
-        // An unavailable directory cannot establish an alias.
       }
     }
   }

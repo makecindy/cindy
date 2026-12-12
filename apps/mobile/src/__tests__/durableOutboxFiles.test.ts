@@ -84,7 +84,7 @@ describe("outbox-owned attachment bytes", () => {
     const parts = [r.accountId, r.deviceId, r.storageSessionId!, r.item.clientId];
     let uri = root;
     for (const name of parts) {
-      fs.directories.set(decodeURIComponent(uri), [name]); // Native filesystem names are decoded.
+      fs.directories.set(decodeURIComponent(uri), [name]);
       uri += encodeURIComponent(name).replace(/\./g, '%2E') + '/';
     }
     fs.directories.set(decodeURIComponent(uri), ['slot-0.txt', 'slot-1.txt']);
@@ -250,7 +250,6 @@ describe("outbox-owned attachment bytes", () => {
         sourceMimeType: "image/jpeg",
       },
     });
-    // new.tsx 恢复时:{ ...oldUpload, uri },没有 candidate.annotation。
     const again = await retainOutboxFile(record, 1, {
       ...first,
       uri: durableOutboxUploadUri(record, first),

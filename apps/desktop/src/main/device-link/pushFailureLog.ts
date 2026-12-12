@@ -1,4 +1,3 @@
-/** Aggregate repeated failures without retaining payloads, paths or error messages. */
 export function createPushFailureLog(emit: (summary: {
   peer: string; channel: string; code: string; count: number; elapsedMs: number;
 }) => void, now = () => performance.now()) {

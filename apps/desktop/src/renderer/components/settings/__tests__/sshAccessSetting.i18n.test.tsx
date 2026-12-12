@@ -9,16 +9,6 @@ import zhCN from '@/i18n/locales/zh-CN/common.json';
 import type { SshAccessLocalState } from '../../../../shared/sshAccess';
 import { SshAccessSetting } from '../SshAccessSetting';
 
-// 测试价值
-// - 生产入口与可观察结果：SshAccessSetting 用真实语言包渲染时，「说明 + 默认值」两句与终端命令那一行在界面上的
-//   实际文字：英文句间一个空格；中文、日文句间不留空格，中文全角冒号后直接接命令。
-// - Bug／规则依据：用 {' '} 拼两句译文时中文多出空格（「一起收回。 云主机默认打开。」「连接： ssh …」）；多句文案
-//   由各语言的整句字符串负责间隔（engineering-conventions §5、DESIGN §11.2）。
-// - 现有覆盖缺口：sshAccessSetting.test.tsx 把 react-i18next 换成只回显 key 的替身，看不到各语言实际的间隔；
-//   这里要真实的 i18next，所以不能并进那个文件。
-// - 最小失败输入：zh-CN，云主机默认打开、已开启且未受阻（会显示终端命令）。
-// - tier：unit（jsdom，真实 i18next 实例与三个语言包，宿主接口为内存 fake）；单独运行约 1.9 秒。
-/** The part of a catalog this test reads (the catalogs differ elsewhere, in their plural keys). */
 type Catalog = { settings: { remoteControl: { sshAccess: { description: string; defaultOn: string; aliasIntro: string } } } };
 
 const state: SshAccessLocalState = {
@@ -29,7 +19,6 @@ const state: SshAccessLocalState = {
 
 afterEach(cleanup);
 
-// Columns: the text between the two sentences, and what leads into the command.
 it.each([
   ['en', en, ' ', ': ssh '],
   ['zh-CN', zhCN, '', '：ssh '],

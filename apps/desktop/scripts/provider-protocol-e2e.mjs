@@ -1,6 +1,4 @@
 import { assertProviderE2EProfile } from './provider-e2e-profile.mjs';
-// Black-box real Desktop IPC -> native adapters -> loopback HTTP fault injection.
-// No database writes, host mocks, SDK mocks, real keys or paid upstreams.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -40,7 +38,7 @@ const server = http.createServer(async (req, res) => {
   if (active.kind === 'success' && wire !== active.wire || active.kind === 'unsupported') return json(active.status ?? 400, { error: { code: 'unsupported_protocol', message: 'protocol not supported' } });
   if (active.kind === 'http') return json(active.status, { error: { message: active.message } });
   if (active.kind === 'disconnect') return req.socket.destroy();
-  if (active.kind === 'timeout') return; // Real 8-second candidate deadline.
+  if (active.kind === 'timeout') return;
   if (active.kind === 'overall') return setTimeout(() => {
     if (!res.destroyed) json(400, { error: { code: 'unsupported_protocol', message: 'protocol not supported' } });
   }, 6000);

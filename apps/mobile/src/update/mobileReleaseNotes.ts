@@ -1,17 +1,3 @@
-// 移动端专属更新公告拉取、解析与多语种回退（纯逻辑 + 薄 IO，无 React / RN 依赖，便于单测）。
-//
-// 数据来源：
-// - `${cdnBaseUrl}/notice/mobile/index.json`：版本列表（按配对桌面产品线版本号命名，如 ["0.1.159", "0.1.160"]）
-// - `${cdnBaseUrl}/notice/mobile/${version}.json`：v2 四语结构化公告（contentByLocale: zh-CN/en/ja/ko）
-//
-// 核心合同：
-// 1. 严格区分 `not-found`（HTTP 404 或空索引/无有效内容）与 `error`（网络失败 / 超时 / 5xx），
-//    避免设置页手动查看「更新日志」时把断网/故障误报成「暂无更新日志」。
-// 2. 原始 JSON 按 `${cdnBaseUrl}:${version}` 内存缓存，切换 App 语言直接重选本地化内容，不重拉 CDN；
-//    并发请求按 key 做 inFlight 合并去重。
-// 3. 「发现新版本」预览只采纳严格大于当前 `DESKTOP_PACKAGE_VERSION` 的公告（或显式绑定的 `noticeVersion`），
-//    避免拿旧版本公告张冠李戴成新版本亮点；并在短超时预算内静默降级，绝不阻塞更新跳转。
-
 export interface MobileReleaseNoteTopic {
   id?: string;
   emoji?: string;
@@ -79,7 +65,6 @@ export function isSupportedNoticeVersion(version: string): boolean {
     && trimmed.split('.').every((part) => Number.isSafeInteger(Number(part)));
 }
 
-/** 数值语义版本比较：a > b → 1，a < b → -1，相等 → 0。 */
 export function compareNoticeVersions(a: string, b: string): number {
   const pa = String(a ?? '').trim().split('.').map((x) => Number.parseInt(x, 10));
   const pb = String(b ?? '').trim().split('.').map((x) => Number.parseInt(x, 10));
@@ -92,14 +77,12 @@ export function compareNoticeVersions(a: string, b: string): number {
   return 0;
 }
 
-/** 判定目标安装链接是否指向苹果 App Store（而非企业签 itms-services:// 或网页下载页）。 */
 export function isAppStoreUrl(url: string | null | undefined): boolean {
   const trimmed = String(url ?? '').trim();
   if (!trimmed) return false;
   return APP_STORE_URL_PATTERN.test(trimmed);
 }
 
-/** 统一版本与日期元信息格式，例如 `v0.1.160 · 2026-12-04`。 */
 export function formatNoticeVersionDate(version: string, date?: string): string {
   const cleanVersion = String(version ?? '').trim();
   const cleanDate = String(date ?? '').trim();
@@ -108,7 +91,6 @@ export function formatNoticeVersionDate(version: string, date?: string): string 
   return versionText || cleanDate;
 }
 
-/** 解析 `notice/mobile/index.json`，返回按版本降序（最新在前）的合法唯一版本列表。 */
 export function parseNoticeIndex(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -127,11 +109,6 @@ export function parseNoticeIndex(raw: unknown): string[] {
   return versions;
 }
 
-/**
- * 筛选升级区间 `(lastSeenVersion, currentVersion]` 内的移动端公告版本（降序，最多 maxCount 条）。
- * - 若用户跨多个版本升级，且最新版本无手机改动（被跳过），仍可命中区间内的前序手机更新公告；
- * - 若区间内完全没有手机公告（纯桌面迭代），返回空数组，调用方静默推进游标即可。
- */
 export function selectVersionsInRange(
   allVersions: readonly string[],
   lastSeenVersion: string,
@@ -154,11 +131,6 @@ export function selectVersionsInRange(
   return matched.slice(0, Math.max(1, maxCount));
 }
 
-/**
- * 为「发现新版本」待更新弹窗挑选可信的移动端公告版本号：
- * 仅当 CDN 最新移动端公告严格高于当前安装的 `DESKTOP_PACKAGE_VERSION` 时才采纳，
- * 避免把当前已安装的旧版本公告错误展示为新版本亮点。
- */
 export function findNewerNoticeVersion(
   allVersions: readonly string[],
   currentDesktopVersion: string,
@@ -241,13 +213,6 @@ function lookupLocaleBlock(
   return null;
 }
 
-/**
- * 13 语种规范回退（与桌面端 `selectLocalizedContent` 及 PR #15416 同口径）：
- * - 繁体中文 / 繁体文言文 (`zh-TW` / `zh-Hant-x-lzh`) → 精确 → `zh-TW` → `zh-Hant` → `zh-CN` → `zh-Hans`
- * - 简体中文 / 简体文言文 (`zh-CN` / `zh-Hans-x-lzh`) → 精确 → `zh-CN` → `zh-Hans` → `zh`
- * - 其他语种 (`ja` / `ko` / `en` / `pt-BR` / `fr` / `de` / `es` / `id` / `pt-PT`) → 精确 → 主语言标签 → 地区变体 → `en` → `zh-CN`
- * - 最后回退根字段 `{ intro, topics, sections }`
- */
 export function selectLocalizedMobileNotice(
   raw: RawMobileReleaseNotes,
   locale: string,
@@ -269,7 +234,6 @@ export function selectLocalizedMobileNotice(
       if (primary && primary !== lower) {
         candidates.push(primary);
       }
-      // 匹配同一主语言的地区变体（如 `ja` 匹配 `ja-JP`）
       if (primary) {
         for (const key of Object.keys(byLocale)) {
           const keyNorm = normalizeLocaleTag(key).toLowerCase();

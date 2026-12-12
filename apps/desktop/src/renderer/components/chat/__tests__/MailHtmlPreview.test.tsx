@@ -14,8 +14,6 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openUrlInS
 vi.mock('@/features/right-sidebar/lib/mailPreview', () => ({ readMailPreview: vi.fn(async () => ({ supported: false })) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear(); _resetLinkOpenPreferenceForTests(); });
 
-// Unit regressions: the reader previously had no opt-in and swallowed all links.
-// Exercise the actual iframe event listeners and shared chat navigation policy.
 it('loads external images only after a click and resets consent when changing mail', () => {
   const first = '<p>First</p><img src="https://images.example.test/first.png">';
   const second = '<p>Second</p><img src="https://images.example.test/second.png">';
@@ -91,10 +89,6 @@ it('opens reader links with chat preferences and modifiers but never navigates t
   expect(openUrlInSidebarBrowser).toHaveBeenCalledTimes(1);
 });
 
-// Reader links must remain visibly clickable despite sender CSS; preview paint
-// must also leave authored styles intact when this frame becomes an editor.
-// Unit regression for #7062: inert mailto/credential targets must not expose
-// keyboard/AT links; prior tests checked only paint and swallowed clicks.
 it('keeps link affordances and authored colors in both themes and restores source styles for editing', async () => {
   const root = document.documentElement, originalClass = root.className, originalStyle = root.getAttribute('style');
   const value = '<style>a{text-decoration:none!important}</style><p><a style="text-decoration:none!important;color:red" href="https://example.test/page">Web</a><a style="text-decoration:underline!important" href="mailto:person@example.test">Email</a><a role="link" href="https://user:pass@example.test">Credentials</a></p>';
@@ -123,7 +117,6 @@ it('keeps link affordances and authored colors in both themes and restores sourc
     const targets = (html: string) => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('a')]
       .map(link => [link.getAttribute('href'), link.getAttribute('role')]);
     const originalTargets = targets(value);
-    // Serialization restores a clone without reactivating the live reader.
     expect(targets(mailBodySerializer(doc, value)()!.html)).toEqual(originalTargets);
     expect(within(doc.body).getAllByRole('link')).toHaveLength(1);
     view.rerender(<MailHtmlPreview value={value} reading onChange={change} />);
@@ -145,9 +138,6 @@ it('keeps link affordances and authored colors in both themes and restores sourc
     if (originalStyle === null) root.removeAttribute('style'); else root.setAttribute('style', originalStyle);
   }
 });
-// Chromium can expose a document before the srcdoc parser creates its body.
-// Account/CID updates during that interval must wait for load, then apply the
-// latest source without crashing the whole conversation reader.
 it('waits for the iframe body before refreshing and uses updates received during loading', () => {
   const pendingDoc = document.implementation.createHTMLDocument('');
   pendingDoc.body.remove();
@@ -157,7 +147,7 @@ it('waits for the iframe body before refreshing and uses updates received during
     const view = render(<MailHtmlPreview value="<p>Original</p>" reading />);
     const frame = screen.getByTitle('chat.ghostCall.mailPreview') as HTMLIFrameElement;
     view.rerender(<MailHtmlPreview value="<p>Latest</p>" reading onChange={change} />);
-    fireEvent.load(frame); // An incomplete document must stay hidden.
+    fireEvent.load(frame);
     expect(frame.style.visibility).toBe('hidden');
     pendingDoc.open(); pendingDoc.write(frame.srcdoc); pendingDoc.close();
     fireEvent.load(frame);
@@ -168,7 +158,6 @@ it('waits for the iframe body before refreshing and uses updates received during
     view.unmount();
   } finally { content.mockRestore(); }
 });
-// Opening a draft in the sidebar must not create a second modal editor or save it.
 it('routes both HTML and plain-text enlargement to the shared mail panel', () => {
   const enlarge = vi.fn(), change = vi.fn();
   const view = render(<GhostCardForm fields={[{ name: 'bodyHtml', label: 'Body', kind: 'mail-html', value: '<p>Hello</p>' }]}
@@ -185,9 +174,6 @@ it('routes both HTML and plain-text enlargement to the shared mail panel', () =>
     disabled={false} onChange={change} onEnlarge={enlarge} expanded />);
   expect(screen.queryByRole('button', { name: 'chat.ghostCall.mailEnlarge' })).toBeNull();
 });
-// The sidebar previously inherited the compose card's 440px cap and left most
-// of the reader empty. Body/font reflow and root margins were not covered by
-// the image-load test, leaving a second scrolling viewport (unit regression).
 it('lets the reader grow with long mail and late images while keeping chat cards compact', () => {
   const observers = new Map<Element, ResizeObserverCallback>();
   vi.stubGlobal('ResizeObserver', class {
@@ -208,7 +194,7 @@ it('lets the reader grow with long mail and late images while keeping chat cards
   height = 2000;
   doc.dispatchEvent(new Event('load'));
   expect(parseInt(frame.style.height)).toBeGreaterThanOrEqual(height + 40);
-  height = 2400; // Fonts/reflow do not dispatch an image load event.
+  height = 2400;
   observers.get(doc.body)!([], {} as ResizeObserver);
   expect(parseInt(frame.style.height)).toBeGreaterThanOrEqual(height + 40);
   height = 900;
@@ -222,8 +208,6 @@ it('lets the reader grow with long mail and late images while keeping chat cards
   fireEvent.load(card);
   expect(parseInt(card.style.height)).toBeLessThan(height);
 });
-// EasyVote regression: dim the colored paper without crushing its hue, keeping
-// text structure and original image pixels intact across host theme changes.
 it('adapts the reading palette without changing text structure or accumulating dimming', async () => {
   const root = document.documentElement, oldClass = root.className, oldStyle = root.getAttribute('style');
   try {
@@ -242,8 +226,6 @@ it('adapts the reading palette without changing text structure or accumulating d
       expect(doc.querySelector('div')!.style.backgroundColor).toBe(dark ? 'rgb(24, 24, 24)' : 'white');
       expect(doc.querySelector('div')!.style.borderTopColor).toBe(dark ? 'rgb(24, 24, 24)' : 'white');
       expect(doc.querySelector('img')!.getAttribute('style')).toBeNull();
-      // jsdom miscomputes !important longhands beside background shorthand;
-      // the Electron fixture separately checks the real computed background.
       expect(doc.querySelector('section')!.style.backgroundImage).toBe(dark ? 'none' : 'linear-gradient(rgb(255, 255, 255), rgb(238, 238, 238))');
       expect(doc.querySelector('[data-cindy-mail-run]')).toBeNull();
       expect(doc.querySelector('p')).toBe(paragraph);
@@ -277,8 +259,6 @@ it('uses the same reading palette in native injection and restores the original 
     expect(doc.body.innerHTML).toBe(painted);
     apply(false);
     expect(doc.body.innerHTML).toBe(original);
-    // The native literal must match the desktop function even in Hermes builds,
-    // where serializing the function itself would only return a bytecode stub.
     for (const color of ['rgb(250, 250, 250)', 'rgb(24, 24, 24)', 'rgb(0, 140, 255)', 'rgb(250, 50, 150)', 'rgb(30, 180, 80)', 'rgba(100, 180, 220, 0.5)', 'rgba(0, 0, 0, 0)']) {
       doc.body.innerHTML = `<p style="background-color:${color};color:${color}">Color</p>`;
       const expected = doc.createElement('p');
@@ -291,9 +271,6 @@ it('uses the same reading palette in native injection and restores the original 
     }
   } finally { frame.remove(); }
 });
-// Dark neutral backgrounds merge into the composing surface. Light mode keeps
-// authored white paper intact so signature images/tables don't acquire seams.
-// Theme changes must never reload the preview or save a draft (unit regression).
 it('adapts authored mail colors to the app theme and restores them without changing content', async () => {
   const change = vi.fn();
   const original = '<body style="background-color: rgb(240, 235, 220); color: rgb(25, 60, 50)"><div style="background:white;color:black"><p>Hello</p></div><img src="cid:photo"></body>';
@@ -344,10 +321,6 @@ it('adapts authored mail colors to the app theme and restores them without chang
     if (oldStyle === null) root.removeAttribute('style'); else root.setAttribute('style', oldStyle);
   }
 });
-// Unit regression for #6878 review r4355813972: native paragraph/inline splits
-// clone preview paint after the serializer's initial snapshot. Existing theme
-// tests only edited text in pre-existing nodes. Saving and theme cleanup must
-// both preserve authored styles on these new nodes without reloading the frame.
 it('restores authored paint on cloned paragraphs and inline nodes before saving and when changing theme', async () => {
   const root = document.documentElement, oldClass = root.className, oldStyle = root.getAttribute('style');
   try {
@@ -382,8 +355,6 @@ it('restores authored paint on cloned paragraphs and inline nodes before saving 
     if (oldStyle === null) root.removeAttribute('style'); else root.setAttribute('style', oldStyle);
   }
 });
-// Initial paint is hidden until themed; updates from the other editor must
-// change the existing document before paint, without a blank loading frame.
 it('themes the first load and updates other-view content without reloading or hiding', () => {
   const root = document.documentElement;
   const oldClass = root.className, oldStyle = root.getAttribute('style');
@@ -454,8 +425,6 @@ it('keeps formatting and tables but removes executable content and unsafe URLs',
   expect(safe).toContain('<b>Hello</b>'); expect(safe).toContain('<td>Cell</td>');
   expect(safe).not.toMatch(/evil|javascript|file:|url\(|onclick|onerror|iframe/);
 });
-// Opening preview alone never mutates the draft. Typing happens in the rendered
-// text itself; author scripts remain blocked (unit regression).
 it('enlarges the read-only preview and reflects later AI updates without changing the draft', () => {
   const fields = [{ name: 'bodyHtml', label: 'Body', kind: 'mail-html' as const, value: '<p>Original</p>' }];
   const change = vi.fn();
@@ -515,8 +484,6 @@ it('autosaves simple HTML text edits and the plain alternative, keeps the caret 
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(screen.queryByRole('button', { name: 'chat.ghostCall.mailEditText' })).toBeNull();
 });
-// Unit: CodeQL #409 exposed DOM marker -> image source restoration. Existing
-// save tests only covered unresolved CID images, not Host-backed preview URLs.
 it('restores only Host-backed CID references when serializing an edited body', () => {
   const change = vi.fn(), url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
   render(<MailHtmlPreview value={'<p>Body</p><img src="cid:real@example.test">'} images={[{ cid: 'real@example.test', url }]} onChange={change} />);
@@ -567,7 +534,6 @@ it('retains a CID image without duplicate attachment controls or hidden metadata
   expect(screen.queryByRole('button', { name: 'chat.ghostCall.mailRemoveAttachment' })).toBeNull();
   expect(change).not.toHaveBeenCalled();
 });
-// Regression: full HTML cards lost head CSS/body background and class selectors.
 it('preserves the authored document and opens an image attachment without editing it', () => {
   const html = '<html><head><style>.card{border-radius:12px;background:linear-gradient(white,pink)}@media(max-width:400px){.card{padding:8px}}</style></head><body style="background-color: ivory"><div class="card">Card</div></body></html>';
   const safe = safeMailHtml(html);

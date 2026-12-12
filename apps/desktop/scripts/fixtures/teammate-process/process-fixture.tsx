@@ -34,7 +34,6 @@ const retryMessages: ChatMessage[] = [
   { ...text('retry-two-result', '{"isError":true,"content":[{"type":"text","text":"Unavailable"}]}'), role: 'tool_result', toolUseId: 'retry-two' },
   { ...text('retry-active', ''), role: 'tool_use', toolName: 'Read', toolInput: { file_path: '/repo/skills.md' }, toolUseId: 'retry-active' },
 ];
-// ACP can supply the whole command as the tool name without separate input.
 const commandTitle = ["python3 - <<'PY'", ...Array.from({ length: 24 }, (_, i) => `print("sample ${i}")`), 'END_13720'].join('\n');
 const commandMessages: ChatMessage[] = [
   { ...text('command-request', 'Inspect command'), role: 'user' },
@@ -55,7 +54,6 @@ const artifactMessages: ChatMessage[] = [
     result: { title: '整理交付记录', runSequence: 1, status: 'completed', text: '已核对清单内容。', artifacts: [] },
   } },
   { ...text('artifact-answer', '交付清单已经整理好。表格按事项列出说明和完成状态，方便你逐项核对。\n\n同时保留了整理脚本，之后有新增记录时可以继续更新。下方是本次生成的表格和相关文件。', 'final_answer'), turnCompleted: true,
-    // Several saves in one turn join into one long footer row.
     botLearning: ['按工作流分批与独立推进节奏', '七机 CI 管理基线', '游戏开发与测试电脑', 'CI 优先用自有机器，减少 GitHub 云机器开支', '内部 CI 采用务实方案，避免过度安全设计', '每件事新任务，派活使用用户原话']
       .map((title, index) => ({ kind: 'memory' as const, key: `memory-${index}`, title, action: 'updated' as const })) },
 ];
@@ -109,8 +107,6 @@ const disclosureHistory: ChatMessage[] = Array.from({ length: 8 }, (_, index) =>
   { ...text(`history-answer-${index}`, '记录已经核对。\n\n已完成的内容保持可查，未完成的事项继续跟进。', 'final_answer'), turnCompleted: true },
 ]).flat();
 
-// Production stream, synthetic media/host only: these four independent card
-// paths used to start in the portrait column rather than the reply column.
 function ReplyColumns({ ordinary }: { ordinary: boolean }) {
   const rows: ChatMessage[] = [
     { ...text('columns-user', 'Prepare the deliverables.'), role: 'user' },

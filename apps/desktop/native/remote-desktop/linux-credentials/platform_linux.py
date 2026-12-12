@@ -57,8 +57,6 @@ async def session():
     require(props.get("User") == str(os.getuid()) and props.get("Active") == "yes"
             and props.get("Remote") == "no" and props.get("Type") == "wayland"
             and props.get("LockedHint") in ("yes", "no"), "UNLOCK_UNAVAILABLE")
-    # LockedHint is advisory; some lockers do not publish it. Confirm the actual
-    # compositor lock, including a stranded lock whose client has exited.
     trusted_file("/usr/bin/hyprctl")
     monitors = decode(await command("/usr/bin/hyprctl", "-j", "monitors"))
     require(isinstance(monitors, list) and 0 < len(monitors) <= 32, "UNLOCK_UNAVAILABLE")
@@ -104,7 +102,6 @@ def lockers():
 async def snapshot():
     session_id, locked = await session()
     running = lockers()
-    # A PID alone does not prove the compositor granted the lock. Require both.
     require(locked == bool(running), "UNLOCK_UNAVAILABLE")
     return session_id, running[0] if running else None
 
@@ -136,9 +133,8 @@ async def verify_and_unlock(password, current):
         require(await snapshot() == original, "UNLOCK_UNAVAILABLE")
         current()
         if fd is None:
-            return  # Explicit setup on an already unlocked session verifies only.
+            return
         require(locker_identity(original[1][0]) == original[1], "UNLOCK_UNAVAILABLE")
-        # pidfd cannot accidentally signal a new process after PID reuse.
         signal.pidfd_send_signal(fd, signal.SIGUSR1)
         for _ in range(50):
             await asyncio.sleep(.1)
@@ -146,8 +142,6 @@ async def verify_and_unlock(password, current):
             try:
                 state = await snapshot()
             except Error:
-                # Process exit and compositor release are not simultaneous.
-                # Keep waiting for proof; never submit the password or signal again.
                 continue
             current()
             require(state[0] == original[0] and account() == original_account, "UNLOCK_UNAVAILABLE")
@@ -190,7 +184,7 @@ def pam_verify(password):
     @callback_type
     def conversation(count, messages, responses, _data):
         if not 0 < count <= 16:
-            return 19  # PAM_CONV_ERR
+            return 19
         allocation = libc.calloc(count, ctypes.sizeof(Response))
         if not allocation:
             return 5
@@ -222,7 +216,7 @@ def pam_verify(password):
     result = lib.pam_start(b"hyprlock", user, ctypes.byref(conv), ctypes.byref(handle))
     require(result == 0, "UNAVAILABLE")
     try:
-        result = lib.pam_authenticate(handle, 1)  # PAM_DISALLOW_NULL_AUTHTOK
+        result = lib.pam_authenticate(handle, 1)
         if result == 0:
             result = lib.pam_acct_mgmt(handle, 0)
         require(result == 0, "INVALID_IDENTITY")
