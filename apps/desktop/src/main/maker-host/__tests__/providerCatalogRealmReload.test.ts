@@ -368,6 +368,7 @@ import {
   getDesktopSelectableCatalog,
   getDesktopProviderService,
   refreshActiveCatalogFromSource,
+  refreshActiveCatalogFromSourceWithChange,
   refreshCustomProvidersIntoCatalog,
   reloadActiveCatalogForEndpointChange,
   syncLocalCatalogOverridesIntoActiveCatalog,
@@ -2478,6 +2479,71 @@ describe('provider catalog realm reload', () => {
     h.request.mockReturnValueOnce(request);
     await expect(h.catalogIo!.fetchText!('https://catalog.example.test', 100)).rejects.toThrow('HTTP 404');
     expect(request.abort).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends If-None-Match and resolves 304 not-modified without aborting in fetchConditionalText', async () => {
+    if (!h.catalogIo) {
+      const loading = ensureActiveCatalogLoaded();
+      h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
+      await loading;
+    }
+    const response = Object.assign(new EventEmitter(), {
+      statusCode: 304,
+      headers: { etag: '"v1-etag"' },
+    });
+    const request = Object.assign(new EventEmitter(), {
+      setHeader: vi.fn(),
+      abort: vi.fn(),
+      end: vi.fn(() => request.emit('response', response)),
+    });
+    h.request.mockReturnValueOnce(request);
+    await expect(
+      h.catalogIo!.fetchConditionalText!('https://catalog.example.test', 100, {
+        ifNoneMatch: '"v1-etag"',
+      }),
+    ).resolves.toEqual({ status: 'not-modified', etag: '"v1-etag"' });
+    expect(request.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(request.setHeader).toHaveBeenCalledWith('If-None-Match', '"v1-etag"');
+    expect(request.abort).not.toHaveBeenCalled();
+  });
+
+  it('forwards cached remoteEtag and returns changed=false on 304 notModified without broadcasting', async () => {
+    const first = refreshActiveCatalogFromSourceWithChange();
+    await Promise.resolve();
+    const updated = catalogNamed('catalog-etag-v1', '2099-05-01T00:00:00.000Z');
+    h.refreshLoads.at(-1)!.resolve({
+      catalog: updated,
+      source: 'remote',
+      capabilityEvidence: 'current',
+      unverifiedXdMediaKinds: [],
+      remoteEtag: {
+        url: 'https://model.cn.example/api/model-catalog/catalog',
+        etag: '"etag-1"',
+      },
+    } as never);
+    await expect(first).resolves.toMatchObject({ changed: true });
+
+    const second = refreshActiveCatalogFromSourceWithChange();
+    await Promise.resolve();
+    expect(h.refreshLoads.at(-1)?.source).toMatchObject({
+      conditionalEtag: {
+        url: 'https://model.cn.example/api/model-catalog/catalog',
+        etag: '"etag-1"',
+      },
+    });
+    h.refreshLoads.at(-1)!.resolve({
+      catalog: BUNDLED_CATALOG,
+      source: 'remote',
+      capabilityEvidence: 'current',
+      unverifiedXdMediaKinds: [],
+      notModified: true,
+      remoteEtag: {
+        url: 'https://model.cn.example/api/model-catalog/catalog',
+        etag: '"etag-1"',
+      },
+    } as never);
+    await expect(second).resolves.toMatchObject({ changed: false });
+    expect(activeMarker()).toBe('catalog-etag-v1');
   });
 
   it('finishes the startup catalog load when the Claude pool read hits an owner boundary', async () => {

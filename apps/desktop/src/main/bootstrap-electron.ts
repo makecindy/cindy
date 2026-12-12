@@ -1123,6 +1123,7 @@ import {
   refreshProviderModelsManually,
   requestProviderModelAutoRefresh,
   resetProviderModelAutoRefreshCooldowns,
+  stopProviderModelBackgroundCatalogChecks,
 } from './maker-host/provider-model-auto-refresh.js';
 import {
   discoverAccountProviderModels,
@@ -4824,6 +4825,7 @@ app.on('before-quit', () => {
   disposeLinuxQuotaPanel();
   linuxTray.dispose();
   disposeUpdatePresentationRecovery();
+  stopProviderModelBackgroundCatalogChecks();
   authCredentialRecovery.dispose();
 });
 

@@ -593,8 +593,9 @@ export function registerProviderHandlers(
     return modelRefresh.refresh(providerId);
   });
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, async (event, trigger: unknown) => {
-    assertTrustedProviderMutationSender(event);
-    return modelRefresh.autoRefresh(trigger);
+    const remote = deps.isRemoteContextRead?.() === true;
+    if (!remote) assertTrustedProviderMutationSender(event);
+    return modelRefresh.autoRefresh(trigger, { remote });
   });
 
   const providerImportScope = (): { dataOwnerId: string | null; generation: number } =>

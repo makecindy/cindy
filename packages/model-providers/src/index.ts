@@ -143,6 +143,8 @@ export * from "./realtimeEndpoints.js";
 export type {
   CatalogSourceConfig,
   CatalogIO,
+  CatalogRemoteEtag,
+  ConditionalFetchTextResult,
   CatalogCapabilityEvidence,
   CatalogXdMediaKind,
   CatalogLoadResult,

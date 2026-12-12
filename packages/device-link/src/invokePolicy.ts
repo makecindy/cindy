@@ -26,6 +26,7 @@ import {
 
 const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:provider:list',
+  'maker:provider:models-auto-refresh',
   'maker:get-capabilities',
   'maker:list-plugin-engines',
   'maker:model-catalog:read',
