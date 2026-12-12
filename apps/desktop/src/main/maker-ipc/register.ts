@@ -955,7 +955,7 @@ import { createCompanionCloudHost } from '../companion-cloud/host.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { companionCloudView } from '../companion-cloud/view.js';
 import { companionProfileUiMock } from '../companion-cloud/uiMock.js';
-import type { CompanionCloudActionResult, CompanionHomeChoices, CompanionMergeResult, CompanionSwitchOptions } from '../../shared/companionCloud.js';
+import type { CompanionCloudActionResult, CompanionHomeChoices, CompanionSwitchOptions } from '../../shared/companionCloud.js';
 import { botGroups as localBotGroups } from '../localDb/schema.js';
 import { createBotGroupPlanDecider } from './botGroupPlanDecider.js';
 import { modelDisplayNames } from '../menubar/collect.js';
@@ -1489,7 +1489,6 @@ import {
   MACHINE_STATUS_CHANNEL,
   COMPANION_CLOUD_FLUSH_CHANNEL,
   COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL,
   COMPANION_CLOUD_RECEIVE_VERSION,
   COMPANION_CLOUD_TARGETS_CHANNEL,
   COMPANION_CLOUD_VERSION,
@@ -4963,13 +4962,6 @@ async function companionCloudPeerVersion(deviceId: string, receive = false): Pro
     ]);
     return receive ? companionCloudReceiveVersion(value) : companionCloudCapsVersion(value);
   } catch { return 0; } finally { clearTimeout(timer); }
-}
-function companionMergeResult(value: unknown): CompanionMergeResult {
-  const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  const count = (key: string) => typeof record[key] === 'number' && Number.isFinite(record[key]) ? record[key] as number : 0;
-  if (record.ok === true) return { ok: true, merged: count('merged'), messages: count('messages'), memories: count('memories'), skills: count('skills'),
-    renamed: Array.isArray(record.renamed) ? record.renamed.filter((name): name is string => typeof name === 'string').slice(0, 200) : [] };
-  return { ok: false, code: companionFailureCode(typeof record.code === 'string' ? record.code : 'FAILED') };
 }
 function companionTakeOverOptions(value: unknown): import('../../shared/companionCloud.js').CompanionTakeOverOptions | undefined {
   if (!value || typeof value !== 'object') return undefined;
@@ -16803,8 +16795,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             COMPANION_CLOUD_HAND_OVER_CHANNEL, options?.whenBusy ? [botId, targetDeviceId, { whenBusy: options.whenBusy }] : [botId, targetDeviceId]));
           return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
         },
-        merge: async (deviceId, keepBotId, fromBotIds) =>
-          companionMergeResult(await invokeDeviceValue(invokeBotPeer, deviceId, COMPANION_CLOUD_MERGE_CHANNEL, [keepBotId, fromBotIds])),
         flush: async (deviceId, botId) => {
           const result = parseCompanionCloudRemoteActionResult(await invokeDeviceValue(invokeBotPeer, deviceId, COMPANION_CLOUD_FLUSH_CHANNEL, [botId]));
           return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
@@ -17214,10 +17204,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return (await activeCompanionCloud()?.cindyCopies()) ?? [];
   });
   const cloudCommands = createCompanionCloudCommandCore(currentCompanionHomes, activeCompanionCloud);
-  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_MERGE_CINDY, async (event, keepBotId: unknown, fromBotIds: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return cloudCommands.mergeCindy(keepBotId, fromBotIds);
-  });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_ATTACHMENT, async (event, botId: unknown, mediaId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const id = companionBotId(botId);
@@ -25204,6 +25190,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (normalized.voiceDictation !== true) delete normalized.voiceDictation;
     delete normalized.toolsDisabled;
     delete normalized.feishuCardReply;
+    delete normalized.feishuGuestScope;
+    delete normalized.channelGuestInput;
     delete normalized.directSessionRecovery;
     delete normalized.uiLanguage;
     delete normalized.classicalStyle;

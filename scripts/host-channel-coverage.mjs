@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { checkDeviceInvokeOwnership, deviceInvokeRules } from './host-device-invoke-ownership.mjs';
 import fs from 'node:fs';
+import { DOC_REL_PATH, DEBT_BASELINE_REL_PATH, reconcileShards, replaceFile } from './host-channel-shards.mjs';
 import { checkHostDeviceRegistrations, checkRegisteredOwners } from './host-device-link-coverage.mjs';
 import { invokeOwnership, checkInvokeOwnership, deviceRouteFiles } from './host-channel-ownership.mjs';
 import path from 'node:path';
@@ -14,10 +15,9 @@ const mainRoot = path.join(desktopRoot, 'src/main');
 const desktopRequire = createRequire(path.join(desktopRoot, 'package.json'));
 const ts = desktopRequire('typescript');
 
-export const DOC_REL_PATH = 'docs/host/channel-coverage.md';
+export { DOC_REL_PATH, DEBT_BASELINE_REL_PATH };
 export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
 export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-login.json';
-export const DEBT_BASELINE_REL_PATH = 'docs/host/channel-debt-baseline.json';
 
 const CINDY_MAKE_FEATURE_REL_PATH = 'packages/maker-shared/src/cindyMakeFeature.ts';
 const CINDY_MAKE_DISABLED = /^export const CINDY_MAKE_ENABLED = false;$/m
@@ -1856,6 +1856,14 @@ const label = (row) => row.windowHalf ? 'C-两段式（窗口半段）' : (subKe
 const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byChannel = (a, b) => byCodeUnit(a.channel, b.channel) || byCodeUnit(a.kind, b.kind);
 
+function renderRow(row) {
+  const category = row.reason ? `${label(row)}（${row.reason}）` : row.category;
+  const behavior = isWindowClass(row) ? CLIENT_BEHAVIOR_LABELS[row.clientBehavior] : '—';
+  const files = [...new Set(row.sites.map(fileOnly))];
+  const more = files.length > 1 ? ` 等 ${files.length} 个文件` : '';
+  return `| ${code(row.channel)} | ${row.kind} | ${category} | ${behavior} | ${row.used} | \`${files[0]}\`${more} |`;
+}
+
 export function renderMarkdown(summary) {
   const { rows } = summary;
   const lines = [];
@@ -1915,13 +1923,7 @@ export function renderMarkdown(summary) {
     + '登录后才注册的处理者不在其中）与普通模式快照，客户端快照里没有、普通模式快照里有，就是该在窗口本地处理却没有注册的通道；'
     + '快照之后客户端分支（`registerMakerIpcsAfterSplash` 的 `if (hostClientMode)` 分支）新调用的注册函数从源码读出，记为“源码判定”。', '');
   push('| 通道 | 类型 | 归属 | 客户端模式下 | 调用次数 | 注册文件 |', '|---|---|---|---|---:|---|');
-  for (const row of [...rows].sort(byChannel)) {
-    const category = row.reason ? `${label(row)}（${row.reason}）` : row.category;
-    const behavior = isWindowClass(row) ? CLIENT_BEHAVIOR_LABELS[row.clientBehavior] : '—';
-    const files = [...new Set(row.sites.map(fileOnly))];
-    const more = files.length > 1 ? ` 等 ${files.length} 个文件` : '';
-    push(`| ${code(row.channel)} | ${row.kind} | ${category} | ${behavior} | ${row.used} | \`${files[0]}\`${more} |`);
-  }
+  for (const row of [...rows].sort(byChannel)) push(renderRow(row));
   return `${lines.join('\n')}\n`;
 }
 
@@ -2028,19 +2030,22 @@ function checkDeviceLinkCoverage(rows) {
   }
 }
 
-export function handleCoverageFiles(summary, { root = repoRoot, checkOnly, seed, stdout }) {
-  const baselinePath = path.join(root, DEBT_BASELINE_REL_PATH);
-  if (summary.unresolved.length && !checkOnly) throw new Error(checkCoverageInvariants(summary)[0]);
-  const baseline = fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baselinePath, 'utf8'))
-    : seed && !checkOnly ? { note: '待迁移通道只减不增；冲突时取任一侧后重跑生成脚本。', channels: debtRows(summary.rows).map(debtKey) } : null;
-  if (!baseline || checkOnly) return checkDebtBaseline(summary.rows, baseline).stale.length;
-  const updated = updateDebtBaseline(summary.rows, baseline);
-  if (!stdout) {
-    const markdown = renderMarkdown(summary);
-    fs.writeFileSync(path.join(root, DOC_REL_PATH), markdown);
-    fs.writeFileSync(baselinePath, `${JSON.stringify(updated, null, 2)}\n`);
-  }
-  return baseline.channels.length - updated.channels.length;
+export function handleCoverageFiles(summary, { root = repoRoot, ...options }) {
+  if (summary.unresolved.length && !options.checkOnly) throw new Error(checkCoverageInvariants(summary)[0]);
+  const rows = new Map(summary.rows.map(row => [debtKey(row), renderRow(row)]));
+  if (rows.size !== summary.rows.length) throw new Error('Duplicate channel identity');
+  return reconcileShards(root, rows, new Set(debtRows(summary.rows).map(debtKey)), options);
+}
+
+function emitInventory(dir, summary, baseline) {
+  const destination = fs.realpathSync(dir);
+  const inside = path.relative(fs.realpathSync(repoRoot), destination);
+  if (inside !== '..' && !inside.startsWith('..' + path.sep) && !path.isAbsolute(inside)) throw new Error('Output must be outside checkout');
+  const folder = path.join(destination, 'docs/host');
+  fs.mkdirSync(folder, { recursive: true });
+  if (fs.realpathSync(folder) !== folder) throw new Error('Invalid artifact directory');
+  replaceFile(path.join(destination, DOC_REL_PATH), renderMarkdown(summary));
+  replaceFile(path.join(destination, DEBT_BASELINE_REL_PATH), JSON.stringify(baseline, null, 2) + '\n');
 }
 
 function verifyInvokeOwnership(rows) {
@@ -2076,6 +2081,10 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const checkOnly = flag('--check');
   if (checkOnly && flag('--seed-debt-baseline')) throw new Error('--check 和 --seed-debt-baseline 不能同时使用');
+  if (flag('--seed-debt-baseline')) throw new Error('Cannot reseed sharded inventory');
+  const emitDir = option('--emit-dir') ?? process.env.HOST_CHANNEL_EMIT_DIR;
+  const retire = args.flatMap((arg, i) => arg === '--retire-registration' ? [args[i + 1]] : []);
+  if (retire.length && (checkOnly || flag('--stdout'))) throw new Error('Retirement is a generation option');
   const started = Date.now();
   const inventory = collectInventory();
   const usage = readReport(option('--usage'), USAGE_REL_PATH);
@@ -2084,12 +2093,16 @@ if (isMain) {
   const report = renderSummary(summary, { usageSource: usage.source, clientSource: clientUsage.source });
   const jsonPath = option('--json');
   if (jsonPath) fs.writeFileSync(jsonPath, `${JSON.stringify({ ...summary, contract: [...inventory.contract].sort() }, null, 2)}\n`);
-  let debtIssue;
+  const stdout = flag('--stdout');
+  if (stdout) process.stdout.write(renderMarkdown(summary));
+  let debtIssue, baseline;
   try {
-    const stale = handleCoverageFiles(summary, { checkOnly, seed: flag('--seed-debt-baseline'), stdout: flag('--stdout') });
-    console.error(`[host-channel-coverage] 基线过期条目：${stale}`);
-    if (flag('--stdout')) process.stdout.write(renderMarkdown(summary));
-    else if (!checkOnly) process.stdout.write(report);
+    const ledgerSummary = option('--usage') || option('--client-usage')
+      ? summarize(inventory, readReport(undefined, USAGE_REL_PATH).report, readReport(undefined, CLIENT_USAGE_REL_PATH).report) : summary;
+    baseline = handleCoverageFiles(ledgerSummary, { base: option('--base') ?? process.env.HOST_CHANNEL_BASE,
+      checkOnly: checkOnly || stdout, retire });
+    console.error('[host-channel-coverage] 基线过期条目：0 (stale=0)');
+    if (!stdout && !checkOnly) process.stdout.write(report);
   } catch (error) { debtIssue = error; }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} legacy=${totals.legacy} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
@@ -2099,7 +2112,9 @@ if (isMain) {
     ...verifyInvokeOwnership(summary.rows),
     ...verifyDeviceInvokes(summary.rows),
   ] : [];
+  if (stdout && !checkOnly && summary.unresolved.length) issues.push(checkCoverageInvariants(summary)[0]);
   if (debtIssue) issues.push(debtIssue.message);
+  if (!issues.length && emitDir) emitInventory(emitDir, summary, baseline);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);
   if (failure) {

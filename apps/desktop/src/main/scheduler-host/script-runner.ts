@@ -274,6 +274,9 @@ export class ScriptScheduleRunner {
         },
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       hookState.preRunHookResult = hook;
       if (hook.aborted || ctx.signal.aborted) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {
@@ -752,6 +755,7 @@ export class ScriptScheduleRunner {
     try {
       await this.deps.notifier.notify(schedule, fauxRun);
     } catch {
+      return;
     }
   }
 }
