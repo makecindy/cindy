@@ -1143,12 +1143,13 @@ export function walkCommentCheckedFiles(rootDir) {
   return files.sort();
 }
 
-export function scanRepositoryComments(rootDir) {
+export function scanRepositoryComments(rootDir, files = walkCommentCheckedFiles(rootDir)) {
   const hits = [];
-  for (const rel of walkCommentCheckedFiles(rootDir)) {
+  for (const rel of files) {
+    if (!isCommentCheckedFile(rel)) continue;
     const full = path.join(rootDir, rel);
-    const stat = fs.statSync(full);
-    if (stat.size > 2 * 1024 * 1024) continue;
+    const stat = fs.statSync(full, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > 2 * 1024 * 1024) continue;
     const code = fs.readFileSync(full, 'utf8');
     const bad = findDisallowedComments(rel, code);
     for (const c of bad) {

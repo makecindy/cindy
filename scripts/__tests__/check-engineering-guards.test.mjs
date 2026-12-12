@@ -1,9 +1,46 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   evaluateAgainstBaseline,
   scanFileSource,
+  scanRepository,
 } from '../check-engineering-guards.mjs';
+
+test('scanRepository skips ignored files but checks both tracked and untracked source', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root });
+  git('init', '--quiet');
+  mkdirSync(path.join(root, 'packages/generated'), { recursive: true });
+  writeFileSync(path.join(root, '.gitignore'), '/packages/generated/\n');
+
+  const tracked = 'packages/generated/tracked.ts';
+  const untracked = 'packages/untracked file.ts';
+  const ignored = 'packages/generated/ignored.ts';
+  const source = "// Ordinary comment\nimport '../apps/desktop/src/main/logger.js';\n";
+  for (const file of [tracked, untracked, ignored]) {
+    writeFileSync(path.join(root, file), source);
+  }
+  git('add', '--force', '--', tracked);
+
+  const hits = scanRepository(root);
+  for (const rule of ['noOrdinaryComments', 'pkgNoAppImports']) {
+    assert.deepEqual(hits.filter((hit) => hit.rule === rule).map((hit) => hit.file), [tracked, untracked]);
+  }
+});
+
+test('scanRepository scans source files outside a Git worktree', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'packages'));
+  writeFileSync(path.join(root, 'packages/untracked.ts'), "// Ordinary comment\nimport '../apps/desktop/src/main/logger.js';\n");
+
+  assert.deepEqual(scanRepository(root).map((hit) => hit.rule), ['pkgNoAppImports', 'noOrdinaryComments']);
+});
 
 test('pkgNoAppImports blocks runtime package imports and re-exports of apps/desktop or apps/mobile', () => {
   const bad = scanFileSource(
