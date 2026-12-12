@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, ChevronRight, Link2, Link2Off, RotateCw } from 'lucide-react';
+import { Check, LockKeyhole, LockKeyholeOpen, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -17,69 +17,12 @@ const ratios = [
 
 type Props = {
   display: Size;
-  active: boolean;
   disabled: boolean;
   apply: (size: Size) => Promise<void>;
 };
 
-export function CustomResolution({ display, active, disabled, apply }: Props) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+export function CustomResolution({ display, disabled, apply }: Props) {
   const [failed, setFailed] = useState(false);
-  return (
-    <div className="flex flex-col gap-2">
-      {!open && !active && <p>{t('remoteDesktop.viewer.windowResolutionHint')}</p>}
-      <Button
-        variant="secondary"
-        tone={active ? 'default' : 'quiet'}
-        className="w-full justify-between px-3 tabular-nums"
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={() => {
-          setFailed(false);
-          setOpen(!open);
-        }}
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          {active && <Check size={15} />}
-          <span className="truncate">
-            {active
-              ? t('remoteDesktop.viewer.fixedSize', {
-                  width: display.width,
-                  height: display.height,
-                })
-              : t('remoteDesktop.viewer.customResolution')}
-          </span>
-        </span>
-        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-      </Button>
-      {!open && active && <p>{t('remoteDesktop.viewer.fixedHint')}</p>}
-      {open && (
-        <ResolutionEditor
-          display={display}
-          disabled={disabled}
-          failed={failed}
-          apply={async (size) => {
-            setFailed(false);
-            try {
-              await apply(size);
-              setOpen(false);
-            } catch {
-              setFailed(true);
-            }
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-function ResolutionEditor({
-  display,
-  disabled,
-  failed,
-  apply,
-}: Omit<Props, 'active'> & { failed: boolean }) {
   const { t } = useTranslation();
   const [initial] = useState(
     () => windowDisplaySize(display.width, display.height) ?? { width: 1920, height: 1080 },
@@ -103,6 +46,7 @@ function ResolutionEditor({
   }));
   const selected = choices.find(({ factor }) => Math.abs(ratio - factor) < 0.0001);
   const choose = (size: Size) => {
+    setFailed(false);
     setWidth(String(size.width));
     setHeight(String(size.height));
     setLock(size.width / size.height);
@@ -110,6 +54,7 @@ function ResolutionEditor({
   };
   const edit = (axis: 'width' | 'height', value: string) => {
     if (!/^\d*$/.test(value)) return;
+    setFailed(false);
     setPreferPortrait(portrait);
     const horizontal = axis === 'width';
     (horizontal ? setWidth : setHeight)(value);
@@ -118,64 +63,97 @@ function ResolutionEditor({
       (horizontal ? setHeight : setWidth)(String(other));
     }
   };
+  const unit = (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-12 text-[var(--text-secondary)]"
+    >
+      px
+    </span>
+  );
   return (
     <form
-      className="flex min-w-0 flex-col gap-3"
+      className="flex min-w-0 flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (valid && !disabled) void apply({ width: w, height: h });
+        if (valid && !disabled) {
+          setFailed(false);
+          void apply({ width: w, height: h }).catch(() => setFailed(true));
+        }
       }}
     >
-      <div className="flex items-center justify-between">
-        <span className="text-13 font-medium">{t('remoteDesktop.viewer.aspectRatio')}</span>
-        <Button
-          variant="secondary"
-          tone="quiet"
-          size="sm"
-          compact
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between">
+          <span className="text-13 font-medium">{t('remoteDesktop.viewer.aspectRatio')}</span>
+          <Button
+            variant="secondary"
+            tone="quiet"
+            size="sm"
+            className="gap-1 px-1 text-12 text-[var(--text-secondary)]"
+            disabled={disabled}
+            onClick={() => {
+              setFailed(false);
+              setWidth(height);
+              setHeight(width);
+              setPreferPortrait(!portrait);
+              if (lock) setLock(1 / lock);
+            }}
+          >
+            <RotateCw size={14} />
+            {t(portrait ? 'remoteDesktop.viewer.toLandscape' : 'remoteDesktop.viewer.toPortrait')}
+          </Button>
+        </div>
+        <SegmentedControl
+          fullWidth
+          className="remote-viewer-choices remote-viewer-ratios"
+          height={64}
+          optionHeight={64}
+          optionClassName="flex-col rounded-lg px-0 tabular-nums"
+          aria-label={t('remoteDesktop.viewer.aspectRatio')}
+          value={selected?.value ?? null}
           disabled={disabled}
-          onClick={() => {
-            setWidth(height);
-            setHeight(width);
-            setPreferPortrait(!portrait);
-            if (lock) setLock(1 / lock);
+          options={choices.map(({ value, factor }) => ({
+            value,
+            label: (
+              <>
+                <span className="flex h-7 items-center justify-center" aria-hidden="true">
+                  <span
+                    className="rounded-[3px] border-[1.5px] border-current"
+                    style={{ width: 28 * Math.min(1, factor), height: 28 / Math.max(1, factor) }}
+                  />
+                </span>
+                {value}
+              </>
+            ),
+          }))}
+          onValueChange={(value) => {
+            const choice = choices.find((item) => item.value === value);
+            if (choice) choose(choice.presets[1]);
           }}
-        >
-          <RotateCw size={14} />
-          {t(portrait ? 'remoteDesktop.viewer.toLandscape' : 'remoteDesktop.viewer.toPortrait')}
-        </Button>
+        />
       </div>
-      <SegmentedControl
-        fullWidth
-        optionClassName="px-2 tabular-nums"
-        aria-label={t('remoteDesktop.viewer.aspectRatio')}
-        value={selected?.value ?? null}
-        disabled={disabled}
-        options={choices.map(({ value }) => ({ value, label: value }))}
-        onValueChange={(value) => {
-          const choice = choices.find((item) => item.value === value);
-          if (choice) choose(choice.presets[1]);
-        }}
-      />
-      <div className="grid grid-cols-3 gap-1.5">
+      <div className="flex flex-col gap-1">
+        <span className="mb-1 text-13 font-medium">{t('remoteDesktop.viewer.resolution')}</span>
         {(selected ?? choices[0]).presets.map((size) => {
           const current = w === size.width && h === size.height;
           return (
             <Button
               key={size.width}
-              size="md"
+              size="lg"
               disabled={disabled}
-              variant={current ? 'primary' : 'secondary'}
+              variant="secondary"
+              tone="quiet"
               aria-pressed={current}
-              className="px-1 text-12 tabular-nums"
+              className="remote-viewer-preset justify-between rounded-lg px-3 text-13 font-normal tabular-nums text-[var(--text-primary)]"
               onClick={() => choose(size)}
             >
               {size.width} × {size.height}
+              {current && <Check size={16} />}
             </Button>
           );
         })}
       </div>
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-2 border-t border-[var(--border-default)] pt-4">
         <label className="flex min-w-0 flex-1 flex-col gap-1 text-12">
           {t('remoteDesktop.viewer.width')}
           <Input
@@ -183,22 +161,23 @@ function ResolutionEditor({
             maxLength={5}
             value={width}
             disabled={disabled}
-            inputClassName="tabular-nums"
+            inputClassName="rounded-lg px-3 text-14 tabular-nums"
+            trailing={unit}
             onChange={(value) => edit('width', value)}
           />
         </label>
         <Tip text={t('remoteDesktop.viewer.lockRatio')}>
           <Button
-            className="w-9 px-0"
+            className="w-8 shrink-0 rounded-lg px-0 text-[var(--text-secondary)]"
             size="lg"
             variant="secondary"
-            tone={lock ? 'default' : 'quiet'}
+            tone="quiet"
             aria-label={t('remoteDesktop.viewer.lockRatio')}
             aria-pressed={!!lock}
             disabled={disabled || (!lock && !valid)}
             onClick={() => setLock(lock ? null : w / h)}
           >
-            {lock ? <Link2 size={17} /> : <Link2Off size={17} />}
+            {lock ? <LockKeyhole size={16} /> : <LockKeyholeOpen size={16} />}
           </Button>
         </Tip>
         <label className="flex min-w-0 flex-1 flex-col gap-1 text-12">
@@ -208,7 +187,8 @@ function ResolutionEditor({
             maxLength={5}
             value={height}
             disabled={disabled}
-            inputClassName="tabular-nums"
+            inputClassName="rounded-lg px-3 text-14 tabular-nums"
+            trailing={unit}
             onChange={(value) => edit('height', value)}
           />
         </label>
@@ -224,7 +204,13 @@ function ResolutionEditor({
       ) : (
         <p>{t('remoteDesktop.viewer.fixedHint')}</p>
       )}
-      <Button type="submit" variant="cta" disabled={!valid || disabled}>
+      <Button
+        type="submit"
+        variant="cta"
+        className="rounded-lg"
+        size="lg"
+        disabled={!valid || disabled}
+      >
         {t('remoteDesktop.viewer.applyResolution')}
       </Button>
     </form>

@@ -801,6 +801,14 @@ it('offers native and follow window with confirmed dimensions and no separate mo
   expect(follow.getAttribute('aria-checked')).toBe('true');
   expect(panel.getByText('1512 × 982')).toBeTruthy();
   const button = (name: string) => panel.getByRole('button', { name });
+  expect(panel.queryByRole('switch', { name: '声音' })).toBeNull();
+  expect(panel.queryByRole('switch', { name: '被控端静音' })).toBeNull();
+  fireEvent.click(button('自定义分辨率'));
+  expect(panel.queryByRole('radio', { name: '跟随窗口' })).toBeNull();
+  fireEvent.click(button('1920 × 1080'));
+  fireEvent.click(button('返回'));
+  expect(document.activeElement).toBe(button('自定义分辨率'));
+  expect(lifecycle.fixedResolution).not.toHaveBeenCalled();
   fireEvent.click(button('自定义分辨率'));
   fireEvent.click(panel.getByRole('radio', { name: '16:9' }));
   fireEvent.click(button('1920 × 1080'));
@@ -824,13 +832,24 @@ it('offers native and follow window with confirmed dimensions and no separate mo
       fittedDisplay: { fixed: true, width: 900, height: 1513 },
     }),
   );
-  expect(button('自定义 · 900 × 1513').getAttribute('aria-expanded')).toBe('false');
-  expect(follow.getAttribute('aria-checked')).toBe('false');
-  expect(native.getAttribute('aria-checked')).toBe('false');
-  fireEvent.click(native);
+  expect(button('自定义 · 900 × 1513').getAttribute('aria-pressed')).toBe('true');
+  expect(panel.queryByRole('textbox', { name: '宽度' })).toBeNull();
+  expect(panel.getByText('900 × 1513')).toBeTruthy();
+  expect(panel.getByRole('radio', { name: '跟随窗口' }).getAttribute('aria-checked')).toBe('false');
+  const original = panel.getByRole('radio', { name: '远端原生' });
+  expect(original.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(original);
   expect(lifecycle.restoreDisplay).toHaveBeenCalledOnce();
+  await act(async () =>
+    lifecycle.update?.({
+      ...state,
+      caps: { ...state.caps!, systemAudio: true, hostMute: true },
+    }),
+  );
+  expect(panel.getByRole('switch', { name: '声音' }).hasAttribute('disabled')).toBe(false);
+  expect(panel.getByRole('switch', { name: '被控端静音' }).hasAttribute('disabled')).toBe(false);
   await act(async () => lifecycle.update?.({ ...state, controlling: false }));
-  expect(follow.hasAttribute('disabled')).toBe(true);
+  expect(panel.getByRole('radio', { name: '跟随窗口' }).hasAttribute('disabled')).toBe(true);
   await act(async () => lifecycle.update?.({ ...state, caps: { ...state.caps!, viewerDisplayRestore: false, resolutionRestore: true } }));
   expect(panel.queryByRole('radio', { name: '跟随窗口' })).toBeNull();
   const resolution = await panel.findByRole('combobox', { name: '电脑分辨率' });
@@ -970,7 +989,9 @@ it('switches connection route from Display & Sound and explains when relay has n
   await act(async () => lifecycle.update?.(base));
   fireEvent.click(screen.getByRole('button', { name: '影音' }));
   const panel = within(screen.getByRole('dialog', { name: '影音' }));
-  expect(panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteHint'))).toBeDefined();
+  expect(
+    panel.getByRole('button', { name: i18n.t('remoteDesktop.viewer.connectionRouteHint') }),
+  ).toBeDefined();
   fireEvent.click(panel.getByRole('radio', { name: i18n.t('remoteDesktop.viewer.routeRelay') }));
   expect(lifecycle.connectionRoute).toHaveBeenCalledExactlyOnceWith('relay');
   await act(async () =>
