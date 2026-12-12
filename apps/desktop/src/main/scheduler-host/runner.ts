@@ -128,6 +128,7 @@ import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-r
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
 import {
   beginUnattendedTurn,
+  takeUnattendedPermissionBlocks,
   takeUnattendedPlanReviewDeclines,
 } from '../mcp-integrations/unattendedTurn.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
@@ -463,6 +464,11 @@ const PERSISTENT_PERMISSION_MISMATCH_FIRES = 3;
 
 const UNATTENDED_PLAN_REVIEW_DECLINED_NOTE =
   '[plan review declined] This scheduled run is unattended, so its plan was not approved automatically and nothing was executed. The plan above is the result — approve it in the session to continue.';
+
+function formatUnattendedPermissionBlockedNote(tools: readonly string[]): string {
+  const list = tools.length > 0 ? ` (${tools.slice(0, 4).join(', ')})` : '';
+  return `[permission blocked] This scheduled run is unattended and required interactive permission approval${list}. Switch the task to Auto-review or approve the tool in the session so future runs do not stall.`;
+}
 
 class ScheduledDispatchStoppedError extends Error {}
 
@@ -4097,7 +4103,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const noReply = !runError && holder.cindyGroupDelivery?.hasTarget === true
       && assistantText.trim() === BOT_GROUP_NO_REPLY_SENTINEL;
     const finalText = noReply ? '' : assistantText;
-    const silent = !runError && (noReply || silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
+    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
+    const blockedPermissions = takeUnattendedPermissionBlocks(sessionId);
+    const permissionBlocked = blockedPermissions.count > 0 ? blockedPermissions : undefined;
+    const silent = !runError && !permissionBlocked && (noReply || silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
     const deliveryText = runError || silent ? '' : finalText;
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && sessionId === schedule.targetSessionId && holder.feishuDelivery) {
       const deliveryError = await holder.feishuDelivery.finish(deliveryText, silent);
@@ -4109,17 +4118,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (typeof outcome === 'string') runError = [runError, outcome].filter(Boolean).join('\n');
       else groupNeedsConfirmation = outcome?.needsConfirmation === true;
     }
-    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
     const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
     if (runError && rejectedProvider && isGrokBillingRejection({ message: runError })) {
       if (!claimScheduledBillingNotice(rejectedProvider)) throw new Error(runError);
       runError += '\n' + (this.runtime.billingWaitMessage?.() ?? 'SCHEDULE_BILLING_WAIT');
     }
     const streamedResultText = !runError && finalText ? finalText : undefined;
+    const unattendedNotes = [
+      declinedPlanReviews > 0 ? UNATTENDED_PLAN_REVIEW_DECLINED_NOTE : '',
+      permissionBlocked ? formatUnattendedPermissionBlockedNote(permissionBlocked.tools) : '',
+    ].filter(Boolean);
     const resultText: string | undefined = runError
       ? undefined
-      : declinedPlanReviews > 0
-        ? [streamedResultText?.trim(), UNATTENDED_PLAN_REVIEW_DECLINED_NOTE].filter(Boolean).join('\n\n')
+      : unattendedNotes.length > 0
+        ? [streamedResultText?.trim(), ...unattendedNotes].filter(Boolean).join('\n\n')
         : streamedResultText;
     const finalRun: ScheduleRun = {
       id: ctx.runId,
@@ -4134,7 +4146,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       errorMsg: runError,
       resultText,
     };
-    const silenced = finalRun.status === 'success' && (noReply || !!this.scheduler?.isRunSilenced(ctx.runId));
+    const silenced = finalRun.status === 'success' && !permissionBlocked && (noReply || !!this.scheduler?.isRunSilenced(ctx.runId));
     const abandoned = !!this.scheduler?.isRunAbandoned?.(ctx.runId);
     const successAfterAbort = finalRun.status === 'success' && ctx.signal.aborted;
     const missingFinalReply =
@@ -4216,7 +4228,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     if (runError) throw new Error(runError);
     if (reportPersistFailed) throw new Error('Scheduled result could not be saved');
-    return { sessionId, resultText: resultText || undefined };
+    return {
+      sessionId,
+      resultText: resultText || undefined,
+      ...(permissionBlocked ? { permissionBlocked } : {}),
+    };
   }
 
   private createTurnCompletionWaiter(

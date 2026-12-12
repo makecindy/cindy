@@ -18,7 +18,10 @@ import * as schema from '../../localDb/schema.js';
 import { setSessionOpeningModelAdmission } from '../../localDb/sessionOpening.js';
 import { sessionCreateToRow } from '../../localDb/mapper.js';
 import type { CreateWorktreeResp, DetectCwdResp, WorktreeMeta } from '../../worktree/types.js';
-import { createDedicatedScheduleSessionProvisioner } from '../dedicatedScheduleSession.js';
+import {
+  createDedicatedScheduleSessionProvisioner,
+  readDirGitHubRepos,
+} from '../dedicatedScheduleSession.js';
 
 const { botSessionLinks, messages, sessions } = schema;
 
@@ -99,8 +102,11 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
   function makeHarness(opts: {
     detectCwd?: (cwd: string) => Promise<DetectCwdResp>;
     getForSession?: (id: string) => WorktreeMeta | null;
+    listAllWorktrees?: () => WorktreeMeta[];
     projectDir?: string | null;
-    createWorktree?: () => Promise<CreateWorktreeResp>;
+    resolveSessionProject?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['resolveSessionProject'];
+    resolveGitHubRepos?: (dir: string) => Promise<ReadonlySet<string>>;
+    createWorktree?: (req: { sessionId: string; baseRepo: string; name: string }) => Promise<CreateWorktreeResp>;
     modelGroupStart?: NonNullable<Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['modelGroupStart']>;
   } = {}) {
     const broadcastCreated = vi.fn();
@@ -116,20 +122,21 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     const provision = createDedicatedScheduleSessionProvisioner({
       captureOwner: () => () => {},
       captureBotCreation: async () => null,
-      resolveSessionProject: async () => {
+      resolveSessionProject: opts.resolveSessionProject ?? (async () => {
         const dir = opts.projectDir === undefined ? '/repo' : opts.projectDir;
         return dir === null ? { ok: true as const, projectDir: null } : { ok: true as const, projectDir: dir };
-      },
+      }),
       validateWorkingDir: async (dir) => ({ ok: true as const, dir }),
+      ...(opts.resolveGitHubRepos ? { resolveGitHubRepos: opts.resolveGitHubRepos } : {}),
       worktree: {
         getForSession: opts.getForSession ?? (() => null),
-        listAll: () => [],
+        listAll: opts.listAllWorktrees ?? (() => []),
         detectCwd:
           opts.detectCwd ??
-          (async () => ({
+          (async (cwd) => ({
             gitInstalled: true,
             isGitRepo: true,
-            repoRoot: '/repo',
+            repoRoot: cwd,
             isInsideWorktree: false,
             currentBranch: 'main',
           })),
@@ -137,10 +144,10 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
         listBranches: async () => ({ current: 'main', branches: ['main'] }),
         resolveCommit: async () => 'abc123',
         createWorktree: async (req) => {
-          if (opts.createWorktree) return opts.createWorktree();
+          if (opts.createWorktree) return opts.createWorktree(req);
           return {
             ok: true as const,
-            meta: makeWorktreeMeta(req.sessionId, `/repo/.cindy-worktrees/${req.name}`, req.baseRepo),
+            meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
           };
         },
       },
@@ -494,5 +501,116 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(attach).not.toHaveBeenCalled();
     const [after] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
     expect(after).toBeUndefined();
+  });
+
+  it('redirects cross-repo PR dedicated session to a matching local checkout when source belongs to another repo', async () => {
+    const clientRepo = path.join(tmpDir, 'cindy');
+    const pluginsRepo = path.join(tmpDir, 'cindy-official-plugins');
+    await seedSourceSession('src-client', {
+      projectDir: clientRepo,
+      workingDir: clientRepo,
+    });
+    await seedSourceSession('other-plugins', {
+      projectDir: pluginsRepo,
+      workingDir: pluginsRepo,
+    });
+    const createdBaseRepos: string[] = [];
+    const h = makeHarness({
+      resolveSessionProject: async ({ workingDir }) => ({
+        ok: true as const,
+        projectDir: workingDir ?? clientRepo,
+      }),
+      resolveGitHubRepos: async (dir) => {
+        if (dir === clientRepo) return new Set(['makecindy/cindy']);
+        if (dir === pluginsRepo) return new Set(['makecindy/cindy-official-plugins']);
+        return new Set();
+      },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-client',
+      title: '#602 feat(slack)',
+      useWorktree: 'auto',
+      expectedRepo: 'makecindy/cindy-official-plugins',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdBaseRepos).toEqual([pluginsRepo]);
+    expect(res.worktreePath).toBe(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow'));
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(row!.workspaceKind).toBe('project');
+    expect(row!.projectDir).toBe(pluginsRepo);
+    expect(row!.workingDir).toBe(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow'));
+  });
+
+  it('falls back to a dialogue workspace with skipped-repo-mismatch when no local checkout matches expectedRepo', async () => {
+    const clientRepo = path.join(tmpDir, 'cindy');
+    await seedSourceSession('src-client-only', {
+      projectDir: clientRepo,
+      workingDir: clientRepo,
+    });
+    const createWorktree = vi.fn();
+    const h = makeHarness({
+      projectDir: clientRepo,
+      resolveGitHubRepos: async (dir) =>
+        dir === clientRepo ? new Set(['makecindy/cindy']) : new Set(),
+      createWorktree,
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-client-only',
+      title: '#602 feat(slack)',
+      useWorktree: 'auto',
+      expectedRepo: 'makecindy/cindy-official-plugins',
+    });
+
+    expect(res.worktreeStatus).toBe('skipped-repo-mismatch');
+    expect(res.worktreePath).toBeNull();
+    expect(createWorktree).not.toHaveBeenCalled();
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(row!.workspaceKind).toBe('dialogue');
+    expect(row!.workingDir).toBe(`/dialogue/${res.sessionId}`);
+    expect(row!.worktreePath).toBeNull();
+  });
+
+  it('readDirGitHubRepos extracts lowercase GitHub remotes from regular repos and linked git worktrees', async () => {
+    const mainRepo = path.join(tmpDir, 'main-repo');
+    const wtRepo = path.join(tmpDir, 'linked-wt');
+    const wtGitDir = path.join(mainRepo, '.git', 'worktrees', 'linked-wt');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.mkdirSync(wtRepo, { recursive: true });
+    fs.writeFileSync(
+      path.join(mainRepo, '.git', 'config'),
+      [
+        '[core]',
+        '\trepositoryformatversion = 0',
+        '[remote "origin"]',
+        '\turl = https://github.com/MakeCindy/cindy-official-plugins.git',
+        '[remote "fork"]',
+        '\turl = git@github.com:DashHuang/cindy-official-plugins.git',
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(wtRepo, '.git'), `gitdir: ${wtGitDir}\n`);
+
+    const mainRepos = await readDirGitHubRepos(mainRepo);
+    const wtRepos = await readDirGitHubRepos(wtRepo);
+    expect([...mainRepos].sort()).toEqual([
+      'dashhuang/cindy-official-plugins',
+      'makecindy/cindy-official-plugins',
+    ]);
+    expect([...wtRepos].sort()).toEqual([
+      'dashhuang/cindy-official-plugins',
+      'makecindy/cindy-official-plugins',
+    ]);
   });
 });

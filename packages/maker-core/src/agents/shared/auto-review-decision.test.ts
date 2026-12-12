@@ -34,6 +34,7 @@ import {
   sameAutoReviewAuthority,
   formatPermissionDenial,
   PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
+  PERMISSION_UNATTENDED_BLOCKED_GUIDANCE,
   toolAutoReviewAction,
   type AutoReviewRequest,
 } from './auto-review-decision.js';
@@ -992,5 +993,12 @@ describe('Host-stamped references the current message points at', () => {
     expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'guest', source: 'group' })).toBe(false);
     expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'unknown', source: 'direct' })).toBe(false);
     expect(sameAutoReviewAuthority({ requesterAuthority: 'guest', source: 'group' }, undefined)).toBe(false);
+  });
+
+  it('treats unattended_permission_blocked as a system denial reason with stop-retrying guidance', () => {
+    expect(isSystemPermissionDenialReason('unattended_permission_blocked')).toBe(true);
+    const formatted = formatPermissionDenial('system', 'unattended_permission_blocked');
+    expect(formatted).toContain(PERMISSION_UNATTENDED_BLOCKED_GUIDANCE);
+    expect(formatted).not.toContain(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE);
   });
 });

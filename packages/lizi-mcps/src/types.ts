@@ -225,6 +225,7 @@ export interface DedicatedScheduleSessionRequest {
   useWorktree?: boolean | 'auto';
   workingDir?: string;
   baseRef?: string;
+  expectedRepo?: string;
   modelGroup?: string;
   modelRoute?: {
     agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -240,7 +241,7 @@ export interface DedicatedScheduleSessionRequest {
 export interface ProvisionedDedicatedScheduleSession {
   sessionId: string;
   title: string | null;
-  worktreeStatus?: 'ready' | 'skipped-non-git';
+  worktreeStatus?: 'ready' | 'skipped-non-git' | 'skipped-repo-mismatch';
   worktreePath?: string | null;
   commit?: () => Promise<void> | void;
   rollback: () => Promise<void>;

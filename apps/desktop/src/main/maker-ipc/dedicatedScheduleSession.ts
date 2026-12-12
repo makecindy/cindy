@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type {
@@ -36,6 +37,7 @@ export interface DedicatedScheduleSessionPorts {
   openSession?: typeof openSession;
   resolveSessionProject?: typeof resolveSessionProject;
   validateWorkingDir?: typeof validateHandoffWorkingDir;
+  resolveGitHubRepos?: (dir: string) => Promise<ReadonlySet<string>>;
   worktree: Omit<HandoffWorktreeDeps, 'createId'>;
   discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
@@ -43,6 +45,92 @@ export interface DedicatedScheduleSessionPorts {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
+}
+
+const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+const MAX_GIT_ASCENT = 32;
+const MAX_CANDIDATE_REPO_CHECKS = 40;
+
+function extractGitHubSlugFromRemoteUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  const match = /(?:github\.com[:/])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(trimmed);
+  return match ? match[1].toLowerCase() : null;
+}
+
+async function resolveGitConfigPath(startDir: string): Promise<string | null> {
+  let dir: string;
+  try {
+    dir = await fs.promises.realpath(startDir);
+  } catch {
+    return null;
+  }
+  for (let depth = 0; depth < MAX_GIT_ASCENT; depth += 1) {
+    const dotGit = path.join(dir, '.git');
+    let st: fs.Stats;
+    try {
+      st = await fs.promises.lstat(dotGit);
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+      continue;
+    }
+    if (st.isDirectory()) {
+      return path.join(dotGit, 'config');
+    }
+    if (!st.isFile() || st.size <= 0 || st.size > 4096) return null;
+    try {
+      const raw = await fs.promises.readFile(dotGit, 'utf8');
+      const match = /^gitdir:\s*([^\r\n\0]+?)\s*$/m.exec(raw);
+      if (!match) return null;
+      const gitDir = await fs.promises.realpath(path.resolve(dir, match[1].trim()));
+      const commonPath = path.join(gitDir, 'commondir');
+      try {
+        const commonSt = await fs.promises.lstat(commonPath);
+        if (commonSt.isFile() && commonSt.size > 0 && commonSt.size <= 4096) {
+          const rawCommon = (await fs.promises.readFile(commonPath, 'utf8')).trim();
+          if (rawCommon && !/[\r\n\0]/.test(rawCommon)) {
+            const commonDir = await fs.promises.realpath(path.resolve(gitDir, rawCommon));
+            return path.join(commonDir, 'config');
+          }
+        }
+      } catch {
+      }
+      return path.join(gitDir, 'config');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function readDirGitHubRepos(dir: string): Promise<ReadonlySet<string>> {
+  const slugs = new Set<string>();
+  const configPath = await resolveGitConfigPath(dir);
+  if (!configPath) return slugs;
+  try {
+    const st = await fs.promises.stat(configPath);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_CONFIG_BYTES) return slugs;
+    const text = await fs.promises.readFile(configPath, 'utf8');
+    let inRemote = false;
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+      if (trimmed.startsWith('[')) {
+        inRemote = /^\[remote\s+"[^"]+"\]/i.test(trimmed);
+        continue;
+      }
+      if (!inRemote) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
+      if (key !== 'url') continue;
+      const slug = extractGitHubSlugFromRemoteUrl(trimmed.slice(eqIdx + 1));
+      if (slug) slugs.add(slug);
+    }
+  } catch {
+  }
+  return slugs;
 }
 
 function isSamePathOrUnder(a: string, b: string): boolean {
@@ -62,6 +150,7 @@ export function createDedicatedScheduleSessionProvisioner(
   const open = ports.openSession ?? openSession;
   const resolveProject = ports.resolveSessionProject ?? resolveSessionProject;
   const validateDir = ports.validateWorkingDir ?? validateHandoffWorkingDir;
+  const resolveGitHubRepos = ports.resolveGitHubRepos ?? readDirGitHubRepos;
   const deleteRow = ports.deleteUnsentSessionRow ?? deleteUnsentSessionRow;
   const cleanupDialogueDir = ports.removeEmptyDialogueDir ?? removeEmptyDialogueDir;
   const nextId = ports.createId ?? (() => randomUUID());
@@ -152,7 +241,7 @@ export function createDedicatedScheduleSessionProvisioner(
       explicitWorkingDir = checkedDir.dir;
     }
 
-    const project = await resolveProject({
+    let project = await resolveProject({
       callerSessionId: sourceRow.id,
       ...(explicitWorkingDir !== undefined ? { workingDir: explicitWorkingDir } : {}),
     });
@@ -161,7 +250,7 @@ export function createDedicatedScheduleSessionProvisioner(
       throw new Error(`[INVALID_PARAMS] ${project.message}`);
     }
 
-    const workspaceKind: 'project' | 'dialogue' =
+    let workspaceKind: 'project' | 'dialogue' =
       project.projectDir === null ? 'dialogue' : 'project';
 
     let resolvedWorkingDir: string | undefined;
@@ -171,8 +260,84 @@ export function createDedicatedScheduleSessionProvisioner(
       resolvedWorkingDir = sourceRow.workingDir || project.projectDir || undefined;
     }
 
-    const effectiveDispatcherId =
+    let effectiveDispatcherId =
       explicitWorkingDir !== undefined ? undefined : sourceRow.id;
+    let skippedRepoMismatch = false;
+
+    const wantRepo = request.expectedRepo?.trim().toLowerCase();
+    if (explicitWorkingDir === undefined && wantRepo && resolvedWorkingDir) {
+      const sourceRepos = await resolveGitHubRepos(resolvedWorkingDir);
+      await checkCurrent();
+      if (sourceRepos.size > 0 && !sourceRepos.has(wantRepo)) {
+        const candidates: string[] = [];
+        const seenCandidates = new Set<string>();
+        const addCandidate = (raw: string | null | undefined) => {
+          const trimmed = typeof raw === 'string' ? raw.trim() : '';
+          if (!trimmed || !path.isAbsolute(trimmed)) return;
+          const key = process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+          if (seenCandidates.has(key)) return;
+          seenCandidates.add(key);
+          candidates.push(trimmed);
+        };
+        for (const wt of ports.worktree.listAll()) addCandidate(wt.baseRepo);
+        try {
+          const rows = await db
+            .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
+            .from(sessions)
+            .limit(100);
+          await checkCurrent();
+          for (const row of rows) {
+            addCandidate(row.projectDir);
+            addCandidate(row.workingDir);
+          }
+        } catch {
+        }
+        let matchedDir: string | undefined;
+        let checked = 0;
+        for (const candidate of candidates) {
+          if (checked >= MAX_CANDIDATE_REPO_CHECKS) break;
+          if (isSamePathOrUnder(candidate, resolvedWorkingDir) || isSamePathOrUnder(resolvedWorkingDir, candidate)) {
+            continue;
+          }
+          checked += 1;
+          const repos = await resolveGitHubRepos(candidate);
+          await checkCurrent();
+          if (repos.has(wantRepo)) {
+            const validated = await validateDir(candidate);
+            await checkCurrent();
+            if (validated.ok) {
+              matchedDir = validated.dir;
+              break;
+            }
+          }
+        }
+        if (matchedDir) {
+          const matchedProject = await resolveProject({
+            callerSessionId: sourceRow.id,
+            workingDir: matchedDir,
+          });
+          await checkCurrent();
+          if (matchedProject.ok) {
+            project = matchedProject;
+            workspaceKind = matchedProject.projectDir === null ? 'dialogue' : 'project';
+            resolvedWorkingDir = matchedDir;
+            effectiveDispatcherId = undefined;
+          } else {
+            resolvedWorkingDir = undefined;
+            effectiveDispatcherId = undefined;
+            workspaceKind = 'dialogue';
+            project = { ok: true, projectDir: null };
+            skippedRepoMismatch = true;
+          }
+        } else {
+          resolvedWorkingDir = undefined;
+          effectiveDispatcherId = undefined;
+          workspaceKind = 'dialogue';
+          project = { ok: true, projectDir: null };
+          skippedRepoMismatch = true;
+        }
+      }
+    }
 
     if (useWorktreeMode === false && !explicitWorkingDir && resolvedWorkingDir) {
       const own = ports.worktree.getForSession(sourceRow.id);
@@ -320,7 +485,7 @@ export function createDedicatedScheduleSessionProvisioner(
     } else if (useWorktreeMode === true || baseRef) {
       throw new Error('[INVALID_PARAMS] dedicatedSession.useWorktree requires a project or workingDir');
     } else if (useWorktreeMode === 'auto') {
-      worktreeStatus = 'skipped-non-git';
+      worktreeStatus = skippedRepoMismatch ? 'skipped-repo-mismatch' : 'skipped-non-git';
     }
 
     let allocatedDialogueDir: string | undefined;

@@ -7,10 +7,23 @@ import type {
 } from '@cindy/maker-core';
 import { createSharedPermission, type SharedPermission } from './sharedPermission';
 import {
+  hasUnattendedPermissionBlock,
   isUnattendedTurn,
   noteUnattendedAsyncQuestionOpened,
+  noteUnattendedPermissionBlocked,
   noteUnattendedPlanReviewDeclined,
 } from '../mcp-integrations/unattendedTurn.js';
+
+function isUnattendedPermissionBlockReason(reason: unknown): boolean {
+  if (typeof reason !== 'string' || reason.length === 0) return false;
+  return (
+    reason === 'timeout'
+    || reason.endsWith('_timeout')
+    || reason === 'no_interaction_route'
+    || reason === 'headless_interaction_unavailable'
+    || reason === 'unattended_permission_blocked'
+  );
+}
 
 export type TurnOrigin = TurnPermissionOrigin;
 
@@ -215,6 +228,10 @@ class SessionInteractionRouter {
         noteUnattendedPlanReviewDeclined(this.session.id);
         return { kind: 'plan_review', behavior: 'deny', dismissed: true, reason: 'unattended_scheduled_run' };
       }
+      if (request.kind === 'permission' && hasUnattendedPermissionBlock(this.session.id)) {
+        noteUnattendedPermissionBlocked(this.session.id, request.toolName);
+        return { kind: 'permission', behavior: 'deny', reason: 'unattended_permission_blocked' };
+      }
     }
 
     const channelRoute = this.activeRoute;
@@ -235,7 +252,12 @@ class SessionInteractionRouter {
       active?.route.interactionSurface === 'desktop'
         ? this.desktopHandler
         : active?.handle ?? this.desktopHandler;
-    if (!handler) return safeDecision(request, 'no_interaction_route');
+    if (!handler) {
+      if (unattended && request.kind === 'permission') {
+        noteUnattendedPermissionBlocked(this.session.id, request.toolName);
+      }
+      return safeDecision(request, 'no_interaction_route');
+    }
     if (
       unattended &&
       request.kind === 'ask_user_question' &&
@@ -341,6 +363,15 @@ class SessionInteractionRouter {
         } catch { }
       }
       const decision = await result;
+      if (
+        unattended
+        && request.kind === 'permission'
+        && decision.kind === 'permission'
+        && decision.behavior === 'deny'
+        && isUnattendedPermissionBlockReason(decision.reason)
+      ) {
+        noteUnattendedPermissionBlocked(this.session.id, request.toolName);
+      }
       this.notifyState(
         active?.route,
         !cancelledByRouter && this.activeRoute?.token === active?.token
