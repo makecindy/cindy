@@ -29,21 +29,12 @@ import {
 } from '@/features/provider-share/providerShareStore';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { RUN_LOCATION_LOCAL } from '@/lib/providerRunLocation';
-import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { CodexLoginOutcome } from '@/hooks/useCodexAuth';
 import type { ByokStatus, ModelAccessStatus } from '../../../shared/modelAccess';
 import {
   MODEL_GROUPS_DEFAULTS,
-  MODEL_GROUPS_IPC,
-  modelGroupResolveResultFromRemote,
   type ModelGroupResolveRequest,
-  type ModelGroupResolveResult,
 } from '../../../shared/modelGroups';
-import {
-  SUBSCRIPTION_ACCOUNTS_CHANGED,
-  SUBSCRIPTION_ACCOUNTS_CHANNEL,
-  type SubscriptionPoolView,
-} from '../../../shared/subscriptionAccounts';
 import type { ManagementItem, ManagementResult } from '../../../shared/settingsManagement';
 import type { CustomProviderUpdateResult } from '../../../shared/customProviderUpdate';
 import {
@@ -58,6 +49,7 @@ import { CloudLoginPrompt, type useCloudProviderSetup } from './cloudProviderSet
 import { CloudXdQuota } from './CloudXdQuota';
 import type { useCloudAuthorization } from './useCloudAuthorization';
 import type { RemoteModelGroupsStore } from './remoteModelGroupsStore';
+import { onSubscriptionAccountsChangedOnDevice, readSubscriptionPoolOnDevice, resolveOnDevice } from './remoteDeviceCalls';
 
 type Catalog = ReturnType<typeof useCloudProviderCatalog>;
 type Auth = ReturnType<typeof useCloudAuthorization>;
@@ -268,29 +260,14 @@ export function useRemoteProvidersDeviceId(): string {
   return useRemote().deviceId;
 }
 
-export async function resolveOnDevice(deviceId: string, request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult> {
-  const result = await window.electronAPI.deviceLink.invoke(deviceId, MODEL_GROUPS_IPC.RESOLVE, [request]);
-  return modelGroupResolveResultFromRemote(result as ModelGroupResolveResult);
-}
-
 function deviceSubscriptionAccounts(deviceId: string): ProvidersPageApi['subscriptionAccounts'] {
   return refusing<ProvidersPageApi['subscriptionAccounts']>({
     command: async (request: { action: string; providerId?: string }) => {
       if (request.action !== 'read' || !request.providerId) return unsupported();
-      const view = (await window.electronAPI.deviceLink.invoke(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [
-        { action: 'read', providerId: request.providerId },
-      ])) as SubscriptionPoolView | null;
-      if (!view || view.providerId !== request.providerId || !Array.isArray(view.accounts))
-        throw new Error('[UNAVAILABLE] accounts were not read');
-      return view;
+      return readSubscriptionPoolOnDevice(deviceId, request.providerId);
     },
     onChanged: (listener: (event: { providerId: string }) => void) =>
-      window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
-        const payload = push.payload as { providerId?: unknown } | null | undefined;
-        if (push.deviceId !== deviceId || push.channel !== SUBSCRIPTION_ACCOUNTS_CHANGED) return;
-        if (typeof payload?.providerId !== 'string' || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
-        listener({ providerId: payload.providerId });
-      }) ?? noop,
+      onSubscriptionAccountsChangedOnDevice(deviceId, listener) ?? noop,
   });
 }
 const NOTHING_RESHARED: Result<'useProviderSharePendingReshares'> = [];

@@ -7,8 +7,8 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import { createRemoteModelGroupsStore, deviceModelGroupsInvoke, type RemoteModelGroupsStore } from './remoteModelGroupsStore';
+import { resolveOnDevice } from './remoteDeviceCalls';
 import {
-  resolveOnDevice,
   useRemoteModelGroups,
   useRemoteProviderRows,
   useRemoteProvidersDeviceId,

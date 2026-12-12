@@ -26,7 +26,9 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
-import { createModelGroupRuntime } from '../runtimeCore.js';
+import { createModelGroupRuntime, type ModelGroupRuntime } from '../runtimeCore.js';
+import { createModelGroupHandlers } from '../handlersCore.js';
+import type { ModelGroupRouteNotePorts } from '../routeNote.js';
 import {
   commitModelGroupsConfig,
   hasModelGroup,
@@ -201,6 +203,23 @@ describe('model groups store', () => {
       assertCurrent: () => { throw new Error('[OWNER_CHANGED] the instance account changed'); },
     })).rejects.toThrow('[OWNER_CHANGED]');
     expect(fs.readFileSync(paths.file, 'utf8')).toBe(onDisk);
+  });
+
+  it('reports a damaged smart routing file to remote settings as unreadable and leaves the file on disk', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    fs.writeFileSync(paths.file, '{"routes": [');
+    const refreshAutoModelGroupRoutes = vi.fn(async () => undefined);
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({ refreshAutoModelGroupRoutes, autoModelPriorities: async () => undefined }) as unknown as ModelGroupRuntime,
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readSessionTarget: async () => null,
+      readTaskAccount: () => undefined,
+      routeNotePorts: {} as ModelGroupRouteNotePorts,
+    });
+    await expect(handlers.readForSettings()).resolves.toBeNull();
+    expect(fs.readFileSync(paths.file, 'utf8')).toBe('{"routes": [');
+    expect(refreshAutoModelGroupRoutes).not.toHaveBeenCalled();
   });
 
   it('applies explicit settings member edits, creates and removals by id while keeping unedited routes', () => {

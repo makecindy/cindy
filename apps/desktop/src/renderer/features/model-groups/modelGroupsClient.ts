@@ -426,7 +426,8 @@ export function modelGroupLocationNameFrom(
 
 export function useModelGroupLocationName(): ModelGroupLocationName {
   const { devices } = useSelectableDevices();
-  const { nameFor } = useProviderShareAgentDevices();
+  const shares = useRouteReceivedShares();
+  const { nameFor } = useProviderShareAgentDevices(undefined, null, shares);
   return useMemo(() => modelGroupLocationNameFrom(devices, nameFor), [devices, nameFor]);
 }
 

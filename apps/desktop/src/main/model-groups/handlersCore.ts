@@ -147,14 +147,14 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     },
 
     async readForSettings() {
+      if (inspectModelGroupsRevision() === null) return null;
       const runtime = ports.runtime();
       await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
       const autoModelPriorities = await runtime.autoModelPriorities();
       const revision = inspectModelGroupsRevision();
+      if (revision === null) return null;
       const config = readModelGroupsConfig();
-      return revision === null
-        ? null
-        : { revision, config: autoModelPriorities ? { ...config, autoModelPriorities } : config };
+      return { revision, config: autoModelPriorities ? { ...config, autoModelPriorities } : config };
     },
 
     async saveForSettings(raw: unknown, options: { expectedRevision: string; assertCurrent(): void }) {
