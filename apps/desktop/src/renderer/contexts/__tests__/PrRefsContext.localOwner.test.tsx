@@ -22,7 +22,12 @@ vi.mock('@/lib/logger', () => ({
 
 import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import {
+  __resetSecondaryWindowStateForTests,
+  applySecondaryWindowAssignment,
+} from '@/lib/secondaryWindow';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@/lib/prStatus';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
 import { createRemoteReadBridge } from '../../../preload/remoteReadBridge';
@@ -1183,6 +1188,380 @@ it('deduplicates fresh remote PR status reads across sibling sessions on the sam
     unmount();
     focus.mockRestore();
     clock.restore();
+    vi.useRealTimers();
+  }
+});
+
+it('pauses periodic remote PR polling while host window is hidden and resumes when shown', async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  let emitHidden: ((value: boolean) => void) | undefined;
+  const invoke = vi.fn(async () => []);
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    onWindowHiddenChange: (cb: (value: boolean) => void) => {
+      emitHidden = cb;
+      return () => {
+        emitHidden = undefined;
+      };
+    },
+    deviceLink: { invoke },
+  } as unknown as typeof window.electronAPI;
+
+  function Probe() {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => registerPrConsumer('hidden-remote-session', 'hidden-host'), [registerPrConsumer]);
+    return null;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Probe />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      emitHidden?.(true);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      emitHidden?.(false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('aborts queued sibling remote PR reads in the device lane once the device becomes unresponsive or disconnected', async () => {
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  const pending: Array<{ sessionId: string; reject: (error: Error) => void }> = [];
+  const invoke = vi.fn((_device: string, channel: string, args: unknown[]) => {
+    if (channel !== 'git-context:pr-refs:list') return Promise.resolve([]);
+    return new Promise((_resolve, reject) => {
+      pending.push({ sessionId: String(args[0]), reject });
+    });
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: { invoke },
+  } as unknown as typeof window.electronAPI;
+
+  function Row({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => registerPrConsumer(sessionId, 'lane-device'), [registerPrConsumer, sessionId]);
+    return null;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Row sessionId="lane-a" />
+      <Row sessionId="lane-b" />
+      <Row sessionId="lane-c" />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {});
+    expect(pending.map((item) => item.sessionId)).toEqual(['lane-a']);
+
+    unresponsiveDevicesStore.apply('lane-device', true);
+    remoteProjectsStore.setDeviceSessions('lane-device', 'Lane Device', []);
+    remoteProjectsStore.markDeviceDisconnected('lane-device');
+    await act(async () => {
+      pending[0].reject(new Error('[DEVICE_LINK_TIMEOUT] SYNC_FAILED'));
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    unresponsiveDevicesStore.clearAll();
+    remoteProjectsStore.removeDevice('lane-device');
+  }
+});
+
+it('backs off periodic remote PR refs polling per device on transient failures and resets on reconnect', async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  let emitReopened: ((payload: { deviceId: string }) => void) | undefined;
+  let shouldFail = true;
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel !== 'git-context:pr-refs:list') return [];
+    if (shouldFail) throw new Error('[DEVICE_LINK_TIMEOUT] SYNC_FAILED');
+    return [];
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke,
+      onPeerLinkReopened: (cb: (payload: { deviceId: string }) => void) => {
+        emitReopened = cb;
+        return () => {
+          emitReopened = undefined;
+        };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function Rows() {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => {
+      const off1 = registerPrConsumer('bo-1', 'bo-device');
+      const off2 = registerPrConsumer('bo-2', 'bo-device');
+      return () => {
+        off1();
+        off2();
+      };
+    }, [registerPrConsumer]);
+    return null;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Rows />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    invoke.mockClear();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(invoke).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 3);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 3);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    shouldFail = false;
+    await act(async () => {
+      emitReopened?.({ deviceId: 'bo-device' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('skips PR refs initialization and periodic polling in a prewarmed spare secondary window until assigned', async () => {
+  vi.useFakeTimers();
+  const originalUrl = window.location.href;
+  window.history.replaceState(null, '', '?secondaryWindow=1&spare=1');
+  __resetSecondaryWindowStateForTests();
+  mocks.listAllPrRefs.mockClear();
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: mocks.listAllPrRefs,
+      onPrRefsChanged: mocks.onPrRefsChanged,
+      listPrRefs: vi.fn().mockResolvedValue([]),
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <RefCount />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    });
+    expect(mocks.listAllPrRefs).not.toHaveBeenCalled();
+
+    await act(async () => {
+      applySecondaryWindowAssignment({
+        assignmentId: 1,
+        sessionId: 'session-local',
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.listAllPrRefs).toHaveBeenCalledOnce();
+  } finally {
+    unmount();
+    __resetSecondaryWindowStateForTests();
+    window.history.replaceState(null, '', originalUrl);
+    vi.useRealTimers();
+  }
+});
+
+it('does not bypass periodic backoff on routine online presence busy ticks in PrRefsProvider', async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  let emitPresence:
+    | ((snap: { deviceId: string; online: boolean; busy?: boolean; remoteControlEnabled?: boolean }) => void)
+    | undefined;
+  let shouldFail = true;
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel !== 'git-context:pr-refs:list') return [];
+    if (shouldFail) throw new Error('[DEVICE_LINK_TIMEOUT] SYNC_FAILED');
+    return [];
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke,
+      onPresenceChanged: (cb: NonNullable<typeof emitPresence>) => {
+        emitPresence = cb;
+        return () => {
+          emitPresence = undefined;
+        };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function Row() {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => registerPrConsumer('busy-session', 'busy-device'), [registerPrConsumer]);
+    return null;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Row />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockClear();
+
+    await act(async () => {
+      emitPresence?.({ deviceId: 'busy-device', online: true, busy: true });
+      emitPresence?.({ deviceId: 'busy-device', online: true, busy: false });
+      emitPresence?.({ deviceId: 'busy-device', online: true, busy: true });
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(invoke).toHaveBeenCalledTimes(0);
+
+    shouldFail = false;
+    await act(async () => {
+      emitPresence?.({ deviceId: 'busy-device', online: false });
+      emitPresence?.({ deviceId: 'busy-device', online: true, busy: false });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('isolates session-level NOT_FOUND failures and rotates device-level timeout probes so healthy siblings are never starved', async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  const makeRef = (sessionId: string, prNumber: number) => ({
+    id: `pr-${sessionId}-${prNumber}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber,
+    url: `https://github.com/makecindy/cindy/pull/${prNumber}`,
+    firstSeenAt: 1,
+    lastSeenAt: prNumber,
+  });
+  let failureMode: 'not-found' | 'timeout' = 'not-found';
+  let healthyPrNumber = 0;
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:pr-refs:list') {
+      const sid = String(args[0]);
+      if (sid === 'bad-session') {
+        throw new Error(
+          failureMode === 'not-found'
+            ? '[NOT_FOUND] session deleted on remote host'
+            : '[INVOKE_TIMEOUT] peer did not answer in time',
+        );
+      }
+      return healthyPrNumber > 0 ? [makeRef(sid, healthyPrNumber)] : [];
+    }
+    return [{ ...makeRef('good-session', healthyPrNumber), ok: true, status: 'open' }];
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: { invoke },
+  } as unknown as typeof window.electronAPI;
+
+  function Rows() {
+    const { registerPrConsumer } = usePrActions();
+    const goodRefs = usePrRefsForSession('good-session');
+    useEffect(() => {
+      const offBad = registerPrConsumer('bad-session', 'mixed-device');
+      const offGood = registerPrConsumer('good-session', 'mixed-device');
+      return () => {
+        offBad();
+        offGood();
+      };
+    }, [registerPrConsumer]);
+    return <span data-testid="good-pr">{goodRefs[0]?.prNumber ?? 0}</span>;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Rows />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId('good-pr').textContent).toBe('0');
+
+    healthyPrNumber = 77;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(screen.getByTestId('good-pr').textContent).toBe('77');
+
+    failureMode = 'timeout';
+    healthyPrNumber = 88;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 2);
+    });
+    expect(screen.getByTestId('good-pr').textContent).toBe('88');
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
     vi.useRealTimers();
   }
 });
