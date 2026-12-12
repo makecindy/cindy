@@ -801,4 +801,26 @@ it('populates running tool workLines for active-turn folded work before an idle-
     expect(doneWork.summary.hasRunningTools).toBeUndefined();
     expect(doneWork.summary.lines).toBeUndefined();
   }
+
+  const failingSource = [row(0, 'user'), bg1, answer];
+  const failingBase = reader(failingSource);
+  const failingApi = createHistoryViewReader({
+    list: failingBase.list,
+    outline: async (sid, opts) => (await failingBase.list(sid, opts)).map((message) =>
+      message.role === 'tool_use' ? { ...message, content: { ...(message.content as object), input: {} } } : message),
+    hydrate: async (_sid, ids) => {
+      if (ids.includes(bg1.id)) throw new Error('transient hydrate error');
+      return failingSource.filter((message) => ids.includes(message.id));
+    },
+    anchor: async (_sid, id) => failingSource.find((message) => message.id === id)!,
+    running: () => true,
+  });
+  const failedPage = await failingApi.page('s', undefined, true, { workLines: true });
+  const failedWork = failedPage.items[1];
+  expect(failedWork?.type).toBe('work');
+  if (failedWork?.type === 'work') {
+    expect(failedWork.summary.hasRunningTools).toBe(true);
+    expect(failedWork.summary.lines).toBeUndefined();
+    expect(failedWork.summary.preview?.key).toBe(`running-preview-${failedWork.summary.key}`);
+  }
 });

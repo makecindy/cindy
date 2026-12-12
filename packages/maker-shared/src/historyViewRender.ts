@@ -36,12 +36,14 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   };
 }): TItem[] {
   const { view, snapshot, structure } = options;
+  const hasAuthoritativeLines = (summary: HistoryWorkSummary): boolean =>
+    summary.isStreaming ? summary.lines !== undefined : (summary.lines?.length ?? 0) > 0;
   const readsPreview = (summary: HistoryWorkSummary, current: HistoryViewSnapshot<T>) => {
     const preview = summary.preview;
     if (!preview || current.expanded.has(summary.key)) return false;
     if (current.expanded.has(preview.key)) return true;
     const cached = current.details.get(preview.key);
-    return (summary.isStreaming || summary.hasRunningTools === true) && !summary.lines
+    return (summary.isStreaming || summary.hasRunningTools === true) && !hasAuthoritativeLines(summary)
       && cached?.complete === true && cached.revision === preview.revision;
   };
   const rows: T[] = [];
@@ -203,7 +205,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const expanded = summaries.some((summary) => snapshot.expanded.has(summary.key));
     const states = summaries.map((summary) => snapshot.details.get(
       readsPreview(summary, snapshot) ? summary.preview!.key : summary.key));
-    const lines = [...summaries].reverse().find((summary) => summary.lines)?.lines;
+    const lines = [...summaries].reverse().find((summary) => hasAuthoritativeLines(summary))?.lines;
     const hasRunningTools = summaries.some((summary) => summary.hasRunningTools === true);
     const livePreview = !lines
       && summaries.some((summary) => (summary.isStreaming || summary.hasRunningTools === true) && summary.preview);

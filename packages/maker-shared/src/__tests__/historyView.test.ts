@@ -1566,6 +1566,15 @@ describe('history projection properties from fix history', () => {
     expect(groupBefore.deferred?.hasRunningTools).toBe(true);
     expect(groupBefore.deferred?.livePreview).toBe(true);
 
+    work.summary.lines = [];
+    const withEmptyLines = renderUnloaded()[1];
+    expect(withEmptyLines?.kind).toBe('group');
+    if (withEmptyLines?.kind === 'group') {
+      expect(withEmptyLines.deferred?.lines).toBeUndefined();
+      expect(withEmptyLines.deferred?.livePreview).toBe(true);
+    }
+    delete work.summary.lines;
+
     const release = groupBefore.deferred?.setVisible?.(false, true);
     await vi.waitFor(() => expect(view.getSnapshot().details.get(work.summary.preview!.key)?.complete).toBe(true));
     expect(details).toHaveBeenCalledWith(expect.objectContaining({ firstMessageId: '3', lastMessageId: '3' }), undefined);

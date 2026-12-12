@@ -332,12 +332,13 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
               const hydrated = missing.length > 0
                 ? new Map((await deps.hydrate!(sessionId, missing.map((row) => row.id))).map((row) => [row.id, row]))
                 : null;
-              item.summary.lines = projectHistoryWorkLines(
+              const lines = projectHistoryWorkLines(
                 tail.map((row) => hydrated?.get(row.id) ?? row),
                 true,
               );
+              if (lines.length > 0) item.summary.lines = lines;
             } catch {
-              item.summary.lines = [];
+              delete item.summary.lines;
             }
           }
         }
