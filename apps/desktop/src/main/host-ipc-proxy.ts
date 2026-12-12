@@ -569,7 +569,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         args = args.slice(0, 4);
       }
-      const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
+      const sessionAction = entry.channel === 'maker:composer-draft:mutate' || entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
       if (sessionAction) {
         const origin = args.at(-1);
         if (deps.isOwnerBoundaryPending?.() || !isDataOwnerPushStamp(origin) || !origin.dataOwnerId || !before.owner.canEnterApp ||

@@ -246,3 +246,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - `maker:orca:remote-worker:open` 请求追加可选 append-only 布尔字段 `hidden?: boolean`（仅在发起端 Lead 处于后台隐藏状态 `hidden_at != null` 时传 `true`；非布尔值返回 `INVALID_PARAMS`）。
 - Desktop 与 Node Host 共用的 `createOrcaRemoteWorkerSessionOpener` 收到 `hidden: true` 时，为远端执行会话写入 `hidden_at`、更新 `sessionFlagRegistry` 并跳过 `broadcastSessionCreated`，避免隐藏任务的跨电脑 Worker 暴露到执行端侧栏、跨设备列表或移动端。
 - 旧执行端解析器忽略未知字段并照旧创建远端任务（不报错）；旧发起端省略 `hidden` 时新执行端行为不变。不新增通道、能力位、relay 帧或数据库迁移。
+
+## 手机端原子新建任务与快速入队回执
+
+- 新增同账号 Device Link 交互通道 `maker:session:create-and-enqueue`（`CREATE_SESSION_AND_ENQUEUE_CHANNEL`），沿用 `maker:create-session` 同等的 `workingDir` 路径守卫与 SSH 目录解析；Desktop 与 Node Host 共用零 Electron 核心 `sessionCreateAndEnqueueCore.ts`，按 `(id, firstMessage.clientId)` 幂等在电脑本地一次完成会话检查、模型组解析、供应商登录态校验、worktree 异步准备（`handoffProvisioningHolder` 后台建库与落盘不阻塞回包）、建库与首条消息持久化入队，并返回 `{ status: 'accepted' | 'archived' | 'deleted', sessionId, workDir, agentKind, session, projection }`。
+- 旧被控端对该通道返回 `CHANNEL_NOT_ALLOWED` / `UNKNOWN_CHANNEL` / `UNSUPPORTED_CAPABILITY` 时，手机端按 `(deviceId, connectionEpoch)` 记录不支持并立即回退至既有分步新建流程，无感知降级；旧控制端不调用该通道，行为不变。
+- 既有通道 `maker:input:enqueue` 在远控调用路径追加可选返回字段 `inputDeliveryVersion: 1` 与 `accepted: true`（仅增量扩展，旧控制端忽略未知字段）；对带 `durableDelivery: true` 的远控入队，电脑端在幂等落库后立即返回回执，将远端 OSS 附件二次物化、auto-title 资格预检与 Agent 唤醒后移至异步阶段。无 relay 帧变更或数据库迁移。

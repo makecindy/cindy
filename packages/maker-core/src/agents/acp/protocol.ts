@@ -19,6 +19,7 @@ export type AcpElicitationResult =
   | { action: 'cancel' };
 
 export const ACP_STEERING_METHOD = '_session/steering';
+export const ACP_SET_MCP_SERVERS_METHOD = '_session/set_mcp_servers';
 
 export const ACP_PERMISSION_GATE_SCOPE = 'all-tool-calls';
 
@@ -132,6 +133,7 @@ export interface AcpInitializeResult {
   agentInfo?: { name: string; title?: string; version: string };
   steering: boolean;
   permissionGate: boolean;
+  mcpHotReload: boolean;
 }
 
 export interface AcpReferencePrice {
@@ -293,6 +295,8 @@ export function normalizeInitializeResult(raw: unknown): AcpInitializeResult {
       : {}),
     steering: asRecord(asRecord(result._meta).steering).supported === true,
     permissionGate: asRecord(asRecord(result._meta).permissionGate).supported === true,
+    mcpHotReload: asRecord(asRecord(result._meta).mcpHotReload).supported === true
+      || asRecord(asRecord(asRecord(result._meta).cindy).mcpHotReload).supported === true,
   };
 }
 

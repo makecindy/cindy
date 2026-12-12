@@ -46,11 +46,11 @@ export function invalidateProviderShareGuestPrefsCache(): void {
   cache = null;
 }
 
-function currentFile(): string | null {
+function currentFile(quiet = false): string | null {
   try {
     return resolvePath ? resolvePath() : null;
   } catch (error) {
-    log.warn('guest prefs path unavailable', { error: error instanceof Error ? error.message : String(error) });
+    if (!quiet) log.warn('guest prefs path unavailable', { error: error instanceof Error ? error.message : String(error) });
     return null;
   }
 }
@@ -68,13 +68,13 @@ function parse(raw: string): Map<string, GuestPrefRecord> {
   return shares;
 }
 
-function readFile(file: string | null): Map<string, GuestPrefRecord> {
+function readFile(file: string | null, quiet = false): Map<string, GuestPrefRecord> {
   let shares = new Map<string, GuestPrefRecord>();
   if (file) {
     try {
       shares = parse(fs.readFileSync(file, 'utf8'));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      if (!quiet && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
         log.warn('guest prefs unreadable; treating as none', { error: error instanceof Error ? error.message : String(error) });
       }
     }
@@ -82,10 +82,10 @@ function readFile(file: string | null): Map<string, GuestPrefRecord> {
   return shares;
 }
 
-function load(file = currentFile()): Map<string, GuestPrefRecord> {
+function load(file = currentFile(), quiet = false): Map<string, GuestPrefRecord> {
   if (cache && cache.file === file) return cache.shares;
-  const shares = readFile(file);
-  if (currentFile() === file) cache = { file, shares };
+  const shares = readFile(file, quiet);
+  if (currentFile(quiet) === file) cache = { file, shares };
   return shares;
 }
 
@@ -132,10 +132,14 @@ async function writeFile(file: string, snapshot: StoredPrefs, assertCurrent: () 
   }
 }
 
-export function isProviderShareCredentialConsentSkipped(shareId: string): boolean {
-  const file = currentFile();
-  if (revokedShares.get(file)?.has(shareId)) return false;
-  return load(file).get(shareId)?.skipCredentialConsent === true;
+export function isProviderShareCredentialConsentSkipped(shareId: string, mode?: 'quiet' | 'diagnostic'): boolean {
+  const quiet = mode !== undefined;
+  const file = currentFile(quiet);
+  if (revokedShares.get(file)?.has(shareId) || (quiet && !file)) return false;
+  const shares = mode === 'diagnostic'
+    ? (cache?.file === file ? cache.shares : readFile(file, true))
+    : load(file, quiet);
+  return shares.get(shareId)?.skipCredentialConsent === true;
 }
 
 export async function setProviderShareCredentialConsent(shareId: string, region: Region, skip: boolean): Promise<void> {

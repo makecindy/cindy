@@ -129,8 +129,8 @@ async function writeJournal(file: string, journal: LegacyLibraryReattachJournal)
 async function assertCustomLibraryRelocatable(root: string | null): Promise<void> {
   if (root === null) throw new Error('old custom library root is unavailable');
   for (const dir of [path.dirname(root), root]) {
-    const stat = await fs.promises.lstat(dir);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0) {
+    const stat = await fs.promises.lstat(dir, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n) {
       throw new Error('old custom library cannot be moved on this volume');
     }
   }
@@ -171,6 +171,7 @@ async function trashIfSame(
   dir: string,
   identity: DirectoryIdentity | LegacyDirectoryIdentity | null,
   target: string,
+  assertCurrent: () => void,
 ): Promise<void> {
   if (identity === null) return;
   if (await directoryIdentity(target) !== null) return;
@@ -181,15 +182,18 @@ async function trashIfSame(
     throw new Error('library reattach directory identity has lost precision');
   }
   if (!isDeepStrictEqual(current, { dev: String(identity.dev), ino: String(identity.ino) })) return;
+  assertCurrent();
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  assertCurrent();
   await fs.promises.rename(dir, target);
 }
 
-async function moveIfFree(fromDir: string, toDir: string): Promise<void> {
+async function moveIfFree(fromDir: string, toDir: string, assertCurrent: () => void): Promise<void> {
   if (await directoryIdentity(fromDir) === null) return;
   if (await directoryIdentity(toDir) !== null) {
     throw new Error(`library reattach destination already exists: ${toDir}`);
   }
+  assertCurrent();
   await fs.promises.rename(fromDir, toDir);
 }
 
@@ -198,23 +202,25 @@ export async function finishLegacyLibraryReattach(
   deps: LegacyLibraryReattachDeps,
 ): Promise<void> {
   const { fromId, toId } = journal;
+  const assertCurrent = () => deps.assertCurrent();
   const journalFile = deps.journalFile();
   const trash = path.join(deps.trashRoot(), journal.trashName);
   const identities = journal.version === 1 ? journal.precise ?? journal : journal;
   deps.assertCurrent();
-  await trashIfSame(deps.defaultRoot(toId), identities.newLibrary, trash);
+  await trashIfSame(deps.defaultRoot(toId), identities.newLibrary, trash, assertCurrent);
   deps.assertCurrent();
-  await trashIfSame(deps.stagingRoot(toId), identities.newStaging, `${trash}-staging`);
+  await trashIfSame(deps.stagingRoot(toId), identities.newStaging, `${trash}-staging`, assertCurrent);
   deps.assertCurrent();
   if (journal.oldLocation === 'custom') {
     await deps.relocateCustomBinding(fromId, toId);
   } else {
-    await moveIfFree(deps.defaultRoot(fromId), deps.defaultRoot(toId));
+    await moveIfFree(deps.defaultRoot(fromId), deps.defaultRoot(toId), assertCurrent);
   }
   deps.assertCurrent();
-  await moveIfFree(deps.stagingRoot(fromId), deps.stagingRoot(toId));
+  await moveIfFree(deps.stagingRoot(fromId), deps.stagingRoot(toId), assertCurrent);
   deps.assertCurrent();
   const root = journal.oldLocation === 'custom' ? await deps.customRoot(toId) : deps.defaultRoot(toId);
+  deps.assertCurrent();
   if (root === null) throw new Error('reattached custom library root is unavailable');
   await deps.relocateMeta(root, fromId, toId);
   deps.assertCurrent();
@@ -244,7 +250,7 @@ export async function relocateOrAdoptLibraryMeta(
 ): Promise<void> {
   const hostDir = path.join(root, '.cindy-library');
   const metaFile = path.join(hostDir, 'meta.json');
-  const hasMeta = await fs.promises.lstat(metaFile).then(() => true, (error: NodeJS.ErrnoException) => {
+  const hasMeta = await fs.promises.lstat(metaFile, { bigint: true }).then(() => true, (error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return false;
     throw error;
   });
