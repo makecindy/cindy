@@ -78,9 +78,11 @@ function invalidateDeviceRoutes(deviceId: string | null): void {
     routeByKey.clear();
     staleKeys.clear();
     inFlightByKey.clear();
+    unsupportedUntilByDevice.clear();
     return;
   }
   deviceResetEpoch.set(deviceId, (deviceResetEpoch.get(deviceId) ?? 0) + 1);
+  unsupportedUntilByDevice.delete(deviceId);
   const prefix = keyPrefixForDevice(cacheOwner, deviceId);
   for (const key of new Set([...routeByKey.keys(), ...inFlightByKey.keys(), ...activeTargetByKey.keys()])) {
     if (key.startsWith(prefix)) {
@@ -124,11 +126,13 @@ function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGenerat
     })
     .catch((err: unknown) => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
+      ensureCacheOwnerCurrent();
+      if ((deviceResetEpoch.get(deviceId) ?? 0) !== requestDeviceEpoch) return;
+      if ((revisionByKey.get(key) ?? 0) !== requestRevision) return;
       const unsupported =
         extractIpcError(err)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
         || (err instanceof Error && /\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]/.test(err.message));
       if (unsupported) {
-        ensureCacheOwnerCurrent();
         unsupportedUntilByDevice.set(deviceId, Date.now() + UNSUPPORTED_RETRY_AFTER_MS);
       }
     })
@@ -172,8 +176,13 @@ function retainLinkListeners(api: DeviceLinkApi): () => void {
       refetchActiveRoutesForDevice(event.deviceId);
     });
     const offStatus = api.onStatusChanged?.(({ status }) => {
-      invalidateDeviceRoutes(null);
-      if (status === 'online') refetchActiveRoutesForDevice(null);
+      if (status === 'online') {
+        invalidateDeviceRoutes(null);
+        refetchActiveRoutesForDevice(null);
+      } else {
+        ensureCacheOwnerCurrent();
+        for (const cachedKey of routeByKey.keys()) staleKeys.add(cachedKey);
+      }
     });
     state = {
       refs: 0,

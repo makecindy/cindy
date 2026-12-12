@@ -637,8 +637,11 @@ export function useCachedLocalWorkerHostCapabilities(enabled: boolean): AgentCap
   return useSyncExternalStore(subscribeLocalCapabilities, getSnapshot, getSnapshot);
 }
 
-export async function prefetchDeviceCapabilities(deviceId: string): Promise<void> {
-  await Promise.allSettled(ALL_AGENT_KINDS.map((agent) => fetchCapabilities(agent, deviceId)));
+export async function prefetchDeviceCapabilities(
+  deviceId: string,
+  agents: readonly AgentKind[] = ALL_AGENT_KINDS,
+): Promise<void> {
+  await Promise.allSettled(agents.map((agent) => fetchCapabilities(agent, deviceId)));
 }
 
 export function evictControlledDeviceCapabilities(taskDeviceId: string, recovered?: ReadonlySet<string>): void {

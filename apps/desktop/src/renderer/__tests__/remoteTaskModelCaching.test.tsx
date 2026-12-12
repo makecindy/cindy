@@ -108,6 +108,8 @@ import {
   resetRemoteClaudeSessionRouteCacheForTest,
   useRemoteClaudeSessionRoute,
 } from '@/hooks/useRemoteClaudeSessionRoute';
+import { useRemoteHostProjectOrders } from '@/features/cc-agent/hooks/useRemoteHostProjectOrders';
+import { SIDEBAR_GET_PROJECT_ORDER_CHANNEL } from '@cindy/maker-shared/project-order-sync';
 import {
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   type ProviderShareReceived,
@@ -917,6 +919,7 @@ describe('remote task model caching and loading avoidance', () => {
       }
       return Promise.resolve('gateway');
     });
+    let onStatusChanged: ((event: { status: string }) => void) | null = null;
     installElectronApi({
       invoke,
       onPeerLinkReset: (cb: (event: { deviceId: string }) => void) => {
@@ -926,6 +929,12 @@ describe('remote task model caching and loading avoidance', () => {
         };
       },
       onPeerLinkReopened: () => () => {},
+      onStatusChanged: (cb: (event: { status: string }) => void) => {
+        onStatusChanged = cb;
+        return () => {
+          onStatusChanged = null;
+        };
+      },
     });
 
     const first = renderHook(() => useRemoteClaudeSessionRoute('dev-studio', 'sess-a'));
@@ -954,6 +963,48 @@ describe('remote task model caching and loading avoidance', () => {
     await waitFor(() => expect(first.result.current).toBe('subscription'));
     expect(second.result.current).toBe('subscription');
 
+    let rejectPreReset!: (err: Error) => void;
+    let resolvePostReset!: (value: string) => void;
+    invoke
+      .mockImplementationOnce(() => new Promise<string>((_res, rej) => { rejectPreReset = rej; }))
+      .mockImplementationOnce(() => new Promise<string>((res) => { resolvePostReset = res; }));
+    act(() => {
+      onPeerReset?.({ deviceId: 'dev-studio' });
+    });
+    act(() => {
+      onPeerReset?.({ deviceId: 'dev-studio' });
+    });
+    await act(async () => {
+      rejectPreReset(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] old'));
+      resolvePostReset('gateway');
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(first.result.current).toBe('gateway'));
+    invoke.mockResolvedValueOnce('subscription');
+    act(() => {
+      onPeerReset?.({ deviceId: 'dev-studio' });
+    });
+    await waitFor(() => expect(first.result.current).toBe('subscription'));
+
+    let resolveDuringOffline!: (value: string) => void;
+    invoke.mockImplementationOnce(() => new Promise<string>((res) => { resolveDuringOffline = res; }));
+    act(() => {
+      onPeerReset?.({ deviceId: 'dev-studio' });
+    });
+    act(() => {
+      onStatusChanged?.({ status: 'offline' });
+    });
+    await act(async () => {
+      resolveDuringOffline('gateway');
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(first.result.current).toBe('gateway'));
+    invoke.mockResolvedValueOnce('subscription');
+    act(() => {
+      onStatusChanged?.({ status: 'online' });
+    });
+    await waitFor(() => expect(first.result.current).toBe('subscription'));
+
     const frames: Array<{ sessionId: string | undefined; route: string | null }> = [];
     function RouteProbe({ sessionId }: { sessionId: string | undefined }) {
       const route = useRemoteClaudeSessionRoute('dev-studio', sessionId);
@@ -965,9 +1016,8 @@ describe('remote task model caching and loading avoidance', () => {
     frames.length = 0;
     view.rerender(<RouteProbe sessionId="sess-a" />);
     expect(frames[0]).toEqual({ sessionId: 'sess-a', route: 'subscription' });
-    expect(
-      invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get'),
-    ).toHaveLength(2);
+    const readsAfterWarm = invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get').length;
+    expect(readsAfterWarm).toBe(7);
 
     const previousOwner = getDataOwnerGeneration();
     invoke.mockImplementation(() => new Promise(() => {}));
@@ -982,5 +1032,76 @@ describe('remote task model caching and loading avoidance', () => {
     first.unmount();
     second.unmount();
     view.unmount();
+  });
+
+  it('useRemoteHostProjectOrders clears in-flight reads on peer reset and fences stale cache writes', async () => {
+    let resolveStale!: (value: unknown) => void;
+    let resolveFresh!: (value: unknown) => void;
+    const invoke = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((res) => { resolveStale = res; }))
+      .mockImplementationOnce(() => new Promise((res) => { resolveFresh = res; }));
+    let onPeerReset: ((event: { deviceId: string }) => void) | null = null;
+    installElectronApi({
+      invoke,
+      onRemotePush: () => () => {},
+      onPeerLinkReset: (cb: (event: { deviceId: string }) => void) => {
+        onPeerReset = cb;
+        return () => {
+          onPeerReset = null;
+        };
+      },
+      onPeerLinkReopened: () => () => {},
+      onStatusChanged: () => () => {},
+    });
+
+    const first = renderHook(() => useRemoteHostProjectOrders(['dev-studio']));
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([, ch]) => ch === SIDEBAR_GET_PROJECT_ORDER_CHANNEL),
+      ).toHaveLength(1),
+    );
+
+    act(() => {
+      onPeerReset?.({ deviceId: 'dev-studio' });
+    });
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([, ch]) => ch === SIDEBAR_GET_PROJECT_ORDER_CHANNEL),
+      ).toHaveLength(2),
+    );
+
+    await act(async () => {
+      resolveFresh({
+        authoritative: true,
+        available: true,
+        manualProjectOrder: ['local:/proj-fresh'],
+        projectOrder: 'custom',
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(first.result.current.orders.get('dev-studio')?.manualProjectOrder).toEqual(['local:/proj-fresh']),
+    );
+
+    await act(async () => {
+      resolveStale({
+        authoritative: true,
+        available: true,
+        manualProjectOrder: ['local:/proj-stale'],
+        projectOrder: 'custom',
+      });
+      await Promise.resolve();
+    });
+    expect(first.result.current.orders.get('dev-studio')?.manualProjectOrder).toEqual(['local:/proj-fresh']);
+
+    const second = renderHook(() => useRemoteHostProjectOrders(['dev-studio']));
+    expect(second.result.current.orders.get('dev-studio')?.manualProjectOrder).toEqual(['local:/proj-fresh']);
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === SIDEBAR_GET_PROJECT_ORDER_CHANNEL),
+    ).toHaveLength(2);
+
+    first.unmount();
+    second.unmount();
   });
 });

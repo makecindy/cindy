@@ -424,6 +424,7 @@ import {
 } from '@/lib/composerListDocument';
 import {
   getCachedCapabilities,
+  prefetchDeviceCapabilities,
   useAgentCapabilities,
   type AgentKind,
   type PermissionModeDescriptor,
@@ -6625,6 +6626,28 @@ export function ChatInput({
                 providerEffort,
                 rememberedEffort: getRememberedEffort(newModelId),
               });
+        const wantsFastMode = overrides?.fastMode ?? (
+          providerId && modelMemory
+            ? modelMemory.getFast(targetAgentKind, providerId, newModelId) ?? false
+            : false
+        );
+        const existingTargetCaps =
+          (targetAgentKind === 'codex'
+            ? codexCaps.capabilities
+            : targetAgentKind === 'pi'
+              ? piCaps.capabilities
+              : ccCaps.capabilities) ??
+          getCachedCapabilities?.(targetAgentKind, catalogDeviceId) ??
+          null;
+        if (!existingTargetCaps && wantsFastMode && !fromOtherCatalog && catalogDeviceId) {
+          await prefetchDeviceCapabilities?.(catalogDeviceId, [targetAgentKind]);
+          if (
+            !isSessionScopeCurrent(sourceSessionId, currentSessionIdRef.current) ||
+            writeSeq !== getAgentSwitchWriteSeq(sourceSessionId)
+          ) {
+            return false;
+          }
+        }
         const requestedFast = overrides?.fastMode ?? (
           providerId && modelMemory
             ? modelMemory.getFast(targetAgentKind, providerId, newModelId) ?? false

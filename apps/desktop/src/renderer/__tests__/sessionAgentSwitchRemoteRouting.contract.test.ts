@@ -62,7 +62,7 @@ describe('ChatInput 的入口门控与调用路由', () => {
   });
 
   it('本地与远程会话打开时都读回 main 权威意图,并经新鲜度守卫过滤过期响应', () => {
-    expect(source).toContain('if (!sessionId || remoteHostId) return;');
+    expect(source).toContain('if (!sessionId || remoteHostId || awaitingCreation) return;');
     expect(source).toContain('const switchApi = deviceLinkDeviceId');
     expect(source).toContain('? makerApiForDevice(deviceLinkDeviceId)');
     expect(source).toContain(': makerApiFor(sessionId);');
@@ -74,7 +74,7 @@ describe('ChatInput 的入口门控与调用路由', () => {
     expect(source).toContain('nextAgentSwitchWriteSeq(sourceSessionId)');
     expect(source).toContain('makerChatStore.getAgentSwitchIntentRev(sessionId)');
     expect(source).toContain(
-      '}, [sessionId, deviceLinkDeviceId, remoteHostId, remoteReconnectEpoch]);',
+      '}, [sessionId, deviceLinkDeviceId, remoteHostId, remoteReconnectEpoch, awaitingCreation]);',
     );
     expect(source).toContain("remoteConnStatus === 'connected'");
   });
