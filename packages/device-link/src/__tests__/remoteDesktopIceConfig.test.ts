@@ -271,6 +271,19 @@ it("accepts slow configuration for every caller and keeps independent requests b
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each([
+  ["statusCode", 401, 401],
+  ["httpStatus", 429, 429],
+  ["statusCode", 0, undefined],
+] as const)("reads the HTTP status a server client exposes as %s=%s", async (field, value, expected) => {
+  const diagnostic = vi.fn();
+  await resolveDesktopIceServers(async () => {
+    throw Object.assign(new Error("private upstream body"), { [field]: value });
+  }, diagnostic);
+  expect(diagnostic.mock.lastCall?.[0]).toMatchObject({ outcome: "request-failed" });
+  expect(diagnostic.mock.lastCall?.[0].status).toBe(expected);
+});
+
 it("reports only safe result categories and counts without altering returned configuration", async () => {
   const diagnostic = vi.fn();
   expect(

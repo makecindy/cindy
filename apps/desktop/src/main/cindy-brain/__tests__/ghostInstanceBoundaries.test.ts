@@ -15,7 +15,8 @@ const load = createGhostProductionCallbacks<{
   resolveMobilePluginMedia: (id: string, url: string, current: () => boolean) => Promise<unknown>;
   setGhostEnabledForUser: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
 }>({ functions: ['findGhostForInstanceId', 'findGhostForPhysicalStoragePart', 'resolveGhostWebviewAttach',
-  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser'],
+  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser',
+  'captureGhostMutationOwner', 'isSameGhostMutationOwner', 'isSameAppSession'], variables: ['ghostOwnerScope'],
   initialize: 'let cardActionDispatcherSingleton = null;' });
 
 const loadUsageBinding = createGhostProductionCallbacks<{
@@ -44,6 +45,7 @@ function harness() {
   });
   const stop = vi.fn();
   const cancelModelPicker = vi.fn();
+  const revokeConfirmations = vi.fn();
   const ghostCanRead = vi.fn(async () => true);
   const preview = new GhostPreviewGate({ ghostCanRead,
     getBlobInfo: async () => ({ mimeType: 'image/png', ext: '.png' }),
@@ -55,6 +57,7 @@ function harness() {
   const api = load({ pluginRetirement: gate, availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
+    pluginDownloads: { revokeConfirmations },
     requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
       runExclusiveMutation: async (run: (mutation: { setEnabled: typeof setEnabled }) => Promise<unknown>) => run({ setEnabled }),
       setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
@@ -83,7 +86,7 @@ function harness() {
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
   return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
-    reportOperation, recordAcceptedPluginUsage, setStoredId: (id: string) => { storedId = id; } };
+    reportOperation, recordAcceptedPluginUsage, revokeConfirmations, setStoredId: (id: string) => { storedId = id; } };
 }
 
 describe('production plugin instance boundaries', () => {
@@ -114,9 +117,11 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.setEnabled).not.toHaveBeenCalled();
     expect(fixture.stop).not.toHaveBeenCalled();
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
+    expect(fixture.revokeConfirmations).not.toHaveBeenCalled();
     const currentApproval = ghostInstallApprovalToken(fixture.organization.approval);
     await fixture.setGhostEnabledForUser('helper', false, currentApproval);
     expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, expect.any(Function), expect.any(Function));
+    expect(fixture.revokeConfirmations).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
   });
   it('does not disable a logical twin after the original physical target disappears', async () => {

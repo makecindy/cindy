@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useSyncExternalStore,
 } from 'react';
 import { AppState, StyleSheet, View, type StyleProp, type TextStyle } from 'react-native';
@@ -23,9 +24,11 @@ import {
   type HomeTaskInfoField,
 } from './homeDisplaySettings';
 import {
+  guardPrReads,
   homeSessionPrCacheKey,
   hydrateHomeSessionPr,
   loadHomeSessionPr,
+  prReadLinkGeneration,
   readHomeSessionPr,
   refreshHomeSessionPr,
   subscribeHomeSessionPr,
@@ -181,12 +184,14 @@ export function useHomeSessionPr(
     && link.status === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
   const { isActive, onResume } = useRemoteSessionStoreVisibility();
+  const linkGeneration = useEffectEvent((target: string) => prReadLinkGeneration(link, scope, target));
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    const invoke = guardPrReads(link.invoke, linkGeneration);
     const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false) => {
       if (AppState.currentState !== 'active' || (!foreground && !isActive())) return;
-      const retryIn = refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(link.invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic), {
+      const retryIn = refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic), {
         eventful,
         now: Date.now(),
         persist: userId ? { deviceId, related: includeRelated, scope, sessionId, userId } : undefined,

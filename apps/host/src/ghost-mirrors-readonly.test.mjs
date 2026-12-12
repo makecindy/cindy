@@ -161,6 +161,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     instanceId: 'held-ghosts',
     entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
   });
@@ -431,6 +432,7 @@ test('held setup-status resolves reused OAuth accounts without repairing the ins
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-setup', entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
   });
