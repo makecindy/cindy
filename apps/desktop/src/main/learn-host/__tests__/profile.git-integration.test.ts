@@ -43,6 +43,7 @@ afterEach(async () => {
 async function writeProject(scope: string, body: string, account = owner): Promise<string> {
   const dir = path.join(account, 'maker-memory', memoryScopeDirName(scope));
   await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'meta.json'), JSON.stringify({ absPath: scope }));
   await fs.writeFile(path.join(dir, 'project_rule.md'), body);
   return dir;
 }
@@ -55,8 +56,19 @@ it('reads the originating legacy sub-scope before any memory manager migration w
 
   expect(profile.used).toBe(true);
   expect(profile.block).toContain('legacy source convention');
-  expect(await fs.readdir(legacy)).toEqual(['project_rule.md']);
+  expect(await fs.readdir(legacy)).toEqual(['meta.json', 'project_rule.md']);
   expect(await fs.readdir(path.join(owner, 'maker-memory'))).toEqual([memoryScopeDirName(sub)]);
+});
+
+it('does not read a colliding legacy scope that belongs to a different project path', async () => {
+  const unrelated = path.join(fixture, 'repo-sub');
+  expect(memoryScopeDirName(unrelated)).toBe(memoryScopeDirName(sub));
+  await writeProject(unrelated, 'foreign colliding convention');
+
+  const profile = await collectLearnProfile(sub, () => owner);
+
+  expect(profile.used).toBe(false);
+  expect(profile.block).not.toContain('foreign colliding convention');
 });
 
 it('keeps root and account memories while excluding merged, neighboring, other-account and local SSH sources', async () => {

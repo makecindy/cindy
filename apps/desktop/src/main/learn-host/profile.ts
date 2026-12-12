@@ -80,6 +80,27 @@ async function listShardFiles(dir: string, prefixes: string[]): Promise<Array<{ 
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
+async function matchesStoredScopePath(dir: string, root: string, expectedPath: string): Promise<boolean> {
+  try {
+    const bytes = await readBoundedFileNoFollow(path.join(dir, 'meta.json'), 16 * 1024, {
+      nonBlocking: true,
+      containWithin: root,
+    });
+    if (!bytes) return false;
+    const meta: unknown = JSON.parse(bytes.toString('utf8'));
+    const absPath = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : undefined;
+    if (typeof absPath !== 'string' || !absPath || memoryScopeDirName(absPath) !== path.basename(dir)) return false;
+    if (absPath.startsWith('ssh:') || expectedPath.startsWith('ssh:')) return absPath === expectedPath;
+    const storedPath = path.resolve(absPath);
+    const sourcePath = path.resolve(expectedPath);
+    return process.platform === 'win32'
+      ? storedPath.toLowerCase() === sourcePath.toLowerCase()
+      : storedPath === sourcePath;
+  } catch {
+    return false;
+  }
+}
+
 export function formatProfileBlock(shards: ProfileShard[]): string {
   if (shards.length === 0) return '';
   const sections: string[] = [];
@@ -115,9 +136,13 @@ export async function collectLearnProfile(
     if (originWorkdir && !isDialogueWorkdir(originWorkdir)) {
       const key = await resolveMemoryScopeKey(originWorkdir);
       scopedLabel = path.basename(originWorkdir);
-      const scopeDirs = new Set([memoryScopeDirName(key), memoryScopeDirName(originWorkdir)]);
-      for (const dir of scopeDirs) {
-        const scopedDir = path.join(root, 'maker-memory', dir);
+      const canonicalDir = memoryScopeDirName(key);
+      const legacyDir = memoryScopeDirName(originWorkdir);
+      const scopeDirs = [{ name: canonicalDir, isLegacy: false }];
+      if (legacyDir !== canonicalDir) scopeDirs.push({ name: legacyDir, isLegacy: true });
+      for (const { name, isLegacy } of scopeDirs) {
+        const scopedDir = path.join(root, 'maker-memory', name);
+        if (isLegacy && !(await matchesStoredScopePath(scopedDir, root, originWorkdir))) continue;
         const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
           () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
         );
