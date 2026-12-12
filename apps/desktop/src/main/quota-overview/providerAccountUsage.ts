@@ -1,5 +1,5 @@
 import { GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
-import { publicQuotaAccountId, type ProviderAccountQuotaResult } from '../../shared/providerAccountQuota.js';
+import { providerQuotaBalance, publicQuotaAccountId, type ProviderAccountQuotaResult } from '../../shared/providerAccountQuota.js';
 import { ADAPTIVE_QUOTA_TIERS } from '../usage/adaptiveQuotaRefresh.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
 import { isLiveQuotaWindow, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput } from '../menubar/snapshot.js';
@@ -42,8 +42,18 @@ export function projectProviderAccountUsage(
     }));
     const balances = (source.balances ?? []).filter(row => /^[A-Z]{3}$/.test(row.currency) && Number.isFinite(row.amount))
       .map(({ currency, amount }) => ({ currency, amount }));
-    const unlimited = source.quotaReadStatus === 'unlimited';
-    const measured = windows.length > 0 || balances.length > 0 || unlimited
+    const quotaBalances = (source.quotaFacts?.balances ?? []).flatMap(({ currency, remaining, total, resetsAt, expiresAt }) => {
+      const balance = providerQuotaBalance.safeParse({
+        unit: currency, remaining, total, resetsAtMs: resetsAt, ...(expiresAt !== undefined ? { expiresAtMs: expiresAt } : {}),
+      });
+      return balance.success ? [balance.data] : [];
+    });
+    const liveBalances = quotaBalances.filter(balance => (balance.resetsAtMs === null || balance.resetsAtMs > nowMs)
+      && (balance.expiresAtMs === undefined || balance.expiresAtMs > nowMs));
+    const unlimitedReset = source.quotaFacts?.unlimitedResetsAtMs ?? null;
+    const unlimitedExpired = source.quotaFacts?.unlimited === true && unlimitedReset !== null && unlimitedReset <= nowMs;
+    const unlimited = source.quotaFacts?.unlimited === true && !unlimitedExpired;
+    const measured = windows.length > 0 || balances.length > 0 || liveBalances.length > 0 || unlimited
       || source.credits !== null || source.creditsUnlimited || source.prepaidUsd !== null;
     const maxAgeMs = source.family === 'claude' || source.family === 'codex' ? SUBSCRIPTION_USAGE_TTL_MS
       : source.family === 'grok' ? ADAPTIVE_QUOTA_TIERS.xaiSubscription.idleThrottleMs
@@ -54,13 +64,15 @@ export function projectProviderAccountUsage(
     const oldReading = observed.some(at => nowMs - at >= maxAgeMs);
     let status: ProviderAccountQuotaResult['accounts'][number]['status'] = 'unavailable';
     if (source.quotaReadStatus === 'stale' || (measured && (stale || oldReading))
-      || (!measured && windows.length < allWindows.length)) status = 'stale';
+      || (!measured && (windows.length < allWindows.length || liveBalances.length < quotaBalances.length || unlimitedExpired))) status = 'stale';
     else if (unlimited || (source.creditsUnlimited && !windows.length)) status = 'unlimited';
     else if (measured) status = 'available';
     const accountId = publicQuotaAccountId(source.localPoolAccountId);
     accounts.push({
       ...(accountId ? { accountId } : {}),
       providerId: source.providerId, status, updatedAtMs, windows, balances,
+      ...(liveBalances.length ? { quotaBalances: liveBalances } : {}),
+      ...(unlimited ? { unlimitedResetsAtMs: unlimitedReset } : {}),
       credits: source.credits, creditsUnlimited: source.creditsUnlimited || (source.credits !== null ? false : null),
       prepaidUsd: source.prepaidUsd,
     });

@@ -1528,20 +1528,20 @@ export function stepFunPlanSource(provider: ProviderView, result: ProviderAccoun
     quotaFacts: { balances: buckets.flatMap(bucket => {
       const remaining = Number(bucket.remaining), total = Number(bucket.total);
       return Number.isSafeInteger(remaining) && Number.isSafeInteger(total)
-        ? [{ currency: 'credits', remaining, total, resetsAt: bucket.resetsAt ?? bucket.expiresAt }] : [];
+        ? [{ currency: 'credits', remaining, total, resetsAt: bucket.resetsAt, expiresAt: bucket.expiresAt }] : [];
     }) },
     windows: buckets.map(bucket => ({
       kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
       resetsAtMs: bucket.resetsAt, windowMinutes: 0,
-      ...(bucket.resetsAt === null ? { expiresAtMs: bucket.expiresAt } : {}),
+      ...(bucket.resetsAt === null || bucket.expiresAt < bucket.resetsAt ? { expiresAtMs: bucket.expiresAt } : {}),
     })),
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
   };
 }
 
 export function copilotSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
-  const raw = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'copilot-quota' ? result.snapshot : null;
-  const active = currentCopilotUsage(raw, nowMs);
+  const raw = result?.status === 'ready' && result.snapshot.kind === 'copilot-quota' ? result.snapshot : null;
+  const active = currentCopilotUsage(result?.status === 'ready' && !result.stale ? raw : null, nowMs);
   return {
     kind: 'subscription',
     id: provider.id,
@@ -1551,9 +1551,8 @@ export function copilotSource(provider: ProviderView, result: ProviderAccountUsa
     brand: provider.name || 'GitHub Copilot',
     account: null,
     plan: raw?.plan.replace(/[_-]/g, ' ') ?? null,
-    ...(active?.state === 'unlimited' ? { quotaReadStatus: 'unlimited' as const } : {}),
     ...(active ? { quotaFacts: {
-      unlimited: active.state === 'unlimited',
+      ...(active.state === 'unlimited' ? { unlimited: true, unlimitedResetsAtMs: active.resetsAt } : {}),
       ...(active.unit && active.remaining !== null ? { balances: [{
         currency: active.unit, remaining: active.remaining,
         total: active.used === null ? null : active.used + active.remaining, resetsAt: active.resetsAt,
@@ -1569,7 +1568,7 @@ export function copilotSource(provider: ProviderView, result: ProviderAccountUsa
     credits: null,
     creditsUnlimited: false,
     prepaidUsd: null,
-    updatedAtMs: active?.fetchedAt ?? null,
+    updatedAtMs: raw?.fetchedAt ?? null,
   };
 }
 

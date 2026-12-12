@@ -54,6 +54,7 @@ const result = await cindy.host.call('cindy_helper', 'get_provider_account_usage
 成功回执的文本 JSON 中，`accounts` 每项包含 `providerId`、`status`、`windows`、`balances` 和 `updatedAtMs`。
 窗口的 `usedPercent` 是已用百分比，`resetsAtMs` 和账号的 `updatedAtMs` 是 Unix 毫秒。插件引擎提供适用模型时，`windows[].models` 列出对应的模型 ID，可区分同名窗口。
 货币余额使用 `{ currency, amount }`，零是有效读数。缺失值表示未知。账号状态为 `available`、`unlimited`、`stale` 或 `unavailable`。即使 `accounts` 为空，也要检查顶层 `status` 以区分过期和无读数。
+供应商报告积分或剩余请求次数时，可从 `quotaBalances[]` 读取 `unit`、`remaining`、`total` 和 `resetsAtMs`。有些额度还带有 `expiresAtMs`。例如 Copilot 剩余 0 次高级请求时，`unit` 为 `premiumRequests`、`remaining` 为 0。供应商未报告百分比时，`windows` 可以为空。不限量账号的 `unlimitedResetsAtMs` 可用于显示已知的周期重置时间。以上时间均为 Unix 毫秒，旧版宿主可能省略这些字段。
 Codex 账号的 `updatedAtMs` 取返回窗口和 credits 中最新的已知观测时间；任一返回读数的已知观测时间过期时，账号状态为 `stale`。
 
 ### 读取订阅用量

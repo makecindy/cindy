@@ -688,6 +688,17 @@ describe('runSubscriptionUsageRequest', () => {
     expect(remote).toHaveBeenCalledWith('paired', { action: request.action, providerId: request.providerId }, expect.any(Function));
     expect(assertCurrent).toHaveBeenCalledTimes(2);
     expect(local).not.toHaveBeenCalled();
+    const quotaBalance = { unit: 'premiumRequests', remaining: 0, total: null, resetsAtMs: null };
+    remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [
+      { ...account, windows: [], quotaBalances: [{ ...quotaBalance, privateMetadata: 'private' }] },
+    ] } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).resolves.toEqual({
+      scope: 'remote', device: request.device, status: 'available', accounts: [{ ...account, windows: [], quotaBalances: [quotaBalance] }],
+    });
+    remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [
+      { ...account, quotaBalances: [{ ...quotaBalance, unit: 'private-label' }] },
+    ] } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toThrow('UNAVAILABLE');
     remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [{ ...account, providerId: 'other' }] } });
     await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toThrow('UNAVAILABLE');
     remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [{ ...account, windows: [

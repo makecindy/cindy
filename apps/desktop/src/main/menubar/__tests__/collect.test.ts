@@ -1,6 +1,7 @@
 import type { Provider, ProviderView } from '@cindy/model-providers';
 import { providerShareHostPeer } from '@cindy/device-link';
 import { projectProviderAccountUsage } from '../../quota-overview/providerAccountUsage';
+import { nextResetDeadlineMs, quotaResetReads } from '../../quota-overview/resetDeadline';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
 import {
@@ -37,6 +38,8 @@ import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGO
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
+import { parseCopilotUsage } from '../../../shared/copilotUsage';
+import { parseProviderAccountUsage } from '../../../shared/providerAccountQuota';
 import type { ProviderAccountUsageResult, ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
 import type { UsageHistoryPayload, UsageHistoryTask } from '../../usage/usageHistory';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
@@ -59,16 +62,26 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
 }
 
 describe('source mapping', () => {
-  it('projects only current Step Plan allowance to the overview and widget without a fabricated reset', () => {
+  it.each([
+    { resetsAt: null, firstDeadline: NOW + 60_000, widgetReset: null, name: 'no reported reset' },
+    { resetsAt: NOW + 90_000, firstDeadline: NOW + 60_000, widgetReset: null, name: 'expiry before reset' },
+    { resetsAt: NOW + 30_000, firstDeadline: NOW + 30_000, widgetReset: NOW + 30_000, name: 'reset before expiry' },
+  ])('projects Step Plan allowance to the overview, widget and tool with $name', ({ resetsAt, firstDeadline, widgetReset }) => {
+    const expiresAt = NOW + 60_000;
     const source = stepFunPlanSource(provider({ id: 'stepfun-plan-cn' }), {
       status: 'ready', stale: false, snapshot: {
         kind: 'stepfun-plan-quota', fetchedAt: NOW, buckets: [
-          { total: '100', remaining: '83', usedPercent: 17, resetsAt: null, expiresAt: NOW + 60_000 },
+          { total: '100', remaining: '83', usedPercent: 17, resetsAt, expiresAt },
           { total: '100', remaining: '0', usedPercent: 100, resetsAt: null, expiresAt: NOW },
         ],
       },
     }, NOW);
-    expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, expiresAtMs: NOW + 60_000, windowMinutes: 0 }]);
+    expect(source.windows).toEqual([expect.objectContaining({ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: resetsAt, windowMinutes: 0 })]);
+    const reading = projectProviderAccountUsage([source], source.providerId, firstDeadline - 1);
+    expect(reading).toMatchObject({ status: 'available', accounts: [{ status: 'available',
+      windows: [{ usedPercent: 17, resetsAtMs: resetsAt }],
+      quotaBalances: [{ unit: 'credits', remaining: 83, total: 100, resetsAtMs: resetsAt, expiresAtMs: expiresAt }],
+    }] });
     const raw = (key: string) => rawMainString(key, 'en');
     const input: Parameters<typeof buildMenubarView>[0] = {
       sources: [source], tasks: [], updatedAtMs: NOW, usage: { days: [], scopes: { all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] }, local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] } } }, nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
@@ -76,19 +89,25 @@ describe('source mapping', () => {
       t: createMenubarTranslate('en', raw),
     };
     const view = buildMenubarView(input);
-    expect(view.sources[0]?.when).toMatch(/^Expires /);
-    expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
-      label: 'Step Plan', value: view.sources[0]?.when,
-    }));
+    if (resetsAt === null) {
+      expect(source.windows[0]?.expiresAtMs).toBe(expiresAt);
+      expect(view.sources[0]?.when).toMatch(/^Expires /);
+      expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
+        label: 'Step Plan', value: view.sources[0]?.when,
+      }));
+    }
     expect(buildUsageWidgetSnapshot(view, NOW, raw, undefined, 'desktop')?.sources).toEqual([
-      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: view.sources[0]?.when }),
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: widgetReset, when: view.sources[0]?.when }),
     ]);
     expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
-      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: '' }),
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: widgetReset, when: widgetReset === null ? '' : view.sources[0]?.when }),
     ]);
-    const expiredAt = NOW + 60_000;
-    const cachedView = buildMenubarView({ ...input, nowMs: expiredAt });
-    expect(buildUsageWidgetSnapshot(cachedView, expiredAt, raw, undefined, 'desktop')?.sources).toEqual([]);
+    const cachedView = buildMenubarView({ ...input, nowMs: firstDeadline });
+    expect(buildUsageWidgetSnapshot(cachedView, firstDeadline, raw, undefined, 'desktop')?.sources).toEqual([]);
+    expect(nextResetDeadlineMs([source], NOW)).toBe(firstDeadline);
+    const expired = projectProviderAccountUsage([source], source.providerId, firstDeadline);
+    expect(expired).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [] }] });
+    expect(expired.accounts[0]?.quotaBalances ?? []).toEqual([]);
   });
 
   it('reads the generic Codex bucket and its credits', () => {
@@ -306,9 +325,61 @@ describe('collectMenubarInputs', () => {
     };
   }
 
+  const copilot = provider({ id: 'copilot-test', source: 'user', name: 'private@example.test', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, access: { kind: 'api' },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } });
+
+  async function collectPersonalCopilot(quota: Record<string, unknown>, nowMs = NOW) {
+    const snapshot = parseCopilotUsage({
+      copilot_plan: 'individual', token_based_billing: false, quota_snapshots: { premium_interactions: quota },
+    }, NOW);
+    return collectMenubarInputs(deps({ nowMs, listProviders: async () => [copilot], readPlanUsage: async () => ({
+      status: 'ready', stale: false, snapshot,
+    }) }));
+  }
+
+  const copilotReset = NOW + 60_000;
+
+  it.each([28, 0])('preserves a Copilot balance of %i without a reported percentage', async remaining => {
+    const { sources } = await collectPersonalCopilot({ unlimited: false, entitlement: 100, quota_remaining: remaining, quota_reset_at: copilotReset / 1000 });
+    expect(sources).toContainEqual(expect.objectContaining({ providerId: copilot.id, windows: [], quotaFacts: expect.objectContaining({
+      balances: [{ currency: 'premiumRequests', remaining, total: 100, resetsAt: copilotReset }],
+    }) }));
+    const reading = projectProviderAccountUsage(sources, copilot.id, NOW);
+    expect(reading).toMatchObject({ status: 'available', accounts: [{
+      status: 'available', windows: [], credits: null, balances: [],
+      quotaBalances: [{ unit: 'premiumRequests', remaining, total: 100, resetsAtMs: copilotReset }],
+    }] });
+    expect(parseProviderAccountUsage(reading, copilot.id)).toEqual(reading);
+    expect(JSON.stringify(reading)).not.toContain(copilot.name);
+    expect(nextResetDeadlineMs(sources, NOW)).toBe(copilotReset);
+    expect(quotaResetReads(sources, copilotReset, copilotReset).providers).toEqual(new Set([copilot.id]));
+    const expired = projectProviderAccountUsage(sources, copilot.id, copilotReset);
+    expect(expired).toMatchObject({ status: 'stale', accounts: [{ status: 'stale' }] });
+    expect(expired.accounts[0]?.quotaBalances ?? []).toEqual([]);
+  });
+
+  it('expires cached unlimited Copilot readings exactly at a reported reset', async () => {
+    const quota = { unlimited: true, quota_reset_at: copilotReset / 1000 };
+    const { sources } = await collectPersonalCopilot(quota);
+    const reading = projectProviderAccountUsage(sources, copilot.id, copilotReset - 1);
+    expect(reading).toMatchObject({ status: 'available', accounts: [{ status: 'unlimited', windows: [], unlimitedResetsAtMs: copilotReset }] });
+    expect(parseProviderAccountUsage(reading, copilot.id)).toEqual(reading);
+    expect(nextResetDeadlineMs(sources, NOW)).toBe(copilotReset);
+    expect(quotaResetReads(sources, copilotReset, copilotReset).providers).toEqual(new Set([copilot.id]));
+    const expired = projectProviderAccountUsage(sources, copilot.id, copilotReset);
+    expect(expired).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [], updatedAtMs: NOW }] });
+    const recollected = await collectPersonalCopilot(quota, copilotReset);
+    expect(projectProviderAccountUsage(recollected.sources, copilot.id, copilotReset)).toEqual(expired);
+  });
+
+  it('keeps an unlimited Copilot reading without a reported reset and schedules no reset', async () => {
+    const noReset = await collectPersonalCopilot({ unlimited: true });
+    expect(projectProviderAccountUsage(noReset.sources, copilot.id, copilotReset)).toMatchObject({ status: 'available', accounts: [{ status: 'unlimited', windows: [] }] });
+    expect(nextResetDeadlineMs(noReset.sources, NOW)).toBeNull();
+    expect(quotaResetReads(noReset.sources, NOW, copilotReset).providers.size).toBe(0);
+  });
+
   it('routes around an exhausted shared Copilot pool without displaying a fabricated percentage', async () => {
-    const copilot = provider({ id: 'copilot-test', source: 'user', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, access: { kind: 'api' },
-      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } });
     const result = await collectMenubarInputs(deps({ listProviders: async () => [copilot], readPlanUsage: async () => ({
       status: 'ready', stale: false, snapshot: { kind: 'copilot-quota', plan: 'business', state: 'shared', hasQuota: false,
         unit: 'credits', used: null, remaining: null, percentRemaining: null, resetsAt: NOW + 60000, fetchedAt: NOW },

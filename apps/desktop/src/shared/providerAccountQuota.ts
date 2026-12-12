@@ -7,6 +7,14 @@ export function publicQuotaAccountId(value: unknown): string | undefined {
 }
 
 const timestamp = z.number().int().positive().nullable();
+export const providerQuotaBalance = z.object({
+  unit: z.enum(['credits', 'tokens', 'premiumRequests', 'chatRequests', 'completions']),
+  remaining: z.number().nonnegative(),
+  total: z.number().nonnegative().nullable(),
+  resetsAtMs: timestamp,
+  expiresAtMs: z.number().int().positive().optional(),
+});
+
 const window = z.object({
   kind: z.enum(['session', 'week', 'scoped', 'period', 'custom']),
   label: z.string().max(256).nullable(),
@@ -31,6 +39,8 @@ const resultSchema = z.object({
     updatedAtMs: timestamp,
     windows: z.array(window),
     balances: z.array(z.object({ currency: z.string().regex(/^[A-Z]{3}$/), amount: z.number() })),
+    quotaBalances: z.array(providerQuotaBalance).optional(),
+    unlimitedResetsAtMs: timestamp.optional(),
     credits: z.number().nullable(),
     creditsUnlimited: z.boolean().nullable(),
     prepaidUsd: z.number().nullable(),
