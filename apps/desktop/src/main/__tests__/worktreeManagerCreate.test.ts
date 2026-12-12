@@ -39,9 +39,11 @@ vi.mock('../worktree/gitExec', () => ({
   gitExec: (...args: unknown[]) => gitExecMock(...args),
   GitExecError: class GitExecError extends Error {
     readonly cleanupUnconfirmed: boolean;
-    constructor(opts?: { cleanupUnconfirmed?: boolean; stderr?: string } | string) {
+    readonly cause?: NodeJS.ErrnoException;
+    constructor(opts?: { cleanupUnconfirmed?: boolean; stderr?: string; cause?: NodeJS.ErrnoException } | string) {
       super(typeof opts === 'string' ? opts : (opts?.stderr ?? 'git failed'));
       this.cleanupUnconfirmed = typeof opts === 'object' && opts !== null ? Boolean(opts.cleanupUnconfirmed) : false;
+      this.cause = typeof opts === 'object' && opts !== null ? opts.cause : undefined;
     }
   },
   withWorktreeGitAdmission: (_assert: () => void, run: () => Promise<unknown>) => run(),
@@ -89,6 +91,8 @@ describe('createWorktree naming authority', () => {
     });
     randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
     gitExecMock.mockReset().mockImplementation(async (args: string[], cwd?: string) => {
+      if (args.join(' ') === 'ls-tree -z --name-only HEAD') return { stdout: 'tracked.txt\0', stderr: '' };
+      if (args.join(' ') === 'cat-file -s HEAD^{tree}') return { stdout: '39\n', stderr: '' };
       if (args.includes('core.sparseCheckout')) return { stdout: 'false\n', stderr: '' };
       if (args[0] === 'symbolic-ref') {
         const meta = [...storeMap.values()].find((value) => value.path === cwd);
@@ -192,7 +196,7 @@ describe('createWorktree naming authority', () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let tracked = '';
     gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
-      if (args[0] === 'ls-tree') return { stdout: rules, stderr: '' };
+      if (args[0] === 'ls-tree') return { stdout: rules ? `${rules}\0tracked.txt\0` : 'tracked.txt\0', stderr: '' };
       if (args[0] === 'checkout' && args.includes('.')) {
         if (fail) throw new Error('checkout failed');
         tracked = 'HEAD';
@@ -234,7 +238,7 @@ describe('createWorktree naming authority', () => {
       if (opts?.onSpawn && (args[0] === 'ls-tree' || args[0] === 'checkout')) {
         opts.onSpawn(stagedPids[stagedIndex++]!);
       }
-      if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\\n', stderr: '' };
+      if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\0', stderr: '' };
       if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) return checkout;
       return previousGit(args, cwd, opts);
     });
@@ -393,7 +397,7 @@ describe('createWorktree naming authority', () => {
         return { stdout: createdRefs.join('\n'), stderr: '' };
       }
       if (args[0] === 'ls-tree') {
-        return { stdout: 'AGENTS.md\n', stderr: '' };
+        return { stdout: 'AGENTS.md\0', stderr: '' };
       }
       if (args[0] === 'checkout' && cwd === firstPath && args.includes('.')) {
         fullCheckoutEnv = opts?.extraEnv;
@@ -554,12 +558,41 @@ describe('createWorktree naming authority', () => {
     await expect(manager.ensureBackgroundCheckoutReady(failSession)).resolves.toBeUndefined();
   });
 
+  it.each([false, true])('handles oversized tree listings (cleanup unconfirmed=%s)', async (cleanupUnconfirmed) => {
+    const { GitExecError } = await import('../worktree/gitExec');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    const checkoutPaths: string[] = [];
+    gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+      if (args.join(' ') === 'ls-tree -z --name-only HEAD') {
+        throw new GitExecError({
+          args, exitCode: null, stdout: '', stderr: '', cleanupUnconfirmed,
+          cause: Object.assign(new Error('Git output exceeded maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }),
+        });
+      }
+      if (args[0] === 'ls-tree' && args.includes('AGENTS.md')) return { stdout: 'AGENTS.md\0', stderr: '' };
+      if (args[0] === 'checkout') checkoutPaths.push(args[args.indexOf('--') + 1]);
+      return previousGit(args, ...rest);
+    });
+    const result = await manager.createWorktree(
+      { sessionId: 'large-tree', baseRepo, name: 'large-tree', sourceBranch: 'main' },
+      { trackBackgroundCheckout: true },
+    );
+    expect(result.ok).toBe(!cleanupUnconfirmed);
+    if (cleanupUnconfirmed) {
+      expect(checkoutPaths).toEqual([]);
+      expect(checkoutLease.release).not.toHaveBeenCalled();
+    } else {
+      await manager.ensureBackgroundCheckoutReady('large-tree');
+      expect(checkoutPaths).toEqual(['AGENTS.md', '.']);
+    }
+  });
+
   it('propagates selective checkout failures and rolls back when strictSelectiveCheckout is set', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let bgStarted = false;
     gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
       if (args[0] === 'ls-tree') {
-        return { stdout: '.claude\nAGENTS.md\n', stderr: '' };
+        return { stdout: '.claude\0AGENTS.md\0', stderr: '' };
       }
       if (args[0] === 'checkout' && args.includes('.claude') && !args.includes(':(exclude).sivi')) {
         throw new Error('required smudge filter failed on .claude');
