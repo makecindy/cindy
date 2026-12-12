@@ -1600,6 +1600,8 @@
     "TIMEOUT": "Koneksi timeout. Periksa jaringan dan base URL.",
     "CERT_ERROR": "Verifikasi sertifikat gagal. Periksa apakah hostname URL dasar cocok dengan sertifikat, serta rantai sertifikat dan konfigurasi kepercayaan CA organisasi kamu.",
     "UNKNOWN": "Kesalahan tidak dikenal. Periksa log untuk detailnya.",
+    "UNKNOWN_WITH_DIAGNOSTICS": "Kesalahan tidak dikenal ({{meta}}). Periksa log untuk detailnya.",
+    "openLogs": "Buka log",
     "upstreamToast": "Permintaan penyedia “{{provider}}” gagal: {{message}}"
   },
   "appError": {

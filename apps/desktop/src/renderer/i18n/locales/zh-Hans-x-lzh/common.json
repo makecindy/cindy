@@ -1587,6 +1587,8 @@
     "TIMEOUT": "连接逾时，请察网络与基础 URL",
     "CERT_ERROR": "凭证验证失败，请核基础 URL 主机名与凭证是否相符，并查凭证链及企业 CA 信任设置",
     "UNKNOWN": "未详之谬，请察日志以知其详",
+    "UNKNOWN_WITH_DIAGNOSTICS": "未详之谬（{{meta}}），请察日志以知其详",
+    "openLogs": "启日志",
     "upstreamToast": "供方「{{provider}}」请求未成：{{message}}"
   },
   "appError": {

@@ -1619,6 +1619,8 @@
     "TIMEOUT": "Délai de connexion dépassé. Vérifiez votre réseau et l'URL de base",
     "CERT_ERROR": "La vérification du certificat a échoué. Vérifiez que le nom d’hôte de l’URL de base correspond au certificat, ainsi que la chaîne de certificats et la configuration de confiance de l’autorité de certification de votre organisation.",
     "UNKNOWN": "Erreur inconnue. Consultez les journaux pour plus de détails",
+    "UNKNOWN_WITH_DIAGNOSTICS": "Erreur inconnue ({{meta}}). Consultez les journaux pour plus de détails",
+    "openLogs": "Ouvrir les journaux",
     "upstreamToast": "Échec de la requête au fournisseur « {{provider}} » : {{message}}"
   },
   "appError": {

@@ -9,11 +9,15 @@ const toastMocks = vi.hoisted(() => ({
 
 vi.mock('@/i18n', () => ({
   i18n: {
-    t: vi.fn((key: string, options?: { provider?: string; message?: string }) =>
-      key === 'providerError.upstreamToast'
-        ? `${options?.provider}: ${options?.message}`
-        : key,
-    ),
+    t: vi.fn((key: string, options?: { provider?: string; message?: string; meta?: string }) => {
+      if (key === 'providerError.upstreamToast') {
+        return `${options?.provider}: ${options?.message}`;
+      }
+      if (key === 'providerError.UNKNOWN_WITH_DIAGNOSTICS') {
+        return `providerError.UNKNOWN_WITH_DIAGNOSTICS(${options?.meta})`;
+      }
+      return key;
+    }),
   },
 }));
 
@@ -246,6 +250,93 @@ describe('handleProviderUpstreamError', () => {
 
       dispose();
       expect(unsubscribe).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: prevApi,
+      });
+    }
+  });
+
+  it('includes safe HTTP diagnostics and an Open logs action on UNKNOWN errors without leaking raw detail', async () => {
+    const openLogsDir = vi.fn().mockResolvedValue({ success: true });
+    const prevApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { openLogsDir } as unknown as Window['electronAPI'],
+    });
+    try {
+      mountForeground('fg-session');
+      handleProviderUpstreamError(makePayload({
+        providerName: 'Command Code',
+        code: 'UNKNOWN',
+        retryable: false,
+        status: 400,
+        errorType: 'agent_router_api_error',
+        reqId: 42,
+        detail: 'raw upstream payload should stay in logs',
+      }));
+
+      expect(toastMocks.error).toHaveBeenCalledTimes(1);
+      const [text, options] = toastMocks.error.mock.calls[0] as [string, { action?: { label: string; onClick: () => void } }?];
+      expect(text).toBe('Command Code: providerError.UNKNOWN_WITH_DIAGNOSTICS(HTTP 400 · agent_router_api_error · #42)');
+      expect(text).not.toContain('raw upstream payload');
+      expect(options?.action?.label).toBe('providerError.openLogs');
+
+      options?.action?.onClick();
+      await Promise.resolve();
+      expect(openLogsDir).toHaveBeenCalledTimes(1);
+      expect(toastMocks.error).toHaveBeenCalledTimes(1);
+
+      openLogsDir.mockResolvedValueOnce({ success: false });
+      options?.action?.onClick();
+      await Promise.resolve();
+      expect(toastMocks.error).toHaveBeenLastCalledWith('settings.about.openLogsDirError');
+
+      openLogsDir.mockRejectedValueOnce(new Error('ipc failed'));
+      options?.action?.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(toastMocks.error).toHaveBeenLastCalledWith('settings.about.openLogsDirError');
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: prevApi,
+      });
+    }
+  });
+
+  it('drops non-whitelisted errorType strings and keeps non-UNKNOWN toasts free of log actions', () => {
+    const openLogsDir = vi.fn().mockResolvedValue({ success: true });
+    const prevApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { openLogsDir } as unknown as Window['electronAPI'],
+    });
+    try {
+      mountForeground('fg-session');
+      handleProviderUpstreamError(makePayload({
+        providerName: 'Command Code',
+        code: 'UNKNOWN',
+        retryable: false,
+        status: 405,
+        errorType: 'Bearer secret-token',
+      }));
+      const [unknownText] = toastMocks.error.mock.calls[0] as [string];
+      expect(unknownText).toBe('Command Code: providerError.UNKNOWN_WITH_DIAGNOSTICS(HTTP 405)');
+      expect(unknownText).not.toContain('secret-token');
+
+      handleProviderUpstreamError(makePayload({
+        providerName: 'Command Code',
+        code: 'AUTH_INVALID',
+        retryable: false,
+        status: 401,
+      }));
+      expect(toastMocks.error).toHaveBeenLastCalledWith('Command Code: providerError.AUTH_INVALID');
     } finally {
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,

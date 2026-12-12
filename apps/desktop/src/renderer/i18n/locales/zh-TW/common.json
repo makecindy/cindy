@@ -1587,6 +1587,8 @@
     "TIMEOUT": "連線逾時，請檢查網路與基礎 URL",
     "CERT_ERROR": "憑證驗證失敗，請檢查基礎 URL 的主機名稱是否與憑證相符，以及憑證鏈和企業 CA 信任設定",
     "UNKNOWN": "未知錯誤，請檢視日誌瞭解詳情",
+    "UNKNOWN_WITH_DIAGNOSTICS": "未知錯誤（{{meta}}），請檢視日誌瞭解詳情",
+    "openLogs": "開啟日誌",
     "upstreamToast": "供應商「{{provider}}」請求失敗：{{message}}"
   },
   "appError": {

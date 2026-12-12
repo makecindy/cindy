@@ -335,6 +335,83 @@ describe('createProviderUpstreamErrorObserver', () => {
     drive(observer, ctx({ status: 400, responseHeaders: { 'content-encoding': 'gzip' } }), gz);
     expect(events[0]?.code).toBe('MODEL_NOT_FOUND');
   });
+
+  it('logs sanitized diagnostic details on observer errors while omitting paths, credentials, observeHealth details, and healthOnly runs', () => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    const logged: Array<{ message: string; ctx?: Record<string, unknown> }> = [];
+    const logger = {
+      warn: (message: string, context?: Record<string, unknown>) => {
+        logged.push({ message, ctx: context });
+      },
+    };
+    setProviderUpstreamErrorBroadcaster((e) => events.push(e));
+    let t = 1_000;
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'claude-code',
+      resolveSessionId: () => 'fg-session',
+      resolveUserProviderId: () => 'command-code',
+      resolveUserProviderName: () => 'Command Code',
+      now: () => t,
+      logger,
+    });
+
+    drive(
+      observer,
+      ctx({
+        status: 400,
+        reqId: 42,
+        upstreamBase: 'https://api.commandcode.ai/provider/v1?secret=abc',
+      }),
+      Buffer.from('{"error":{"type":"agent_router_api_error","message":"blocked x-api-key: sk-secret-123456"}}'),
+    );
+    t += 1_000;
+    drive(
+      observer,
+      ctx({ status: 400, reqId: 43, upstreamBase: 'https://api.commandcode.ai/provider/v1' }),
+      Buffer.from('{"error":{"message":"duplicate within throttle"}}'),
+    );
+
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.message).toBe('provider upstream request failed');
+    expect(logged[0]?.ctx).toMatchObject({
+      agent: 'claude-code',
+      providerId: 'command-code',
+      sessionId: 'fg-session',
+      upstream: 'https://api.commandcode.ai',
+      status: 400,
+      code: 'UNKNOWN',
+      retryable: false,
+      errorType: 'agent_router_api_error',
+      reqId: 42,
+    });
+    expect(String(logged[0]?.ctx?.detail)).toContain('blocked');
+    expect(String(logged[0]?.ctx?.detail)).not.toContain('sk-secret-123456');
+    expect(String(logged[0]?.ctx?.upstream)).not.toContain('/provider/v1');
+    expect(String(logged[0]?.ctx?.upstream)).not.toContain('secret=abc');
+
+    setProviderUpstreamHealthCapture(() => async () => {});
+    drive(
+      observer,
+      ctx({
+        status: 429,
+        reqId: 44,
+        upstreamBase: 'https://api.openai.com/v1',
+        outboundHeaders: { authorization: 'Bearer pool-token' },
+      }),
+      Buffer.from('{"error":{"type":"rate_limit_error","message":"account pool private body"}}'),
+    );
+    expect(logged).toHaveLength(2);
+    expect(logged[1]?.ctx?.detail).toBeUndefined();
+
+    const healthOnlyObserver = createProviderUpstreamErrorObserver({
+      agent: 'pi',
+      healthOnly: true,
+      resolveUserProviderId: () => 'test-key',
+      logger,
+    });
+    drive(healthOnlyObserver, ctx({ status: 429 }), Buffer.from('{"error":{"code":"rate_limit_exceeded"}}'));
+    expect(logged).toHaveLength(2);
+  });
 });
 
 describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
@@ -433,5 +510,56 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
       '529:RATE_LIMITED',
       '429:RATE_LIMITED',
     ]);
+  });
+
+  it('logs sanitized bridge errors and still broadcasts if the logger throws', () => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    const logged: Array<{ message: string; ctx?: Record<string, unknown> }> = [];
+    setProviderUpstreamErrorBroadcaster((e) => events.push(e));
+    let t = 5_000;
+    reportProviderUpstreamError({
+      agent: 'codex',
+      providerId: 'bridge-provider',
+      providerName: 'Command Code',
+      sessionId: 'codex-session',
+      upstreamBase: 'https://api.commandcode.ai/provider/v1?token=leak',
+      status: 400,
+      bodyText: '{"error":{"type":"invalid_request_error","message":"authorization: Bearer secret-xyz"}}',
+      now: () => t,
+      logger: {
+        warn: (message: string, context?: Record<string, unknown>) => {
+          logged.push({ message, ctx: context });
+        },
+      },
+    });
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.ctx).toMatchObject({
+      agent: 'codex',
+      providerId: 'bridge-provider',
+      sessionId: 'codex-session',
+      upstream: 'https://api.commandcode.ai',
+      status: 400,
+      code: 'UNKNOWN',
+      errorType: 'invalid_request_error',
+    });
+    expect(String(logged[0]?.ctx?.detail)).not.toContain('secret-xyz');
+    expect(String(events[0]?.detail)).not.toContain('secret-xyz');
+
+    t += 31_000;
+    reportProviderUpstreamError({
+      agent: 'codex',
+      providerId: 'bridge-provider',
+      providerName: 'Command Code',
+      sessionId: 'codex-session',
+      status: 400,
+      bodyText: '{"error":{"message":"still broadcasts"}}',
+      now: () => t,
+      logger: {
+        warn: () => {
+          throw new Error('disk full');
+        },
+      },
+    });
+    expect(events).toHaveLength(2);
   });
 });
