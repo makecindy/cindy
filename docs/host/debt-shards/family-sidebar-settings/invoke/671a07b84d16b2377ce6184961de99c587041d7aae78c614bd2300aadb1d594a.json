@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "sidebar-settings:cancel-project-import",
+  "row": "| `sidebar-settings:cancel-project-import` | invoke | contract | — | 0 | `localDb/ipc/projectAliases.ts` |",
+  "retiredDebt": false
+}

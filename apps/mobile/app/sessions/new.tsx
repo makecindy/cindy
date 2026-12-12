@@ -5,6 +5,12 @@ import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/remoteProjectAliases';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
+import { ProjectImportBanner } from '@/session/ProjectImportBanner';
+import {
+  refreshMobileProjectImports,
+  subscribeMobileProjectImportCompletion,
+} from '@/session/projectImportStore';
+import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
@@ -1083,6 +1089,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [goalError, setGoalError] = useState<string | null>(null);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const createProjectPending = useRef(false);
+  const pendingImportRef = useRef<{ deviceId: string; importId: string } | null>(null);
+  useEffect(() => {
+    if (!selectedDeviceId || deviceAvailable === false) return;
+    if ((projectInfo?.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT) return;
+    void refreshMobileProjectImports(selectedDeviceId, invoke);
+  }, [deviceAvailable, deviceConnectionEpoch, invoke, projectInfo?.settingsVersion, selectedDeviceId]);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
@@ -2945,6 +2957,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     initialWorkspaceKeyRef,
     loadBrowsePath,
   });
+
+  useEffect(() => subscribeMobileProjectImportCompletion((event) => {
+    const pending = pendingImportRef.current;
+    if (pending && pending.deviceId === event.deviceId && pending.importId === event.job.id) {
+      pendingImportRef.current = null;
+      if (event.deviceId === selectedDeviceId) {
+        selectRecentProject(event.createdDirectory);
+        registeredProjects.refresh();
+      }
+      return;
+    }
+    if (event.deviceId === selectedDeviceId) {
+      registeredProjects.refresh();
+    }
+  }), [registeredProjects, selectRecentProject, selectedDeviceId]);
 
   const persistModelPreferences = useCallback((patch: NewSessionPreferencePatch) => {
     if (patch.remoteAgentForDevice || patch.pluginEngineForDevice || patch.modelGroupForDevice) {
@@ -7116,6 +7143,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   }
                 />
               </View>
+              {selectedDeviceId ? (
+                <ProjectImportBanner deviceId={selectedDeviceId} />
+              ) : null}
               {worktreeRowVisible ? (
                 <View style={styles.worktreeToggleWrap}>
                   <View style={styles.worktreeControlTouchWrap}>
@@ -7841,6 +7871,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {createProjectOpen && selectedDeviceId && (
         <ProjectSettingsSheet create deviceId={selectedDeviceId} projectKey="local:"
           title="" directory="" visible onClose={() => setCreateProjectOpen(false)}
+          onImportStarted={(job) => {
+            pendingImportRef.current = { deviceId: selectedDeviceId, importId: job.id };
+          }}
           onCreated={(path) => {
             selectRecentProject(path);
             registeredProjects.refresh();

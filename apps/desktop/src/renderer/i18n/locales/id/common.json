@@ -27795,7 +27795,44 @@
     "mutedToast": "Notifikasi untuk proyek ini dibisukan",
     "unmutedToast": "Notifikasi untuk proyek ini diizinkan",
     "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
-    "alreadyMutedByProject": "Proyek ini sudah dibisukan. Nonaktifkan di Pengaturan Proyek."
+    "alreadyMutedByProject": "Proyek ini sudah dibisukan. Nonaktifkan di Pengaturan Proyek.",
+    "startingClone": "Memulai klon…",
+    "shallowClone": "Klon dangkal",
+    "shallowCloneHint": "Hanya unduh commit terbaru (--depth 1). Lebih cepat untuk repositori besar.",
+    "importCompletedToast": "Proyek {{name}} siap digunakan",
+    "importStatus": {
+      "failed": "Gagal"
+    },
+    "importActions": {
+      "cancel": "Batalkan klon",
+      "cancelFailed": "Tidak dapat membatalkan klon",
+      "retry": "Coba lagi",
+      "dismiss": "Tutup"
+    },
+    "importProgress": {
+      "connecting": "Menghubungkan…",
+      "cancelling": "Membatalkan…",
+      "phase": {
+        "enumerating": "Menghitung objek",
+        "counting": "Menghitung",
+        "compressing": "Mengompresi",
+        "receiving": "Menerima",
+        "resolving": "Menyelesaikan delta",
+        "checkout": "Mengeluarkan berkas",
+        "filtering": "Mengunduh berkas"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Klon terhenti tanpa kemajuan selama 5 menit.",
+      "timeout": "Waktu klon habis.",
+      "authFailed": "Autentikasi Git gagal. Periksa kredensial atau kunci SSH.",
+      "notFound": "Repositori tidak ditemukan atau akses ditolak.",
+      "networkError": "Kesalahan jaringan saat mengklon repositori.",
+      "diskFull": "Ruang disk tidak cukup untuk mengklon repositori ini.",
+      "directoryNotEmpty": "Folder tujuan sudah ada dan tidak kosong.",
+      "tooManyImports": "Terlalu banyak klon berjalan bersamaan. Tunggu hingga selesai atau batalkan salah satu.",
+      "unknown": "Tidak dapat mengklon repositori. Periksa URL dan akses Git."
+    }
   },
   "taskManagement": {
     "scope": "Hanya berlaku untuk tugas akun ini di komputer ini.",

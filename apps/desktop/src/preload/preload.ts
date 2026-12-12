@@ -757,6 +757,7 @@ const fanOutPluginUpdateConsentHoldsChanged = createIpcFanOut(
 const fanOutPluginInstallProgress = createIpcFanOut('plugin-market:install-progress');
 const fanOutSchemaDriftWarning = createIpcFanOut('local-db:schema-drift-warning');
 const fanOutProjectAliasesChanged = createIpcFanOut('local-db:project-aliases:changed');
+const fanOutProjectImportsChanged = createIpcFanOut('sidebar-settings:project-imports-changed');
 const fanOutSessionImportProgress = createIpcFanOut('session-import:progress');
 const fanOutSidebarPinnedOrderChanged = createIpcFanOut('sidebar-settings:pinned-order-changed');
 const fanOutSidebarHiddenProjectKeysChanged = createIpcFanOut(
@@ -6736,6 +6737,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
       cachedIconImage: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }): Promise<string | null> =>
         ipcRenderer.invoke('sidebar-settings:resolve-cached-project-icon-image', input),
       updateInfo: (input: unknown) => ipcRenderer.invoke('sidebar-settings:set-project-info', input),
+      listImports: (): Promise<import('@cindy/maker-shared/project-alias-sync').ProjectImportJob[]> =>
+        ipcRenderer.invoke('sidebar-settings:list-project-imports'),
+      cancelImport: (input: {
+        importId: string;
+        dataOwnerId?: string;
+        ownerGeneration?: number;
+      }): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke('sidebar-settings:cancel-project-import', input),
+      dismissImport: (input: {
+        importId: string;
+        dataOwnerId?: string;
+        ownerGeneration?: number;
+      }): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke('sidebar-settings:dismiss-project-import', input),
+      onImportsChanged: (
+        cb: (
+          payload: import('@cindy/maker-shared/project-alias-sync').ProjectImportsChangedPayload,
+          ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+        ) => void,
+      ) => fanOutProjectImportsChanged(cb as IpcCallback),
       list: (): Promise<unknown> => ipcRenderer.invoke('local-db:project-aliases:list'),
       set: (input: { projectKey: string; alias: string }): Promise<unknown> =>
         ipcRenderer.invoke('local-db:project-aliases:set', input),

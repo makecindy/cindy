@@ -1,0 +1,271 @@
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectCloneProgress, ProjectImportJob } from '@cindy/maker-shared/project-alias-sync';
+import { GitRunError } from '../git-review/gitRunner';
+import { reserveNewProject } from '../projectCreation';
+import {
+  abortAllProjectImports,
+  cancelProjectImport,
+  dismissProjectImport,
+  listProjectImports,
+  resetProjectImportsForTests,
+  startAsyncProjectImport,
+  subscribeProjectImportRegistered,
+  subscribeProjectImportsChanged,
+} from '../projectImportCore';
+
+let currentOwner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+let boundaryPending = false;
+
+vi.mock('../appSessionState.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../appSessionState.js')>();
+  return {
+    ...actual,
+    getActiveDataOwnerPushStamp: () => currentOwner,
+    isAppSessionBoundaryPending: () => boundaryPending,
+  };
+});
+
+vi.mock('../dialogue-workspace-settings.js', () => ({
+  dialogueWorkspaceRoots: () => [],
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('projectImportCore', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    currentOwner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    boundaryPending = false;
+    resetProjectImportsForTests();
+    root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cindy-import-core-')));
+  });
+
+  afterEach(async () => {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('starts asynchronously, streams progress, finalizes on completion, and emits registered event', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'Cindy', repositoryUrl: 'https://github.com/makecindy/cindy' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const gate = deferred<{ stdout: string; stderr: string; exitCode: number }>();
+    let emitProgress: ((progress: ProjectCloneProgress) => void) | undefined;
+    const git = vi.fn(async (_args: readonly string[], options?: { onCloneProgress?: (progress: ProjectCloneProgress) => void }) => {
+      emitProgress = options?.onCloneProgress;
+      return gate.promise;
+    });
+
+    const snapshots: Array<readonly ProjectImportJob[]> = [];
+    const registered: string[] = [];
+    const offChanged = subscribeProjectImportsChanged((event) => snapshots.push(event.jobs));
+    const offRegistered = subscribeProjectImportRegistered((event) => registered.push(event.createdProjectKey));
+
+    try {
+      const finalize = vi.fn(async () => ({ createdProjectKey: `local:${reserved.directory}` }));
+      const started = startAsyncProjectImport({
+        owner: currentOwner,
+        reserved,
+        name: 'Cindy',
+        shallow: true,
+        assertBackgroundCurrent: () => {},
+        finalize,
+        deps: { git: git as never },
+      });
+
+      expect(started.status).toBe('cloning');
+      expect(started.shallow).toBe(true);
+      expect(listProjectImports()).toHaveLength(1);
+
+      await vi.waitFor(() => expect(emitProgress).toBeTypeOf('function'));
+      emitProgress!({ phase: 'receiving', percent: 40, done: 40, total: 100, bytesText: '10.00 MiB', rateText: '2.00 MiB/s' });
+      expect(listProjectImports()[0]?.progress).toMatchObject({ phase: 'receiving', percent: 40 });
+
+      gate.resolve({ stdout: '', stderr: '', exitCode: 0 });
+      await vi.waitFor(() => expect(registered).toEqual([`local:${reserved.directory}`]));
+      expect(finalize).toHaveBeenCalledTimes(1);
+      expect(snapshots.at(-1)?.[0]).toMatchObject({ id: started.id, status: 'completed' });
+    } finally {
+      offChanged();
+      offRegistered();
+    }
+  });
+
+  it('aborts git, removes owned directory, and clears job when cancelled', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'CancelMe', repositoryUrl: 'https://github.com/org/cancel-me' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const git = vi.fn(async (args: readonly string[], options?: { signal?: AbortSignal }) => {
+      await writeFile(path.join(reserved.directory, 'partial.pack'), 'data');
+      return new Promise<never>((_resolve, reject) => {
+        const abort = () =>
+          reject(new GitRunError({ args, aborted: true, exitCode: null, stdout: '', stderr: '' }));
+        if (options?.signal?.aborted) {
+          abort();
+          return;
+        }
+        options?.signal?.addEventListener('abort', abort, { once: true });
+      });
+    });
+
+    const started = startAsyncProjectImport({
+      owner: currentOwner,
+      reserved,
+      name: 'CancelMe',
+      assertBackgroundCurrent: () => {},
+      finalize: async () => ({}),
+      deps: { git: git as never },
+    });
+
+    await vi.waitFor(() => expect(git).toHaveBeenCalledTimes(1));
+    expect(cancelProjectImport({ importId: started.id, ...currentOwner })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(listProjectImports()).toEqual([]));
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it('records classified failure, cleans partial files, supports dismiss and retry replacement', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'FailRepo', repositoryUrl: 'https://github.com/org/fail' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const gitFail = vi.fn(async (args: readonly string[]) => {
+      await writeFile(path.join(reserved.directory, 'partial'), 'data');
+      throw new GitRunError({
+        args,
+        exitCode: 128,
+        stdout: '',
+        stderr: 'fatal: Authentication failed for https://github.com/org/fail.git',
+      });
+    });
+
+    const failedJob = startAsyncProjectImport({
+      owner: currentOwner,
+      reserved,
+      name: 'FailRepo',
+      assertBackgroundCurrent: () => {},
+      finalize: async () => ({}),
+      deps: { git: gitFail as never },
+    });
+
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(listProjectImports()[0]?.errorCode).toBe('auth_failed');
+    expect(await readdir(root)).toEqual([]);
+
+    const retryReserved = await reserveNewProject(
+      { name: 'FailRepo', repositoryUrl: 'https://github.com/org/fail' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const gate = deferred<{ stdout: string; stderr: string; exitCode: number }>();
+    const retried = startAsyncProjectImport({
+      owner: currentOwner,
+      reserved: retryReserved,
+      name: 'FailRepo',
+      replaceImportId: failedJob.id,
+      assertBackgroundCurrent: () => {},
+      finalize: async () => ({ createdProjectKey: `local:${retryReserved.directory}` }),
+      deps: { git: vi.fn(() => gate.promise) as never },
+    });
+
+    expect(listProjectImports().map((j) => j.id)).toEqual([retried.id]);
+    gate.reject(new GitRunError({ args: ['clone'], timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '' }));
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(listProjectImports()[0]?.errorCode).toBe('stalled_timeout');
+
+    expect(dismissProjectImport({ importId: retried.id, ...currentOwner })).toEqual({ ok: true });
+    expect(listProjectImports()).toEqual([]);
+  });
+
+  it('aborts all active clones and cleans up on shutdown', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'QuitCleanup', repositoryUrl: 'https://github.com/org/quit' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const git = vi.fn(async (args: readonly string[], options?: { signal?: AbortSignal }) => {
+      await mkdir(path.join(reserved.directory, '.git'), { recursive: true });
+      return new Promise<never>((_resolve, reject) => {
+        const abort = () =>
+          reject(new GitRunError({ args, aborted: true, exitCode: null, stdout: '', stderr: '' }));
+        if (options?.signal?.aborted) {
+          abort();
+          return;
+        }
+        options?.signal?.addEventListener('abort', abort, { once: true });
+      });
+    });
+
+    startAsyncProjectImport({
+      owner: currentOwner,
+      reserved,
+      name: 'QuitCleanup',
+      assertBackgroundCurrent: () => {},
+      finalize: async () => ({}),
+      deps: { git: git as never },
+    });
+    await vi.waitFor(() => expect(git).toHaveBeenCalledTimes(1));
+
+    await abortAllProjectImports();
+    expect(listProjectImports()).toEqual([]);
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it('enforces the concurrent import cap per owner', async () => {
+    const gates: Array<ReturnType<typeof deferred<{ stdout: string; stderr: string; exitCode: number }>>> = [];
+    for (let i = 0; i < 5; i += 1) {
+      const reserved = await reserveNewProject(
+        { name: `Repo${i}`, repositoryUrl: `https://github.com/org/repo-${i}` },
+        () => {},
+        { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+      );
+      const gate = deferred<{ stdout: string; stderr: string; exitCode: number }>();
+      gates.push(gate);
+      startAsyncProjectImport({
+        owner: currentOwner,
+        reserved,
+        name: `Repo${i}`,
+        assertBackgroundCurrent: () => {},
+        finalize: async () => ({}),
+        deps: {
+          git: vi.fn((args: readonly string[], options?: { signal?: AbortSignal }) => new Promise((res, rej) => {
+            options?.signal?.addEventListener('abort', () => rej(new GitRunError({ args, aborted: true, exitCode: null, stdout: '', stderr: '' })));
+            void gate.promise.then(res, rej);
+          })) as never,
+        },
+      });
+    }
+    const sixth = await reserveNewProject(
+      { name: 'Repo6', repositoryUrl: 'https://github.com/org/repo-6' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    expect(() =>
+      startAsyncProjectImport({
+        owner: currentOwner,
+        reserved: sixth,
+        name: 'Repo6',
+        assertBackgroundCurrent: () => {},
+        finalize: async () => ({}),
+      }),
+    ).toThrow(/Too many repository imports/);
+    await sixth.cleanup();
+  });
+});

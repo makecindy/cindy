@@ -11,7 +11,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/sessions/list', '/api/sessions/get', '/api/sessions/messages', '/api/sessions/agent-switch-intent',
     '/api/sessions/interrupted-pending', '/api/sessions/error-tail-pending', '/api/sessions/interrupted-candidates',
     '/api/messages/list', '/api/messages/around-client-id', '/api/messages/history-view', '/api/messages/work-details', '/api/messages/estimated-value',
-    '/api/turn-change-sets/list', '/api/project-info/get', '/api/project-info/image', '/api/project-aliases/list',
+    '/api/turn-change-sets/list', '/api/project-info/get', '/api/project-info/image', '/api/project-imports/list', '/api/project-aliases/list',
     '/api/recent-workdirs/list', '/api/ghosts', '/api/ghosts/runtime-states', '/api/ghosts/card', '/api/ghosts/cards',
     '/api/plugins/list', '/api/providers', '/api/agents', '/api/agents/auth-state', '/api/agents/status',
     '/api/plugin-engines/list', '/api/plugin-engines/usage',
@@ -202,6 +202,15 @@ export function createHostService(deps) {
     }
     if (pathname === '/api/project-info/set') {
       return { status: 200, body: await deps.updateProjectInfo(body, { legacyDesktop: context.caller?.startsWith('local-api:') }) };
+    }
+    if (pathname === '/api/project-imports/list') {
+      return { status: 200, body: await deps.listProjectImports() };
+    }
+    if (pathname === '/api/project-imports/cancel') {
+      return { status: 200, body: await deps.cancelProjectImport(body) };
+    }
+    if (pathname === '/api/project-imports/dismiss') {
+      return { status: 200, body: await deps.dismissProjectImport(body) };
     }
     if (url.pathname === '/api/project-aliases/list') {
         return { status: 200, body: await deps.listProjectAliases() };

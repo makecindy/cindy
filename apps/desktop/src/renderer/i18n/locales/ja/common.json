@@ -27675,7 +27675,44 @@
     "mutedToast": "このプロジェクトの通知をミュートしました",
     "unmutedToast": "このプロジェクトの通知を許可しました",
     "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
-    "alreadyMutedByProject": "このプロジェクトはすでにミュートされています。プロジェクト設定から解除してください。"
+    "alreadyMutedByProject": "このプロジェクトはすでにミュートされています。プロジェクト設定から解除してください。",
+    "startingClone": "クローンを開始しています…",
+    "shallowClone": "シャロークローン",
+    "shallowCloneHint": "最新のコミットのみ取得します（--depth 1）。大規模なリポジトリの取得が速くなります。",
+    "importCompletedToast": "プロジェクト「{{name}}」の準備ができました",
+    "importStatus": {
+      "failed": "失敗"
+    },
+    "importActions": {
+      "cancel": "クローンをキャンセル",
+      "cancelFailed": "クローンをキャンセルできませんでした",
+      "retry": "再試行",
+      "dismiss": "閉じる"
+    },
+    "importProgress": {
+      "connecting": "接続中…",
+      "cancelling": "キャンセル中…",
+      "phase": {
+        "enumerating": "オブジェクトを列挙中",
+        "counting": "オブジェクトを集計中",
+        "compressing": "オブジェクトを圧縮中",
+        "receiving": "受信中",
+        "resolving": "差分を解決中",
+        "checkout": "チェックアウト中",
+        "filtering": "ファイルをダウンロード中"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "5 分間進行がなかったため、クローンを中止しました。",
+      "timeout": "クローンがタイムアウトしました。",
+      "authFailed": "Git 認証に失敗しました。認証情報または SSH 鍵を確認してください。",
+      "notFound": "リポジトリが見つからないか、アクセス権限がありません。",
+      "networkError": "リポジトリのクローン中にネットワークエラーが発生しました。",
+      "diskFull": "ディスク容量が不足しているため、クローンできません。",
+      "directoryNotEmpty": "保存先フォルダはすでに存在し、空ではありません。",
+      "tooManyImports": "同時に実行中のクローンが多すぎます。完了を待つかキャンセルしてください。",
+      "unknown": "リポジトリをクローンできませんでした。URL と Git のアクセス権を確認してください。"
+    }
   },
   "taskManagement": {
     "scope": "このコンピューターの現在のアカウントにのみ適用されます。",

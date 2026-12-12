@@ -102,7 +102,15 @@ import {
 } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
-import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import {
+  PROJECT_ALIASES_GET_CHANNEL,
+  PROJECT_ALIASES_CHANGED_CHANNEL,
+  PROJECT_IMPORTS_CHANGED_CHANNEL,
+} from '@cindy/maker-shared/project-alias-sync';
+import {
+  applyMobileProjectImportsSnapshot,
+  removeMobileDeviceProjectImports,
+} from '@/session/projectImportStore';
 import {
   acceptRemoteProjectAliasesChanged,
   refreshRemoteProjectAliases,
@@ -451,6 +459,13 @@ const remoteProjectAliasesChangedListeners = new Set<(deviceId: string) => void>
 export function subscribeRemoteProjectAliasesChanged(listener: (deviceId: string) => void): () => void {
   remoteProjectAliasesChangedListeners.add(listener);
   return () => { remoteProjectAliasesChangedListeners.delete(listener); };
+}
+const remoteProjectImportsChangedListeners = new Set<(deviceId: string, payload: unknown) => void>();
+export function subscribeRemoteProjectImportsChanged(
+  listener: (deviceId: string, payload: unknown) => void,
+): () => void {
+  remoteProjectImportsChangedListeners.add(listener);
+  return () => { remoteProjectImportsChangedListeners.delete(listener); };
 }
 export function subscribeRemoteFavoritesChanged(listener: (deviceId: string) => void): () => void {
   remoteFavoritesChangedListeners.add(listener);
@@ -2205,6 +2220,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
         catalogRefresh.cancel(deviceId);
         removeRemoteProjectAliases(deviceId);
+        removeMobileDeviceProjectImports(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
         forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         peerRecoverySchedulerRef.current?.cancel(deviceId);
@@ -3145,6 +3161,14 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     for (const listener of remoteProjectAliasesChangedListeners) listener(env.src);
     return;
   }
+  if (push.channel === PROJECT_IMPORTS_CHANGED_CHANNEL) {
+    if (!isScopedPeer(env.src)) {
+      const payload = push.payload as { jobs?: unknown } | undefined;
+      applyMobileProjectImportsSnapshot(env.src, payload?.jobs ?? []);
+      for (const listener of remoteProjectImportsChangedListeners) listener(env.src, push.payload);
+    }
+    return;
+  }
   if (push.channel === 'maker:provider:changed') {
     handlers.onProviderChanged?.(env.src);
     return;
@@ -3674,6 +3698,7 @@ function wipeUnavailableDeviceMirror(deviceId: string): void {
   evictTaskTagCatalog(deviceId);
   resetRemoteProjectOrderPushFence(deviceId);
   removeRemoteProjectAliases(deviceId);
+  removeMobileDeviceProjectImports(deviceId);
   invalidateScheduleIndexForDevice(deviceId);
   remoteSessionStore.removeDevice(deviceId);
   remoteScheduleEventStore.clearDevice(deviceId);

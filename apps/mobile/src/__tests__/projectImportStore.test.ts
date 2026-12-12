@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TFunction } from 'i18next';
+import {
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+  PROJECT_IMPORTS_CANCEL_CHANNEL,
+  PROJECT_IMPORTS_DISMISS_CHANNEL,
+  PROJECT_IMPORTS_LIST_CHANNEL,
+  PROJECT_SETTINGS_SET_CHANNEL,
+  type ProjectImportJob,
+} from '@cindy/maker-shared/project-alias-sync';
+import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  applyMobileProjectImportsSnapshot,
+  cancelMobileProjectImportJob,
+  dismissMobileProjectImportJob,
+  formatMobileProjectCloneProgress,
+  formatMobileProjectImportFailure,
+  refreshMobileProjectImports,
+  removeMobileDeviceProjectImports,
+  resetMobileProjectImportStoreForTests,
+  retryMobileProjectImportJob,
+  subscribeMobileProjectImportCompletion,
+  upsertMobileProjectImport,
+  useMobileProjectImports,
+  type ScopedMobileProjectImportJob,
+} from '@/session/projectImportStore';
+
+const h = vi.hoisted(() => ({
+  snapshots: new Map<string, { settingsVersion?: number }>(),
+}));
+
+vi.mock('@/session/remoteProjectAliases', () => ({
+  remoteProjectAliasesSnapshot: () => h.snapshots,
+}));
+
+function makeJob(overrides: Partial<ProjectImportJob> = {}): ProjectImportJob {
+  return {
+    id: 'imp-1',
+    name: 'Cindy',
+    repositoryUrl: 'https://github.com/makecindy/cindy.git',
+    directory: '/Users/dev/Projects/Cindy',
+    shallow: false,
+    icon: null,
+    status: 'cloning',
+    progress: { phase: 'receiving', percent: 50, bytesText: '20.00 MiB', rateText: '4.00 MiB/s' },
+    startedAt: 1000,
+    updatedAt: 2000,
+    ...overrides,
+  };
+}
+
+describe('mobile projectImportStore', () => {
+  const OWNER_STAMP = { dataOwnerId: 'acct-1', ownerGeneration: 1 };
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    authOwnerTesting.reset();
+    resetMobileProjectImportStoreForTests();
+    h.snapshots.clear();
+    setMobileAuthOwner('acct-1', 'global');
+  });
+
+  afterEach(() => {
+    resetMobileProjectImportStoreForTests();
+    authOwnerTesting.reset();
+  });
+
+  it('tracks jobs per device, emits completion once, and isolates across account switches', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    let observedAll: readonly ScopedMobileProjectImportJob[] = [];
+    let observedDevA: readonly ScopedMobileProjectImportJob[] = [];
+
+    function Harness() {
+      observedAll = useMobileProjectImports();
+      observedDevA = useMobileProjectImports('dev-a');
+      return null;
+    }
+
+    const completions: Array<{ deviceId: string; createdDirectory: string }> = [];
+    const off = subscribeMobileProjectImportCompletion((event) => {
+      completions.push({ deviceId: event.deviceId, createdDirectory: event.createdDirectory });
+    });
+
+    try {
+      act(() => {
+        root.render(createElement(Harness));
+      });
+      expect(observedAll).toEqual([]);
+
+      act(() => {
+        upsertMobileProjectImport('dev-a', makeJob());
+        upsertMobileProjectImport('dev-b', makeJob({ id: 'imp-2', name: 'Other', startedAt: 2000 }));
+      });
+      expect(observedAll.map((e) => e.job.id)).toEqual(['imp-2', 'imp-1']);
+      expect(observedDevA.map((e) => e.job.id)).toEqual(['imp-1']);
+
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-a', [
+          makeJob({ status: 'completed', createdProjectKey: 'local:/Users/dev/Projects/Cindy' }),
+        ]);
+      });
+      expect(completions).toEqual([{ deviceId: 'dev-a', createdDirectory: '/Users/dev/Projects/Cindy' }]);
+      expect(observedDevA).toEqual([]);
+
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-a', [
+          makeJob({ status: 'completed', createdProjectKey: 'local:/Users/dev/Projects/Cindy' }),
+        ]);
+      });
+      expect(completions).toHaveLength(1);
+
+      act(() => {
+        removeMobileDeviceProjectImports('dev-b');
+      });
+      expect(observedAll).toEqual([]);
+
+      act(() => {
+        upsertMobileProjectImport('dev-a', makeJob({ id: 'imp-3' }));
+      });
+      expect(observedAll).toHaveLength(1);
+
+      act(() => {
+        setMobileAuthOwner('acct-2', 'global');
+      });
+      expect(observedAll).toEqual([]);
+    } finally {
+      off();
+      act(() => root.unmount());
+    }
+  });
+
+  it('invokes list, cancel, dismiss, and retry channels against v12 hosts', async () => {
+    const invoke = vi.fn();
+    h.snapshots.set('dev-old', { settingsVersion: 11 });
+    h.snapshots.set('dev-new', { settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT });
+
+    await refreshMobileProjectImports('dev-old', invoke);
+    expect(invoke).not.toHaveBeenCalled();
+
+    const active = makeJob();
+    invoke.mockResolvedValueOnce([active]);
+    await refreshMobileProjectImports('dev-new', invoke);
+    expect(invoke).toHaveBeenCalledWith('dev-new', PROJECT_IMPORTS_LIST_CHANNEL, [], { background: true });
+
+    invoke.mockResolvedValueOnce({ ok: true });
+    expect(await cancelMobileProjectImportJob('dev-new', 'imp-1', invoke, OWNER_STAMP)).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('dev-new', PROJECT_IMPORTS_CANCEL_CHANNEL, [
+      { importId: 'imp-1', ...OWNER_STAMP },
+    ]);
+
+    const failed = makeJob({ id: 'imp-fail', status: 'failed', errorCode: 'network_error', shallow: true });
+    const retried = makeJob({ id: 'imp-retry', status: 'cloning', shallow: true });
+    invoke.mockResolvedValueOnce({ importJob: retried });
+    expect(await retryMobileProjectImportJob('dev-new', failed, invoke, OWNER_STAMP)).toEqual(retried);
+    expect(invoke).toHaveBeenCalledWith('dev-new', PROJECT_SETTINGS_SET_CHANNEL, [
+      expect.objectContaining({
+        create: true,
+        asyncImport: true,
+        replaceImportId: 'imp-fail',
+        shallow: true,
+        repositoryUrl: failed.repositoryUrl,
+      }),
+    ]);
+
+    invoke.mockResolvedValueOnce({ ok: true });
+    expect(await dismissMobileProjectImportJob('dev-new', 'imp-retry', invoke, OWNER_STAMP)).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('dev-new', PROJECT_IMPORTS_DISMISS_CHANNEL, [
+      { importId: 'imp-retry', ...OWNER_STAMP },
+    ]);
+  });
+
+  it('formats mobile progress and failure copy', () => {
+    const t = ((key: string) => key) as unknown as TFunction;
+    expect(formatMobileProjectCloneProgress(undefined, t)).toBe(
+      'settings.projectInfo.importProgress.connecting',
+    );
+    expect(
+      formatMobileProjectCloneProgress(
+        { phase: 'receiving', percent: 75, bytesText: '30 MiB', rateText: '6 MiB/s' },
+        t,
+      ),
+    ).toBe('settings.projectInfo.importProgress.phase.receiving 75% · 30 MiB · 6 MiB/s');
+    expect(formatMobileProjectImportFailure('not_found', t)).toBe(
+      'settings.projectInfo.importErrors.notFound',
+    );
+    expect(formatMobileProjectImportFailure(undefined, t)).toBe(
+      'settings.projectInfo.importErrors.unknown',
+    );
+  });
+});

@@ -6,10 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import {
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_SETTINGS_SET_CHANNEL,
   type HostProjectAliasesSnapshot,
+  type ProjectImportJob,
 } from '@cindy/maker-shared/project-alias-sync';
+import {
+  resetProjectImportStoreForTests,
+  useAllProjectImports,
+} from '../../lib/projectImportStore';
 import type { ProjectNode } from '../../lib/projectGrouping';
 import { ProjectSettingsDialog } from '../ProjectSettingsDialog';
 
@@ -87,6 +93,7 @@ describe('ProjectSettingsDialog', () => {
   afterEach(() => {
     cleanup();
     remoteProjectAliases.clear();
+    resetProjectImportStoreForTests();
   });
 
   async function seedRemoteSnapshot(aliases: HostProjectAliasesSnapshot['aliases'] = []) {
@@ -282,5 +289,111 @@ describe('ProjectSettingsDialog', () => {
         }),
       ],
     );
+  });
+
+  it('starts async repository import with optional shallow clone on v12 hosts and closes immediately', async () => {
+    const snapV12: HostProjectAliasesSnapshot = {
+      ...makeSnapshot([]),
+      settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+      creationRoot: '/Users/dev/Projects',
+    };
+    const importJob: ProjectImportJob = {
+      id: 'imp-123',
+      name: 'cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/cindy',
+      shallow: true,
+      icon: null,
+      status: 'cloning',
+      progress: { phase: 'connecting' },
+      startedAt: 1_000,
+      updatedAt: 1_000,
+    };
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snapV12;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) return { ...snapV12, importJob };
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const onClose = vi.fn();
+    const onImportStarted = vi.fn();
+    let observedImports: ReturnType<typeof useAllProjectImports> = [];
+    function Observer() {
+      observedImports = useAllProjectImports();
+      return null;
+    }
+
+    const view = render(
+      <>
+        <Observer />
+        <ProjectSettingsDialog
+          project={makeProject({ workingDir: '', displayName: '' })}
+          create
+          onClose={onClose}
+          onImportStarted={onImportStarted}
+        />
+      </>,
+    );
+
+    const repoTab = await view.findByRole('radio', { name: 'projectSettings.source_repository' });
+    fireEvent.click(repoTab);
+
+    const repoInput = view.getByLabelText('projectSettings.repository') as HTMLInputElement;
+    await waitFor(() => expect(repoInput.disabled).toBe(false));
+    fireEvent.change(repoInput, { target: { value: 'https://github.com/makecindy/cindy' } });
+
+    const shallowSwitch = view.getByRole('switch', { name: 'projectSettings.shallowClone' });
+    fireEvent.click(shallowSwitch);
+    expect(shallowSwitch.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onImportStarted).toHaveBeenCalledWith(importJob);
+    expect(observedImports).toEqual([{ deviceId: DEVICE_ID, job: importJob }]);
+    expect(invoke).toHaveBeenCalledWith(
+      DEVICE_ID,
+      PROJECT_SETTINGS_SET_CHANNEL,
+      [
+        expect.objectContaining({
+          create: true,
+          asyncImport: true,
+          shallow: true,
+          repositoryUrl: 'https://github.com/makecindy/cindy',
+        }),
+      ],
+    );
+  });
+
+  it('surfaces specific clone errors when repository import fails', async () => {
+    const snapV12: HostProjectAliasesSnapshot = {
+      ...makeSnapshot([]),
+      settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+      creationRoot: '/Users/dev/Projects',
+    };
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snapV12;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) {
+        throw new Error('[PRECONDITION_FAILED] Too many repository imports are already running');
+      }
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '', displayName: '' })}
+        create
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    const repoInput = view.getByLabelText('projectSettings.repository') as HTMLInputElement;
+    await waitFor(() => expect(repoInput.disabled).toBe(false));
+    fireEvent.change(repoInput, { target: { value: 'https://github.com/makecindy/cindy' } });
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    expect(await view.findByText('projectSettings.importErrors.tooManyImports')).toBeTruthy();
   });
 });

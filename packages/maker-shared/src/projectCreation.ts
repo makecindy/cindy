@@ -103,3 +103,212 @@ export interface ProjectFolderAvailability {
   availablePath: string;
   existingKind: "directory" | "other" | null;
 }
+
+export type ProjectCloneProgressPhase =
+  | "connecting"
+  | "enumerating"
+  | "counting"
+  | "compressing"
+  | "receiving"
+  | "resolving"
+  | "checkout"
+  | "filtering";
+
+export interface ProjectCloneProgress {
+  phase: ProjectCloneProgressPhase;
+  percent?: number;
+  done?: number;
+  total?: number;
+  bytes?: number;
+  bytesText?: string;
+  rateText?: string;
+}
+
+export type ProjectImportFailureReason =
+  | "stalled_timeout"
+  | "timeout"
+  | "auth_failed"
+  | "not_found"
+  | "network_error"
+  | "disk_full"
+  | "directory_not_empty"
+  | "cancelled"
+  | "unknown";
+
+export type ProjectImportJobStatus = "cloning" | "cancelling" | "completed" | "failed";
+
+export interface ProjectImportJob {
+  id: string;
+  name: string;
+  icon: string | null;
+  repositoryUrl: string;
+  directory: string;
+  explicitDirectory?: string;
+  directories?: readonly import("./projectDirectories.js").ProjectDirectory[];
+  notificationsMuted?: boolean;
+  shallow?: boolean;
+  status: ProjectImportJobStatus;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  progress?: ProjectCloneProgress;
+  createdProjectKey?: string;
+  errorCode?: ProjectImportFailureReason;
+  errorDetail?: string;
+}
+
+export interface ProjectImportsChangedPayload {
+  jobs: readonly ProjectImportJob[];
+}
+
+const VALID_CLONE_PHASES: ReadonlySet<string> = new Set([
+  "connecting",
+  "enumerating",
+  "counting",
+  "compressing",
+  "receiving",
+  "resolving",
+  "checkout",
+  "filtering",
+]);
+
+const VALID_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "stalled_timeout",
+  "timeout",
+  "auth_failed",
+  "not_found",
+  "network_error",
+  "disk_full",
+  "directory_not_empty",
+  "cancelled",
+  "unknown",
+]);
+
+const VALID_JOB_STATUSES: ReadonlySet<string> = new Set([
+  "cloning",
+  "cancelling",
+  "completed",
+  "failed",
+]);
+
+function parseCloneProgress(raw: unknown): ProjectCloneProgress | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.phase !== "string" || !VALID_CLONE_PHASES.has(record.phase)) {
+    return undefined;
+  }
+  const progress: ProjectCloneProgress = {
+    phase: record.phase as ProjectCloneProgressPhase,
+  };
+  if (typeof record.percent === "number" && Number.isFinite(record.percent) && record.percent >= 0 && record.percent <= 100) {
+    progress.percent = Math.round(record.percent);
+  }
+  if (typeof record.done === "number" && Number.isFinite(record.done) && record.done >= 0) {
+    progress.done = Math.floor(record.done);
+  }
+  if (typeof record.total === "number" && Number.isFinite(record.total) && record.total >= 0) {
+    progress.total = Math.floor(record.total);
+  }
+  if (typeof record.bytes === "number" && Number.isFinite(record.bytes) && record.bytes >= 0) {
+    progress.bytes = record.bytes;
+  }
+  if (typeof record.bytesText === "string" && record.bytesText.length > 0 && record.bytesText.length <= 48) {
+    progress.bytesText = record.bytesText;
+  }
+  if (typeof record.rateText === "string" && record.rateText.length > 0 && record.rateText.length <= 48) {
+    progress.rateText = record.rateText;
+  }
+  return progress;
+}
+
+export function parseProjectImportJob(raw: unknown): ProjectImportJob | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (
+    typeof record.id !== "string" ||
+    !record.id ||
+    record.id.length > 128 ||
+    typeof record.name !== "string" ||
+    record.name.length > 160 ||
+    (record.icon !== null && typeof record.icon !== "string") ||
+    typeof record.repositoryUrl !== "string" ||
+    !record.repositoryUrl ||
+    record.repositoryUrl.length > 4096 ||
+    typeof record.directory !== "string" ||
+    !record.directory ||
+    record.directory.length > 4096 ||
+    typeof record.status !== "string" ||
+    !VALID_JOB_STATUSES.has(record.status) ||
+    typeof record.startedAt !== "number" ||
+    !Number.isFinite(record.startedAt) ||
+    typeof record.updatedAt !== "number" ||
+    !Number.isFinite(record.updatedAt)
+  ) {
+    return null;
+  }
+  const progress = parseCloneProgress(record.progress);
+  const job: ProjectImportJob = {
+    id: record.id,
+    name: record.name,
+    icon: record.icon,
+    repositoryUrl: record.repositoryUrl,
+    directory: record.directory,
+    status: record.status as ProjectImportJobStatus,
+    startedAt: record.startedAt,
+    updatedAt: record.updatedAt,
+  };
+  if (typeof record.explicitDirectory === "string" && record.explicitDirectory.length > 0 && record.explicitDirectory.length <= 4096) {
+    job.explicitDirectory = record.explicitDirectory;
+  }
+  if (Array.isArray(record.directories)) {
+    const dirs: Array<{ path: string; access: "read" | "write" }> = [];
+    for (const item of record.directories.slice(0, 10)) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { path?: unknown }).path === "string" &&
+        ((item as { access?: unknown }).access === "read" || (item as { access?: unknown }).access === "write")
+      ) {
+        dirs.push({
+          path: (item as { path: string }).path,
+          access: (item as { access: "read" | "write" }).access,
+        });
+      }
+    }
+    if (dirs.length) job.directories = dirs;
+  }
+  if (typeof record.notificationsMuted === "boolean") {
+    job.notificationsMuted = record.notificationsMuted;
+  }
+  if (typeof record.shallow === "boolean") {
+    job.shallow = record.shallow;
+  }
+  if (typeof record.finishedAt === "number" && Number.isFinite(record.finishedAt)) {
+    job.finishedAt = record.finishedAt;
+  }
+  if (progress) job.progress = progress;
+  if (typeof record.createdProjectKey === "string" && record.createdProjectKey.length > 0 && record.createdProjectKey.length <= 4096) {
+    job.createdProjectKey = record.createdProjectKey;
+  }
+  if (typeof record.errorCode === "string" && VALID_FAILURE_REASONS.has(record.errorCode)) {
+    job.errorCode = record.errorCode as ProjectImportFailureReason;
+  }
+  if (typeof record.errorDetail === "string" && record.errorDetail.length > 0) {
+    job.errorDetail = record.errorDetail.slice(0, 300);
+  }
+  return job;
+}
+
+export function parseProjectImportJobs(raw: unknown): ProjectImportJob[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { jobs?: unknown }).jobs)
+      ? (raw as { jobs: unknown[] }).jobs
+      : [];
+  const parsed: ProjectImportJob[] = [];
+  for (const item of list.slice(0, 64)) {
+    const job = parseProjectImportJob(item);
+    if (job) parsed.push(job);
+  }
+  return parsed;
+}

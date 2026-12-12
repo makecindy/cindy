@@ -28165,7 +28165,44 @@
     "mutedToast": "Notifications coupées pour ce projet",
     "unmutedToast": "Notifications autorisées pour ce projet",
     "muteFailed": "Impossible de mettre à jour les notifications du projet. Veuillez réessayer.",
-    "alreadyMutedByProject": "Ce projet est déjà en mode silencieux. Désactivez-le dans les paramètres du projet."
+    "alreadyMutedByProject": "Ce projet est déjà en mode silencieux. Désactivez-le dans les paramètres du projet.",
+    "startingClone": "Démarrage du clonage…",
+    "shallowClone": "Clonage superficiel",
+    "shallowCloneHint": "Télécharge uniquement le dernier commit (--depth 1). Plus rapide pour les grands dépôts.",
+    "importCompletedToast": "Le projet {{name}} est prêt",
+    "importStatus": {
+      "failed": "Échec"
+    },
+    "importActions": {
+      "cancel": "Annuler le clonage",
+      "cancelFailed": "Impossible d’annuler le clonage",
+      "retry": "Réessayer",
+      "dismiss": "Fermer"
+    },
+    "importProgress": {
+      "connecting": "Connexion…",
+      "cancelling": "Annulation…",
+      "phase": {
+        "enumerating": "Énumération",
+        "counting": "Comptage",
+        "compressing": "Compression",
+        "receiving": "Réception",
+        "resolving": "Résolution",
+        "checkout": "Extraction",
+        "filtering": "Téléchargement des fichiers"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Clonage interrompu après 5 minutes sans progression.",
+      "timeout": "Délai dépassé lors du clonage.",
+      "authFailed": "Échec de l’authentification Git. Vérifiez vos identifiants ou clés SSH.",
+      "notFound": "Dépôt introuvable ou accès refusé.",
+      "networkError": "Erreur réseau lors du clonage du dépôt.",
+      "diskFull": "Espace disque insuffisant pour cloner ce dépôt.",
+      "directoryNotEmpty": "Le dossier de destination existe déjà et n’est pas vide.",
+      "tooManyImports": "Trop de clonages sont déjà en cours. Attendez ou annulez-en un.",
+      "unknown": "Impossible de cloner le dépôt. Vérifiez l’URL et l’accès Git."
+    }
   },
   "taskManagement": {
     "scope": "Uniquement pour ce compte sur cet ordinateur.",

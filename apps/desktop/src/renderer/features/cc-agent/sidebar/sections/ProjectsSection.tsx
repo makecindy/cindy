@@ -36,7 +36,19 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { DialogueGroupMenu } from '../DialogueGroupMenu';
 import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
+import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
+import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
+import { useAllProjectInfo } from '../../hooks/useProjectInfo';
+import {
+  cancelProjectImportJob,
+  dismissProjectImportJob,
+  retryProjectImportJob,
+  useAllProjectImports,
+  type ScopedProjectImportJob,
+} from '../../lib/projectImportStore';
+import { ProjectImportRow } from './ProjectImportRow';
 import {
   projectOrderWriteLedger,
   resolveDisplayedProjectOrder,
@@ -689,9 +701,18 @@ export function ProjectsSection({
     );
   }, [filter, projectKeysForOrderBaseline, localPlatform]);
 
+  const allProjectInfo = useAllProjectInfo();
+  const allProjectImports = useAllProjectImports();
+  const visibleProjectImports = useMemo<readonly ScopedProjectImportJob[]>(() => {
+    if (selectedMachineId === MACHINE_ALL) return allProjectImports;
+    return allProjectImports.filter((item) =>
+      selectedMachineId.includes(item.deviceId ?? MACHINE_LOCAL),
+    );
+  }, [allProjectImports, selectedMachineId]);
+
   const deviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive) return [{ deviceId: null, entries: [...visibleMixedEntries] }];
-    return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
+    const sections = splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
       projectKeyScope: localPlatform,
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
@@ -699,6 +720,14 @@ export function ProjectsSection({
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
     });
+    const present = new Set(sections.map((section) => section.deviceId));
+    const missing: MainListDeviceSection[] = [];
+    for (const item of visibleProjectImports) {
+      if (present.has(item.deviceId)) continue;
+      present.add(item.deviceId);
+      missing.push({ deviceId: item.deviceId, entries: [] });
+    }
+    return missing.length > 0 ? [...missing, ...sections] : sections;
   }, [
     deviceGroupingActive,
     visibleMixedEntries,
@@ -710,6 +739,7 @@ export function ProjectsSection({
     displayedProjectOrder.manualProjectOrder,
     localPlatform,
     priorityContext,
+    visibleProjectImports,
   ]);
   const deviceNameSources = useMemo(() => deviceSections.flatMap((section) => section.deviceId ? [{
     deviceId: section.deviceId,
@@ -891,11 +921,89 @@ export function ProjectsSection({
     [flattenedSessionsForSourceLabels, allKnownProjects, t],
   );
 
+  const ownerStampForImport = useCallback(
+    (deviceId: string | null) =>
+      deviceId ? allProjectInfo.remote.get(deviceId)?.ownerStamp : allProjectInfo.local?.ownerStamp,
+    [allProjectInfo],
+  );
+
+  const handleCancelProjectImport = useCallback(
+    async (deviceId: string | null, importId: string) => {
+      const ownerStamp = ownerStampForImport(deviceId);
+      if (!ownerStamp) return;
+      try {
+        await cancelProjectImportJob(deviceId, importId, ownerStamp);
+      } catch {
+        toast.error(t('projectSettings.importActions.cancelFailed'));
+      }
+    },
+    [ownerStampForImport, t],
+  );
+
+  const handleDismissProjectImport = useCallback(
+    async (deviceId: string | null, importId: string) => {
+      const ownerStamp = ownerStampForImport(deviceId);
+      if (!ownerStamp) return;
+      try {
+        await dismissProjectImportJob(deviceId, importId, ownerStamp);
+      } catch {
+        toast.error(t('projectSettings.failed'));
+      }
+    },
+    [ownerStampForImport, t],
+  );
+
+  const handleRetryProjectImport = useCallback(
+    async (deviceId: string | null, job: ScopedProjectImportJob['job']) => {
+      const ownerStamp = ownerStampForImport(deviceId);
+      if (!ownerStamp) return;
+      try {
+        await retryProjectImportJob(deviceId, job, ownerStamp);
+      } catch (error) {
+        if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED') {
+          toast.error(t('projectSettings.createFailed'));
+        }
+      }
+    },
+    [ownerStampForImport, t],
+  );
+
+  const renderProjectImportRows = (
+    items: readonly ScopedProjectImportJob[],
+    hideRemoteMachineLabel: boolean,
+  ): ReactNode =>
+    items.length > 0 ? (
+      <div className="flex flex-col gap-1">
+        {items.map(({ deviceId, job }) => {
+          const remoteName = deviceId
+            ? deviceDisplayName(
+                deviceId,
+                remoteDeviceIndex?.get(deviceId)?.name ?? cachedDeviceNames.get(deviceId),
+                deviceNameSources,
+              )
+            : null;
+          return (
+            <ProjectImportRow
+              key={`${deviceId ?? 'local'}:${job.id}`}
+              deviceId={deviceId}
+              deviceName={remoteName}
+              hideRemoteMachineLabel={hideRemoteMachineLabel}
+              job={job}
+              onCancel={handleCancelProjectImport}
+              onRetry={handleRetryProjectImport}
+              onDismiss={handleDismissProjectImport}
+            />
+          );
+        })}
+      </div>
+    ) : null;
+
   const hasMainListContent =
     (deviceGroupingActive && deviceSections.length > 0) ||
     allProjectKeysForOrder.length > 0 ||
     unclassified.length > 0 ||
     dialogues.length > 0 ||
+    visibleProjectImports.length > 0 ||
     filter.isFilterActive;
 
   const renderProjectNode = (project: ProjectNodeData): ReactNode => (
@@ -1144,6 +1252,7 @@ export function ProjectsSection({
           ) : null}
           {customProjectOrder && !deviceGroupingActive ? (
             <>
+              {renderProjectImportRows(visibleProjectImports, false)}
               <SortableList
                 items={visibleProjectNodes}
                 getId={getProjectId}
@@ -1301,8 +1410,12 @@ export function ProjectsSection({
                                 entry.kind === 'project',
                             )
                             .map((entry) => entry.project);
+                          const sectionImports = visibleProjectImports.filter(
+                            (item) => item.deviceId === section.deviceId,
+                          );
                           return (
                             <>
+                              {renderProjectImportRows(sectionImports, true)}
                               {customProjectOrder ? (
                                 <>
                                   {sectionView.visibleEntries
@@ -1369,6 +1482,7 @@ export function ProjectsSection({
             </div>
           ) : (
             <div className="flex flex-col gap-1">
+              {renderProjectImportRows(visibleProjectImports, false)}
               {visibleMixedEntries
                 .filter((entry) => entry.kind !== 'cindy-make-group')
                 .map((entry) =>
@@ -1383,6 +1497,11 @@ export function ProjectsSection({
           )}
         </div>
       ) : null}
+      {taskListMode === 'inbox' && visibleProjectImports.length > 0 && (
+        <div className="px-3 pt-1 pb-1">
+          {renderProjectImportRows(visibleProjectImports, false)}
+        </div>
+      )}
       {taskListMode === 'inbox' && inboxSessions && (
         <TaskInbox
           now={inboxNow}

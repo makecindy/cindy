@@ -224,6 +224,12 @@ import {
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
+import {
+  refreshProjectImports,
+  removeRemoteDeviceProjectImports,
+  startProjectImportsSubscription,
+  subscribeProjectImportCompletion,
+} from './lib/projectImportStore';
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
@@ -2827,6 +2833,39 @@ function ExpandedView({
   const handleCreateProject = useStableCallback((target: DialogueDeviceTarget | null) =>
     setCreatingProject({ target }),
   );
+
+  useEffect(() => {
+    const stopImports = startProjectImportsSubscription();
+    const stopCompletion = subscribeProjectImportCompletion((event) => {
+      filter.ensureProjectIncluded(
+        event.deviceId
+          ? deviceLinkProjectKey(event.deviceId, event.createdDirectory)
+          : `local:${event.createdDirectory}`,
+      );
+      toast.success(t('projectSettings.importCompletedToast', { name: event.job.name }));
+    });
+    return () => {
+      stopImports();
+      stopCompletion();
+    };
+  }, [filter, t]);
+
+  const onlineRemoteImportKey = switcherDevices
+    .filter((device) => device.online)
+    .map((device) => device.deviceId)
+    .sort()
+    .join(',');
+  useEffect(() => {
+    const onlineIds = new Set(onlineRemoteImportKey ? onlineRemoteImportKey.split(',') : []);
+    for (const device of switcherDevices) {
+      if (onlineIds.has(device.deviceId)) {
+        void refreshProjectImports(device.deviceId);
+      } else {
+        removeRemoteDeviceProjectImports(device.deviceId);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onlineRemoteImportKey captures online device membership changes
+  }, [onlineRemoteImportKey]);
 
   const handleCreateDialogue = useStableCallback((deviceTarget?: DialogueDeviceTarget | null) => {
       let target: DialogueDeviceTarget | null;

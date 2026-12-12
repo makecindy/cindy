@@ -1105,3 +1105,63 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
     hasNonResumableBackgroundWork: true,
   });
 });
+
+it('uses long-running node:http transport instead of undici fetch for synchronous repository clones', async () => {
+  const received: Array<{ path: string; body: unknown }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push({ path: req.url ?? '', body: parsed });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, createdProjectKey: 'local:/Projects/Demo' }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    const client = createHostClient({ baseUrl: `http://127.0.0.1:${port}`, token: 'tok', instanceId: 'inst-clone' });
+    const desktopSyncReply = await client.request('/api/project-info/desktop-set', {
+      input: {
+        create: true,
+        repositoryUrl: 'https://github.com/makecindy/cindy',
+        projectKey: 'local:',
+        field: 'profile',
+        value: { name: 'Cindy' },
+      },
+    });
+    expect(desktopSyncReply).toEqual({ ok: true, createdProjectKey: 'local:/Projects/Demo' });
+    const directSyncReply = await client.request('/api/project-info/set', {
+      create: true,
+      repositoryUrl: 'https://github.com/makecindy/cindy',
+      projectKey: 'local:',
+      field: 'profile',
+      value: { name: 'Cindy' },
+    });
+    expect(directSyncReply).toEqual({ ok: true, createdProjectKey: 'local:/Projects/Demo' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, importJob: { id: 'imp-1' } }), { status: 200 }),
+    );
+    const asyncReply = await client.request('/api/project-info/desktop-set', {
+      input: {
+        create: true,
+        asyncImport: true,
+        repositoryUrl: 'https://github.com/makecindy/cindy',
+        projectKey: 'local:',
+        field: 'profile',
+        value: { name: 'Cindy' },
+      },
+    });
+    expect(asyncReply).toEqual({ ok: true, importJob: { id: 'imp-1' } });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(received).toHaveLength(2);
+  } finally {
+    fetchSpy.mockRestore();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

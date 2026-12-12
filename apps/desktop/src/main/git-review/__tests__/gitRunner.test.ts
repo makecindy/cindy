@@ -205,4 +205,63 @@ describe('git-review gitRunner', () => {
     expect(backend.runBuffer).toHaveBeenCalledOnce();
     expect(spawn).not.toHaveBeenCalled();
   });
+
+  it('emits structured clone progress and retains non-progress diagnostic stderr on failure', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      stdin: { end: vi.fn() },
+      kill: vi.fn(),
+    });
+    vi.mocked(spawn).mockReturnValueOnce(child as never);
+    const updates: unknown[] = [];
+    const pending = runGit(['clone', '--progress', 'https://example.com/repo.git', '/tmp/dest'], {
+      timeoutMs: 60_000,
+      cloneIdleTimeoutMs: 10_000,
+      onCloneProgress: (progress) => updates.push(progress),
+    });
+    setImmediate(() => {
+      child.stderr.emit('data', Buffer.from('Cloning into \'/tmp/dest\'...\n'));
+      child.stderr.emit('data', Buffer.from('Receiving objects:  45% (450/1000), 12.50 MiB | 2.10 MiB/s\r'));
+      child.stderr.emit('data', Buffer.from('fatal: Authentication failed for \'https://example.com/repo.git\'\n'));
+      child.emit('close', 128);
+    });
+    await expect(pending).rejects.toMatchObject({
+      name: 'GitRunError',
+      exitCode: 128,
+      stderr: expect.stringContaining('Authentication failed'),
+    });
+    expect(updates).toContainEqual(
+      expect.objectContaining({
+        phase: 'receiving',
+        percent: 45,
+        done: 450,
+        total: 1000,
+        bytesText: '12.50 MiB',
+        rateText: '2.10 MiB/s',
+      }),
+    );
+  });
+
+  it('marks GitRunError as aborted when cancelled via AbortSignal', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      stdin: { end: vi.fn() },
+      kill: vi.fn(),
+    });
+    vi.mocked(spawn).mockReturnValueOnce(child as never);
+    const controller = new AbortController();
+    const pending = runGit(['clone', '--progress', 'https://example.com/repo.git', '/tmp/dest'], {
+      timeoutMs: 60_000,
+      cloneIdleTimeoutMs: 10_000,
+      signal: controller.signal,
+    });
+    setImmediate(() => controller.abort());
+    await expect(pending).rejects.toMatchObject({
+      name: 'GitRunError',
+      aborted: true,
+    });
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
 });

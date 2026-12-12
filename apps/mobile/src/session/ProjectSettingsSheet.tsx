@@ -21,6 +21,7 @@ import * as Clipboard from "expo-clipboard";
 import Svg, { Circle, Defs, LinearGradient, Stop } from "react-native-svg";
 import { projectIconGradientStops } from "@/theme/tokens";
 import {
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
   isProjectImage,
@@ -35,6 +36,7 @@ import {
   projectLettersValue,
   projectSymbolValue,
   type ProjectIconColor,
+  type ProjectImportJob,
   PROJECT_SETTINGS_SET_CHANNEL,
   projectDirectoryName,
   defaultProjectLetters,
@@ -45,6 +47,7 @@ import {
   projectAliasComparisonKey,
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
+import { upsertMobileProjectImport } from "./projectImportStore";
 import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
 import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { LinkedMobileDeviceIcon } from "@/device-link/MobileDeviceIcon";
@@ -102,12 +105,14 @@ export function ProjectSettingsSheet({
   create = false,
   archiveAction = "archive",
   onCreated,
+  onImportStarted,
   visible,
   onClose,
 }: {
   create?: boolean;
   archiveAction?: "archive" | "unarchive";
   onCreated?(directory: string): void;
+  onImportStarted?(job: ProjectImportJob): void;
   deviceId: string;
   deviceName?: string | null;
   projectKey: string;
@@ -152,17 +157,23 @@ export function ProjectSettingsSheet({
   const [name, setName] = useState(title);
   const nameEdited = useRef(!!title.trim());
   const [repositoryUrl, setRepositoryUrl] = useState("");
+  const [shallowClone, setShallowClone] = useState(false);
   const [source, setSource] = useState<"local" | "repository">("local");
   const repositoryExpanded = source === "repository";
   const chooseSource = (next: "local" | "repository") => {
     if (next === source) return;
     setSource(next);
     setRepositoryUrl("");
+    setShallowClone(false);
     setDirectory("");
     setDirectories([]);
     setError(null);
   };
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
+  const supportsAsyncImport =
+    create && (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT;
+  const useAsyncRepositoryImport =
+    supportsAsyncImport && repositoryExpanded && !!repositoryUrl.trim();
   const automaticDirectory = repositoryCreation && !directory;
   const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
   const formEpoch = useRef(0);
@@ -419,6 +430,8 @@ export function ProjectSettingsSheet({
       const result = (await invoke(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
         {
           create,
+          ...(useAsyncRepositoryImport ? { asyncImport: true } : {}),
+          ...(useAsyncRepositoryImport && shallowClone ? { shallow: true } : {}),
           projectKey,
           ...(create && repositoryUrl.trim()
             ? { repositoryUrl: repositoryUrl.trim() }
@@ -427,11 +440,17 @@ export function ProjectSettingsSheet({
           value,
           ...snapshot.ownerStamp,
         },
-      ])) as { createdProjectKey?: string };
+      ])) as { createdProjectKey?: string; importJob?: ProjectImportJob };
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (result?.importJob) {
+        upsertMobileProjectImport(deviceId, result.importJob);
+        onImportStarted?.(result.importJob);
+        onClose();
+        return;
+      }
       const createdDirectory = result?.createdProjectKey?.startsWith("local:")
         ? result.createdProjectKey.slice(6)
         : directory;
-      if (!isMobileAuthOwnerCurrent(owner)) return;
       await refreshRemoteProjectAliases(
         deviceId,
         () => invoke(deviceId, PROJECT_ALIASES_GET_CHANNEL, []),
@@ -440,8 +459,21 @@ export function ProjectSettingsSheet({
       );
       if (create) onCreated?.(createdDirectory);
       onClose();
-    } catch {
-      if (mounted.current) setError(label(create ? "createFailed" : "failed"));
+    } catch (caughtError) {
+      if (mounted.current) {
+        const message = caughtError instanceof Error ? caughtError.message : "";
+        if (/too many (?:project|repository) imports/i.test(message)) {
+          setError(label("importErrors.tooManyImports"));
+        } else if (/directory already exists and is not empty|empty directory/i.test(message)) {
+          setError(label("importErrors.directoryNotEmpty"));
+        } else if (/clone stalled|no clone progress/i.test(message)) {
+          setError(label("importErrors.stalledTimeout"));
+        } else if (/timed out/i.test(message)) {
+          setError(label("importErrors.timeout"));
+        } else {
+          setError(label(create ? "createFailed" : "failed"));
+        }
+      }
     } finally {
       lock.current = false;
       if (mounted.current) setBusy(false);
@@ -772,9 +804,20 @@ export function ProjectSettingsSheet({
                     placeholderTextColor={colors.textPlaceholder}
                     style={inputStyle}
                   />
+                  {supportsAsyncImport && (
+                    <SettingsGroup footer={label("shallowCloneHint")}>
+                      <SettingsSwitchRow
+                        label={label("shallowClone")}
+                        value={shallowClone}
+                        onValueChange={setShallowClone}
+                        disabled={disabled}
+                        switchTestID="projectSettings.shallowCloneSwitch"
+                      />
+                    </SettingsGroup>
+                  )}
                   {busy && repositoryUrl && (
                     <Text style={[styles.note, noteColor]}>
-                      {label("cloning")}
+                      {label(useAsyncRepositoryImport ? "startingClone" : "cloning")}
                     </Text>
                   )}
                 </View>

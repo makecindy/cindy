@@ -638,3 +638,33 @@ describe('project notification mute protocol', () => {
     })).toBeUndefined();
   });
 });
+
+describe('project import job schema parsing', () => {
+  it('parses valid jobs and filters malformed entries', async () => {
+    const { parseProjectImportJob, parseProjectImportJobs } = await import('../projectCreation');
+    const valid = {
+      id: 'imp-1',
+      name: 'Cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/Cindy',
+      shallow: true,
+      icon: 'symbol:Rocket:blue',
+      status: 'cloning',
+      progress: {
+        phase: 'receiving',
+        percent: 42,
+        done: 420,
+        total: 1000,
+        bytes: 12_582_912,
+        bytesText: '12.00 MiB',
+        rateText: '3.20 MiB/s',
+      },
+      startedAt: 1000,
+      updatedAt: 2000,
+    };
+    expect(parseProjectImportJob(valid)).toEqual(valid);
+    expect(parseProjectImportJob({ ...valid, status: 'bogus' })).toBeNull();
+    expect(parseProjectImportJob({ ...valid, id: '' })).toBeNull();
+    expect(parseProjectImportJobs([valid, null, { id: 'bad' }])).toEqual([valid]);
+  });
+});

@@ -1,4 +1,5 @@
 import { observeCloneProgress } from './cloneProgress.js';
+import type { ProjectCloneProgress } from '@cindy/maker-shared/project-alias-sync';
 import { constants as osConstants } from 'node:os';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -25,6 +26,7 @@ export class GitRunError extends Error {
   readonly timeoutMs?: number;
   readonly signal?: NodeJS.Signals;
   readonly cloneStalled?: boolean;
+  readonly aborted?: boolean;
   readonly cause?: Error;
 
   constructor(opts: {
@@ -36,6 +38,7 @@ export class GitRunError extends Error {
     timeoutMs?: number;
     signal?: NodeJS.Signals;
     cloneStalled?: boolean;
+    aborted?: boolean;
     cause?: Error;
     message?: string;
   }) {
@@ -53,6 +56,7 @@ export class GitRunError extends Error {
     this.stderr = opts.stderr;
     this.timeoutMs = opts.timeoutMs;
     this.cloneStalled = opts.cloneStalled;
+    this.aborted = opts.aborted;
     this.cause = opts.cause;
     this.signal = opts.signal;
   }
@@ -121,8 +125,11 @@ export function gitChildEnv(extraEnv?: Record<string, string | undefined>): Node
   };
 }
 
+const MAX_CLONE_DIAGNOSTIC_STDERR_BYTES = 16 * 1024;
+
 interface GitTextRunOptions extends GitRunOptions {
   cloneIdleTimeoutMs?: number;
+  onCloneProgress?: (progress: ProjectCloneProgress) => void;
 }
 
 async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, operation = args): Promise<GitRunResult> {
@@ -136,6 +143,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
       exitCode: null,
       stdout: '',
       stderr: '',
+      aborted: true,
       message: `git ${args.join(' ')} aborted`,
     });
   }
@@ -154,12 +162,20 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
     dispatchCheck.getStore()?.track?.(child);
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    let diagnosticStderr = '';
     let stdoutBytes = 0;
     let settled = false;
     let stdoutTooLarge = false;
     let timer: NodeJS.Timeout | null = null;
 
     let idleTimer: NodeJS.Timeout | undefined;
+    const collectStderr = () => {
+      if (readProgress) {
+        readProgress(null);
+        return diagnosticStderr;
+      }
+      return Buffer.concat(stderrChunks).toString('utf8');
+    };
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -178,7 +194,8 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
             cwd: opts.cwd,
             exitCode: null,
             stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-            stderr: Buffer.concat(stderrChunks).toString('utf8'),
+            stderr: collectStderr(),
+            aborted: true,
             message: `git ${args.join(' ')} aborted`,
           }),
         );
@@ -192,7 +209,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
         cwd: opts.cwd,
         exitCode: null,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        stderr: collectStderr(),
         timeoutMs: budget,
         cloneStalled,
         message: `git ${args.join(' ')} timed out after ${budget}ms`,
@@ -201,7 +218,22 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
     timer = setTimeout(() => expire(timeoutMs), timeoutMs);
     const idleMs = opts.cloneIdleTimeoutMs;
     if (idleMs !== undefined) idleTimer = setTimeout(() => expire(idleMs, true), idleMs);
-    const readProgress = idleTimer ? observeCloneProgress(() => idleTimer?.refresh()) : undefined;
+    const readProgress =
+      idleTimer || opts.onCloneProgress
+        ? observeCloneProgress(
+            (progress) => {
+              idleTimer?.refresh();
+              opts.onCloneProgress?.(progress);
+            },
+            (line) => {
+              const next = diagnosticStderr ? `${diagnosticStderr}\n${line}` : line;
+              diagnosticStderr =
+                next.length > MAX_CLONE_DIAGNOSTIC_STDERR_BYTES
+                  ? next.slice(-MAX_CLONE_DIAGNOSTIC_STDERR_BYTES)
+                  : next;
+            },
+          )
+        : undefined;
 
     opts.signal?.addEventListener('abort', abort, { once: true });
 
@@ -228,7 +260,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
             cwd: opts.cwd,
             exitCode: null,
             stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-            stderr: Buffer.concat(stderrChunks).toString('utf8'),
+            stderr: collectStderr(),
             cause: err,
           }),
         );
@@ -237,7 +269,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
     child.on('close', (code, signal) => {
       finish(() => {
         const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-        const stderr = Buffer.concat(stderrChunks).toString('utf8');
+        const stderr = collectStderr();
         if (stdoutTooLarge) {
           reject(
             new GitRunError({

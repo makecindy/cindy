@@ -1,5 +1,6 @@
 import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import fs from 'node:fs';
+import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -59,22 +60,92 @@ export interface HostClient {
   request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
+function isSyncRepositoryCloneHostRequest(path: string, body: unknown): boolean {
+  if (path !== '/api/project-info/desktop-set' && path !== '/api/project-info/set') return false;
+  const payload =
+    path === '/api/project-info/desktop-set' && body && typeof body === 'object'
+      ? (body as { input?: unknown }).input
+      : body;
+  if (!payload || typeof payload !== 'object') return false;
+  const candidate = payload as { create?: unknown; repositoryUrl?: unknown; asyncImport?: unknown };
+  return candidate.create === true && typeof candidate.repositoryUrl === 'string' && candidate.repositoryUrl.trim().length > 0 && candidate.asyncImport !== true;
+}
+
+function postLongRunningHostJson(
+  urlText: string,
+  headers: Record<string, string>,
+  payload: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(urlText);
+    const req = http.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || undefined,
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        headers: { ...headers, 'content-length': Buffer.byteLength(payload).toString() },
+        timeout: 0,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const status = res.statusCode ?? 0;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+        res.on('error', reject);
+      },
+    );
+    const onAbort = () => {
+      req.destroy(signal?.reason instanceof Error ? signal.reason : new Error('Aborted'));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      req.once('close', () => signal.removeEventListener('abort', onAbort));
+    }
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
     async request(path, body, signal) {
-      const response = await fetch(`${config.baseUrl}${path}`, {
-        method: 'POST',
-        redirect: 'error',
-        signal,
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${config.token}`,
-          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
-        },
-        body: JSON.stringify(body ?? null),
-      });
-      const text = await response.text();
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        authorization: `Bearer ${config.token}`,
+        ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
+      };
+      const payload = JSON.stringify(body ?? null);
+      let response: { ok: boolean; status: number };
+      let text: string;
+      if (isSyncRepositoryCloneHostRequest(path, body)) {
+        const result = await postLongRunningHostJson(`${config.baseUrl}${path}`, headers, payload, signal);
+        response = { ok: result.ok, status: result.status };
+        text = result.text;
+      } else {
+        const fetched = await fetch(`${config.baseUrl}${path}`, {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers,
+          body: payload,
+        });
+        response = fetched;
+        text = await fetched.text();
+      }
       if (!response.ok) {
         if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
           throw createIpcError('UNSUPPORTED_CAPABILITY', 'This Host does not support project search');
