@@ -92,8 +92,8 @@ async function fixture(
             version: 1,
             enabled: true,
             canControl: true,
-            viewerDisplay: true,
-            viewerDisplayRestore: true,
+            viewerDisplay: !resolutionRestore,
+            viewerDisplayRestore: !resolutionRestore,
             resolutionRestore,
             clipboardText: true,
             automaticReconnect: true,
@@ -140,15 +140,19 @@ async function fixture(
     resolution: memory,
     ...options.api,
   } satisfies RemoteDesktopViewerApi;
-  controller = new DesktopViewerController(api, (options.root ?? {}) as HTMLElement, (state) => {
+  const root = options.root ?? { clientWidth: 960, clientHeight: 1920 };
+  controller = new DesktopViewerController(api, root as HTMLElement, (state) => {
     snapshot = state;
   });
   await vi.advanceTimersByTimeAsync(0);
-  return { control, heartbeat, clipboard, resolution, memory, api };
+  return { control, heartbeat, clipboard, resolution, memory, api, root };
 }
 const present = () => runtime.post?.({ type: 'streaming', epoch: 'lease' });
 const mode4k = { id: '4k', width: 3840, height: 2160, current: false };
-const portrait = { id: '640', width: 640, height: 1242, current: false };
+function resize(root: { clientWidth: number; clientHeight: number }, width: number, height: number) {
+  Object.assign(root, { clientWidth: width, clientHeight: height });
+  runtime.post?.({ type: 'viewportChanged', width, height, epoch: 'lease' });
+}
 const inputEnabled = () =>
   runtime.receive.mock.calls.filter(([message]) => message.type === 'control').at(-1)?.[0]
     .enabled ?? false;
@@ -173,7 +177,7 @@ it('does not silently make a persistent resolution change on an older host', asy
 it('matches the viewer ratio without replacing the lease or resetting input sequence', async () => {
   const f = await fixture();
   present();
-  await controller.fitDisplay(500, 1000);
+  await controller.followWindow();
   expect(snapshot.displayId).toBe('one');
   expect(snapshot.controlling).toBe(true);
   expect(f.control).toHaveBeenLastCalledWith(true);
@@ -188,10 +192,11 @@ it('matches the viewer ratio without replacing the lease or resetting input sequ
 });
 
 it('changes portrait resolution using the same temporary screen lease', async () => {
-  await fixture();
+  const { root } = await fixture();
   present();
-  await controller.fitDisplay(500, 1000);
-  await controller.resolution(portrait);
+  await controller.followWindow();
+  resize(root, 640, 1242);
+  await vi.advanceTimersByTimeAsync(250);
   expect(snapshot.controlling).toBe(true);
   expect(snapshot.displayId).toBe('one');
   expect(runtime.receive).toHaveBeenCalledWith({
@@ -757,7 +762,7 @@ it('sizes the actual-size window without the fullscreen system inset on the tool
 });
 
 it('passes actual logical geometry to rendering and reacquires control after fitting', async () => {
-  const f = await fixture();
+  const f = await fixture(undefined, false, { root: { clientWidth: 1920, clientHeight: 1420 } });
   const original = f.api.request;
   vi.spyOn(f.api, 'request').mockImplementation(async (generation, request) =>
     request.op === 'viewerDisplay'
@@ -770,7 +775,8 @@ it('passes actual logical geometry to rendering and reacquires control after fit
       : original(generation, request),
   );
   present();
-  await controller.fitDisplay(1920, 1420);
+  const request = f.api.request;
+  await controller.followWindow();
   expect(runtime.receive).toHaveBeenCalledWith({
     type: 'videoSettings',
     width: 960,
@@ -780,8 +786,10 @@ it('passes actual logical geometry to rendering and reacquires control after fit
   });
   expect(snapshot.controlling).toBe(true);
   expect(f.control).toHaveBeenLastCalledWith(true);
-  const current = (await controller.resolutionModes()).filter((mode) => mode.current);
-  expect(current).toMatchObject([{ width: 1920, height: 1420 }]);
+  expect(snapshot.fittedDisplay).toEqual({ width: 960, height: 710 });
+  resize(f.root, 1920, 1420);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(vi.mocked(request).mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
 });
 
 const sent = (type: string) =>
@@ -792,7 +800,7 @@ it('keeps the running video when the host confirms a live display switch', async
   const request = vi.spyOn(f.api, 'request');
   present();
   runtime.receive.mockClear();
-  await controller.fitDisplay(500, 1000);
+  await controller.followWindow();
   expect(request).toHaveBeenCalledWith(
     1,
     expect.objectContaining({ op: 'viewerDisplay', keepVideo: true }),
@@ -825,27 +833,76 @@ it('applies a listed mode without reading the mode list again', async () => {
   expect(request.mock.calls.some(([, r]) => r.op === 'displayModes')).toBe(false);
 });
 
-it('offers same-ratio choices after fitting and restores the original display', async () => {
+it('coalesces dragging and cancels a pending resize when restoring the original display', async () => {
   const f = await fixture();
   const request = vi.spyOn(f.api, 'request');
+  const changes = () => request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay');
   present();
-  expect((await controller.resolutionModes()).map((mode) => mode.id)).toEqual(['4k']);
-  await controller.fitDisplay(500, 1000);
-  expect(snapshot.fittedDisplay).toEqual({ width: 960, height: 1920 });
-  const fitted = await controller.resolutionModes();
-  expect(fitted.every((mode) => Math.abs(mode.width / mode.height - 0.5) < 0.003)).toBe(true);
-  expect(fitted.find((mode) => mode.current)).toMatchObject({ width: 960, height: 1920 });
-  await controller.resolution(fitted[0]);
-  expect(request).toHaveBeenLastCalledWith(
-    1,
-    expect.objectContaining({ op: 'control', enabled: true }),
-    undefined,
-  );
-  expect(snapshot.fittedDisplay).toEqual({ width: 960, height: 1920 });
-  await controller.fitDisplay(500, 1000);
-  expect(request.mock.calls.some(([, r]) => r.op === 'restoreViewerDisplay')).toBe(false);
+  resize(f.root, 1200, 900);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(changes()).toHaveLength(0);
+  await controller.followWindow();
+  const resizeWindow = vi.spyOn(f.api, 'resize');
+  controller.actualSize();
+  expect(resizeWindow).not.toHaveBeenCalled();
+  expect(sent('actualSize')).toHaveLength(1);
+  expect(changes()).toHaveLength(1);
+  resize(f.root, 1210, 920);
+  await vi.advanceTimersByTimeAsync(200);
+  resize(f.root, 1501, 971);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(changes()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(changes()).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1501, height: 971 });
+  expect(f.memory.mock.calls.filter((args) => args.length === 3)).toHaveLength(1);
+  expect(snapshot.displayId).toBe('one');
+  resize(f.root, 500, 1000);
   await controller.restoreDisplay();
+  resize(f.root, 1350, 810);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(changes()).toHaveLength(2);
   expect(request.mock.calls.some(([, r]) => r.op === 'restoreViewerDisplay')).toBe(true);
+  expect(snapshot.fittedDisplay).toBeNull();
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', null);
+});
+
+it('pins an exact size until follow is selected again, including a queued drag', async () => {
+  const f = await fixture();
+  const request = vi.spyOn(f.api, 'request');
+  const sizes = () => request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay');
+  present();
+  await controller.followWindow();
+  resize(f.root, 1102, 720);
+  const fixed = { width: 1920, height: 1080 };
+  await controller.fixedResolution(fixed);
+  resize(f.root, 1060, 738);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sizes()).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ ...fixed, fixed: true });
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fixed', ...fixed });
+  await controller.fixedResolution({ width: 900, height: 1600 });
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fixed', width: 900, height: 1600 });
+  await controller.followWindow();
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fit', width: 1060, height: 738 });
+  resize(f.root, 1111, 763);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1111, height: 763 });
+});
+
+it('reconnects at the exact saved size, rejects invalid input and restores the source', async () => {
+  const f = await fixture(undefined, false, {
+    remembered: { kind: 'fixed', width: 1537, height: 946 },
+  });
+  const request = vi.spyOn(f.api, 'request');
+  present();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(snapshot.fittedDisplay).toEqual({ fixed: true, width: 1537, height: 946 });
+  await expect(controller.fixedResolution({ width: 2561, height: 960 })).rejects.toThrow(
+    'DESKTOP_DISPLAY_MODE_MISSING',
+  );
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+  await controller.restoreDisplay();
   expect(snapshot.fittedDisplay).toBeNull();
   expect(f.memory).toHaveBeenLastCalledWith(1, 'one', null);
 });
@@ -887,7 +944,7 @@ it('reapplies a remembered system mode once control and the first frame are read
   expect(f.resolution).toHaveBeenCalledOnce();
 });
 
-it('reapplies a remembered fit at its own size and ratio', async () => {
+it('reapplies a remembered fit using this window instead of the previous dimensions', async () => {
   const f = await fixture(undefined, false, {
     remembered: { kind: 'fit', width: 1280, height: 960 },
     root: { clientWidth: 1000, clientHeight: 500 },
@@ -897,31 +954,138 @@ it('reapplies a remembered fit at its own size and ratio', async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(request).toHaveBeenCalledWith(
     1,
-    expect.objectContaining({ op: 'viewerDisplay', width: 1280, height: 960 }),
+    expect.objectContaining({ op: 'viewerDisplay', width: 1000, height: 500 }),
     undefined,
   );
-  expect(snapshot.fittedDisplay).toEqual({ width: 1280, height: 960 });
+  expect(snapshot.fittedDisplay).toEqual({ width: 1000, height: 500 });
 });
 
-it('switches the fitted ratio and keeps it across same-ratio sizes', async () => {
+it('applies only the final size after an in-flight change and ignores hidden windows', async () => {
   const f = await fixture();
+  const pending = deferred<void>();
+  const original = f.api.request;
+  const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+    if (r.op === 'viewerDisplay') await pending.promise;
+    return original(generation, r);
+  });
+  const changes = () => request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay');
+  present();
+  const first = controller.followWindow();
+  resize(f.root, 980, 800);
+  await vi.advanceTimersByTimeAsync(400);
+  resize(f.root, 1200, 680);
+  expect(changes()).toHaveLength(1);
+  pending.resolve();
+  await first;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(changes()).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1200, height: 680 });
+  controller.setHidden(true);
+  resize(f.root, 1350, 810);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(changes()).toHaveLength(2);
+  controller.setHidden(false);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1350, height: 810 });
+});
+
+it('leaves the original display untouched for a stale system preset', async () => {
+  const f = await fixture(undefined, true, {
+    caps: { viewerDisplay: true, viewerDisplayRestore: true },
+    remembered: { kind: 'mode', modeId: '4k', width: 3840, height: 2160 },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.resolution).not.toHaveBeenCalled();
+  expect(snapshot.fittedDisplay).toBeNull();
+});
+
+it('never starts window matching without the ability to restore the display', async () => {
+  const f = await fixture(undefined, false, {
+    caps: { viewerDisplayRestore: false },
+    remembered: { kind: 'fit', width: 1200, height: 700 },
+  });
   const request = vi.spyOn(f.api, 'request');
   present();
-  await controller.fitDisplay(500, 1000);
-  const screenRatio = { width: 1512, height: 982 };
-  await controller.fitDisplay(1512, 982, true, undefined, { ratio: screenRatio });
-  expect(request).toHaveBeenCalledWith(
-    1,
-    expect.objectContaining({ op: 'viewerDisplay', width: 1512, height: 982 }),
-    undefined,
-  );
-  expect(snapshot.fittedDisplay).toEqual(screenRatio);
-  await controller.resolution({ id: 'fitted:1210x786', width: 1210, height: 786, current: false });
-  expect(snapshot.fittedDisplay).toEqual(screenRatio);
-  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fit', width: 1210, height: 786 });
+  await controller.followWindow();
+  resize(f.root, 1120, 960);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay')).toBe(false);
 });
 
-it('does not retry a remembered choice that failed in this window', async () => {
+it.each(['resize', 'fixed resolution'])(
+  'does not replay a timed-out %s or carry its failure into a new connection',
+  async (operation) => {
+    const f = await fixture();
+    present();
+    await controller.followWindow();
+    const original = f.api.request;
+    const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+      if (r.op === 'viewerDisplay') throw new Error('[PRECONDITION_FAILED] INVOKE_TIMEOUT');
+      return original(generation, r);
+    });
+    if (operation === 'resize') {
+      resize(f.root, 1024, 768);
+    } else {
+      await expect(controller.fixedResolution({ width: 1024, height: 768 })).rejects.toThrow(
+        'INVOKE_TIMEOUT',
+      );
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    present();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(request.mock.calls.filter(([, r]) => r.op === 'start')).toHaveLength(1);
+    expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+    expect(snapshot).toMatchObject({ ready: true, fittedDisplay: null, displayChangeFailed: false });
+  },
+);
+
+it('resumes a pending window resize only after a failed disconnect', async () => {
+  const pending = deferred<void>();
+  const f = await fixture(undefined, false, {
+    api: {
+      close: async () => {
+        await pending.promise;
+        throw new Error('DESKTOP_CLOSE_FAILED');
+      },
+    },
+  });
+  present();
+  await controller.followWindow();
+  const request = vi.spyOn(f.api, 'request');
+  resize(f.root, 1154, 711);
+  const closing = controller.close();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay')).toBe(false);
+  pending.resolve();
+  await expect(closing).rejects.toThrow('DESKTOP_CLOSE_FAILED');
+  await vi.advanceTimersByTimeAsync(600);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1154, height: 711 });
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+});
+
+it('keeps the saved resolution after a failed switch and retries on a new connection', async () => {
+  const f = await fixture();
+  present();
+  await controller.fixedResolution({ width: 1440, height: 900 });
+  const original = f.api.request;
+  const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+    if (r.op === 'viewerDisplay' && r.width === 1920) throw new Error('DESKTOP_DISPLAY_FAILED');
+    return original(generation, r);
+  });
+  await expect(controller.fixedResolution({ width: 1920, height: 1080 })).rejects.toThrow();
+  expect(snapshot.displayChangeFailed).toBe(true);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(2);
+  expect(snapshot.displayChangeFailed).toBe(false);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
+});
+
+it('tries a failed remembered mode once per connection even if control changes', async () => {
   const f = await fixture(undefined, true, {
     remembered: { kind: 'mode', modeId: '4k', width: 3840, height: 2160 },
   });
@@ -931,11 +1095,12 @@ it('does not retry a remembered choice that failed in this window', async () => 
   expect(f.resolution).toHaveBeenCalledOnce();
   f.heartbeat.mockResolvedValueOnce({ controlling: false });
   await vi.advanceTimersByTimeAsync(3000);
+  expect(f.resolution).toHaveBeenCalledOnce();
   controller.retry();
   await vi.advanceTimersByTimeAsync(0);
   present();
   await vi.advanceTimersByTimeAsync(0);
-  expect(f.resolution).toHaveBeenCalledOnce();
+  expect(f.resolution).toHaveBeenCalledTimes(2);
 });
 
 const channelFixture = async (caps: Record<string, unknown> = { channelRequests: true }) => {
@@ -1051,7 +1216,7 @@ it('needs no separate control request when the host grants it with the lease and
   present();
   expect(f.control).not.toHaveBeenCalled();
   expect(snapshot).toMatchObject({ controlling: true, ready: true });
-  await controller.fitDisplay(500, 1000);
+  await controller.followWindow();
   expect(request).toHaveBeenCalledWith(
     1,
     expect.objectContaining({ op: 'viewerDisplay', control: true }),

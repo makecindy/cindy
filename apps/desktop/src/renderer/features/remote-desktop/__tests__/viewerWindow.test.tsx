@@ -17,7 +17,8 @@ const lifecycle = vi.hoisted(() => ({
   keys: vi.fn(),
   workspaceAction: vi.fn(async () => {}),
   resolutionModes: vi.fn(async (): Promise<unknown[]> => []),
-  fitDisplay: vi.fn(async () => {}),
+  fixedResolution: vi.fn(async () => {}),
+  followWindow: vi.fn(async () => {}),
   restoreDisplay: vi.fn(async () => {}),
   resolution: vi.fn(async () => {}),
   settings: vi.fn(),
@@ -46,7 +47,8 @@ vi.mock('../viewerController', async (importOriginal) => ({
     keys = lifecycle.keys;
     workspaceAction = lifecycle.workspaceAction;
     resolutionModes = lifecycle.resolutionModes;
-    fitDisplay = lifecycle.fitDisplay;
+    fixedResolution = lifecycle.fixedResolution;
+    followWindow = lifecycle.followWindow;
     restoreDisplay = lifecycle.restoreDisplay;
     resolution = lifecycle.resolution;
     settings = lifecycle.settings;
@@ -723,17 +725,8 @@ it('releases shortcut capture when the picture input loses focus programmaticall
   expect(inputFocus).toHaveBeenLastCalledWith(1, false);
 });
 
-it('splits display size into a ratio choice and recommended resolutions for this screen', async () => {
+it('offers native and follow window with confirmed dimensions and no separate mode list', async () => {
   await i18n.changeLanguage('zh-CN');
-  const scrollIntoView = HTMLElement.prototype.scrollIntoView;
-  HTMLElement.prototype.scrollIntoView = vi.fn();
-  onTestFinished(() => {
-    HTMLElement.prototype.scrollIntoView = scrollIntoView;
-  });
-  Object.defineProperties(window.screen, {
-    width: { configurable: true, value: 1512 },
-    height: { configurable: true, value: 982 },
-  });
   Object.assign(window, {
     electronAPI: {
       remoteDesktopViewer: {
@@ -795,63 +788,76 @@ it('splits display size into a ratio choice and recommended resolutions for this
   await act(async () => lifecycle.update?.(state));
   fireEvent.click(screen.getByRole('button', { name: '影音' }));
   const panel = within(screen.getByRole('dialog', { name: '影音' }));
-  const aspect = panel.getByRole('combobox', { name: '画面比例' });
-  const resolution = await panel.findByRole('combobox', { name: '电脑分辨率' });
-  expect(aspect.textContent).toBe('电脑原始 · 16:9');
-  expect(resolution.textContent).toBe('2560 × 1440 · 原生');
-  expect(document.getElementById(aspect.getAttribute('aria-describedby')!)?.textContent).toBe(
-    i18n.t('remoteDesktop.viewer.aspectHint'),
-  );
-  Object.defineProperties(window.screen, {
-    width: { configurable: true, value: 1600 },
-    height: { configurable: true, value: 900 },
-  });
-  act(() => {
-    window.dispatchEvent(new Event('resize'));
-  });
-  expect(aspect.textContent).toBe('电脑原始 · 16:9（推荐）');
-  Object.defineProperties(window.screen, {
-    width: { configurable: true, value: 1512 },
-    height: { configurable: true, value: 982 },
-  });
-  act(() => {
-    window.dispatchEvent(new Event('resize'));
-  });
-  expect(aspect.textContent).toBe('电脑原始 · 16:9');
-  fireEvent.keyDown(aspect, { key: 'ArrowDown' });
-  const choice = await screen.findByRole('option', { name: '本机屏幕 · 1.54:1（推荐）' });
-  expect(screen.queryByRole('option', { name: /当前窗口/ })).toBeNull();
-  lifecycle.resolutionModes.mockResolvedValue([
-    { id: 'fitted:1512x982', width: 1512, height: 982, current: true },
-  ]);
-  fireEvent.keyDown(choice, { key: 'Enter' });
-  await waitFor(() =>
-    expect(lifecycle.fitDisplay).toHaveBeenCalledWith(1512, 982, true, undefined, {
-      ratio: { width: 1512, height: 982 },
+  expect(panel.queryByRole('combobox', { name: '画面比例' })).toBeNull();
+  expect(panel.queryByRole('combobox', { name: '电脑分辨率' })).toBeNull();
+  expect(lifecycle.resolutionModes).not.toHaveBeenCalled();
+  const native = panel.getByRole('radio', { name: '远端原生' });
+  const follow = panel.getByRole('radio', { name: '跟随窗口' });
+  expect(native.getAttribute('aria-checked')).toBe('true');
+  expect(panel.getByText('2560 × 1440')).toBeTruthy();
+  fireEvent.click(follow);
+  expect(lifecycle.followWindow).toHaveBeenCalledOnce();
+  await act(async () => lifecycle.update?.({ ...state, fittedDisplay: { width: 1512, height: 982 } }));
+  expect(follow.getAttribute('aria-checked')).toBe('true');
+  expect(panel.getByText('1512 × 982')).toBeTruthy();
+  const button = (name: string) => panel.getByRole('button', { name });
+  expect(panel.queryByRole('switch', { name: '声音' })).toBeNull();
+  expect(panel.queryByRole('switch', { name: '被控端静音' })).toBeNull();
+  fireEvent.click(button('自定义分辨率'));
+  expect(panel.queryByRole('radio', { name: '跟随窗口' })).toBeNull();
+  fireEvent.click(button('1920 × 1080'));
+  fireEvent.click(button('返回'));
+  expect(document.activeElement).toBe(button('自定义分辨率'));
+  expect(lifecycle.fixedResolution).not.toHaveBeenCalled();
+  fireEvent.click(button('自定义分辨率'));
+  fireEvent.click(panel.getByRole('radio', { name: '16:9' }));
+  fireEvent.click(button('1920 × 1080'));
+  const width = panel.getByRole('textbox', { name: '宽度' }) as HTMLInputElement;
+  const height = panel.getByRole('textbox', { name: '高度' }) as HTMLInputElement;
+  fireEvent.change(width, { target: { value: '1600' } });
+  expect(height.value).toBe('900');
+  fireEvent.click(button('切换竖屏'));
+  expect(width.value).toBe('900');
+  expect(height.value).toBe('1600');
+  fireEvent.click(button('锁定比例'));
+  fireEvent.change(height, { target: { value: '2561' } });
+  expect(button('应用分辨率').hasAttribute('disabled')).toBe(true);
+  fireEvent.change(height, { target: { value: '1513' } });
+  expect(lifecycle.fixedResolution).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(button('应用分辨率')));
+  expect(lifecycle.fixedResolution).toHaveBeenCalledExactlyOnceWith({ width: 900, height: 1513 });
+  await act(async () =>
+    lifecycle.update?.({
+      ...state,
+      fittedDisplay: { fixed: true, width: 900, height: 1513 },
     }),
   );
+  expect(button('自定义 · 900 × 1513').getAttribute('aria-pressed')).toBe('true');
+  expect(panel.queryByRole('textbox', { name: '宽度' })).toBeNull();
+  expect(panel.getByText('900 × 1513')).toBeTruthy();
+  expect(panel.getByRole('radio', { name: '跟随窗口' }).getAttribute('aria-checked')).toBe('false');
+  const original = panel.getByRole('radio', { name: '远端原生' });
+  expect(original.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(original);
+  expect(lifecycle.restoreDisplay).toHaveBeenCalledOnce();
+  fireEvent.click(button('自定义 · 900 × 1513'));
+  expect(panel.getByRole('textbox', { name: '宽度' })).toBeTruthy();
+  await act(async () => lifecycle.update?.({ ...state, ready: false, controlling: false }));
+  expect(panel.queryByRole('textbox', { name: '宽度' })).toBeNull();
   await act(async () =>
-    lifecycle.update?.({ ...state, fittedDisplay: { width: 1512, height: 982 } }),
+    lifecycle.update?.({
+      ...state,
+      caps: { ...state.caps!, systemAudio: true, hostMute: true },
+    }),
   );
-  await waitFor(() => expect(resolution.textContent).toBe('1512 × 982 · 与本机一致'));
-  expect(aspect.textContent).toBe('本机屏幕 · 1.54:1（推荐）');
-  expect(document.getElementById(resolution.getAttribute('aria-describedby')!)?.textContent).toBe(
-    i18n.t('remoteDesktop.viewer.resolutionTierHint'),
-  );
-  fireEvent.keyDown(resolution, { key: 'ArrowDown' });
-  fireEvent.keyDown(await screen.findByRole('option', { name: '1210 × 786 · 字更大' }), {
-    key: 'Enter',
-  });
-  await waitFor(() =>
-    expect(lifecycle.resolution).toHaveBeenCalledWith(
-      expect.objectContaining({ width: 1210, height: 786 }),
-    ),
-  );
-  fireEvent.keyDown(aspect, { key: 'ArrowDown' });
-  fireEvent.keyDown(await screen.findByRole('option', { name: '电脑原始 · 16:9' }), {
-    key: 'Enter',
-  });
-  await waitFor(() => expect(lifecycle.restoreDisplay).toHaveBeenCalledOnce());
+  expect(panel.getByRole('switch', { name: '声音' }).hasAttribute('disabled')).toBe(false);
+  expect(panel.getByRole('switch', { name: '被控端静音' }).hasAttribute('disabled')).toBe(false);
+  await act(async () => lifecycle.update?.({ ...state, controlling: false }));
+  expect(panel.getByRole('radio', { name: '跟随窗口' }).hasAttribute('disabled')).toBe(true);
+  await act(async () => lifecycle.update?.({ ...state, caps: { ...state.caps!, viewerDisplayRestore: false, resolutionRestore: true } }));
+  expect(panel.queryByRole('radio', { name: '跟随窗口' })).toBeNull();
+  const resolution = await panel.findByRole('combobox', { name: '电脑分辨率' });
+  expect(resolution.textContent).toBe('2560 × 1440 · 原生');
 });
 
 it('explains why a manual clipboard transfer failed and clears it on the next attempt', async () => {
@@ -987,7 +993,9 @@ it('switches connection route from Display & Sound and explains when relay has n
   await act(async () => lifecycle.update?.(base));
   fireEvent.click(screen.getByRole('button', { name: '影音' }));
   const panel = within(screen.getByRole('dialog', { name: '影音' }));
-  expect(panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteHint'))).toBeDefined();
+  expect(
+    panel.getByRole('button', { name: i18n.t('remoteDesktop.viewer.connectionRouteHint') }),
+  ).toBeDefined();
   fireEvent.click(panel.getByRole('radio', { name: i18n.t('remoteDesktop.viewer.routeRelay') }));
   expect(lifecycle.connectionRoute).toHaveBeenCalledExactlyOnceWith('relay');
   await act(async () =>

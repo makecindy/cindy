@@ -254,9 +254,77 @@
 .remote-viewer-field > :nth-child(n + 3) {
   grid-column: 1 / -1;
 }
-.remote-viewer-display-select {
-  flex: none;
-  width: 100%;
+.remote-viewer-media {
+  gap: var(--space-3);
+  padding-inline: var(--space-5);
+}
+.remote-viewer-media .remote-viewer-panel-heading {
+  gap: var(--space-1);
+  min-height: var(--space-7);
+  margin-inline-end: calc(-1 * var(--space-1));
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.remote-viewer-media .remote-viewer-panel-heading strong {
+  font-size: var(--text-15);
+}
+.remote-viewer-media .remote-viewer-panel-section {
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+}
+.remote-viewer-media .remote-viewer-field:not(.remote-viewer-field-wide) {
+  display: flex;
+  flex-flow: row wrap;
+  justify-content: space-between;
+}
+.remote-viewer-media .remote-viewer-field > .cindy-segmented {
+  min-width: min(100%, var(--space-40));
+  width: max-content;
+}
+.remote-viewer-media .remote-viewer-field .cindy-segmented-option {
+  padding-inline: var(--space-2);
+}
+.remote-viewer-media .remote-viewer-field > div:first-child {
+  justify-content: flex-start;
+  gap: var(--space-0_5);
+}
+.remote-viewer-media > *,
+.remote-viewer-media .remote-viewer-panel-section > * {
+  flex-shrink: 0;
+}
+.remote-viewer-choices.cindy-segmented {
+  gap: var(--space-2);
+  overflow: visible;
+  border-radius: var(--radius-xl);
+  background: transparent;
+}
+.remote-viewer-choices .cindy-segmented-option {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+  border-color: var(--border-default);
+}
+.remote-viewer-ratios.cindy-segmented {
+  border-radius: var(--radius);
+}
+.remote-viewer-choices .cindy-segmented-plate {
+  border: 1px solid var(--focus-ring);
+  background: color-mix(in srgb, var(--focus-ring) 8%, transparent);
+  box-shadow: none;
+}
+.remote-viewer-choices .cindy-segmented-option[data-selected='true'] {
+  border-color: transparent;
+  color: var(--info-700);
+}
+.remote-viewer-preset[aria-pressed='true'],
+.remote-viewer-custom[aria-pressed='true'] {
+  --button-face-bg: color-mix(in srgb, var(--focus-ring) 8%, transparent);
+  color: var(--info-700);
+  font-weight: 500;
+}
+.remote-viewer-media .remote-viewer-network {
+  color: var(--text-secondary);
 }
 @media (max-width: 620px) {
   .remote-viewer-toolbar {
