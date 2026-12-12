@@ -2603,20 +2603,25 @@ function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUs
     ? { usage: { codex: { buckets, planType: usage?.codexPlan, credits: usage?.codexCredits ?? null } } }
     : {};
 }
+function usageAccountBound(state: OwnerRuntime, provider: SubscriptionProvider, id: string): boolean {
+  return accountStillPresent(state, provider, id) && (id !== 'default' || defaultAccountBound(provider));
+}
+export function canReadSubscriptionAccountQuota(provider: SubscriptionProvider, providerId: string, id: string): boolean {
+  const state = currentRuntime();
+  return usageAccountBound(state, provider, id) && accountProviderId(provider, id) === providerId;
+}
 export async function readSubscriptionUsage(providerId?: string) {
   const state = currentRuntime();
   assertOwner(state);
   const targets = (['anthropic', 'openai'] as const).flatMap(provider =>
     (readPool(provider) ?? defaultPool()).accounts
-      .filter(account => accountStillPresent(state, provider, account.id)
-        && (account.id !== 'default' || defaultAccountBound(provider))
+      .filter(account => usageAccountBound(state, provider, account.id)
         && (!providerId || accountProviderId(provider, account.id) === providerId))
       .map(account => ({ provider, id: account.id, providerId: accountProviderId(provider, account.id) })));
   await Promise.all(targets.map(account => snapshot(state, account.provider, account.id)));
   assertOwner(state);
   const current = targets.filter(target => {
-    if (!accountStillPresent(state, target.provider, target.id)
-      || (target.id === 'default' && !defaultAccountBound(target.provider))
+    if (!usageAccountBound(state, target.provider, target.id)
       || accountProviderId(target.provider, target.id) !== target.providerId) return false;
     return state.cache.has(keyOf(target.provider, target.id));
   });
@@ -2722,7 +2727,8 @@ async function readSubscriptionPoolView(
                   ? ('limited' as const)
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
-        ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated
+          ? { ...accountUsage(info.usage), usageUpdatedAt: info.usageAt } : {}),
         ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
           ? (() => {
               const capacity = provider === 'anthropic'

@@ -118,8 +118,11 @@ export function projectProviderInfo(
   const bucket = source?.family === 'codex' ? matchCodexBucketForModel(source.codexBuckets, model, now) : null;
   const updatedAt = providerInfoTimestamp(bucket?.windows !== undefined ? bucket.updatedAtMs : reading.updatedAt ?? source?.updatedAtMs);
   const windows = source ? projectWindows(source, bucket, model, now, updatedAt) : [];
+  const expired = (value: number | null | undefined) => (providerInfoTimestamp(value) ?? Infinity) <= now;
+  const factBalances = reading.balances ? [] : source?.quotaFacts?.balances ?? [];
+  const liveFactBalances = factBalances.filter(balance => !expired(balance.resetsAt) && !expired(balance.expiresAt));
   const balances = (reading.balances ?? [
-    ...(source?.quotaFacts?.balances ?? []),
+    ...liveFactBalances.map(balance => ({ ...balance, resetsAt: balance.resetsAt ?? balance.expiresAt ?? null })),
     ...(source?.windows ?? []).flatMap(window => window.allowance ? [{
       currency: window.allowance.unit, remaining: window.allowance.remaining, total: window.allowance.total,
       resetsAt: window.resetsAtMs ?? window.expiresAtMs ?? null,
@@ -132,8 +135,11 @@ export function projectProviderInfo(
   const hasQuota = billingMode === 'subscription' || billingMode === 'quota' || windows.length > 0 || balances.length > 0;
   const stale = updatedAt === null || now - updatedAt >= SUBSCRIPTION_USAGE_TTL_MS
     || [...windows, ...balances].some(item => item.resetsAt !== null && item.resetsAt <= now);
-  const status = reading.unlimited || source?.creditsUnlimited || source?.quotaFacts?.unlimited ? 'unlimited'
-    : !windows.length && !balances.length ? 'unavailable' : stale ? 'stale' : 'available';
+  const expiredUnlimited = source?.quotaFacts?.unlimited && expired(source.quotaFacts.unlimitedResetsAtMs);
+  const unlimited = reading.unlimited || source?.creditsUnlimited || (source?.quotaFacts?.unlimited && !expiredUnlimited);
+  const emptyStatus = expiredUnlimited || liveFactBalances.length < factBalances.length || source?.quotaReadStatus === 'stale'
+    ? 'stale' : 'unavailable';
+  const status = unlimited ? 'unlimited' : !windows.length && !balances.length ? emptyStatus : stale ? 'stale' : 'available';
   return {
     ok: true, at, providerId: query.providerId, connected, topology, accessKind, billingMode,
     plan: planOf(source, reading.plan),

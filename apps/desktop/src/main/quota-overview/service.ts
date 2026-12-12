@@ -59,7 +59,7 @@ import {
   readMenubarCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
-import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
+import { canReadSubscriptionAccountQuota, onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
 import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { CreditSampleStore, estimateDailyBurn, largestCreditSample } from '../menubar/creditSamples.js';
@@ -87,6 +87,7 @@ import {
 } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { nextResetDeadlineMs, quotaResetReads, type QuotaResetReads } from './resetDeadline.js';
+import { projectProviderAccountUsage } from './providerAccountUsage.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
 const log = createLogger('quota-overview');
@@ -122,6 +123,7 @@ export interface QuotaOverviewBuild {
   input: MenubarBuildInput;
   usage: MenubarCollected['usage'];
   routing?: QuotaRoutingSnapshot;
+  staleProviderIds?: MenubarCollected['staleProviderIds'];
   stale: boolean;
   builtAtMs: number;
   ownerId: string | null;
@@ -164,6 +166,7 @@ export class QuotaOverviewService {
   private leaseTimer: ReturnType<typeof setTimeout> | null = null;
   private interactive = false;
   private lastBuild: QuotaOverviewBuild | null = null;
+  private buildGeneration = -1;
   private readonly listeners = new Set<BuildListener>();
   private balance: BalanceCache | null = null;
   private balanceBackoff: BalanceBackoff | null = null;
@@ -218,7 +221,8 @@ export class QuotaOverviewService {
 
   private currentBuild(): QuotaOverviewBuild | null {
     const build = this.lastBuild;
-    if (!build || isAppSessionBoundaryPending() || build.ownerId !== getActiveAppSession().dataOwnerId) return null;
+    const session = getActiveAppSession();
+    if (!build || isAppSessionBoundaryPending() || build.ownerId !== session.dataOwnerId || this.buildGeneration !== session.generation) return null;
     return build;
   }
 
@@ -386,21 +390,22 @@ export class QuotaOverviewService {
     this.usageOwnerId = getActiveAppSession().dataOwnerId;
     const accountsChanged = () => {
       this.accountsRevision += 1;
-      this.scheduleRebuild();
+      this.lastBuild = null;
+      this.scheduleRebuild(0);
     };
     this.disposers.push(
       observeUsageChanges(() => this.scheduleRebuild()),
-      onProviderPresentationChanged(() => this.scheduleRebuild(0)),
-      onActiveCatalogChanged(() => this.scheduleRebuild()),
+      onProviderPresentationChanged(accountsChanged),
+      onActiveCatalogChanged(accountsChanged),
       onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
-      onProviderDisableChange(() => this.scheduleRebuild()),
+      onProviderDisableChange(accountsChanged),
       onSubscriptionAccountsChanged(accountsChanged),
       onPluginEngineAccountsChanged(accountsChanged),
       onLocalPluginAccountQuotaModelsChanged(accountsChanged),
       onPluginEnginesChanged(() => {
-        this.accountsRevision += 1;
         this.pluginUsage.clear();
-        this.scheduleRebuild();
+        this.pluginUsageInFlight.clear();
+        accountsChanged();
       }),
       observeClaudeAccountUsage(() => {
         if (!this.balanceAccountKey()?.startsWith('quota:')) return;
@@ -506,6 +511,7 @@ export class QuotaOverviewService {
     const build = this.currentBuild();
     if (!build || build.input.gate) return;
     this.publish({
+      ...(build.staleProviderIds ? { staleProviderIds: build.staleProviderIds } : {}),
       sources: build.input.sources.filter((source) => !isSharedSource(source)),
       ...(build.input.routes?.length ? { routes: [...build.input.routes] } : {}),
       tasks: build.input.tasks,
@@ -700,6 +706,7 @@ export class QuotaOverviewService {
       : undefined;
     const build: QuotaOverviewBuild = {
       view: buildMenubarView(input),
+      ...(collected.staleProviderIds ? { staleProviderIds: collected.staleProviderIds } : {}),
       input,
       usage: collected.usage,
       ...(routing ? { routing } : {}),
@@ -710,6 +717,7 @@ export class QuotaOverviewService {
         && Date.now() < this.deviceDirectory.expiresAtMs ? this.deviceDirectory.value : null,
     };
     this.lastBuild = build;
+    this.buildGeneration = getActiveAppSession().generation;
     for (const listener of [...this.listeners]) {
       try {
         listener(build);
@@ -865,7 +873,8 @@ export class QuotaOverviewService {
   }
 
   private async readPluginUsage(key: string, force: boolean, nowMs: number): Promise<GhostHarnessUsage | null> {
-    const ownerId = getActiveAppSession().dataOwnerId;
+    const ownerId = sharedQuotaScope();
+    if (!ownerId) return null;
     const entry = this.pluginUsage.get(key);
     const cached = entry?.ownerId === ownerId ? entry : null;
     const maxAge = this.interactive ? PLUGIN_USAGE_READ_INTERVAL_MS : BALANCE_FRESH_WHILE_CLOSED_MS;
@@ -875,18 +884,19 @@ export class QuotaOverviewService {
       inFlight = new OwnedInFlight<GhostHarnessUsage | null>();
       this.pluginUsageInFlight.set(key, inFlight);
     }
-    const readOwner = `${ownerId ?? ''}:${force ? 'force' : 'cached'}`;
+    const readOwner = `${ownerId}:${force ? 'force' : 'cached'}`;
+    const current = () => sharedQuotaScope() === ownerId && this.pluginUsageInFlight.get(key) === inFlight;
     try {
       const value = await inFlight.run(readOwner, () =>
         force ? readPluginHarnessUsage(key, undefined, { force: true }) : readPluginHarnessUsage(key),
       );
-      if (getActiveAppSession().dataOwnerId !== ownerId) return null;
+      if (!current()) return null;
       if (value) observePluginEngineCapacityQuota(key, 'default', value, Date.now());
       this.pluginUsage.set(key, { ownerId, value, readAtMs: Date.now() });
       return value;
     } catch (error) {
       log.info('quota plugin usage unavailable', { key, error: errorMessage(error) });
-      if (getActiveAppSession().dataOwnerId !== ownerId) return null;
+      if (!current()) return null;
       this.pluginUsage.set(key, { ownerId, value: cached?.value ?? null, readAtMs: Date.now() });
       return cached?.value ?? null;
     }
@@ -1042,6 +1052,25 @@ let service: QuotaOverviewService | null = null;
 export function getQuotaOverviewService(): QuotaOverviewService {
   service ??= new QuotaOverviewService();
   return service;
+}
+
+export async function readLocalProviderAccountUsage(providerId?: string) {
+  const overview = getQuotaOverviewService();
+  overview.lease(PLUGIN_USAGE_READ_INTERVAL_MS);
+  const owner = getActiveAppSession();
+  const build = await overview.fresh(WIDGET_WAIT_MS);
+  const now = Date.now();
+  if (!build || overview.latest() !== build || build.input.gate || !owner.dataOwnerId || build.ownerId !== owner.dataOwnerId
+    || isAppSessionBoundaryPending() || getActiveAppSession().generation !== owner.generation) {
+    return projectProviderAccountUsage([], providerId, now);
+  }
+  const sources = build.input.sources.filter(source => {
+    if (source.kind !== 'subscription' || source.device || source.shared) return false;
+    if (source.family !== 'claude' && source.family !== 'codex') return true;
+    return canReadSubscriptionAccountQuota(source.family === 'claude' ? 'anthropic' : 'openai',
+      source.providerId, source.localPoolAccountId ?? 'default');
+  });
+  return projectProviderAccountUsage(sources, providerId, now, now - build.builtAtMs >= FRESH_BUILD_MS, build.staleProviderIds);
 }
 
 export async function readUsageWidgetSnapshot(): Promise<MobileUsageWidgetSnapshotResult> {

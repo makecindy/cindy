@@ -1,5 +1,7 @@
 import type { Provider, ProviderView } from '@cindy/model-providers';
 import { providerShareHostPeer } from '@cindy/device-link';
+import { projectProviderAccountUsage } from '../../quota-overview/providerAccountUsage';
+import { nextResetDeadlineMs, quotaResetReads } from '../../quota-overview/resetDeadline';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
 import {
@@ -28,6 +30,7 @@ import {
   stepFunPlanSource,
   subscriptionPoolSources,
   usageScope,
+  xaiSource,
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
 import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../snapshot';
@@ -35,6 +38,8 @@ import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGO
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
+import { parseCopilotUsage } from '../../../shared/copilotUsage';
+import { parseProviderAccountUsage } from '../../../shared/providerAccountQuota';
 import type { ProviderAccountUsageResult, ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
 import type { UsageHistoryPayload, UsageHistoryTask } from '../../usage/usageHistory';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
@@ -57,16 +62,26 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
 }
 
 describe('source mapping', () => {
-  it('projects only current Step Plan allowance to the overview and widget without a fabricated reset', () => {
+  it.each([
+    { resetsAt: null, firstDeadline: NOW + 60_000, widgetReset: null, name: 'no reported reset' },
+    { resetsAt: NOW + 90_000, firstDeadline: NOW + 60_000, widgetReset: null, name: 'expiry before reset' },
+    { resetsAt: NOW + 30_000, firstDeadline: NOW + 30_000, widgetReset: NOW + 30_000, name: 'reset before expiry' },
+  ])('projects Step Plan allowance to the overview, widget and tool with $name', ({ resetsAt, firstDeadline, widgetReset }) => {
+    const expiresAt = NOW + 60_000;
     const source = stepFunPlanSource(provider({ id: 'stepfun-plan-cn' }), {
       status: 'ready', stale: false, snapshot: {
         kind: 'stepfun-plan-quota', fetchedAt: NOW, buckets: [
-          { total: '100', remaining: '83', usedPercent: 17, resetsAt: null, expiresAt: NOW + 60_000 },
+          { total: '100', remaining: '83', usedPercent: 17, resetsAt, expiresAt },
           { total: '100', remaining: '0', usedPercent: 100, resetsAt: null, expiresAt: NOW },
         ],
       },
     }, NOW);
-    expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, expiresAtMs: NOW + 60_000, windowMinutes: 0 }]);
+    expect(source.windows).toEqual([expect.objectContaining({ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: resetsAt, windowMinutes: 0 })]);
+    const reading = projectProviderAccountUsage([source], source.providerId, firstDeadline - 1);
+    expect(reading).toMatchObject({ status: 'available', accounts: [{ status: 'available',
+      windows: [{ usedPercent: 17, resetsAtMs: resetsAt }],
+      quotaBalances: [{ unit: 'credits', remaining: 83, total: 100, resetsAtMs: resetsAt, expiresAtMs: expiresAt }],
+    }] });
     const raw = (key: string) => rawMainString(key, 'en');
     const input: Parameters<typeof buildMenubarView>[0] = {
       sources: [source], tasks: [], updatedAtMs: NOW, usage: { days: [], scopes: { all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] }, local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] } } }, nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
@@ -74,19 +89,25 @@ describe('source mapping', () => {
       t: createMenubarTranslate('en', raw),
     };
     const view = buildMenubarView(input);
-    expect(view.sources[0]?.when).toMatch(/^Expires /);
-    expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
-      label: 'Step Plan', value: view.sources[0]?.when,
-    }));
+    if (resetsAt === null) {
+      expect(source.windows[0]?.expiresAtMs).toBe(expiresAt);
+      expect(view.sources[0]?.when).toMatch(/^Expires /);
+      expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
+        label: 'Step Plan', value: view.sources[0]?.when,
+      }));
+    }
     expect(buildUsageWidgetSnapshot(view, NOW, raw, undefined, 'desktop')?.sources).toEqual([
-      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: view.sources[0]?.when }),
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: widgetReset, when: view.sources[0]?.when }),
     ]);
     expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
-      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: '' }),
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: widgetReset, when: widgetReset === null ? '' : view.sources[0]?.when }),
     ]);
-    const expiredAt = NOW + 60_000;
-    const cachedView = buildMenubarView({ ...input, nowMs: expiredAt });
-    expect(buildUsageWidgetSnapshot(cachedView, expiredAt, raw, undefined, 'desktop')?.sources).toEqual([]);
+    const cachedView = buildMenubarView({ ...input, nowMs: firstDeadline });
+    expect(buildUsageWidgetSnapshot(cachedView, firstDeadline, raw, undefined, 'desktop')?.sources).toEqual([]);
+    expect(nextResetDeadlineMs([source], NOW)).toBe(firstDeadline);
+    const expired = projectProviderAccountUsage([source], source.providerId, firstDeadline);
+    expect(expired).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [] }] });
+    expect(expired.accounts[0]?.quotaBalances ?? []).toEqual([]);
   });
 
   it('reads the generic Codex bucket and its credits', () => {
@@ -112,6 +133,91 @@ describe('source mapping', () => {
     });
   });
 
+  it('projects a Spark-only Codex window and drops its reading at reset', () => {
+    const reset = nowSec + 60;
+    const primary = { usedPercent: 23, windowMinutes: 300, resetsAt: reset };
+    const codex = provider({ id: 'openai' });
+    const payload = { updatedAt: NOW, appServerBuckets: { codex_bengalfox: { limitName: 'GPT-5.3-Codex-Spark', primary } } };
+    const source = codexSource(codex, payload, NOW);
+    expect(source.windows).toEqual([]);
+    const read = (at: number) => projectProviderAccountUsage([source], 'openai', at);
+    expect(read(NOW)).toMatchObject({ status: 'available', accounts: [{ updatedAtMs: null, windows: [
+      { kind: 'session', label: 'GPT-5.3-Codex-Spark', usedPercent: 23, windowMinutes: 300, resetsAtMs: reset * 1000 },
+    ] }] });
+    expect(read(reset * 1000)).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [] }] });
+    const later = (reset + 2 * 86_400) * 1000;
+    const expired = codexSource(codex, payload, later);
+    expect(projectProviderAccountUsage([expired], 'openai', later)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', windows: [] }],
+    });
+  });
+
+  it('projects generic and model-specific Codex quotas once each and keeps the live generic window', () => {
+    const reset = nowSec + 3_600;
+    const source = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
+      codex: { primary: { usedPercent: 81, windowMinutes: 300, resetsAt: reset + 60 } },
+      codex_bengalfox: { secondary: { usedPercent: 15, windowMinutes: 10_080, resetsAt: reset } },
+    } }, NOW);
+    const generic = { kind: 'session', label: null, usedPercent: 81, windowMinutes: 300, resetsAtMs: (reset + 60) * 1000 };
+    const spark = { kind: 'week', label: 'codex_bengalfox', usedPercent: 15, windowMinutes: 10_080, resetsAtMs: reset * 1000 };
+    expect(projectProviderAccountUsage([source], undefined, NOW).accounts[0].windows).toEqual([generic, spark]);
+    expect(projectProviderAccountUsage([source], undefined, reset * 1000).accounts[0].windows).toEqual([generic]);
+    const sparkWithExpiredGeneric = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
+      codex: { updatedAt: NOW - 600_000, primary: { usedPercent: 81, windowMinutes: 300, resetsAt: nowSec - 1 } },
+      codex_bengalfox: { updatedAt: NOW, secondary: { usedPercent: 15, windowMinutes: 10_080, resetsAt: reset } },
+    } }, NOW);
+    expect(projectProviderAccountUsage([sparkWithExpiredGeneric], 'openai', NOW)).toMatchObject({
+      status: 'available', accounts: [{ status: 'available', updatedAtMs: NOW, windows: [spark] }],
+    });
+  });
+
+  it('evaluates each live Codex window before and after the fresh sibling resets', () => {
+    const old = NOW - 600_000;
+    const source = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
+      codex: { updatedAt: NOW, primary: { usedPercent: 20, windowMinutes: 300, resetsAt: nowSec + 1 } },
+      codex_bengalfox: { updatedAt: old, secondary: { usedPercent: 45, windowMinutes: 10_080, resetsAt: nowSec + 600 } },
+    } }, NOW);
+    expect(projectProviderAccountUsage([source], 'openai', NOW)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: NOW, windows: [{ usedPercent: 20 }, { usedPercent: 45 }] }],
+    });
+    expect(projectProviderAccountUsage([source], 'openai', NOW + 1000)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: old, windows: [{ usedPercent: 45 }] }],
+    });
+  });
+
+  it.each([
+    { windowAt: NOW, creditsAt: NOW - 600_000 },
+    { windowAt: NOW - 600_000, creditsAt: NOW },
+  ])('keeps mixed-age Codex credits and windows stale with windowAt=$windowAt', ({ windowAt, creditsAt }) => {
+    const source = codexSource(provider({ id: 'openai' }), {
+      updatedAt: creditsAt,
+      credits: { hasCredits: true, unlimited: false, balance: '21' },
+      appServerBuckets: { codex: {
+        updatedAt: windowAt, primary: { usedPercent: 35, windowMinutes: 300, resetsAt: nowSec + 600 },
+      } },
+    }, NOW);
+    expect(projectProviderAccountUsage([source], 'openai', NOW)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: NOW, credits: 21, windows: [{ usedPercent: 35 }] }],
+    });
+  });
+
+  it('distinguishes an expired Grok reading from missing data and preserves a current prepaid balance', () => {
+    const grok = provider({ id: 'xai' });
+    const reading = { creditUsagePercent: 0, updatedAt: NOW, resetsAt: nowSec };
+    const project = (snapshot: Parameters<typeof xaiSource>[1]) =>
+      projectProviderAccountUsage([xaiSource(grok, snapshot, NOW)], 'xai', NOW);
+    expect(project(reading)).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [], prepaidUsd: null }] });
+    const futureReset = nowSec + 3600;
+    expect(project({ ...reading, resetsAt: futureReset, updatedAt: NOW - 31 * 60_000 }).status).toBe('stale');
+    expect(project({ ...reading, resetsAt: futureReset, updatedAt: null }).status).toBe('unavailable');
+    expect(project({ ...reading, prepaidBalance: 0 })).toMatchObject({
+      status: 'available', accounts: [{ status: 'available', windows: [], prepaidUsd: 0 }],
+    });
+    expect(project({ ...reading, creditUsagePercent: null })).toMatchObject({
+      status: 'unavailable', accounts: [{ status: 'unavailable', windows: [], prepaidUsd: null }],
+    });
+  });
+
   it('drops a window whose reset already passed', () => {
     const source = codexSource(
       provider({ id: 'openai' }),
@@ -119,6 +225,23 @@ describe('source mapping', () => {
       NOW,
     );
     expect(source.windows).toEqual([]);
+  });
+
+  it('marks a native account stale only when a measured window expired and no current quota remains', () => {
+    const codex = provider({ id: 'openai' });
+    const claude = provider({ id: 'anthropic' });
+    const expired = { usedPercent: 19, windowMinutes: 300, resetsAt: nowSec - 2 * 86_400 };
+    const scoped = { modelDisplayName: 'Sonnet', utilization: 33, resetsAt: nowSec };
+    const status = (source: MenubarSubscriptionInput) => projectProviderAccountUsage([source], source.providerId, NOW).accounts[0];
+    expect(status(codexSource(codex, { appServerBuckets: { codex: { primary: expired } } } as never, NOW)))
+      .toMatchObject({ status: 'stale', windows: [] });
+    expect(status(claudeSource(claude, { scoped: [scoped] }, NOW))).toMatchObject({ status: 'stale', windows: [] });
+    expect(status(claudeSource(claude, { scoped: [scoped], sevenDay: { utilization: 0 } }, NOW)))
+      .toMatchObject({ status: 'available', windows: [{ kind: 'week', usedPercent: 0 }] });
+    expect(status(codexSource(codex, { primary: expired, credits: { hasCredits: true, unlimited: false, balance: '7' } } as never, NOW)))
+      .toMatchObject({ status: 'available', windows: [], credits: 7 });
+    expect(status(codexSource(codex, { primary: { ...expired, usedPercent: NaN } } as never, NOW)).status).toBe('unavailable');
+    expect(status(claudeSource(claude, { scoped: [{ ...scoped, utilization: NaN }] }, NOW)).status).toBe('unavailable');
   });
 
   it('maps Claude session, week and per-model windows', () => {
@@ -202,9 +325,61 @@ describe('collectMenubarInputs', () => {
     };
   }
 
+  const copilot = provider({ id: 'copilot-test', source: 'user', name: 'private@example.test', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, access: { kind: 'api' },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } });
+
+  async function collectPersonalCopilot(quota: Record<string, unknown>, nowMs = NOW) {
+    const snapshot = parseCopilotUsage({
+      copilot_plan: 'individual', token_based_billing: false, quota_snapshots: { premium_interactions: quota },
+    }, NOW);
+    return collectMenubarInputs(deps({ nowMs, listProviders: async () => [copilot], readPlanUsage: async () => ({
+      status: 'ready', stale: false, snapshot,
+    }) }));
+  }
+
+  const copilotReset = NOW + 60_000;
+
+  it.each([28, 0])('preserves a Copilot balance of %i without a reported percentage', async remaining => {
+    const { sources } = await collectPersonalCopilot({ unlimited: false, entitlement: 100, quota_remaining: remaining, quota_reset_at: copilotReset / 1000 });
+    expect(sources).toContainEqual(expect.objectContaining({ providerId: copilot.id, windows: [], quotaFacts: expect.objectContaining({
+      balances: [{ currency: 'premiumRequests', remaining, total: 100, resetsAt: copilotReset }],
+    }) }));
+    const reading = projectProviderAccountUsage(sources, copilot.id, NOW);
+    expect(reading).toMatchObject({ status: 'available', accounts: [{
+      status: 'available', windows: [], credits: null, balances: [],
+      quotaBalances: [{ unit: 'premiumRequests', remaining, total: 100, resetsAtMs: copilotReset }],
+    }] });
+    expect(parseProviderAccountUsage(reading, copilot.id)).toEqual(reading);
+    expect(JSON.stringify(reading)).not.toContain(copilot.name);
+    expect(nextResetDeadlineMs(sources, NOW)).toBe(copilotReset);
+    expect(quotaResetReads(sources, copilotReset, copilotReset).providers).toEqual(new Set([copilot.id]));
+    const expired = projectProviderAccountUsage(sources, copilot.id, copilotReset);
+    expect(expired).toMatchObject({ status: 'stale', accounts: [{ status: 'stale' }] });
+    expect(expired.accounts[0]?.quotaBalances ?? []).toEqual([]);
+  });
+
+  it('expires cached unlimited Copilot readings exactly at a reported reset', async () => {
+    const quota = { unlimited: true, quota_reset_at: copilotReset / 1000 };
+    const { sources } = await collectPersonalCopilot(quota);
+    const reading = projectProviderAccountUsage(sources, copilot.id, copilotReset - 1);
+    expect(reading).toMatchObject({ status: 'available', accounts: [{ status: 'unlimited', windows: [], unlimitedResetsAtMs: copilotReset }] });
+    expect(parseProviderAccountUsage(reading, copilot.id)).toEqual(reading);
+    expect(nextResetDeadlineMs(sources, NOW)).toBe(copilotReset);
+    expect(quotaResetReads(sources, copilotReset, copilotReset).providers).toEqual(new Set([copilot.id]));
+    const expired = projectProviderAccountUsage(sources, copilot.id, copilotReset);
+    expect(expired).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [], updatedAtMs: NOW }] });
+    const recollected = await collectPersonalCopilot(quota, copilotReset);
+    expect(projectProviderAccountUsage(recollected.sources, copilot.id, copilotReset)).toEqual(expired);
+  });
+
+  it('keeps an unlimited Copilot reading without a reported reset and schedules no reset', async () => {
+    const noReset = await collectPersonalCopilot({ unlimited: true });
+    expect(projectProviderAccountUsage(noReset.sources, copilot.id, copilotReset)).toMatchObject({ status: 'available', accounts: [{ status: 'unlimited', windows: [] }] });
+    expect(nextResetDeadlineMs(noReset.sources, NOW)).toBeNull();
+    expect(quotaResetReads(noReset.sources, NOW, copilotReset).providers.size).toBe(0);
+  });
+
   it('routes around an exhausted shared Copilot pool without displaying a fabricated percentage', async () => {
-    const copilot = provider({ id: 'copilot-test', source: 'user', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, access: { kind: 'api' },
-      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } });
     const result = await collectMenubarInputs(deps({ listProviders: async () => [copilot], readPlanUsage: async () => ({
       status: 'ready', stale: false, snapshot: { kind: 'copilot-quota', plan: 'business', state: 'shared', hasQuota: false,
         unit: 'credits', used: null, remaining: null, percentRemaining: null, resetsAt: NOW + 60000, fetchedAt: NOW },
@@ -335,6 +510,31 @@ describe('collectMenubarInputs', () => {
     expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
       ['DSH', 8192], ['Antigravity', 7229], [plugin, 514], ['Old Engine', 384], ['Gone', 64],
     ]);
+  });
+
+  it('retains only the stale provider status when expired plugin pool rows are hidden from the menu', async () => {
+    const engine = {
+      key: 'fixture:cli', providerId: 'acp-plugin:fixture:cli', ghostId: 'fixture', harnessId: 'cli',
+      name: 'Fixture', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const expired = { id: 'default', identity: 'private@example.test', paused: false, running: 0,
+      status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: '5h', remainingPercent: 70, resetsAt: NOW }] } },
+    };
+    const read = async (accounts: SubscriptionPoolView['accounts']) => {
+      const collected = await collectMenubarInputs(deps({ listProviders: async () => [], listPluginEngines: () => [engine],
+        readPluginEnginePool: async () => ({ providerId: engine.providerId, configured: true, strategy: 'rotate', accounts }),
+      }));
+      return projectProviderAccountUsage(collected.sources, engine.providerId, NOW, false, collected.staleProviderIds);
+    };
+    expect(await read([expired])).toEqual({ status: 'stale', accounts: [] });
+    expect(await read([{ ...expired, paused: true }, { ...expired, id: 'missing', usage: undefined }]))
+      .toEqual({ status: 'unavailable', accounts: [] });
+    expect(await read([expired, { ...expired, id: 'with-balance', usage: { plugin: {
+      ...expired.usage.plugin, balances: [{ currency: 'USD', amount: '2' }],
+    } } }])).toMatchObject({ status: 'available', accounts: [{ status: 'available', windows: [], balances: [{ currency: 'USD', amount: 2 }] }] });
   });
 
   it('projects eligible Antigravity accounts once across panel, widget and remote overview', async () => {
@@ -599,15 +799,22 @@ describe('collectMenubarInputs', () => {
     const read = vi.fn(async (providerId: string, _agent: string): Promise<ProviderAccountUsageResult> => {
       if (providerId === 'not-linked') return { status: 'unavailable', error: 'no-credentials' };
       return { status: 'ready', stale: false,
-        snapshot: { kind: 'bailian-personal-quota', usedPercent: providerId === 'personal' ? 20 : 65, resetsAt, fetchedAt: NOW } };
+        snapshot: { kind: 'bailian-personal-quota', usedPercent: providerId === 'personal' ? 20 : 65,
+          resetsAt: providerId === 'expired' ? NOW : resetsAt, fetchedAt: NOW } };
     });
-    const view = await panel(deps({
-      listProviders: async () => [personal('not-linked'), personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
+    const inputs = deps({
+      listProviders: async () => [personal('not-linked'), personal('personal'), personal('alias'), personal('expired'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
       readBailianPersonal: read,
       activities: () => [{ sessionId: 'bailian-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
       sessionRow: async () => ({ title: 'Bailian task', model: 'qwen3', agentKind: 'pi', providerId: 'personal' }),
-    }));
-    expect(read.mock.calls).toEqual([['not-linked', 'pi'], ['personal', 'pi'], ['alias', 'pi']]);
+    });
+    const collected = await collectMenubarInputs(inputs);
+    const view = await panel(inputs, 'en', collected);
+    expect(projectProviderAccountUsage(collected.sources, 'expired', NOW, false, collected.staleProviderIds))
+      .toEqual({ status: 'stale', accounts: [] });
+    expect(projectProviderAccountUsage(collected.sources, 'not-linked', NOW, false, collected.staleProviderIds))
+      .toEqual({ status: 'unavailable', accounts: [] });
+    expect(read.mock.calls).toEqual([['not-linked', 'pi'], ['personal', 'pi'], ['alias', 'pi'], ['expired', 'pi']]);
     expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt, active: false });
     expect(view.sources.find(s => s.id === 'alias')).toMatchObject({ value: '35', resetsAtMs: resetsAt });
     expect(view.sources.some(s => s.id === 'not-linked')).toBe(false);
@@ -779,6 +986,27 @@ describe('collectMenubarInputs', () => {
       } } } },
     })),
   };
+
+  it.each([
+    { balance: '0', unlimited: false, amount: 0, creditsAt: NOW - 600_000 },
+    { balance: '21', unlimited: false, amount: 21, creditsAt: NOW - 600_000 },
+    { balance: null, unlimited: true, amount: null, creditsAt: NOW - 600_000 },
+    { balance: '0', unlimited: false, amount: 0, creditsAt: undefined },
+  ])('retains pooled Codex credits after reset ($balance, unlimited=$unlimited, observed=$creditsAt)', ({ balance, unlimited, amount, creditsAt }) => {
+    const account = pool.accounts[1];
+    const usage = { codex: {
+      credits: { hasCredits: balance !== '0', unlimited, balance },
+      buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: NOW, primary: null,
+        secondary: { usedPercent: 45, windowMinutes: 10_080, resetsAt: nowSec + 1 } } },
+    } };
+    const sources = subscriptionPoolSources(provider({ id: pool.providerId }), {
+      ...pool, accounts: [{ ...account, usage, usageUpdatedAt: creditsAt }],
+    }, NOW);
+    expect(sources[0].updatedAtMs).toBe(NOW);
+    const result = projectProviderAccountUsage(sources, pool.providerId, NOW + 1000);
+    expect(result.accounts[0]).toMatchObject({ updatedAtMs: creditsAt ?? null, credits: amount, creditsUnlimited: unlimited, windows: [] });
+    if (creditsAt !== undefined) expect(result).toMatchObject({ status: 'stale', accounts: [{ status: 'stale' }] });
+  });
 
   it.each(['disabled members', 'removed model', 'removed merged provider'] as const)(
     'keeps an unreadable route row without counting its saved account when it has %s',
@@ -1723,6 +1951,28 @@ it('maps Kimi periods and removes expired or stale numbers from the menu bar', (
   expect(source.windows).toMatchObject([{ kind: 'session', usedPercent: 20, windowMinutes: 300 }, { kind: 'period', usedPercent: 30, windowMinutes: 0 }]);
   expect(kimiSource(account, { ...result, stale: true } as never, NOW).windows).toEqual([]);
   expect(kimiSource(account, { status: 'unavailable', error: 'auth' }, NOW).windows).toEqual([]);
+});
+
+it('retains distinct local accounts and only the measured quota fields for the selected provider', () => {
+  const source = kimiSource(provider({ id: 'test-plan' }), null, NOW);
+  const credits = { ...source, id: 'account-a', localPoolAccountId: 'default', account: 'fixture@example.test', accountKeys: ['private-key'],
+    credits: 0, prepaidUsd: 0, balances: [{ currency: 'CNY', amount: 8 }], updatedAtMs: NOW };
+  const unlimited = { ...source, id: 'account-b', localPoolAccountId: 'fixture@example.test', creditsUnlimited: true };
+  const expired = { ...source, id: 'account-c', windows: [{ kind: 'week' as const, usedPercent: 33,
+    windowMinutes: 10080, resetsAtMs: NOW }] };
+  const sources = [
+    credits, unlimited, expired, source, { ...source, device: { id: 'peer', name: 'paired' } },
+    { ...source, shared: { label: 'share', note: 'another owner' } }, { ...source, providerId: 'different' },
+  ];
+  const result = projectProviderAccountUsage(sources, source.providerId, NOW);
+  expect(result.accounts).toMatchObject([
+    { providerId: source.providerId, accountId: 'default', status: 'available', credits: 0, prepaidUsd: 0, balances: [{ currency: 'CNY', amount: 8 }] },
+    { providerId: source.providerId, status: 'unlimited', creditsUnlimited: true, windows: [] },
+    { providerId: source.providerId, status: 'stale', windows: [] },
+    { providerId: source.providerId, status: 'unavailable', windows: [], credits: null, creditsUnlimited: null, prepaidUsd: null },
+  ]);
+  expect(JSON.stringify(result)).not.toMatch(/fixture@example|private-key|logoSvg|another owner|accountKeys/);
+  expect(projectProviderAccountUsage([credits], undefined, NOW, true).accounts[0].status).toBe('stale');
 });
 
 it('maps OpenCode Go rolling, weekly and monthly windows without showing stale numbers', () => {

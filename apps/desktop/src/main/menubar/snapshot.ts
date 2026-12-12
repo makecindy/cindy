@@ -83,6 +83,7 @@ export interface MenubarWindowInput {
   displayLabel?: string | null;
   models?: readonly string[];
   usedPercent: number;
+  observedAtMs?: number | null;
   resetsAtMs: number | null;
   expiresAtMs?: number;
   allowance?: { remaining: number; total: number; unit: 'credits' | 'tokens' };
@@ -115,15 +116,19 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
+  localPoolAccountId?: string;
+  quotaReadStatus?: 'stale';
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   balances?: readonly MenubarCurrencyBalance[];
   quotaFacts?: {
     unlimited?: boolean;
-    balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null }[];
+    unlimitedResetsAtMs?: number | null;
+    balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null; expiresAt?: number }[];
     windowMinutes?: number;
   };
   credits: number | null;
   creditsUnlimited: boolean;
+  creditsObservedAtMs?: number | null;
   prepaidUsd: number | null;
   updatedAtMs: number | null;
   accountKeys?: readonly string[];
@@ -571,9 +576,9 @@ function quotaWindowScope(window: MenubarWindowInput) {
   return { label: window.displayLabel ?? window.label, models: window.models };
 }
 
-function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
-  const deadline = window.resetsAtMs ?? window.expiresAtMs;
-  return Number.isFinite(window.usedPercent) && (deadline === undefined || deadline > nowMs);
+export function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
+  return Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > nowMs)
+    && (window.expiresAtMs === undefined || window.expiresAtMs > nowMs);
 }
 
 function groupPoolWindows(family: MenubarFamily, windows: WindowState[]): WindowPoolGroup[] | null {

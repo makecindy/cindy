@@ -245,7 +245,7 @@ import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskRetur
 import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
-import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
+import { runSubscriptionUsageRequest, type SubscriptionUsageAction } from './subscriptionUsageRemote.js';
 import { isSessionProjectMutedSync } from '../projectNotificationMuteStore.js';
 import { createDesktopCompleteSessionsHandler, createDesktopOpenSessionHandler } from './sessionInboxControl.desktop.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
@@ -263,6 +263,7 @@ import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
 import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
+import { readLocalProviderAccountUsage } from '../quota-overview/service.js';
 import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
@@ -764,6 +765,43 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     return result;
   };
 
+  const readAccountUsage = (action: SubscriptionUsageAction, context: LiziMcpSessionContext, providerId?: string, device?: string) =>
+    withAccountDataAccess(context.sessionId, async assertCurrent => {
+      const plugin = !context.sessionId ? getPluginHostToolCaller() : undefined;
+      const owner = activeOwnerScopeKey();
+      const assertSync = () => {
+        plugin?.assertCurrent();
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_SCOPE_CHANGED');
+      };
+      const normalizedDevice = device === getDeviceId() ? 'local' : device;
+      return runSubscriptionUsageRequest(
+        { action, providerId, device: normalizedDevice },
+        {
+          local: action === 'usage' ? readSubscriptionUsage : readLocalProviderAccountUsage,
+          ...(deps.historyRemote
+            ? {
+                remote: async (deviceId, payload, preSend) => {
+                  const assertAccess = deps.historyRemote!.captureAccess();
+                  const assertTarget = deps.captureRemoteControlTargetAccess?.(deviceId);
+                  const assertRemoteCurrent = () => {
+                    assertAccess();
+                    assertTarget?.();
+                    preSend();
+                  };
+                  const result = await deps.invokeRemote(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], {
+                    preSend: assertRemoteCurrent,
+                  });
+                  assertRemoteCurrent();
+                  return result;
+                },
+              }
+            : {}),
+        },
+        assertCurrent,
+        assertSync,
+      );
+    });
+
   const writeHostOutput: typeof writeDocsOutput = (input) => {
     const plugin = getPluginHostToolCaller();
     if (!plugin) return writeDocsOutput(input);
@@ -1159,36 +1197,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId,
         })(request, assertCurrent)) },
       subscriptionUsage: {
-        read: (context, providerId, device) => withAccountDataAccess(context.sessionId, async assertCurrent => {
-          const plugin = !context.sessionId ? getPluginHostToolCaller() : undefined;
-          const owner = activeOwnerScopeKey();
-          const assertSync = () => {
-            plugin?.assertCurrent();
-            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_SCOPE_CHANGED');
-          };
-          const normalizedDevice = device === getDeviceId() ? 'local' : device;
-          return runSubscriptionUsageRequest(
-            { providerId, device: normalizedDevice },
-            {
-              local: readSubscriptionUsage,
-              ...(deps.historyRemote
-                ? {
-                    remote: (deviceId, payload, preSend) => {
-                      const assertRemoteAccess = deps.historyRemote!.captureAccess();
-                      return deps.invokeRemote(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], {
-                        preSend: () => {
-                          assertRemoteAccess();
-                          preSend();
-                        },
-                      });
-                    },
-                  }
-                : {}),
-            },
-            assertCurrent,
-            assertSync,
-          );
-        }),
+        read: (context, providerId, device) => readAccountUsage('usage', context, providerId, device),
+        readProviderAccounts: (context, providerId, device) => readAccountUsage('provider-account-usage', context, providerId, device),
         readSession: (context, sessionId) => withAccountDataAccess(context.sessionId, async assertCurrent => {
           const preSend = captureTaskActionSyncGuard();
           return readSessionQuota(sessionId, {

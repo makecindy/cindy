@@ -21,6 +21,8 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { createRemoteSessionControl } from '../sessionControlRemote.js';
 import { LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
 import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
+import { pluginEngineSource } from '../../menubar/collect.js';
+import { projectProviderAccountUsage } from '../../quota-overview/providerAccountUsage.js';
 
 function createRoundTripFixture(
   runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
@@ -651,6 +653,62 @@ describe('createRemoteSessionControl', () => {
 });
 
 describe('runSubscriptionUsageRequest', () => {
+  it.each(['local', 'paired'])('preserves plugin window model scopes on %s', async device => {
+    const now = 1_900_000_000_000;
+    const engine = { key: 'test-engine', providerId: 'test-plugin', name: 'Test' };
+    const weekly = { label: 'Weekly', windowMinutes: 10_080, resetsAt: now + 86_400_000 };
+    const source = pluginEngineSource(engine, { updatedAt: now, windows: [
+      { ...weekly, models: ['opus'], remainingPercent: 0 },
+      { ...weekly, models: ['gemini'], remainingPercent: 90 },
+      { ...weekly, models: [], remainingPercent: 50 },
+      { ...weekly, remainingPercent: 80 },
+    ] }, now);
+    const projected = projectProviderAccountUsage([source], engine.providerId, now);
+    const result = await runSubscriptionUsageRequest({ action: 'provider-account-usage', providerId: engine.providerId, device }, {
+      local: async () => projected, remote: async () => ({ ok: true, result: projected }),
+    }, () => {});
+    const window = { label: 'Weekly', kind: 'week', windowMinutes: 10_080, resetsAtMs: weekly.resetsAt };
+    expect(result.accounts).toEqual([{ ...projected.accounts[0], windows: [
+      { ...window, usedPercent: 100, models: ['opus'] }, { ...window, usedPercent: 10, models: ['gemini'] },
+      { ...window, usedPercent: 50, models: [] }, { ...window, usedPercent: 20 },
+    ] }]);
+  });
+
+  it('returns only validated quota fields from the selected remote provider', async () => {
+    const request = { action: 'provider-account-usage' as const, device: 'paired', providerId: 'kimi-coding' };
+    const account = { providerId: request.providerId, status: 'available', windows: [{
+      kind: 'session', label: '5h', usedPercent: 20, windowMinutes: 300, resetsAtMs: 1_900_000_000_000,
+    }], updatedAtMs: null, balances: [], credits: null, creditsUnlimited: null, prepaidUsd: null };
+    const remote = vi.fn(async (): Promise<InvokeResultPayload> => ({ ok: true, result: {
+      status: 'available', accounts: [{ ...account, identity: 'private' }], privateMetadata: 'private',
+    } }));
+    const local = vi.fn(), assertCurrent = vi.fn();
+    const result = await runSubscriptionUsageRequest(request, { local, remote }, assertCurrent);
+    expect(result).toEqual({ scope: 'remote', device: request.device, status: 'available', accounts: [account] });
+    expect(remote).toHaveBeenCalledWith('paired', { action: request.action, providerId: request.providerId }, expect.any(Function));
+    expect(assertCurrent).toHaveBeenCalledTimes(2);
+    expect(local).not.toHaveBeenCalled();
+    const quotaBalance = { unit: 'premiumRequests', remaining: 0, total: null, resetsAtMs: null };
+    remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [
+      { ...account, windows: [], quotaBalances: [{ ...quotaBalance, privateMetadata: 'private' }] },
+    ] } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).resolves.toEqual({
+      scope: 'remote', device: request.device, status: 'available', accounts: [{ ...account, windows: [], quotaBalances: [quotaBalance] }],
+    });
+    remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [
+      { ...account, quotaBalances: [{ ...quotaBalance, unit: 'private-label' }] },
+    ] } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toThrow('UNAVAILABLE');
+    remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [{ ...account, providerId: 'other' }] } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toThrow('UNAVAILABLE');
+    remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [{ ...account, windows: [
+      { ...account.windows[0], models: [{ privateMetadata: 'private' }] },
+    ] }] } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toThrow('UNAVAILABLE');
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+  });
+
   it('routes local vs remote usage and maps old peers, offline/revoked peers, and owner switches cleanly', async () => {
     const local = vi.fn(async () => ({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] }));
     const preSendSync = vi.fn();

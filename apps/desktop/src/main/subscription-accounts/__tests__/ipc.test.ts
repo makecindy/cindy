@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   trusted: true,
   execute: vi.fn(),
   availability: vi.fn(),
+  providerAccountUsage: vi.fn(),
   scheduling: vi.fn(),
   sessionRead: vi.fn(),
   pluginSessionRead: vi.fn(),
@@ -173,7 +174,7 @@ import {
   writeSubscriptionAccountName,
 } from '../placement.js';
 import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
-registerSubscriptionAccountsIpc();
+registerSubscriptionAccountsIpc(h.providerAccountUsage);
 const invoke = (command: unknown) => h.handlers.get(SUBSCRIPTION_ACCOUNTS_CHANNEL)!({}, command);
 
 it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement without relocating its home', async kind => {
@@ -874,4 +875,22 @@ it('serves desensitized subscription usage only to own computers and rejects gue
     return { scope: 'local', accounts: [] };
   });
   await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
+});
+
+it('restricts provider quota requests to the same owner before and after reading', async () => {
+  const providerId = 'acp-plugin:example:engine~aaaaaaaa';
+  const request = { action: 'provider-account-usage', providerId };
+  const reading = { status: 'unavailable', accounts: [] };
+  h.providerAccountUsage.mockResolvedValue(reading);
+  h.context = { controllerDeviceId: 'guest', sharedTask: { sessionId: 's1' } };
+  await expect(invoke(request)).rejects.toThrow('[PERMISSION_DENIED]');
+  h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+  await expect(invoke(request)).rejects.toThrow('[PERMISSION_DENIED]');
+  h.context = { controllerDeviceId: 'own-laptop' };
+  await expect(invoke({ ...request, ownerId: 'other' })).rejects.toThrow('[INVALID_PARAMS]');
+  expect(h.providerAccountUsage).not.toHaveBeenCalled();
+  expect(await invoke(request)).toEqual(reading);
+  expect(h.providerAccountUsage).toHaveBeenCalledExactlyOnceWith(providerId);
+  h.providerAccountUsage.mockImplementationOnce(async () => { h.owner = 'other-owner'; return reading; });
+  await expect(invoke(request)).rejects.toThrow('[PERMISSION_DENIED]');
 });

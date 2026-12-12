@@ -265,6 +265,24 @@ it('exposes read-only subscription usage to the common validated tool registry',
   } finally { await server.close(); }
 });
 
+it('validates the provider account usage filter and forwards paired-device reads', async () => {
+  const providerId = 'acp-plugin:example:engine~aaaaaaaa';
+  const readProviderAccounts = vi.fn(async () => ({ accounts: [], status: 'unavailable' }));
+  const server = createXdtHelperMcpServer({ subscriptionUsage: { read: vi.fn(), readProviderAccounts } },
+    { agentKind: 'codex', workingDir: '', sessionId: 'local-task' });
+  try {
+    expect(server.hostTools.describe('get_provider_account_usage')).toMatchObject({ category: 'usage' });
+    expect(parsePayload(await server.hostTools.call('get_provider_account_usage', { providerId, device: 'paired' })))
+      .toMatchObject({ ok: true, status: 'unavailable' });
+    expect(readProviderAccounts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'local-task' }), providerId, 'paired');
+    for (const args of [{ providerId: 'bad/id' }, { ownerId: 'other' }, { accountPath: 'unknown' }, { device: 'bad/device' }]) {
+      expect(parsePayload(await server.hostTools.call('get_provider_account_usage', args)))
+        .toMatchObject({ errorCode: 'INVALID_ARGS' });
+    }
+    expect(readProviderAccounts).toHaveBeenCalledOnce();
+  } finally { await server.close(); }
+});
+
 it('exposes session quota without accepting caller-supplied routing', async () => {
   const readSession = vi.fn(async () => ({ status: 'unavailable' }));
   const hostCaller = { kind: 'plugin' as const, pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 };

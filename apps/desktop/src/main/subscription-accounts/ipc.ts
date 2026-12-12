@@ -8,6 +8,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   isPluginEngineProviderIdShape,
+  isAccountProviderIdShape,
   pluginLoginErrorKeys,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
@@ -37,6 +38,7 @@ import {
 } from './runtime.js';
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
+import type { readLocalProviderAccountUsage } from '../quota-overview/service.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
 import { isAccountServiceUnreachable } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -56,7 +58,7 @@ function isOwnComputerContext(context: DeviceLinkInvokeContext | null): boolean 
   return !!context && !context.sharedTask && !isProviderSharePeer(context.controllerDeviceId);
 }
 
-export function registerSubscriptionAccountsIpc(): void {
+export function registerSubscriptionAccountsIpc(readProviderAccountUsage: typeof readLocalProviderAccountUsage): void {
   setRemoteSubscriptionPoolQuotaReader((channel, args) =>
     readLegacySubscriptionQuota(readLegacySubscriptionPoolUsage, channel, args, readSubscriptionSessionUsage),
   );
@@ -130,19 +132,22 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
     }
-    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'usage') {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'action' in raw
+      && (raw.action === 'usage' || raw.action === 'provider-account-usage')) {
       if (context && !isOwnComputerContext(context))
         throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
       const value = raw as Record<string, unknown>;
       const providerId = value.providerId;
+      const validProvider = raw.action === 'usage' ? isSubscriptionPoolProviderIdShape : isAccountProviderIdShape;
       if (
         !Object.keys(value).every((key) => key === 'action' || key === 'providerId')
-        || (providerId !== undefined && (typeof providerId !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(providerId)))
+        || (providerId !== undefined && !validProvider(providerId))
       ) {
         throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
       }
       const owner = activeOwnerScopeKey();
-      const result = await readSubscriptionUsage(providerId);
+      const read = raw.action === 'usage' ? readSubscriptionUsage : readProviderAccountUsage;
+      const result = await read(providerId);
       if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
       return result;
     }

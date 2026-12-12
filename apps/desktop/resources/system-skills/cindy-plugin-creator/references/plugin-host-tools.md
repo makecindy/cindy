@@ -46,7 +46,7 @@
 | `control` | `cindy_helper` | 任务运行、改名、移动、标签写入与项目管理 |
 | `handoff` | `cindy_helper` | 工具目录中归属此组的协作能力 |
 | `settings` | `cindy_helper` | 应用设置与运行配置，包括普通任务的应用默认模型 |
-| `usage` | `cindy_helper`、`model-prices`、`provider-info` | [订阅用量、任务额度、已记录用量与供应商组状态](#供应商用量与组状态)、[本机覆盖价](#模型参考价查询)与[供应商路由详情](#查询供应商路由详情)，只读 |
+| `usage` | `cindy_helper`、`model-prices`、`provider-info` | [菜单栏供应商额度、订阅用量、任务额度、已记录用量与供应商组状态](#供应商用量与组状态)、[本机覆盖价](#模型参考价查询)与[供应商路由详情](#查询供应商路由详情)，只读 |
 | `scheduler` | `cindy_scheduler` | 定时任务管理 |
 | `terminal` | `cindy_helper` | 宿主管理的命令、交互终端与后台作业 |
 | `files` | `cindy_helper` | 授权目录的文件操作与监听；调用 `file_request` |
@@ -296,6 +296,7 @@ Node Host 的插件 computer 调用与未装配的 scheduler、SSH 和文档服�
 
 | 想知道什么 | 选哪个工具 | 怎么读结果 |
 | --- | --- | --- |
+| 菜单栏中 Kimi 等供应商或插件引擎的额度还剩多少 | [`get_provider_account_usage({providerId?,device?})`](plugin-host-tool-operations.md#读取菜单栏供应商额度) | 返回已用百分比、重置时间、余额和数据状态。支持本机或同账号已授权电脑。时间为毫秒。 |
 | 一台电脑上已连接的 Claude / Codex 订阅账号用了多少 | [`get_subscription_usage({providerId?,device?})`](plugin-host-tool-operations.md#读取订阅用量) | 按账号返回套餐与用量窗口。支持本机或同账号已授权电脑。`resetsAt` 是秒，`updatedAt` 是毫秒，两者都可能为 `null`。 |
 | 这个任务当前实际执行来源还剩多少额度 | [`get_session_quota({sessionId})`](#读取任务额度) | 由宿主解析本机、同账号已授权电脑或获准的分享来源。返回可确认的窗口或余额，时间统一为毫秒。 |
 | 某个模型的公开参考价是多少 | [`model-prices` 的 `quote`](#模型参考价查询) | 独立只读通道，无需 `usage` 声明。按 provider 和模型先找引擎价，再回落到 `pi` 标签的通用价。 |
