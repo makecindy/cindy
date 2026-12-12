@@ -223,6 +223,7 @@ export interface RemoteDesktopProbeHub {
   ): Promise<CachedRemoteDesktopCapabilities>;
   markCapabilitiesUnavailable(expected: CachedRemoteDesktopCapabilities, error: unknown): void;
   invalidateDevice(deviceId: string): void;
+  clearPeerReset(deviceId: string): void;
   clearDeviceForBlockedReason(deviceId: string, blockedReason: string): void;
   getCachedScreens(deviceId: string, maxAgeMs: number): CachedRemoteDesktopScreens | null;
   readScreens(deviceId: string, options?: { maxAgeMs?: number }): Promise<unknown>;
@@ -330,6 +331,31 @@ function createProbeHub(
     if (hadState || hadSuspension) notify();
   };
 
+  const clearPeerReset = (deviceId: string): void => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (peerSuspendedReason.get(deviceId) !== 'peer-reset') return;
+    peerSuspendedReason.delete(deviceId);
+    clearDeviceEntries(deviceId);
+    notify();
+  };
+
+  const clearDirectPeerResets = (
+    prevDirect: ReadonlySet<string>,
+    nextDirect: ReadonlySet<string>,
+    changedDeviceId: string | undefined,
+  ): boolean => {
+    let cleared = false;
+    for (const id of nextDirect) {
+      if (peerSuspendedReason.get(id) !== 'peer-reset') continue;
+      if (!prevDirect.has(id) || changedDeviceId === id) {
+        peerSuspendedReason.delete(id);
+        clearDeviceEntries(id);
+        cleared = true;
+      }
+    }
+    return cleared;
+  };
+
   const clearDeviceForBlockedReason = (deviceId: string, blockedReason: string): void => {
     const suspended = peerSuspendedReason.get(deviceId);
     const matchesSuspended =
@@ -428,12 +454,23 @@ function createProbeHub(
       directDataDeviceIds = nextDirect;
       const statusChanged = prevStatus !== payload.status;
       const directChanged = !sameStringSet(prevDirect, nextDirect);
+      const clearedDirectPeerReset = clearDirectPeerResets(
+        prevDirect,
+        nextDirect,
+        payload.dataPathChangedDeviceId,
+      );
       if (payload.status !== 'online') {
         const cleared = clearNonDirectState(nextDirect);
-        if (wasHydrating || statusChanged || directChanged || cleared) notify();
+        if (wasHydrating || statusChanged || directChanged || cleared || clearedDirectPeerReset) {
+          notify();
+        }
         return;
       }
-      if (wasHydrating || (prevStatus !== null && prevStatus !== 'online')) {
+      if (
+        wasHydrating ||
+        (prevStatus !== null && prevStatus !== 'online') ||
+        clearedDirectPeerReset
+      ) {
         notify();
       }
     });
@@ -659,6 +696,7 @@ function createProbeHub(
       notify();
     },
     invalidateDevice,
+    clearPeerReset,
     clearDeviceForBlockedReason,
     getCachedScreens(deviceId, maxAgeMs) {
       if (!isDataOwnerGenerationCurrent(owner)) return null;

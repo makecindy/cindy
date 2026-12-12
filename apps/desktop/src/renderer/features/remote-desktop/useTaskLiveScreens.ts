@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { taskLiveScreens, type RemoteLiveScreen } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
@@ -17,6 +17,7 @@ import {
   remoteDesktopDirectoryBlockedReason,
   remoteDesktopProbeFingerprint,
   RETRYABLE_PROBE_REASONS,
+  type RemoteDesktopProbeHub,
   type RemoteDesktopProbeReachability,
 } from './remoteDesktopProbeCache';
 
@@ -69,6 +70,11 @@ export function useTaskLiveScreens(
     [api, owner, waitingForAssignment],
   );
   const watchHub = !!(listReachable && deviceId && sessionId && hub);
+  const activeTaskKey = watchHub ? `${deviceId}:${sessionId}` : '';
+  const lastActiveTaskRef = useRef<{ hub: RemoteDesktopProbeHub | null; key: string }>({
+    hub: null,
+    key: '',
+  });
   const hubReachability = useSyncExternalStore(
     watchHub ? hub.subscribe : subscribeInert,
     () => (watchHub && deviceId ? hub.getDeviceReachability(deviceId) : getReachable()),
@@ -85,6 +91,47 @@ export function useTaskLiveScreens(
     if (waitingForAssignment || !hub || !deviceId || !blockedReason) return;
     hub.clearDeviceForBlockedReason(deviceId, blockedReason);
   }, [waitingForAssignment, hub, deviceId, blockedReason]);
+
+  useEffect(() => {
+    const previous = lastActiveTaskRef.current;
+    lastActiveTaskRef.current = { hub, key: activeTaskKey };
+    if (
+      !activeTaskKey ||
+      !deviceId ||
+      !hub ||
+      (previous.hub === hub && previous.key === activeTaskKey)
+    ) {
+      return;
+    }
+    if (hub.getDeviceReachability(deviceId) === 'peer-reset') {
+      hub.clearPeerReset(deviceId);
+    }
+  }, [activeTaskKey, deviceId, hub]);
+
+  useEffect(() => {
+    if (!watchHub || !deviceId || !hub || hubReachability !== 'peer-reset') return;
+    let windowHidden = isWindowHidden();
+    let initialized = false;
+    const inFront = () => !windowHidden && !document.hidden && document.hasFocus();
+    const tryRecover = () => {
+      if (!inFront()) return;
+      hub.clearPeerReset(deviceId);
+    };
+    const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
+      const wasHidden = windowHidden;
+      windowHidden = hidden;
+      if (!initialized) return;
+      if (!hidden && wasHidden) tryRecover();
+    });
+    initialized = true;
+    document.addEventListener('visibilitychange', tryRecover);
+    window.addEventListener('focus', tryRecover);
+    return () => {
+      offHidden?.();
+      document.removeEventListener('visibilitychange', tryRecover);
+      window.removeEventListener('focus', tryRecover);
+    };
+  }, [watchHub, deviceId, hub, hubReachability]);
 
   useEffect(() => {
     if (!key || !deviceId || !sessionId || !hub) return;
@@ -158,6 +205,10 @@ export function useTaskLiveScreens(
           stoppedForUnsupported = true;
           nextDelayMs = null;
           publish(NONE);
+          return;
+        }
+        if (!inFront()) {
+          nextDelayMs = null;
           return;
         }
         const cachedScreens =
