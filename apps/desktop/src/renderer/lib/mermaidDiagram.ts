@@ -148,13 +148,13 @@ async function databaseLayout(
 
 function addDatabaseIcons(root: DocumentFragment): void {
   for (const rect of root.querySelectorAll<SVGRectElement>(
-    `.node.${databaseClass} > rect.label-container`,
+    `.node.${databaseClass} rect.label-container`,
   )) {
     rect.classList.add('database');
     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     icon.setAttribute('class', 'database-icon');
     icon.setAttribute('aria-hidden', 'true');
-    const label = rect.parentElement?.querySelector('.label foreignObject');
+    const label = rect.closest('.node')?.querySelector('.label foreignObject');
     const labelWidth = Number(label?.getAttribute('width'));
     icon.setAttribute('transform', `translate(${-labelWidth / 2}, -10)`);
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -221,7 +221,7 @@ function edgePoints(encoded: string | undefined): { x: number; y: number }[] | u
 }
 
 function smoothStepLinks(root: DocumentFragment): void {
-  if (root.querySelector('.cluster, .node > .label-container:not(rect.basic)')) return;
+  if (root.querySelector('.cluster, .node .label-container:not(rect.basic)')) return;
   const labels = new Set(
     Array.from(root.querySelectorAll<SVGGElement>('.edgeLabels .label[data-id]'))
       .filter((label) => label.textContent?.trim())
@@ -278,6 +278,7 @@ export function renderMermaidDiagram(
     if (isCancelled()) return null;
     const base: MermaidConfig = {
       startOnLoad: false,
+      suppressErrorRendering: true,
       securityLevel: 'strict',
       fontFamily: 'inherit',
       theme: dark ? 'dark' : 'default',

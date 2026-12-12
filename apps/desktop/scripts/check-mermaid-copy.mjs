@@ -348,10 +348,12 @@ try {
     B --> D[("PostgreSQL 数据库")]
     C --> E@{ shape: db, label: "Archive<br/>历史数据" }
     D --> E
-    E --x F[Stop]`;
+    E --x F[Stop]
+    click D "https://example.org/storage"`;
   await page.evaluate((source) => window.fixture.render(source), databaseSource);
   const database = flowchart.locator('.node').filter({ hasText: 'PostgreSQL' });
   await database.waitFor();
+  assert.equal(await flowchart.locator('a g.database-icon').count(), 1);
   assert.equal(await flowchart.locator('rect.label-container.database').count(), 2);
   const archive = flowchart.locator('.node').filter({ hasText: '历史数据' });
   assert.equal(await archive.locator('g.database-icon').count(), 1);
@@ -406,6 +408,26 @@ try {
   await flowchart.locator('.node').filter({ hasText: 'Custom' }).waitFor();
   assert.equal(await flowchart.locator('g.database-icon').count(), 0);
   assert.equal(await flowchart.locator('.node path.label-container').count(), 1);
+  const decisionFlow = `flowchart TD
+    A[Start] --> B[Left]
+    A --> C[Right]
+    B --> D{Ready?}
+    C --> D`;
+  await page.evaluate((source) => window.fixture.render(source), decisionFlow);
+  await flowchart.locator('rect.decision').waitFor();
+  const branch = flowchart.locator('path[data-id="L_A_B_0"]');
+  const originalPath = await branch.getAttribute('d');
+  await page.evaluate(
+    (source) => window.fixture.render(source),
+    decisionFlow + '\nclick D "https://example.org/"',
+  );
+  await flowchart.locator('a .decision').waitFor();
+  assert.equal(await branch.getAttribute('d'), originalPath);
+  await page.evaluate(() =>
+    window.fixture.render('C4Context\nPerson(a, "Alice")\nRel(a, missing, "reads")'),
+  );
+  await page.getByText(await label('chat.mermaid.renderFailed'), { exact: true }).waitFor();
+  assert.equal(await page.locator('body > div[id^="dstaging-"]').count(), 0);
   assert.deepEqual(pageErrors, []);
   console.log(
     JSON.stringify(
