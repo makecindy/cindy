@@ -3729,7 +3729,7 @@ function resolveCodexCustomProviderRoutingDecision(
               ? subagentRoute.catalogModel
               : undefined,
             ctx,
-            subagentRoute.reasoningEffort,
+            httpEffortForRoute(subagentRoute, sessionId),
           ) ?? unresolvedCollabSpawnRouteDecision();
         }).catch(() => oauthRefreshFailedDecision());
       }

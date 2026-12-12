@@ -2701,7 +2701,12 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     }
   });
 
-  it('passes a locked Subagent effort through the Chat local bridge', async () => {
+  it.each([
+    { locked: 'high', native: 'medium', efforts: ['high'], expected: 'high' },
+    { locked: 'persistent', native: 'disabled', efforts: ['high', 'persistent'], expected: 'disabled' },
+    { locked: 'persistent', native: 'high', efforts: ['high', 'persistent'], expected: 'high' },
+    { locked: 'persistent', native: 'disabled', efforts: ['high'], expected: 'high' },
+  ] as const)('routes locked $locked and native $native to $expected through the Chat local bridge', async ({ locked, native, efforts, expected }) => {
     const host = await freshCodexProxyHost();
     const { setCustomProviders } = await import('../active-catalog.js');
     const { setCustomProviderKeyReader } = await import('../provider-route.js');
@@ -2720,7 +2725,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
           modelIdRewrite: { stripPrefix: 'chat/' },
         },
       },
-      models: { codex: [{ id: 'chat/model-a', name: 'Chat Model A', efforts: ['high'] }] },
+      models: { codex: [{ id: 'chat/model-a', name: 'Chat Model A', efforts }] },
     } as never]);
     setCustomProviderKeyReader(() => 'locked-chat-key');
     host.registerComposed(
@@ -2731,7 +2736,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         subagentRoute: {
           providerId: 'locked-chat-provider',
           catalogModel: 'chat/model-a',
-          reasoningEffort: 'high',
+          reasoningEffort: locked,
         },
       },
     );
@@ -2740,7 +2745,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
 
     const parsedBody = {
       model: 'gpt-5.6-sol',
-      reasoning: { effort: 'medium', summary: 'auto' },
+      reasoning: { effort: native, summary: 'auto' },
       input: [],
     };
     const ctx = {
@@ -2773,7 +2778,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         parsedBody: {
           ...parsedBody,
           model: 'chat/model-a',
-          reasoning: { effort: 'high', summary: 'auto' },
+          reasoning: { effort: expected, summary: 'auto' },
           instructions: 'PRODUCT_PROMPT',
         },
         requestHeaders: ctx.headers,
