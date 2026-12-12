@@ -25,14 +25,14 @@ interface ActiveRouteTarget {
 
 const routeByKey = new Map<string, RemoteClaudeSessionRoute | null>();
 const staleKeys = new Set<string>();
-const revisionByKey = new Map<string, number>();
-const deviceResetEpoch = new Map<string, number>();
+const activeSeqByKey = new Map<string, number>();
 const inFlightByKey = new Map<string, Promise<void>>();
 const unsupportedUntilByDevice = new Map<string, number>();
 const listenersByKey = new Map<string, Set<(r: RemoteClaudeSessionRoute | null) => void>>();
 const activeTargetByKey = new Map<string, ActiveRouteTarget>();
 const linkListeners = new WeakMap<object, { refs: number; detach: () => void }>();
 let cacheOwner = getDataOwnerGeneration();
+let seqCounter = 0;
 let disconnectEpoch = 0;
 
 function cacheKey(owner: DataOwnerGeneration, deviceId: string, sessionId: string): string {
@@ -52,43 +52,42 @@ function ensureCacheOwnerCurrent(): void {
   cacheOwner = getDataOwnerGeneration();
   routeByKey.clear();
   staleKeys.clear();
-  revisionByKey.clear();
-  deviceResetEpoch.clear();
+  activeSeqByKey.clear();
   inFlightByKey.clear();
   unsupportedUntilByDevice.clear();
   disconnectEpoch = 0;
 }
 
-function applyRoute(key: string, next: RemoteClaudeSessionRoute | null): void {
-  revisionByKey.set(key, (revisionByKey.get(key) ?? 0) + 1);
+function writeRoute(key: string, next: RemoteClaudeSessionRoute | null, stale: boolean): void {
   routeByKey.set(key, next);
-  staleKeys.delete(key);
+  if (stale) staleKeys.add(key);
+  else staleKeys.delete(key);
   const listeners = listenersByKey.get(key);
   if (!listeners) return;
   for (const notify of listeners) notify(next);
 }
 
+function applyLiveRoute(key: string, next: RemoteClaudeSessionRoute | null): void {
+  activeSeqByKey.delete(key);
+  inFlightByKey.delete(key);
+  writeRoute(key, next, false);
+}
+
 function invalidateDeviceRoutes(deviceId: string | null): void {
   ensureCacheOwnerCurrent();
   if (deviceId === null) {
-    for (const key of new Set([...routeByKey.keys(), ...inFlightByKey.keys(), ...activeTargetByKey.keys()])) {
-      revisionByKey.set(key, (revisionByKey.get(key) ?? 0) + 1);
-    }
-    for (const target of activeTargetByKey.values()) {
-      deviceResetEpoch.set(target.deviceId, (deviceResetEpoch.get(target.deviceId) ?? 0) + 1);
-    }
     routeByKey.clear();
     staleKeys.clear();
+    activeSeqByKey.clear();
     inFlightByKey.clear();
     unsupportedUntilByDevice.clear();
     return;
   }
-  deviceResetEpoch.set(deviceId, (deviceResetEpoch.get(deviceId) ?? 0) + 1);
   unsupportedUntilByDevice.delete(deviceId);
   const prefix = keyPrefixForDevice(cacheOwner, deviceId);
-  for (const key of new Set([...routeByKey.keys(), ...inFlightByKey.keys(), ...activeTargetByKey.keys()])) {
+  for (const key of new Set([...routeByKey.keys(), ...inFlightByKey.keys(), ...activeSeqByKey.keys()])) {
     if (key.startsWith(prefix)) {
-      revisionByKey.set(key, (revisionByKey.get(key) ?? 0) + 1);
+      activeSeqByKey.delete(key);
       routeByKey.delete(key);
       staleKeys.delete(key);
       inFlightByKey.delete(key);
@@ -99,8 +98,7 @@ function invalidateDeviceRoutes(deviceId: string | null): void {
 export function resetRemoteClaudeSessionRouteCacheForTest(): void {
   routeByKey.clear();
   staleKeys.clear();
-  revisionByKey.clear();
-  deviceResetEpoch.clear();
+  activeSeqByKey.clear();
   inFlightByKey.clear();
   unsupportedUntilByDevice.clear();
   listenersByKey.clear();
@@ -116,27 +114,24 @@ function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGenerat
   if (until !== undefined && Date.now() < until) return;
   const key = cacheKey(owner, deviceId, sessionId);
   if ((routeByKey.has(key) && !staleKeys.has(key)) || inFlightByKey.has(key)) return;
-  const requestRevision = revisionByKey.get(key) ?? 0;
-  const requestDeviceEpoch = deviceResetEpoch.get(deviceId) ?? 0;
+  const reqSeq = ++seqCounter;
   const requestDisconnectEpoch = disconnectEpoch;
+  activeSeqByKey.set(key, reqSeq);
   const promise = window.electronAPI.deviceLink
     .invoke(deviceId, ROUTE_GET_CHANNEL, [sessionId])
     .then((persisted) => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       ensureCacheOwnerCurrent();
-      if ((deviceResetEpoch.get(deviceId) ?? 0) !== requestDeviceEpoch) return;
-      if ((revisionByKey.get(key) ?? 0) !== requestRevision) return;
+      if (activeSeqByKey.get(key) !== reqSeq) return;
       const disconnected = disconnectEpoch !== requestDisconnectEpoch;
       const hasListeners = (listenersByKey.get(key)?.size ?? 0) > 0;
       if (disconnected && !hasListeners) return;
-      applyRoute(key, isRoute(persisted) ? persisted : null);
-      if (disconnected || !hasListeners) staleKeys.add(key);
+      writeRoute(key, isRoute(persisted) ? persisted : null, disconnected || !hasListeners);
     })
     .catch((err: unknown) => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       ensureCacheOwnerCurrent();
-      if ((deviceResetEpoch.get(deviceId) ?? 0) !== requestDeviceEpoch) return;
-      if ((revisionByKey.get(key) ?? 0) !== requestRevision) return;
+      if (activeSeqByKey.get(key) !== reqSeq) return;
       if (disconnectEpoch !== requestDisconnectEpoch) return;
       const unsupported =
         extractIpcError(err)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
@@ -146,6 +141,7 @@ function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGenerat
       }
     })
     .finally(() => {
+      if (activeSeqByKey.get(key) === reqSeq) activeSeqByKey.delete(key);
       if (inFlightByKey.get(key) === promise) inFlightByKey.delete(key);
     });
   inFlightByKey.set(key, promise);
@@ -172,8 +168,8 @@ function retainLinkListeners(api: DeviceLinkApi): () => void {
       ensureCacheOwnerCurrent();
       unsupportedUntilByDevice.delete(push.deviceId);
       const targetKey = cacheKey(cacheOwner, push.deviceId, payload.sessionId);
-      if (routeByKey.has(targetKey) || listenersByKey.has(targetKey)) {
-        applyRoute(targetKey, isRoute(payload.route) ? payload.route : null);
+      if (routeByKey.has(targetKey) || listenersByKey.has(targetKey) || activeSeqByKey.has(targetKey)) {
+        applyLiveRoute(targetKey, isRoute(payload.route) ? payload.route : null);
       }
     });
     const offReset = api.onPeerLinkReset?.((event) => {
@@ -191,6 +187,7 @@ function retainLinkListeners(api: DeviceLinkApi): () => void {
       } else {
         ensureCacheOwnerCurrent();
         disconnectEpoch += 1;
+        inFlightByKey.clear();
         for (const cachedKey of routeByKey.keys()) staleKeys.add(cachedKey);
       }
     });
@@ -213,6 +210,7 @@ function retainLinkListeners(api: DeviceLinkApi): () => void {
     if (current.refs <= 0) {
       current.detach();
       linkListeners.delete(api);
+      inFlightByKey.clear();
       for (const cachedKey of routeByKey.keys()) staleKeys.add(cachedKey);
     }
   };
@@ -259,6 +257,7 @@ export function useRemoteClaudeSessionRoute(
       if (listeners.size === 0) {
         listenersByKey.delete(key);
         activeTargetByKey.delete(key);
+        inFlightByKey.delete(key);
         if (routeByKey.has(key)) staleKeys.add(key);
       }
       releaseLink();

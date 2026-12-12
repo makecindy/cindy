@@ -1037,6 +1037,42 @@ describe('remote task model caching and loading avoidance', () => {
     first.unmount();
     second.unmount();
     view.unmount();
+
+    let resolvePreDisconnectRoute!: (value: string) => void;
+    let resolvePostReconnectRoute!: (value: string) => void;
+    invoke
+      .mockImplementationOnce(() => new Promise<string>((res) => { resolvePreDisconnectRoute = res; }))
+      .mockImplementationOnce(() => new Promise<string>((res) => { resolvePostReconnectRoute = res; }));
+    const beforeRemountCalls = invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get').length;
+    const remountA = renderHook(() => useRemoteClaudeSessionRoute('dev-studio', 'sess-remount'));
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get').length - beforeRemountCalls,
+    ).toBe(1);
+    act(() => {
+      onStatusChanged?.({ status: 'offline' });
+    });
+    remountA.unmount();
+    const remountB = renderHook(() => useRemoteClaudeSessionRoute('dev-studio', 'sess-remount'));
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get').length - beforeRemountCalls,
+    ).toBe(2);
+    await act(async () => {
+      resolvePreDisconnectRoute('gateway');
+      await Promise.resolve();
+    });
+    expect(remountB.result.current).toBeNull();
+    await act(async () => {
+      resolvePostReconnectRoute('subscription');
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(remountB.result.current).toBe('subscription'));
+    const remountC = renderHook(() => useRemoteClaudeSessionRoute('dev-studio', 'sess-remount'));
+    expect(remountC.result.current).toBe('subscription');
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get').length - beforeRemountCalls,
+    ).toBe(2);
+    remountB.unmount();
+    remountC.unmount();
   });
 
   it('useRemoteHostProjectOrders clears in-flight reads on peer reset and fences stale cache writes', async () => {
