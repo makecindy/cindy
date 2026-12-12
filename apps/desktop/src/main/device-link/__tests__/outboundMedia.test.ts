@@ -1025,4 +1025,45 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
     expect(parseAttachmentOssRef(rewritten[1].content[0]?.path ?? '')?.ossKey).toBe('cindy/device-link/u/shared-photo.png');
     expect(parseAttachmentOssRef(rewritten[1].content[1]?.path ?? '')?.ossKey).toBe('cindy/device-link/u/shared-photo.png');
   });
+
+  it('同批次兄弟附件失败时立即中断挂起的授权弹窗并清理已上传对象', async () => {
+    const okFile = '/private/batch/ok.bin';
+    const protectedFile = '/private/batch/protected.bin';
+    const missingFile = '/private/batch/missing.bin';
+    const dialog = Promise.withResolvers<string | null>();
+    const missingGate = Promise.withResolvers<void>();
+    const selectFile = vi.fn(async () => dialog.promise);
+    const missingError = Object.assign(new Error('ENOENT: missing'), { code: 'ENOENT', syscall: 'stat', path: missingFile });
+
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      if (file === okFile) {
+        return { key: 'cindy/device-link/u/ok.bin', size: 10, contentType: 'application/octet-stream', sha256: SHA256 };
+      }
+      if (file === protectedFile) {
+        throw Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file });
+      }
+      await missingGate.promise;
+      throw missingError;
+    });
+
+    const pending = withSourceFileAccessRecovery(
+      { selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', {
+        type: 'user',
+        content: [
+          { type: 'file', path: okFile, size: 10 },
+          { type: 'file', path: protectedFile, size: 10 },
+          { type: 'file', path: missingFile, size: 10 },
+        ],
+      }]),
+    );
+
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    missingGate.resolve();
+    await expect(pending).rejects.toBe(missingError);
+    expect(removeRemote).toHaveBeenCalledWith('cindy/device-link/u/ok.bin');
+
+    dialog.resolve(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 });

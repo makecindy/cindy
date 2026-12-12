@@ -126,6 +126,36 @@ function normalizeSourceKey(source: string): string {
     : path.normalize(source);
 }
 
+function awaitWithAbort<T>(work: Promise<T>, ...signals: Array<AbortSignal | undefined>): Promise<T> {
+  const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
+  if (active.some((signal) => signal.aborted)) {
+    void work.catch(() => undefined);
+    return Promise.reject(new Error('UPLOAD_CANCELLED'));
+  }
+  if (active.length === 0) return work;
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      for (const signal of active) signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      void work.catch(() => undefined);
+      reject(new Error('UPLOAD_CANCELLED'));
+    };
+    for (const signal of active) signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 async function hasAuthorizedEquivalent(
   scope: SourceFileAccessRecoveryScope,
   source: string,
@@ -134,10 +164,7 @@ async function hasAuthorizedEquivalent(
   if (scope.authorized.has(sourceKey)) return true;
   if (process.platform !== 'win32') return false;
   for (const granted of scope.authorized) {
-    if (await isSelectedSource(source, granted)) {
-      scope.authorized.add(sourceKey);
-      return true;
-    }
+    if (await isSelectedSource(source, granted)) return true;
   }
   return false;
 }
@@ -149,14 +176,15 @@ async function confirmSourceAccessSerialized(
   originalError: unknown,
   batchSignal?: AbortSignal,
 ): Promise<void> {
+  if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const previous = scope.selectChain;
   scope.selectChain = previous.then(() => gate);
-  await previous;
   try {
+    await awaitWithAbort(previous, scope.signal, batchSignal);
     try {
       scope.assertCurrent();
     } catch (assertError) {
@@ -165,8 +193,9 @@ async function confirmSourceAccessSerialized(
     }
     if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
     if (scope.selectFailed) throw createSourceFileAccessError();
-    if (await hasAuthorizedEquivalent(scope, source, sourceKey)) {
+    if (await awaitWithAbort(hasAuthorizedEquivalent(scope, source, sourceKey), scope.signal, batchSignal)) {
       if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
+      scope.authorized.add(sourceKey);
       return;
     }
     try {
@@ -180,15 +209,19 @@ async function confirmSourceAccessSerialized(
     scope.attempted.add(sourceKey);
     let selected: string | null;
     try {
-      selected = await scope.selectFile(source);
+      selected = await awaitWithAbort(scope.selectFile(source), scope.signal, batchSignal);
     } catch (selectError) {
-      scope.selectFailed = true;
+      if (!scope.signal?.aborted && !batchSignal?.aborted) {
+        scope.selectFailed = true;
+      }
       throw selectError;
     }
     scope.assertCurrent();
     if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
-    if (!selected || !(await isSelectedSource(source, selected))) {
-      scope.selectFailed = true;
+    if (!selected || !(await awaitWithAbort(isSelectedSource(source, selected), scope.signal, batchSignal))) {
+      if (!scope.signal?.aborted && !batchSignal?.aborted) {
+        scope.selectFailed = true;
+      }
       throw createSourceFileAccessError();
     }
     scope.authorized.add(sourceKey);

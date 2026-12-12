@@ -346,4 +346,44 @@ describe('concurrent recovery for aliases of the same source file', () => {
       Object.defineProperty(process, 'platform', platform);
     }
   });
+
+  it('interrupts pending selectFile and queued serialization waits when batchSignal aborts', async () => {
+    const firstDialog = Promise.withResolvers<string | null>();
+    const otherFile = '/private/wechat/other.png';
+    const followUpFile = '/private/wechat/followup.png';
+    const selectFile = vi.fn(async (target: string) => {
+      if (target === source) return firstDialog.promise;
+      return target;
+    });
+    const batchController = new AbortController();
+    const readFirst = vi.fn(async () => { throw deniedFor(source); });
+    const readSecond = vi.fn(async () => { throw deniedFor(otherFile); });
+
+    await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, async () => {
+      const first = readWithSourceFileAccessRecovery(source, readFirst, batchController.signal);
+      await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+      const second = readWithSourceFileAccessRecovery(otherFile, readSecond, batchController.signal);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      batchController.abort();
+      await expect(first).rejects.toThrow('UPLOAD_CANCELLED');
+      await expect(second).rejects.toThrow('UPLOAD_CANCELLED');
+      expect(selectFile).toHaveBeenCalledTimes(1);
+
+      let grantedFollowUp = false;
+      const readFollowUp = vi.fn(async () => {
+        if (!grantedFollowUp) {
+          grantedFollowUp = true;
+          throw deniedFor(followUpFile);
+        }
+        return 'followup-ok';
+      });
+      await expect(readWithSourceFileAccessRecovery(followUpFile, readFollowUp)).resolves.toBe('followup-ok');
+      expect(selectFile).toHaveBeenCalledTimes(2);
+      expect(selectFile).toHaveBeenNthCalledWith(2, followUpFile);
+    });
+
+    firstDialog.reject(new Error('late dialog error'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 });

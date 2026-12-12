@@ -538,12 +538,15 @@ async function putPresignedToOss(
     return;
   }
 
+  const primaryMode = route.prefersAccelerate(true)
+    ? 'primary-probe'
+    : 'full-budget';
   const primary = await putWithStallTimeout(
     presigned.putUrl,
     bodySource,
     contentType,
     opts,
-    'primary-probe',
+    primaryMode,
   );
   if (primary.ok) {
     commitRouteDecision(
@@ -555,9 +558,10 @@ async function putPresignedToOss(
   if (!primary.timedOut && !(primary.error instanceof OssPutNetworkUnavailableError)) {
     throw primary.error;
   }
-  const primaryFailureKind: 'probe-timeout' | 'network-unavailable' = primary.timedOut
-    ? 'probe-timeout'
-    : 'network-unavailable';
+  const primaryFailureKind: 'probe-timeout' | 'network-unavailable' =
+    primaryMode === 'primary-probe' && primary.timedOut
+      ? 'probe-timeout'
+      : 'network-unavailable';
 
   opts.assertCurrent?.();
   log.warn(

@@ -1701,6 +1701,74 @@ describe('putPresignedToOss — 慢速探测与 30 分钟加速路由记忆', ()
       vi.useRealTimers();
     }
   });
+
+  it('加速不可达回退主路成功后，在 30 分钟抑制窗口内后续慢速主路上传直接按完整预算完成，不重复探测与重打加速', async () => {
+    vi.useFakeTimers();
+    try {
+      const calledUrls: string[] = [];
+      const resolveAfter = (ms: number, signal: AbortSignal | null | undefined) =>
+        new Promise<{ ok: boolean; status: number; text: () => Promise<string> }>((resolve, reject) => {
+          const timer = setTimeout(() => resolve({ ok: true, status: 200, text: async () => '' }), ms);
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          };
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener('abort', onAbort, { once: true });
+        });
+
+      undiciFetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        calledUrls.push(url);
+        if (url === ACCELERATE_URL) {
+          return Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
+        }
+        return resolveAfter(8_000, init?.signal);
+      });
+      netFetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (url === ACCELERATE_URL) {
+          return Promise.reject(new TypeError('net::ERR_CONNECTION_REFUSED'));
+        }
+        return resolveAfter(8_000, init?.signal);
+      });
+
+      const firstPending = uploadLocalFile('/fixture/suppress-first.png');
+      const firstOutcome = firstPending.then(
+        (res) => ({ ok: true as const, res }),
+        (err) => ({ ok: false as const, err }),
+      );
+      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.advanceTimersByTimeAsync(8_000);
+      const firstSettled = await firstOutcome;
+      expect(firstSettled.ok).toBe(true);
+      expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL, PRIMARY_URL]);
+
+      calledUrls.length = 0;
+      const secondPending = uploadLocalFile('/fixture/suppress-second.png');
+      const secondOutcome = secondPending.then(
+        (res) => ({ ok: true as const, res }),
+        (err) => ({ ok: false as const, err }),
+      );
+      await vi.advanceTimersByTimeAsync(8_000);
+      const secondSettled = await secondOutcome;
+      expect(secondSettled.ok).toBe(true);
+      expect(calledUrls).toEqual([PRIMARY_URL]);
+
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      calledUrls.length = 0;
+      const thirdPending = uploadLocalFile('/fixture/suppress-expired.png');
+      const thirdOutcome = thirdPending.then(
+        (res) => ({ ok: true as const, res }),
+        (err) => ({ ok: false as const, err }),
+      );
+      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.advanceTimersByTimeAsync(8_000);
+      const thirdSettled = await thirdOutcome;
+      expect(thirdSettled.ok).toBe(true);
+      expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL, PRIMARY_URL]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('uploadLocalFile — presignPut 与本地读盘并行及 exactArrayBuffer 零拷贝', () => {
