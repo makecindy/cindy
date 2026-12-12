@@ -14,6 +14,10 @@ import {
   rehypeStreamWordFade,
   type WordFadeState,
 } from '../rehypeStreamWordFade';
+import {
+  createStreamingMarkdownBlockCache,
+  withStreamingMarkdownBlocks,
+} from '../streamingMarkdownBlocks';
 
 afterEach(cleanup);
 
@@ -30,25 +34,29 @@ function StreamingMarkdownHarness({
   content: string;
   state: WordFadeState;
 }) {
-  const candidate = useMemo(() => createWordFadeCandidate(state), [content, state]);
-  const rehypePlugins = useMemo(
-    () => [[rehypeStreamWordFade, candidate]] as PluggableList,
-    [candidate],
-  );
+  const wordFade = useMemo(() => {
+    const candidate = createWordFadeCandidate(state);
+    const blocks = createStreamingMarkdownBlockCache();
+    return {
+      candidate,
+      plugins: [blocks.capture, [rehypeStreamWordFade, candidate], blocks.wrap] as PluggableList,
+    };
+  }, [content, state]);
   const components = useMemo<Components>(
-    () => ({
-      span: (props) => <StreamFadeSpan {...props} wordFadeState={state} />,
-      li: (props) => <StreamFadeListItem {...props} wordFadeState={state} />,
-    }),
+    () =>
+      withStreamingMarkdownBlocks({
+        span: (props) => <StreamFadeSpan {...props} wordFadeState={state} />,
+        li: (props) => <StreamFadeListItem {...props} wordFadeState={state} />,
+      }),
     [state],
   );
 
   useLayoutEffect(() => {
-    commitWordFadeCandidate(state, candidate);
-  }, [candidate, state]);
+    commitWordFadeCandidate(state, wordFade.candidate);
+  }, [state, wordFade]);
 
   return (
-    <ReactMarkdown rehypePlugins={rehypePlugins} components={components}>
+    <ReactMarkdown rehypePlugins={wordFade.plugins} components={components} skipHtml>
       {content}
     </ReactMarkdown>
   );
@@ -114,7 +122,7 @@ describe('StreamFadeSpan', () => {
     expect(state.timeline.settled.size).toBe(0);
   });
 
-  it('settled 后只摘动画 class，后续增长不替换既有 DOM 节点', () => {
+  it('settled 后先摘动画 class，后续增长坍缩为纯文本且活动词保留既有 DOM 节点', () => {
     const state = createWordFadeState();
     state.timeline.nowFn = () => 0;
     const view = render(<StreamingMarkdownHarness content="one two three" state={state} />);
@@ -131,16 +139,11 @@ describe('StreamFadeSpan', () => {
     const secondFrame = Array.from(
       view.container.querySelectorAll<HTMLSpanElement>('[data-wf-key]'),
     );
-    expect(secondFrame.map((span) => span.textContent)).toEqual([
-      'one ',
-      'two ',
-      'three ',
-      'four',
-    ]);
-    expect(secondFrame.slice(0, 3).map((span) => span.dataset.wfKey)).toEqual(firstKeys);
-    expect(secondFrame[0]).toBe(firstFrame[0]);
-    expect(secondFrame[1]).toBe(firstFrame[1]);
-    expect(secondFrame[2]).toBe(firstFrame[2]);
+    expect(view.container.querySelector('p')?.textContent).toBe('one two three four');
+    expect(secondFrame.map((span) => span.textContent)).toEqual(['two ', 'three ', 'four']);
+    expect(secondFrame.slice(0, 2).map((span) => span.dataset.wfKey)).toEqual(firstKeys.slice(1));
+    expect(secondFrame[0]).toBe(firstFrame[1]);
+    expect(secondFrame[1]).toBe(firstFrame[2]);
   });
 
   it('DOM commit 接入 16ms / 96ms 连续时间线', () => {
@@ -171,19 +174,26 @@ describe('StreamFadeSpan', () => {
     let now = 0;
     state.timeline.nowFn = () => now;
     const view = render(<StreamingMarkdownHarness content="one two three" state={state} />);
-    const first = view.container.querySelector<HTMLSpanElement>('[data-wf-key]')!;
-    const write = vi.spyOn(first.style, 'setProperty');
+    const spans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('[data-wf-key]'));
+    const first = spans[0]!;
+    const second = spans[1]!;
+    const writeFirst = vi.spyOn(first.style, 'setProperty');
+    const writeSecond = vi.spyOn(second.style, 'setProperty');
     now = 50;
     view.rerender(<StreamingMarkdownHarness content="one two three four" state={state} />);
-    expect(write).not.toHaveBeenCalled();
+    expect(writeFirst).not.toHaveBeenCalled();
+    expect(writeSecond).not.toHaveBeenCalled();
     expect(first.style.getPropertyValue('--wf-delay')).toBe('0ms');
     fireAnimationEnd(first);
-    now = 500;
+    now = 100;
     view.rerender(<StreamingMarkdownHarness content="one two three four five" state={state} />);
-    expect(write).not.toHaveBeenCalled();
-    expect(view.container.querySelector('[data-wf-key]')).toBe(first);
-    expect(first.classList.contains('stream-word')).toBe(false);
-    write.mockRestore();
+    expect(writeFirst).not.toHaveBeenCalled();
+    expect(writeSecond).not.toHaveBeenCalled();
+    expect(view.container.querySelector('p')?.textContent).toBe('one two three four five');
+    expect(view.container.querySelector('[data-wf-key]')).toBe(second);
+    expect(second.style.getPropertyValue('--wf-delay')).toBe('16ms');
+    writeFirst.mockRestore();
+    writeSecond.mockRestore();
   });
 
   it('活动词重挂载才根据绝对开始时刻恢复负 delay', () => {

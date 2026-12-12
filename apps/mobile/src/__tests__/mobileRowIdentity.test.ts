@@ -90,6 +90,41 @@ describe('resolveMobileRowIdentity', () => {
     expect(insideDialogueFolder.showLeftDialogueIcon).toBe(false);
   });
 
+  it.each([
+    { label: 'enabled', taskInfoFields: ['time', 'project'], showIcon: true },
+    { label: 'disabled', taskInfoFields: ['time'], showIcon: false },
+  ] satisfies { label: string; taskInfoFields: HomeTaskInfoField[]; showIcon: boolean }[])(
+    'respects the $label project icon setting for pinned dialogue tasks outside inbox',
+    ({ taskInfoFields, showIcon }) => {
+      const result = resolveMobileRowIdentity({
+        session: makeSession({ workingDir: '', workspaceKind: 'dialogue' }),
+        taskInfoFields,
+        inboxMode: false,
+        pinnedRow: true,
+      });
+      expect(result).toMatchObject({
+        showLeftProjectIcon: false,
+        showLeftDialogueIcon: showIcon,
+        hasLeftSlotIcon: showIcon,
+      });
+    },
+  );
+
+  it('keeps the project icon and leaves the project name hidden for an unlabeled pinned project task', () => {
+    const result = resolveMobileRowIdentity({
+      session: makeSession({ workspaceKind: 'project' }),
+      taskInfoFields: ['time', 'project', 'projectName'],
+      inboxMode: false,
+      pinnedRow: true,
+    });
+    expect(result).toMatchObject({
+      showLeftProjectIcon: true,
+      showLeftDialogueIcon: false,
+      hasLeftSlotIcon: true,
+      showInlineProjectName: false,
+    });
+  });
+
   it('lets archived inbox rows keep project left anchor while regular archived rows reserve the special slot', () => {
     const archivedInbox = resolveMobileRowIdentity({
       session: makeSession({ status: 'archived' }),

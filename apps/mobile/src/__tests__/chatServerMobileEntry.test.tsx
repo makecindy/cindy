@@ -15,6 +15,12 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   foreground: new Set<(state: string) => void>(),
   put: vi.fn(async (..._args: unknown[]) => {}),
+  bgWorkBudgetMs: 25_000,
+  bgWorkBegin: vi.fn(async (maxMs: number) => ({ budgetMs: Math.min(maxMs, h.bgWorkBudgetMs), end: h.bgWorkEnd })),
+  bgWorkEnd: vi.fn(),
+}));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginBackgroundWork: (maxMs: number) => h.bgWorkBegin(maxMs),
 }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.history.get(key) ?? null,
@@ -2953,7 +2959,15 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
 
       h.appState = 'background';
       await act(async () => { h.foreground.forEach(fn => fn('background')); });
-      expect(heldSignal?.aborted).toBe(true);
+      expect(heldSignal?.aborted).toBe(false);
+      expect(h.bgWorkBegin).toHaveBeenCalled();
+
+      await act(async () => {
+        releaseMembers?.();
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      });
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+      expect(h.bgWorkEnd).toHaveBeenCalled();
 
       h.appState = 'active';
       await act(async () => {

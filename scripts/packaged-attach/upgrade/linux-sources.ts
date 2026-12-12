@@ -89,7 +89,7 @@ export async function corruptStaged(file: string, userData: string) {
     assert.ok(size > 0 && (await handle.read(byte, 0, 1, at)).bytesRead === 1);
     byte[0] ^= 0xff;
     await handle.write(byte, 0, 1, at);
-    assert.equal((await handle.stat()).size, size);
+    assert.equal((await handle.stat()).size, size, 'staged package size changed while corrupting');
     return { at, size };
   } finally { await handle.close(); }
 }

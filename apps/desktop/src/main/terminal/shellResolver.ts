@@ -37,6 +37,18 @@ export interface AvailableShell {
 
 const WIN_PATHEXT_DEFAULT = '.EXE;.CMD;.BAT';
 const GIT_BASH_ARGS = ['--login', '-i'];
+const MSYS_SUBSYSTEM_DIRS = new Set([
+  'usr',
+  'clangarm64',
+  'ucrt64',
+  'clang64',
+  'clang32',
+]);
+
+function isMsysSubsystemDir(name: string): boolean {
+  const lower = name.toLowerCase();
+  return MSYS_SUBSYSTEM_DIRS.has(lower) || lower.startsWith('mingw');
+}
 
 function isAvailableWindowsAppAlias(candidate: string): boolean {
   const localAppData = process.env.LOCALAPPDATA;
@@ -61,34 +73,75 @@ function isAvailableWindowsAppAlias(candidate: string): boolean {
   }
 }
 
-function whichSync(bin: string, allowWindowsAppAliases = false): string | null {
-  if (process.platform === 'win32') {
-    const pathext = (process.env.PATHEXT ?? WIN_PATHEXT_DEFAULT)
-      .split(';')
-      .map((e) => e.toLowerCase())
-      .filter(Boolean);
-    const lowerBin = bin.toLowerCase();
-    const hasExt = pathext.some((e) => lowerBin.endsWith(e));
-    const exts = hasExt ? [''] : ['', ...pathext];
-    let appAliasFallback: string | null = null;
-    for (const dir of (process.env.PATH ?? '').split(';')) {
-      if (!dir) continue;
-      for (const ext of exts) {
-        const candidate = joinForPlatform(dir, bin + ext);
-        try {
-          if (statSync(candidate).isFile()) return candidate;
-        } catch {
-        }
-        if (allowWindowsAppAliases && appAliasFallback === null && isAvailableWindowsAppAlias(candidate)) {
-          appAliasFallback = candidate;
-        }
+function windowsPathExtensions(bin: string): string[] {
+  const pathext = (process.env.PATHEXT ?? WIN_PATHEXT_DEFAULT)
+    .split(';')
+    .map((e) => e.toLowerCase())
+    .filter(Boolean);
+  const lowerBin = bin.toLowerCase();
+  const hasExt = pathext.some((e) => lowerBin.endsWith(e));
+  return hasExt ? [''] : ['', ...pathext];
+}
+
+function whichWindowsSync(bin: string, allowWindowsAppAliases = false): string | null {
+  const exts = windowsPathExtensions(bin);
+  let appAliasFallback: string | null = null;
+  for (const rawDir of (process.env.PATH ?? process.env.Path ?? '').split(';')) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.win32.join(dir, bin + ext);
+      try {
+        if (statSync(candidate).isFile()) return candidate;
+      } catch {
+      }
+      if (allowWindowsAppAliases && appAliasFallback === null && isAvailableWindowsAppAlias(candidate)) {
+        appAliasFallback = candidate;
       }
     }
-    if (allowWindowsAppAliases && !appAliasFallback && process.env.LOCALAPPDATA) {
-      const alias = path.win32.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', bin);
-      if (isAvailableWindowsAppAlias(alias)) return alias;
+  }
+  if (allowWindowsAppAliases && !appAliasFallback && process.env.LOCALAPPDATA) {
+    const alias = path.win32.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', bin);
+    if (isAvailableWindowsAppAlias(alias)) return alias;
+  }
+  return appAliasFallback;
+}
+
+function isWindowsUncPath(dir: string): boolean {
+  return dir.startsWith('\\\\') || dir.startsWith('//');
+}
+
+function* iterWindowsPathDirs(): Generator<string> {
+  for (const rawDir of (process.env.PATH ?? process.env.Path ?? '').split(';')) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
+    if (!dir || isWindowsUncPath(dir)) continue;
+    yield dir;
+  }
+}
+
+function* iterWindowsDirFilesSync(
+  dir: string,
+  bin: string,
+  exts: readonly string[],
+  seen: Set<string>,
+): Generator<string> {
+  for (const ext of exts) {
+    const candidate = path.win32.join(dir, bin + ext);
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      if (statSync(candidate).isFile()) {
+        yield candidate;
+      }
+    } catch {
     }
-    return appAliasFallback;
+  }
+}
+
+function whichSync(bin: string, allowWindowsAppAliases = false): string | null {
+  if (process.platform === 'win32') {
+    return whichWindowsSync(bin, allowWindowsAppAliases);
   }
   for (const dir of (process.env.PATH ?? '').split(':')) {
     if (!dir) continue;
@@ -101,36 +154,97 @@ function whichSync(bin: string, allowWindowsAppAliases = false): string | null {
   return null;
 }
 
-function findGitBashOnWindows(): string | null {
-  const direct = whichSync('git-bash.exe');
-  if (direct) return direct;
+function pushUniqueWindowsCandidate(candidates: string[], seen: Set<string>, candidate: string): void {
+  const key = candidate.toLowerCase();
+  if (seen.has(key)) return;
+  seen.add(key);
+  candidates.push(candidate);
+}
 
-  const git = whichSync('git.exe');
-  if (git) {
-    const gitDir = path.win32.dirname(git);
-    const gitParentDir = path.win32.dirname(gitDir);
-    const candidates = [
-      path.win32.join(gitDir, 'bash.exe'),
-      path.win32.join(gitParentDir, 'bin', 'bash.exe'),
-    ];
-    for (const c of candidates) {
-      try {
-        if (existsSync(c)) return c;
-      } catch {
+function gitBashCandidatesFromGitExecutable(gitPath: string): string[] {
+  const gitDir = path.win32.dirname(gitPath);
+  const gitParentDir = path.win32.dirname(gitDir);
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  pushUniqueWindowsCandidate(candidates, seen, path.win32.join(gitDir, 'bash.exe'));
+  pushUniqueWindowsCandidate(candidates, seen, path.win32.join(gitParentDir, 'bin', 'bash.exe'));
+  pushUniqueWindowsCandidate(candidates, seen, path.win32.join(gitParentDir, 'usr', 'bin', 'bash.exe'));
+  if (
+    path.win32.basename(gitDir).toLowerCase() === 'bin' &&
+    isMsysSubsystemDir(path.win32.basename(gitParentDir))
+  ) {
+    const msysRoot = path.win32.dirname(gitParentDir);
+    pushUniqueWindowsCandidate(candidates, seen, path.win32.join(msysRoot, 'bin', 'bash.exe'));
+    pushUniqueWindowsCandidate(candidates, seen, path.win32.join(msysRoot, 'usr', 'bin', 'bash.exe'));
+  }
+  return candidates;
+}
+
+export function findGitBashExecutableOnWindows(): string | null {
+  const gitExts = windowsPathExtensions('git.exe');
+  const launcherExts = windowsPathExtensions('git-bash.exe');
+  const seenCandidates = new Set<string>();
+  for (const dir of iterWindowsPathDirs()) {
+    for (const git of iterWindowsDirFilesSync(dir, 'git.exe', gitExts, seenCandidates)) {
+      for (const c of gitBashCandidatesFromGitExecutable(git)) {
+        try {
+          if (existsSync(c)) return c;
+        } catch {
+        }
+      }
+    }
+
+    for (const launcher of iterWindowsDirFilesSync(dir, 'git-bash.exe', launcherExts, seenCandidates)) {
+      const launcherDir = path.win32.dirname(launcher);
+      for (const c of [
+        path.win32.join(launcherDir, 'bin', 'bash.exe'),
+        path.win32.join(launcherDir, 'usr', 'bin', 'bash.exe'),
+      ]) {
+        try {
+          if (existsSync(c)) return c;
+        } catch {
+        }
       }
     }
   }
 
-  for (const envKey of ['ProgramFiles', 'ProgramFiles(x86)', 'LocalAppData']) {
+  const defaultCandidates: string[] = [];
+  const seenDefaults = new Set<string>();
+  for (const envKey of ['ProgramFiles', 'ProgramFiles(x86)'] as const) {
     const root = process.env[envKey];
     if (!root) continue;
-    const c = path.win32.join(root, 'Git', 'bin', 'bash.exe');
+    pushUniqueWindowsCandidate(
+      defaultCandidates,
+      seenDefaults,
+      path.win32.join(root, 'Git', 'bin', 'bash.exe'),
+    );
+  }
+  for (const localAppData of [process.env.LOCALAPPDATA, process.env.LocalAppData]) {
+    if (!localAppData) continue;
+    pushUniqueWindowsCandidate(
+      defaultCandidates,
+      seenDefaults,
+      path.win32.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'),
+    );
+    pushUniqueWindowsCandidate(
+      defaultCandidates,
+      seenDefaults,
+      path.win32.join(localAppData, 'Git', 'bin', 'bash.exe'),
+    );
+  }
+  for (const c of defaultCandidates) {
     try {
       if (existsSync(c)) return c;
     } catch {
     }
   }
   return null;
+}
+
+export function findGitBashOnWindows(): string | null {
+  const direct = whichWindowsSync('git-bash.exe');
+  if (direct) return direct;
+  return findGitBashExecutableOnWindows();
 }
 
 function resolveAutoDetectShellWin(): ResolvedShell {

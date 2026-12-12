@@ -58,3 +58,7 @@ export function resetAndroidAutomationSettings(): AndroidAutomationSettings {
 }
 
 export const __testing = { normalize, DEFAULTS };
+
+export function updateAndroidSetting(field: keyof AndroidAutomationSettings, value: string | null, assertWritable: () => void) {
+  return store.updateAtomic(() => ({ [field]: normalizeNullableString(value) }), { assertWritable });
+}

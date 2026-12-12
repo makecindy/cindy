@@ -116,6 +116,44 @@ export function buildDingTalkAdapter(
     turnPolicyOptionalForMode: (mode, policy) =>
       mode === 'bypassPermissions' && policy.autoReviewContext?.requesterAuthority === 'owner',
     channelNoteSourceFor: (event) => imChannelNoteSourceFromEvent(event, { omitSender: true }),
+    channelToolScopeFor: (event) => {
+      const lane = decodeDingTalkLaneUserId(event.senderId);
+      const chatId = event.chatId?.trim() || lane?.conversationId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
+      const owner = dingtalkIm.getOwnerUserId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        lane
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
+      const companion = isCompanion();
+      const initialStatus = dingtalkIm.getStatus?.();
+      const initialAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
+      return {
+        channel: 'dingtalk',
+        botId: event.contextId,
+        laneUserId: event.senderId,
+        chatId,
+        chatKind: lane ? 'group' : 'direct',
+        requesterIsOwner,
+        companion,
+        assertCurrent: () => {
+          event.assertCurrent?.();
+          if (isCompanion() !== companion) throw new Error('DINGTALK_SCOPE_COMPANION_CHANGED');
+          if (typeof dingtalkIm.getStatus === 'function') {
+            const liveStatus = dingtalkIm.getStatus();
+            if (liveStatus.kind !== 'connected' || initialAppId === null || liveStatus.appId !== initialAppId) {
+              throw new Error('DINGTALK_CONNECTION_CHANGED');
+            }
+          }
+          if (requesterIsOwner && dingtalkIm.getOwnerUserId?.() !== owner) {
+            throw new Error('DINGTALK_OWNER_CHANGED');
+          }
+        },
+      };
+    },
     prepareAgentTurnText: async (event) => {
       if (!event.speaker) return null;
       const speaker = sanitizeSpeaker(event.speaker.name);

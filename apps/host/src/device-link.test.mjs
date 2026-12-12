@@ -41,6 +41,7 @@ import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/re
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
+import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
@@ -661,6 +662,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
+  const sessionPreferenceStages = [];
   let beforeInboxPatch = () => {};
   let afterInboxAdmission = () => {};
   let afterInboxPatch = () => {};
@@ -756,6 +758,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
+    applySessionModelPreference: createSessionPreferenceWriter(() => () => {}, async op => {
+      sessionPreferenceStages.push(op.method);
+      return op.ticket ?? 'window-ticket';
+    }, (pref, ownerStamp) => hub.publish({ type: 'session_model_pref_changed', pref, ownerStamp }), () => {}),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
     publish: event => hub.publish(event),
     isBusyForProjectArchive: () => {
@@ -1891,6 +1897,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const regenTitle = await clients[0].invoke('host', { channel: 'maker:regenerate-title', args: [{ sessionId: 'task' }] });
   assert.deepEqual(regenTitle, { ok: true, result: { title: 'Regen title' } });
   assert.deepEqual(titleCalls, [['generate', { message: 'hello', agentKind: 'claude-code', sessionId: 'task' }], ['regenerate', { sessionId: 'task' }]]);
+  const preference = { sessionId: 'task', agent: 'pi', providerId: 'local', model: 'other', fast: 'ultrafast' };
+  const savedPreference = await clients[0].invoke('host', { channel: 'maker:set-session-model-pref', args: [preference] });
+  assert.equal(savedPreference.ok, true, JSON.stringify(savedPreference));
+  assert.deepEqual(sessionPreferenceStages, ['preference.prepareSessionModel', 'preference.applySessionModel']);
   const chosen = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-draft-pref', args: [{
     agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
     markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,

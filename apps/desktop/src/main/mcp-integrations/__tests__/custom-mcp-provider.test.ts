@@ -162,3 +162,15 @@ describe('CustomMcpProvider', () => {
 it('carries the configured display name into the App server snapshot', () => {
   expect(make({ name: 'Team reports', id: 'private-slug' }).appServerConfig()).toMatchObject({ name: 'Team reports', id: 'private-slug' });
 });
+
+it('getConfigFingerprint stays stable for identical config and changes on URL, header, or token edits', () => {
+  const baseA = make({ url: 'https://example.com/mcp', headers: { 'X-A': '1' } }, 'tok-1').getConfigFingerprint(ctx);
+  const baseB = make({ url: 'https://example.com/mcp', headers: { 'X-A': '1' } }, 'tok-1').getConfigFingerprint(ctx);
+  const urlChanged = make({ url: 'https://example.com/v2', headers: { 'X-A': '1' } }, 'tok-1').getConfigFingerprint(ctx);
+  const tokenChanged = make({ url: 'https://example.com/mcp', headers: { 'X-A': '1' } }, 'tok-2').getConfigFingerprint(ctx);
+  const headerChanged = make({ url: 'https://example.com/mcp', headers: { 'X-A': '2' } }, 'tok-1').getConfigFingerprint(ctx);
+  expect(baseA).toBe(baseB);
+  expect(urlChanged).not.toBe(baseA);
+  expect(tokenChanged).not.toBe(baseA);
+  expect(headerChanged).not.toBe(baseA);
+});

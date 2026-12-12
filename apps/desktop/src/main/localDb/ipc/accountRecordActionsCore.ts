@@ -23,7 +23,7 @@ type Check = () => void;
 type RecordData = Record<string, unknown>;
 type RoomRoot = { botId: string; rootSessionId: string };
 type RestoreIdentity = { workingDir: string | null; remoteHostId: string | null; workspaceKind: 'dialogue' | 'project' };
-type HistoryTool = 'list_sessions' | 'list_teammates' | 'search_chat_history';
+type HistoryTool = 'list_sessions' | 'list_teammates' | 'search_chat_history' | 'list_tasks';
 
 export interface AccountRecordPorts {
   assertTopicWriter(botId: string, remote: boolean): Promise<void>;
@@ -61,7 +61,13 @@ function accountTransaction<T>(db: Database.Database, guard: Check, work: () => 
   }).immediate();
 }
 
+export function assertAccountMessageContentAvailable(serialized: string): void {
+  if (/\bcindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]+/.test(serialized))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Attachment reference updates require a guarded media publisher');
+}
+
 export function editAccountMessage(db: Database.Database, sessionId: string, clientId: string, serialized: string, guard: Check) {
+  assertAccountMessageContentAvailable(serialized);
   return accountTransaction(db, guard, () => {
     const store = drizzle(db);
     const key = and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId));
@@ -189,7 +195,7 @@ export function createAccountRecordActions() {
         return delivered(async () => {
           const { tool, args: rawArgs } = requireObject(raw);
           const args = requireObject(rawArgs, 'args');
-          if ((tool !== 'list_sessions' && tool !== 'search_chat_history' && tool !== 'list_teammates') ||
+          if ((tool !== 'list_sessions' && tool !== 'search_chat_history' && tool !== 'list_teammates' && tool !== 'list_tasks') ||
               (args.device !== undefined && args.device !== 'local')) throwIpcError('INVALID_PARAMS', 'Invalid history query');
           const result = await ports.queryVisibleHistory(tool, { ...args, remoteVisibleOnly: true });
           scope.read();

@@ -19,9 +19,10 @@ export default {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
     'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
+    'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
-    'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
+    'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -93,6 +94,85 @@ export default {
       await ui.capture('credits-not-authorized');
       return;
     }
+    if (ui.case === 'source-task-model-filter') {
+      const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      const dialog = page.getByRole('dialog');
+      const select = dialog.getByRole('combobox', { name: await ui.t('settings.providers.tasksInUse.modelFilter') });
+      const rows = dialog.locator('.provider-task-row');
+      const all = await ui.t('settings.providers.tasksInUse.modelFilterAll');
+      const routing = await ui.t('settings.providers.tasksInUse.smartRouting');
+      const menu = page.getByRole('listbox');
+      const options = menu.getByRole('option');
+      const openMenu = async () => {
+        const outer = await dialog.boundingBox();
+        const trigger = await select.boundingBox();
+        await select.click();
+        await menu.waitFor();
+        const inner = await menu.boundingBox();
+        assert.ok(outer && trigger && inner);
+        assert.ok(Math.abs(inner.x - trigger.x) <= 1);
+        assert.ok(inner.x >= outer.x && inner.y >= outer.y);
+        assert.ok(inner.x + inner.width <= outer.x + outer.width + 1);
+        assert.ok(inner.y + inner.height <= outer.y + outer.height + 1);
+      };
+      await pill(2).click();
+      await select.waitFor();
+      assert.equal(await rows.count(), 4);
+      assert.equal(await select.textContent(), all);
+      await openMenu();
+      assert.deepEqual(await options.allTextContents(), [all, `GPT-6.2-Sol${routing}2`, 'GPT-6.2-Astra1', 'GPT-6.2-Sol1']);
+      await ui.capture('model-options');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+      assert.equal(await dialog.isVisible(), true);
+      assert.equal(await select.evaluate(node => node === document.activeElement), true);
+      await openMenu();
+      await options.nth(1).click();
+      await dialog.getByText(await ui.t('settings.providers.tasksInUse.modelFilterTotal', { shown: '2', total: '4' }), { exact: true }).waitFor();
+      assert.equal(await rows.count(), 2);
+      assert.equal(await select.textContent(), `GPT-6.2-Sol${routing}`);
+      assert.equal(await dialog.getByRole('heading', { level: 3 }).textContent(), (await ui.t('settings.providers.tasksInUse.idleGroup', { count: 2 })).replace(/<\/?qty>/g, ''));
+      await ui.capture('model-selected');
+      await openMenu();
+      await options.nth(2).click();
+      const pending = rows.filter({ hasText: '检查新模型表现' });
+      await pending.waitFor();
+      assert.equal(await rows.count(), 1);
+      assert.match(await pending.innerText(), /GPT-6\.2-Sol/);
+      assert.match(await pending.locator('[data-provider-task-next-turn]').innerText(), /GPT-6\.2-Astra/);
+      await page.evaluate(() => window.settleTaskModelFilterSwitch());
+      await select.getByText(all, { exact: true }).waitFor();
+      assert.equal(await rows.count(), 4);
+      await openMenu();
+      await options.nth(2).click();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(await pill(2).evaluate(node => node === document.activeElement), true);
+      await pill(2).click();
+      await select.waitFor();
+      assert.equal(await select.textContent(), all);
+      assert.equal(await rows.count(), 4);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await pill(3).click();
+      await dialog.getByText('整理发布记录').waitFor();
+      assert.equal(await rows.count(), 2);
+      assert.equal(await select.count(), 0);
+      await ui.capture('single-model');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await page.setViewportSize({ width: 380, height: 720 });
+      await page.evaluate(() => window.addLongModelFilterTask());
+      await pill(2).click();
+      await select.waitFor();
+      await openMenu();
+      const longOption = options.filter({ hasText: /GPT-6\.2-Enterprise-Long/ });
+      await longOption.waitFor();
+      assert.match(await longOption.getAttribute('title'), /Document-Review-And-Audit$/);
+      assert.equal(await longOption.locator('.truncate').evaluate(node => node.scrollWidth > node.clientWidth
+        && getComputedStyle(node).textOverflow === 'ellipsis'), true);
+      return;
+    }
     if (ui.case === 'source-tasks') {
       const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
       await pill(2).waitFor();
@@ -110,12 +190,20 @@ export default {
       return;
     }
     if (ui.case === 'mixed-tier') {
-      const control = page.locator('[data-source-route-provider="mixed-kimi"] [data-model-group-source-tier]');
+      const source = page.locator('[data-source-route-provider="mixed-kimi"]');
+      const control = source.locator('[data-model-group-source-tier]');
       await control.getByRole('combobox').waitFor();
       await ui.capture('mixed-tier');
-      assert.equal(await control.getAttribute('data-model-group-source-tier'), 'follow');
-      await control.getByRole('combobox').click();
-      assert.equal(await page.getByRole('option').count(), 4);
+      assert.equal(await control.getAttribute('data-model-group-source-tier'), 'primary');
+      const tiers = ['primary', 'secondary', 'fallback'];
+      const labels = await Promise.all(tiers.map(tier => ui.t(`modelGroups.settings.tierOptions.${tier}`)));
+      for (const tier of ['secondary', 'fallback', 'primary']) {
+        await control.getByRole('combobox').click();
+        const options = page.getByRole('listbox').getByRole('option');
+        assert.deepEqual(await options.allTextContents(), labels);
+        await options.nth(tiers.indexOf(tier)).click();
+        await source.locator(`[data-model-group-source-tier="${tier}"]`).waitFor();
+      }
       return;
     }
     const members = [0, 1, 2, 3].map((i) => page.locator(`[data-source-route-member="${i}"]`));

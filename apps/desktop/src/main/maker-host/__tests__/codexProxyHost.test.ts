@@ -853,6 +853,17 @@ describe('decideCodexRoute', () => {
 });
 
 describe('chatBridgeCapabilitiesForRoute', () => {
+  it('drops per-thread response transforms when a bound session is released', async () => {
+    const host = await freshCodexProxyHost();
+    const { responsesItemIdStripController, responsesToolCallHistoryStripController } = await import('../thread-strip-controllers.js');
+    host.registerComposed('session-release', 'thread-release', 'SYNTHETIC_TEST_INSTRUCTION');
+    responsesItemIdStripController.markActive('thread-release', 'fixture');
+    responsesToolCallHistoryStripController.markActive('thread-release', 'fixture');
+    host.unregister('session-release');
+    expect(responsesItemIdStripController.shouldStrip('thread-release')).toBe(false);
+    expect(responsesToolCallHistoryStripController.shouldStrip('thread-release')).toBe(false);
+  });
+
   it('fails closed before a pending target reaches the old custom local bridge', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');

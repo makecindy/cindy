@@ -13,7 +13,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
 import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceRead, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
-import { chatReadAt, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
+import { chatReadAt, chatRoomRow, resolveChatRowPreview, type ChatSnapshot } from '@/chat/chatServerClient';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
   item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' }, display: { title: 'Writer', lastReplyAt }, revision: '1', links: [] },
@@ -218,14 +218,18 @@ it('resolves cached localized row previews in the current language without fetch
     const saved = disk.get('cindy.remoteResources.v1.alice')!;
     await clearRemoteResourceCache(); disk.set('cindy.remoteResources.v1.alice', saved);
     const restored = (await readCachedChatRoster('alice', 'global'))!.items[0];
+    expect(i18n.hasResourceBundle('ja', 'common')).toBe(false);
+    expect(i18n.hasResourceBundle('ko', 'common')).toBe(false);
     for (const [locale, expected] of [
       ['en', 'You: Hi'], ['ja', 'あなた: Hi'],
       ['ko', '나: Hi'], ['zh-TW', '你：Hi'], ['zh-CN', '你：Hi'],
     ]) {
       await i18n.changeLanguage(locale);
-      expect(resolveRemoteText(row.item.display.preview!, i18n.language)).toBe(expected);
-      expect(resolveRemoteText(restored.item.display.preview!, i18n.language)).toBe(expected);
+      expect(resolveChatRowPreview(row, i18n.language)).toBe(expected);
+      expect(resolveChatRowPreview(restored, i18n.language)).toBe(expected);
     }
+    expect(i18n.hasResourceBundle('fr', 'common')).toBe(false);
+    expect(i18n.hasResourceBundle('de', 'common')).toBe(false);
   } finally {
     await i18n.changeLanguage(language);
   }

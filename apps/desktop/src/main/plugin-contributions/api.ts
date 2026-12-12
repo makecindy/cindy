@@ -1,3 +1,4 @@
+import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import { app, net } from 'electron';
 import type { z } from 'zod';
 import * as wire from '../../shared/pluginContributionContract.js';
@@ -30,7 +31,7 @@ async function trustedIssuer(endpoint: string): Promise<string> {
 }
 
 export class ContributionApi {
-  constructor(private readonly assertCaller?: () => Promise<void>) {}
+  constructor(private readonly assertCaller?: () => Promise<void>, private readonly scope?: ContributionRequestScope) {}
   readonly owner = contributionOwnerKey();
   private readonly endpoint = getClientEndpoint('pluginApiBaseUrl');
   private readonly authEndpoint = getClientEndpointForRealm(getActiveAuthRealm(), 'authApiBaseUrl');
@@ -69,13 +70,16 @@ export class ContributionApi {
     expectedErrors?: Array<{ status: number; code?: string }>,
   ): Promise<z.infer<S>> {
     const run = async () => {
+      this.scope?.assertCurrent();
       const token = await this.token();
+      this.scope?.assertCurrent();
       assertContributionOwner(this.owner);
       await this.assertCaller?.();
       assertContributionOwner(this.owner);
       const value = await serverApiFetch<unknown>(`/api/plugin-contributions${route}`, {
         baseUrl: this.endpoint,
         token,
+        beforeHop: this.scope?.assertCurrent,
         method,
         body,
         headers: { ...headers, 'x-cindy-version': app.getVersion() },
@@ -94,6 +98,7 @@ export class ContributionApi {
         ],
       });
       assertContributionOwner(this.owner);
+      this.scope?.assertCurrent();
       const parsed = schema.safeParse(value);
       if (!parsed.success) throwIpcError('PRECONDITION_FAILED', 'Invalid contribution response');
       const result = parsed.data;
@@ -116,7 +121,14 @@ export class ContributionApi {
         error.statusCode === 401 &&
         ['UNAUTHORIZED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(error.code)
       ) {
-        await refresh();
+        if (this.scope) {
+          this.scope.assertCurrent();
+          if (!this.scope.refresh || !await this.scope.refresh())
+            throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Refresh the login session and retry');
+          this.scope.assertCurrent();
+        } else {
+          await refresh();
+        }
         assertContributionOwner(this.owner);
         return run();
       }

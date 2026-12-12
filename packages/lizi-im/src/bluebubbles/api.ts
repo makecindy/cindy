@@ -191,11 +191,12 @@ export class BlueBubblesApi {
     form.set('attachment', new Blob([new Uint8Array(data)]), name);
     return this.request('POST', '/api/v1/message/attachment', form);
   }
-  async unregisterWebhook(url: string): Promise<void> {
+  async unregisterWebhook(url: string, beforeDelete?: () => void): Promise<void> {
     const rows = await this.request<Array<{ id: number; url: string }>>('GET', '/api/v1/webhook');
     if (!Array.isArray(rows)) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_WEBHOOKS');
     for (const row of rows.filter(item => item.url === url)) {
       if (!Number.isSafeInteger(row.id) || row.id <= 0) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_WEBHOOK');
+      beforeDelete?.();
       await this.request('DELETE', `/api/v1/webhook/${row.id}`);
     }
   }

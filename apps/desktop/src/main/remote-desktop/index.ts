@@ -1940,6 +1940,7 @@ export function registerRemoteDesktopIpc(
     stopUnlockScreen();
   };
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
+    if (captureWindow.retiringSender(event)) return null;
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1947,8 +1948,10 @@ export function registerRemoteDesktopIpc(
       lease !== videoLease ||
       !nativeDisplay ||
       !remoteDesktop.hasLease(lease)
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return null;
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
+    }
     if (videoPaused) return null;
     const generation = offerGeneration;
     const jpeg = await (
@@ -1962,6 +1965,7 @@ export function registerRemoteDesktopIpc(
     return jpeg;
   });
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_AUDIO, async (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return new Uint8Array(0);
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1970,8 +1974,10 @@ export function registerRemoteDesktopIpc(
       !remoteDesktop.hasLease(lease) ||
       !nativeSettings?.audio ||
       !nativeAudioActive
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return new Uint8Array(0);
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop audio lease');
+    }
     try {
       const generation = offerGeneration;
       const transition = sessionTransition;
@@ -1983,8 +1989,10 @@ export function registerRemoteDesktopIpc(
         generation !== offerGeneration ||
         lease !== videoLease ||
         !remoteDesktop.hasLease(lease)
-      )
+      ) {
+        if (captureWindow.retiringSender(event)) return new Uint8Array(0);
         throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
       if (!unlocked) {
         linuxAudio.stop();
         throw new Error('DESKTOP_LOCKED');
@@ -1997,6 +2005,7 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(
     DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
     async (event, lease: unknown, keyframe: unknown) => {
+      if (captureWindow.retiringSender(event)) return null;
       captureWindow.assertSender(event);
       const session = liveSession;
       if (
@@ -2014,12 +2023,14 @@ export function registerRemoteDesktopIpc(
     },
   );
   ipcMain.handle(DESKTOP_LOCAL.VIEW_HEARTBEAT, (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop viewer heartbeat');
     remoteDesktop.viewHeartbeat(lease);
   });
   ipcMain.handle(DESKTOP_LOCAL.DIAGNOSTIC, (event, lease: unknown, entry: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop host diagnostic');

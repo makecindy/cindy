@@ -961,6 +961,29 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
       arch === 'universal'
         ? ['-arch', 'arm64', '-arch', 'x86_64']
         : ['-arch', arch === 'arm64' ? 'arm64' : 'x86_64'];
+    const viewerDisplay = path.join(destDir, 'cindy-viewer-display');
+    const displayBuild = spawnSync(
+      'xcrun',
+      [
+        'clang',
+        path.join(__dirname, 'native', 'remote-desktop', 'macos-viewer-display.m'),
+        ...captureArch,
+        '-mmacosx-version-min=10.15',
+        '-fobjc-arc',
+        '-fblocks',
+        '-O2',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'CoreGraphics',
+        '-o',
+        viewerDisplay,
+      ],
+      { stdio: 'inherit' },
+    );
+    if (displayBuild.error || displayBuild.status !== 0)
+      throw new Error('Remote desktop display build failed');
+    fs.chmodSync(viewerDisplay, 0o755);
     const result = spawnSync(
       'xcrun',
       [
@@ -1815,6 +1838,10 @@ const config: ForgeConfig = {
       buildWindowsGamepadHelper(platform, arch);
       buildLinuxXboxGamepadHelper(platform, arch);
       buildWindowsAtomicRenameHelper(platform, arch);
+      if (platform === 'win32') {
+        const { buildWindowsDirectoryPin } = _require('./native/windows-directory-pin/build.cjs');
+        buildWindowsDirectoryPin(path.join(__dirname, 'resources/tools/windows-directory-pin/directory_pin.node'), arch);
+      }
       buildWindowsTaskbarAddon(platform, arch);
       stageAgentNetNative(platform, arch);
       if (platform === 'darwin') {

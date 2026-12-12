@@ -38,7 +38,7 @@ function loadMainAuth(file: string) {
   const body = declarations(main, ['authClosed', 'authRefreshFlight', 'authRefreshEpoch', 'refreshTimer', 'invalidation',
     'MAX_TIMER_DELAY_MS', 'DUE_ACCESS_TOKEN_RENEWAL_DELAY_MS', 'refreshAuthSession', 'clearAuthRefreshTimer', 'scheduleAuthRefresh',
     'deferAuthRefresh', 'armAuthRefreshTimer', 'performAuthRefresh', 'invalidateHostSession', 'endAuthRefreshes', 'projectAuthState']);
-  const boundary = declarations('../../apps/host/src/agent/owner-boundary.ts', ['runOwnerBoundary']);
+  const boundary = declarations('../../apps/host/src/agent/owner-boundary.ts', ['recoveryRequired', 'activeOwnerBoundaries', 'localTransitions', 'runOwnerBoundary']);
   const observe = `const originalInvalidate = invalidateHostSession;
     invalidateHostSession = reason => { reasons.push(reason); return originalInvalidate(reason); };`;
   const fixture = readFileSync(file, 'utf8');
@@ -79,7 +79,7 @@ export async function bundleCredentialFixture(outfile: string, omit?: Binding) {
     } }] });
   for (const name of required) assert(seen.has(name), 'Unbound startup port: ' + name);
   const external = Object.values(built.metafile.outputs).flatMap(output => output.imports).filter(dep => dep.external);
-  for (const { path: name } of external) assert(/^node:(assert\/strict|async_hooks|buffer|crypto|string_decoder|events|fs(\/promises)?|http|module|os|path|url|util)$/.test(name),
+  for (const { path: name } of external) assert(/^node:(assert\/strict|async_hooks|buffer|crypto|string_decoder|events|fs(\/promises)?|http|module|os|path|url|util|zlib)$/.test(name),
     'Unapproved fixture dependency: ' + name);
   return built.outputFiles[0].contents;
 }

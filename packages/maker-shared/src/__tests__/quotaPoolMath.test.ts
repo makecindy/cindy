@@ -162,9 +162,9 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       ],
     };
     const account = computeWeightedQuotaPool([member], NOW);
-    expect(account).toMatchObject({ usableNowPercent: 0, cycleRemainingPercent: 40, totalUsableTokens: null, totalFullUsd: null });
-    expect(account.recovery.nextWave).toMatchObject({ atMs: NOW + 2 * HOUR, projectedPercent: 40, deltaTokens: null, deltaUsd: null });
-    expect(memberRecoveryTargetPercent(account.members[0], NOW)).toBe(40);
+    expect(account).toMatchObject({ usableNowPercent: 0, cycleRemainingPercent: 90, totalUsableTokens: null, totalFullUsd: null });
+    expect(account.recovery.nextWave).toMatchObject({ atMs: NOW + HOUR, projectedPercent: 90, deltaTokens: null, deltaUsd: null });
+    expect(memberRecoveryTargetPercent(account.members[0], NOW)).toBe(90);
     expect(account.recovery.cadence).toMatchObject({ shortTypicalTokens: null, cycleTotalTokens: null });
 
     const claude = computeWeightedQuotaPool([{ ...member, model: { id: 'claude-opus-5-5' } }], NOW);
@@ -233,8 +233,8 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       ],
     };
     const account = computeWeightedQuotaPool([member], NOW);
-    expect(account).toMatchObject({ usableNowPercent: 10, cycleRemainingPercent: 10, shortThrottled: false, totalUsableTokens: null });
-    expect(account.recovery.nextWave).toMatchObject({ projectedPercent: 80, deltaTokens: null, deltaUsd: null });
+    expect(account).toMatchObject({ usableNowPercent: 80, cycleRemainingPercent: 80, shortThrottled: false, totalUsableTokens: null });
+    expect(account.recovery.nextWave).toMatchObject({ projectedPercent: 100, deltaTokens: null, deltaUsd: null });
     const model = computeWeightedQuotaPool([{ ...member, model: { id: 'gemini-4-neon' } }], NOW);
     expect(model).toMatchObject({ usableNowPercent: 80, totalUsableTokens: null });
     expect(model.recovery.nextWave).toMatchObject({ projectedPercent: 100, deltaTokens: null, deltaUsd: null });
@@ -702,7 +702,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     const twoGroups = [week('Gemini · weekly', 80, 3), week('Claude · weekly', 30, 2)];
     expect(estimatesOf(twoGroups, [gemini, claude], model)).toEqual([claude, null]);
     expect(estimatesOf(twoGroups, [gemini], model)).toEqual([null, null]);
-    expect(estimatesOf(twoGroups, [gemini, claude])).toEqual([claude, null]);
+    expect(estimatesOf(twoGroups, [gemini, claude])).toEqual([gemini, null]);
 
     const mixed = [...twoGroups, week('monthly', 90, 20)];
     expect(estimatesOf(mixed, [weekly], model)).toEqual([null, null]);
@@ -977,7 +977,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       { label: 'weekly', remainingPercent: 70, resetsAt: NOW + 2 * DAY, windowMinutes: 10_080 },
     ];
     const account = extractAccountQuotaState({ usage: { plugin: { windows } } }, NOW);
-    expect([account?.usableNowPercent, account?.cycleRemainingPercent, account?.shortWindow]).toEqual([20, 20, null]);
+    expect([account?.usableNowPercent, account?.cycleRemainingPercent, account?.shortWindow?.resetsAtMs]).toEqual([70, 70, NOW + HOUR]);
     const claude = extractAccountQuotaState({ usage: { plugin: { windows } }, model: { id: 'claude-opus-5-5' } }, NOW);
     expect([claude?.usableNowPercent, claude?.cycleRemainingPercent]).toEqual([70, 70]);
     expect(claude?.shortWindow?.resetsAtMs).toBe(NOW + HOUR);
@@ -1348,5 +1348,334 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       usableNowPercent: 0,
       cycleRemainingPercent: 0,
     });
+  });
+
+  it.each([false, true])('picks the highest usable weekly pool for unscoped multi-pool plugin accounts and pairs subset short windows (reversed: %s)', (reversed) => {
+    const geminiReset = NOW + 41 * HOUR;
+    const claudeReset = NOW + 154 * HOUR;
+    const windows = [
+      { label: 'Gemini Models · 5 小时', remainingPercent: 100, resetsAt: NOW + 288 * 60_000, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+      { label: 'Gemini Models · 5 小时', remainingPercent: 100, resetsAt: NOW + 296 * 60_000, windowMinutes: 300, models: ['gemini-3-flash'] },
+      { label: 'Gemini Models · 周限', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+      { label: 'Claude and GPT models · 周限', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+    ];
+    const ordered = reversed ? [...windows].reverse() : windows;
+    const usage = { plugin: { windows: ordered } };
+
+    expect(accountRemainingPercent(usage, NOW)).toBe(8);
+    expect(accountRemainingPercent(usage, NOW, { id: 'claude-opus-4-6-thinking' })).toBe(0);
+    expect(accountRemainingPercent(usage, NOW, { id: 'gemini-3.1-pro-high' })).toBe(8);
+
+    const state = extractAccountQuotaState({ usage }, NOW);
+    expect(state).toMatchObject({
+      usableNowPercent: 8,
+      cycleRemainingPercent: 8,
+      lockedByShortPercent: 0,
+      mainWindow: { remainingPercent: 8, resetsAtMs: geminiReset },
+    });
+    const pool = computeWeightedQuotaPool([{ id: 'acc', name: 'acc', family: 'acp-plugin:agy', usage }], NOW);
+    expect(pool.usableNowPercent).toBe(8);
+    expect(pool.recovery.nextWave).toMatchObject({
+      atMs: geminiReset,
+      kind: 'refill',
+      deltaPercent: 92,
+      projectedPercent: 100,
+    });
+
+    const partialShortBlocked = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · 5 小时', remainingPercent: 0, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+          { label: 'Gemini Models · 5 小时', remainingPercent: 100, resetsAt: NOW + 3 * HOUR, windowMinutes: 300, models: ['gemini-3-flash'] },
+          { label: 'Gemini Models · 周限', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+          { label: 'Claude and GPT models · 周限', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(partialShortBlocked, NOW)).toBe(8);
+
+    const allGeminiShortBlocked = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · 5 小时', remainingPercent: 0, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+          { label: 'Gemini Models · 5 小时', remainingPercent: 0, resetsAt: NOW + 3 * HOUR, windowMinutes: 300, models: ['gemini-3-flash'] },
+          { label: 'Gemini Models · 周限', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+          { label: 'Claude and GPT models · 周限', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(allGeminiShortBlocked, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: allGeminiShortBlocked }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 8,
+      lockedByShortPercent: 8,
+    });
+
+    const usablePoolBeatsShortBlockedHigherWeekly = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + HOUR, windowMinutes: 300, models: ['gemini-4-neon'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 50, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+          { label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 8, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(usablePoolBeatsShortBlockedHigherWeekly, NOW)).toBe(8);
+    expect(extractAccountQuotaState({ usage: usablePoolBeatsShortBlockedHigherWeekly }, NOW)).toMatchObject({
+      usableNowPercent: 8,
+      cycleRemainingPercent: 8,
+      lockedByShortPercent: 0,
+    });
+
+    const allWeeklyExhausted = {
+      plugin: {
+        windows: [
+          { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+        ],
+      },
+    };
+    const exhaustedPool = computeWeightedQuotaPool([{ id: 'acc', name: 'acc', family: 'acp-plugin:agy', usage: allWeeklyExhausted }], NOW);
+    expect(exhaustedPool.usableNowPercent).toBe(0);
+    expect(exhaustedPool.recovery.nextWave).toMatchObject({
+      atMs: geminiReset,
+      kind: 'refill',
+      deltaPercent: 100,
+      projectedPercent: 100,
+    });
+
+    const sharedWeeklyCap = {
+      plugin: {
+        windows: [
+          { label: 'Gemini', remainingPercent: 23, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+          { label: 'Claude', remainingPercent: 20, resetsAt: NOW + HOUR, windowMinutes: 60, models: ['claude-opus-5-5'] },
+          { label: 'weekly', remainingPercent: 10, resetsAt: claudeReset, windowMinutes: 10_080 },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(sharedWeeklyCap, NOW)).toBe(10);
+    expect(extractAccountQuotaState({ usage: sharedWeeklyCap }, NOW)).toMatchObject({
+      usableNowPercent: 10,
+      cycleRemainingPercent: 10,
+    });
+
+    const supersetShortAcrossDisjointPools = {
+      plugin: {
+        windows: [
+          { label: 'All Models · 5h', remainingPercent: 100, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['gemini-3.1-pro', 'claude-opus-4-6'] },
+          { label: 'Gemini · weekly', remainingPercent: 80, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro'] },
+          { label: 'Claude · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(supersetShortAcrossDisjointPools, NOW)).toBe(80);
+    expect(extractAccountQuotaState({ usage: supersetShortAcrossDisjointPools }, NOW)).toMatchObject({
+      usableNowPercent: 80,
+      cycleRemainingPercent: 80,
+      lockedByShortPercent: 0,
+    });
+
+    const supersetShortBlockedAcrossDisjointPools = {
+      plugin: {
+        windows: [
+          { label: 'All Models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['gemini-3.1-pro', 'claude-opus-4-6'] },
+          { label: 'Gemini · weekly', remainingPercent: 80, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro'] },
+          { label: 'Claude · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(supersetShortBlockedAcrossDisjointPools, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: supersetShortBlockedAcrossDisjointPools }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 80,
+      lockedByShortPercent: 80,
+    });
+
+    const labelOnlyShortBlocksScopedWeekly = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 },
+          { label: 'Gemini Models · 1h', remainingPercent: 100, resetsAt: NOW + HOUR, windowMinutes: 60, models: ['gemini-3.1-pro'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro', 'gemini-3-flash'] },
+          { label: 'Claude · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(labelOnlyShortBlocksScopedWeekly, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: labelOnlyShortBlocksScopedWeekly }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 8,
+      lockedByShortPercent: 8,
+    });
+
+    const subsetShortPreservesSupersetOwnShort = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['gemini-3.1-pro', 'gemini-3-flash'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 50, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro', 'gemini-3-flash'] },
+          { label: 'Gemini Models · 1h', remainingPercent: 100, resetsAt: NOW + HOUR, windowMinutes: 60, models: ['gemini-3.1-pro'] },
+          { label: 'Claude · weekly', remainingPercent: 10, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(subsetShortPreservesSupersetOwnShort, NOW)).toBe(10);
+    expect(extractAccountQuotaState({ usage: subsetShortPreservesSupersetOwnShort }, NOW)).toMatchObject({
+      usableNowPercent: 10,
+      cycleRemainingPercent: 10,
+      lockedByShortPercent: 0,
+    });
+
+    const subsetWeeklyConstrainedBySupersetWeekly = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['gemini-3.1-pro', 'gemini-3-flash'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(subsetWeeklyConstrainedBySupersetWeekly, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: subsetWeeklyConstrainedBySupersetWeekly }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 0,
+    });
+
+    const scopedWeeklyConstrainedByLabelOnlyWeekly = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080 },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(scopedWeeklyConstrainedByLabelOnlyWeekly, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: scopedWeeklyConstrainedByLabelOnlyWeekly }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 0,
+    });
+
+    const allSubsetsWeeklyExhaustedUnderSuperset = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3-flash'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: claudeReset, windowMinutes: 10_080, models: ['gemini-3.1-pro', 'gemini-3-flash'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(allSubsetsWeeklyExhaustedUnderSuperset, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: allSubsetsWeeklyExhaustedUnderSuperset }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 0,
+    });
+
+    const fractionalShortBlockedDoesNotBeatHigherBlockedCycle = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + HOUR, windowMinutes: 300, models: ['gemini-4-neon'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 0.4, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+          { label: 'Claude Models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['claude-opus-4-6'] },
+          { label: 'Claude Models · weekly', remainingPercent: 50, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(fractionalShortBlockedDoesNotBeatHigherBlockedCycle, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: fractionalShortBlockedDoesNotBeatHigherBlockedCycle }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 50,
+      lockedByShortPercent: 50,
+    });
+
+    const nestedStrictSubsetShorts = {
+      plugin: {
+        windows: [
+          { label: 'Models · weekly', remainingPercent: 50, resetsAt: geminiReset, windowMinutes: 10_080, models: ['m1', 'm2', 'm3'] },
+          { label: 'Models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['m1', 'm2'] },
+          { label: 'Models · 1h', remainingPercent: 100, resetsAt: NOW + HOUR, windowMinutes: 60, models: ['m1'] },
+          { label: 'Models · 5h', remainingPercent: 0, resetsAt: NOW + 3 * HOUR, windowMinutes: 300, models: ['m3'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(nestedStrictSubsetShorts, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: nestedStrictSubsetShorts }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 50,
+      lockedByShortPercent: 50,
+    });
+
+    const shortSpanningExhaustedSubsetLongs = {
+      plugin: {
+        windows: [
+          { label: 'Models · weekly', remainingPercent: 80, resetsAt: geminiReset, windowMinutes: 10_080, models: ['m1', 'm2', 'm3'] },
+          { label: 'Models · monthly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 43_200, models: ['m1'] },
+          { label: 'Models · monthly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 43_200, models: ['m2'] },
+          { label: 'Models · 5h', remainingPercent: 100, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, models: ['m1', 'm2'] },
+          { label: 'Models · 5h', remainingPercent: 0, resetsAt: NOW + 3 * HOUR, windowMinutes: 300, models: ['m3'] },
+        ],
+      },
+    };
+    expect(accountRemainingPercent(shortSpanningExhaustedSubsetLongs, NOW)).toBe(0);
+    expect(extractAccountQuotaState({ usage: shortSpanningExhaustedSubsetLongs }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 80,
+      lockedByShortPercent: 80,
+    });
+  });
+
+  it('keeps tightest cross-pool cycle, short lock, and recovery wave aligned under multiPoolAggregation tightest', () => {
+    const geminiReset = NOW + 4 * DAY;
+    const claudeReset = NOW + 5 * DAY;
+    const claudeShortReset = NOW + 2 * HOUR;
+    const usage = {
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: NOW + HOUR, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 10, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high'] },
+          { label: 'Claude Models · 5h', remainingPercent: 0, resetsAt: claudeShortReset, windowMinutes: 300, models: ['claude-opus-4-6'] },
+          { label: 'Claude Models · weekly', remainingPercent: 50, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6'] },
+        ],
+      },
+    };
+    const state = extractAccountQuotaState({ usage, multiPoolAggregation: 'tightest' }, NOW);
+    expect(state).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 10,
+      lockedByShortPercent: 10,
+      mainWindow: { remainingPercent: 10, resetsAtMs: geminiReset },
+      shortWindow: { remainingPercent: 0, resetsAtMs: claudeShortReset },
+    });
+    const pool = computeWeightedQuotaPool(
+      [{ id: 'acc', name: 'acc', family: 'acp-plugin:agy', usage, multiPoolAggregation: 'tightest' }],
+      NOW,
+    );
+    expect(pool).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 10,
+      lockedByShortPercent: 10,
+    });
+    expect(pool.recovery.nextWave).toMatchObject({
+      atMs: claudeShortReset,
+      kind: 'unlock',
+      deltaPercent: 10,
+      projectedPercent: 10,
+    });
+  });
+
+  it('ignores non-finite plugin window remainingPercent values in accountRemainingPercent', () => {
+    expect(accountRemainingPercent({
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: Number.NaN, resetsAt: NOW + DAY, windowMinutes: 10_080 },
+          { label: 'Claude Models · weekly', remainingPercent: 50, resetsAt: NOW + DAY, windowMinutes: 10_080 },
+        ],
+      },
+    }, NOW)).toBe(50);
+    expect(accountRemainingPercent({
+      plugin: {
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: Number.NaN, resetsAt: NOW + DAY, windowMinutes: 10_080 },
+        ],
+      },
+    }, NOW)).toBeNull();
   });
 });

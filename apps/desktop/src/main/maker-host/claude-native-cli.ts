@@ -57,6 +57,68 @@ export type ClaudeCliLongLivedTokenResult =
       reason: 'login_cancelled' | 'timeout' | 'local_unavailable' | 'login_failed' | 'not_signed_in'
         | 'token_not_permitted' | 'token_unsupported';
     };
+
+export const CLAUDE_LOGIN_CLI_ENV = 'CINDY_CLAUDE_LOGIN_CLI';
+export const CLAUDE_LOGIN_ARGS_ENV = 'CINDY_CLAUDE_LOGIN_ARGS';
+export const CLAUDE_LOGIN_CANCELLED_EXIT_CODE = 130;
+const WINDOWS_LOGIN_STOP_GRACE_MS = 5_000;
+
+const WINDOWS_LOGIN_SUPERVISOR = [
+  "$ErrorActionPreference = 'Stop'",
+  "$ProgressPreference = 'SilentlyContinue'",
+  `$p = Start-Process -FilePath $env:${CLAUDE_LOGIN_CLI_ENV} -ArgumentList $env:${CLAUDE_LOGIN_ARGS_ENV} -WindowStyle Normal -PassThru`,
+  '$null = $p.Handle',
+  '$in = [Console]::OpenStandardInput()',
+  '$buf = New-Object byte[] 1',
+  '$read = $in.ReadAsync($buf, 0, 1)',
+  'while (-not $p.HasExited) {',
+  '  if ($read.IsCompleted) {',
+  '    try { $p.Kill() } catch {}',
+  '    $p.WaitForExit(5000) | Out-Null',
+  `    exit ${CLAUDE_LOGIN_CANCELLED_EXIT_CODE}`,
+  '  }',
+  '  Start-Sleep -Milliseconds 100',
+  '}',
+  'exit $p.ExitCode',
+].join('\n');
+
+export function quoteWindowsCommandLineArg(arg: string): string {
+  if (arg !== '' && !/[\s"]/.test(arg)) return arg;
+  let quoted = '"';
+  let backslashes = 0;
+  for (const ch of arg) {
+    if (ch === '\\') {
+      backslashes += 1;
+      continue;
+    }
+    quoted += ch === '"' ? '\\'.repeat(backslashes * 2 + 1) : '\\'.repeat(backslashes);
+    quoted += ch;
+    backslashes = 0;
+  }
+  return `${quoted}${'\\'.repeat(backslashes * 2)}"`;
+}
+
+function buildWindowsVisibleConsoleSpawn(
+  binary: string,
+  args: string[],
+  systemRoot: string = process.env.SystemRoot ?? 'C:\\Windows',
+): { file: string; args: string[]; env: Record<string, string> } {
+  return {
+    file: path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      Buffer.from(WINDOWS_LOGIN_SUPERVISOR, 'utf16le').toString('base64'),
+    ],
+    env: {
+      [CLAUDE_LOGIN_CLI_ENV]: binary,
+      [CLAUDE_LOGIN_ARGS_ENV]: args.map(quoteWindowsCommandLineArg).join(' '),
+    },
+  };
+}
+
 export function createClaudeNativeCli(ports: {
   binaryPath(): string | null;
   resolveOutboundProxy(url: string): string | null | undefined | Promise<string | null | undefined>;
@@ -118,10 +180,18 @@ async function cliEnv(options: { network: boolean; configDir?: string }): Promis
 
 function runCli(
   args: string[],
-  options: { env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal; cloudLogin?: boolean; assertCurrent?: () => void },
+  options: {
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    cloudLogin?: boolean;
+    assertCurrent?: () => void;
+    visibleConsole?: boolean;
+  },
 ): Promise<{ code: number | null; stdout: string; stderr: string; reason?: 'timeout' | 'cancelled' }> {
   const binary = cliBinaryPath();
   if (!binary) return Promise.reject(new Error('claude cli unavailable'));
+  const visibleConsole = options.visibleConsole === true && !options.cloudLogin && process.platform === 'win32';
   return new Promise((resolve, reject) => {
     try {
       options.signal?.throwIfAborted();
@@ -132,7 +202,16 @@ function runCli(
     }
     let child: ChildProcess;
     try {
-      child = spawn(binary, args, { env: options.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      if (visibleConsole) {
+        const launch = buildWindowsVisibleConsoleSpawn(binary, args);
+        child = spawn(launch.file, launch.args, {
+          env: { ...options.env, ...launch.env },
+          stdio: ['pipe', 'ignore', 'ignore'],
+          windowsHide: true,
+        });
+      } else {
+        child = spawn(binary, args, { env: options.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      }
     } catch (err) {
       reject(err);
       return;
@@ -140,10 +219,16 @@ function runCli(
     let stdout = '';
     let stderr = '';
     let reason: 'timeout' | 'cancelled' | undefined;
+    let forceStop: ReturnType<typeof setTimeout> | undefined;
     const stop = (why: 'timeout' | 'cancelled') => {
       if (reason) return;
       reason = why;
-      child.kill();
+      if (!visibleConsole) {
+        child.kill();
+        return;
+      }
+      child.stdin?.end();
+      forceStop = setTimeout(() => child.kill(), WINDOWS_LOGIN_STOP_GRACE_MS);
     };
     const timer = setTimeout(() => stop('timeout'), options.timeoutMs);
     const onAbort = () => stop('cancelled');
@@ -165,11 +250,13 @@ function runCli(
     });
     child.once('error', (err) => {
       clearTimeout(timer);
+      clearTimeout(forceStop);
       options.signal?.removeEventListener('abort', onAbort);
       reject(err);
     });
     child.once('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(forceStop);
       options.signal?.removeEventListener('abort', onAbort);
       resolve({ code, stdout, stderr, ...(reason ? { reason } : {}) });
     });
@@ -619,6 +706,7 @@ async function runClaudeCliLogin(
       assertCurrent: check,
       timeoutMs: LOGIN_TIMEOUT_MS,
       signal,
+      visibleConsole: true,
     });
     if (result.reason === 'cancelled' || !isCurrent()) return cancelled;
     if (result.reason === 'timeout') return { ok: false, reason: 'timeout' };

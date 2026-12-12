@@ -269,7 +269,33 @@ const newMakerWorktreeBranchPreferences = new Map<
   string,
   Map<string, Exclude<RemoteNewMakerWorktreeBranchPreference, null>>
 >();
-const messages = new Map<string, RemoteMessage[]>();
+const sessionMessageSubs = new Map<string, Set<() => void>>();
+const pendingMessageSubSessionIds = new Set<string>();
+let notifyAllMessageSubsPending = false;
+const rawMessages = new Map<string, RemoteMessage[]>();
+const messages = {
+  get: (sessionId: string) => rawMessages.get(sessionId),
+  has: (sessionId: string) => rawMessages.has(sessionId),
+  keys: () => rawMessages.keys(),
+  values: () => rawMessages.values(),
+  entries: () => rawMessages.entries(),
+  [Symbol.iterator]: () => rawMessages[Symbol.iterator](),
+  get size() { return rawMessages.size; },
+  set: (sessionId: string, list: RemoteMessage[]) => {
+    rawMessages.set(sessionId, list);
+    pendingMessageSubSessionIds.add(sessionId);
+    return rawMessages;
+  },
+  delete: (sessionId: string) => {
+    const deleted = rawMessages.delete(sessionId);
+    if (deleted) pendingMessageSubSessionIds.add(sessionId);
+    return deleted;
+  },
+  clear: () => {
+    if (rawMessages.size > 0) notifyAllMessageSubsPending = true;
+    rawMessages.clear();
+  },
+};
 const listMessageKeys = new Map<string, Set<string>>();
 const livePlanSnapshots = new Map<string, Map<string, LivePlanSnapshot>>();
 const pendingInteractions = new Map<string, PendingInteraction[]>();
@@ -930,6 +956,7 @@ const sessionListRefreshArmed = new Set<string>();
 const sessionListRefreshSeen = new Set<string>();
 const subs = new Set<() => void>();
 const homeStatusSubs = new Set<() => void>();
+const sessionCatalogSubs = new Set<() => void>();
 const sessionMessagePreviewSubs = new Map<string, Set<() => void>>();
 setRemoteSessionStoreSizeSource(() => {
   let total = 0;
@@ -951,6 +978,7 @@ setRemoteSessionStoreSizeSource(() => {
 });
 const pendingMessagePreviewSessionIds = new Set<string>();
 let homeStatusNotifyPending = false;
+let sessionCatalogNotifyPending = false;
 let notifyAllMessagePreviewsPending = false;
 const emptyMessages: RemoteMessage[] = [];
 const emptyPendingInteractions: PendingInteraction[] = [];
@@ -983,7 +1011,7 @@ const messageIdentityIndexes = new WeakMap<
 >();
 const messagePreviewCache = new WeakMap<
   readonly RemoteMessage[],
-  { preview: string | undefined; liveSession?: RemoteSession }
+  { computed: boolean; preview: string | undefined; liveSession?: RemoteSession }
 >();
 const EMPTY_MESSAGE_STRUCTURE_TOKEN = Object.freeze({ kind: 'empty-message-structure' });
 const emptySessionMessageStructureTokens = new Map<string, object>();
@@ -1351,7 +1379,14 @@ function acceptSessionStateSource(
     clearSourcedSessionState(sessionId, sources);
     emit();
   }
-  sources.set(sessionId, deviceId);
+  if (previous !== deviceId) {
+    sources.set(sessionId, deviceId);
+    if (sources === sessionInteractionSources
+      ? pendingInteractions.has(sessionId)
+      : sessionLiveActivity.has(sessionId) || sessionRunning.has(sessionId)) {
+      bumpHomeStatusVersion();
+    }
+  }
   return true;
 }
 
@@ -1633,6 +1668,7 @@ function applyMessageWriteRetention(sessionId: string): void {
 let mergedSessions: RemoteSession[] = [];
 let visibleSessions: RemoteSession[] = [];
 const mergedSessionById = new Map<string, RemoteSession>();
+const visibleSessionById = new Map<string, RemoteSession>();
 let homeSessions: RemoteSession[] = [];
 const SESSION_USAGE_FIELDS = new Set([
   'totalMoney',
@@ -1672,6 +1708,7 @@ const SESSION_METADATA_FIELDS = new Set([
   'snoozedUntil',
   'snoozedAt',
   'inboxHandledAt',
+  'imInboxBound',
   'imAttached',
   'taskMove',
   'imChannel',
@@ -1825,15 +1862,39 @@ function emitNow(): void {
     runningActivityEmitTimer = null;
   }
   const notifyHomeStatus = homeStatusNotifyPending;
+  const notifySessionCatalog = sessionCatalogNotifyPending;
   const notifyAllMessagePreviews = notifyAllMessagePreviewsPending;
   const changedPreviewSessionIds = [...pendingMessagePreviewSessionIds];
+  const notifyAllMessageSubs = notifyAllMessageSubsPending;
+  const changedMessageSubSessionIds = [...pendingMessageSubSessionIds];
   homeStatusNotifyPending = false;
+  sessionCatalogNotifyPending = false;
   notifyAllMessagePreviewsPending = false;
   pendingMessagePreviewSessionIds.clear();
+  notifyAllMessageSubsPending = false;
+  pendingMessageSubSessionIds.clear();
   storeVersion += 1;
   for (const sub of subs) sub();
   if (notifyHomeStatus) {
     for (const sub of homeStatusSubs) sub();
+  }
+  if (notifySessionCatalog) {
+    for (const sub of sessionCatalogSubs) sub();
+  }
+  if (notifyAllMessageSubs || changedMessageSubSessionIds.length > 0) {
+    const messageCallbacks = new Set<() => void>();
+    if (notifyAllMessageSubs) {
+      for (const sessionSubs of sessionMessageSubs.values()) {
+        for (const sub of sessionSubs) messageCallbacks.add(sub);
+      }
+    } else {
+      for (const sessionId of changedMessageSubSessionIds) {
+        for (const sub of sessionMessageSubs.get(sessionId) ?? []) {
+          messageCallbacks.add(sub);
+        }
+      }
+    }
+    for (const sub of messageCallbacks) sub();
   }
   const previewCallbacks = new Set<() => void>();
   if (notifyAllMessagePreviews) {
@@ -1967,6 +2028,20 @@ function recomputeSessions(): void {
   const previousRetention = new Map(
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
   );
+  const previousStatusOwnership = new Map<string, { indexed?: string; canonical?: string }>();
+  for (const sessionId of pendingInteractions.keys()) {
+    previousStatusOwnership.set(sessionId, {
+      indexed: sessionDeviceIndex.get(sessionId),
+      canonical: mergedSessionById.get(sessionId)?.canonicalDeviceId,
+    });
+  }
+  for (const sessionId of sessionLiveActivity.keys()) {
+    if (previousStatusOwnership.has(sessionId)) continue;
+    previousStatusOwnership.set(sessionId, {
+      indexed: sessionDeviceIndex.get(sessionId),
+      canonical: mergedSessionById.get(sessionId)?.canonicalDeviceId,
+    });
+  }
   sessionDeviceIndex.clear();
   const identity = deviceList
     ? buildDeviceIdentity(deviceList, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
@@ -2012,9 +2087,17 @@ function recomputeSessions(): void {
   }
   const sessionsChanged = !sameElementRefs(mergedSessions, next);
   if (sessionsChanged) mergedSessions = next;
+  sessionCatalogNotifyPending = true;
   reconcileVisibleSessions();
   mergedSessionById.clear();
   for (const session of mergedSessions) mergedSessionById.set(session.id, session);
+  for (const [sessionId, previous] of previousStatusOwnership) {
+    if (sessionDeviceIndex.get(sessionId) !== previous.indexed
+      || mergedSessionById.get(sessionId)?.canonicalDeviceId !== previous.canonical) {
+      bumpHomeStatusVersion();
+      break;
+    }
+  }
   for (const sources of [sessionRuntimeSources, sessionInteractionSources]) {
     for (const [sessionId, deviceId] of sources) {
       if (sessionDeviceIndex.has(sessionId) && !sessionStateWriteAllowed(sessionId, deviceId)) {
@@ -2067,7 +2150,12 @@ function reconcileVisibleSessions(): void {
   const next = mergedSessions.filter((session) => !session.creationPreviewOnly && !isDetailOnlySession(session)
     && sessionListRemovalPreviews.pendingFields(session.id).length === 0
     && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)));
-  if (!sameElementRefs(visibleSessions, next)) visibleSessions = next;
+  if (!sameElementRefs(visibleSessions, next)) {
+    visibleSessions = next;
+    visibleSessionById.clear();
+    for (const session of visibleSessions) visibleSessionById.set(session.id, session);
+    sessionCatalogNotifyPending = true;
+  }
 }
 
 function stamp(session: RemoteSession, deviceId: string, deviceName: string): RemoteSession {
@@ -3013,7 +3101,8 @@ function applyRemoteTextEvent(
   const list = messages.get(sessionId);
   if (list && list !== previous) {
     messagePreviewCache.set(list, {
-      preview: buildSessionMessagePreviewIndex([sessionId], () => list).get(sessionId),
+      computed: false,
+      preview: undefined,
       liveSession: sessionById(sessionId),
     });
   }
@@ -3430,7 +3519,7 @@ function finalizeRemoteStreamingMessageByClientId(
   });
   if (!changed) return false;
   const preview = messagePreviewCache.get(existing);
-  if (preview) messagePreviewCache.set(next, preview);
+  if (preview) messagePreviewCache.set(next, { ...preview });
   messages.set(sessionId, next);
   bumpMessageVersion(sessionId);
   return true;
@@ -3454,7 +3543,7 @@ function finalizeRemoteStreamingMessages(
   });
   if (!changed) return false;
   const preview = messagePreviewCache.get(existing);
-  if (preview) messagePreviewCache.set(next, preview);
+  if (preview) messagePreviewCache.set(next, { ...preview });
   messages.set(sessionId, next);
   bumpMessageVersion(sessionId);
   return true;
@@ -4087,6 +4176,7 @@ export const remoteSessionStore = {
           });
           reconcileVisibleSessions();
         }
+        sessionCatalogNotifyPending = true;
         emit();
         return;
       }
@@ -4110,6 +4200,7 @@ export const remoteSessionStore = {
             }
           }
         }
+        sessionCatalogNotifyPending = true;
         emit();
         if (turnEnded) {
           for (const listener of sessionListRefreshListeners) listener(deviceId, sessionId);
@@ -4716,7 +4807,7 @@ export const remoteSessionStore = {
     pendingInteractionsAuthoritative.add(sessionId);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
-      if (streamingChanged || authorityChanged) emit();
+      if (streamingChanged || authorityChanged || homeStatusNotifyPending) emit();
       return;
     }
     setPendingInteractionState(sessionId, next);
@@ -5964,6 +6055,8 @@ export const remoteSessionStore = {
     mergedSessions = [];
     visibleSessions = [];
     mergedSessionById.clear();
+    visibleSessionById.clear();
+    sessionCatalogNotifyPending = true;
     homeSessionProjectionCache.clear();
     if (homeSessions.length > 0) {
       homeSessions = [];
@@ -6047,9 +6140,14 @@ export const remoteSessionStore = {
   getSessionMessagePreview(sessionId: string): string | undefined {
     const list = messages.get(sessionId) ?? emptyMessages;
     const cached = messagePreviewCache.get(list);
-    if (cached) return cached.preview;
+    if (cached?.computed) return cached.preview;
     const preview = buildSessionMessagePreviewIndex([sessionId], () => list).get(sessionId);
-    messagePreviewCache.set(list, { preview });
+    if (cached) {
+      cached.preview = preview;
+      cached.computed = true;
+    } else {
+      messagePreviewCache.set(list, { computed: true, preview });
+    }
     return preview;
   },
 
@@ -6269,6 +6367,21 @@ export const remoteSessionStore = {
   subscribeHomeStatus(cb: () => void): () => void {
     homeStatusSubs.add(cb);
     return () => homeStatusSubs.delete(cb);
+  },
+
+  subscribeSessionCatalog(cb: () => void): () => void {
+    sessionCatalogSubs.add(cb);
+    return () => sessionCatalogSubs.delete(cb);
+  },
+
+  subscribeSessionMessages(sessionId: string, cb: () => void): () => void {
+    const listeners = sessionMessageSubs.get(sessionId) ?? new Set<() => void>();
+    listeners.add(cb);
+    sessionMessageSubs.set(sessionId, listeners);
+    return () => {
+      listeners.delete(cb);
+      if (listeners.size === 0) sessionMessageSubs.delete(sessionId);
+    };
   },
 
   subscribeSessionMessagePreview(sessionId: string, cb: () => void): () => void {
@@ -6721,40 +6834,73 @@ function usePausableRemoteSessionStoreSnapshot<T>(
   );
 }
 
+function stringRecordEqual(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 export function useRemoteSessions(): RemoteSession[] {
-  return usePausableRemoteSessionStoreSnapshot('sessions', remoteSessionStore.getVisibleSessions);
+  return usePausableRemoteSessionStoreSnapshot(
+    'sessions',
+    remoteSessionStore.getVisibleSessions,
+    remoteSessionStore.subscribeSessionCatalog,
+  );
 }
 
 export function useRemoteSessionLinkTarget(sessionId: string): RemoteSession | null {
-  const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
-    session.id === sessionId,
-  ) ?? null, [sessionId]);
-  return usePausableRemoteSessionStoreSnapshot(read, read);
+  const read = useCallback(() => sessionById(sessionId) ?? null, [sessionId]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, remoteSessionStore.subscribeSessionCatalog);
 }
 
 export function useRemoteSessionTitles(ids: readonly string[]): Record<string, string> | undefined {
+  const previousRef = useRef<Record<string, string> | undefined>(undefined);
   const read = useCallback(() => {
-    if (ids.length === 0) return undefined;
-    const sessions = remoteSessionStore.getVisibleSessions();
-    const titles: Record<string, string> = {};
-    for (const id of ids) {
-      const title = sessions.find((session) => session.id === id)?.title?.trim();
-      if (title) titles[id] = title;
+    if (ids.length === 0) {
+      previousRef.current = undefined;
+      return undefined;
     }
-    return Object.keys(titles).length > 0 ? JSON.stringify(titles) : undefined;
+    let titles: Record<string, string> | undefined;
+    for (const id of ids) {
+      const title = visibleSessionById.get(id)?.title?.trim();
+      if (title) {
+        if (!titles) titles = {};
+        titles[id] = title;
+      }
+    }
+    if (stringRecordEqual(previousRef.current, titles)) return previousRef.current;
+    previousRef.current = titles;
+    return titles;
   }, [ids]);
-  const json = usePausableRemoteSessionStoreSnapshot(
-    read, read, ids.length > 0 ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE,
+  return usePausableRemoteSessionStoreSnapshot(
+    read,
+    read,
+    ids.length > 0 ? remoteSessionStore.subscribeSessionCatalog : NOOP_SUBSCRIBE,
   );
-  return useMemo(() => json === undefined ? undefined : JSON.parse(json) as Record<string, string>, [json]);
 }
 
 export function useRemoteSessionDetail(deviceId: string, sessionId: string): RemoteSession | null {
-  const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
-    session.id === sessionId && (session.deviceLinkDeviceId === deviceId
-      || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId)))
-    ?? remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null, [deviceId, sessionId]);
-  return usePausableRemoteSessionStoreSnapshot(read, read);
+  const read = useCallback(() => {
+    const match = sessionById(sessionId);
+    if (
+      match
+      && (match.deviceLinkDeviceId === deviceId
+        || (match.source !== 'plugin-page' && match.canonicalDeviceId === deviceId))
+    ) {
+      return match;
+    }
+    return remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null;
+  }, [deviceId, sessionId]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, remoteSessionStore.subscribeSessionCatalog);
 }
 
 function linkedTaskStatus(sessionId: string, deviceId: string | undefined, session: RemoteSession | undefined): MobileLinkedTaskStatus | null {
@@ -6810,7 +6956,11 @@ export function useRemoteSessionUsage(sessionId: string, enabled = true): Remote
     previousRef.current = next;
     return next;
   }, [enabled, sessionId]);
-  return usePausableRemoteSessionStoreSnapshot(readUsage, readUsage);
+  return usePausableRemoteSessionStoreSnapshot(
+    readUsage,
+    readUsage,
+    enabled ? remoteSessionStore.subscribeSessionCatalog : NOOP_SUBSCRIBE,
+  );
 }
 
 export function useRemoteDeviceIdentity() {
@@ -6829,8 +6979,12 @@ export function useRemoteConversationSearchDeviceModels() {
 }
 
 export function useRemoteSessionMessages(sessionId: string): RemoteMessage[] {
+  const subscribe = useCallback(
+    (cb: () => void) => remoteSessionStore.subscribeSessionMessages(sessionId, cb),
+    [sessionId],
+  );
   return useSyncExternalStore(
-    remoteSessionStore.subscribe,
+    subscribe,
     () => remoteSessionStore.getMessages(sessionId),
   );
 }

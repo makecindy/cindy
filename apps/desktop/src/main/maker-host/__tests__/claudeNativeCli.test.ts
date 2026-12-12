@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   binary: '/opt/cindy/claude' as string | null,
@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   bridge: vi.fn(async () => 'http://127.0.0.1:5555'),
   spawn: vi.fn(),
   workers: [] as EventEmitter[],
+  cloudExecution: undefined as { assertCurrent: () => void } | undefined,
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp/cindy-test-user-data' } }));
@@ -35,6 +36,7 @@ vi.mock('@cindy/anthropic-compat-proxy', async (original) => ({
 }));
 vi.mock('../cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: h.bridge }));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }));
+vi.mock('../../host-settings/managementCalls.js', () => ({ cloudManagementExecution: () => h.cloudExecution }));
 vi.mock('node:worker_threads', () => ({
   Worker: class extends EventEmitter {
     constructor(_file: string, { workerData }: { workerData: { binary: string; env: NodeJS.ProcessEnv } }) {
@@ -50,10 +52,14 @@ vi.mock('node:worker_threads', () => ({
 }));
 
 import {
+  CLAUDE_LOGIN_ARGS_ENV,
+  CLAUDE_LOGIN_CANCELLED_EXIT_CODE,
+  CLAUDE_LOGIN_CLI_ENV,
   claudeCliNetworkEnv,
   parseClaudeCliLoginStatus,
   parseClaudeCliPlanUsageLine,
   peekClaudeCliLoginStatus,
+  quoteWindowsCommandLineArg,
   readClaudeCliPlanUsage,
   readClaudeCliLoginStatus,
   refreshClaudeCliLoginStatus,
@@ -300,6 +306,10 @@ describe('登录态读取', () => {
 });
 
 describe('runClaudeCliLogin', () => {
+  const realPlatform = process.platform;
+  beforeEach(() => Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true }));
+  afterEach(() => Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true }));
+
   it('renews only the selected profile and checks its identity and new deadline', async () => {
     const loginExpiresAt = '2026-12-12T00:00:00.000Z';
     h.spawn
@@ -349,7 +359,7 @@ describe('runClaudeCliLogin', () => {
     expect(argsOf(h.spawn.mock.calls[0])).toEqual(['auth', 'status', '--json']);
   });
 
-  it('拉起 `claude auth login --claudeai`,完成后以重读的登录态为结论', async () => {
+  it('拉起 `claude auth login --claudeai`,完成后以重读的登录态为结论(macOS / Linux 直接拉起)', async () => {
     h.spawn
       .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
       .mockImplementationOnce(() => fakeChild({ stdout: 'Login successful.', code: 0 }))
@@ -372,6 +382,116 @@ describe('runClaudeCliLogin', () => {
     abort.abort();
     await expect(pending).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
     expect(login.kill).toHaveBeenCalled();
+  });
+
+  describe('Windows 可见控制台登录', () => {
+    const SUPERVISOR_EXE = /System32[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i;
+    const decodeSupervisor = (args: string[]) => Buffer.from(args[args.indexOf('-EncodedCommand') + 1]!, 'base64').toString('utf16le');
+    const supervisorChild = (onEnd: (child: FakeChild) => void) => {
+      const child = Object.assign(fakeChild('hang'), { stdin: Object.assign(new EventEmitter(), { end: vi.fn() }) });
+      child.stdin.end.mockImplementation(() => onEnd(child));
+      return child;
+    };
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      h.binary = 'C:\\Users\\a%OS%b!c\\AppData\\Roaming\\Cindy\\claude.exe';
+    });
+
+    it('经隐藏的 PowerShell 看护进程用 Start-Process 打开官方 CLI 的可见控制台,CLI 路径与实参只经环境变量传入', async () => {
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => fakeChild({ code: 0 }))
+        .mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
+      await expect(runClaudeCliLogin(new AbortController().signal)).resolves.toMatchObject({ ok: true });
+      expect(h.spawn.mock.calls[0]![0]).toBe(h.binary);
+      const [file, args, options] = h.spawn.mock.calls[1]! as [string, string[], { env: Record<string, string> }];
+      expect(file).toMatch(SUPERVISOR_EXE);
+      expect(args.slice(0, 4)).toEqual(['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand']);
+      expect(args.join(' ')).not.toContain('%OS%');
+      const script = decodeSupervisor(args);
+      expect(script).toContain(`Start-Process -FilePath $env:${CLAUDE_LOGIN_CLI_ENV} -ArgumentList $env:${CLAUDE_LOGIN_ARGS_ENV} -WindowStyle Normal -PassThru`);
+      expect(script).toContain('$p.Kill()');
+      expect(script).toContain(`exit ${CLAUDE_LOGIN_CANCELLED_EXIT_CODE}`);
+      expect(options).toMatchObject({ stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      expect(options.env).toMatchObject({ [CLAUDE_LOGIN_CLI_ENV]: h.binary, [CLAUDE_LOGIN_ARGS_ENV]: 'auth login --claudeai' });
+      expect(options).not.toHaveProperty('windowsVerbatimArguments');
+    });
+
+    it('续签时的 --email 按 Windows 命令行规则加引号后只经环境变量传给 CLI,不经过 cmd', async () => {
+      const email = 'a&calc|b^c"d%OS%@example.com';
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => fakeChild({ code: 0 }))
+        .mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
+      await runClaudeCliLogin(new AbortController().signal, undefined, { expectedEmail: email });
+      const [file, args, options] = h.spawn.mock.calls[1]! as [string, string[], { env: Record<string, string> }];
+      expect(file).not.toMatch(/cmd\.exe$/i);
+      expect(args.join(' ')).not.toContain('example.com');
+      expect(options.env[CLAUDE_LOGIN_ARGS_ENV]).toBe('auth login --claudeai --email "a&calc|b^c\\"d%OS%@example.com"');
+    });
+
+    it.each([
+      ['claude.exe', 'claude.exe'],
+      ['', '""'],
+      ['x y', '"x y"'],
+      ['a"b', '"a\\"b"'],
+      ['a\\"b', '"a\\\\\\"b"'],
+      ['x y\\', '"x y\\\\"'],
+      ['C:\\a b\\', '"C:\\a b\\\\"'],
+    ])('quoteWindowsCommandLineArg(%j) → %s', (arg, quoted) => {
+      expect(quoteWindowsCommandLineArg(arg)).toBe(quoted);
+    });
+
+    it('取消时关闭看护进程的标准输入,由它按进程句柄结束 CLI;不直接结束看护进程,也不按 PID 拉起 taskkill', async () => {
+      const login = supervisorChild((child) => setImmediate(() => child.emit('close', CLAUDE_LOGIN_CANCELLED_EXIT_CODE)));
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => login);
+      const abort = new AbortController();
+      const pending = runClaudeCliLogin(abort.signal);
+      await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+      abort.abort();
+      await expect(pending).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+      expect(login.stdin.end).toHaveBeenCalledOnce();
+      expect(login.kill).not.toHaveBeenCalled();
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+    });
+
+    it('看护进程 5 秒内没有退出时才结束看护进程本身', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const login = supervisorChild(() => {});
+        h.spawn
+          .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+          .mockImplementationOnce(() => login);
+        const abort = new AbortController();
+        const pending = runClaudeCliLogin(abort.signal);
+        await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+        abort.abort();
+        expect(login.stdin.end).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(login.kill).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(login.kill).toHaveBeenCalledOnce();
+        await expect(pending).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('云端执行时不开可见控制台:直接拉起 CLI 并保留管道,授权码才能经 stdin 回写', async () => {
+      h.cloudExecution = { assertCurrent: () => {} };
+      onTestFinished(() => { h.cloudExecution = undefined; });
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => fakeChild({ code: 0 }))
+        .mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
+      await expect(runClaudeCliLogin(new AbortController().signal)).resolves.toMatchObject({ ok: true });
+      const [file, args, options] = h.spawn.mock.calls[1]!;
+      expect(file).toBe(h.binary);
+      expect(args).toEqual(['auth', 'login', '--claudeai']);
+      expect(options).toMatchObject({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    });
   });
 
   it('内置 CLI 不可用 → local_unavailable', async () => {

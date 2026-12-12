@@ -1,23 +1,65 @@
+import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import path from 'node:path';
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
 import {
   isTeammateOwnInboxTask,
   liveTaskPriorityRank,
   taskInboxSection,
+  taskSnoozeUntil,
   type TaskInboxSection,
 } from '@cindy/maker-shared/live-task-priority';
-import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import {
+  isSessionErrorAttentionExpired,
+  type SessionActivitySnapshot,
+} from '@cindy/maker-shared/session-activity';
+import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
+import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { isTeammateTaskSession } from '../../shared/sessionSource.js';
 import type { DbClient } from './client/DbClient.js';
-import { teammateHistoryFilter } from './historyCompanion.js';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
-import { botSessionLinks, orcaTeams, orcaWorkers, schedules, sessions } from './schema.js';
+import {
+  botDelegations,
+  botProfiles,
+  botProfileVersions,
+  botSessionLinks,
+  orcaTeams,
+  orcaWorkers,
+  schedules,
+  sessions,
+} from './schema.js';
 import type { PersistedSessionActivityFacts } from './sessionActivityFacts.js';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
+import { createdSessionIds, readTaskResponsibilities } from '../maker-ipc/botTaskResponsibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
 import { matchesVoiceTaskQuery } from '../voice-conversation/taskQuery.js';
 
-export type TaskInboxViewMode = 'inbox' | 'working' | 'needs_attention' | 'snoozed' | 'all';
+export type TaskInboxViewMode =
+  | 'inbox'
+  | 'working'
+  | 'needs_attention'
+  | 'snoozed'
+  | 'archived'
+  | 'all';
+
+export type TaskInboxPhaseFilter =
+  | 'provisioning'
+  | 'running'
+  | 'waiting-permission'
+  | 'waiting-answer'
+  | 'waiting_interaction'
+  | 'errored'
+  | 'finished'
+  | 'idle'
+  | 'needs_attention';
+
+export interface CallerTaskOwnerInfo {
+  botId: string | null;
+  isCindy: boolean;
+  targetIsCindy?: boolean;
+}
 
 export interface TaskInboxRow {
   id: string;
@@ -33,6 +75,7 @@ export interface TaskInboxRow {
   pinnedAt: number | null;
   snoozedUntil: number | null;
   snoozedAt: number | null;
+  archivedAt?: number | null;
   userSendAt: number | null;
   lastActivityAt: number | null;
   inboxHandledAt: number | null;
@@ -40,6 +83,8 @@ export interface TaskInboxRow {
   lastTurnEndedAt: number | null;
   clearedAt: number | null;
   createdAt: number;
+  updatedAt?: number | null;
+  createdBySession?: string | null;
   companionBotId?: string | null;
   companionRole: string | null;
   companionName: string | null;
@@ -54,15 +99,19 @@ export interface TaskInboxViewItem {
   project?: string;
   section: TaskInboxSection | null;
   phase: string;
+  waitingKind?: 'permission' | 'answer';
   attention: boolean;
   waiting?: boolean;
   errored?: boolean;
   unread?: boolean;
   following?: boolean;
   pinned?: boolean;
+  archived?: boolean;
   snoozedUntil?: string;
+  ownerBotId?: string;
   companion?: { id: string; role: string; name?: string };
   queuedCount?: number;
+  idleMinutes?: number;
   lastActivityAt?: string;
   isCurrent?: boolean;
   action?: string;
@@ -74,13 +123,16 @@ export interface TaskInboxViewCounts {
   working: number;
   needsAttention: number;
   snoozed: number;
+  archived?: number;
 }
 
-export interface TaskInboxViewResult {
-  view: TaskInboxViewMode;
+export interface TaskInboxViewResult<V extends TaskInboxViewMode = TaskInboxViewMode> {
+  view: V;
   totalMatching: number;
   counts: TaskInboxViewCounts;
   tasks: TaskInboxViewItem[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
   queryMatched?: false;
   recentInView?: TaskInboxViewItem[];
 }
@@ -96,13 +148,255 @@ export interface ProjectTaskInboxViewDeps {
   followingSessionIds?: ReadonlySet<string>;
   isProjectMuted?(row: TaskInboxRow): boolean;
   queuedCounts?: Readonly<Record<string, number>> | null;
+  ownerBotBySessionId?: ReadonlyMap<string, string>;
+  archivedCount?: number;
   now?(): number;
 }
 
 export interface QueryTaskInboxRowsOptions {
   sessionIds?: readonly string[] | null;
   teammateId?: string;
+  status?: 'active' | 'archived';
   remoteVisibleOnly?: boolean;
+  includeContent?: boolean;
+}
+
+const MAX_CURSOR_LEN = 128;
+
+export function encodeTaskInboxCursor(offset: number): string {
+  return Buffer.from(JSON.stringify({ o: offset }), 'utf8').toString('base64url');
+}
+
+export function decodeTaskInboxCursor(raw: string | undefined): number | null {
+  if (!raw || raw.length > MAX_CURSOR_LEN) return null;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const offset = (parsed as Record<string, unknown>).o;
+    if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0 || offset > 100_000) {
+      return null;
+    }
+    return offset;
+  } catch {
+    return null;
+  }
+}
+
+function parseTemplateIdFromCapabilities(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { templateId?: unknown };
+    return typeof parsed?.templateId === 'string' ? parsed.templateId : null;
+  } catch {
+    return null;
+  }
+}
+
+async function isBotCindyInDb(
+  db: DbClient['drizzle'],
+  botId: string,
+): Promise<boolean> {
+  if (botId === 'cindy-default') return true;
+  const [row] = await db
+    .select({
+      capabilitiesJson: botProfileVersions.capabilitiesJson,
+      identitySource: botProfileVersions.identitySource,
+    })
+    .from(botProfiles)
+    .leftJoin(
+      botProfileVersions,
+      and(
+        eq(botProfileVersions.botId, botProfiles.id),
+        eq(botProfileVersions.version, botProfiles.currentVersion),
+      ),
+    )
+    .where(eq(botProfiles.id, botId))
+    .limit(1);
+  if (!row) return false;
+  return (
+    parseTemplateIdFromCapabilities(row.capabilitiesJson) === 'cindy' ||
+    inferBotTemplatePresetId(row.identitySource ?? '') === 'cindy'
+  );
+}
+
+async function listCindyBotIdsInDb(
+  db: DbClient['drizzle'],
+  remoteVisibleOnly: boolean,
+): Promise<Set<string>> {
+  const rows = await db
+    .select({
+      id: botProfiles.id,
+      status: botProfiles.status,
+      hiddenAt: botProfiles.hiddenAt,
+      capabilitiesJson: botProfileVersions.capabilitiesJson,
+      identitySource: botProfileVersions.identitySource,
+    })
+    .from(botProfiles)
+    .leftJoin(
+      botProfileVersions,
+      and(
+        eq(botProfileVersions.botId, botProfiles.id),
+        eq(botProfileVersions.version, botProfiles.currentVersion),
+      ),
+    )
+    .where(ne(botProfiles.status, 'deleting'));
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (remoteVisibleOnly && (row.hiddenAt || row.status === 'archived')) continue;
+    if (
+      row.id === 'cindy-default' ||
+      parseTemplateIdFromCapabilities(row.capabilitiesJson) === 'cindy' ||
+      inferBotTemplatePresetId(row.identitySource ?? '') === 'cindy'
+    ) {
+      ids.add(row.id);
+    }
+  }
+  return ids;
+}
+
+export async function resolveCallerTaskOwnerFromDb(
+  db: DbClient['drizzle'],
+  args: { callerSessionId?: string; teammateId?: string },
+): Promise<CallerTaskOwnerInfo> {
+  let botId: string | null = null;
+  let isCindy = false;
+  if (args.callerSessionId) {
+    const [row] = await db
+      .select({
+        source: sessions.source,
+        botId: botSessionLinks.botId,
+        role: botSessionLinks.role,
+        linkArchivedAt: botSessionLinks.archivedAt,
+      })
+      .from(sessions)
+      .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+      .where(eq(sessions.id, args.callerSessionId))
+      .limit(1);
+    if (row?.botId && (row.source === 'bot' || (row.role === 'collab' && row.linkArchivedAt === null))) {
+      botId = row.botId;
+      isCindy = await isBotCindyInDb(db, row.botId);
+    }
+  }
+  const targetIsCindy = args.teammateId
+    ? (args.teammateId === botId ? isCindy : await isBotCindyInDb(db, args.teammateId))
+    : undefined;
+  return {
+    botId,
+    isCindy,
+    ...(targetIsCindy !== undefined ? { targetIsCindy } : {}),
+  };
+}
+
+interface BotOwnershipIndex {
+  sessionOwners: Map<string, Set<string>>;
+  folderOwners: Map<string, string>;
+  visibleBotIds: ReadonlySet<string>;
+  hiddenLocalBotIds: ReadonlySet<string>;
+}
+
+async function loadBotOwnershipIndex(
+  db: DbClient['drizzle'],
+  userDataDir: string | null,
+  remoteVisibleOnly: boolean,
+): Promise<BotOwnershipIndex> {
+  const sessionOwners = new Map<string, Set<string>>();
+  const folderOwners = new Map<string, string>();
+  const hiddenLocalBotIds = new Set<string>();
+  const addOwner = (sessionId: string, botId: string) => {
+    const existing = sessionOwners.get(sessionId);
+    if (existing) existing.add(botId);
+    else sessionOwners.set(sessionId, new Set([botId]));
+  };
+
+  const botRows = await db
+    .select({ id: botProfiles.id, status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
+    .from(botProfiles);
+  const visibleBotIds = new Set<string>();
+  for (const row of botRows) {
+    if (row.status === 'deleting' || (remoteVisibleOnly && (row.hiddenAt || row.status === 'archived'))) {
+      if (remoteVisibleOnly) hiddenLocalBotIds.add(row.id);
+      continue;
+    }
+    visibleBotIds.add(row.id);
+    folderOwners.set(teammateFolderName(row.id), row.id);
+  }
+
+  const delegationRows = await db
+    .select({
+      requestingBotId: botDelegations.requestingBotId,
+      childSessionId: botDelegations.childSessionId,
+    })
+    .from(botDelegations)
+    .where(isNotNull(botDelegations.childSessionId));
+  for (const row of delegationRows) {
+    if (row.childSessionId && !hiddenLocalBotIds.has(row.requestingBotId)) addOwner(row.childSessionId, row.requestingBotId);
+  }
+
+  if (userDataDir && visibleBotIds.size > 0) {
+    await Promise.all([...visibleBotIds].map(async (botId) => {
+      try {
+        const records = await readTaskResponsibilities(userDataDir, botId);
+        for (const id of createdSessionIds(records)) addOwner(id, botId);
+      } catch {
+      }
+    }));
+  }
+
+  return { sessionOwners, folderOwners, visibleBotIds, hiddenLocalBotIds };
+}
+
+function resolveRowOwnerBotIds(
+  row: TaskInboxRow,
+  createdBy: SessionCreatedBy | null,
+  ownership: BotOwnershipIndex,
+): Set<string> {
+  const owners = new Set<string>();
+  const companion = row.companionBotId && row.companionRole
+    ? { id: row.companionBotId, role: row.companionRole }
+    : null;
+  if (
+    companion &&
+    (isTeammateTaskSession({ source: row.source, companion }) ||
+      companion.role === 'delegation' ||
+      companion.role === 'thread' ||
+      companion.role === 'collab')
+  ) {
+    owners.add(companion.id);
+  }
+  if (createdBy?.botId) owners.add(createdBy.botId);
+  const direct = ownership.sessionOwners.get(row.id);
+  if (direct) {
+    for (const id of direct) owners.add(id);
+  }
+  const folder = teammateFolderOfProjectPath(
+    sessionProjectDirectory({
+      projectDir: row.projectDir,
+      workingDir: row.workingDir,
+    }),
+  );
+  if (folder) {
+    const folderBot = ownership.folderOwners.get(folder);
+    if (folderBot) owners.add(folderBot);
+  }
+  for (const id of owners) {
+    if (ownership.hiddenLocalBotIds.has(id)) owners.delete(id);
+  }
+  return owners;
+}
+
+async function isRemoteTaskOriginHidden(
+  db: DbClient['drizzle'],
+  originId: string,
+): Promise<boolean> {
+  const [row] = await db.select({
+    hiddenAt: sessions.hiddenAt,
+    status: sessions.status,
+    orcaRole: sessions.orcaRole,
+    orcaRemoteLead: sessions.orcaRemoteLead,
+    visible: sql<number>`${sql.raw(remoteVisibleSessionSql('sessions'))}`,
+  }).from(sessions).where(eq(sessions.id, originId)).limit(1);
+  return Boolean(row && (row.hiddenAt != null || row.status !== 'active'
+    || row.orcaRole === 'worker' || row.orcaRemoteLead || !row.visible));
 }
 
 export async function queryFollowingSessionIds(db: DbClient['drizzle']): Promise<Set<string>> {
@@ -140,24 +434,24 @@ const terminalErrorAtSql = sql<number | null>`(
     THEN json_extract(tail.content, '$.dismissed') IS NOT 1 ELSE 1 END
     THEN tail.created_at END
   FROM messages tail
-  WHERE tail.session_id = ${sessions.id}
+  WHERE tail.session_id = sessions.id
     AND tail.rewind_at IS NULL
-    AND (${sessions.clearedAt} IS NULL OR tail.created_at > ${sessions.clearedAt})
+    AND (sessions.cleared_at IS NULL OR tail.created_at > sessions.cleared_at)
   ORDER BY tail.created_at DESC, tail.rowid DESC
   LIMIT 1
 )`;
 
 const companionBotIdSql = sql<string | null>`(
-  SELECT l.bot_id FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1
+  SELECT l.bot_id FROM bot_session_links l WHERE l.session_id = sessions.id LIMIT 1
 )`;
 
 const companionRoleSql = sql<string | null>`(
-  SELECT l.role FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1
+  SELECT l.role FROM bot_session_links l WHERE l.session_id = sessions.id LIMIT 1
 )`;
 
 const companionNameSql = sql<string | null>`(
   SELECT p.display_name FROM bot_profiles p
-  WHERE p.id = (SELECT l.bot_id FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1)
+  WHERE p.id = (SELECT l.bot_id FROM bot_session_links l WHERE l.session_id = sessions.id LIMIT 1)
   LIMIT 1
 )`;
 
@@ -168,12 +462,14 @@ export async function queryVisibleTaskInboxRows(
   if (options.sessionIds !== undefined && options.sessionIds !== null && options.sessionIds.length === 0) {
     return [];
   }
+  const targetStatus = options.status ?? 'active';
+  const includeContent = options.includeContent !== false;
   const sourceFilter = or(
     and(ordinaryTaskSourceFilter(), ne(sessions.source, 'plugin-page')),
     eq(sessions.source, 'bot'),
   );
   const conds = [
-    eq(sessions.status, 'active'),
+    eq(sessions.status, targetStatus),
     isNull(sessions.hiddenAt),
     sourceFilter,
     or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
@@ -182,27 +478,26 @@ export async function queryVisibleTaskInboxRows(
   if (options.sessionIds) {
     conds.push(inArray(sessions.id, [...options.sessionIds]));
   }
-  if (options.teammateId) {
-    conds.push(teammateHistoryFilter(sql`${sessions.id}`, options.teammateId));
-  }
   if (options.remoteVisibleOnly) {
     conds.push(isNull(sessions.orcaRemoteLead));
   }
-  const rows = await db
+  const baseQuery = db
     .select({
       id: sessions.id,
       title: sessions.title,
       status: sessions.status,
       source: sessions.source,
+      ...imRouteColumns(sessions),
       workspaceKind: sessions.workspaceKind,
       workingDir: sessions.workingDir,
       projectDir: sessions.projectDir,
       remoteHostId: sessions.remoteHostId,
-      summary: sessions.summary,
-      listPreview: sessions.listPreview,
+      summary: includeContent ? sessions.summary : sql<null>`NULL`,
+      listPreview: includeContent ? sessions.listPreview : sql<null>`NULL`,
       pinnedAt: sessions.pinnedAt,
       snoozedUntil: sessions.snoozedUntil,
       snoozedAt: sessions.snoozedAt,
+      archivedAt: sessions.archivedAt,
       userSendAt: sessions.userSendAt,
       lastActivityAt: sessions.lastActivityAt,
       inboxHandledAt: sessions.inboxHandledAt,
@@ -210,15 +505,25 @@ export async function queryVisibleTaskInboxRows(
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       clearedAt: sessions.clearedAt,
       createdAt: sessions.createdAt,
+      updatedAt: sessions.updatedAt,
+      createdBySession: sessions.createdBySession,
       companionBotId: companionBotIdSql,
       companionRole: companionRoleSql,
-      companionName: companionNameSql,
-      terminalErrorAt: terminalErrorAtSql,
-      scheduleUnread: scheduleUnreadSessionStatus,
+      companionName: includeContent ? companionNameSql : sql<null>`NULL`,
+      ...(targetStatus === 'active'
+        ? {
+            terminalErrorAt: terminalErrorAtSql,
+            scheduleUnread: scheduleUnreadSessionStatus,
+          }
+        : {}),
     })
     .from(sessions)
     .where(and(...conds));
-  return rows;
+  if (targetStatus === 'archived') {
+    const archivedSort = sql<number>`COALESCE(${sessions.archivedAt}, ${sessions.lastActivityAt}, ${sessions.userSendAt}, ${sessions.updatedAt})`;
+    return baseQuery.orderBy(desc(archivedSort), desc(sessions.id));
+  }
+  return baseQuery;
 }
 
 export function buildPersistedActivityFactsMap(
@@ -241,11 +546,39 @@ export function buildPersistedActivityFactsMap(
 const toIso = (ms: number | null | undefined): string | null =>
   ms == null ? null : new Date(ms).toISOString();
 
-export async function projectTaskInboxView(
+function matchesPhaseFilter(
+  item: TaskInboxViewItem,
+  phaseFilter: TaskInboxPhaseFilter | undefined,
+): boolean {
+  if (!phaseFilter) return true;
+  if (phaseFilter === 'needs_attention') return item.attention;
+  if (phaseFilter === 'waiting-permission') {
+    return item.waiting === true && item.waitingKind === 'permission';
+  }
+  if (phaseFilter === 'waiting-answer') {
+    return item.waiting === true && item.waitingKind !== 'permission';
+  }
+  if (phaseFilter === 'waiting_interaction') {
+    return item.waiting === true || item.phase === 'waiting_interaction';
+  }
+  if (phaseFilter === 'errored') {
+    return item.errored === true || item.phase === 'error';
+  }
+  if (phaseFilter === 'finished') {
+    return item.phase === 'completed';
+  }
+  return item.phase === phaseFilter;
+}
+
+export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInboxViewMode>(
   rows: readonly TaskInboxRow[],
   input: {
-    view?: TaskInboxViewMode;
+    view?: V;
     query?: string;
+    phase?: TaskInboxPhaseFilter;
+    idleAtLeastMinutes?: number;
+    activeWithinMinutes?: number;
+    cursor?: string;
     limit?: number;
     maxLimit?: number;
     defaultLimit?: number;
@@ -253,8 +586,8 @@ export async function projectTaskInboxView(
     teammateId?: string;
   },
   deps: ProjectTaskInboxViewDeps,
-): Promise<TaskInboxViewResult> {
-  const view: TaskInboxViewMode = input.view ?? 'all';
+): Promise<TaskInboxViewResult<V>> {
+  const view = (input.view ?? 'all') as V;
   const maxLimit = input.maxLimit ?? 100;
   const defaultLimit = input.defaultLimit ?? 30;
   const limit = Number.isFinite(input.limit)
@@ -264,36 +597,54 @@ export async function projectTaskInboxView(
   const nowMs = (deps.now ?? Date.now)();
   const followingIds = deps.followingSessionIds;
   const teammateFiltered = Boolean(input.teammateId?.trim());
+  const offset = input.cursor !== undefined ? (decodeTaskInboxCursor(input.cursor) ?? 0) : 0;
 
   type RankedEntry = {
     item: TaskInboxViewItem;
     rank: number;
     sortAt: number;
+    snoozeUntilMs: number;
     needsAttention: boolean;
     working: boolean;
     inInbox: boolean;
     snoozed: boolean;
+    archived: boolean;
     searchHaystack: string;
   };
 
   const entries: RankedEntry[] = await Promise.all(
     rows.map(async (row) => {
-      const activity = await deps.readActivity(row.id);
-      const live = deps.getLiveSession?.(row.id);
+      const isArchived = row.status === 'archived';
+      const activity = isArchived ? null : await deps.readActivity(row.id);
+      const live = isArchived ? null : deps.getLiveSession?.(row.id);
       const control = live?.getTurnControlSnapshot?.();
       const pendingInteraction = (control?.pendingInteractionCount ?? 0) > 0;
-      const running = Boolean(
+      const running = !isArchived && Boolean(
         live?.isTurnRunning()
-          || activity.currentTurnActive
-          || activity.phase === 'running'
-          || activity.phase === 'provisioning',
+          || activity?.currentTurnActive
+          || activity?.phase === 'running'
+          || activity?.phase === 'provisioning',
       );
-      const waiting =
+      const waiting = !isArchived && Boolean(
         pendingInteraction
-        || activity.phase === 'waiting_interaction'
-        || activity.phase === 'needs-interaction';
-      const errored = (activity.phase === 'error' && Boolean(activity.attention)) || row.scheduleUnread === 'error';
-      const unread = (activity.phase === 'completed' && Boolean(activity.attention)) || row.scheduleUnread === 'done';
+        || activity?.phase === 'waiting_interaction'
+        || activity?.phase === 'needs-interaction',
+      );
+      const waitingKind: 'permission' | 'answer' | undefined = waiting
+        ? (/permission|approval/i.test(activity?.interactionKind ?? '') ? 'permission' : 'answer')
+        : undefined;
+      const persistedErrorExpired =
+        activity?.phase === 'error' &&
+        activity.source !== 'live' &&
+        isSessionErrorAttentionExpired(activity.lastActivityAtMs ?? row.terminalErrorAt, nowMs);
+      const errored = !isArchived && (
+        (activity?.phase === 'error' && Boolean(activity.attention) && !persistedErrorExpired) ||
+        row.scheduleUnread === 'error'
+      );
+      const unread = !isArchived && (
+        (activity?.phase === 'completed' && Boolean(activity.attention)) ||
+        row.scheduleUnread === 'done'
+      );
       const canonical = row.companionRole === 'canonical';
       const inputAt = canonical
         ? Math.max(row.userSendAt ?? 0, row.lastTurnEndedAt ?? 0) || null
@@ -306,53 +657,60 @@ export async function projectTaskInboxView(
           projectDir: row.projectDir,
           workingDir: row.workingDir,
         });
-      const following = followingIds ? followingIds.has(row.id) : false;
-      const quietRun = activity.inflightSilenced === true;
-      const projectMuted = deps.isProjectMuted?.(row) === true;
-      const turnInboxPolicy = activity.turnInboxPolicy;
-      const section = canonical
-        ? waiting || errored || unread
-          ? 'inbox'
+      const following = !isArchived && (followingIds ? followingIds.has(row.id) : false);
+      const quietRun = !isArchived && activity?.inflightSilenced === true;
+      const projectMuted = !isArchived && deps.isProjectMuted?.(row) === true;
+      const turnInboxPolicy = activity?.turnInboxPolicy;
+      const section: TaskInboxSection | null = isArchived
+        ? 'archived'
+        : canonical
+          ? waiting || errored || unread
+            ? 'inbox'
+            : running
+              ? 'working'
+              : null
+          : taskInboxSection(
+              {
+                status: row.status,
+                pinnedAt: toIso(row.pinnedAt),
+                snoozedUntil: toIso(row.snoozedUntil),
+                snoozedAt: toIso(row.snoozedAt),
+                userSendAt: toIso(inputAt),
+                lastActivityAt: toIso(row.lastActivityAt),
+                inboxHandledAt: toIso(row.inboxHandledAt),
+                imInboxBound: isBoundInboxSession(row),
+              },
+              {
+                waiting: waiting || errored,
+                running,
+                unread,
+                following,
+                quietRun,
+                teammate: teammateFiltered ? false : isTeammateTask,
+                projectMuted,
+                ...(turnInboxPolicy ? { turnInboxPolicy } : {}),
+              },
+              nowMs,
+            );
+      const phase = isArchived
+        ? 'idle'
+        : waiting
+          ? 'waiting_interaction'
           : running
-            ? 'working'
-            : null
-        : taskInboxSection(
-            {
-              status: row.status,
-              pinnedAt: toIso(row.pinnedAt),
-              snoozedUntil: toIso(row.snoozedUntil),
-              snoozedAt: toIso(row.snoozedAt),
-              userSendAt: toIso(inputAt),
-              lastActivityAt: toIso(row.lastActivityAt),
-              inboxHandledAt: toIso(row.inboxHandledAt),
-            },
-            {
-              waiting: waiting || errored,
-              running,
-              unread,
-              following,
-              quietRun,
-              teammate: teammateFiltered ? false : isTeammateTask,
-              projectMuted,
-              ...(turnInboxPolicy ? { turnInboxPolicy } : {}),
-            },
-            nowMs,
-          );
-      const phase = waiting
-        ? 'waiting_interaction'
-        : running
-          ? activity.phase === 'provisioning'
-            ? 'provisioning'
-            : 'running'
-          : errored
-            ? 'error'
-            : activity.phase || 'idle';
-      const needsAttention = waiting || errored || unread || Boolean(activity.attention);
+            ? activity?.phase === 'provisioning'
+              ? 'provisioning'
+              : 'running'
+            : errored
+              ? 'error'
+              : activity?.phase === 'error'
+                ? 'idle'
+                : activity?.phase || 'idle';
+      const needsAttention = !isArchived && (waiting || errored || unread || Boolean(activity?.attention && !persistedErrorExpired));
       const dir =
         row.workspaceKind === 'dialogue'
           ? ''
           : (row.projectDir || row.workingDir || '').trim();
-      const project = dir ? path.basename(dir) : undefined;
+      const project = dir && teammateFolderOfProjectPath(dir) === null ? path.basename(dir) : undefined;
       const title = (
         canonical
           ? row.companionName || row.title || 'Cindy'
@@ -360,17 +718,42 @@ export async function projectTaskInboxView(
       )
         .trim()
         .slice(0, 100);
-      const action = (activity.currentActionSummary ?? '').trim().slice(0, 100) || undefined;
-      const preview = (row.summary || row.listPreview || '').trim().slice(0, 120) || undefined;
-      const sortAt = Math.max(
-        row.lastActivityAt ?? 0,
-        row.userSendAt ?? 0,
-        row.lastTurnEndedAt ?? 0,
-        row.createdAt ?? 0,
-      );
-      const rank = liveTaskPriorityRank({ waiting: waiting || errored, unread, running });
+      const isShared = row.source === 'shared';
+      const action = isShared || isArchived
+        ? undefined
+        : (activity?.currentActionSummary ?? '').trim().slice(0, 100) || undefined;
+      const preview = isShared
+        ? undefined
+        : (row.summary || row.listPreview || '').trim().slice(0, 120) || undefined;
+      const inProcessedSection = section === 'archived';
+      const sortAt = inProcessedSection
+        ? Math.max(
+            (isArchived ? row.archivedAt : row.inboxHandledAt) ?? 0,
+            row.lastActivityAt ?? 0,
+            row.userSendAt ?? 0,
+            isArchived ? row.updatedAt ?? 0 : 0,
+            row.createdAt ?? 0,
+          )
+        : Math.max(
+            activity?.lastActivityAtMs ?? 0,
+            row.lastActivityAt ?? 0,
+            row.userSendAt ?? 0,
+            row.lastTurnEndedAt ?? 0,
+            row.createdAt ?? 0,
+          );
+      const idleMinutes = sortAt > 0
+        ? Math.max(0, Math.floor((nowMs - sortAt) / 60_000))
+        : undefined;
+      const rank = inProcessedSection ? 4 : liveTaskPriorityRank({ waiting: waiting || errored, unread, running });
       const snoozedUntilIso = section === 'snoozed' ? toIso(row.snoozedUntil) ?? undefined : undefined;
-      const queuedCount = deps.queuedCounts?.[row.id];
+      const snoozeUntilMs = section === 'snoozed'
+        ? taskSnoozeUntil({
+            snoozedUntil: toIso(row.snoozedUntil),
+            snoozedAt: toIso(row.snoozedAt),
+            userSendAt: toIso(inputAt),
+          })
+        : 0;
+      const queuedCount = isArchived ? undefined : deps.queuedCounts?.[row.id];
       const companion =
         row.companionBotId && row.companionRole
           ? {
@@ -379,6 +762,7 @@ export async function projectTaskInboxView(
               ...(row.companionName ? { name: row.companionName } : {}),
             }
           : undefined;
+      const ownerBotId = deps.ownerBotBySessionId?.get(row.id);
       const item: TaskInboxViewItem = {
         id: row.id,
         title,
@@ -386,15 +770,19 @@ export async function projectTaskInboxView(
         ...(project ? { project } : {}),
         section,
         phase,
+        ...(waitingKind ? { waitingKind } : {}),
         attention: needsAttention,
         ...(waiting ? { waiting: true } : {}),
         ...(errored ? { errored: true } : {}),
         ...(unread ? { unread: true } : {}),
         ...(following ? { following: true } : {}),
         ...(row.pinnedAt != null ? { pinned: true } : {}),
+        ...(isArchived ? { archived: true } : {}),
         ...(snoozedUntilIso ? { snoozedUntil: snoozedUntilIso } : {}),
+        ...(ownerBotId ? { ownerBotId } : {}),
         ...(companion ? { companion } : {}),
         ...(typeof queuedCount === 'number' && queuedCount > 0 ? { queuedCount } : {}),
+        ...(idleMinutes !== undefined ? { idleMinutes } : {}),
         ...(sortAt > 0 ? { lastActivityAt: new Date(sortAt).toISOString() } : {}),
         ...(input.currentSessionId === row.id ? { isCurrent: true } : {}),
         ...(action ? { action } : {}),
@@ -404,20 +792,26 @@ export async function projectTaskInboxView(
         item,
         rank,
         sortAt,
+        snoozeUntilMs,
         needsAttention,
         working: running || section === 'working',
         inInbox: section === 'inbox',
         snoozed: section === 'snoozed',
+        archived: inProcessedSection,
         searchHaystack: `${title} ${project ?? ''} ${preview ?? ''} ${action ?? ''}`.toLowerCase(),
       };
     }),
   );
 
+  const archivedCount = deps.archivedCount === undefined
+    ? entries.filter((e) => e.archived).length
+    : deps.archivedCount + entries.filter((e) => e.archived && !e.item.archived).length;
   const counts: TaskInboxViewCounts = {
     inbox: entries.filter((e) => e.inInbox).length,
     working: entries.filter((e) => e.working).length,
     needsAttention: entries.filter((e) => e.needsAttention).length,
     snoozed: entries.filter((e) => e.snoozed).length,
+    ...(deps.archivedCount !== undefined || entries.some((e) => e.archived) ? { archived: archivedCount } : {}),
   };
 
   const viewEntries = entries.filter((entry) => {
@@ -425,15 +819,33 @@ export async function projectTaskInboxView(
     if (view === 'working') return entry.working;
     if (view === 'needs_attention') return entry.needsAttention;
     if (view === 'snoozed') return entry.snoozed;
+    if (view === 'archived') return entry.archived;
+    return !entry.archived;
+  });
+  const attributeFiltered = viewEntries.filter((entry) => {
+    if (!matchesPhaseFilter(entry.item, input.phase)) return false;
+    if (input.idleAtLeastMinutes !== undefined) {
+      if (entry.item.idleMinutes === undefined || entry.item.idleMinutes < input.idleAtLeastMinutes) return false;
+    }
+    if (input.activeWithinMinutes !== undefined) {
+      if (entry.sortAt <= 0 || entry.sortAt < nowMs - input.activeWithinMinutes * 60_000) return false;
+    }
     return true;
   });
   const filtered = needle
-    ? viewEntries.filter((entry) => matchesVoiceTaskQuery(entry.searchHaystack, needle))
-    : viewEntries;
-  filtered.sort((a, b) => a.rank - b.rank || b.sortAt - a.sortAt);
+    ? attributeFiltered.filter((entry) => matchesVoiceTaskQuery(entry.searchHaystack, needle))
+    : attributeFiltered;
+  if (view === 'snoozed') {
+    filtered.sort((a, b) => a.snoozeUntilMs - b.snoozeUntilMs || a.item.id.localeCompare(b.item.id));
+  } else {
+    filtered.sort((a, b) => a.rank - b.rank || b.sortAt - a.sortAt || b.item.id.localeCompare(a.item.id));
+  }
+  const page = filtered.slice(offset, offset + limit);
+  const hasMore = offset + page.length < filtered.length;
+  const nextCursor = hasMore ? encodeTaskInboxCursor(offset + page.length) : null;
   const recentInView =
-    needle && filtered.length === 0 && viewEntries.length > 0
-      ? [...viewEntries]
+    needle && filtered.length === 0 && attributeFiltered.length > 0 && offset === 0
+      ? [...attributeFiltered]
           .sort((a, b) => a.rank - b.rank || b.sortAt - a.sortAt)
           .slice(0, Math.min(limit, 5))
           .map((e) => e.item)
@@ -443,7 +855,8 @@ export async function projectTaskInboxView(
     view,
     totalMatching: filtered.length,
     counts,
-    tasks: filtered.slice(0, limit).map((e) => e.item),
+    tasks: page.map((e) => e.item),
+    ...(hasMore ? { hasMore: true, nextCursor } : {}),
     ...(recentInView ? { queryMatched: false as const, recentInView } : {}),
   };
 }
@@ -454,9 +867,15 @@ export async function readTaskInboxViewFromDb(
     sessionIds?: readonly string[] | null;
     callerSessionId?: string;
     teammateId?: string;
+    includeCindyPeers?: boolean;
+    originSessionId?: string;
     remoteVisibleOnly?: boolean;
     view?: TaskInboxViewMode;
     query?: string;
+    phase?: TaskInboxPhaseFilter;
+    idleAtLeastMinutes?: number;
+    activeWithinMinutes?: number;
+    cursor?: string;
     limit?: number;
     maxLimit?: number;
     defaultLimit?: number;
@@ -469,36 +888,145 @@ export async function readTaskInboxViewFromDb(
     getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
     isProjectMuted?(row: TaskInboxRow): boolean;
     listQueuedCounts?(sessionIds: string[]): Promise<Record<string, number> | null>;
+    getUserDataDir?(): string | null;
     now?(): number;
   },
 ): Promise<TaskInboxViewResult> {
-  const [rows, followingSessionIds] = await Promise.all([
+  const remoteVisibleOnly = args.remoteVisibleOnly === true;
+  const userDataDir = deps.getUserDataDir?.() ?? null;
+  const matchedBotIds = new Set<string>();
+  if (args.teammateId) {
+    matchedBotIds.add(args.teammateId);
+    if (args.includeCindyPeers) {
+      for (const cindyId of await listCindyBotIdsInDb(db, remoteVisibleOnly)) {
+        matchedBotIds.add(cindyId);
+      }
+    }
+  }
+
+  const needArchivedRows =
+    args.view === 'archived' ||
+    matchedBotIds.size > 0 ||
+    Boolean(args.originSessionId);
+
+  const [activeRows, archivedRows, followingSessionIds, ownership, originHidden] = await Promise.all([
     queryVisibleTaskInboxRows(db, {
       sessionIds: args.sessionIds,
-      teammateId: args.teammateId,
-      remoteVisibleOnly: args.remoteVisibleOnly,
+      status: 'active',
+      remoteVisibleOnly,
     }),
+    needArchivedRows
+      ? queryVisibleTaskInboxRows(db, {
+          sessionIds: args.sessionIds,
+          status: 'archived',
+          remoteVisibleOnly,
+          includeContent: args.view === 'archived',
+        })
+      : Promise.resolve<TaskInboxRow[]>([]),
     queryFollowingSessionIds(db),
+    loadBotOwnershipIndex(db, userDataDir, remoteVisibleOnly),
+    remoteVisibleOnly && args.originSessionId && !args.originSessionId.includes('::')
+      ? isRemoteTaskOriginHidden(db, args.originSessionId)
+      : Promise.resolve(false),
   ]);
-  const readActivity = deps.createActivityReader(buildPersistedActivityFactsMap(rows), rows);
+
+  let archivedCountSql: number | undefined;
+  if (!needArchivedRows) {
+    const conds = [
+      eq(sessions.status, 'archived'),
+      isNull(sessions.hiddenAt),
+      or(
+        and(ordinaryTaskSourceFilter(), ne(sessions.source, 'plugin-page')),
+        eq(sessions.source, 'bot'),
+      ),
+      or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+      sql.raw(remoteVisibleSessionSql('sessions')),
+    ];
+    if (args.sessionIds) {
+      if (args.sessionIds.length === 0) {
+        archivedCountSql = 0;
+      } else {
+        conds.push(inArray(sessions.id, [...args.sessionIds]));
+      }
+    }
+    if (remoteVisibleOnly) conds.push(isNull(sessions.orcaRemoteLead));
+    if (archivedCountSql === undefined) {
+      const [counted] = await db
+        .select({ total: sql<number>`count(*)` })
+        .from(sessions)
+        .where(and(...conds));
+      archivedCountSql = Number(counted?.total ?? 0);
+    }
+  }
+
+  const ownerBotBySessionId = new Map<string, string>();
+  const teammateHidden = Boolean(args.teammateId && ownership.hiddenLocalBotIds.has(args.teammateId));
+  const matchesOwnerScope = (row: TaskInboxRow): boolean => {
+    if (originHidden || teammateHidden) return false;
+    const createdBy = parseSessionCreatedBy(row.createdBySession ?? null);
+    if (args.originSessionId && (
+      createdBy?.sessionId !== args.originSessionId
+        || (createdBy.botId && ownership.hiddenLocalBotIds.has(createdBy.botId))
+    )) return false;
+    const owners = resolveRowOwnerBotIds(row, createdBy, ownership);
+    let preferredOwner: string | null = null;
+    if (args.teammateId && owners.has(args.teammateId)) {
+      preferredOwner = args.teammateId;
+    } else if (
+      row.companionRole &&
+      row.companionRole !== 'canonical' &&
+      row.companionRole !== 'history' &&
+      row.companionBotId
+    ) {
+      preferredOwner = row.companionBotId;
+    } else if (createdBy?.botId) {
+      preferredOwner = createdBy.botId;
+    } else {
+      preferredOwner = [...owners][0] ?? null;
+    }
+    if (preferredOwner && (!remoteVisibleOnly || ownership.visibleBotIds.has(preferredOwner))) {
+      ownerBotBySessionId.set(row.id, preferredOwner);
+    }
+
+    if (matchedBotIds.size === 0) return true;
+    if (row.companionRole === 'canonical' || row.companionRole === 'history') return false;
+    return [...owners].some(id => matchedBotIds.has(id));
+  };
+
+  const projectVisibleCompanion = (row: TaskInboxRow): TaskInboxRow => (
+    remoteVisibleOnly && row.companionBotId && !ownership.visibleBotIds.has(row.companionBotId)
+      ? { ...row, companionBotId: null, companionRole: null, companionName: null }
+      : row
+  );
+  const filteredActive = activeRows.filter(matchesOwnerScope).map(projectVisibleCompanion);
+  const filteredArchived = archivedRows.filter(matchesOwnerScope).map(projectVisibleCompanion);
+  const allRows = args.view === 'archived'
+    ? [...filteredActive, ...filteredArchived]
+    : filteredActive;
+
+  const readActivity = deps.createActivityReader(buildPersistedActivityFactsMap(filteredActive), filteredActive);
   const queuedCounts =
-    deps.listQueuedCounts && rows.length > 0
-      ? await deps.listQueuedCounts(rows.map((row) => row.id))
+    deps.listQueuedCounts && filteredActive.length > 0
+      ? await deps.listQueuedCounts(filteredActive.map((row) => row.id))
       : null;
+
   return projectTaskInboxView(
-    rows,
+    allRows,
     {
       ...args,
       ...(args.callerSessionId ? { currentSessionId: args.callerSessionId } : {}),
     },
     {
-    readActivity,
-    getLiveSession: deps.getLiveSession,
-    followingSessionIds,
-    isProjectMuted: deps.isProjectMuted,
-    queuedCounts,
-    now: deps.now,
-  });
+      readActivity,
+      getLiveSession: deps.getLiveSession,
+      followingSessionIds,
+      isProjectMuted: deps.isProjectMuted,
+      queuedCounts,
+      ownerBotBySessionId,
+      archivedCount: archivedCountSql ?? filteredArchived.length,
+      now: deps.now,
+    },
+  );
 }
 
 export async function queryVisibleOpenSessionTarget(

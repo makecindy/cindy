@@ -1,5 +1,9 @@
-import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import {
+  isPreconditionFailedRemoteError,
+  type CreateSessionAndEnqueueRequest,
+} from '@cindy/maker-shared/device-link-contract';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import type { InputProjection, QueuedRemoteMessage, RemoteSession } from './types';
 import {
   formatRemoteError,
   isAutoRecoveringRemoteError,
@@ -550,7 +554,179 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     if (wt) await forgetWorktreeLedger(record, wt);
   };
 
+  const unsupportedAtomicCreateEpochs = new Map<string, number>();
+
+  const isAtomicCreateChannelUnsupportedError = (error: unknown): boolean => {
+    const text = formatRemoteError(error);
+    return (
+      text.includes('CHANNEL_NOT_ALLOWED') ||
+      text.includes('UNKNOWN_CHANNEL') ||
+      text.includes('no local IPC handler')
+    );
+  };
+
+  const isAtomicCreateCapabilityUnsupportedError = (error: unknown): boolean =>
+    formatRemoteError(error).includes('UNSUPPORTED_CAPABILITY');
+
+  const createSessionAndEnqueue = async (
+    record: DurableOutboxRecord,
+    firstMessage: QueuedRemoteMessage,
+    updateRecord: UpdateOutboxRecord,
+    sendAtMs?: number,
+  ): Promise<
+    | { kind: 'unsupported' }
+    | { kind: 'paused' }
+    | { kind: 'deleted' }
+    | { kind: 'archived'; session?: RemoteSession }
+    | {
+        kind: 'accepted';
+        projection?: InputProjection;
+        modelRouteApplied?: boolean;
+        orcaApplied?: boolean;
+      }
+  > => {
+    if (deps.hidden(record) || !record.creation) return { kind: 'paused' };
+    const epoch = deps.connectionEpochFor(record.deviceId);
+    if (unsupportedAtomicCreateEpochs.get(record.deviceId) === epoch) {
+      return { kind: 'unsupported' };
+    }
+    if (typeof deps.maker(record).createSessionAndEnqueue !== 'function') {
+      return { kind: 'unsupported' };
+    }
+    const effectiveDraft = record.creation.draft;
+    const wt = record.creation.worktree;
+    const modelRoute = record.creation.modelRoute;
+    const projectDir = wt?.fallbackToBaseDir
+      ? undefined
+      : record.creation.originalWorkingDir ?? wt?.workingDir;
+    const baseOpts = buildRemoteCreateSessionOptions(effectiveDraft, projectDir);
+    const hasImages = record.item.slotMeta.some((slot) => slot.kind === 'image')
+      || record.uploads.some((u) => u.kind === 'image');
+
+    const request: CreateSessionAndEnqueueRequest = {
+      ...baseOpts,
+      id: record.item.sessionId,
+      deferRuntimeStart: true,
+      ...(record.creation.planModeArm ? { planMode: true } : {}),
+      ...(modelRoute && !modelRoute.resolved
+        ? {
+            modelRoute: {
+              routeId: modelRoute.routeId,
+              isSourceRoute: modelRoute.isSourceRoute,
+              ...(modelRoute.taskEffort ? { taskEffort: modelRoute.taskEffort } : {}),
+              hasImages,
+              keptModelName: modelRoute.keptModelName,
+            },
+          }
+        : {}),
+      ...(wt && !wt.fallbackToBaseDir && !wt.createdPath && !wt.createStarted
+        ? {
+            worktree: {
+              workingDir: wt.workingDir,
+              ...(wt.baseRepo ? { baseRepo: wt.baseRepo } : {}),
+              ...(wt.sourceBranch ? { sourceBranch: wt.sourceBranch } : {}),
+              recoveryKey: wt.recoveryKey,
+            },
+          }
+        : {}),
+      ...(record.creation.orcaEnable && !record.creation.collabApplied
+        ? { orcaEnable: record.creation.orcaEnable as unknown as Record<string, unknown> }
+        : {}),
+      firstMessage: {
+        ...firstMessage,
+        durableDelivery: true,
+        createOpts: {
+          ...firstMessage.createOpts,
+          planMode: record.creation.planModeArm,
+        },
+      } as unknown as Record<string, unknown>,
+      ...((sendAtMs ?? record.sendAtMs) !== undefined
+        ? { enqueueOpts: { sendAtMs: sendAtMs ?? record.sendAtMs } }
+        : {}),
+    };
+
+    let currentRecord = record;
+    if (!currentRecord.creation?.hostCreateStarted) {
+      currentRecord = await updateRecord({
+        creation: { ...currentRecord.creation!, hostCreateStarted: true },
+      });
+    }
+    if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) {
+      return { kind: 'paused' };
+    }
+    const host = deps.maker(currentRecord);
+    if (typeof host.createSessionAndEnqueue !== 'function') {
+      return { kind: 'unsupported' };
+    }
+
+    let response;
+    try {
+      response = await host.createSessionAndEnqueue(request);
+    } catch (error) {
+      if (isAtomicCreateChannelUnsupportedError(error)) {
+        unsupportedAtomicCreateEpochs.set(record.deviceId, epoch);
+        return { kind: 'unsupported' };
+      }
+      if (isAtomicCreateCapabilityUnsupportedError(error)) {
+        return { kind: 'unsupported' };
+      }
+      const message = formatRemoteError(error);
+      if (message.includes('[AUTH_REQUIRED]') && !effectiveDraft.pluginEngine) {
+        throw new OutboxCreationError('auth', agentAuthGateHint(effectiveDraft.agentKind), error);
+      }
+      if (message.includes('[WORKTREE_UNAVAILABLE]')) {
+        throw new OutboxCreationError('worktree', message.replace(/^.*\[WORKTREE_UNAVAILABLE\]\s*/, ''), error);
+      }
+      throw error;
+    }
+
+    if (response.status === 'deleted') {
+      return { kind: 'deleted' };
+    }
+    if (response.status === 'archived') {
+      const archivedSession = response.session as RemoteSession | undefined;
+      if (archivedSession?.id === currentRecord.item.sessionId) {
+        sessionStore.applySessionPatch(currentRecord.deviceId, archivedSession.id, { status: 'archived' });
+      }
+      return { kind: 'archived', session: archivedSession };
+    }
+
+    if (wt?.worktreeAccountId && wt.recoveryKey) {
+      await forgetWorktreeLedger(currentRecord, wt);
+    }
+    if (response.orcaError) {
+      rememberOrcaFailure(currentRecord.item.sessionId, response.orcaError);
+    }
+    const createdSession = response.session as RemoteSession | undefined;
+    if (createdSession?.id === currentRecord.item.sessionId) {
+      sessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
+        ...createdSession,
+        ...(createdSession.source === undefined ? { source: null } : {}),
+        pendingLocalCreation: false,
+        creationPreviewOnly: false,
+      });
+    } else {
+      const row = sessionStore.getSessions()
+        .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
+      sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+        pendingLocalCreation: false,
+        creationPreviewOnly: false,
+        ...(row && row.source === undefined ? { source: null } : {}),
+        ...(response.workDir ? { workingDir: response.workDir } : {}),
+        ...(response.worktreeFallbackToBaseDir ? { projectDir: undefined } : {}),
+      });
+    }
+
+    return {
+      kind: 'accepted',
+      projection: response.projection as InputProjection | undefined,
+      modelRouteApplied: response.modelRouteApplied === true,
+      orcaApplied: response.orcaApplied === true || Boolean(response.orcaError),
+    };
+  };
+
   return {
+    createSessionAndEnqueue,
     createMissingSession,
     afterHostSessionReady,
     cancelUncreatedSession,

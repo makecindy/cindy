@@ -86,6 +86,84 @@ function validCredentialFetcher() {
   );
 }
 
+it.each(["opening", "saving", "both leases revoked", "replaced"])(
+  "rolls back a DingTalk replacement interrupted while %s",
+  async (phase) => {
+    const { host, secrets } = makeHost();
+    const previous = new AbortController();
+    const candidate = new AbortController();
+    const revoked = new Error("candidate revoked");
+    const clients: FakeClient[] = [];
+    let startCandidate!: () => void;
+    let finishCandidate!: () => void;
+    let closeLateCandidate!: () => void;
+    const candidateStarted = new Promise<void>(resolve => { startCandidate = resolve; });
+    const candidateFinished = new Promise<void>(resolve => { finishCandidate = resolve; });
+    const lateCandidateClosed = new Promise<void>(resolve => { closeLateCandidate = resolve; });
+    const write = host.secrets.write;
+    host.secrets.write = (name, value) => {
+      if (value !== "new-secret") return write(name, value);
+      if (phase === "both leases revoked") previous.abort();
+      candidate.abort(revoked);
+      return false;
+    };
+    const im = new DingTalkIM(host, {
+      fetcher: validCredentialFetcher(),
+      clientFactory: ({ appKey }) => {
+        const client = new FakeClient();
+        if (appKey === "new-key" && (phase === "opening" || phase === "replaced")) {
+          let openedAfterRevocation = false;
+          const connect = client.connect.bind(client);
+          const disconnect = client.disconnect.bind(client);
+          client.connect = async () => {
+            startCandidate();
+            await candidateFinished;
+            await connect();
+            openedAfterRevocation = true;
+          };
+          client.disconnect = () => {
+            disconnect();
+            if (openedAfterRevocation) closeLateCandidate();
+          };
+        }
+        clients.push(client);
+        return client;
+      },
+      captureOwnership(appKey) {
+        const { signal } = appKey === "new-key" ? candidate : previous;
+        return { signal, assertCurrent: () => signal.throwIfAborted() };
+      },
+    });
+    try {
+      await im.init();
+      const saving = im.saveCredentials({ appKey: "new-key", appSecret: "new-secret" });
+      const rejected = expect(saving).rejects.toThrow(revoked.message);
+      if (phase === "opening" || phase === "replaced") {
+        await candidateStarted;
+        candidate.abort(revoked);
+        if (phase === "replaced") {
+          await im.saveCredentials({ appKey: "replacement-key", appSecret: "replacement-secret" });
+        }
+      }
+      await rejected;
+      const expectedKey = phase === "replaced" ? "replacement-key" : "app-key";
+      const expectedStatus = phase === "both leases revoked" ? { kind: "idle" } : { kind: "connected", appId: expectedKey };
+      expect(im.getStatus()).toEqual(expectedStatus);
+      if (phase === "opening" || phase === "replaced") {
+        finishCandidate();
+        await lateCandidateClosed;
+      }
+      expect(clients.map(client => client.connected)).toEqual(phase === "both leases revoked" ? [false, false] : [false, false, true]);
+      expect(im.getStatus()).toEqual(expectedStatus);
+      expect(secrets.get("dingtalk-bot-app-key")).toBe(expectedKey);
+      expect(secrets.get("dingtalk-bot-app-secret")).toBe(phase === "replaced" ? "replacement-secret" : "app-secret");
+    } finally {
+      finishCandidate();
+      await im.dispose();
+    }
+  },
+);
+
 it.each(["first request", "second request", "revocation"] as const)(
   "reports DingTalk text delivery accurately after %s", async (failure) => {
     const { host } = makeHost();

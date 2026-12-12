@@ -13,7 +13,7 @@ import { createRestoredGoalHandoff, dispatchGoalAttempt, recoverGoalAttempt, sto
   from '../../../desktop/src/main/goal-host/goalRecoveryCore.ts';
 import { createHostSessionActivityTracker } from './session-status-activity.ts';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps, type AgentInputSendResult } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 
 const attempt = {
   databaseId: 'db', sessionId: 's', lifecycleId: 'life', operationId: 'op',
@@ -150,7 +150,7 @@ test('manual resume and startup release the same restored queue head once in eit
     try {
       const wire = await sent.promise;
       assert.ok(typeof wire === 'object');
-      assert.equal(wire.content, item.text);
+      assert.equal(wire.content, `${item.text}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`);
     } finally { clearTimeout(timeout); }
     assert.equal(releaseCount, 1);
     assert.equal(sendCount, 1);
