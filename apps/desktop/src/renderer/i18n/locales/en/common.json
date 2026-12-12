@@ -15062,7 +15062,10 @@
       "portrait": "Portrait {{number}}",
       "upload": "Upload image",
       "generateAvatar": "Generate portrait",
-      "useAvatar": "Use this portrait"
+      "useAvatar": "Use this portrait",
+      "liveAvatars": "Live avatars",
+      "liveBlackCat": "Minimalist Black Cat",
+      "liveBlackCatHint": "Reacts live to conversation states"
     },
     "import": {
       "title": "Import a buddy",

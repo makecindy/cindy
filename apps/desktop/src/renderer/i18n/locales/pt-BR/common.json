@@ -15197,7 +15197,10 @@
       "portrait": "Retrato {{number}}",
       "upload": "Enviar imagem",
       "generateAvatar": "Gerar retrato",
-      "useAvatar": "Usar este retrato"
+      "useAvatar": "Usar este retrato",
+      "liveAvatars": "Avatares ao vivo",
+      "liveBlackCat": "Gato Preto Minimalista",
+      "liveBlackCatHint": "Reage ao vivo aos estados da conversa"
     },
     "import": {
       "title": "Importar um amigo",
