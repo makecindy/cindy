@@ -143,7 +143,10 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(limit);
     const orderedRows = afterCursor ? rows.slice().reverse() : rows;
     const restored = ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, orderedRows) : orderedRows;
-    const listed = await hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid));
+    const listed = await hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), {
+      clearedAtMs,
+      contiguousWindow: true,
+    });
     if (!outline) return listed;
     const stamps = new Map(orderedRows.map((row) => [row.id, (row as { historyContentStamp?: string }).historyContentStamp]));
     return listed.map((row) => withHistoryArtifacts({ ...row, historyContentStamp: stamps.get(row.id) ?? undefined }));
@@ -188,7 +191,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
         if (rows.length !== batch.length) throwIpcError('NOT_FOUND', 'History range changed');
         result.push(...(ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, rows) : rows).map(messageToCamelWithRowid));
       }
-      return hydrateLegacyUserTurnCosts(result);
+      return hydrateLegacyUserTurnCosts(result, { clearedAtMs: session.clearedAt ?? null });
     },
     validate: async (sid, ids) => {
       const db = getDbClient().drizzle;
@@ -263,7 +266,27 @@ export function messageToCamelWithRowid(row: MessageRowWithRowid): Message {
   };
 }
 
-export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Message[]> {
+export interface HydrateLegacyUserTurnCostsOptions {
+  clearedAtMs?: number | null;
+  contiguousWindow?: boolean;
+}
+
+function agentMetaRecordFromValue(
+  raw: string | Message['agentMeta'] | undefined,
+): Record<string, unknown> | null {
+  if (typeof raw === 'string') return parseAgentMetaRecord(raw);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return raw as Record<string, unknown>;
+}
+
+function hasFiniteRowid(rowid: number | undefined): rowid is number {
+  return typeof rowid === 'number' && Number.isFinite(rowid);
+}
+
+export async function hydrateLegacyUserTurnCosts(
+  history: Message[],
+  opts?: HydrateLegacyUserTurnCostsOptions,
+): Promise<Message[]> {
   const pageAssistantClientIds = new Set(history.filter(message => message.role === 'assistant')
     .map(message => message.clientId));
   if (pageAssistantClientIds.size === 0) return history;
@@ -287,75 +310,112 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
   const oldestOnPage = oldestHistoryMessage(history);
   const oldestCreatedAtMs = Date.parse(oldestOnPage.createdAt);
   if (!Number.isFinite(oldestCreatedAtMs)) return history;
-  const db = getDbClient().drizzle;
-  const [session] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const visibleAfterClear =
-    session?.clearedAt == null ? [] : [gt(messages.createdAt, session.clearedAt)];
-  const olderThanOldestOnPage =
-    oldestOnPage.rowid != null
-      ? or(
-          lt(messages.createdAt, oldestCreatedAtMs),
-          and(eq(messages.createdAt, oldestCreatedAtMs), lt(messageRowid, oldestOnPage.rowid)),
-        )
-      : lt(messages.createdAt, oldestCreatedAtMs);
-  const priorUser = oldestOnPage.role === 'user' && oldestOnPage.agentMeta?.autoResume !== true
-    && oldestOnPage.rowid != null
-    ? [{ createdAt: oldestCreatedAtMs, rowid: oldestOnPage.rowid }]
-    : await db
-    .select({
-      createdAt: messages.createdAt,
-      rowid: messageRowid,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        ...visibleAfterClear,
-        olderThanOldestOnPage,
-        notAutoResumeAgentMetaSql(),
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
-  const newestOnPage = newestHistoryMessage(history);
-  const newestCreatedAtMs = Date.parse(newestOnPage.createdAt);
-  const fromPriorUser = priorUser[0]
-    ? or(
-        gt(messages.createdAt, priorUser[0].createdAt),
-        and(eq(messages.createdAt, priorUser[0].createdAt), gte(messageRowid, priorUser[0].rowid)),
+  const oldestHasFiniteRowid = hasFiniteRowid(oldestOnPage.rowid);
+  const oldestIsRealUser =
+    oldestOnPage.role === 'user' &&
+    agentMetaRecordFromValue(oldestOnPage.agentMeta)?.autoResume !== true &&
+    oldestHasFiniteRowid;
+
+  let rows: Array<{
+    clientId: string;
+    role: string;
+    meta: Record<string, unknown> | null;
+  }>;
+
+  if (
+    opts?.contiguousWindow === true &&
+    oldestIsRealUser &&
+    history.every((message) => hasFiniteRowid(message.rowid))
+  ) {
+    rows = history
+      .filter((message) => message.role === 'user' || message.role === 'assistant')
+      .sort(compareHistoryTimeline)
+      .map((message) => ({
+        clientId: message.clientId,
+        role: message.role,
+        meta: agentMetaRecordFromValue(message.agentMeta),
+      }));
+  } else {
+    const db = getDbClient().drizzle;
+    const clearedAtMs =
+      opts !== undefined && opts.clearedAtMs !== undefined
+        ? opts.clearedAtMs
+        : (
+            await db
+              .select({ clearedAt: sessions.clearedAt })
+              .from(sessions)
+              .where(eq(sessions.id, sessionId))
+              .limit(1)
+          )[0]?.clearedAt ?? null;
+    const visibleAfterClear =
+      clearedAtMs == null ? [] : [gt(messages.createdAt, clearedAtMs)];
+    const olderThanOldestOnPage =
+      hasFiniteRowid(oldestOnPage.rowid)
+        ? or(
+            lt(messages.createdAt, oldestCreatedAtMs),
+            and(eq(messages.createdAt, oldestCreatedAtMs), lt(messageRowid, oldestOnPage.rowid)),
+          )
+        : lt(messages.createdAt, oldestCreatedAtMs);
+    const priorUser = oldestIsRealUser && hasFiniteRowid(oldestOnPage.rowid)
+      ? [{ createdAt: oldestCreatedAtMs, rowid: oldestOnPage.rowid }]
+      : await db
+      .select({
+        createdAt: messages.createdAt,
+        rowid: messageRowid,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.role, 'user'),
+          isNull(messages.rewindAt),
+          ...visibleAfterClear,
+          olderThanOldestOnPage,
+          notAutoResumeAgentMetaSql(),
+        ),
       )
-    : undefined;
-  const throughNewestOnPage = Number.isFinite(newestCreatedAtMs)
-    ? newestOnPage.rowid != null
+      .orderBy(desc(messages.createdAt), desc(messageRowid))
+      .limit(1);
+    const newestOnPage = newestHistoryMessage(history);
+    const newestCreatedAtMs = Date.parse(newestOnPage.createdAt);
+    const fromPriorUser = priorUser[0]
       ? or(
-          lt(messages.createdAt, newestCreatedAtMs),
-          and(eq(messages.createdAt, newestCreatedAtMs), lte(messageRowid, newestOnPage.rowid)),
+          gt(messages.createdAt, priorUser[0].createdAt),
+          and(eq(messages.createdAt, priorUser[0].createdAt), gte(messageRowid, priorUser[0].rowid)),
         )
-      : lte(messages.createdAt, newestCreatedAtMs)
-    : undefined;
-  const rows = await db
-    .select({
-      clientId: messages.clientId,
-      role: messages.role,
-      agentMeta: messages.agentMeta,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        isNull(messages.rewindAt),
-        ...visibleAfterClear,
-        ...(fromPriorUser ? [fromPriorUser] : []),
-        ...(throughNewestOnPage ? [throughNewestOnPage] : []),
-      ),
-    )
-    .orderBy(asc(messages.createdAt), asc(messageRowid));
+      : undefined;
+    const throughNewestOnPage = Number.isFinite(newestCreatedAtMs)
+      ? hasFiniteRowid(newestOnPage.rowid)
+        ? or(
+            lt(messages.createdAt, newestCreatedAtMs),
+            and(eq(messages.createdAt, newestCreatedAtMs), lte(messageRowid, newestOnPage.rowid)),
+          )
+        : lte(messages.createdAt, newestCreatedAtMs)
+      : undefined;
+    const dbRows = await db
+      .select({
+        clientId: messages.clientId,
+        role: messages.role,
+        agentMeta: messages.agentMeta,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          inArray(messages.role, ['user', 'assistant']),
+          isNull(messages.rewindAt),
+          ...visibleAfterClear,
+          ...(fromPriorUser ? [fromPriorUser] : []),
+          ...(throughNewestOnPage ? [throughNewestOnPage] : []),
+        ),
+      )
+      .orderBy(asc(messages.createdAt), asc(messageRowid));
+    rows = dbRows.map((row) => ({
+      clientId: row.clientId,
+      role: row.role,
+      meta: parseAgentMetaRecord(row.agentMeta),
+    }));
+  }
 
   const totalsByClientId = new Map<string, PriorUserRoundCost>();
   const mixedRoundByClientId = new Map<string, RegionalMoney[]>();
@@ -368,9 +428,9 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
   let costUsd = 0;
   let hasEstimatedValue = false;
   for (const row of rows) {
-    if (row.role === 'user' && !isAutoResumeUserMessage(row.agentMeta)) {
+    if (row.role === 'user' && row.meta?.autoResume !== true) {
       hasRealUserBoundary = true;
-      const recorded = parseAgentMetaRecord(row.agentMeta)?.mediaCosts;
+      const recorded = row.meta?.mediaCosts;
       additionalCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
         .filter((value): value is RegionalMoney => !!value && value.amount > 0) : [];
       roundValues = [...additionalCosts];
@@ -381,7 +441,7 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
     }
     if (row.role !== 'assistant') continue;
     if (additionalCosts.length) additionalByClientId.set(row.clientId, additionalCosts);
-    const meta = parseAgentMetaRecord(row.agentMeta);
+    const meta = row.meta;
     const rawMoney = normalizeRegionalMoney(meta?.turnCost) ??
       (typeof meta?.turnCostUsd === 'number' && Number.isFinite(meta.turnCostUsd) && meta.turnCostUsd > 0
         ? legacyUsdMoney(meta.turnCostUsd) : null);
@@ -518,12 +578,13 @@ export async function readPriorUserRoundCost(
       ),
     )
     .orderBy(desc(messages.createdAt), desc(messageRowid));
-  const realUserRows = userRows.filter((row) => !isAutoResumeUserMessage(row.agentMeta));
+  const realUserRows = userRows
+    .map((row) => ({ ...row, meta: parseAgentMetaRecord(row.agentMeta) }))
+    .filter((row) => row.meta?.autoResume !== true);
   const boundary = realUserRows[0];
   if (!boundary) return { money: null, costUsd: 0, hasEstimatedValue: false };
   const isFirstUserRound =
-    realUserRows.filter((row) => parseAgentMetaRecord(row.agentMeta)?.delivery !== 'steer')
-      .length === 1;
+    realUserRows.filter((row) => row.meta?.delivery !== 'steer').length === 1;
 
   const afterBoundary = or(
     gt(messages.createdAt, boundary.createdAt),
@@ -546,7 +607,7 @@ export async function readPriorUserRoundCost(
 
   const values: RegionalMoney[] = [];
   const additionalCosts: RegionalMoney[] = [];
-  const mediaCosts = parseAgentMetaRecord(boundary.agentMeta)?.mediaCosts;
+  const mediaCosts = boundary.meta?.mediaCosts;
   if (Array.isArray(mediaCosts)) {
     for (const value of mediaCosts) {
       const cost = normalizeRegionalMoney(value);

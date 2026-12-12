@@ -227,8 +227,8 @@ describe('local-db:messages:list cursor', () => {
         .filter(message => message.role === 'assistant');
       expect(answers).toHaveLength(3);
       expect(answers.every(message => (message.agentMeta as { userTurnCostUsd: number }).userTurnCostUsd === 0.25)).toBe(true);
-      expect(queries.length).toBeLessThanOrEqual(11);
-      expect(queries.filter(query => query.includes('from "sessions"'))).toHaveLength(5);
+      expect(queries.length).toBeLessThanOrEqual(8);
+      expect(queries.filter(query => query.includes('from "sessions"'))).toHaveLength(3);
     } finally {
       spy.mockRestore();
       sqlite.close();
@@ -896,7 +896,203 @@ describe('local-db:messages:list cursor', () => {
     expect(JSON.parse(stored.agent_meta)).toEqual({
       turnCostUsd: 0.777042,
     });
-    expect(prepareSpy).toHaveBeenCalledTimes(5);
+    expect(prepareSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('filters mid-turn legacy cost hydration to user and assistant rows without re-reading sessions', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    insertCostMessage(sqlite, {
+      id: 'u1',
+      role: 'user',
+      createdAt: 1_000,
+    });
+    const insertTool = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+    );
+    for (let i = 0; i < 40; i++) {
+      insertTool.run(
+        `tool-${i}`,
+        `tool-${i}`,
+        's1',
+        i % 2 === 0 ? 'tool_use' : 'tool_result',
+        JSON.stringify({ ok: true }),
+        `tu-${i}`,
+        JSON.stringify({ model: 'claude-sonnet' }),
+        1_001 + i,
+      );
+    }
+    insertCostMessage(sqlite, {
+      id: 'a1',
+      role: 'assistant',
+      createdAt: 1_100,
+      agentMeta: { turnCostUsd: 0.3 },
+    });
+    insertCostMessage(sqlite, {
+      id: 'a2',
+      role: 'assistant',
+      createdAt: 1_200,
+      agentMeta: { turnCostUsd: 0.7 },
+    });
+
+    registerMessageIpc();
+    let hydrationRowsRead = 0;
+    let sessionReads = 0;
+    const origPrepare = sqlite.prepare.bind(sqlite);
+    const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      const stmt = origPrepare(query);
+      if (query.includes('from "sessions"')) sessionReads += 1;
+      if (query.includes('"role" in')) {
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = ((...args: unknown[]) => {
+          const rows = origAll(...args) as unknown[];
+          hydrationRowsRead += rows.length;
+          return rows;
+        }) as typeof stmt.all;
+      }
+      return stmt;
+    }) as typeof sqlite.prepare);
+
+    try {
+      const listHandler = h.handlers.get('local-db:messages:list');
+      const rows = (await listHandler?.({}, 's1', { limit: 2 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(rows.find((row) => row.id === 'a2')?.agentMeta).toMatchObject({
+        turnCostUsd: 0.7,
+        userTurnCostUsd: 1,
+      });
+      expect(sessionReads).toBe(1);
+      expect(hydrationRowsRead).toBe(3);
+    } finally {
+      prepareSpy.mockRestore();
+      sqlite.close();
+    }
+  });
+
+  it('falls back to SQL hydration when the oldest message on the page is a synthetic autoResume user row', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    insertCostMessage(sqlite, {
+      id: 'u1',
+      role: 'user',
+      createdAt: 1_000,
+    });
+    insertCostMessage(sqlite, {
+      id: 'a1',
+      role: 'assistant',
+      createdAt: 1_100,
+      agentMeta: { turnCostUsd: 0.4 },
+    });
+    insertCostMessage(sqlite, {
+      id: 'u-auto',
+      role: 'user',
+      createdAt: 1_200,
+      agentMeta: { autoResume: true },
+    });
+    insertCostMessage(sqlite, {
+      id: 'a2',
+      role: 'assistant',
+      createdAt: 1_300,
+      agentMeta: { turnCostUsd: 0.6 },
+    });
+
+    registerMessageIpc();
+    let sessionReads = 0;
+    let hydrationRoleQueries = 0;
+    const origPrepare = sqlite.prepare.bind(sqlite);
+    const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      if (query.includes('from "sessions"')) sessionReads += 1;
+      if (query.includes('"role" in')) hydrationRoleQueries += 1;
+      return origPrepare(query);
+    }) as typeof sqlite.prepare);
+
+    try {
+      const listHandler = h.handlers.get('local-db:messages:list');
+      const rows = (await listHandler?.({}, 's1', { limit: 2 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(rows.map((row) => row.id)).toEqual(['a2', 'u-auto']);
+      expect(rows.find((row) => row.id === 'a2')?.agentMeta).toMatchObject({
+        turnCostUsd: 0.6,
+        userTurnCostUsd: 1,
+      });
+      expect(sessionReads).toBe(1);
+      expect(hydrationRoleQueries).toBe(1);
+    } finally {
+      prepareSpy.mockRestore();
+      sqlite.close();
+    }
+  });
+
+  it('respects clearedAt for both contiguous fast-path and mid-turn SQL hydration without re-reading sessions', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s1', 2_000);
+    insertCostMessage(sqlite, {
+      id: 'u-old',
+      role: 'user',
+      createdAt: 1_000,
+    });
+    insertCostMessage(sqlite, {
+      id: 'a-old',
+      role: 'assistant',
+      createdAt: 1_100,
+      agentMeta: { turnCostUsd: 5 },
+    });
+    insertCostMessage(sqlite, {
+      id: 'u-new',
+      role: 'user',
+      createdAt: 2_100,
+    });
+    insertCostMessage(sqlite, {
+      id: 'a-new',
+      role: 'assistant',
+      createdAt: 2_200,
+      agentMeta: { turnCostUsd: 0.25 },
+    });
+
+    registerMessageIpc();
+    const listHandler = h.handlers.get('local-db:messages:list');
+
+    const fastSpy = vi.spyOn(sqlite, 'prepare');
+    try {
+      const fullRows = (await listHandler?.({}, 's1', { limit: 10 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(fullRows.map((row) => row.id)).toEqual(['a-new', 'u-new']);
+      expect(fullRows.find((row) => row.id === 'a-new')?.agentMeta).toMatchObject({
+        turnCostUsd: 0.25,
+        userTurnCostUsd: 0.25,
+      });
+      expect(fastSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fastSpy.mockRestore();
+    }
+
+    let midTurnSessionReads = 0;
+    const origPrepare = sqlite.prepare.bind(sqlite);
+    const midTurnSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      if (query.includes('from "sessions"')) midTurnSessionReads += 1;
+      return origPrepare(query);
+    }) as typeof sqlite.prepare);
+    try {
+      const midTurnRows = (await listHandler?.({}, 's1', { limit: 1 })) as Array<{
+        id: string;
+        agentMeta: Record<string, unknown> | null;
+      }>;
+      expect(midTurnRows.map((row) => row.id)).toEqual(['a-new']);
+      expect(midTurnRows[0]?.agentMeta).toMatchObject({
+        turnCostUsd: 0.25,
+        userTurnCostUsd: 0.25,
+      });
+      expect(midTurnSessionReads).toBe(1);
+    } finally {
+      midTurnSpy.mockRestore();
+      sqlite.close();
+    }
   });
 
   it('does not scan older user rounds when projecting legacy turn cost', async () => {

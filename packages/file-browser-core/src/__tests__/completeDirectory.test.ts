@@ -236,3 +236,54 @@ it.each([
     readDir.mockRestore();
   }
 });
+
+it('aborts bounded listDir early via opendir without reading remaining entries', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
+  roots.push(root);
+  await Promise.all(
+    Array.from({ length: 40 }, (_, i) => fs.writeFile(path.join(root, `f${i}.txt`), 'x')),
+  );
+  const originalOpendir = fs.opendir.bind(fs);
+  let readCalls = 0;
+  let closed = false;
+  const spy = vi.spyOn(fs, 'opendir').mockImplementation(async (...args) => {
+    const handle = await originalOpendir(...args);
+    const originalRead = handle.read.bind(handle);
+    const originalClose = handle.close.bind(handle);
+    handle.read = (async () => {
+      readCalls += 1;
+      return originalRead();
+    }) as typeof handle.read;
+    handle.close = (async () => {
+      closed = true;
+      return originalClose();
+    }) as typeof handle.close;
+    return handle;
+  });
+  try {
+    await expect(listDir(root, '', null, { maxEntries: 5 })).rejects.toThrow('DIRECTORY_TOO_LARGE');
+    expect(readCalls).toBe(6);
+    expect(closed).toBe(true);
+    const exact = await listDir(root, '', null, { maxEntries: 40 });
+    expect(exact).toHaveLength(40);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('skips lstat on non-doc regular files in docMode', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
+  roots.push(root);
+  await fs.writeFile(path.join(root, 'README.md'), '# hi');
+  await Promise.all(
+    Array.from({ length: 30 }, (_, i) => fs.writeFile(path.join(root, `mod${i}.ts`), 'export {};')),
+  );
+  const lstatSpy = vi.spyOn(fs, 'lstat');
+  try {
+    const entries = await listDir(root, '', { ignores: () => false }, { docMode: true });
+    expect(entries.map((entry) => entry.name)).toEqual(['README.md']);
+    expect(lstatSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    lstatSpy.mockRestore();
+  }
+});

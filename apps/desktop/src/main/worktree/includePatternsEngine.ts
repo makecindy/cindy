@@ -1,9 +1,15 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { promises as fsPromises } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+
+const WALK_CONCURRENCY = 16;
+const COMPARE_CHUNK_BYTES = 64 * 1024;
+const SKIP_TOP = new Set(['.git', 'node_modules', ...MANAGED_WORKTREE_DIR_NAMES]);
 
 export type IncludeFileStatus =
   | 'skipped-not-exist'
@@ -65,11 +71,79 @@ function globToRegex(glob: string): RegExp {
   return new RegExp(`^${p}$`);
 }
 
+function globSegmentToRegex(segment: string): RegExp {
+  const escaped = segment
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replaceAll('*', '[^/]*')
+    .replaceAll('?', '[^/]');
+  return new RegExp(`^${escaped}$`);
+}
+
+function gitignoreSegmentToRegex(segment: string): RegExp {
+  const escaped = segment
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*+/g, '[^/]*')
+    .replaceAll('?', '[^/]');
+  return new RegExp(`^${escaped}$`);
+}
+
 type IncludeMatcher = (relpath: string) => boolean;
 
-function globMatcher(patterns: readonly string[]): IncludeMatcher {
+interface IncludeRuleMatcher {
+  matches(relpath: string): boolean;
+  canEnterDir(relDir: string): boolean;
+}
+
+function compileGlobDirPredicate(glob: string): (dirSegs: readonly string[]) => boolean {
+  const segments = glob.split('/');
+  const starStarIndex = segments.findIndex((segment) => segment.includes('**'));
+  if (starStarIndex === 0) return () => true;
+  if (starStarIndex > 0) {
+    let afterChain = starStarIndex;
+    while (afterChain < segments.length && segments[afterChain] === '**') {
+      afterChain += 1;
+    }
+    const collapsesPrecedingSlash =
+      segments[starStarIndex].startsWith('**') &&
+      afterChain < segments.length &&
+      segments[afterChain].startsWith('**');
+    const prefixEnd = collapsesPrecedingSlash ? starStarIndex - 1 : starStarIndex;
+    if (prefixEnd <= 0) return () => true;
+    const prefixRegexes = segments.slice(0, prefixEnd).map(globSegmentToRegex);
+    return (dirSegs) => {
+      const checkLen = Math.min(dirSegs.length, prefixRegexes.length);
+      for (let i = 0; i < checkLen; i += 1) {
+        if (!prefixRegexes[i].test(dirSegs[i])) return false;
+      }
+      return true;
+    };
+  }
+  const segRegexes = segments.map(globSegmentToRegex);
+  return (dirSegs) => {
+    if (dirSegs.length >= segRegexes.length) return false;
+    for (let i = 0; i < dirSegs.length; i += 1) {
+      if (!segRegexes[i].test(dirSegs[i])) return false;
+    }
+    return true;
+  };
+}
+
+function createGlobRuleMatcher(patterns: readonly string[]): IncludeRuleMatcher {
   const regexes = patterns.map(globToRegex);
-  return (rel) => regexes.some((re) => re.test(rel));
+  const dirPredicates = patterns.map(compileGlobDirPredicate);
+  return {
+    matches(rel) {
+      return regexes.some((re) => re.test(rel));
+    },
+    canEnterDir(relDir) {
+      const dirSegs = relDir.split('/');
+      return dirPredicates.some((predicate) => predicate(dirSegs));
+    },
+  };
+}
+
+function globMatcher(patterns: readonly string[]): IncludeMatcher {
+  return createGlobRuleMatcher(patterns).matches;
 }
 
 function gitignoreGlobToRegex(glob: string): RegExp {
@@ -90,8 +164,42 @@ function gitignoreGlobToRegex(glob: string): RegExp {
   return new RegExp(`^${out}$`);
 }
 
-function gitignoreMatcher(patterns: readonly string[]): IncludeMatcher {
+function compileAnchoredGitignoreDirPredicate(
+  pattern: string,
+  ruleRegex: RegExp,
+): (relDir: string, dirSegs: readonly string[]) => boolean {
+  const segments = pattern.split('/');
+  const starStarIndex = segments.indexOf('**');
+  if (starStarIndex === 0) return () => true;
+  const prefixRegexes = (
+    starStarIndex > 0 ? segments.slice(0, starStarIndex) : segments
+  ).map(gitignoreSegmentToRegex);
+  return (relDir, dirSegs) => {
+    if (ruleRegex.test(relDir)) return true;
+    let prefix = '';
+    for (let i = 0; i < dirSegs.length - 1; i += 1) {
+      prefix = i === 0 ? dirSegs[i] : `${prefix}/${dirSegs[i]}`;
+      if (ruleRegex.test(prefix)) return true;
+    }
+    if (starStarIndex > 0) {
+      const checkLen = Math.min(dirSegs.length, prefixRegexes.length);
+      for (let i = 0; i < checkLen; i += 1) {
+        if (!prefixRegexes[i].test(dirSegs[i])) return false;
+      }
+      return true;
+    }
+    if (dirSegs.length >= prefixRegexes.length) return false;
+    for (let i = 0; i < dirSegs.length; i += 1) {
+      if (!prefixRegexes[i].test(dirSegs[i])) return false;
+    }
+    return true;
+  };
+}
+
+function createGitignoreRuleMatcher(patterns: readonly string[]): IncludeRuleMatcher {
   const rules: { re: RegExp; negate: boolean; dirOnly: boolean }[] = [];
+  const dirPredicates: Array<(relDir: string, dirSegs: readonly string[]) => boolean> = [];
+  let enterAllDirs = false;
   for (const raw of patterns) {
     const negate = raw.startsWith('!');
     let p = negate ? raw.slice(1) : raw;
@@ -102,47 +210,78 @@ function gitignoreMatcher(patterns: readonly string[]): IncludeMatcher {
     const anchored = contentsOnly || p.includes('/');
     if (p.startsWith('/')) p = p.slice(1);
     if (!p) {
-      if (contentsOnly) rules.push({ re: /^.+$/, negate, dirOnly: false });
+      if (contentsOnly) {
+        rules.push({ re: /^.+$/, negate, dirOnly: false });
+        if (!negate) enterAllDirs = true;
+      }
       continue;
     }
-    rules.push({ re: gitignoreGlobToRegex(anchored ? p : `**/${p}`), negate, dirOnly });
-  }
-  return (rel) => {
-    const segments = rel.split('/');
-    const dirs = segments.slice(1).map((_, i) => segments.slice(0, i + 1).join('/'));
-    let included = false;
-    for (const rule of rules) {
-      const hit = (!rule.dirOnly && rule.re.test(rel)) || dirs.some((dir) => rule.re.test(dir));
-      if (hit) included = !rule.negate;
+    const re = gitignoreGlobToRegex(anchored ? p : `**/${p}`);
+    rules.push({ re, negate, dirOnly });
+    if (!negate) {
+      if (!anchored) {
+        enterAllDirs = true;
+      } else {
+        dirPredicates.push(compileAnchoredGitignoreDirPredicate(p, re));
+      }
     }
-    return included;
+  }
+  return {
+    matches(rel) {
+      const segments = rel.split('/');
+      const dirs = segments.slice(1).map((_, i) => segments.slice(0, i + 1).join('/'));
+      let included = false;
+      for (const rule of rules) {
+        const hit = (!rule.dirOnly && rule.re.test(rel)) || dirs.some((dir) => rule.re.test(dir));
+        if (hit) included = !rule.negate;
+      }
+      return included;
+    },
+    canEnterDir(relDir) {
+      if (enterAllDirs) return true;
+      if (dirPredicates.length === 0) return false;
+      const dirSegs = relDir.split('/');
+      return dirPredicates.some((predicate) => predicate(relDir, dirSegs));
+    },
   };
 }
 
+function gitignoreMatcher(patterns: readonly string[]): IncludeMatcher {
+  return createGitignoreRuleMatcher(patterns).matches;
+}
+
 const INCLUDE_FILES = [
-  { name: '.xdtworktreeinclude', toMatcher: globMatcher },
-  { name: '.worktreeinclude', toMatcher: gitignoreMatcher },
+  { name: '.xdtworktreeinclude', toRuleMatcher: createGlobRuleMatcher },
+  { name: '.worktreeinclude', toRuleMatcher: createGitignoreRuleMatcher },
 ] as const;
 
-function readIncludeMatcher(baseRepo: string): IncludeMatcher | null {
-  const matchers: IncludeMatcher[] = [];
-  for (const { name, toMatcher } of INCLUDE_FILES) {
-    let content: string;
-    try {
-      content = fs.readFileSync(path.join(baseRepo, name), 'utf8');
-    } catch {
-      continue;
-    }
-    const patterns = includeRuleLines(content);
-    if (patterns.length > 0) matchers.push(toMatcher(patterns));
-  }
+async function readIncludeRuleMatcher(baseRepo: string): Promise<IncludeRuleMatcher | null> {
+  const contents = await Promise.all(
+    INCLUDE_FILES.map(async ({ name, toRuleMatcher }) => {
+      try {
+        const content = await fsPromises.readFile(path.join(baseRepo, name), 'utf8');
+        const patterns = includeRuleLines(content);
+        return patterns.length > 0 ? toRuleMatcher(patterns) : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const matchers = contents.filter((matcher): matcher is IncludeRuleMatcher => matcher !== null);
   if (matchers.length === 0) return null;
-  return (rel) => matchers.some((matches) => matches(rel));
+  if (matchers.length === 1) return matchers[0];
+  return {
+    matches(rel) {
+      return matchers.some((matcher) => matcher.matches(rel));
+    },
+    canEnterDir(relDir) {
+      return matchers.some((matcher) => matcher.canEnterDir(relDir));
+    },
+  };
 }
 
 function listAllFiles(baseRepo: string): string[] {
   const out: string[] = [];
-  const SKIP_TOP = new Set(['.git', 'node_modules', ...MANAGED_WORKTREE_DIR_NAMES]);
   function walk(absDir: string, relDir: string): void {
     let entries: fs.Dirent[];
     try {
@@ -162,6 +301,78 @@ function listAllFiles(baseRepo: string): string[] {
     }
   }
   walk(baseRepo, '');
+  return out;
+}
+
+async function listMatchingFilesAsync(
+  rootDir: string,
+  matcher: IncludeRuleMatcher,
+): Promise<string[]> {
+  const out: string[] = [];
+  const queue: Array<{ absDir: string; relDir: string }> = [{ absDir: rootDir, relDir: '' }];
+  let cursor = 0;
+
+  async function worker(onEnqueued: () => void): Promise<void> {
+    while (cursor < queue.length) {
+      const { absDir, relDir } = queue[cursor++];
+      let entries: fs.Dirent[];
+      try {
+        entries = await fsPromises.readdir(absDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      let pushed = false;
+      for (const ent of entries) {
+        if (relDir === '' && SKIP_TOP.has(ent.name)) continue;
+        const childRel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          if (matcher.canEnterDir(childRel)) {
+            queue.push({ absDir: path.join(absDir, ent.name), relDir: childRel });
+            pushed = true;
+          }
+        } else if (ent.isFile() || ent.isSymbolicLink()) {
+          if (matcher.matches(childRel)) {
+            out.push(childRel);
+          }
+        }
+      }
+      if (pushed) onEnqueued();
+    }
+  }
+
+  let running = 0;
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const pump = () => {
+      if (settled) return;
+      while (running < WALK_CONCURRENCY && cursor < queue.length) {
+        running += 1;
+        void worker(pump).then(
+          () => {
+            running -= 1;
+            if (cursor < queue.length) {
+              pump();
+            } else if (running === 0 && !settled) {
+              settled = true;
+              resolve();
+            }
+          },
+          (err) => {
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          },
+        );
+      }
+      if (running === 0 && cursor >= queue.length && !settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    pump();
+  });
+
   return out;
 }
 
@@ -212,14 +423,15 @@ export async function copyWorktreeIncludeFiles(
   options: CopyWorktreeIncludeOptions = {},
 ): Promise<IncludeFileResult[]> {
   if (patterns.length === 0) return [];
-  return copyMatchedFiles(baseRepo, destRoot, globMatcher(patterns), options);
+  return copyMatchedFiles(baseRepo, destRoot, createGlobRuleMatcher(patterns), options);
 }
 
-function landsInside(destRoot: string, destAbs: string): boolean {
+async function landsInsideAsync(realRoot: string | null, destAbs: string): Promise<boolean> {
+  if (!realRoot) return false;
   let probe = destAbs;
   for (;;) {
     try {
-      fs.lstatSync(probe);
+      await fsPromises.lstat(probe);
       break;
     } catch {
       const parent = path.dirname(probe);
@@ -228,8 +440,7 @@ function landsInside(destRoot: string, destAbs: string): boolean {
     }
   }
   try {
-    const realRoot = fs.realpathSync(destRoot);
-    const real = fs.realpathSync(probe);
+    const real = await fsPromises.realpath(probe);
     return real === realRoot || real.startsWith(realRoot + path.sep);
   } catch {
     return false;
@@ -239,17 +450,19 @@ function landsInside(destRoot: string, destAbs: string): boolean {
 async function copyMatchedFiles(
   baseRepo: string,
   destRoot: string,
-  matches: IncludeMatcher,
+  matcher: IncludeRuleMatcher,
   options: CopyWorktreeIncludeOptions,
 ): Promise<IncludeFileResult[]> {
-  const matched = listAllFiles(baseRepo).filter(matches);
+  const matched = await listMatchingFilesAsync(baseRepo, matcher);
   if (matched.length === 0) return [];
 
-  const [trackedInBase, trackedInDestHead] = await Promise.all([
+  const [trackedInBase, trackedInDestHead, realDestRoot] = await Promise.all([
     getTrackedFiles(baseRepo),
     getHeadTreeFiles(destRoot),
+    fsPromises.realpath(destRoot).catch(() => null),
   ]);
   const conflictsWithTracked = trackedPathConflict([...trackedInBase, ...trackedInDestHead]);
+  const destRootResolved = path.resolve(destRoot);
   const results: IncludeFileResult[] = [];
 
   for (const rel of matched) {
@@ -257,14 +470,14 @@ async function copyMatchedFiles(
     const destAbs = path.join(destRoot, rel);
 
     const normalizedDest = path.resolve(destAbs);
-    if (!normalizedDest.startsWith(path.resolve(destRoot) + path.sep)) {
+    if (!normalizedDest.startsWith(destRootResolved + path.sep)) {
       results.push({ relpath: rel, status: 'skipped-outside' });
       continue;
     }
 
     let stat: fs.Stats;
     try {
-      stat = fs.lstatSync(srcAbs);
+      stat = await fsPromises.lstat(srcAbs);
     } catch {
       results.push({ relpath: rel, status: 'skipped-not-exist' });
       continue;
@@ -275,7 +488,7 @@ async function copyMatchedFiles(
       continue;
     }
 
-    if (!landsInside(destRoot, destAbs)) {
+    if (!(await landsInsideAsync(realDestRoot, destAbs))) {
       results.push({ relpath: rel, status: 'skipped-outside' });
       continue;
     }
@@ -284,21 +497,21 @@ async function copyMatchedFiles(
     try {
       if (options.overwriteExisting === false) {
         try {
-          fs.lstatSync(destAbs);
+          await fsPromises.lstat(destAbs);
           results.push({ relpath: rel, status: 'skipped-existing' });
           continue;
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         }
       }
-      fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+      await fsPromises.mkdir(path.dirname(destAbs), { recursive: true });
       if (stat.isSymbolicLink()) {
-        const link = fs.readlinkSync(srcAbs);
-        try { fs.unlinkSync(destAbs); } catch { }
-        fs.symlinkSync(link, destAbs);
+        const link = await fsPromises.readlink(srcAbs);
+        await fsPromises.unlink(destAbs).catch(() => undefined);
+        await fsPromises.symlink(link, destAbs);
         results.push({ relpath: rel, status: 'copied-symlink' });
       } else if (stat.isFile()) {
-        fs.copyFileSync(srcAbs, destAbs);
+        await fsPromises.copyFile(srcAbs, destAbs);
         results.push({ relpath: rel, status: 'copied' });
       } else {
         results.push({ relpath: rel, status: 'skipped-not-exist' });
@@ -315,24 +528,62 @@ async function copyMatchedFiles(
   return results;
 }
 
+async function readChunkFull(handle: FileHandle, buffer: Buffer, position: number): Promise<number> {
+  let filled = 0;
+  while (filled < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, position + filled);
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  return filled;
+}
+
+async function filesEqualAsync(srcAbs: string, destAbs: string): Promise<boolean> {
+  const srcHandle = await fsPromises.open(srcAbs, 'r');
+  let destHandle: FileHandle | undefined;
+  try {
+    destHandle = await fsPromises.open(destAbs, 'r');
+    const srcBuf = Buffer.allocUnsafe(COMPARE_CHUNK_BYTES);
+    const destBuf = Buffer.allocUnsafe(COMPARE_CHUNK_BYTES);
+    let position = 0;
+    for (;;) {
+      const [srcLen, destLen] = await Promise.all([
+        readChunkFull(srcHandle, srcBuf, position),
+        readChunkFull(destHandle, destBuf, position),
+      ]);
+      if (srcLen !== destLen) return false;
+      if (srcLen === 0) return true;
+      if (Buffer.compare(srcBuf.subarray(0, srcLen), destBuf.subarray(0, destLen)) !== 0) {
+        return false;
+      }
+      position += srcLen;
+    }
+  } finally {
+    await Promise.all([
+      srcHandle.close().catch(() => undefined),
+      destHandle?.close().catch(() => undefined),
+    ]);
+  }
+}
+
 export async function listChangedWorktreeIncludeFiles(
   baseRepo: string,
   destRoot: string,
 ): Promise<ChangedIncludeFile[]> {
-  const matches = readIncludeMatcher(baseRepo);
-  if (!matches) return [];
+  const matcher = await readIncludeRuleMatcher(baseRepo);
+  if (!matcher) return [];
 
-  const [trackedInBase, trackedInDest] = await Promise.all([
+  const [trackedInBase, trackedInDest, srcFiles, destFiles] = await Promise.all([
     getTrackedFiles(baseRepo),
     getTrackedFiles(destRoot),
+    listMatchingFilesAsync(baseRepo, matcher),
+    listMatchingFilesAsync(destRoot, matcher),
   ]);
   const conflictsWithTracked = trackedPathConflict([...trackedInBase, ...trackedInDest]);
   const changed: ChangedIncludeFile[] = [];
   const destRootResolved = path.resolve(destRoot);
-  const srcFiles = listAllFiles(baseRepo);
 
   for (const rel of srcFiles) {
-    if (!matches(rel)) continue;
     if (conflictsWithTracked(rel)) continue;
 
     const srcAbs = path.join(baseRepo, rel);
@@ -346,12 +597,12 @@ export async function listChangedWorktreeIncludeFiles(
     let srcStat: fs.Stats;
     let destStat: fs.Stats;
     try {
-      srcStat = fs.lstatSync(srcAbs);
+      srcStat = await fsPromises.lstat(srcAbs);
     } catch {
       continue;
     }
     try {
-      destStat = fs.lstatSync(destAbs);
+      destStat = await fsPromises.lstat(destAbs);
     } catch {
       changed.push({ relpath: rel, reason: 'missing' });
       continue;
@@ -362,7 +613,11 @@ export async function listChangedWorktreeIncludeFiles(
         changed.push({ relpath: rel, reason: 'type-mismatch' });
         continue;
       }
-      if (fs.readlinkSync(srcAbs) !== fs.readlinkSync(destAbs)) {
+      const [srcLink, destLink] = await Promise.all([
+        fsPromises.readlink(srcAbs),
+        fsPromises.readlink(destAbs),
+      ]);
+      if (srcLink !== destLink) {
         changed.push({ relpath: rel, reason: 'symlink-differs' });
       }
       continue;
@@ -377,22 +632,19 @@ export async function listChangedWorktreeIncludeFiles(
       changed.push({ relpath: rel, reason: 'content-differs' });
       continue;
     }
-    const srcContent = fs.readFileSync(srcAbs);
-    const destContent = fs.readFileSync(destAbs);
-    if (!srcContent.equals(destContent)) {
+    if (!(await filesEqualAsync(srcAbs, destAbs))) {
       changed.push({ relpath: rel, reason: 'content-differs' });
     }
   }
 
   const srcSet = new Set(srcFiles);
-  for (const rel of listAllFiles(destRoot)) {
+  for (const rel of destFiles) {
     if (srcSet.has(rel)) continue;
-    if (!matches(rel)) continue;
     if (trackedInDest.has(rel)) continue;
 
     let destStat: fs.Stats;
     try {
-      destStat = fs.lstatSync(path.join(destRoot, rel));
+      destStat = await fsPromises.lstat(path.join(destRoot, rel));
     } catch {
       continue;
     }
@@ -408,9 +660,9 @@ export async function applyWorktreeIncludeFile(
   destRoot: string,
   options: CopyWorktreeIncludeOptions = {},
 ): Promise<IncludeFileResult[]> {
-  const matches = readIncludeMatcher(baseRepo);
-  if (!matches) return [];
-  return copyMatchedFiles(baseRepo, destRoot, matches, options);
+  const matcher = await readIncludeRuleMatcher(baseRepo);
+  if (!matcher) return [];
+  return copyMatchedFiles(baseRepo, destRoot, matcher, options);
 }
 
 export const _internal = { globToRegex, listAllFiles, gitignoreMatcher };

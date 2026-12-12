@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -462,5 +462,233 @@ describe('copyWorktreeIncludeFiles restore mode', () => {
       }),
     ).resolves.toEqual([{ relpath: '.env', status: 'skipped-existing' }]);
     expect(fs.readFileSync(path.join(worktreePath, '.env'), 'utf8')).toBe('SNAPSHOT=1\n');
+  });
+});
+
+describe('includePatternsEngine directory pruning and streaming comparison', () => {
+  it('prunes unrelated subdirectories for anchored glob and gitignore rules', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-prune-'));
+    const repo = path.join(tmpRoot, 'repo');
+    const wt = path.join(tmpRoot, 'wt');
+    try {
+      fs.mkdirSync(path.join(repo, 'config', 'nested'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'packages', 'app', 'node_modules', 'dep'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'apps', 'web', 'secrets'), { recursive: true });
+      fs.mkdirSync(wt, { recursive: true });
+      fs.writeFileSync(path.join(repo, '.env'), 'ROOT=1\n');
+      fs.writeFileSync(path.join(repo, 'config', 'local.json'), '{"ok":true}\n');
+      fs.writeFileSync(path.join(repo, 'config', 'nested', 'deep.json'), '{"skip":true}\n');
+      fs.writeFileSync(path.join(repo, 'packages', 'app', 'node_modules', 'dep', 'a.js'), 'x');
+      fs.writeFileSync(path.join(repo, 'apps', 'web', 'secrets', 'token.txt'), 'tok');
+      fs.writeFileSync(path.join(repo, '.xdtworktreeinclude'), '.env\nconfig/*.json\n');
+      fs.writeFileSync(path.join(repo, '.worktreeinclude'), 'apps/*/secrets/**\n');
+
+      const visitedDirs: string[] = [];
+      const originalReaddir = fs.promises.readdir.bind(fs.promises);
+      const spy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((target, opts) => {
+        visitedDirs.push(path.relative(repo, String(target)).split(path.sep).join('/'));
+        return originalReaddir(target, opts as never);
+      }) as typeof fs.promises.readdir);
+      try {
+        const copied = (await applyWorktreeIncludeFile(repo, wt))
+          .filter((r) => r.status === 'copied')
+          .map((r) => r.relpath)
+          .sort();
+        expect(copied).toEqual(['.env', 'apps/web/secrets/token.txt', 'config/local.json']);
+        expect(visitedDirs).not.toContain('packages');
+        expect(visitedDirs).not.toContain('config/nested');
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('compares multi-chunk files accurately past 64 KiB boundaries without readFileSync', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-chunk-'));
+    const repo = path.join(tmpRoot, 'repo');
+    const wt = path.join(tmpRoot, 'wt');
+    try {
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(wt, { recursive: true });
+      fs.writeFileSync(path.join(repo, '.xdtworktreeinclude'), 'large.bin\nempty.bin\nexact64k.bin\n');
+      const payload = Buffer.alloc(160 * 1024, 0x61);
+      const exact64k = Buffer.alloc(64 * 1024, 0x7a);
+      fs.writeFileSync(path.join(repo, 'large.bin'), payload);
+      fs.writeFileSync(path.join(repo, 'empty.bin'), Buffer.alloc(0));
+      fs.writeFileSync(path.join(repo, 'exact64k.bin'), exact64k);
+      await applyWorktreeIncludeFile(repo, wt);
+
+      let maxReadLength = 0;
+      let readCalls = 0;
+      const origOpen = fs.promises.open.bind(fs.promises);
+      const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (target, flags, mode) => {
+        const handle = await origOpen(target, flags, mode);
+        const origRead = handle.read.bind(handle);
+        handle.read = ((...args: unknown[]) => {
+          if (typeof args[2] === 'number') {
+            maxReadLength = Math.max(maxReadLength, args[2]);
+          }
+          readCalls += 1;
+          return (origRead as (...inner: unknown[]) => unknown)(...args);
+        }) as typeof handle.read;
+        return handle;
+      });
+      try {
+        await expect(listChangedWorktreeIncludeFiles(repo, wt)).resolves.toEqual([]);
+        expect(readFileSyncSpy).not.toHaveBeenCalled();
+        expect(maxReadLength).toBeGreaterThan(0);
+        expect(maxReadLength).toBeLessThanOrEqual(65_536);
+        expect(readCalls).toBeGreaterThanOrEqual(6);
+      } finally {
+        openSpy.mockRestore();
+        readFileSyncSpy.mockRestore();
+      }
+
+      const modified = Buffer.from(payload);
+      modified[modified.length - 1] = 0x62;
+      fs.writeFileSync(path.join(wt, 'large.bin'), modified);
+      const modifiedExact = Buffer.from(exact64k);
+      modifiedExact[modifiedExact.length - 1] = 0x79;
+      fs.writeFileSync(path.join(wt, 'exact64k.bin'), modifiedExact);
+      const dirty = await listChangedWorktreeIncludeFiles(repo, wt);
+      expect(dirty.sort((a, b) => a.relpath.localeCompare(b.relpath))).toEqual([
+        { relpath: 'exact64k.bin', reason: 'content-differs' },
+        { relpath: 'large.bin', reason: 'content-differs' },
+      ]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('handles short reads and closes the first handle when opening the second file fails', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-shortread-'));
+    const repo = path.join(tmpRoot, 'repo');
+    const wt = path.join(tmpRoot, 'wt');
+    try {
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(wt, { recursive: true });
+      fs.writeFileSync(path.join(repo, '.xdtworktreeinclude'), 'short.bin\n');
+      const data = Buffer.alloc(8 * 1024, 0x33);
+      fs.writeFileSync(path.join(repo, 'short.bin'), data);
+      fs.writeFileSync(path.join(wt, 'short.bin'), data);
+
+      const origOpen = fs.promises.open.bind(fs.promises);
+      let shortReadCalls = 0;
+      const shortOpenSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (target, flags, mode) => {
+        const handle = await origOpen(target, flags, mode);
+        const origRead = handle.read.bind(handle);
+        handle.read = ((buffer: Buffer, offset: number, length: number, position: number | null) => {
+          shortReadCalls += 1;
+          return origRead(buffer, offset, Math.min(length, 1_024), position);
+        }) as typeof handle.read;
+        return handle;
+      });
+      try {
+        await expect(listChangedWorktreeIncludeFiles(repo, wt)).resolves.toEqual([]);
+        expect(shortReadCalls).toBeGreaterThanOrEqual(16);
+
+        const changed = Buffer.from(data);
+        changed[7_000] = 0x44;
+        fs.writeFileSync(path.join(wt, 'short.bin'), changed);
+        await expect(listChangedWorktreeIncludeFiles(repo, wt)).resolves.toEqual([
+          { relpath: 'short.bin', reason: 'content-differs' },
+        ]);
+      } finally {
+        shortOpenSpy.mockRestore();
+      }
+
+      let openCount = 0;
+      let firstCloseCalls = 0;
+      const failSecondOpenSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (target, flags, mode) => {
+        openCount += 1;
+        if (openCount === 2) {
+          throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        }
+        const handle = await origOpen(target, flags, mode);
+        const origClose = handle.close.bind(handle);
+        handle.close = (() => {
+          firstCloseCalls += 1;
+          return origClose();
+        }) as typeof handle.close;
+        return handle;
+      });
+      try {
+        await expect(listChangedWorktreeIncludeFiles(repo, wt)).rejects.toThrow('permission denied');
+        expect(firstCloseCalls).toBe(1);
+      } finally {
+        failSecondOpenSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('does not over-prune non-whole-segment ** globs or complex gitignore rules', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-starstar-'));
+    const repo = path.join(tmpRoot, 'repo');
+    const wt = path.join(tmpRoot, 'wt');
+    try {
+      fs.mkdirSync(path.join(repo, 'ab'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'a', 'sub', 'xb'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'ax'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'root', 'ab'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'other'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'secrets', 'public'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'secrets', 'private'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'deep', 'nested'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'config', '{dev,prod}'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'envs', '[a]'), { recursive: true });
+      fs.mkdirSync(wt, { recursive: true });
+
+      fs.writeFileSync(path.join(repo, 'ab', 'c.txt'), 'ab\n');
+      fs.writeFileSync(path.join(repo, 'a', 'sub', 'xb', 'c.txt'), 'sub\n');
+      fs.writeFileSync(path.join(repo, 'ax', 'd.txt'), 'ax\n');
+      fs.writeFileSync(path.join(repo, 'root', 'ab', 'e.txt'), 'root-ab\n');
+      fs.writeFileSync(path.join(repo, 'other', 'skip.txt'), 'skip\n');
+      fs.writeFileSync(path.join(repo, 'secrets', 'private', 'k.txt'), 'priv\n');
+      fs.writeFileSync(path.join(repo, 'secrets', 'public', 'drop.txt'), 'drop\n');
+      fs.writeFileSync(path.join(repo, 'secrets', 'public', 'keep.txt'), 'keep\n');
+      fs.writeFileSync(path.join(repo, 'deep', 'nested', 'app.secret'), 'sec\n');
+      fs.writeFileSync(path.join(repo, 'config', '{dev,prod}', 'app.env'), 'brace\n');
+      fs.writeFileSync(path.join(repo, 'envs', '[a]', 'local.env'), 'bracket\n');
+
+      const copiedGlob = (
+        await copyWorktreeIncludeFiles(repo, wt, ['a/**b/c.txt', 'a/***/d.txt', 'root/a/**/**b/e.txt'])
+      )
+        .filter((r) => r.status === 'copied')
+        .map((r) => r.relpath)
+        .sort();
+      expect(copiedGlob).toEqual(['a/sub/xb/c.txt', 'ab/c.txt', 'ax/d.txt', 'root/ab/e.txt']);
+
+      const wt2 = path.join(tmpRoot, 'wt2');
+      fs.mkdirSync(wt2, { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, '.worktreeinclude'),
+        [
+          'secrets/**',
+          '!secrets/public/**',
+          'secrets/public/keep.txt',
+          '*.secret',
+          'config/{dev,prod}/app.env',
+          'envs/[a]/local.env',
+        ].join('\n') + '\n',
+      );
+      const copiedGitignore = (await applyWorktreeIncludeFile(repo, wt2))
+        .filter((r) => r.status === 'copied')
+        .map((r) => r.relpath)
+        .sort();
+      expect(copiedGitignore).toEqual([
+        'config/{dev,prod}/app.env',
+        'deep/nested/app.secret',
+        'envs/[a]/local.env',
+        'secrets/private/k.txt',
+        'secrets/public/keep.txt',
+      ]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
