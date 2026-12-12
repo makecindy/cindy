@@ -3151,8 +3151,11 @@ describe('voice input global shortcut registration', () => {
           reason: 'virtual_keyboard_unavailable',
           commandIssued: false,
         });
+        mocks.waylandCopiedHint.mockClear();
         const fallbackResult = await pasteHandler?.({}, { text: '降级到剪贴板' });
         expect(fallbackResult).toEqual({ ok: true });
+        // 自动输入没成功、退回复制时浮窗会收起，要靠系统通知告诉用户按 Ctrl+V。
+        expect(mocks.waylandCopiedHint).toHaveBeenCalledTimes(1);
 
         mocks.hyprlandPasteVerified.mockReset();
         mocks.waylandClipboardWriteAndVerify.mockReset();
@@ -3172,8 +3175,10 @@ describe('voice input global shortcut registration', () => {
           reason: 'hyprland_target_changed',
           commandIssued: false,
         });
+        mocks.waylandCopiedHint.mockClear();
         const changedResult = await pasteHandler?.({}, { text: '焦点已切走' });
         expect(changedResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
+        expect(mocks.waylandCopiedHint).not.toHaveBeenCalled();
         expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
           { kind: 'native', content: { text: 'OLD-CLIP-3' } },
           '焦点已切走',
