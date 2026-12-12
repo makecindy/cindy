@@ -4466,6 +4466,18 @@ describe('AgentInputCoordinator send transaction', () => {
   });
 
   it.each([
+    ['feishuGuestScope', { feishuGuestScope: 'mutating' as const }],
+    ['channelGuestInput', { channelGuestInput: true as const }],
+  ])('treats %s turns as non-account-scoped and non-owner-authored', async (_label, extra) => {
+    const h = createHarness(), sid = `guest-scoped-${_label}`;
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem(`guest-${_label}`, 'Guest reply', extra));
+    await flush();
+    expect(h.coordinator.isActiveInputAccountScoped(sid)).toBe(false);
+    expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
+  });
+
+  it.each([
     { source: {kind: 'delegated-continuation'} as const, authoredText: undefined },
     { source: {kind: 'agent-request', request: {userText: '只检查', sessionId: 'owner', clientId: 'original'}} as const, authoredText: undefined },
     { source: 'My next task', authoredText: 'My next task' },

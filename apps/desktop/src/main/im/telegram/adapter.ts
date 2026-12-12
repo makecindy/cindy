@@ -181,13 +181,33 @@ export function buildTelegramAdapter(
     replyMediaScopeFor: (laneUserId) => ({ im: telegramIm, laneUserId }),
     channelToolScopeFor: (event) => {
       const lane = decodeTelegramLaneUserId(event.senderId);
-      const requesterIsOwner = lane
-        ? event.speaker?.isOwner === true
-        : event.speaker
-          ? event.speaker.isOwner
-          : event.senderId === telegramIm.getOwnerUserId();
-      const chatId = lane ? lane.chatId : event.senderId;
+      const chatId = (lane ? lane.chatId : event.senderId)?.trim() || '';
+      if (!chatId) return undefined;
+      const owner = telegramIm.getOwnerUserId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        lane
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
       const chatKind = lane ? 'group' : 'direct';
+      const companion = isCompanion();
+      const initialStatus = telegramIm.getStatus?.();
+      const initialAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
+      const assertCurrent = () => {
+        event.assertCurrent?.();
+        if (isCompanion() !== companion) throw new Error('TELEGRAM_SCOPE_COMPANION_CHANGED');
+        if (typeof telegramIm.getStatus === 'function') {
+          const liveStatus = telegramIm.getStatus();
+          if (liveStatus.kind !== 'connected' || initialAppId === null || liveStatus.appId !== initialAppId) {
+            throw new Error('TELEGRAM_CONNECTION_CHANGED');
+          }
+        }
+        if (requesterIsOwner && telegramIm.getOwnerUserId?.() !== owner) {
+          throw new Error('TELEGRAM_OWNER_CHANGED');
+        }
+      };
       if (options.supportsChannelTools === false) {
         return {
           channel: 'telegram',
@@ -196,7 +216,8 @@ export function buildTelegramAdapter(
           chatId,
           chatKind,
           requesterIsOwner,
-          companion: isCompanion(),
+          companion,
+          assertCurrent,
         };
       }
       let triggerMessageId = '';
@@ -215,7 +236,8 @@ export function buildTelegramAdapter(
         chatKind,
         requesterIsOwner,
         triggerMessageId,
-        companion: isCompanion(),
+        companion,
+        assertCurrent,
       } satisfies TelegramToolScope;
     },
     prepareAgentTurnText: async (event) => {

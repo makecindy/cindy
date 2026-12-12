@@ -1322,9 +1322,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     const turnInput = prepareWechatTaskTurn(payload);
 
-    const botContextId = this.#epoch?.credentials.ilinkBotId ?? '';
-    const signal = this.#epoch?.signal;
+    const epoch = this.#epoch;
+    const botContextId = epoch?.credentials.ilinkBotId ?? '';
+    const signal = epoch?.signal;
     const companion = runtime.runner.companionBotIdFor?.(botContextId);
+    const peerChatId = task.peerId.trim();
     const requesterIsOwner = this.isOwner(task.peerId);
     const active: ActiveTask = { task, terminalCommitted: false };
     this.#activeTasks.set(task.peerId, active);
@@ -1357,14 +1359,28 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         ...(companion ? {
           requesterIsOwner,
           messageOrigin: { chat: { kind: 'direct' as const }, sender: { id: task.peerId, isOwner: requesterIsOwner } },
+        } : {}),
+        ...(peerChatId ? {
           channelToolScope: {
             channel: 'wechat' as const,
             botId: botContextId,
             laneUserId: task.peerId,
-            chatId: task.peerId,
+            chatId: peerChatId,
             chatKind: 'direct' as const,
             requesterIsOwner,
-            companion: true as const,
+            companion: Boolean(companion),
+            assertCurrent: () => {
+              epoch?.scope?.assertCurrent();
+              if (
+                !epoch ||
+                this.#epoch !== epoch ||
+                signal.aborted ||
+                Boolean(runtime.runner.companionBotIdFor?.(botContextId)) !== Boolean(companion) ||
+                (requesterIsOwner && !this.isOwner(task.peerId))
+              ) {
+                throw new Error('WECHAT_SCOPE_CHANGED');
+              }
+            },
           },
         } : {}),
         ...turnInput,
