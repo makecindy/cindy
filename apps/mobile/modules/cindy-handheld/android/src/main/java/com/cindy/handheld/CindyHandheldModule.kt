@@ -67,6 +67,7 @@ class CindyHandheldModule : Module() {
   private var sessionScope: String? = null
   private var sessionSendTarget: String? = null
   private var inputManager: InputManager? = null
+  private var handheldInputInstalled = false
   private var remoteScope: String? = null
   private var remoteKeyboards = emptySet<Int>()
   private var remotePointers = emptySet<Int>()
@@ -95,7 +96,12 @@ class CindyHandheldModule : Module() {
 
   private fun refreshDevices() {
     gamepadPresent = gamepadNames().isNotEmpty()
-    val scope = remoteScope ?: return
+    if (gamepadPresent) installFocusAssist()
+    val scope = remoteScope
+    if (scope == null) {
+      detachRemoteOnlyInput()
+      return
+    }
     val devices = InputDevice.getDeviceIds().map { InputDevice.getDevice(it) }.filterNotNull().filterNot { it.isVirtual }
     val keyboards = devices.filter { it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC }.map { it.id }.toSet()
     val pointers = devices.filter {
@@ -130,7 +136,7 @@ class CindyHandheldModule : Module() {
         remoteScope = null
         remoteKeyboards = emptySet()
         remotePointers = emptySet()
-        if (!enabled) detachInput()
+        detachRemoteOnlyInput()
       }
     }.runOnQueue(Queues.MAIN)
 
@@ -255,9 +261,14 @@ class CindyHandheldModule : Module() {
     wrappedWindows.clear()
   }
 
+  private fun detachRemoteOnlyInput() {
+    if (!handheldInputInstalled && !focusAssistActive()) detachInput()
+  }
+
   private fun install() {
     val activity = appContext.currentActivity ?: return
     val window = activity.window ?: return
+    if (enabled) handheldInputInstalled = true
     if (inputManager == null) {
       inputManager = activity.getSystemService(Context.INPUT_SERVICE) as InputManager
       inputManager?.registerInputDeviceListener(inputListener, main)

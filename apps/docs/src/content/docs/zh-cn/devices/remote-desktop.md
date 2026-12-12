@@ -8,9 +8,11 @@ sources:
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "docs/faq.md"
-verified: 2026-12-02
-verifiedRevision: 61d72d02296c6431f4d56a21b88f98e76ebb6292
+verified: 2026-12-12
+verifiedRevision: 984466e88de6f02ec06d36ae9de211146165d4ca
 ---
 
 1. 先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)，确认手机能打开这台电脑上的任务。
@@ -19,3 +21,11 @@ verifiedRevision: 61d72d02296c6431f4d56a21b88f98e76ebb6292
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
+
+## 在 Android 上使用外接键鼠
+
+连接电脑后，打开 **操作 → 键盘与鼠标**。你可以为这台电脑设置滚动方向、触控板和滚轮灵敏度，也可以给鼠标侧键或键盘快捷键分配操作。使用鼠标时工具栏会自动隐藏。把指针移到屏幕右侧或下方边缘，或用手指轻点屏幕，即可找回工具栏。
+
+- 控制 Mac 时，可开启 **用左 Ctrl 代替 ⌘**。在终端中，右 Ctrl+C 仍可用来中断命令。
+- 开启 **快捷键联动剪贴板** 后，复制快捷键会把电脑上选中的内容复制到 Android 设备，粘贴快捷键会把 Android 剪贴板的内容粘贴到电脑。此设置默认关闭。
+- 按 Ctrl + Alt + ← 或 → 切换显示器。如果被控端支持跨屏拖动，按住鼠标左键再切屏，就能把窗口或文件拖到另一块显示器。
