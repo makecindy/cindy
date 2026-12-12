@@ -84,7 +84,7 @@ import type {
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
-import { modelBrand, modelEffortSelection, primaryModelAgent } from './modelManagementPresentation';
+import { modelBrand, modelEffortSelection, primaryModelAgent, rememberedModelEffort } from './modelManagementPresentation';
 import { ModelPriceOverrideDialog } from './ModelPriceOverrideDialog';
 import { subscriptionPlanModelDetails } from './subscriptionPlanModelDetails';
 import type { UnionModelRow } from './UnifiedModelList';
@@ -667,14 +667,9 @@ export function ModelAdvancedDrawer({
     Number.isFinite(displayedLimit) &&
     displayedLimit > editRouteWindow;
 
-  const rememberedEffort = (agent: AgentKind, modelId: string) => {
-    const ids = groupRow?.aliasRows
-      ? memberTargets.filter((target) => target.agent === agent).map((target) => target.modelId)
-      : [modelId];
-    const values = [...new Set(ids.map((id) => getProviderModelEffort(agent, provider.id, id))
-      .filter((value) => value !== undefined))];
-    return values.length === 1 ? values[0] : undefined;
-  };
+  const rememberedEffort = (agent: AgentKind, modelId: string) =>
+    rememberedModelEffort(groupRow?.aliasRows, agent, modelId,
+      (engine, aliasId) => getProviderModelEffort(engine, provider.id, aliasId));
   const { efforts, currentEffort, mixedEfforts } = modelEffortSelection(provider.id, chatAgents.map(agent => {
     const model = row.byAgent[agent]!;
     return { agent, model, saved: rememberedEffort(agent, model.id) };

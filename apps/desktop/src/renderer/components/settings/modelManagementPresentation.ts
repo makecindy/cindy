@@ -1,6 +1,7 @@
-import { clampEffortToSupported, EFFORT_VALUES, type AgentKind, type CatalogModel } from '@cindy/model-providers';
+import { EFFORT_VALUES, inheritSelectionAliasPreferences, type AgentKind, type CatalogModel } from '@cindy/model-providers';
 
 import { modelBrand, type ModelBrand } from '@/lib/modelDisplayNames';
+import type { UnionModelRow } from './UnifiedModelList';
 export { modelBrand, type ModelBrand } from '@/lib/modelDisplayNames';
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
@@ -94,21 +95,32 @@ export function primaryModelAgent(providerId: string, agents: readonly AgentKind
   return agents.find(agent => agent === preferred) ?? agents[0] ?? null;
 }
 
+export function rememberedModelEffort(
+  aliasRows: UnionModelRow['aliasRows'],
+  agent: AgentKind,
+  modelId: string,
+  read: (agent: AgentKind, modelId: string) => string | undefined,
+) {
+  if (!aliasRows) return read(agent, modelId);
+  return inheritSelectionAliasPreferences(aliasRows.flatMap(({ byAgent }) => {
+    const alias = byAgent[agent];
+    return alias ? [{ modelId: alias.id, preferences: { effort: read(agent, alias.id) } }] : [];
+  }))?.preferences.effort;
+}
+
 export function modelEffortSelection(providerId: string, entries: readonly {
   agent: AgentKind;
   model: CatalogModel;
   saved: string | undefined;
 }[]) {
-  const adjustable = entries.filter(({ model }) => model.efforts.length).map(({ agent, model, saved }) => ({
+  const adjustable = entries.filter(({ model }) => model.efforts?.length).map(({ agent, model, saved }) => ({
     agent,
     model,
     value: model.efforts.find(level => level === saved) ?? model.defaultEffort,
   }));
   const efforts = EFFORT_VALUES.filter(level => adjustable.some(({ model }) => model.efforts.includes(level)));
-  const common = efforts.find(intent => adjustable.every(({ model, value }) =>
-    clampEffortToSupported(intent, model.efforts) === value,
-  ));
   const primary = primaryModelAgent(providerId, adjustable.map(entry => entry.agent));
-  const currentEffort = common ?? adjustable.find(entry => entry.agent === primary)?.value ?? null;
-  return { efforts, currentEffort, mixedEfforts: common ? [] : adjustable };
+  const currentEffort = adjustable.find(entry => entry.agent === primary)?.value ?? null;
+  const mixedEfforts = adjustable.some(({ value }) => value !== currentEffort) ? adjustable : [];
+  return { efforts, currentEffort, mixedEfforts };
 }

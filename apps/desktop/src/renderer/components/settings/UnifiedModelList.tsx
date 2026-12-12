@@ -60,6 +60,7 @@ import {
   modelEffortSelection,
   MANAGEMENT_KIND_ORDER,
   modelBrand,
+  rememberedModelEffort,
   sortModelsForManagement,
   type ManagementKind,
   type ManagementView,
@@ -149,17 +150,22 @@ function canonicalModelKey(provider: ProviderView, agent: AgentKind, id: string)
 
 function rowSettings(row: UnionModelRow, provider: ProviderView, getEffort: typeof getProviderModelEffort) {
   const userProvider = provider.source === 'user';
-  const entries = [];
   const windows = new Set<number | null>();
   for (const member of row.aliasRows ?? [row]) {
     for (const agent of member.avail) {
       const model = member.byAgent[agent];
       if (!model || !isAgentSelectableModel(model, { userProvider })) continue;
-      entries.push({ agent, model, saved: getEffort(agent, provider.id, model.id) });
       const limit = model.contextWindowOverride ?? model.contextWindow;
       windows.add(Number.isFinite(limit) && limit > 0 ? limit : null);
     }
   }
+  const entries = row.avail.flatMap(agent => {
+    const model = row.byAgent[agent];
+    if (!model || !isAgentSelectableModel(model, { userProvider })) return [];
+    const saved = rememberedModelEffort(row.aliasRows, agent, model.id,
+      (engine, modelId) => getEffort(engine, provider.id, modelId));
+    return [{ agent, model, saved }];
+  });
   return {
     windows: [...windows].map(limit => limit?.toLocaleString('en-US') ?? ''),
     ...modelEffortSelection(provider.id, entries),

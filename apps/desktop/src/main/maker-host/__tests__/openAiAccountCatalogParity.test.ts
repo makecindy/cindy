@@ -253,7 +253,7 @@ describe('OpenAI account catalog identity', () => {
           expect(entry(providerId, agent, agent === 'codex' ? slug : `chatgpt/${slug}`))
             .toMatchObject(oldSnapshot || slug === 'gpt-5.6-cyber'
               ? { efforts: [], defaultEffort: null }
-              : { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'medium' });
+              : { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high' });
         }
       }
     }
@@ -292,13 +292,13 @@ describe('OpenAI account catalog identity', () => {
       id: accountId, name: 'Restored account', auth: { method: 'oauth', native: 'codex' },
       runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{
         id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol',
-        reasoning: true, reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high',
+        reasoning: true, reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'low',
       }] } },
     }]);
-    expect(entry(accountId, 'codex', 'gpt-6.1-sol').defaultEffort).toBe('high');
+    expect(entry(accountId, 'codex', 'gpt-6.1-sol').defaultEffort).toBe('low');
     const pi = entry(accountId, 'pi', 'chatgpt/gpt-6.1-sol');
     expect(pi.efforts).not.toContain('ultra');
-    expect(pi.defaultEffort).toBe('medium');
+    expect(pi.defaultEffort).toBe('high');
     expect(pi.userModelConfig).toBeUndefined();
   });
 
@@ -472,7 +472,7 @@ it('public model defaults supersede stale static Pi effort ladders', () => {
   setCustomProviders([account()]);
   for (const providerId of ['openai', accountId]) {
     expect(entry(providerId, 'pi', 'chatgpt/gpt-5.4-mini')).toMatchObject({
-      name: 'GPT-5.4-Mini', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium',
+      name: 'GPT-5.4-Mini', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high',
     });
   }
 });

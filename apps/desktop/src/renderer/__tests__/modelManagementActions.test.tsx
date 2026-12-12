@@ -176,6 +176,39 @@ it('reflects saved effort, mixed engines and reset without reopening the list', 
   expect(effort()).toBe('effortLevels.high');
 });
 
+it('shows the primary engine effort when different saved levels map from the same choice', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = { ...models[0], efforts: ['low', 'medium', 'high'], defaultEffort: 'high' };
+  setProviderModelEffort('codex', provider.id, model.id, 'medium');
+  setProviderModelEffort('pi', provider.id, model.id, 'high');
+  const { container } = render(<UnifiedModelList provider={{
+    ...provider, agents: ['codex', 'pi'], models: {
+      codex: [model], pi: [{ ...model, efforts: ['high', 'max'], piApi: 'openai-responses' }],
+    },
+  }} />);
+  const effort = container.querySelector('[data-model-fact="effort"]');
+  expect(effort?.textContent).toBe('effortLevels.high');
+  expect(effort?.getAttribute('title')).toBe('Codex · effortLevels.medium\nPi · effortLevels.high');
+});
+
+it('inherits an effort saved on one alias without reporting a difference within Pi', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = {
+    ...models[0], id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', selectionAliasKey: 'deepseek-flash',
+    efforts: ['low', 'high'], defaultEffort: 'high', piApi: 'openai-completions',
+  };
+  const alias = { ...model, id: 'deepseek-v4-flash' };
+  const customProvider: ProviderView = {
+    ...provider, id: 'direct-ds', name: 'DeepSeek', source: 'user', agents: ['pi'], models: { pi: [model, alias] },
+  };
+  setProviderModelEffort('pi', customProvider.id, alias.id, 'low');
+  const { container } = render(<UnifiedModelList provider={customProvider} />);
+  const efforts = container.querySelectorAll('[data-model-fact="effort"]');
+  expect(efforts).toHaveLength(1);
+  expect(efforts[0].textContent).toBe('effortLevels.low');
+  expect(efforts[0].getAttribute('title')).toBeNull();
+});
+
 it('shows the effective window for the current connection and every chat engine in a merged row', () => {
   const model = { ...models[0], contextWindow: 272_000 };
   const view = (id: string, codex?: number, pi?: number): ProviderView => ({

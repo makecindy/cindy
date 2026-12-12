@@ -1304,9 +1304,9 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'high');
   });
 
-  it('shows one selected depth when another harness needs a supported-level mapping', () => {
+  it('shows actual engine differences even when one choice maps to both levels', () => {
     render(drawer(model, 'low', ['low']));
-    expect(screen.queryByText('settings.providers.models.advanced.effortMixed')).toBeNull();
+    expect(screen.getByText('settings.providers.models.advanced.effortMixed')).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'effortLevels.high' }).getAttribute('aria-checked'))
       .toBe('true');
     fireEvent.click(screen.getByRole('radio', { name: 'effortLevels.high' }));
