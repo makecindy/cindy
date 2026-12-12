@@ -257,6 +257,7 @@ import {
   assertCodexRolloutRewriteSupported,
   readCodexRolloutModelProvider,
   sanitizeCodexForkRolloutFileInPlace,
+  bindCodexForkRollout,
 } from './rollout-sanitize.js';
 import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem } from './teammate-runtime-instructions.js';
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
@@ -14463,6 +14464,10 @@ assertRouteCurrent();
   }
 
   async forkSdkSession(opts: ForkSdkSessionOptions): Promise<ForkSdkSessionResult> {
+    const writer = opts.localStripWriter;
+    if (writer && (!opts.stripEncryptedReasoning || opts.hostedGuestHome || opts.remoteHostId || opts.tailTurnsToDrop))
+      throw new Error('Local strip writer requires a local untrimmed fork');
+    writer?.assertCurrent();
     const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const log = this.deps.logger.child('codex/fork');
@@ -14629,6 +14634,7 @@ assertRouteCurrent();
               beforeDispatch: () => {
                 forkRouteSignal.throwIfAborted();
                 if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
+                writer?.assertCurrent();
                 forkDispatched = true;
               },
             });
@@ -14649,6 +14655,17 @@ assertRouteCurrent();
         }
       })();
       let newSdkSessionId = resp.thread.id;
+      let owned: Awaited<ReturnType<typeof bindCodexForkRollout>> | undefined;
+      if (writer) {
+        createdThreadIds.add(newSdkSessionId);
+        if (!forkCodexHome || !newSdkSessionId || newSdkSessionId === opts.sourceSdkSessionId)
+          throw new Error('Missing local fork identity');
+        const file = typeof resp.thread.path === 'string' ? resp.thread.path
+          : await this.findRolloutPath(newSdkSessionId, undefined, forkCodexHome);
+        owned = await bindCodexForkRollout(file, newSdkSessionId, forkCodexHome);
+        writer.registerRollout(owned);
+        writer.assertCurrent();
+      }
       if (forkCodexHome && typeof resp.thread.path === 'string') {
         await this.deps.recordCodexThreadLocation?.(newSdkSessionId, forkSqliteHome ?? forkCodexHome, resp.thread.path);
       }
@@ -14681,8 +14698,9 @@ assertRouteCurrent();
         stage = 'host-retire';
         await retireForkHost(true);
         stage = 'child-sanitize';
-        const childRolloutPath = await this.findRolloutPath(newSdkSessionId, undefined, forkCodexHome);
-        const sanitizeStats = await sanitizeCodexForkRolloutFileInPlace(childRolloutPath);
+        const childRolloutPath = owned?.file ?? await this.findRolloutPath(newSdkSessionId, undefined, forkCodexHome);
+        const sanitizeStats = await sanitizeCodexForkRolloutFileInPlace(childRolloutPath,
+          owned && writer ? { localWrite: { child: owned, assertCurrent: writer.assertCurrent } } : undefined);
         log.info('fork child rollout sanitized', {
           newSdkSessionId,
           unsafeLines: sanitizeStats.unsafeLines,

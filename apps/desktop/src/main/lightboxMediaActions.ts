@@ -160,14 +160,14 @@ export async function collectStreamWithLimit(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (!value) continue;
+    if (!value || value.byteLength === 0) continue;
     total += value.byteLength;
     if (total > maxBytes) {
       throw new Error('图片过大,无法下载');
     }
-    chunks.push(Buffer.from(value));
+    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
   }
-  return Buffer.concat(chunks);
+  return Buffer.concat(chunks, total);
 }
 
 export interface LightboxMediaDeps {
