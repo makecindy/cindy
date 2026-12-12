@@ -6,6 +6,17 @@ import { describe, expect, it } from 'vitest';
 import { resolveNewMakerDraftEffort } from '../newMakerDraftModelPrefs';
 
 describe('resolveNewMakerDraftEffort', () => {
+  it('uses the model recommendation for an untouched draft and keeps a saved model effort', () => {
+    const untouched = {
+      currentEffort: 'medium',
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+      preferModelDefault: true,
+    } as const;
+    expect(resolveNewMakerDraftEffort(untouched)).toBe('high');
+    expect(resolveNewMakerDraftEffort({ ...untouched, presetEffort: 'low' })).toBe('low');
+  });
+
   it('首页当前显示模型也采用其它对话写入的全局预设', () => {
     expect(
       resolveNewMakerDraftEffort({

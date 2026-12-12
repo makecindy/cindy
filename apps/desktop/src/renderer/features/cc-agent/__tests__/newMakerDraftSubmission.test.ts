@@ -326,6 +326,7 @@ async function submit(options: {
   rememberedPluginEngineDeviceId?: string;
   localAlternate?: boolean | AlternateDraftModel['recentScope'];
   presetEffort?: Effort;
+  untouchedDraft?: boolean;
   effort?: Effort;
   submittedEffort?: Effort;
   permissionModeOverride?: PermissionMode;
@@ -622,6 +623,8 @@ async function submit(options: {
     setAlternateModel: vi.fn(),
     setAlternateDraftModel,
     localAlternate,
+    draftModelChosenByUser: !!localAlternate,
+    savedDraft: { defaultTupleCustomized: !options.untouchedDraft },
     activeRestoredWorkdir: null,
     localModelIssueText: options.localModelIssueText ?? null,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {
@@ -1987,6 +1990,21 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const result = await submit({ providers: [provider(), provider('other', ['high'])], providerId: 'other', effort: 'high' });
     expect(result.errors).toEqual([]);
     expect(result.createSession.mock.calls[0][0].effort).toBe('high');
+    expect(result.sendMessage.mock.calls[0][3]).toBe('high');
+  });
+  it('uses the recommended effort for an untouched Claude API draft through the first send', async () => {
+    const id = 'custom:claude-api';
+    const model = 'claude-sonnet-5-5';
+    const source = provider(id, ['low', 'medium', 'high']);
+    source.agents = ['claude-code'];
+    source.models = {
+      'claude-code': [{ ...source.models.pi![0], id: model, defaultEffort: 'high' }],
+    };
+    const result = await submit({
+      agentKind: 'claude-code', providers: [source], providerId: id, model, untouchedDraft: true,
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createSession.mock.calls[0][0]).toMatchObject({ model, providerId: id, effort: 'high' });
     expect(result.sendMessage.mock.calls[0][3]).toBe('high');
   });
   it.each([
