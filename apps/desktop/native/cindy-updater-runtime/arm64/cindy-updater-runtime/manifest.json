@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "component": "Microsoft Visual C++ Runtime for the Windows updater",
+  "version": "14.44.35211.0",
+  "architecture": "arm64",
+  "source": {
+    "downloadUrl": "https://aka.ms/vs/17/release/vc_redist.arm64.exe",
+    "retrievedOn": "2026-12-12",
+    "installerVersion": "14.44.35211.0",
+    "installerSize": 11722336,
+    "installerSha256": "5139e1440c3a20b92153a4db561c069a0175aaf76c276c3e5b6f56099edcf4b0",
+    "visualStudioRedistPath": "VC/Redist/MSVC/14.44.35112/arm64/Microsoft.VC143.CRT"
+  },
+  "files": [
+    {
+      "name": "vcruntime140.dll",
+      "size": 199200,
+      "sha256": "d8a8513921544569837e400d37cc71302819967ae6defa932266a7ecb41dbaf9",
+      "fileVersion": "14.44.35211.0",
+      "signer": "Microsoft Windows"
+    },
+    {
+      "name": "vcruntime140_1.dll",
+      "size": 53320,
+      "sha256": "42b5f76f1f0ae03c93fc4c107adf83c5f14e86032474860032cfe672d0836546",
+      "fileVersion": "14.44.35211.0",
+      "signer": "Microsoft Windows"
+    }
+  ]
+}
