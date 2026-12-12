@@ -1,11 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Message } from '@/lib/ccAgent.types';
-import { listMessagesFor } from '@/lib/makerTransport';
+import { aroundMessagesFor, listMessagesFor } from '@/lib/makerTransport';
 import { searchSessionHistory } from '../sessionHistorySearch';
 
-vi.mock('@/lib/makerTransport', () => ({ listMessagesFor: vi.fn() }));
+vi.mock('@/lib/makerTransport', () => ({ listMessagesFor: vi.fn(), aroundMessagesFor: vi.fn() }));
 vi.mock('@/lib/makerChatStore', () => ({
-  mapServerMessages: (rows: Message[]) => [...rows].reverse(),
+  mapServerMessages: (rows: Message[]) =>
+    [...rows].reverse().map((row) => ({ ...row, botPrivateReply: row.agentMeta?.botPrivateReply })),
 }));
 
 function message(n: number, role: Message['role'], content: string): Message {
@@ -83,3 +84,18 @@ it.each([
     expect(collected.map((hit) => hit.messageClientId)).toEqual(ids);
   },
 );
+
+it('reads truncated bodies by ID and preserves Unicode matches while excluding private bot prose', async () => {
+  const full = message(3, 'assistant', 'café τελικός'.normalize('NFD'));
+  const clipped = { ...full, content: '…', agentMeta: { remoteContentTruncated: true } };
+  const hidden = { ...message(4, 'assistant', full.content), agentMeta: { botPrivateReply: true } };
+  vi.mocked(listMessagesFor).mockResolvedValueOnce([hidden, clipped]);
+  vi.mocked(aroundMessagesFor).mockResolvedValueOnce([full]);
+  const hits = [];
+  for await (const page of searchSessionHistory('s', 'café τελικόσ', new AbortController().signal, {
+    botConversation: true,
+  }))
+    hits.push(...page);
+  expect(hits.map((hit) => hit.messageClientId)).toEqual(['client-3']);
+  expect(aroundMessagesFor).toHaveBeenCalledWith('s', '3', { radius: 0 });
+});

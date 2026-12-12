@@ -7771,7 +7771,9 @@ function CCAgentSessionContent({
       className={cn('relative h-full w-full', isCompact && 'chat-rail-compact')}
     >
       {viewVisible && paneFocused && sessionId && navigationMode !== 'sidebar-embedded' && (
-        <SessionHistorySearch key={sessionId} sessionId={sessionId} />
+        <SessionHistorySearch key={sessionId} sessionId={sessionId}
+          historyRevision={isStreaming ? undefined : timelineMessages}
+          botConversation={Boolean(botChatIdentity)} />
       )}
       <SessionNavigationModeProvider
         mode={navigationMode}

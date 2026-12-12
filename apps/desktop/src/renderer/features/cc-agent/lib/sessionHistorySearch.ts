@@ -1,5 +1,5 @@
 import { findTextSearchHit, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
-import { listMessagesFor } from '@/lib/makerTransport';
+import { aroundMessagesFor, listMessagesFor } from '@/lib/makerTransport';
 import { mapServerMessages } from '@/lib/makerChatStore';
 
 export interface SessionHistoryHit {
@@ -19,7 +19,11 @@ export async function* searchSessionHistory(
   sessionId: string,
   query: string,
   signal: AbortSignal,
-  { fromMsInclusive, toMsExclusive }: SessionHistoryDateRange = {},
+  {
+    fromMsInclusive,
+    toMsExclusive,
+    botConversation,
+  }: SessionHistoryDateRange & { botConversation?: boolean } = {},
 ) {
   const keyword = query.trim();
   if (!keyword && fromMsInclusive === undefined && toMsExclusive === undefined) return;
@@ -34,6 +38,7 @@ export async function* searchSessionHistory(
   const limit = 100;
   let before: string | undefined;
   const cursors = new Set<string>();
+  let incomplete = false;
   while (!signal.aborted) {
     const rows = await listMessagesFor(
       sessionId,
@@ -41,20 +46,34 @@ export async function* searchSessionHistory(
         ? { limit, beforeTs: toMsExclusive }
         : { limit, before },
     );
-    if (signal.aborted || !rows.length) return;
+    if (signal.aborted) return;
+    if (!rows.length) break;
     const hits: SessionHistoryHit[] = [];
-    const messages = mapServerMessages(
-      rows.filter((row) => {
-        if (row.role !== 'user' && row.role !== 'assistant') return false;
-        const timestamp = Date.parse(row.createdAt);
-        return (
-          (fromMsInclusive === undefined || timestamp >= fromMsInclusive) &&
-          (toMsExclusive === undefined || timestamp < toMsExclusive)
-        );
-      }),
-    );
+    const candidates = rows.filter((row) => {
+      if (row.role !== 'user' && row.role !== 'assistant') return false;
+      const timestamp = Date.parse(row.createdAt);
+      return (
+        (fromMsInclusive === undefined || timestamp >= fromMsInclusive) &&
+        (toMsExclusive === undefined || timestamp < toMsExclusive)
+      );
+    });
+    for (const [index, row] of candidates.entries()) {
+      if (!row.agentMeta?.remoteContentTruncated) continue;
+      const detail = await aroundMessagesFor(sessionId, row.id, { radius: 0 });
+      if (signal.aborted) return;
+      const full = detail.find(
+        (item) => item.id === row.id && !item.agentMeta?.remoteContentTruncated,
+      );
+      if (full) candidates[index] = full;
+      else incomplete = true;
+    }
+    const messages = mapServerMessages(candidates);
     for (const message of messages.reverse()) {
       if (
+        (botConversation &&
+          message.role === 'assistant' &&
+          message.botPrivateReply &&
+          !message.systemCardType) ||
         !message.id ||
         !message.createdAt ||
         (message.role !== 'user' && message.role !== 'assistant')
@@ -77,11 +96,12 @@ export async function* searchSessionHistory(
       });
     }
     if (hits.length) yield hits;
-    if (rows.length < limit && !rows.some((row) => row.agentMeta?.remoteRowsTrimmed)) return;
+    if (rows.length < limit && !rows.some((row) => row.agentMeta?.remoteRowsTrimmed)) break;
     const oldest = rows[rows.length - 1];
-    if (fromMsInclusive !== undefined && Date.parse(oldest.createdAt) < fromMsInclusive) return;
+    if (fromMsInclusive !== undefined && Date.parse(oldest.createdAt) < fromMsInclusive) break;
     before = oldest.id;
     if (cursors.has(before)) return;
     cursors.add(before);
   }
+  if (incomplete && !signal.aborted) throw new Error('Incomplete remote message history');
 }

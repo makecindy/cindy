@@ -664,7 +664,9 @@ export function FindInPageBar() {
     const preview = getTextPreviewSearchHost();
     if (preview && (isLightboxCovered(preview) || preview.contains(document.fullscreenElement))) return false;
     if (!preview && isFindInPageClaimed()) return false;
-    const sessionSearch = !preview && document.querySelector<HTMLElement>('[data-session-history-search]');
+    const sessionSearch = !preview && Array.from(document.querySelectorAll<HTMLElement>('[data-session-history-search]')).find(
+      (host) => !host.closest('[data-split-pane-owner="false"]') && host.getClientRects().length > 0,
+    );
     if (sessionSearch && !isLightboxCovered(sessionSearch) && !document.querySelector('[aria-modal="true"]')) {
       if (open) close();
       sessionSearch.dispatchEvent(new Event('open-session-history-search'));

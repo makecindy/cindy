@@ -5,7 +5,15 @@ import { SearchInput } from '@/components/ui/search-input';
 import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { searchSessionHistory, type SessionHistoryHit } from './lib/sessionHistorySearch';
 
-export function SessionHistorySearch({ sessionId }: { sessionId: string }) {
+export function SessionHistorySearch({
+  sessionId,
+  historyRevision,
+  botConversation = false,
+}: {
+  sessionId: string;
+  historyRevision?: readonly unknown[];
+  botConversation?: boolean;
+}) {
   const { t } = useTranslation();
   const host = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -36,7 +44,9 @@ export function SessionHistorySearch({ sessionId }: { sessionId: string }) {
     if (!query.trim() || !open) return;
     const timer = setTimeout(async () => {
       try {
-        for await (const page of searchSessionHistory(sessionId, query.trim(), controller.signal)) {
+        for await (const page of searchSessionHistory(sessionId, query.trim(), controller.signal, {
+          botConversation,
+        })) {
           if (!controller.signal.aborted) setHits((previous) => previous.concat(page));
         }
         if (!controller.signal.aborted) setStatus('done');
@@ -48,7 +58,7 @@ export function SessionHistorySearch({ sessionId }: { sessionId: string }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [sessionId, query, open]);
+  }, [sessionId, query, open, historyRevision, botConversation]);
 
   function close() {
     setOpen(false);
@@ -63,12 +73,16 @@ export function SessionHistorySearch({ sessionId }: { sessionId: string }) {
           aria-label={t('findInPage.dialogAriaLabel')}
           role="search"
           onKeyDown={(event) => {
-            if (event.key === 'Escape') {
+            if (
+              event.key === 'Escape' &&
+              !event.nativeEvent.isComposing &&
+              event.nativeEvent.keyCode !== 229
+            ) {
               event.stopPropagation();
               close();
             }
           }}
-          className="absolute right-3 top-12 z-float w-80 max-w-full rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-[var(--shadow-menu)]"
+          className="absolute right-3 top-12 z-float w-80 max-w-full rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-[shadow:var(--shadow-menu)]"
         >
           <div className="flex items-center gap-2">
             <SearchInput

@@ -8,7 +8,8 @@ export default {
     'src/renderer/lib/makerTransport': `export async function listMessagesFor(sessionId) {
       return [['48', 'assistant', 'Morning observatory report'], ['21', 'user', 'Night observatory request']]
         .map(([id, role, content]) => ({ id, clientId: 'client-' + id, role, sessionId, content, createdAt: new Date(Number(id)).toISOString() }));
-    }`,
+    }
+    export async function aroundMessagesFor() { return []; }`,
     'src/renderer/lib/makerChatStore':
       'export const mapServerMessages = rows => [...rows].reverse();',
   },
