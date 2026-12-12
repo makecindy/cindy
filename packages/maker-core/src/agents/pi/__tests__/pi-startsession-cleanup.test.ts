@@ -275,6 +275,19 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   afterEach(async () => {
+    if (vi.isFakeTimers()) {
+      const key = runTmpScanKey(agentHome);
+      await vi.advanceTimersByTimeAsync(0);
+      for (let step = 0; step < 64; step += 1) {
+        const pending = runTmpScanTracker.pending.get(key);
+        if (!pending || pending.size === 0) break;
+        if (vi.getTimerCount() > 0) {
+          await vi.advanceTimersToNextTimerAsync();
+        } else {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+    }
     vi.useRealTimers();
     vi.restoreAllMocks();
     await waitForRunTmpSweeps(agentHome);
@@ -4174,6 +4187,68 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       globalThis.setInterval = fakeSetInterval;
       globalThis.setTimeout = fakeSetTimeout;
       globalThis.clearTimeout = fakeClearTimeout;
+    }
+  });
+
+  it('completes stale run-tmp sweep retries and yields without deadlocking when fake timers are active', async () => {
+    const { promises: fs } = await import('node:fs');
+    const originalRm = fs.rm.bind(fs);
+    const staleHomes = Array.from({ length: 10 }, (_, index) => {
+      const staleHome = path.join(agentHome, 'run-tmp', `stale-fake-clock-${index}`);
+      mkdirSync(staleHome, { recursive: true });
+      writeFileSync(
+        path.join(staleHome, '.cindy-owner.json'),
+        `${JSON.stringify({
+          version: 1,
+          ownerPid: 2_147_483_647,
+          createdAt: 1,
+          directoryName: path.basename(staleHome),
+        })}\n`,
+      );
+      return staleHome;
+    });
+    let transientFailures = 0;
+    const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (transientFailures === 0 && path.resolve(String(target)) === path.resolve(staleHomes[0]!)) {
+        transientFailures += 1;
+        const busy = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        throw busy;
+      }
+      return originalRm(target, options);
+    });
+    useFakePollClock();
+    const agent = new PiAgent(buildDeps());
+    const handle = await agent.startSession({
+      sessionId: 'fake-clock-sweep-cleanup',
+      workingDir: cwd,
+      model: 'm',
+    });
+    try {
+      const scanKey = runTmpScanKey(agentHome);
+      const deadline = performance.now() + 5_000;
+      for (;;) {
+        const pending = runTmpScanTracker.pending.get(scanKey);
+        if (pending && pending.size > 0) {
+          await Promise.all([...pending]);
+        }
+        if (
+          transientFailures === 1
+          && staleHomes.every((dir) => !existsSync(dir))
+          && (runTmpScanTracker.pending.get(scanKey)?.size ?? 0) === 0
+        ) {
+          break;
+        }
+        if (performance.now() >= deadline) {
+          throw new Error('stale run-tmp sweep did not complete under fake timers');
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(vi.isFakeTimers()).toBe(true);
+      expect(transientFailures).toBe(1);
+      expect(staleHomes.every((dir) => !existsSync(dir))).toBe(true);
+    } finally {
+      rmSpy.mockRestore();
+      await handle.close();
     }
   });
 });
