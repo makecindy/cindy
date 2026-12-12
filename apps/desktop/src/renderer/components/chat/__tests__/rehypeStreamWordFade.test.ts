@@ -142,6 +142,30 @@ describe('splitWords', () => {
     const src = 'mixed 中文 and English,标点。 done';
     expect(splitWords(src).join('')).toBe(src);
   });
+
+  it('完整覆盖 JavaScript Unicode 空白字符并入前一词，不把零宽空格误判为空白', () => {
+    expect(splitWords('甲\u3000乙')).toEqual(['甲\u3000', '乙']);
+    expect(splitWords('甲\u202f乙')).toEqual(['甲\u202f', '乙']);
+    for (const ws of ['\u00a0', '\u1680', '\u2000', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000']) {
+      expect(splitWords(`甲${ws}乙`), `U+${ws.charCodeAt(0).toString(16)}`).toEqual([`甲${ws}`, '乙']);
+    }
+    for (const ws of ['\u00a0', '\u1680', '\u2000', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff']) {
+      const wsTree = root(el('p', [textNode(ws)]));
+      run(wsTree, createWordFadeState());
+      expect(collectWords(wsTree), `standalone U+${ws.charCodeAt(0).toString(16)}`).toEqual([]);
+    }
+
+    const state = createWordFadeState();
+    const tree = root(el('p', [textNode('甲\u3000乙\u202f丙')]));
+    run(tree, state);
+    const words = collectWords(tree);
+    expect(words.map((w) => w.text)).toEqual(['甲\u3000', '乙\u202f', '丙']);
+    expect(words.map((w) => w.delay)).toEqual([0, 16, 32]);
+
+    const zwspTree = root(el('p', [textNode('\u200b')]));
+    run(zwspTree, createWordFadeState());
+    expect(collectWords(zwspTree).map((w) => w.text)).toEqual(['\u200b']);
+  });
 });
 
 describe('rehypeStreamWordFade', () => {
@@ -407,7 +431,7 @@ describe('rehypeStreamWordFade', () => {
     expect(words.map((w) => w.text)).toEqual(['a', 'b']);
   });
 
-  it('全 settled 的文本槽位保留 span 身份，只摘动画 class', () => {
+  it('全 settled 的文本槽位坍缩为普通文本节点，不生成 span 也不重播动画', () => {
     const state = createWordFadeState();
     const tree1 = root(el('p', [textNode('one two three')]), el('p', [textNode('tail')]));
     run(tree1, state);
@@ -419,19 +443,14 @@ describe('rehypeStreamWordFade', () => {
     const tree2 = root(el('p', [textNode('one two three')]), el('p', [textNode('tail more')]));
     run(tree2, state, 100);
     const p1 = tree2.children[0] as Element;
-    expect(p1.children).toHaveLength(3);
-    expect(
-      p1.children.map((child) =>
-        child.type === 'element' ? child.properties?.className : undefined,
-      ),
-    ).toEqual([undefined, undefined, undefined]);
+    expect(p1.children).toEqual([textNode('one two three')]);
     expect(nodeText(p1)).toBe('one two three');
     const words2 = collectWords(tree2);
     expect(words2.map((w) => w.text)).toEqual(['tail ', 'more']);
     expect(words2[0].key).toBe(words1[3].key);
   });
 
-  it('部分 settled 的槽位保留全部 span，只有活动段携带动画 class', () => {
+  it('部分 settled 的槽位将已定格前段合并为文本节点，只有活动段挂载 span', () => {
     const state = createWordFadeState();
     const tree1 = root(el('p', [textNode('one two three')]));
     run(tree1, state);
@@ -444,12 +463,12 @@ describe('rehypeStreamWordFade', () => {
     expect(words2.map((w) => w.text)).toEqual(['two ', 'three ', 'four']);
     const p = tree2.children[0] as Element;
     expect(p.children).toHaveLength(4);
-    const settledSpan = p.children[0] as Element;
-    expect(settledSpan.properties?.dataWfKey).toBe(words1[0].key);
-    expect(settledSpan.properties?.className).toBeUndefined();
+    expect(p.children[0]).toEqual(textNode('one '));
+    expect((p.children[1] as Element).properties?.dataWfKey).toBe(words1[1].key);
+    expect((p.children[1] as Element).properties?.className).toEqual(['stream-word']);
   });
 
-  it('长 settled 前缀保留稳定 span，增长尾部继续取得新 key', () => {
+  it('长 settled 前缀合并坍缩为单个文本节点，增长尾部继续取得新 key', () => {
     const state = createWordFadeState();
     const prefix = Array.from({ length: 200 }, (_, i) => `w${i}`).join(' ');
     const tree1 = root(el('p', [textNode(`${prefix} tail`)]));
@@ -460,10 +479,55 @@ describe('rehypeStreamWordFade', () => {
     const tree2 = root(el('p', [textNode(`${prefix} tail next`)]));
     run(tree2, state, 100);
     const p = tree2.children[0] as Element;
-    expect(p.children).toHaveLength(202);
-    expect((p.children[0] as Element).properties?.className).toBeUndefined();
-    expect((p.children[199] as Element).properties?.className).toBeUndefined();
+    expect(p.children).toHaveLength(3);
+    expect(p.children[0]).toEqual(textNode(`${prefix} `));
+    expect(nodeText(p)).toBe(`${prefix} tail next`);
     expect(collectWords(tree2).map((w) => w.text)).toEqual(['tail ', 'next']);
+  });
+
+  it('已定格的内联代码、链接与交替段坍缩时保持结构与文本 100% 等价', () => {
+    const state = createWordFadeState();
+    const code = el('code', [textNode('run()')]);
+    const link = el('a', [textNode('docs guide')], { href: 'https://example.com' });
+    const tree1 = root(el('p', [textNode('see '), code, textNode(' in '), link, textNode(' now')]));
+    run(tree1, state);
+    const words1 = collectWords(tree1);
+    for (const word of words1) state.timeline.settled.add(word.key);
+
+    const code2 = el('code', [textNode('run()')]);
+    const link2 = el('a', [textNode('docs guide')], { href: 'https://example.com' });
+    const tree2 = root(
+      el('p', [textNode('see '), code2, textNode(' in '), link2, textNode(' now live')]),
+    );
+    run(tree2, state, 100);
+    const p = tree2.children[0] as Element;
+    expect(p.children[0]).toEqual(textNode('see '));
+    expect(p.children[1]).toBe(code2);
+    expect(p.children[2]).toEqual(textNode(' in '));
+    expect(p.children[3]).toBe(link2);
+    expect(link2.children).toEqual([textNode('docs guide')]);
+    expect(p.children[4]).toEqual(textNode(' now '));
+    expect(collectWords(tree2).map((w) => w.text)).toEqual(['live']);
+    expect(nodeText(p)).toBe('see run() in docs guide now live');
+  });
+
+  it('相邻已定格词仅在非活动区间合并，不跨越活动词合并', () => {
+    const state = createWordFadeState();
+    const tree1 = root(el('p', [textNode('a b c d e')]));
+    run(tree1, state);
+    const words1 = collectWords(tree1);
+    state.timeline.settled.add(words1[0].key);
+    state.timeline.settled.add(words1[1].key);
+    state.timeline.settled.add(words1[3].key);
+    state.timeline.settled.add(words1[4].key);
+
+    const tree2 = root(el('p', [textNode('a b c d e')]));
+    run(tree2, state, 100);
+    const p = tree2.children[0] as Element;
+    expect(p.children).toHaveLength(3);
+    expect(p.children[0]).toEqual(textNode('a b '));
+    expect((p.children[1] as Element).properties?.dataWfKey).toBe(words1[2].key);
+    expect(p.children[2]).toEqual(textNode('d e'));
   });
 });
 
@@ -558,6 +622,7 @@ describe('rehypeStreamWordFade zero-clone candidate & high-throughput degradatio
     run(burstTree, state, 1000);
     expect(nodeText(burstTree)).toBe('fast burst words here');
     expect(collectWords(burstTree)).toEqual([]);
+    expect((burstTree.children[0] as Element).children).toEqual([textNode('fast burst words here')]);
 
     const calmTree = root(el('p', [textNode('fast burst words here resumed')]));
     run(calmTree, state, 1700);

@@ -685,12 +685,14 @@ async function readUsage(
   const planAtRequest = state.status.get(key)?.capacityPlan;
   const read = (async () => {
     let timedOut = false;
+    let failed = false;
     let usage: GhostHarnessUsage | null = null;
     let probeResult: GhostHarnessUsage | null | undefined;
     let probeStartedAtMs = 0;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
+        onWorkerFailure: () => { failed = true; },
         onTimeout: () => { timedOut = true; },
         onPreview: value => {
           if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
@@ -706,6 +708,7 @@ async function readUsage(
         },
       });
     } catch {
+      failed = true;
       usage = cached?.usage ?? null;
     }
     const probedAt = Date.now();
@@ -729,11 +732,12 @@ async function readUsage(
     if (blocksUsage(state.status.get(key))) {
       usage = null;
       timedOut = false;
+      failed = false;
     }
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
-    state.usage.set(key, { usage, at: readAt, timedOut });
-    if (usage && state.status.get(key)?.capacityPlan === planAtRequest
+    state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
+    if (!failed && usage && state.status.get(key)?.capacityPlan === planAtRequest
       && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
       observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
     }

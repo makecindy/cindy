@@ -127,4 +127,123 @@ describe('streaming Markdown block reuse', () => {
     expect(domKeys).toEqual(state.sourceStateByKey.get('0')!.previous.map(segment => segment.key));
     expect(new Set(domKeys).size).toBe(domKeys.length);
   });
+
+  it('增长段落中旧词定格坍缩为纯文本时，活动词保留原 DOM 节点且零冗余 span', () => {
+    const state = createWordFadeState();
+    let now = 0;
+    state.timeline.nowFn = () => now;
+    const view = render(<Harness content="alpha beta gamma" state={state} />);
+    const firstSpans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('span[data-wf-key]'));
+    expect(firstSpans).toHaveLength(3);
+    state.timeline.settled.add(firstSpans[0]!.dataset.wfKey!);
+    now = 50;
+    view.rerender(<Harness content="alpha beta gamma delta" state={state} />);
+    const secondSpans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('span[data-wf-key]'));
+    expect(view.container.querySelector('p')?.textContent).toBe('alpha beta gamma delta');
+    expect(secondSpans.map((span) => span.textContent)).toEqual(['beta ', 'gamma ', 'delta']);
+    expect(secondSpans[0]).toBe(firstSpans[1]);
+    expect(secondSpans[1]).toBe(firstSpans[2]);
+  });
+
+  it('增长段落内存在文本选区时延后坍缩已定格词以保留选区，清除选区后再坍缩', () => {
+    const state = createWordFadeState();
+    let now = 0;
+    state.timeline.nowFn = () => now;
+    const view = render(<Harness content="alpha beta gamma" state={state} />);
+    const firstSpans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('span[data-wf-key]'));
+    const alphaSpan = firstSpans[0]!;
+    const alphaText = alphaSpan.firstChild!;
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(alphaText, 0);
+    range.setEnd(alphaText, 5);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    state.timeline.settled.add(alphaSpan.dataset.wfKey!);
+    now = 50;
+    view.rerender(<Harness content="alpha beta gamma delta" state={state} />);
+
+    expect(selection.isCollapsed).toBe(false);
+    expect(selection.anchorNode).toBe(alphaText);
+    expect(selection.toString()).toBe('alpha');
+    expect(alphaSpan.isConnected).toBe(true);
+    expect(alphaSpan.classList.contains('stream-word')).toBe(false);
+    expect(view.container.querySelector('p')?.textContent).toBe('alpha beta gamma delta');
+
+    selection.removeAllRanges();
+    now = 100;
+    view.rerender(<Harness content="alpha beta gamma delta epsilon" state={state} />);
+    const collapsedSpans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('span[data-wf-key]'));
+    expect(collapsedSpans.map((span) => span.textContent)).toEqual(['beta ', 'gamma ', 'delta ', 'epsilon']);
+    expect(alphaSpan.isConnected).toBe(false);
+  });
+
+  it('增长段落中选中已坍缩纯文本前缀时，后续词定格不改写前缀文本节点', () => {
+    const state = createWordFadeState();
+    let now = 0;
+    state.timeline.nowFn = () => now;
+    const view = render(<Harness content="alpha beta gamma" state={state} />);
+    const initialSpans = Array.from(view.container.querySelectorAll<HTMLSpanElement>('span[data-wf-key]'));
+    state.timeline.settled.add(initialSpans[0]!.dataset.wfKey!);
+    now = 50;
+    view.rerender(<Harness content="alpha beta gamma delta" state={state} />);
+
+    const paragraph = view.container.querySelector('p')!;
+    const plainPrefix = paragraph.firstChild!;
+    expect(plainPrefix.nodeType).toBe(Node.TEXT_NODE);
+    expect(plainPrefix.textContent).toBe('alpha ');
+    const betaSpan = paragraph.querySelector<HTMLSpanElement>('span[data-wf-key]')!;
+
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(plainPrefix, 0);
+    range.setEnd(plainPrefix, 5);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    state.timeline.settled.add(betaSpan.dataset.wfKey!);
+    now = 100;
+    view.rerender(<Harness content="alpha beta gamma delta epsilon" state={state} />);
+
+    expect(paragraph.firstChild).toBe(plainPrefix);
+    expect(plainPrefix.textContent).toBe('alpha ');
+    expect(betaSpan.isConnected).toBe(true);
+    expect(selection.isCollapsed).toBe(false);
+    expect(selection.anchorNode).toBe(plainPrefix);
+    expect(selection.toString()).toBe('alpha');
+    selection.removeAllRanges();
+  });
+
+  it('增长段落中选中内联代码时延后去包裹以保留选区', () => {
+    const state = createWordFadeState();
+    let now = 0;
+    state.timeline.nowFn = () => now;
+    const view = render(<Harness content="see `alphaCode` next" state={state} />);
+    const codeEl = view.container.querySelector('code')!;
+    const codeWrapper = codeEl.closest<HTMLSpanElement>('span[data-wf-key]')!;
+    const codeText = codeEl.firstChild!;
+
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(codeText, 0);
+    range.setEnd(codeText, 'alphaCode'.length);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    state.timeline.settled.add(codeWrapper.dataset.wfKey!);
+    now = 50;
+    view.rerender(<Harness content="see `alphaCode` next more" state={state} />);
+
+    expect(codeEl.isConnected).toBe(true);
+    expect(codeWrapper.isConnected).toBe(true);
+    expect(selection.isCollapsed).toBe(false);
+    expect(selection.anchorNode).toBe(codeText);
+    expect(selection.toString()).toBe('alphaCode');
+
+    selection.removeAllRanges();
+    now = 100;
+    view.rerender(<Harness content="see `alphaCode` next more tail" state={state} />);
+    expect(view.container.querySelector('code')?.closest('span[data-wf-key]')).toBeNull();
+  });
 });

@@ -116,7 +116,8 @@ const REFUSED = {
     '/api/settings/layout/reset', '/api/settings/sidebar/set', '/api/settings/shortcuts/set', '/api/project-info/set',
     '/api/project-info/auto-icon', '/api/project-aliases/set', '/api/project-aliases/delete', '/api/right-sidebar-tabs/upsert',
     '/api/browser-backend/set-kind', '/api/task-tags/execute', '/api/model-groups/set', '/api/model-groups/commit',
-    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note'],
+    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note',
+    '/api/model-groups/settings-save'],
   'reads that write': ['/api/browser-backend/get-health'],
   'plugins and accounts': ['/api/ghosts/set-enabled', '/api/plugin-engines/set-remote-use', '/api/plugin-engines/set-prefs',
     '/api/agents/logout', '/api/model-visibility/claim', '/api/model-access/retry'],
@@ -135,6 +136,22 @@ test('while held, every other path is refused, typed, before its handler runs; o
   held = null;
   await invoke('/api/sessions/set-model', { sessionId: 'task' });
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
+});
+
+test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
+  const calls = [];
+  const invoke = createHostService({
+    modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
+  });
+  for (const revision of [undefined, '', 7]) {
+    const result = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision });
+    assert.equal(result.status, 400);
+  }
+  assert.deepEqual(calls, []);
+  const saved = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision: 'r1' });
+  assert.equal(saved.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].expectedRevision, 'r1');
 });
 
 test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {

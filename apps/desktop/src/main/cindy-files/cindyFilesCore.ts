@@ -1,3 +1,4 @@
+import { selectLocalFile, selectedFileVersion, type SelectedLocalFile } from './localFileActionsCore.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,7 +9,7 @@ import {
   CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackageFilePath, isCindyPackagePath,
   parseCindyPackageManifest, type CindyFileOpenResult, type CindyThemePackageManifest,
 } from '../../shared/cindyFile';
-import { readBoundedFileFollowLinks } from '../utils/readBoundedFile';
+import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile';
 import { isZipSymbolicLinkMode } from '../cindy-brain/ghostZipPermissions';
 
 export const CINDY_MANIFEST_MAX_BYTES = 256 * 1024;
@@ -23,10 +24,10 @@ export type InspectedCindyFile = { type: 'plugin' } | {
 };
 
 export interface CindyFileOpenPorts {
-  claimPendingInstall(senderId: number, id: string): string | null;
+  claimPendingInstall(senderId: number, id: string): { filePath: string; selection: SelectedLocalFile } | null;
   readOwnerScope(): string | null;
   installTheme(inspected: Extract<InspectedCindyFile, { type: 'theme' }>, assertCurrent: () => void): Promise<string[]>;
-  broadcastThemes(): Promise<void>;
+  broadcastThemes(check: () => void): Promise<void>;
   reportFailure(): void;
 }
 
@@ -34,28 +35,43 @@ export async function openCindyFile(
   request: unknown,
   senderId: number,
   ports: CindyFileOpenPorts,
+  checkDocument: () => void,
+  checkHold?: () => void,
 ): Promise<CindyFileOpenResult> {
   let filePath = request;
+  let selected: SelectedLocalFile | null = null;
   if (request && typeof request === 'object' && 'pendingInstallId' in request
     && typeof request.pendingInstallId === 'string') {
-    filePath = ports.claimPendingInstall(senderId, request.pendingInstallId);
-    if (!filePath) return { type: 'cancelled' };
+    const claim = ports.claimPendingInstall(senderId, request.pendingInstallId);
+    if (!claim) return { type: 'cancelled' };
+    filePath = claim.filePath;
+    selected = claim.selection;
   }
   if (typeof filePath !== 'string' || filePath.length > 4096 || filePath.includes('\0')
     || !path.isAbsolute(filePath) || !isCindyPackageFilePath(filePath)) return { type: 'invalid' };
+  const selection = selected ?? selectLocalFile(filePath);
+  if (!selection) return { type: 'invalid' };
   const owner = ports.readOwnerScope();
   const assertCurrent = () => {
+    checkHold?.();
+    checkDocument();
+    if (!selection.current()) throw new CindyFileError('invalid');
     if (owner === null || ports.readOwnerScope() !== owner) throw new Error('Application session changed');
   };
   try {
     assertCurrent();
-    const inspected = await inspectCindyFile(filePath);
+    const inspected = await inspectCindyFile(filePath, selection, assertCurrent);
     assertCurrent();
     if (inspected.type === 'plugin') return { type: 'plugin' };
     const names = await ports.installTheme(inspected, assertCurrent);
-    assertCurrent();
-    await ports.broadcastThemes();
-    assertCurrent();
+    const deliver = () => {
+      checkDocument();
+      if (owner === null || ports.readOwnerScope() !== owner) throw new Error('Theme recipient changed');
+    };
+    deliver();
+    try { assertCurrent(); await ports.broadcastThemes(assertCurrent); }
+    catch { deliver(); }
+    deliver();
     return { type: 'theme', names };
   } catch (error) {
     if (error instanceof CindyFileError) return { type: error.code };
@@ -96,11 +112,17 @@ function topFolderPrefix(names: string[]): string {
   return top ? `${top}/` : '';
 }
 
-export async function inspectCindyFile(filePath: string): Promise<InspectedCindyFile> {
+export async function inspectCindyFile(filePath: string, selection?: SelectedLocalFile, check?: () => void): Promise<InspectedCindyFile> {
   if (!isPathAllowedAgainst(filePath, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
   const source = await fs.realpath(filePath);
   if (!isPathAllowedAgainst(source, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
-  const bytes = await readBoundedFileFollowLinks(source, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES);
+  check?.();
+  const opened = await readBoundedFileNoFollowWithStat(source, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, {
+    nonBlocking: true, verifyContentStability: true,
+  });
+  if (!opened || (selection && selection.version !== selectedFileVersion(opened.stat))) throw new CindyFileError('invalid');
+  check?.();
+  const bytes = opened.bytes;
   if (!bytes) throw new CindyFileError('invalid');
   let zip: JSZip;
   try { zip = await JSZip.loadAsync(bytes); }

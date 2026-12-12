@@ -2,9 +2,10 @@ import { ipcMain } from 'electron';
 import { DL_HISTORY_QUERY_CHANNEL } from '@cindy/device-link';
 import { getDbClient, isDbClientNotReadyError } from '../client/current.js';
 import { listSessionsForHistory } from '../chatHistoryReader.js';
-import { readTaskInboxViewFromDb } from '../taskInboxViewCore.js';
+import { readTaskInboxViewFromDb, resolveCallerTaskOwnerFromDb } from '../taskInboxViewCore.js';
 import { readTeammateDirectory } from '../teammateDirectory.js';
 import { searchChatHistoryHybrid } from '../chatHistorySearch.js';
+import { ownerScopedUserDataPath } from '../../appSessionState.js';
 import { createCanonicalSessionActivityBatchReader } from '../../maker-ipc/sessionActivityProjection.js';
 import { isSessionProjectMutedSync } from '../../projectNotificationMuteStore.js';
 import { getDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
@@ -34,9 +35,21 @@ export function registerHistoryQueryIpc(): void {
               });
             },
             isProjectMuted: isSessionProjectMutedSync,
+            getUserDataDir: () => ownerScopedUserDataPath(),
           },
         );
         return { ok: true, result };
+      } catch (error) {
+        return {
+          ok: false,
+          errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' : 'INTERNAL',
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+    resolveCallerTaskOwner: async (args) => {
+      try {
+        return { ok: true, ...(await resolveCallerTaskOwnerFromDb(getDbClient().drizzle, args)) };
       } catch (error) {
         return {
           ok: false,

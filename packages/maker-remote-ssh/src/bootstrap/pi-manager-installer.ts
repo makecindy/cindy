@@ -34,7 +34,7 @@ export type PiManagerInstallProgress =
 
 export type PiManagerInstallEventCallback = (event: PiManagerInstallProgress) => void;
 
-export async function probePiManager(host: RemoteHost): Promise<PiManagerProbeResult> {
+export async function probePiManager(host: Pick<RemoteHost, 'exec' | 'id'>): Promise<PiManagerProbeResult> {
   const script = String.raw`#!/usr/bin/env bash
 set -u
 SERVER_VER="${'$'}{1:-v1}"
@@ -79,7 +79,7 @@ exit 0
 }
 
 export async function installPiManagerBundle(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec' | 'id'>,
   opts: {
     piManagerBundlePath: string;
     onEvent?: PiManagerInstallEventCallback;
@@ -137,7 +137,7 @@ export async function installPiManagerBundle(
   return { ready: true, probe: probe2 };
 }
 
-export async function uninstallPiManager(host: RemoteHost): Promise<void> {
+export async function uninstallPiManager(host: Pick<RemoteHost, 'exec' | 'id'>): Promise<void> {
   const probe = await probePiManager(host);
   const script = `rm -rf ${shellQuote(`${probe.installDir}/pi-manager`)}`;
   await host.exec(
@@ -146,19 +146,19 @@ export async function uninstallPiManager(host: RemoteHost): Promise<void> {
   );
 }
 
-const piManagerEnsureInFlight = new Map<string, Promise<void>>();
+const piManagerEnsureInFlight = new Map<Pick<RemoteHost, 'exec' | 'id'>, Promise<void>>();
 
 export function ensurePiManagerDaemon(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec' | 'id'>,
   opts?: { protocolVersion?: number; probe?: PiManagerProbeResult },
 ): Promise<void> {
-  const key = `${host.id}`;
+  const key = host;
   const inFlight = piManagerEnsureInFlight.get(key);
   if (inFlight) {
     return inFlight;
   }
   const promise = ensurePiManagerDaemonInner(host, opts)
-    .finally(() => piManagerEnsureInFlight.delete(key));
+    .finally(() => { if (piManagerEnsureInFlight.get(key) === promise) piManagerEnsureInFlight.delete(key); });
   piManagerEnsureInFlight.set(key, promise);
   return promise;
 }
@@ -168,7 +168,7 @@ export function resetPiManagerEnsureInFlight(): void {
 }
 
 async function ensurePiManagerDaemonInner(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec' | 'id'>,
   opts?: { protocolVersion?: number; probe?: PiManagerProbeResult },
 ): Promise<void> {
   const probe = opts?.probe ?? (await probePiManager(host));
@@ -335,7 +335,7 @@ async function ensurePiManagerDaemonInner(
   }
 }
 
-export async function tailDaemonLog(host: RemoteHost, probe: PiManagerProbeResult): Promise<string> {
+export async function tailDaemonLog(host: Pick<RemoteHost, 'exec' | 'id'>, probe: PiManagerProbeResult): Promise<string> {
   const script = `tail -10 ${shellQuote(`${probe.installDir}/pi-manager/pi-manager.log`)} 2>/dev/null || true`;
   const result = await host.exec(`bash -c ${shellQuote(script)}`, {
     timeoutMs: 10_000,
@@ -344,7 +344,7 @@ export async function tailDaemonLog(host: RemoteHost, probe: PiManagerProbeResul
   return redactSensitiveText(result.stdout.trim()).slice(0, 300);
 }
 
-async function uploadBundle(host: RemoteHost, bytes: Buffer, remotePath: string): Promise<void> {
+async function uploadBundle(host: Pick<RemoteHost, 'exec' | 'id'>, bytes: Buffer, remotePath: string): Promise<void> {
   const script = [
     `REMOTE_PATH=${shellQuote(remotePath)}`,
     `case "$REMOTE_PATH" in`,
