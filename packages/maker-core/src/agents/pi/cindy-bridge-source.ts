@@ -5562,13 +5562,18 @@ export default async function cindyBridge(piApi: any) {
         if (!isAssistantOutput(source[start])) { start++; continue; }
         let end = start;
         while (end < source.length && isAssistantOutput(source[end])) end++;
-        const reasoning: any[] = [];
-        let hasSurvivingOutput = false;
-        for (let i = start; i < end; i++) {
-          if (source[i]?.type === 'reasoning') reasoning.push(source[i]);
-          else if (!removed?.has(i)) hasSurvivingOutput = true;
+        for (let i = start; i < end; ) {
+          if (source[i]?.type !== 'reasoning') { i++; continue; }
+          let runEnd = i;
+          while (runEnd < end && source[runEnd]?.type === 'reasoning') runEnd++;
+          let hasFollowingOutput = false;
+          for (let j = runEnd; j < end; j++) {
+            if (source[j]?.type === 'reasoning') continue;
+            if (!removed?.has(j)) { hasFollowingOutput = true; break; }
+          }
+          if (!hasFollowingOutput) for (let j = i; j < runEnd; j++) orphaned.add(source[j]);
+          i = runEnd;
         }
-        if (reasoning.length && !hasSurvivingOutput) for (const entry of reasoning) orphaned.add(entry);
         start = end;
       }
       return orphaned.size ? entries.filter((entry) => !orphaned.has(entry)) : entries;

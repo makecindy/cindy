@@ -2028,6 +2028,28 @@ describe('cindy-bridge extension source', () => {
     const kept = filter(sharedReasoning, new Set(['call_bad_2|fc_bad_2']));
     expect(JSON.stringify(kept)).toContain('rs_keep');
     expect(JSON.stringify(kept)).not.toContain('call_bad_2');
+
+    const textBeforeReasoning = { input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'trying' }] },
+      { type: 'reasoning', id: 'rs_after_text', summary: [] },
+      { type: 'function_call', id: 'fc_after_text', call_id: 'call_after_text', name: 'codemode', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_after_text', output: rejection },
+    ] };
+    const afterText = filter(textBeforeReasoning, new Set(['call_after_text|fc_after_text']));
+    expect(JSON.stringify(afterText)).not.toContain('rs_after_text');
+    expect(JSON.stringify(afterText)).toContain('trying');
+
+    const textAfterReasoning = { input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+      { type: 'reasoning', id: 'rs_before_text', summary: [] },
+      { type: 'function_call', id: 'fc_before_text', call_id: 'call_before_text', name: 'codemode', arguments: '{}' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'recovered' }] },
+    ] };
+    const beforeText = filter(textAfterReasoning, new Set(['call_before_text|fc_before_text']));
+    expect(JSON.stringify(beforeText)).toContain('rs_before_text');
+    expect(JSON.stringify(beforeText)).toContain('recovered');
+    expect(JSON.stringify(beforeText)).not.toContain('call_before_text');
   });
 
   it('drops rejected calls from Google contents parts by their function call/response ids', () => {

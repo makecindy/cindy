@@ -259,6 +259,13 @@ function responsesToolUseBody(
   ids: { callId: string; itemId: string; reasoningId?: string },
 ): string {
   const responseId = 'resp_tool_12150';
+  const preface = {
+    id: 'msg_pi_12150_preface',
+    type: 'message',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text: 'trying', annotations: [] }],
+  };
   const reasoning = {
     id: ids.reasoningId ?? 'rs_pi_12150',
     type: 'reasoning',
@@ -290,7 +297,7 @@ function responsesToolUseBody(
     instructions: null,
     max_output_tokens: null,
     model,
-    output: [reasoning, item],
+    output: [preface, reasoning, item],
     parallel_tool_calls: true,
     previous_response_id: null,
     reasoning: { effort: 'xhigh', summary: null },
@@ -320,18 +327,19 @@ function responsesToolUseBody(
         sequence_number: 1,
         response_id: responseId,
         output_index: 0,
-        item: { type: 'reasoning', id: reasoning.id, summary: [] },
+        item: { ...preface, status: 'in_progress', content: [] },
       },
     },
     {
-      event: 'response.reasoning_summary_text.delta',
+      event: 'response.output_text.delta',
       data: {
-        type: 'response.reasoning_summary_text.delta',
+        type: 'response.output_text.delta',
         sequence_number: 2,
         response_id: responseId,
-        item_id: reasoning.id,
+        item_id: preface.id,
         output_index: 0,
-        delta: reasoning.summary[0].text,
+        content_index: 0,
+        delta: 'trying',
       },
     },
     {
@@ -341,7 +349,7 @@ function responsesToolUseBody(
         sequence_number: 3,
         response_id: responseId,
         output_index: 0,
-        item: reasoning,
+        item: preface,
       },
     },
     {
@@ -351,6 +359,37 @@ function responsesToolUseBody(
         sequence_number: 4,
         response_id: responseId,
         output_index: 1,
+        item: { type: 'reasoning', id: reasoning.id, summary: [] },
+      },
+    },
+    {
+      event: 'response.reasoning_summary_text.delta',
+      data: {
+        type: 'response.reasoning_summary_text.delta',
+        sequence_number: 5,
+        response_id: responseId,
+        item_id: reasoning.id,
+        output_index: 1,
+        delta: reasoning.summary[0].text,
+      },
+    },
+    {
+      event: 'response.output_item.done',
+      data: {
+        type: 'response.output_item.done',
+        sequence_number: 6,
+        response_id: responseId,
+        output_index: 1,
+        item: reasoning,
+      },
+    },
+    {
+      event: 'response.output_item.added',
+      data: {
+        type: 'response.output_item.added',
+        sequence_number: 7,
+        response_id: responseId,
+        output_index: 2,
         item: { ...item, status: 'in_progress', arguments: '' },
       },
     },
@@ -358,10 +397,10 @@ function responsesToolUseBody(
       event: 'response.function_call_arguments.delta',
       data: {
         type: 'response.function_call_arguments.delta',
-        sequence_number: 5,
+        sequence_number: 8,
         response_id: responseId,
         item_id: item.id,
-        output_index: 1,
+        output_index: 2,
         delta: item.arguments,
       },
     },
@@ -369,10 +408,10 @@ function responsesToolUseBody(
       event: 'response.function_call_arguments.done',
       data: {
         type: 'response.function_call_arguments.done',
-        sequence_number: 6,
+        sequence_number: 9,
         response_id: responseId,
         item_id: item.id,
-        output_index: 1,
+        output_index: 2,
         arguments: item.arguments,
       },
     },
@@ -380,15 +419,15 @@ function responsesToolUseBody(
       event: 'response.output_item.done',
       data: {
         type: 'response.output_item.done',
-        sequence_number: 7,
+        sequence_number: 10,
         response_id: responseId,
-        output_index: 1,
+        output_index: 2,
         item,
       },
     },
     {
       event: 'response.completed',
-      data: { type: 'response.completed', sequence_number: 8, response: completed },
+      data: { type: 'response.completed', sequence_number: 11, response: completed },
     },
   ]);
 }
@@ -870,13 +909,17 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(requests[1])).not.toContain(badItemId);
       expect(JSON.stringify(requests[1])).not.toContain(reasoningId);
       expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).toContain('trying');
       const nativeMessages = readFileSync(handle.id, 'utf8').trim().split('\n').map(line => JSON.parse(line))
         .filter(entry => entry.type === 'message').map(entry => entry.message);
       expect(nativeMessages).toContainEqual(expect.objectContaining({
         role: 'assistant',
-        content: expect.arrayContaining([expect.objectContaining({
-          type: 'thinking', thinkingSignature: expect.stringContaining(reasoningId),
-        })]),
+        content: expect.arrayContaining([
+          expect.objectContaining({ type: 'text', text: 'trying' }),
+          expect.objectContaining({
+            type: 'thinking', thinkingSignature: expect.stringContaining(reasoningId),
+          }),
+        ]),
       }));
       expect(nativeMessages).toContainEqual(expect.objectContaining({
         role: 'toolResult', toolCallId: `${badCallId}|${badItemId}`, isError: true,
