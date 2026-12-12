@@ -4190,6 +4190,8 @@
         "close": "닫기",
         "title": "{{provider}} 사용 중인 작업",
         "routeTitle": "이 경로에서 {{provider}} 사용 중인 작업",
+        "routeTotalTitle": "{{provider}} 라우트의 작업",
+        "otherRouteSources": "기타 소스",
         "total_other": "총 {{count}}개",
         "menu": "사용 중인 작업",
         "activeGroup_other": "활성 <qty>{{count}}</qty>개",

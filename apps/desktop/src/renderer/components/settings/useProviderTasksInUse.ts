@@ -11,6 +11,7 @@ import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/
 import { makerChatStore, type AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
+import { modelGroupSourceKey, type ModelGroupSourceRoute } from '../../../shared/modelGroups';
 import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskAutoRouteSelection, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 
 interface ProviderTaskLocalDetails {
@@ -29,19 +30,21 @@ function subscribeExtraStatus(notify: () => void) {
 
 export function useProviderTasksInUse(providerId: string, providers: readonly ProviderView[], index?: ProviderTaskRouteIndex) {
   const key = index ? providerId : providerTaskKey(null, providerId);
-  const { usages, truncated } = useProviderTaskUsages(index, key, providers, providerId);
+  const { usages, truncated } = useProviderTaskUsages(index, key, providers);
   return useMemo(() => usages.get(key) ?? { rows: [], summary: providerTaskSummary([], truncated) }, [usages, key, truncated]);
 }
 
-export function useRouteProviderTasks(routeId: string, index: ProviderTaskRouteIndex) {
-  return useProviderTaskUsages(index, null, index.local, routeId).usages;
+export function useRouteProviderTasks(route: ModelGroupSourceRoute, index: ProviderTaskRouteIndex) {
+  const { usages, rows, truncated } = useProviderTaskUsages(index, null, index.local, route);
+  const total = useMemo(() => ({ rows, summary: providerTaskSummary(rows, truncated) }), [rows, truncated]);
+  return { usages, total };
 }
 
 function useProviderTaskUsages(
   index: ProviderTaskRouteIndex | undefined,
   providerKey: string | null,
   providers: readonly ProviderView[],
-  providerOrRouteId: string,
+  route?: ModelGroupSourceRoute,
 ) {
   const { sessions } = useCCSessions({ includeArchived: 'active' });
   const selfDeviceId = useCurrentAuthDeviceId();
@@ -51,6 +54,7 @@ function useProviderTaskUsages(
   const shown = useWindowShown();
   const currentIndex = useMemo(() => index ? { ...index, selfDeviceId }
     : localProviderTaskIndex(providers, providerKey ?? '', selfDeviceId), [index, providers, providerKey, selfDeviceId]);
+  const routeSources = useMemo(() => route ? new Set(route.sources.map(modelGroupSourceKey)) : undefined, [route?.sources]);
   const { candidates, attributions } = useMemo(() => {
     const attributions = new Map<string, ProviderTaskAttribution>();
     const candidates: typeof sessions = [];
@@ -59,15 +63,15 @@ function useProviderTaskUsages(
       if (providerKey === null) {
         const binding = session.modelGroupBinding;
         if (!binding || (binding.selection.deviceId && binding.selection.deviceId !== selfDeviceId)) continue;
-        if ((binding.parentId ?? binding.selection.id) !== providerOrRouteId) continue;
+        if ((binding.parentId ?? binding.selection.id) !== route?.id) continue;
       }
-      const attribution = attributeProviderTask(session, currentIndex);
+      const attribution = attributeProviderTask(session, currentIndex, routeSources);
       if (!attribution || (providerKey !== null && attribution.key !== providerKey)) continue;
       candidates.push(session);
       attributions.set(session.id, attribution);
     }
     return { candidates, attributions };
-  }, [sessions, providerKey, providerOrRouteId, selfDeviceId, currentIndex]);
+  }, [sessions, providerKey, route?.id, routeSources, selfDeviceId, currentIndex]);
   const watchRoutes = shown && candidates.some(session => providerTaskAutoRouteSelection(session, selfDeviceId)
     || providerTaskPendingLocalRouteSelection(session, selfDeviceId));
   const { config } = useModelGroups(watchRoutes, { includeHidden: true });
@@ -94,26 +98,28 @@ function useProviderTaskUsages(
     };
   }, [candidates]);
   const localDetails = useSyncExternalStore(shown && candidates.length > 0 ? subscribeExtraStatus : unsubscribeNothing, getLocalDetails, getLocalDetails);
-  const rowsByProvider = useMemo(() => {
+  const { rowsByProvider, rows } = useMemo(() => {
     const rowsByProvider = new Map<string, ProviderTaskRow[]>();
-    const rows = rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails);
-    for (const row of rows) {
+    const rows: ProviderTaskRow[] = [];
+    for (const row of rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails)) {
       const attribution = attributions.get(row.session.id);
       if (!attribution) continue;
       const nextTurn = resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null, routeTime || undefined);
       const entry: ProviderTaskRow = {
         ...row, pluginEngine: attribution.pluginEngine,
+        ...(routeSources ? { routeSourceKey: attribution.key } : {}),
         ...providerTaskModels(row.session, attribution.modelName, nextTurn),
       };
+      rows.push(entry);
       const providerRows = rowsByProvider.get(attribution.key);
       if (providerRows) providerRows.push(entry);
       else rowsByProvider.set(attribution.key, [entry]);
     }
-    return rowsByProvider;
-  }, [candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, attributions, currentIndex, config, routeTime]);
+    return { rowsByProvider, rows };
+  }, [candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, attributions, currentIndex, config, routeTime, routeSources]);
   const truncated = sessionsStore.isAtLimit('active');
   const usages = useMemo(() => new Map<string, ProviderTaskUsage>(
     Array.from(rowsByProvider, ([key, rows]) => [key, { rows, summary: providerTaskSummary(rows, truncated) }]),
   ), [rowsByProvider, truncated]);
-  return { usages, truncated };
+  return { usages, rows, truncated };
 }

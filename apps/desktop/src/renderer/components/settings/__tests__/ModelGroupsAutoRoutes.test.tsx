@@ -1315,7 +1315,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
   const account = provider('account-pool');
   const groupMember = provider('group-member');
   const routeId = 'auto:openai';
-  const binding = (id: string, parentId?: string, deviceId?: string): Session['modelGroupBinding'] => ({
+  const binding = (id: string, parentId?: string, deviceId?: string): NonNullable<Session['modelGroupBinding']> => ({
     selection: { type: 'route', id, deviceId }, parentId, routeName: 'OpenAI', autoSwitch: true,
   });
   const session = (title: string, providerId: string, modelGroupBinding?: Session['modelGroupBinding'], agentDeviceId?: string) => ({
@@ -1333,7 +1333,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     session('Other route', local.id, binding('other-route')),
     session('Detached from routing', local.id, null),
     session('Remote route with same ID', local.id, binding('src:child', routeId, 'other-computer')),
-    session('Managed subscription account', account.id, binding(routeId)),
+    session('Managed subscription account', account.id, { ...binding(routeId), currentAccountId: 'sub' }),
     session('Managed computer group member', groupMember.id, binding(routeId), 'other-computer'),
   ];
   const sources = [
@@ -1400,7 +1400,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     const localPill = await pill(0).findByRole('button', { name: useCount(2) });
     expect(pill(1).getByRole('button', { name: useCount(1) })).toBeTruthy();
     expect(pill(2).getByRole('button', { name: useCount(1) })).toBeTruthy();
-    for (const row of [3, 4]) expect(pill(row).queryByRole('button', { name: useCount(1) })).toBeNull();
+    for (const row of [3, 4]) expect(pill(row).getByRole('button', { name: useCount(1) })).toBeTruthy();
     fireEvent.click(localPill);
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: 'settings.providers.tasksInUse.routeTitle' })).toBeTruthy();

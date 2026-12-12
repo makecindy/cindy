@@ -4306,6 +4306,8 @@
         "close": "Fechar",
         "title": "Tarefas usando {{provider}}",
         "routeTitle": "Tarefas nesta rota usando {{provider}}",
+        "routeTotalTitle": "Tarefas da rota {{provider}}",
+        "otherRouteSources": "Outras fontes",
         "total_many": "Total de {{count}}",
         "total_one": "Total de {{count}}",
         "total_other": "Total de {{count}}",
