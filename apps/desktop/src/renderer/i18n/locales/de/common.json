@@ -14001,6 +14001,7 @@
       "threadClosed": "Diese Unterhaltung zwischen Freunden ist beendet · nur ansehen"
     },
     "groupChat": {
+      "attentionTitle": "Hinweise",
       "mask": {
         "toolAccess": "Tool-Zugriff",
         "catchup": {

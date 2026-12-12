@@ -14122,6 +14122,7 @@
       "exchangeCountShort_many": "Mensajes {{count}}"
     },
     "groupChat": {
+      "attentionTitle": "Avisos",
       "mask": {
         "toolAccess": "Acceso a herramientas",
         "catchup": {

@@ -1,4 +1,5 @@
 {
+  "attentionTitle": "알림",
   "hiddenGroups": {
     "title": "숨긴 그룹 채팅",
     "empty": "숨긴 그룹 채팅이 없습니다",
@@ -531,6 +532,7 @@
     "hintOne": "스레드에 새 답글이 있습니다",
     "hintMany_one": "스레드 {{count}}개에 새 답글",
     "hintMany_other": "스레드 {{count}}개에 새 답글",
+    "hintDismiss": "나중에 보기",
     "syncingHistory": "이전 스레드 불러오는 중…",
     "loadMore": "스레드 더 불러오기",
     "loadingMore": "스레드 더 불러오는 중…",

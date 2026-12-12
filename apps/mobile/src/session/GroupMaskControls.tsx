@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { ChevronDown, ChevronRight } from 'lucide-react-native';
-import type { ChatMaskIdentity, ChatMaskMention, ChatMaskOriginal } from '@cindy/maker-shared/botGroupChat';
+import { AtSign, ChevronDown, ChevronRight, MessagesSquare } from 'lucide-react-native';
+import type { BotGroupThreadSummary, ChatMaskIdentity, ChatMaskMention, ChatMaskOriginal } from '@cindy/maker-shared/botGroupChat';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { spacing, radius, typeScale, lineHeight, fontWeight, iconSize } from '@/theme/tokens';
 import { chatMemberAvatar } from '@/chat/chatServerClient';
 import { botGroupMemberAvatar } from './botGroupRemote';
@@ -13,6 +13,7 @@ import { NativeSwitch, showConfirm } from '@/platform/chrome';
 import { CompanionSheet } from './CompanionSheet';
 import { BotGroupMenu } from './BotGroupMenu';
 import { BotGroupAvatar } from './BotGroupAvatars';
+import { GroupAttentionSection, GroupThreadUpdateRows } from './BotGroupFailureHint';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
 
 const avatarSizes = { self: 28, companion: 18, reply: 20 } as const;
@@ -88,19 +89,68 @@ export function GroupMaskSettingsSheet({ visible, mask, onClose, onClosed }: { v
     </View>
   </CompanionSheet>;
 }
-export function GroupMaskCatchupSheet({ visible, mask, history, hasOriginalOnScreen, onClose, onClosed, onLocate }: {
-  visible: boolean; history?: boolean; mask: GroupPersonalMask; hasOriginalOnScreen(mention: ChatMaskMention): boolean;
-  onClose(): void; onClosed?(): void; onLocate(mention: ChatMaskMention): void;
+const stripLeadingAt = (text: string) => text.replace(/^@\s*/, '');
+
+export function GroupMaskCatchupSheet({
+  visible,
+  mask,
+  history,
+  mentions,
+  threads = [],
+  hasOriginalOnScreen,
+  onClose,
+  onClosed,
+  onLocate,
+  onSelectThread,
+}: {
+  visible: boolean;
+  history?: boolean;
+  mask: GroupPersonalMask;
+  mentions?: readonly ChatMaskMention[];
+  threads?: readonly BotGroupThreadSummary[];
+  hasOriginalOnScreen(mention: ChatMaskMention): boolean;
+  onClose(): void;
+  onClosed?(): void;
+  onLocate(mention: ChatMaskMention): void;
+  onSelectThread?(thread: BotGroupThreadSummary): void;
 }) {
-  const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
-  return <CompanionSheet visible={visible} title={t(key('catchup.title'))} testID="botGroup.mask.catchup" onClose={onClose} onClosed={onClosed}
-    footer={!history && mask.mentions.length ? <MainWindowActionButton action={{ label: t(key('catchup.markAll')), disabled: mask.saving, onPress: () => mask.markRead(mask.mentions.map(m => m.messageId)) }} /> : undefined}>
+  const { t } = useTranslation(), styles = useThemedStyles(makeStyles), { colors } = useTheme();
+  const displayMentions = mentions ?? mask.mentions;
+  const hasAny = displayMentions.length > 0 || threads.length > 0 || !!mask.error;
+  return <CompanionSheet
+    visible={visible}
+    title={history ? t(key('catchup.title')) : t('groupChat.attentionTitle')}
+    testID="botGroup.mask.catchup"
+    onClose={onClose}
+    onClosed={onClosed}
+  >
     <View style={styles.content}>
       {history ? visible && <MentionHistory mask={mask} hasOriginalOnScreen={hasOriginalOnScreen} onLocate={onLocate} /> : <>
-        {!mask.mentions.length && <Text style={styles.secondary}>{t(key('catchup.empty'))}</Text>}
-        <MentionRows entries={mask.mentions} onLocate={onLocate} />
+        {!hasAny && <Text style={styles.secondary}>{t(key('catchup.empty'))}</Text>}
+        {displayMentions.length > 0 ? (
+          <GroupAttentionSection
+            icon={<AtSign size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.botUnread} />}
+            title={stripLeadingAt(t(key('catchup.title')))}
+            count={displayMentions.length}
+            testID="botGroup.attention.mentions"
+          >
+            <MentionRows entries={displayMentions} onLocate={onLocate} />
+            {mask.error ? <MainWindowActionButton action={{ label: t(key('retry')), onPress: mask.retry }} /> : null}
+          </GroupAttentionSection>
+        ) : !threads.length && mask.error ? (
+          <MainWindowActionButton action={{ label: t(key('retry')), onPress: mask.retry }} />
+        ) : null}
+        {threads.length > 0 && onSelectThread ? (
+          <GroupAttentionSection
+            icon={<MessagesSquare size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} />}
+            title={t('groupChat.thread.hintOne')}
+            count={threads.length}
+            testID="botGroup.attention.threads"
+          >
+            <GroupThreadUpdateRows threads={threads} onSelect={onSelectThread} />
+          </GroupAttentionSection>
+        ) : null}
       </>}
-      {mask.error ? <MainWindowActionButton action={{ label: t(key('retry')), onPress: mask.retry }} /> : null}
     </View>
   </CompanionSheet>;
 }
@@ -157,7 +207,7 @@ function OriginalMention({ messageId, load, onBack }: { messageId: string; load:
   </>;
 }
 
-function MentionRows({ entries, onLocate }: { entries: ChatMaskMention[]; onLocate(mention: ChatMaskMention): void }) {
+function MentionRows({ entries, onLocate }: { entries: readonly ChatMaskMention[]; onLocate(mention: ChatMaskMention): void }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles), { colors } = useTheme();
   const [expanded, setExpanded] = useState<string | null>(null);
   return <>
@@ -170,7 +220,7 @@ function MentionRows({ entries, onLocate }: { entries: ChatMaskMention[]; onLoca
           </Pressable> : null}
         </View>
         <Pressable testID={`botGroup.mention.${mention.messageId}`} accessibilityRole="button" onPress={() => onLocate(mention)} style={styles.question}>
-          <Text style={styles.body}>{mention.text}</Text><ChevronRight size={iconSize.lg} color={colors.textSecondary} />
+          <Text numberOfLines={2} ellipsizeMode="tail" style={styles.body}>{mention.text}</Text><ChevronRight size={iconSize.lg} color={colors.textSecondary} />
         </Pressable>
         {expanded === mention.messageId && mention.reply ? <View style={styles.reply}>
           <BotGroupAvatar deviceId="" identity={maskIdentity(mention.reply.companion)} size={avatarSizes.reply} online />

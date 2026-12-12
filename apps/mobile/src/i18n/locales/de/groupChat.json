@@ -1,4 +1,5 @@
 {
+  "attentionTitle": "Hinweise",
   "hiddenGroups": {
     "title": "Ausgeblendete Gruppenchats",
     "empty": "Keine ausgeblendeten Gruppenchats",
@@ -531,6 +532,7 @@
     "hintOne": "Neue Antworten in einem Thread",
     "hintMany_one": "Neue Antworten in {{count}} Thread",
     "hintMany_other": "Neue Antworten in {{count}} Threads",
+    "hintDismiss": "Nicht jetzt",
     "syncingHistory": "Ältere Threads werden geladen…",
     "loadMore": "Mehr Threads laden",
     "loadingMore": "Weitere Threads werden geladen…",

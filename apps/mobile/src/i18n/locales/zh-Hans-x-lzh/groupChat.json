@@ -1,4 +1,5 @@
 {
+  "attentionTitle": "提醒",
   "hiddenGroups": {
     "title": "已隐群聊",
     "empty": "并无已隐群聊",
@@ -531,6 +532,7 @@
     "hintOne": "话题有新覆",
     "hintMany_one": "{{count}} 话题有新覆",
     "hintMany_other": "{{count}} 话题有新覆",
+    "hintDismiss": "且搁下",
     "syncingHistory": "方溯旧话…",
     "loadMore": "载更多旧话",
     "loadingMore": "方载旧话…",

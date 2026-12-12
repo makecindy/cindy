@@ -164,7 +164,7 @@ import {
 } from './chatError';
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
-import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
+import { useGroupMentionHistory, useReadVisibleMentions, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
   enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxClaims,
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
@@ -1374,7 +1374,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     speakingBotIds: mainHeaderSpeakers.map(speaker => speaker.botId),
     round: { ...headerGroup.round!, speakers: mainHeaderSpeakers },
   } : headerGroup, displayName, t) : null;
+  const [mentionListOpen, setMentionListOpen] = useState(false);
   const mentionHistory = useGroupMentionHistory(groupId);
+  useReadVisibleMentions(groupId, null, scrollRef, !!group && focused && !sharing && !mentionListOpen);
   const readLocatedMention = useReadLocatedMention(groupId);
   const showInviteMenu = !!headerGroup?.serverBacked && !direct && !headerGroup.dissolvedAt && !headerGroup.archived;
   const onOpenThread = useCallback((messageId: string, focusMessageId?: string) => {
@@ -2296,17 +2298,26 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>
       </div>
       <div className="relative shrink-0">
-        <div data-group-bottom-bubbles inert={messageNavigationVisible}
-          className={cn('shrink-0', messageNavigationVisible && 'invisible')}>
-          {(group.threads?.length || mentionHistory) && !sharing && !group.archived ? (
+        <div data-group-bottom-bubbles inert={sharing || messageNavigationVisible}
+          className={cn('shrink-0', (sharing || messageNavigationVisible) && 'invisible')}>
+          {!group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
-                <BotGroupThreadHint suppressed={messageNavigationVisible || (effectiveThreadListOpen && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
+                <BotGroupThreadHint
+                  groupId={group.id}
+                  suppressed={sharing || messageNavigationVisible}
+                  threadListOpen={effectiveThreadListOpen}
+                  key={group.id}
+                  threads={group.threads}
+                  openRootId={effectiveThreadRootId}
                   onOpen={(rootId, focusMessageId) => onOpenThread(rootId, focusMessageId)}
-                  onOpenList={group.serverBacked && !direct ? openThreadList : undefined}
-                  mentions={mentionHistory?.unreadMentions} onLocateMention={locateMention}
-                  onReadMentions={mentionHistory ? () => mentionHistory.markMentionsRead() : undefined}
-                  onRetryMentionRead={mentionHistory?.retryRead} saving={mentionHistory?.saving} />
+                  mentions={mentionHistory?.unreadMentions}
+                  onLocateMention={locateMention}
+                  onMentionListOpenChange={setMentionListOpen}
+                  onReadMentions={mentionHistory?.markMentionsRead}
+                  onRetryMentionRead={mentionHistory?.retryRead}
+                  saving={mentionHistory?.saving}
+                />
               </div>
             </div>
           ) : null}

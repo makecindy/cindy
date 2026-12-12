@@ -68,6 +68,7 @@ import {
   type BotGroupPlanStepView,
   type BotGroupPlanView,
   type BotGroupRemoteChatData,
+  type BotGroupThreadSummary,
 } from '@cindy/maker-shared/botGroupChat';
 import {
   BOT_GROUP_JOIN_SUMMARY_NAMES,
@@ -121,7 +122,7 @@ import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import { BotGroupThreadListSheet } from './BotGroupThreadListSheet';
 import { SessionHeaderNativeBlur } from './SessionHeaderNativeControls';
 import { CompanionEntering } from './CompanionEntering';
-import { BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
+import { BotGroupAttentionCapsule, BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
@@ -280,8 +281,18 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const openGroupSettings = useCallback(() => setSettings(true), []);
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [threadListFilter, setThreadListFilter] = useState<BotGroupThreadFilter>('mine');
-  const [maskSettings, setMaskSettings] = useState(false), [catchup, setCatchup] = useState<'unread' | 'history' | null>(null);
-  const afterSettings = useRef<'mask' | 'history' | null>(null), locateAfterCatchup = useRef<ChatMaskMention | null>(null);
+  const [maskSettings, setMaskSettings] = useState(false);
+  const [catchup, setCatchup] = useState<
+    | { kind: 'history' }
+    | { kind: 'attention'; mentions: readonly ChatMaskMention[] }
+    | null
+  >(null);
+  const afterSettings = useRef<'mask' | 'history' | null>(null);
+  const afterCatchup = useRef<
+    | { kind: 'mention'; mention: ChatMaskMention }
+    | { kind: 'thread'; thread: BotGroupThreadSummary }
+    | null
+  >(null);
   const openThreadAfterIndex = useRef<{ rootId: string; messageId?: string } | null>(null);
   const [readTarget, setReadTarget] = useState(messageId ?? '');
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
@@ -791,7 +802,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     void chat.loadOlder().catch(error => {
       report(error, 'groupChat.loadFailedTitle'); setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner]);
+  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -820,6 +831,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     router.push({ ...route, params: { ...route.params, threadRootId: rootId, ...(target ? { messageId: target } : {}) } });
   }, [deviceId, chat.server, threadRootId, openThread, rememberGroupPosition, host, groupId, router]);
   const [inlineFailures, setInlineFailures] = useState<readonly BotGroupExecutionFailureView[] | null>(null);
+  const [dismissedAttention, setDismissedAttention] = useState<{
+    owner: string;
+    mentions: ReadonlySet<string>;
+    threads: ReadonlyMap<string, number>;
+  }>({ owner: '', mentions: new Set(), threads: new Map() });
+  const [retainedAttention, setRetainedAttention] = useState<{
+    owner: string;
+    mentions: readonly ChatMaskMention[];
+  }>({ owner: '', mentions: [] });
   const revealShare = useCallback((target: string | null) => {
     if (!target) return;
     if (!threadRootId) { locateMessage(target); return; }
@@ -1092,6 +1112,46 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     () => (canBrowseThreads ? (group?.threads ?? []).filter(thread => isBotGroupThreadActionable(thread)) : []),
     [canBrowseThreads, group?.threads],
   );
+  const visibleMentions = useMemo(
+    () => mask.mentions.filter(entry => dismissedAttention.owner !== viewportOwner || !dismissedAttention.mentions.has(entry.messageId)),
+    [mask.mentions, dismissedAttention, viewportOwner],
+  );
+  const visibleThreads = useMemo(
+    () => actionableThreads.filter(thread => dismissedAttention.owner !== viewportOwner
+      || (thread.unread.latest ?? 0) > (dismissedAttention.threads.get(thread.rootId) ?? -1)),
+    [actionableThreads, dismissedAttention, viewportOwner],
+  );
+  const pillMentions = useMemo(() => {
+    const kept = retainedAttention.owner === viewportOwner ? retainedAttention.mentions : [];
+    if (!kept.length) return visibleMentions;
+    if (!visibleMentions.length) return kept;
+    const seen = new Set(visibleMentions.map(item => item.messageId));
+    return [...visibleMentions, ...kept.filter(item => !seen.has(item.messageId))];
+  }, [visibleMentions, retainedAttention, viewportOwner]);
+  const openAttentionInbox = useCallback(() => {
+    setRetainedAttention({ owner: viewportOwner, mentions: pillMentions });
+    setCatchup({ kind: 'attention', mentions: pillMentions });
+    if (visibleMentions.length) void mask.markRead(visibleMentions.map(entry => entry.messageId));
+  }, [viewportOwner, pillMentions, visibleMentions, mask]);
+  const visitRetainedMention = useCallback((id: string) => {
+    setRetainedAttention(previous => {
+      if (previous.owner !== viewportOwner || !previous.mentions.some(item => item.messageId === id)) return previous;
+      return { ...previous, mentions: previous.mentions.filter(item => item.messageId !== id) };
+    });
+  }, [viewportOwner]);
+  const dismissAttention = useCallback(() => {
+    setRetainedAttention({ owner: viewportOwner, mentions: [] });
+    setDismissedAttention(previous => {
+      const base = previous.owner === viewportOwner
+        ? previous
+        : { owner: viewportOwner, mentions: new Set<string>(), threads: new Map<string, number>() };
+      const mentions = new Set(base.mentions);
+      for (const entry of visibleMentions) mentions.add(entry.messageId);
+      const threads = new Map(base.threads);
+      for (const thread of visibleThreads) threads.set(thread.rootId, thread.unread.latest ?? 0);
+      return { owner: viewportOwner, mentions, threads };
+    });
+  }, [viewportOwner, visibleMentions, visibleThreads]);
   const hasUnreadThreads = canBrowseThreads && hasActionableGroupThreads(group?.threads);
   const openThreadsIndex = (filter?: BotGroupThreadFilter) => {
     Keyboard.dismiss();
@@ -1513,8 +1573,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       </ChatMediaTintColor.Provider>
       </ProcessDisclosureViewport.Provider>
       {separate && page.failed && page.loaded ? <MainWindowActionButton action={{ label: t('groupChat.thread.retryOlder'), onPress: loadForward }} /> : null}
-      {!imageSelectionActive && (separate || isAwayFromBottom || newMessageCount > 0 || mask.mentions.length > 0 || actionableThreads.length > 0) ? <View
+      {!imageSelectionActive && (separate || isAwayFromBottom || newMessageCount > 0 || pillMentions.length > 0 || visibleThreads.length > 0) ? <View
         style={styles.newMessages} pointerEvents="box-none" accessibilityLiveRegion="polite">
+        <BotGroupAttentionCapsule
+          mentionCount={pillMentions.length}
+          threadCount={visibleThreads.length}
+          onPress={openAttentionInbox}
+          onDismiss={dismissAttention}
+        />
         {separate || isAwayFromBottom || newMessageCount > 0 ? <MessageScrollToBottomButton
           hasNewMessages={newMessageCount > 0}
           testID={newMessageCount > 0 ? 'botGroup.newMessages' : 'botGroup.jumpToLatest'}
@@ -1541,23 +1607,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
               activeScroll()?.scrollToEnd({ animated: true });
             }
           }} /> : null}
-        {mask.mentions.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
-          label: `@ · ${mask.mentions.length}`, accessibilityLabel: t('groupChat.mask.catchup.title'), testID: 'botGroup.mentions', onPress: () => setCatchup('unread'),
-        }} /> : actionableThreads.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
-          label: actionableThreads.some(thread => thread.unread.mentioned)
-            ? `@ · ${actionableThreads.length}`
-            : t(actionableThreads.length === 1 ? 'groupChat.thread.hintOne' : 'groupChat.thread.hintMany', { count: actionableThreads.length }),
-          accessibilityLabel: t('groupChat.thread.openIndex'),
-          testID: 'botGroup.threadHint',
-          onPress: () => {
-            if (actionableThreads.length === 1) {
-              const single = actionableThreads[0]!;
-              openTopic(single.rootId, single.unread.mentioned ? single.lastMention?.messageId : undefined);
-            } else {
-              openThreadsIndex('mine');
-            }
-          },
-        }} /> : null}
       </View> : null}
       </View>
       {!imageSelectionActive && shareDeliveries.length ? <ScrollView style={styles.shareDeliveries} nestedScrollEnabled>
@@ -1632,7 +1681,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onRefresh={chat.reload}
       onClosed={() => {
         if (afterSettings.current === 'mask') setMaskSettings(true);
-        if (afterSettings.current === 'history') setCatchup('history');
+        if (afterSettings.current === 'history') setCatchup({ kind: 'history' });
         afterSettings.current = null;
         if (leaveAfterSettings.current) { leaveAfterSettings.current = false; leave(); }
       }}
@@ -1663,16 +1712,36 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       />
     ) : null}
     <GroupMaskSettingsSheet visible={maskSettings && !!replyControls} mask={mask} onClose={() => setMaskSettings(false)} />
-    <GroupMaskCatchupSheet key={viewportOwner} history={catchup === 'history'} visible={catchup !== null} mask={mask} onClose={() => setCatchup(null)}
+    <GroupMaskCatchupSheet
+      key={viewportOwner}
+      history={catchup?.kind === 'history'}
+      visible={catchup !== null}
+      mask={mask}
+      mentions={catchup?.kind === 'attention' ? catchup.mentions : undefined}
+      threads={catchup?.kind === 'attention' ? visibleThreads : []}
+      onClose={() => setCatchup(null)}
       hasOriginalOnScreen={mention => (mention.threadRootId ?? '') === (threadRootId ?? '')
         && !!group?.messages.some(message => message.id === mention.messageId)}
-      onLocate={mention => { locateAfterCatchup.current = mention; setCatchup(null); }} onClosed={() => {
-        const mention = locateAfterCatchup.current; locateAfterCatchup.current = null;
-        if (!mention) return;
+      onLocate={mention => {
+        visitRetainedMention(mention.messageId);
+        afterCatchup.current = { kind: 'mention', mention };
+        setCatchup(null);
+      }}
+      onSelectThread={thread => { afterCatchup.current = { kind: 'thread', thread }; setCatchup(null); }}
+      onClosed={() => {
+        const action = afterCatchup.current;
+        afterCatchup.current = null;
+        if (!action) return;
+        if (action.kind === 'thread') {
+          openTopic(action.thread.rootId, action.thread.unread.mentioned ? action.thread.lastMention?.messageId : undefined);
+          return;
+        }
+        const { mention } = action;
         if ((mention.threadRootId ?? '') === (threadRootId ?? '')) locateMessage(mention.messageId);
         else router.push({ pathname: '/companions/groups/[groupId]', params: { groupId, deviceId, deviceName,
           messageId: mention.messageId, ...(mention.threadRootId ? { threadRootId: mention.threadRootId } : {}) } } as never);
-      }} />
+      }}
+    />
       <BotGroupInlineFailureSheet
         visible={inlineFailures !== null}
         members={group?.members ?? []}
@@ -2722,7 +2791,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   overlayPane: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   hiddenComposer: { display: 'none' },
   newMessages: { position: 'absolute', bottom: spacing.lg - spacing.xs, right: spacing.lg - spacing.xs, padding: spacing.xs, alignItems: 'flex-end', gap: spacing.sm, maxWidth: '90%' },
-  newMessagesButton: { backgroundColor: colors.surfaceElevated },
   locatedMessage: { backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
   replyDraft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
     backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,

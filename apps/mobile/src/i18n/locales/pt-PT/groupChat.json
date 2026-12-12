@@ -1,4 +1,5 @@
 {
+  "attentionTitle": "Lembretes",
   "hiddenGroups": {
     "title": "Conversas de grupo ocultas",
     "empty": "Sem conversas de grupo ocultas",
@@ -541,6 +542,7 @@
     "hintMany_one": "Novas respostas em {{count}} tópico",
     "hintMany_many": "Novas respostas em {{count}} tópicos",
     "hintMany_other": "Novas respostas em {{count}} tópicos",
+    "hintDismiss": "Agora não",
     "syncingHistory": "A carregar tópicos anteriores…",
     "loadMore": "Carregar mais tópicos",
     "loadingMore": "A carregar mais tópicos…",

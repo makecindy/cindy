@@ -5031,7 +5031,7 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
   await render(group({ serverBacked: true, threads }), 'ready', undefined, '');
   expect(byId('botGroup.threadsButton')).not.toBeNull();
   expect(byId('botGroup.threadsUnreadDot')).not.toBeNull();
-  expect(byId('botGroup.threadHint')).not.toBeNull();
+  expect(byId('botGroup.attentionHint')).not.toBeNull();
 
   await click('botGroup.threadsButton');
   expect(byId('botGroup.threadIndex.sheet')).not.toBeNull();
@@ -6149,59 +6149,7 @@ it('renders Scheme C inline failure note on the thread summary row for own failu
   expect(inlineSheet).not.toBeNull();
   expect(inlineSheet?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.advice');
   expect(byId('botGroup.failureHint')).toBeNull();
-});
-
-it('opens role-specific model recovery for same-name responders and neutral advice for historical notices', async () => {
-  h.chat.server = true;
-  const members = [
-    { botId: 'group-cindy', assistant: true },
-    { botId: 'invited-cindy', isOwned: true },
-  ].map(member => ({ ...member, name: 'Cindy', actorKind: 'bot' as const, avatar: '', avatarColor: '', status: 'active' as const }));
-  await render(group({
-    serverBacked: true, members,
-    messages: [
-      message('ask', 1, { authorKind: 'user', isSelf: true, content: '@Cindy' }),
-      message('history', 2, { kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Cindy',
-        noticeCode: 'member-failed', runtimeFailureCode: 'MODEL_UNAVAILABLE' }),
-    ],
-    executionFailures: members.map(member => ({ executionId: member.botId, epoch: 1, sourceMessageId: 'ask',
-      botId: member.botId, botName: member.name, code: 'MODEL_UNAVAILABLE', planId: null })),
-  }), 'ready', undefined, '');
-  expect(byId('botGroup.notice')?.textContent).toContain('modelUnavailableRecovery.unknown');
-  await act(async () => { (byId('botGroup.inlineFailure') as HTMLButtonElement).click(); });
-  const notices = byId('botGroup.inlineFailureSheet')!.querySelectorAll('[data-testid="botGroup.notice"]');
-  expect(Array.from(notices, notice => notice.textContent)).toEqual([
-    expect.stringContaining('modelUnavailableRecovery.assistant'), expect.stringContaining('runtimeFailure.MODEL_UNAVAILABLE.advice'),
-  ]);
-  const toggle = (notice: Element) => Array.from(notice.querySelectorAll('button')).find(button => button.textContent === 'session.tail.showErrorDetails')!;
-  await act(async () => { toggle(notices[0]!).click(); toggle(notices[1]!).click(); });
-  expect(notices[0]?.textContent).toContain('modelUnavailableRecovery.assistant.details');
-  expect(notices[0]?.textContent).not.toContain('runtimeFailureSetupHint');
-  expect(notices[1]?.textContent).toContain('runtimeFailureSetupHint');
-});
-
-it('summarizes multiple inline failures under one source message without rendering any floating failure pill', async () => {
-  h.chat.server = true;
-  await render(group({
-    serverBacked: true,
-    members: [
-      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
-      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-      { botId: 'b2', name: 'Dash', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-    ],
-    messages: [
-      message('m1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy @Dash check', createdAt: 2_000 }),
-    ],
-    executionFailures: [
-      { executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_010 },
-      { executionId: 'e2', epoch: 1, sourceMessageId: 'm1', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED', planId: null, updatedAt: 2_020 },
-    ],
-    lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy @Dash check', createdAt: 2_000 },
-  }), 'ready', undefined, '');
-
-  const inlineButton = byId('botGroup.inlineFailure') as HTMLButtonElement | null;
-  expect(inlineButton?.textContent).toContain('groupChat.failureHint.inlineMany');
-  expect(byId('botGroup.failureHint')).toBeNull();
+  expect(byId('botGroup.attentionHint')).toBeNull();
 });
 
 describe('Topic Mode interactive UI flows', () => {

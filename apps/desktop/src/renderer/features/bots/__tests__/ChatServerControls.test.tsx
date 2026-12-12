@@ -412,19 +412,24 @@ describe('chat interaction controls', () => {
       const history = useGroupMentionHistory('room');
       return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
         mentions={history?.unreadMentions} saving={history?.saving}
-        onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
+        onReadMentions={history?.markMentionsRead} onRetryMentionRead={history?.retryRead} />;
     }
     render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
-    fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    const trigger = await screen.findByTestId('group-attention-hint');
     const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
+    fireEvent.click(trigger);
     expect((await screen.findByRole('alert')).textContent).toContain('bots.groupChat.mask.catchup.markReadFailed');
     expect(screen.getByText('Please confirm')).toBeTruthy();
     expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
 
     fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(screen.queryByText('Please confirm')).toBeNull();
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
+    expect(screen.getByText('Please confirm')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('group-attention-hint'));
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.thread.hintDismiss' }));
+    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
     const writes = mocks.mentions.mock.calls.filter(([input]) => input.readIds);
     expect(writes).toHaveLength(2);
     expect(writes[1]![0]).toMatchObject({ readIds: ['question'], operationId: writes[0]![0].operationId });
@@ -445,15 +450,18 @@ describe('chat interaction controls', () => {
       const history = useGroupMentionHistory('room');
       return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
         mentions={history?.unreadMentions} saving={history?.saving}
-        onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
+        onReadMentions={history?.markMentionsRead} onRetryMentionRead={history?.retryRead} />;
     }
     const view = render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
-    fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    const trigger = await screen.findByTestId('group-attention-hint');
     const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
-    await waitFor(() => expect(screen.queryByText('Check offline')).toBeNull());
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.getByText('Check offline')).toBeTruthy());
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
+    fireEvent.click(screen.getByText('Check offline'));
+    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
 
     if (leftRoom) view.unmount();
     offline = false;
@@ -461,7 +469,7 @@ describe('chat interaction controls', () => {
     await waitFor(() => expect(mocks.mentions.mock.calls.filter(([input]) => input.readIds)).toHaveLength(2));
     const writes = mocks.mentions.mock.calls.filter(([input]) => input.readIds);
     expect(writes[1]![0]).toMatchObject({ readIds: ['offline-mention'], operationId: writes[0]![0].operationId });
-    expect(screen.queryByText('Check offline')).toBeNull();
+    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
   });
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
     mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
@@ -502,15 +510,17 @@ describe('chat interaction controls', () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
-  it('keeps the original single followed-thread shortcut', () => {
+  it('opens a single followed thread from its inbox row', () => {
     const onOpen = vi.fn();
     const thread = {rootId:'root',rootText:'Followed topic',replyCount:2,following:true,unread:{count:1,mentioned:false,latest:3}} as BotGroupThreadSummary;
     render(<BotGroupThreadHint threads={[thread]} openRootId={null} onOpen={onOpen} />);
     fireEvent.click(screen.getByTestId('group-attention-hint'));
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Followed topic'));
     expect(onOpen).toHaveBeenCalledWith('root');
   });
 
-  it('lists main and thread mentions in the existing hint without showing group threads or reading on locate/dismiss', async () => {
+  it('opens and acknowledges one snapshot, keeps later mentions unread, and lists pending topics in the same dialog', async () => {
     const locate = vi.fn(), read = vi.fn();
     const mentions = [{messageId:'main',authorName:'Peer',text:'Please confirm'},
       {messageId:'reply',threadRootId:'root',authorName:'Peer',text:'Topic question',reply:{companion:{id:'cindy',name:'Cindy'},text:'Waiting for the owner'}}];
@@ -518,19 +528,16 @@ describe('chat interaction controls', () => {
       {rootId:'followed',rootAuthorName:'Peer',rootAuthorBotId:null,rootText:'Followed thread',replyCount:3,following:true,unread:{count:1,mentioned:false,latest:5},lastReply:null},
       {rootId:'other',rootAuthorName:'Peer',rootAuthorBotId:null,rootText:'Unrelated thread',replyCount:2,following:false,unread:{count:0,mentioned:false},lastReply:null},
     ] as BotGroupThreadSummary[];
-    const props = {threads,members:[],openRootId:null,onOpen:vi.fn(),mentions,onLocateMention:locate,onReadMentions:read};
-    const view=render(<BotGroupThreadHint {...props} />);
+    const props = {threads,members:[],openRootId:null,onOpen:vi.fn(),onLocateMention:locate,onReadMentions:read};
+    const view=render(<BotGroupThreadHint {...props} mentions={mentions} />);
     fireEvent.click(screen.getByTestId('group-attention-hint'));
-    fireEvent.click(await screen.findByText('Topic question'));
-    expect(screen.queryByText('Followed thread')).toBeNull();
+    expect(read).toHaveBeenCalledExactlyOnceWith(['main','reply']);
+    const later = { messageId:'next',authorName:'Peer',text:'Next request' };
+    view.rerender(<Tooltip.Provider><BotGroupThreadHint {...props} mentions={[later]} /></Tooltip.Provider>);
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('4');
+    expect(screen.queryByText('Next request')).toBeNull();
+    expect(screen.getByTestId('group-thread-updates')).toBeTruthy();
     expect(screen.queryByText('Unrelated thread')).toBeNull();
-    expect(locate).toHaveBeenCalledWith(mentions[1]);
-    expect(read).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:k('thread.hintDismiss')}));
-    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
-    expect(read).not.toHaveBeenCalled();
-    view.rerender(<Tooltip.Provider><BotGroupThreadHint {...props} mentions={[...mentions,{messageId:'new',authorName:'Peer',text:'New request'}]} /></Tooltip.Provider>);
-    fireEvent.click(screen.getByTestId('group-attention-hint'));
     const reply = await screen.findByText('Waiting for the owner');
     const toggle = screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.answered' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
@@ -538,10 +545,13 @@ describe('chat interaction controls', () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(reply.parentElement?.hidden).toBe(false);
-    expect(locate).toHaveBeenCalledTimes(1);
-    expect(read).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'bots.groupChat.mask.catchup.markAll'}));
-    expect(read).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText('Topic question'));
+    expect(locate).toHaveBeenCalledWith(mentions[1]);
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('group-attention-hint'));
+    fireEvent.click(screen.getByTestId('group-attention-hint'));
+    expect(read).toHaveBeenLastCalledWith(['next']);
+    expect(screen.getByText('Next request')).toBeTruthy();
   });
 
   it('preserves thread unread in the background and acknowledges on returning to the window', async () => {
