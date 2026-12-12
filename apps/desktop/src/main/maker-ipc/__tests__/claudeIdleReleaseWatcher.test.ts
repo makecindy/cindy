@@ -4,6 +4,7 @@ import path from 'node:path';
 import { makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta, type SessionStorage, type StartSessionOptions } from '@cindy/maker-core';
 import { createRehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression';
+import { defaultIdleResidentWatermarks } from '../../remote-agent/host/idleReclaimPolicy';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
 import { AgentInputCoordinator } from '../agent-input-coordinator';
@@ -50,6 +51,32 @@ async function aged(f: ReturnType<typeof fixture>) {
 afterEach(() => vi.useRealTimers());
 
 describe('ordinary Claude idle runtime release', () => {
+  it.each([
+    { kind: 'codex', pressure: false, extra: 4, firstBatch: 4 },
+    { kind: 'acp', pressure: true, extra: 1, firstBatch: 2 },
+  ] as const)('drains $kind to the idle target across sweeps and stops there', async ({ kind, pressure, extra, firstBatch }) => {
+    const f = fixture(kind);
+    const { maxIdleResident, targetIdleResident } = defaultIdleResidentWatermarks();
+    const sessions = f.deps.listSessions;
+    const initial = maxIdleResident + extra;
+    for (let i = 1; i < initial; i++) sessions().push({ ...f.session, id: 'idle-' + i });
+    await f.watcher.scanNow();
+    f.advance(10);
+    f.deps.memoryPressure.mockReturnValue(pressure);
+    await f.watcher.scanNow();
+    expect(sessions()).toHaveLength(initial - firstBatch);
+
+    f.deps.memoryPressure.mockReturnValue(false);
+    const freshCount = maxIdleResident - sessions().length;
+    for (let i = 0; i < freshCount; i++) sessions().push({ ...f.session, id: 'new-' + i });
+    await f.watcher.scanNow();
+    expect(sessions()).toHaveLength(targetIdleResident + freshCount);
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(sessions()).toHaveLength(targetIdleResident + freshCount);
+    f.watcher.stop();
+  });
+
   it('excludes running sessions from the idle limit and releases the oldest idle batch first', async () => {
     const f = fixture('acp');
     let running = true;

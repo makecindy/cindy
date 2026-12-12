@@ -86,9 +86,14 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
   let timer: ReturnType<typeof setInterval> | undefined;
   let epoch = 0;
   let scanning = false;
+  let drainingToTarget = false;
   const forget = (session: IdleClaudeSession) => {
     tracked.get(session)?.unsubscribe();
     tracked.delete(session);
+  };
+  const resetTracking = () => {
+    drainingToTarget = false;
+    for (const session of tracked.keys()) forget(session);
   };
   const busy = (session: IdleClaudeSession, retryFailedClose = false) =>
     (session.getStatus() !== 'active' && !(retryFailedClose && session.getStatus() === 'error'))
@@ -110,7 +115,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
     try {
       const minutes = deps.readMinutes();
       if (!Number.isFinite(minutes) || minutes <= 0) {
-        for (const session of tracked.keys()) forget(session);
+        resetTracking();
         return;
       }
       const sessions = deps.listSessions().filter(s => s.agentKind === agentKind && !s.remoteHostId && !s.agentDeviceId);
@@ -118,15 +123,19 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       for (const session of tracked.keys()) if (!live.has(session)) forget(session);
       const automatic = agentKind !== 'claude-code';
       const pressure = automatic && sessions.length > 0 && (deps.memoryPressure ?? underMemoryPressure)();
-      const idleCount = automatic && sessions.length > policy.maxIdleResident
-        ? sessions.filter(session => {
+      const idleLimit = drainingToTarget ? policy.targetIdleResident : policy.maxIdleResident;
+      const idle = new Set<IdleClaudeSession>();
+      if (automatic && sessions.length > idleLimit) {
+        for (const session of sessions) {
           const state = tracked.get(session);
-          return state && deps.now() - state.since >= policy.lruMinIdleMs
-            && state.generation === session.getTurnGeneration() && !busy(session, state.closeFailed);
-        }).length : 0;
-      const excess = idleCount > policy.maxIdleResident
-        ? Math.min(policy.lruMaxEvictPerSweep, idleCount - policy.targetIdleResident) : 0;
-      let budget = pressure ? policy.memoryPressureEvictBatch : excess;
+          if (state && deps.now() - state.since >= policy.lruMinIdleMs
+            && state.generation === session.getTurnGeneration() && !busy(session, state.closeFailed)) {
+            idle.add(session);
+          }
+        }
+      }
+      const excess = idle.size > idleLimit ? idle.size - policy.targetIdleResident : 0;
+      let budget = pressure ? policy.memoryPressureEvictBatch : Math.min(policy.lruMaxEvictPerSweep, excess);
       if (budget) sessions.sort((a, b) => (tracked.get(a)?.since ?? Infinity) - (tracked.get(b)?.since ?? Infinity));
       const threshold = (base: number, pending: boolean) => {
         if (pending) return resolveAsyncQuestionIdleReleaseMinutes(base);
@@ -179,6 +188,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
             try {
               if (await deps.close(session, state.closeFailed)) {
                 if (budget > 0) budget--;
+                idle.delete(session);
                 forget(session);
                 deps.released(session.id, Math.max(0, deps.now() - state.since));
               }
@@ -192,6 +202,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           deps.warn(`${label} idle release skipped: runtime or task state unavailable`);
         }
       }
+      if (scanEpoch === epoch) drainingToTarget = excess > 0 && idle.size > policy.targetIdleResident;
     } catch {
       deps.warn(`${label} idle release scan failed`);
     } finally { scanning = false; }
@@ -207,7 +218,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       epoch += 1;
       if (timer) clearInterval(timer);
       timer = undefined;
-      for (const session of tracked.keys()) forget(session);
+      resetTracking();
     },
   };
 }
