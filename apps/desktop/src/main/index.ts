@@ -28,7 +28,19 @@ import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
-import { prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
+import {
+  prepareCindyVersionStartup,
+  dispatchCindyVersionStartup,
+  resolveWindowsPersonalActivationProfile,
+} from './cindy-make/versionStartup.js';
+import { getCindyVersionLockScope } from './cindy-make/versionRuntimeIdentity.js';
+import { DEEP_LINK_URL_PREFIX } from '../shared/deepLinkSchemes.js';
+import {
+  forwardWindowsLaunchActivation,
+  WINDOWS_PERSONAL_ACTIVATION_ACK,
+  WINDOWS_PERSONAL_ACTIVATION_FLAG,
+} from './windowsDeepLinkHandoff.js';
+import { loadPackagedWindowsShellNative } from './windowsTaskbarNative.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
 import { stripInheritedCliProxyBridgeEnv } from '@cindy/anthropic-compat-proxy';
@@ -50,6 +62,24 @@ import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedN
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
 } else {
+  const windowsPackaged = process.platform === 'win32' && app.isPackaged;
+  const windowsTaskbarLaunch = windowsPackaged && process.argv.length === 1;
+
+  function forwardTaskbarActivation(lockScopeDir: string): boolean {
+    return forwardWindowsLaunchActivation({
+      argv: [process.execPath],
+      lockScopeDir,
+      deepLinkPrefix: DEEP_LINK_URL_PREFIX,
+      loadNative: loadPackagedWindowsShellNative,
+      onFailure: () => createLogger('deepLink:handoff').warn('Windows launch activation handoff failed'),
+    });
+  }
+
+  if (windowsPackaged && process.argv.length === 2 && process.argv[1] === WINDOWS_PERSONAL_ACTIVATION_FLAG) {
+    const profile = resolveWindowsPersonalActivationProfile();
+    exit(profile && forwardTaskbarActivation(profile) ? WINDOWS_PERSONAL_ACTIVATION_ACK : 1);
+  }
+
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
     app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -331,7 +361,19 @@ if (isPackagedNativeAbiSmoke()) {
   });
 
   async function dispatch(): Promise<void> {
-    if (await dispatchCindyVersionStartup()) return;
+    const forwardPersonalActivation = windowsTaskbarLaunch
+      ? (resolveExecutable: () => string, activePid: number) => {
+          const native = loadPackagedWindowsShellNative();
+          return native?.launchPersonalTaskbarActivation && !native.isProcessElevated()
+            ? native.launchPersonalTaskbarActivation(resolveExecutable(), activePid)
+            : false;
+        }
+      : undefined;
+    if (await dispatchCindyVersionStartup(forwardPersonalActivation)) return;
+    if (windowsTaskbarLaunch && getCindyVersionLockScope() !== 'dev' && forwardTaskbarActivation(app.getPath('userData'))) {
+      app.exit(0);
+      return;
+    }
     const cleanupDevInstance = await beginDesktopDevInstance(desktopDevInstanceOptions);
     process.once('exit', cleanupDevInstance);
     app.once('will-quit', cleanupDevInstance);

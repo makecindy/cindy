@@ -33,9 +33,11 @@ use windows_sys::Win32::{
         },
         RemoteDesktop::ProcessIdToSessionId,
         Threading::{
-            CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
-            QueryFullProcessImageNameW, SetEvent, WaitForMultipleObjects, INFINITE,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            CreateEventW, CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
+            OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, ResumeThread, SetEvent,
+            TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, CREATE_NO_WINDOW,
+            CREATE_SUSPENDED, INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+            STARTUPINFOW,
         },
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
@@ -400,6 +402,65 @@ fn process_image(process: HANDLE) -> io::Result<Vec<u16>> {
     buffer.truncate(length as usize);
     Ok(buffer)
 }
+fn same_image(left: &[u16], right: &[u16]) -> bool {
+    (unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left.len() as i32,
+            right.as_ptr(),
+            right.len() as i32,
+            1,
+        )
+    }) == CSTR_EQUAL
+}
+
+#[napi]
+pub fn launch_personal_taskbar_activation(executable: String, active_pid: u32) -> napi::Result<bool> {
+    if is_process_elevated()? || executable.contains('\0') || active_pid == 0 {
+        return Ok(false);
+    }
+    let Some(directory) = std::path::Path::new(&executable).parent() else {
+        return Ok(false);
+    };
+    if !directory.is_absolute() {
+        return Ok(false);
+    }
+    let active = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, active_pid) });
+    let Ok(active) = active else {
+        return Ok(false);
+    };
+    let mut image = wide(&executable);
+    image.pop();
+    if !process_image(active.0).is_ok_and(|peer| same_image(&peer, &image)) {
+        return Ok(false);
+    }
+    image.push(0);
+    let mut command = wide("Cindy.exe --cindy-version-taskbar-activation");
+    let cwd = wide(&directory.to_string_lossy());
+    let mut startup: STARTUPINFOW = unsafe { mem::zeroed() };
+    startup.cb = mem::size_of::<STARTUPINFOW>() as u32;
+    let mut child: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+    if unsafe {
+        CreateProcessW(
+            image.as_ptr(), command.as_mut_ptr(), ptr::null(), ptr::null(), 0,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW, ptr::null(), cwd.as_ptr(), &startup, &mut child,
+        )
+    } == 0 {
+        return Ok(false);
+    }
+    let process = Handle(child.hProcess);
+    let thread = Handle(child.hThread);
+    unsafe { AllowSetForegroundWindow(child.dwProcessId) };
+    if unsafe { ResumeThread(thread.0) } == u32::MAX
+        || unsafe { WaitForSingleObject(process.0, 5_000) } != WAIT_OBJECT_0
+    {
+        unsafe { TerminateProcess(process.0, 1) };
+        return Ok(false);
+    }
+    let mut code = 0;
+    Ok(unsafe { GetExitCodeProcess(process.0, &mut code) } != 0 && code == 42)
+}
+
 fn verified_peer(pipe: HANDLE, server: bool) -> io::Result<u32> {
     let mut pid = 0;
     let identified = unsafe {
@@ -418,15 +479,6 @@ fn verified_peer(pipe: HANDLE, server: bool) -> io::Result<u32> {
     let mut current_session = 0;
     let peer_image = process_image(process.0)?;
     let current_image = process_image(current)?;
-    let same_image = unsafe {
-        CompareStringOrdinal(
-            peer_image.as_ptr(),
-            peer_image.len() as i32,
-            current_image.as_ptr(),
-            current_image.len() as i32,
-            1,
-        )
-    } == CSTR_EQUAL;
     let peer_user = if server {
         pipe_owner_sid(pipe)?
     } else {
@@ -436,7 +488,7 @@ fn verified_peer(pipe: HANDLE, server: bool) -> io::Result<u32> {
         || unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut current_session) } == 0
         || server_session != current_session
         || peer_user != user_sid(current)?
-        || !same_image
+        || !same_image(&peer_image, &current_image)
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -290,7 +290,11 @@ describe('one original version type for Dev and installed Cindy', () => {
       '--cindy-version-profile=' + h.profile,
       '--cindy-version-launch=' + request.id,
     );
-    startup.prepareCindyVersionStartup();
+    const beforeClaim = vi.fn(() => {
+      expect(store.readVersionJson(startup.versionRequestPath(h.profile, request.id))).toEqual(request);
+    });
+    startup.prepareCindyVersionStartup(beforeClaim);
+    expect(beforeClaim).toHaveBeenCalledExactlyOnceWith(original.profile.userData);
     expect(h.profile).toBe(original.profile.userData);
     expect(startup.getCurrentCindyVersionId()).toBe('original');
     expect(process.argv.some((arg) => arg.startsWith('--cindy-version-'))).toBe(false);
@@ -301,6 +305,17 @@ describe('one original version type for Dev and installed Cindy', () => {
     expect(store.readVersionJson(startup.versionRequestPath(h.profile, request.id))).toMatchObject({
       state: 'ready',
     });
+  });
+  it.each(['helper', 'launch'])('does not record a version %s PID if profile admission fails', (flag) => {
+    saveOriginal();
+    const request = launchRequest();
+    const requestPath = startup.versionRequestPath(h.profile, request.id);
+    process.argv.push(`--cindy-version-profile=${h.profile}`, `--cindy-version-${flag}=${request.id}`);
+    const denied = new Error('profile not writable');
+    const beforeClaim = vi.fn(() => { throw denied; });
+    expect(() => startup.prepareCindyVersionStartup(beforeClaim)).toThrow(denied);
+    expect(beforeClaim).toHaveBeenCalledExactlyOnceWith(original.profile.userData);
+    expect(store.readVersionJson(requestPath)).toEqual(request);
   });
   it('allows Forge hot reload to reuse its running Dev supervisor without replaying the switch', async () => {
     saveOriginal();
@@ -350,6 +365,102 @@ describe('one original version type for Dev and installed Cindy', () => {
     expect(h.spawn).not.toHaveBeenCalled();
     expect((await import('../versionRuntimeIdentity')).getCindyVersionLockScope()).toBe('profile');
   });
+  it.each([false, true])(
+    'exits after the active personal executable acknowledges an unadorned launch (Make enabled=%s)',
+    async (makeEnabled) => {
+      h.makeEnabled = makeEnabled;
+      h.packaged = true;
+      delete original.development;
+      saveOriginal();
+      const personal = await savePersonalVersion();
+      const active = 45003;
+      h.live.add(active);
+      store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'active.json'), {
+        pid: active,
+        id: personal.id,
+        scope: 'profile',
+        windowsTaskbarActivation: 1,
+      });
+      process.argv = [process.execPath];
+      const launch = vi.fn((resolveExecutable: () => string, pid: number) => {
+        expect(resolveExecutable()).toBe(fs.realpathSync(personal.executable));
+        expect(pid).toBe(active);
+        return true;
+      });
+      expect(await startup.dispatchCindyVersionStartup(launch)).toBe(true);
+      expect(launch).toHaveBeenCalledOnce();
+      expect(h.exit).toHaveBeenCalledExactlyOnceWith(0);
+      expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['same directory', 'different directory', 'inherited launch request'])(
+    'resolves a read-only taskbar relay profile for %s',
+    async (target) => {
+      const physicalProfile = h.profile;
+      const profileAlias = path.join(root, 'profile-alias');
+      await symlink(physicalProfile, profileAlias, process.platform === 'win32' ? 'junction' : 'dir');
+      h.profile = profileAlias;
+      original.profile.userData = profileAlias;
+      h.packaged = true;
+      delete original.development;
+      saveOriginal();
+      const personal = await savePersonalVersion();
+      const executable = fs.realpathSync(personal.executable);
+      const inherited = target === 'inherited launch request' ? launchRequest({ targetId: personal.id }) : null;
+      if (inherited) {
+        vi.stubEnv('CINDY_VERSION_PROFILE', profileAlias);
+        vi.stubEnv('CINDY_VERSION_LAUNCH', inherited.id);
+      }
+      if (target === 'different directory') {
+        const otherProfile = path.join(root, 'other-profile');
+        await mkdir(otherProfile);
+        const file = path.join(store.versionDirectory(profileAlias, personal.id), 'version.json');
+        const record = store.readPersonalVersion(profileAlias, personal.id);
+        store.writeVersionJson(file, { ...record, profile: { ...record.profile, userData: otherProfile } });
+      }
+      h.profile = path.join(root, 'default-profile');
+      process.execPath = executable;
+      process.argv = [executable, '--cindy-version-taskbar-activation'];
+      if (target === 'different directory') {
+        expect(() => startup.resolveWindowsPersonalActivationProfile()).toThrow('unavailable');
+      } else {
+        expect(startup.resolveWindowsPersonalActivationProfile()).toBe(profileAlias);
+      }
+      expect(startup.getCurrentCindyVersionId()).toBe('original');
+      expect(h.profile).toBe(path.join(root, 'default-profile'));
+      if (inherited) expect(store.readVersionJson(startup.versionRequestPath(profileAlias, inherited.id))).toEqual(inherited);
+    },
+  );
+  it.each(['older version', 'argument', 'explicit restore', 'no acknowledgement', 'bad digest'])(
+    'retains normal arbitration for %s without exiting early',
+    async (reason) => {
+      h.packaged = true;
+      delete original.development;
+      saveOriginal();
+      const personal = await savePersonalVersion({ corrupt: reason === 'bad digest' });
+      const active = 45003;
+      h.live.add(active);
+      store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'active.json'), {
+        pid: active,
+        id: personal.id,
+        scope: 'profile',
+        ...(reason === 'older version' ? {} : { windowsTaskbarActivation: 1 }),
+      });
+      process.argv = [process.execPath];
+      if (reason === 'argument') process.argv.push('cindy://focus/test');
+      if (reason === 'explicit restore') process.argv.push('--cindy-version-original');
+      const run = vi.fn((_exe: string) => false);
+      const launch = (resolveExecutable: () => string) => run(resolveExecutable());
+      expect(await startup.dispatchCindyVersionStartup(launch)).toBe(false);
+      if (reason === 'no acknowledgement') {
+        expect(run).toHaveBeenCalledExactlyOnceWith(fs.realpathSync(personal.executable));
+      } else {
+        expect(run).not.toHaveBeenCalled();
+      }
+      expect(h.exit).not.toHaveBeenCalled();
+      expect((await import('../versionRuntimeIdentity')).getCindyVersionLockScope()).toBe('profile');
+    },
+  );
   it.each(['different-executable', 'different-app', 'expired', 'cancelled'])(
     'rejects %s handoffs before opening a profile',
     (failure) => {
