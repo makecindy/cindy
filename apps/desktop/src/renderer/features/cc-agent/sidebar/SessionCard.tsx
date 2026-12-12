@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   DragEvent as ReactDragEvent,
+  HTMLAttributes,
   MouseEvent as ReactMouseEvent,
   ReactElement,
   ReactNode,
@@ -66,7 +67,7 @@ import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { SessionShareExportDialog } from './SessionShareExportDialog';
 import { SessionRenameInput } from '../SessionRenameInput';
 import { isNestedSessionRowAction, SidebarTitleMarquee, type SessionItemProps } from './SessionItem';
-import { SessionTooltip } from './SessionTooltip';
+import { SessionTooltip, type SessionTooltipMeta } from './SessionTooltip';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
 import { resolveSidebarRowIdentity } from './sidebarRowIdentity';
 import { SessionOriginMark } from './SessionOriginMark';
@@ -139,6 +140,57 @@ export type SessionCardProps = SessionItemProps & {
   hideBottomDivider?: boolean;
 };
 
+function SessionCardTooltipSurface({
+  sessionId,
+  prRefs,
+  isAutomationSession,
+  hoverText,
+  meta,
+  cardRef,
+  children,
+  ...rowProps
+}: Omit<HTMLAttributes<HTMLDivElement>, 'onPointerOver' | 'onPointerLeave'> & {
+  [key: `data-${string}`]: string | undefined;
+  sessionId: string;
+  prRefs: readonly SessionPrRef[];
+  isAutomationSession?: boolean;
+  hoverText?: string | null;
+  meta: SessionTooltipMeta;
+  cardRef: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+}) {
+  const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = rowTooltipOpen;
+  return (
+    <SessionTooltip
+      sessionId={sessionId}
+      prRefs={prRefs}
+      isAutomationSession={isAutomationSession}
+      hoverText={hoverText}
+      meta={meta}
+      controlledOpen={rowTooltipOpen}
+      onOpenChange={setRowTooltipOpen}
+    >
+      <div
+        ref={cardRef}
+        {...rowProps}
+        onPointerOver={(event) => {
+          const nextOpen = !isNestedSessionRowAction(event.target, event.currentTarget);
+          if (nextOpen === openRef.current) return;
+          setRowTooltipOpen(nextOpen);
+        }}
+        onPointerLeave={() => {
+          if (!openRef.current) return;
+          setRowTooltipOpen(false);
+        }}
+      >
+        {children}
+      </div>
+    </SessionTooltip>
+  );
+}
+
 export const SessionCard = withSidebarNavigation<SessionCardProps>(function SessionCard({
   navigate,
   inboxMode = false,
@@ -190,7 +242,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const remoteWorkerRunning = useRemoteLeadWorkerRunning(session.id, session.orcaRole === 'lead' ? session.deviceLinkDeviceId : undefined);
   const pluginPage = session.source === 'plugin-page';
-  const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
   const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
   const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
   const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
@@ -243,7 +294,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       shortcut={shortcut}
       onMore={() => {
         setTagEditorOpen(true);
-        setMenuPos(null);
+        closeMenu();
       }}
     />
   );
@@ -369,7 +420,17 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     return registerPrConsumer(session.id, remoteDeviceId);
   }, [wantsPrInfo, remoteDeviceId, session.id, registerPrConsumer]);
 
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [menuState, setMenuState] = useState<{
+    pos: { x: number; y: number } | null;
+    mounted: boolean;
+  }>({ pos: null, mounted: false });
+  const menuPos = menuState.pos;
+  const openMenuAt = useCallback((pos: { x: number; y: number }) => {
+    setMenuState({ pos, mounted: true });
+  }, []);
+  const closeMenu = useCallback(() => {
+    setMenuState((prev) => (prev.pos === null ? prev : { pos: null, mounted: prev.mounted }));
+  }, []);
   const [archivePending, setArchivePending] = useState(false);
   const [shareExportOpen, setShareExportOpen] = useState(false);
   const confirmPillRef = useRef<HTMLButtonElement>(null);
@@ -410,16 +471,24 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
 
   const [dragContainerState, setDragContainerState] = useState({
     inSortableContainer: true,
-    sortableDragBlocked: false,
+    sortableDragBlocked: true,
     nativeSortable: false,
   });
   useEffect(() => {
     const card = cardRef.current;
-    setDragContainerState({
+    const next = {
       inSortableContainer: Boolean(card?.closest('[data-sortable-id]')),
       sortableDragBlocked: Boolean(card?.closest('[data-no-drag]')),
       nativeSortable: Boolean(card?.closest('[data-sortable-native-dnd]')),
-    });
+    };
+    if (!needsDedicatedSplitGroupDragHandle(next)) return;
+    setDragContainerState((prev) =>
+      needsDedicatedSplitGroupDragHandle(prev) === needsDedicatedSplitGroupDragHandle(next) &&
+      (prev.nativeSortable || !needsDedicatedSplitGroupDragHandle(prev)) ===
+        (next.nativeSortable || !needsDedicatedSplitGroupDragHandle(next))
+        ? prev
+        : next,
+    );
   }, []);
   const needsSplitDragHandle = needsDedicatedSplitGroupDragHandle(dragContainerState);
   const splitDragEnabled = !navigationOnly && isSplitGroupDragSource({
@@ -621,7 +690,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     session.orcaRole !== 'worker' &&
     !session.deviceLinkDeviceId;
 
-  const exportShareMenuItem = canExportShare ? (
+  const exportShareMenuItem = canExportShare && menuPos !== null ? (
     <DropdownMenuItem onSelect={handleExportShareSelect} className={MENU_ITEM_CLASS}>
       {t('ccAgent.sidebar.sessionMenu.exportShare')}
     </DropdownMenuItem>
@@ -634,7 +703,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     !session.deviceLinkDeviceId &&
     session.status !== 'archived';
 
-  const moveToProjectSubmenu = canMoveToProject ? (
+  const moveToProjectSubmenu = canMoveToProject && menuPos !== null ? (
     <SessionProjectMoveSubmenu
       projectOptions={projectOptions}
       currentSession={session}
@@ -742,9 +811,21 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     !archivePending &&
     (!inboxMode || showCardUnarchiveAction || showCardCompleteAction);
 
-  const row = (
-    <div
-      ref={cardRef}
+  const tooltipMeta = {
+    session,
+    sourceLabel,
+    hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
+    followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+  };
+
+  return (
+    <SessionCardTooltipSurface
+      sessionId={session.id}
+      prRefs={cardPrRefs}
+      isAutomationSession={isAutomationGenerated && !insideAutomationGroup}
+      hoverText={hoverText}
+      meta={tooltipMeta}
+      cardRef={cardRef}
       data-session-id={session.id}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
       data-scroll-key={scrollAnchorKey ?? (navigationOnly ? undefined : `t:${session.id}`)}
@@ -762,10 +843,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       onPointerCancelCapture={() => {
         dragStartTargetRef.current = null;
       }}
-      onPointerOver={(event) => {
-        setRowTooltipOpen(!isNestedSessionRowAction(event.target, event.currentTarget));
-      }}
-      onPointerLeave={() => setRowTooltipOpen(false)}
       onDragStart={handleDragStart}
       onDragEnd={(event) => {
         dragStartTargetRef.current = null;
@@ -807,7 +884,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         e.stopPropagation();
         if (!canOpenTaskMenu) return;
         if (!navigationOnly) prefetchRemovalPreflight();
-        setMenuPos({ x: e.clientX, y: e.clientY });
+        openMenuAt({ x: e.clientX, y: e.clientY });
       }}
       className={cn(
         'group/card relative w-full overflow-hidden text-left cursor-pointer',
@@ -976,7 +1053,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 onOpenMenu={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   prefetchRemovalPreflight();
-                  setMenuPos({ x: rect.left, y: rect.bottom + 2 });
+                  openMenuAt({ x: rect.left, y: rect.bottom + 2 });
                 }}
                 onArchiveNow={() => onAction(session.id, 'archive-now')}
                 onComplete={() => {
@@ -1037,7 +1114,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
                     prefetchRemovalPreflight();
-                    setMenuPos({ x: rect.left, y: rect.bottom + 2 });
+                    openMenuAt({ x: rect.left, y: rect.bottom + 2 });
                   }}
                 >
                   <EllipsisVertical size={13} strokeWidth={2} />
@@ -1256,11 +1333,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         </span>
       )}
 
-      {canOpenTaskMenu && !isEditing && (
+      {canOpenTaskMenu && !isEditing && menuState.mounted && (
         <DropdownMenu
           open={menuPos !== null}
           onOpenChange={(open) => {
-            if (!open) setMenuPos(null);
+            if (!open) closeMenu();
           }}
         >
           <DropdownMenuTrigger asChild>
@@ -1303,26 +1380,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
           onOpenChange={setShareExportOpen}
         />
       )}
-    </div>
-  );
-  const tooltipMeta = {
-    session,
-    sourceLabel,
-    hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
-    followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
-  };
-  return (
-    <SessionTooltip
-      sessionId={session.id}
-      prRefs={cardPrRefs}
-      isAutomationSession={isAutomationGenerated && !insideAutomationGroup}
-      hoverText={hoverText}
-      meta={tooltipMeta}
-      controlledOpen={rowTooltipOpen}
-      onOpenChange={setRowTooltipOpen}
-    >
-      {row}
-    </SessionTooltip>
+    </SessionCardTooltipSurface>
   );
 });
 

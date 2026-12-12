@@ -68,6 +68,30 @@ function idleActivity(sessionId: string, overrides: Partial<SessionActivitySnaps
 }
 
 describe('projectTaskInboxView', () => {
+  it('uses the latest live or saved activity for both time filters and task ordering', async () => {
+    const rows = [
+      makeRow('live'),
+      makeRow('saved', { lastActivityAt: NOW - 2 * 60_000 }),
+      makeRow('quiet'),
+    ];
+    const deps = {
+      now: () => NOW,
+      readActivity: async (id: string) => idleActivity(id, {
+        source: 'live',
+        phase: 'running',
+        currentTurnActive: true,
+        lastActivityAtMs: id === 'live' ? NOW - 60_000 : H2,
+      }),
+    };
+    const recent = await projectTaskInboxView(rows, { view: 'all', activeWithinMinutes: 5 }, deps);
+    expect(recent.tasks.map(({ id, idleMinutes }) => [id, idleMinutes])).toEqual([
+      ['live', 1], ['saved', 2],
+    ]);
+    expect(recent.tasks[0]?.lastActivityAt).toBe(new Date(NOW - 60_000).toISOString());
+    const idle = await projectTaskInboxView(rows, { view: 'all', idleAtLeastMinutes: 30 }, deps);
+    expect(idle.tasks.map((task) => task.id)).toEqual(['quiet']);
+  });
+
   it('counts handled IM tasks alongside archived tasks until the conversation resumes', async () => {
     const handled = {
       ...makeRow('im', { source: 'feishu', inboxHandledAt: H1 }),
@@ -81,6 +105,16 @@ describe('projectTaskInboxView', () => {
     expect(done.counts.archived).toBe(2);
     expect(done.tasks.map(task => task.id)).toEqual(['archived', 'im']);
     expect(done.tasks[1]).not.toHaveProperty('archived');
+    const running = await projectTaskInboxView([handled], { view: 'working', activeWithinMinutes: 5 }, {
+      ...deps,
+      readActivity: async (id: string) => idleActivity(id, {
+        source: 'live', phase: 'running', currentTurnActive: true, lastActivityAtMs: NOW - 60_000,
+      }),
+    });
+    expect(running).toMatchObject({
+      counts: { archived: 1, working: 1 },
+      tasks: [{ id: 'im', section: 'working', idleMinutes: 1 }],
+    });
     const resumed = await projectTaskInboxView([{ ...handled, lastActivityAt: NOW }], { view: 'inbox' }, deps);
     expect(resumed).toMatchObject({ counts: { archived: 1, inbox: 1 }, tasks: [{ id: 'im' }] });
   });
