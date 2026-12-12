@@ -58,6 +58,12 @@ describe('readInvokeDeduplicator', () => {
       dedup.run('host', 'worktree:detect-cwd', [{ cwd: '/repo' }], fresh, { noResultCache: true }),
     ).resolves.toEqual({ repoRoot: '/repo-2' });
     expect(fresh).toHaveBeenCalledTimes(1);
+
+    const afterUncached = vi.fn(async () => ({ repoRoot: '/repo-3' }));
+    await expect(
+      dedup.run('host', 'worktree:detect-cwd', [{ cwd: '/repo' }], afterUncached),
+    ).resolves.toEqual({ repoRoot: '/repo-3' });
+    expect(afterUncached).toHaveBeenCalledTimes(1);
   });
 
   it('prevents an invalidated in-flight read from writing stale data into cache', async () => {

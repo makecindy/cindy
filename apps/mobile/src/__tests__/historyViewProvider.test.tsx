@@ -2511,6 +2511,20 @@ describe('Provider network recovery priority', () => {
       'fc00::2',
       '240e:390:1234:5678:1111:2222:3333:4444',
     ]));
+    expect(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '240e:390:aaaa:1111::1',
+    ])).not.toBe(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '2409:8a00:bbbb:2222::1',
+    ]));
+    expect(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '240e:390:aaaa:1111::1',
+    ])).toBe(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '240e:390:aaaa:1111::9999',
+    ]));
     expect(isLocalIpRouteReplaced('192.168.1.50,198.18.0.1', '10.22.33.44,198.18.0.1')).toBe(true);
     expect(isLocalIpRouteReplaced('192.168.1.50,198.18.0.1', '10.0.0.2,192.168.1.50,198.18.0.1')).toBe(false);
 

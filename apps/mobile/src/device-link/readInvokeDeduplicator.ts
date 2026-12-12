@@ -104,6 +104,8 @@ export function createReadInvokeDeduplicator(
       const key = buildKey(deviceId, channel, args);
       if (key === null) return task();
       if (options?.noResultCache === true) {
+        cached.delete(key);
+        inFlight.delete(key);
         recordLatestSeq(key);
         return task();
       }

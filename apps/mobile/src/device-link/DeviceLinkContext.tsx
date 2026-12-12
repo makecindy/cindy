@@ -325,21 +325,24 @@ function normalizeIpv6Prefix64(ip: string): string | null {
 
 export function normalizeLocalIpSignature(raw: readonly string[] | null | undefined): string | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
-  const ipv4 = new Set<string>();
+  const primaryIpv4 = new Set<string>();
+  const benchmarkIpv4 = new Set<string>();
   const ipv6Prefixes = new Set<string>();
   for (const item of raw) {
     const ip = typeof item === 'string' ? item.trim().split('%')[0] : '';
     if (!ip) continue;
     if (isIpv4Literal(ip)) {
       if (ip === '0.0.0.0' || ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
-      ipv4.add(ip);
+      if (BENCHMARK_VPN_IPV4_RE.test(ip)) benchmarkIpv4.add(ip);
+      else primaryIpv4.add(ip);
     } else if (ip.includes(':') && isUsableIpv6Candidate(ip) && !IPV6_ULA_RE.test(ip)) {
       const prefix = normalizeIpv6Prefix64(ip);
       if (prefix) ipv6Prefixes.add(prefix);
     }
   }
-  if (ipv4.size > 0) return [...ipv4].sort().join(',');
-  return ipv6Prefixes.size > 0 ? [...ipv6Prefixes].sort().join(',') : null;
+  if (primaryIpv4.size > 0) return [...primaryIpv4].sort().join(',');
+  if (ipv6Prefixes.size > 0) return [...ipv6Prefixes].sort().join(',');
+  return benchmarkIpv4.size > 0 ? [...benchmarkIpv4].sort().join(',') : null;
 }
 
 export function isLocalIpRouteReplaced(previousSignature: string, nextSignature: string): boolean {
