@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, lstatSync, readFileSync, renameSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, copyFileSync, linkSync, mkdtempSync, mkdirSync, lstatSync, readdirSync, readFileSync,
+  renameSync, realpathSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
-import { acquireHostAdmission, AdmissionError, enterLegacyWriter, type HandoverGate } from '@cindy/maker-core/handover-gate';
+import {
+  acquireHostAdmission, AdmissionError, enterLegacyWriter, isHostProfileAdopted,
+  WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE, type HandoverGate,
+} from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { admitHostProfile } from './handover-admission.js';
 
@@ -67,6 +74,23 @@ test('handover fences account migrations and retains Host ownership after shutdo
   const restarted = await admitHostProfile(profile, drizzle, proof);
   restarted.admission!.assertCurrent();
   restarted.release();
+});
+
+test('a profile counts as adopted only after the ledger records a handover, not after failed attempts', async t => {
+  const { proof, profile, drizzle } = fixture(t);
+  assert.equal(isHostProfileAdopted(join(profile, 'missing')), false);
+  assert.equal(isHostProfileAdopted(profile), false);
+  writeFileSync(join(profile, 'handover-reboot.sqlite'), '');
+  await assert.rejects(admitHostProfile(profile, drizzle, {
+    ...proof, verifyRetirement: async () => { throw new AdmissionError('WRITER_RESTART_REQUIRED'); },
+  }), { code: 'WRITER_RESTART_REQUIRED' });
+  assert.equal(isHostProfileAdopted(profile), false);
+  const host = await admitHostProfile(profile, drizzle, proof);
+  assert.equal(isHostProfileAdopted(profile), true);
+  host.release();
+  assert.equal(isHostProfileAdopted(profile), true);
+  writeFileSync(join(profile, 'writer-admission.sqlite'), 'not a database');
+  assert.equal(isHostProfileAdopted(profile), true);
 });
 
 test('an account migration fence denies both writers even when the ledger is missing', async t => {
@@ -331,4 +355,352 @@ test('an unlisted account database arriving after import blocks the fence withou
   }), { code: 'HANDOVER_UNVERIFIED' });
   assert.equal(readFileSync(extra, 'utf8'), 'foreign');
   assert.deepEqual(readFileSync(dbPath + '.migration-runtime.json'), before);
+});
+
+test('truncating, deleting, or emptying the ledger after handover still blocks legacy downgrade', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-truncate-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const noopGate: HandoverGate = {
+    verifyRetirement: async () => {},
+    fenceDatabases: async () => {},
+  };
+  const host = await acquireHostAdmission(root, noopGate, true);
+  host.release();
+  writeFileSync(join(root, 'handover-reboot.sqlite'), '');
+  const ledger = join(root, WRITER_ADMISSION_LEDGER_FILE);
+  const marker = join(root, WRITER_ADMISSION_MARKER_FILE);
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')), { version: 1, profile: root });
+  assert.equal(isHostProfileAdopted(root), true);
+  truncateSync(ledger, 0);
+  assert.equal(lstatSync(ledger, { bigint: true }).size, 0n);
+  assert.equal(isHostProfileAdopted(root), true);
+  assert.throws(() => enterLegacyWriter(root), { code: 'HOST_PROFILE_ADOPTED' });
+  await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+  unlinkSync(ledger);
+  assert.equal(isHostProfileAdopted(root), true);
+  assert.throws(() => enterLegacyWriter(root), { code: 'HOST_PROFILE_ADOPTED' });
+  await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+  unlinkSync(ledger);
+  const emptySchema = new DatabaseSync(ledger);
+  emptySchema.exec('PRAGMA journal_mode=DELETE; CREATE TABLE scratch(x INTEGER); DROP TABLE scratch;');
+  emptySchema.close();
+  assert.ok(lstatSync(ledger, { bigint: true }).size >= 4096n);
+  assert.equal(isHostProfileAdopted(root), true);
+  assert.throws(() => enterLegacyWriter(root), { code: 'HANDOVER_UNVERIFIED' });
+  await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+  truncateSync(ledger, 0);
+  writeFileSync(marker, '{"version":1,"profile":"/wrong/profile"}');
+  assert.equal(isHostProfileAdopted(root), true);
+  assert.throws(() => enterLegacyWriter(root), { code: 'HANDOVER_UNVERIFIED' });
+  await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+  writeFileSync(marker, 'not json');
+  assert.equal(isHostProfileAdopted(root), true);
+  assert.throws(() => enterLegacyWriter(root), { code: 'HANDOVER_UNVERIFIED' });
+  await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+  const externalMarker = join(root, 'external-marker.json');
+  writeFileSync(externalMarker, JSON.stringify({ version: 1, profile: root }));
+  unlinkSync(marker);
+  let markerLinked = false;
+  try {
+    linkSync(externalMarker, marker);
+    markerLinked = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code ?? '')) throw error;
+  }
+  if (markerLinked) {
+    assert.equal(isHostProfileAdopted(root), true);
+    assert.throws(() => enterLegacyWriter(root), { code: 'HANDOVER_UNVERIFIED' });
+    await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+    unlinkSync(marker);
+  }
+  let markerSymlinked = false;
+  try {
+    symlinkSync(externalMarker, marker, 'file');
+    markerSymlinked = true;
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+  }
+  if (markerSymlinked) {
+    assert.equal(isHostProfileAdopted(root), true);
+    assert.throws(() => enterLegacyWriter(root), { code: 'HANDOVER_UNVERIFIED' });
+    await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+  }
+});
+
+test('a legacy zero-byte ledger without adoption marker or v2 manifest stays unadopted and enterable', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-legacy0b-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ledger = join(root, WRITER_ADMISSION_LEDGER_FILE);
+  const noopGate: HandoverGate = {
+    verifyRetirement: async () => {},
+    fenceDatabases: async () => {},
+  };
+  writeFileSync(ledger, '');
+  assert.equal(lstatSync(ledger, { bigint: true }).size, 0n);
+  assert.equal(isHostProfileAdopted(root), false);
+  assert.deepEqual(readdirSync(root), [WRITER_ADMISSION_LEDGER_FILE]);
+  const legacy = enterLegacyWriter(root);
+  try {
+    assert.equal(isHostProfileAdopted(root), false);
+    assert.equal(lstatSync(ledger, { bigint: true }).size, 0n);
+  } finally {
+    legacy.release();
+  }
+  const passiveHost = await acquireHostAdmission(root, noopGate, false);
+  try {
+    assert.equal(passiveHost.admission, null);
+    assert.equal(isHostProfileAdopted(root), false);
+    assert.equal(lstatSync(ledger, { bigint: true }).size, 0n);
+  } finally {
+    passiveHost.release();
+  }
+  const adoptedHost = await acquireHostAdmission(root, noopGate, true);
+  try {
+    adoptedHost.admission!.assertCurrent();
+    assert.equal(isHostProfileAdopted(root), true);
+    assert.deepEqual(JSON.parse(readFileSync(join(root, WRITER_ADMISSION_MARKER_FILE), 'utf8')), { version: 1, profile: root });
+  } finally {
+    adoptedHost.release();
+  }
+});
+
+test('interrupted ledger creation and leftover adoption marker temp files recover cleanly on retry', async t => {
+  const noopGate: HandoverGate = {
+    verifyRetirement: async () => {},
+    fenceDatabases: async () => {},
+  };
+  const freshRoot = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-recover-fresh-')));
+  t.after(() => rmSync(freshRoot, { recursive: true, force: true }));
+  writeFileSync(join(freshRoot, WRITER_ADMISSION_LEDGER_FILE), '');
+  writeFileSync(join(freshRoot, `.${WRITER_ADMISSION_MARKER_FILE}.99999-0123456789abcdef.tmp`), '{"partial":');
+  assert.equal(isHostProfileAdopted(freshRoot), false);
+  const legacy = enterLegacyWriter(freshRoot);
+  legacy.release();
+  const passive = await acquireHostAdmission(freshRoot, noopGate, false);
+  assert.equal(passive.admission, null);
+  passive.release();
+  const promoted = await acquireHostAdmission(freshRoot, noopGate, true);
+  try {
+    promoted.admission!.assertCurrent();
+    assert.equal(isHostProfileAdopted(freshRoot), true);
+  } finally {
+    promoted.release();
+  }
+
+  const pendingRoot = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-recover-pending-')));
+  t.after(() => rmSync(pendingRoot, { recursive: true, force: true }));
+  const ledger = join(pendingRoot, WRITER_ADMISSION_LEDGER_FILE);
+  const pendingDb = new DatabaseSync(ledger);
+  pendingDb.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL');
+  pendingDb.exec('CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
+  pendingDb.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(pendingRoot);
+  pendingDb.close();
+  writeFileSync(join(pendingRoot, `.${WRITER_ADMISSION_MARKER_FILE}.88888-fedcba9876543210.tmp`), '{"partial":');
+  assert.equal(isHostProfileAdopted(pendingRoot), true);
+  assert.throws(() => enterLegacyWriter(pendingRoot), { code: 'HOST_PROFILE_ADOPTED' });
+  const recovered = await acquireHostAdmission(pendingRoot, noopGate, true);
+  try {
+    recovered.admission!.assertCurrent();
+    assert.deepEqual(JSON.parse(readFileSync(join(pendingRoot, WRITER_ADMISSION_MARKER_FILE), 'utf8')), {
+      version: 1,
+      profile: pendingRoot,
+    });
+  } finally {
+    recovered.release();
+  }
+});
+
+test('fresh profiles and failed reboot witnesses stay unadopted without creating a ledger', async t => {
+  const { proof, profile, drizzle } = fixture(t);
+  const ledger = join(profile, 'writer-admission.sqlite');
+  assert.equal(isHostProfileAdopted(profile), false);
+  assert.equal(lstatSync(ledger, { bigint: true, throwIfNoEntry: false }), undefined);
+  const witness = join(profile, 'handover-reboot.sqlite');
+  const witnessDb = new DatabaseSync(witness);
+  witnessDb.exec('CREATE TABLE reboot(id INTEGER PRIMARY KEY)');
+  witnessDb.close();
+  assert.equal(isHostProfileAdopted(profile), false);
+  assert.equal(lstatSync(ledger, { bigint: true, throwIfNoEntry: false }), undefined);
+  await assert.rejects(admitHostProfile(profile, drizzle, {
+    ...proof, verifyRetirement: async () => { throw new AdmissionError('WRITER_RESTART_REQUIRED'); },
+  }), { code: 'WRITER_RESTART_REQUIRED' });
+  assert.equal(isHostProfileAdopted(profile), false);
+  const legacy = enterLegacyWriter(profile);
+  try {
+    assert.equal(isHostProfileAdopted(profile), false);
+  } finally {
+    legacy.release();
+  }
+});
+
+test('a symlinked, hardlinked, or copied WAL ledger fails closed without creating sidecar files', t => {
+  const profile = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-wal-profile-')));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-wal-outside-')));
+  t.after(() => {
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  const externalWal = join(outside, 'external-wal.sqlite');
+  const walDb = new DatabaseSync(externalWal);
+  walDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE scratch(x INTEGER); DROP TABLE scratch;');
+  walDb.close();
+  for (const suffix of ['-wal', '-shm']) {
+    rmSync(externalWal + suffix, { force: true });
+  }
+  assert.deepEqual(readdirSync(outside), ['external-wal.sqlite']);
+  const ledger = join(profile, 'writer-admission.sqlite');
+  let symlinkCreated = false;
+  try {
+    symlinkSync(externalWal, ledger, 'file');
+    symlinkCreated = true;
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+  }
+  if (symlinkCreated) {
+    assert.equal(isHostProfileAdopted(profile), true);
+    assert.deepEqual(readdirSync(outside), ['external-wal.sqlite']);
+    assert.throws(() => enterLegacyWriter(profile), { code: 'HANDOVER_UNVERIFIED' });
+    assert.deepEqual(readdirSync(outside), ['external-wal.sqlite']);
+    unlinkSync(ledger);
+  }
+  let hardlinkCreated = false;
+  try {
+    linkSync(externalWal, ledger);
+    hardlinkCreated = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code ?? '')) throw error;
+  }
+  if (hardlinkCreated) {
+    assert.equal(isHostProfileAdopted(profile), true);
+    assert.deepEqual(readdirSync(outside), ['external-wal.sqlite']);
+    assert.deepEqual(readdirSync(profile), ['writer-admission.sqlite']);
+    assert.throws(() => enterLegacyWriter(profile), { code: 'HANDOVER_UNVERIFIED' });
+    assert.deepEqual(readdirSync(outside), ['external-wal.sqlite']);
+    assert.deepEqual(readdirSync(profile), ['writer-admission.sqlite']);
+    unlinkSync(ledger);
+  }
+  copyFileSync(externalWal, ledger);
+  assert.equal(isHostProfileAdopted(profile), true);
+  assert.deepEqual(readdirSync(profile), ['writer-admission.sqlite']);
+  assert.throws(() => enterLegacyWriter(profile), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(readdirSync(profile), ['writer-admission.sqlite']);
+});
+
+test('an unreadable profile directory fails closed in adoption and legacy entry checks', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const locked = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-eacces-')));
+  t.after(() => {
+    try { chmodSync(locked, 0o700); } catch {}
+    rmSync(locked, { recursive: true, force: true });
+  });
+  chmodSync(locked, 0o000);
+  assert.equal(isHostProfileAdopted(locked), true);
+  assert.throws(() => enterLegacyWriter(locked), { code: 'HANDOVER_UNVERIFIED' });
+});
+
+test('same-process CJS re-entry during an ESM Host lease preserves the kernel exclusive lock', { timeout: 15_000 }, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-esm-cjs-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const noopGate: HandoverGate = {
+    verifyRetirement: async () => {},
+    fenceDatabases: async () => {},
+  };
+  const cjsGate = createRequire(import.meta.url)('@cindy/maker-core/handover-gate') as {
+    isHostProfileAdopted: typeof isHostProfileAdopted;
+    enterLegacyWriter: typeof enterLegacyWriter;
+    acquireHostAdmission: typeof acquireHostAdmission;
+  };
+  assert.notEqual(cjsGate.enterLegacyWriter, enterLegacyWriter);
+  const probeChild = async () => {
+    const script = `
+      import { acquireHostAdmission, enterLegacyWriter } from '@cindy/maker-core/handover-gate';
+      const [profile] = process.argv.slice(1);
+      const result = { legacy: 'ok', host: 'ok' };
+      try {
+        enterLegacyWriter(profile).release();
+      } catch (error) {
+        result.legacy = error?.code ?? String(error);
+      }
+      try {
+        const occ = await acquireHostAdmission(profile, {
+          verifyRetirement: async () => {},
+          fenceDatabases: async () => {},
+        }, true);
+        occ.release();
+      } catch (error) {
+        result.host = error?.code ?? String(error);
+      }
+      process.send(result);
+    `;
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, root], {
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    const exited = once(child, 'exit');
+    try {
+      const [message] = await Promise.race([once(child, 'message'), exited]);
+      await exited;
+      return message as { legacy: string; host: string };
+    } finally {
+      if (child.exitCode === null) {
+        child.kill('SIGKILL');
+        await exited;
+      }
+    }
+  };
+  const host = await acquireHostAdmission(root, noopGate, true);
+  try {
+    assert.equal(cjsGate.isHostProfileAdopted(root), true);
+    assert.throws(() => cjsGate.enterLegacyWriter(root), { code: 'WRITER_STILL_RUNNING' });
+    await assert.rejects(cjsGate.acquireHostAdmission(root, noopGate, true), { code: 'WRITER_STILL_RUNNING' });
+    await assert.rejects(cjsGate.acquireHostAdmission(root, noopGate, false), { code: 'WRITER_STILL_RUNNING' });
+    assert.deepEqual(await probeChild(), {
+      legacy: 'WRITER_STILL_RUNNING',
+      host: 'WRITER_STILL_RUNNING',
+    });
+  } finally {
+    host.release();
+  }
+  assert.deepEqual(await probeChild(), {
+    legacy: 'HOST_PROFILE_ADOPTED',
+    host: 'ok',
+  });
+});
+
+test('in-place WAL overwrite while holding a zero-byte shared lease fails closed with zero sidecars', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-inplace-wal-')));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-inplace-src-')));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  const noopGate: HandoverGate = {
+    verifyRetirement: async () => {},
+    fenceDatabases: async () => {},
+  };
+  const walSource = join(outside, 'empty-wal.sqlite');
+  const walDb = new DatabaseSync(walSource);
+  walDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE scratch(x INTEGER); DROP TABLE scratch;');
+  walDb.close();
+  const walBytes = readFileSync(walSource);
+  const ledger = join(root, WRITER_ADMISSION_LEDGER_FILE);
+  const legacy = enterLegacyWriter(root);
+  try {
+    const before = lstatSync(ledger, { bigint: true });
+    assert.equal(before.size, 0n);
+    writeFileSync(ledger, walBytes);
+    const after = lstatSync(ledger, { bigint: true });
+    assert.equal(after.ino, before.ino);
+    assert.ok(after.size > 0n);
+    assert.equal(isHostProfileAdopted(root), true);
+    assert.deepEqual(readdirSync(root), [WRITER_ADMISSION_LEDGER_FILE]);
+    assert.throws(() => enterLegacyWriter(root), { code: 'HANDOVER_UNVERIFIED' });
+    await assert.rejects(acquireHostAdmission(root, noopGate, false), { code: 'HANDOVER_UNVERIFIED' });
+    await assert.rejects(acquireHostAdmission(root, noopGate, true), { code: 'HANDOVER_UNVERIFIED' });
+    assert.deepEqual(readdirSync(root), [WRITER_ADMISSION_LEDGER_FILE]);
+  } finally {
+    legacy.release();
+  }
 });

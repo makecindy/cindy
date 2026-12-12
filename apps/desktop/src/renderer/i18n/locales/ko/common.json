@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "이전 버전의 Cindy를 완전히 종료하세요. 그래도 인계가 끝나지 않으면 컴퓨터를 다시 시작한 뒤 다시 시도하세요.",
+    "WRITER_UPGRADE_REQUIRED": "Cindy를 업데이트한 다음 다시 열어 이 프로필을 사용하세요.",
+    "HOST_PROFILE_ADOPTED": "이 프로필은 이제 Cindy 백그라운드 서비스를 사용합니다. 이전 앱을 닫고 업데이트된 Cindy 클라이언트를 여세요.",
+    "WRITER_STILL_RUNNING": "다른 Cindy 프로세스가 이 프로필을 사용하고 있습니다. 완전히 종료한 뒤 다시 시도하세요.",
+    "HANDOVER_UNVERIFIED": "Cindy가 인계를 확인하지 못했습니다. 이전 앱을 닫고 프로필 위치를 확인한 뒤 다시 시도하세요."
+  },
   "antigravityVerification": {
     "title": "Google 계정 확인",
     "note": "QR 코드를 스캔하거나 Google 페이지를 열어 계정을 확인하세요. Antigravity에서 액세스를 확인하면 작업이 재개됩니다.",

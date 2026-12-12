@@ -19,8 +19,8 @@ import { createLogger, initLogger } from './logger.js';
 import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
-import { enterLegacyWriter, AdmissionError } from '@cindy/maker-core/handover-gate';
-import { attachAdoptedDesktop, authenticatedClientSingleton, hasCutoverWitness } from './host-cutover-launch.js';
+import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
+import { attachAdoptedDesktop, authenticatedClientSingleton } from './host-cutover-launch.js';
 import { launchDesktop } from './desktopStartupLifecycle.js';
 import { createMainI18n } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
@@ -31,7 +31,7 @@ import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
-import { prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
+import { bufferCindyVersionOpenEvents, prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
 import { stripInheritedCliProxyBridgeEnv } from '@cindy/anthropic-compat-proxy';
@@ -106,9 +106,10 @@ async function startDesktop(): Promise<void> {
     appVersion: app.getVersion(),
   });
   app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
-  const requiresAttach = app.isPackaged && !instanceConfig && hasCutoverWitness(app.getPath('userData'));
+  const requiresAttach = app.isPackaged && !instanceConfig && isHostProfileAdopted(app.getPath('userData'));
   const earlyGpuPolicy = requiresAttach ? configureGpu(false) : undefined;
   if (requiresAttach) {
+    bufferCindyVersionOpenEvents();
     try { await attachAdoptedDesktop(app.getPath('userData'), process.env); }
     catch (error) {
       if (!(error instanceof AdmissionError)) throw error;
@@ -119,9 +120,9 @@ async function startDesktop(): Promise<void> {
   }
   const occupied = new Set<string>();
   function acquireStartupProfile(directory: string): void {
-    authenticatedClientSingleton(directory, process.env);
-    if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
     try {
+      authenticatedClientSingleton(directory, process.env);
+      if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
       const occupancy = enterLegacyWriter(directory);
       occupied.add(directory);
       process.once('exit', occupancy.release);

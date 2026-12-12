@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "請徹底退出舊版 Cindy。若仍不能交接，請重啟電腦後再試。",
+    "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重開此配置。",
+    "HOST_PROFILE_ADOPTED": "此配置已轉由 Cindy 背景服務承載。請關閉舊版桌面，開啟新版 Cindy 用戶端。",
+    "WRITER_STILL_RUNNING": "另有 Cindy 行程正佔用此配置。請徹底退出後再試。",
+    "HANDOVER_UNVERIFIED": "無法核實交接。請關閉舊版 Cindy，核對配置所在目錄後再試。"
+  },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",
     "note": "請掃碼，或啟 Google 頁以驗之。Antigravity 確認可用，則續前事。",

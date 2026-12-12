@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
@@ -80,6 +80,7 @@ async function sharedProfileFingerprint(root: string) {
     for (const name of names) {
       const path = join(directory, name);
       if (directory === root && (name === WRITER_ADMISSION_LEDGER_FILE || name === WRITER_ADMISSION_LEDGER_FILE + '-journal' ||
+          name === WRITER_ADMISSION_MARKER_FILE ||
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||
           name === '.dev-instances' || /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;

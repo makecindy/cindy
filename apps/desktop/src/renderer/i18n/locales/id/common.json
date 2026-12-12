@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Tutup sepenuhnya Cindy versi lama. Jika serah terima masih belum selesai, mulai ulang komputer lalu coba lagi.",
+    "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
+    "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
+    "WRITER_STILL_RUNNING": "Proses Cindy lain sedang menggunakan profil ini. Tutup sepenuhnya, lalu coba lagi.",
+    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi serah terima. Tutup aplikasi lama dan periksa lokasi profil sebelum mencoba lagi."
+  },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
     "note": "Pindai kode atau buka halaman Google. Tugas ini berlanjut setelah Antigravity mengonfirmasi akses.",

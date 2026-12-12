@@ -11,10 +11,15 @@ export interface CutoverEndpoint {
 }
 
 export function cutoverScope(directory: string): string {
-  const profile = realpathSync.native(directory);
-  const stat = lstatSync(profile, { bigint: true });
-  if (!stat.isDirectory() || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+  try {
+    const profile = realpathSync.native(directory);
+    const stat = lstatSync(profile, { bigint: true });
+    if (!stat.isDirectory() || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+  } catch (error) {
+    if (error instanceof AdmissionError) throw error;
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
 }
 
 export function cutoverSocket(scope: string, instanceId: string): string {
@@ -50,14 +55,14 @@ export async function authenticateCutoverClient(profile: string, endpoint: Cutov
   });
   if (scope !== cutoverScope(profile) || !proofMatches(received, cutoverProof(token, 'host', scope, endpoint, nonce)))
     throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return { scope, directory: join(realpathSync.native(profile), 'host-client-singleton') };
+  try {
+    return { scope, directory: join(realpathSync.native(profile), 'host-client-singleton') };
+  } catch {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
 }
 
 let client: { scope: string; directory: string; instance: string; url: string } | undefined;
-
-export function hasCutoverWitness(profile: string): boolean {
-  return lstatSync(join(profile, 'handover-reboot.sqlite'), { bigint: true, throwIfNoEntry: false }) !== undefined;
-}
 
 export async function attachAdoptedDesktop(profile: string, env: NodeJS.ProcessEnv): Promise<void> {
   try {

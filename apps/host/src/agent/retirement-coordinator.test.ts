@@ -120,7 +120,6 @@ test('business writes invalidate reboot evidence and a retired read-only registr
 
 test('only the two legacy maintenance files leave the shared profile reboot witness valid', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-legacy-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const versions = join(root, 'cindy-versions');
   mkdirSync(join(versions, 'launches'), { recursive: true });
   mkdirSync(join(root, 'owners', 'local-v1'), { recursive: true });
@@ -128,7 +127,10 @@ test('only the two legacy maintenance files leave the shared profile reboot witn
   const pending = join(versions, 'pending.json');
   writeFileSync(sidebar, '{}');
   const witness = openRebootWitness(root);
-  t.after(() => witness.close());
+  t.after(() => {
+    witness.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   let cycle = 0;
   const verify = async () => {
     const cutover = await prepareRetirementCutover({

@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Quittez complètement l’ancienne version de Cindy. Si le transfert reste impossible, redémarrez l’ordinateur puis réessayez.",
+    "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
+    "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
+    "WRITER_STILL_RUNNING": "Un autre processus Cindy utilise ce profil. Quittez-le complètement, puis réessayez.",
+    "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le transfert. Fermez l’ancienne application et vérifiez l’emplacement du profil avant de réessayer."
+  },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
     "note": "Scannez le code ou ouvrez la page Google. La tâche reprendra dès qu’Antigravity aura confirmé l’accès.",

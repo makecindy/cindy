@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
@@ -16,7 +17,7 @@ export async function acquireDesktopStartupBarrier(profile: string): Promise<Sta
   if (process.platform !== 'darwin' && process.platform !== 'win32') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const layout = hostRuntimeLayout();
   if (!layout.electronBinary) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  const windowsScope = { userDataDir: profile, programName: BRAND_IDENTITY.executableName };
+  const windowsScope = { userDataDir: realpathSync.native(profile), programName: BRAND_IDENTITY.executableName };
   const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier(windowsScope) : undefined;
   const script = join(dirname(layout.credentialScript), 'profile-singleton.cjs');
   let child: ChildProcess;

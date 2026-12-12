@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "請完全結束舊版 Cindy。若仍無法完成切換，請重新啟動電腦後再試一次。",
+    "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
+    "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
+    "WRITER_STILL_RUNNING": "其他 Cindy 處理程序正在使用這份設定檔。請完全結束後再試一次。",
+    "HANDOVER_UNVERIFIED": "無法確認資料交接。請關閉舊版應用程式，並確認設定檔位置後再試一次。"
+  },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
     "note": "請掃描 QR 碼或開啟 Google 頁面完成驗證。Antigravity 確認可存取帳戶後，任務會自動繼續。",

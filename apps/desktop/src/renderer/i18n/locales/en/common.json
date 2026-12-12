@@ -2,7 +2,7 @@
   "profileHandover": {
     "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
-    "HOST_PROFILE_ADOPTED": "This profile now uses the local Host. Close the older app and open the updated Cindy client.",
+    "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
     "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
     "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
   },
