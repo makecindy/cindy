@@ -40,7 +40,7 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: da718ece5701c3a190d6f6ef979b9e0e992618fe
+verifiedRevision: 2394d922885613f50e154a4619d73d6787877ad3
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
