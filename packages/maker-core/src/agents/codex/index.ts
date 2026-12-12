@@ -1751,45 +1751,65 @@ export class CodexAgent extends BaseAgent {
     }
     opts.assertCurrent();
     let target: { key: string; host: AppServerHost } | undefined;
-    for (const [key, host] of this.hosts) {
-      if (this.archiveHostKeys.has(key) || !host.writerCandidate) continue;
-      if (opts.remoteHostId ? key !== hostKey(opts.remoteHostId) : !key.startsWith('local')) continue;
-      let cursor: string | null = null;
-      do {
-        const page: { data: string[]; nextCursor?: string | null } = await host.request(
-          'thread/loaded/list', { cursor }, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+    let releaseTargetLease: (() => void) | null = null;
+    try {
+      for (const [key, host] of [...this.hosts]) {
+        if (this.archiveHostKeys.has(key) || !host.writerCandidate) continue;
+        if (opts.remoteHostId ? key !== hostKey(opts.remoteHostId) : !key.startsWith('local')) continue;
+        if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+        const releaseDiscoveryLease = key.startsWith('local')
+          ? this.acquireHostSessionBindingLease(key)
+          : null;
+        let matched = false;
+        try {
+          if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+          let cursor: string | null = null;
+          do {
+            const page: { data: string[]; nextCursor?: string | null } = await host.request(
+              'thread/loaded/list', { cursor }, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+            );
+            opts.assertCurrent();
+            if (page.data.includes(opts.threadId)) {
+              target = { key, host };
+              releaseTargetLease = releaseDiscoveryLease;
+              matched = true;
+              break;
+            }
+            cursor = page.nextCursor ?? null;
+          } while (cursor);
+        } finally {
+          if (!matched) releaseDiscoveryLease?.();
+        }
+        if (target) break;
+      }
+      const key = opts.remoteHostId ? hostKey(opts.remoteHostId)
+        : `local:archive:${JSON.stringify(storage ? [storage.historyHome, storage.sqliteHome] : [])}`;
+      await this.withHostOperation(async () => {
+        opts.assertCurrent();
+        if (target && this.hosts.get(target.key) === target.host) return target;
+        if (!opts.remoteHostId) this.archiveHostKeys.add(key);
+        const host = await this.getHost(opts.remoteHostId, undefined, {
+          keyOverride: key, hostPurpose: 'control-plane',
+          ...(!opts.remoteHostId ? { nativeStorageOnly: true } : {}),
+          ...(storage ? { historyHome: storage.historyHome, sqliteHome: storage.sqliteHome } : {}),
+        });
+        return { key, host };
+      }, async (host) => {
+        const init = await host.ensureStarted();
+        opts.assertCurrent();
+        const rollout = await syncCodexArchiveState(
+          (method, params) => host.request(method, params, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS }),
+          opts.threadId, opts.archived, opts.assertCurrent,
         );
         opts.assertCurrent();
-        if (page.data.includes(opts.threadId)) { target = { key, host }; break; }
-        cursor = page.nextCursor ?? null;
-      } while (cursor);
-      if (target) break;
-    }
-    const key = opts.remoteHostId ? hostKey(opts.remoteHostId)
-      : `local:archive:${JSON.stringify(storage ? [storage.historyHome, storage.sqliteHome] : [])}`;
-    await this.withHostOperation(async () => {
-      opts.assertCurrent();
-      if (target && this.hosts.get(target.key) === target.host) return target;
-      if (!opts.remoteHostId) this.archiveHostKeys.add(key);
-      const host = await this.getHost(opts.remoteHostId, undefined, {
-        keyOverride: key, hostPurpose: 'control-plane',
-        ...(!opts.remoteHostId ? { nativeStorageOnly: true } : {}),
-        ...(storage ? { historyHome: storage.historyHome, sqliteHome: storage.sqliteHome } : {}),
+        if (!opts.remoteHostId) {
+          const home = storage?.sqliteHome ?? init.codexHome;
+          if (home) await this.deps.recordCodexThreadLocation?.(opts.threadId, home, rollout);
+        }
       });
-      return { key, host };
-    }, async (host) => {
-      const init = await host.ensureStarted();
-      opts.assertCurrent();
-      const rollout = await syncCodexArchiveState(
-        (method, params) => host.request(method, params, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS }),
-        opts.threadId, opts.archived, opts.assertCurrent,
-      );
-      opts.assertCurrent();
-      if (!opts.remoteHostId) {
-        const home = storage?.sqliteHome ?? init.codexHome;
-        if (home) await this.deps.recordCodexThreadLocation?.(opts.threadId, home, rollout);
-      }
-    });
+    } finally {
+      releaseTargetLease?.();
+    }
   }
 
   async releaseArchiveHosts(): Promise<void> {
@@ -2163,6 +2183,10 @@ export class CodexAgent extends BaseAgent {
         return;
       }
       if (this.hostActiveUseCount(key, currentHost) > 0) return;
+      if ((currentHost.activeRequests ?? 0) > 0) {
+        this.scheduleIdleHostRetirement(key, currentHost);
+        return;
+      }
       void this.retireHostKey(key, 'Codex app-server idle timeout', {
         failIfActive: true,
         rejectBeforeMutation: true,

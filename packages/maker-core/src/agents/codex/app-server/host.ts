@@ -296,6 +296,7 @@ export class AppServerHost {
   private shutdownPromise: Promise<void> | null = null;
   private retired = false;
   private retirementPromise: Promise<void> | null = null;
+  private inFlightRequests = 0;
 
   constructor(private readonly opts: AppServerHostOptions) {
     this.externalAuth = opts.externalAuth ? new CodexExternalAuthSession(opts.externalAuth) : undefined;
@@ -817,6 +818,19 @@ export class AppServerHost {
   }
 
   async request<R = unknown>(
+    method: string,
+    params?: unknown,
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+  ): Promise<R> {
+    this.inFlightRequests += 1;
+    try {
+      return await this.executeRequest<R>(method, params, opts);
+    } finally {
+      this.inFlightRequests -= 1;
+    }
+  }
+
+  private async executeRequest<R = unknown>(
     method: string,
     params?: unknown,
     opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
@@ -1770,6 +1784,10 @@ export class AppServerHost {
 
   get activeSubscriptions(): number {
     return this.subscribers.size;
+  }
+
+  get activeRequests(): number {
+    return this.inFlightRequests;
   }
 
   hasThreadSubscription(threadId: string): boolean {

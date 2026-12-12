@@ -38879,4 +38879,114 @@ describe('CodexAgent idle local app-server reclamation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('protects syncThreadArchiveState discovery RPCs and in-flight host requests from idle host retirement', async () => {
+    vi.useFakeTimers();
+    const resolveCodexThreadStorage = vi.fn(async () => ({ historyHome: '/history', sqliteHome: '/state' }));
+    const recordCodexThreadLocation = vi.fn(async () => {});
+    const agent = new CodexAgent(
+      createDeps({}, { resolveCodexThreadStorage, recordCodexThreadLocation }),
+      {
+        idleControlPlaneHostTtlMs: 1_000,
+        idleSessionHostTtlMs: 5_000,
+      },
+    );
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'archive-idle-guard',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      await handle.close();
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      const agentAny = agent as unknown as { hosts: Map<string, AppServerHost> };
+      const host = [...agentAny.hosts.values()][0]!;
+
+      let releaseDiscoveryList!: () => void;
+      const discoveryGate = new Promise<void>((resolve) => { releaseDiscoveryList = resolve; });
+      let discoveryStarted!: () => void;
+      const discoveryStartedPromise = new Promise<void>((resolve) => { discoveryStarted = resolve; });
+      let releaseDirectRpc!: () => void;
+      const directRpcGate = new Promise<void>((resolve) => { releaseDirectRpc = resolve; });
+      let directRpcStarted!: () => void;
+      const directRpcStartedPromise = new Promise<void>((resolve) => { directRpcStarted = resolve; });
+      let listCallCount = 0;
+      let archived = false;
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+        const parsed = JSON.parse(line) as { id?: number; method?: string };
+        if (parsed.method === 'thread/loaded/list') {
+          listCallCount += 1;
+          const callIndex = listCallCount;
+          if (callIndex === 1) {
+            discoveryStarted();
+            await discoveryGate;
+            transport.setMockResponse('thread/loaded/list', { result: { data: [handle.id] } });
+          } else {
+            directRpcStarted();
+            await directRpcGate;
+            transport.setMockResponse('thread/loaded/list', { result: { data: [] } });
+          }
+        }
+        if (parsed.method === 'thread/archive') {
+          archived = true;
+          transport.setMockResponse('thread/archive', { result: {} });
+        }
+        if (parsed.method === 'thread/read') {
+          transport.setMockResponse('thread/read', {
+            result: {
+              thread: {
+                id: handle.id,
+                status: { type: 'idle' },
+                path: `/history/${archived ? 'archived_sessions' : 'sessions'}/rollout.jsonl`,
+              },
+            },
+          });
+        }
+        await write(line);
+      });
+
+      await vi.advanceTimersByTimeAsync(4_800);
+      expect(transport.closed).toBe(false);
+
+      const syncPromise = agent.syncThreadArchiveState({
+        threadId: handle.id,
+        archived: true,
+        assertCurrent: () => {},
+      });
+      await discoveryStartedPromise;
+      expect(host.activeRequests).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(transport.closed).toBe(false);
+
+      releaseDiscoveryList();
+      await syncPromise;
+      expect(createdTransports).toHaveLength(1);
+      expect(transport.closed).toBe(false);
+      expect(host.activeRequests).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(4_800);
+      expect(transport.closed).toBe(false);
+
+      const directReq = host.request<{ data: string[] }>('thread/loaded/list', { cursor: null });
+      await directRpcStartedPromise;
+      expect(host.activeRequests).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(transport.closed).toBe(false);
+
+      releaseDirectRpc();
+      await directReq;
+      expect(host.activeRequests).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(transport.closed).toBe(true);
+      expect(agentAny.hosts.size).toBe(0);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

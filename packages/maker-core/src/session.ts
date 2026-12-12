@@ -1689,7 +1689,7 @@ export class Session {
       }
       this.clearTurnStallWatchdog();
       this.clearTerminalErrorDrain();
-      this.clearAbortRecoveryTimer();
+      this.cancelAbortRecovery();
       this.cancelSendReservation(this.sendReservation);
       await this.handle.close(teardown);
       closeSucceeded = true;
@@ -1745,6 +1745,7 @@ export class Session {
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.clearTurnStallWatchdog();
     this.clearTerminalErrorDrain();
+    this.abortRecoveryEpoch += 1;
     this.clearAbortRecoveryTimer();
   }
 
@@ -1754,6 +1755,7 @@ export class Session {
     if (teardown.reason === 'app-quit') this.prepareForHostShutdown();
     this.terminationStarted = true;
     this.clearTurnStallWatchdog();
+    this.abortRecoveryEpoch += 1;
     this.clearAbortRecoveryTimer();
     this.asyncUserQuestions.expire('session_closed');
     this.releaseEventStreamHold();
@@ -1783,7 +1785,7 @@ export class Session {
       this.turnControlState = null;
       this.clearTurnStallWatchdog();
       this.clearTerminalErrorDrain();
-      this.clearAbortRecoveryTimer();
+      this.cancelAbortRecovery();
       this.eventListeners.clear();
       this.runtimeRecoveryListeners.clear();
       this.interactionListener = null;
@@ -2179,9 +2181,7 @@ export class Session {
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
-      this.abortRecoveryEpoch += 1;
-      this.abortRecoveryScheduledFor = null;
-      this.clearAbortRecoveryTimer();
+      this.cancelAbortRecovery();
     }
     return this.handle.compactSession(instructions, beforeDispatch);
   }
@@ -3330,16 +3330,20 @@ export class Session {
     }
   }
 
-  private retireAbortRecoveryForGeneration(generation: number): void {
-    if (this.abortRecoveryScheduledFor !== generation) return;
+  private cancelAbortRecovery(): void {
     this.abortRecoveryEpoch += 1;
     this.abortRecoveryScheduledFor = null;
     this.clearAbortRecoveryTimer();
   }
 
+  private retireAbortRecoveryForGeneration(generation: number): void {
+    if (this.abortRecoveryScheduledFor !== generation) return;
+    this.cancelAbortRecovery();
+  }
+
   private scheduleAbortRecoveryCheck(graceMs: number, trigger: 'stall-watchdog' | 'manual-abort'): void {
     const generation = this.turnGeneration;
-    if (this.abortRecoveryScheduledFor === generation) return;
+    if (this.abortRecoveryScheduledFor === generation && this.abortRecoveryTimer !== null) return;
     this.abortRecoveryScheduledFor = generation;
     this.armAbortRecoverySlice(generation, graceMs, graceMs, trigger, ++this.abortRecoveryEpoch);
   }

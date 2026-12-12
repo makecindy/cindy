@@ -1361,4 +1361,119 @@ describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown
       vi.useRealTimers();
     }
   });
+
+  it('allows abort recovery to rearm after prepareForHostShutdown and resets schedule state on failed detach or close', async () => {
+    vi.useFakeTimers();
+    try {
+      const queue1 = createAsyncQueue<AgentEvent>();
+      let running1 = false;
+      const handle1 = {
+        id: 'rearm-shutdown-handle',
+        agentKind: 'claude-code' as const,
+        model: 'claude-sonnet-4-6',
+        send: vi.fn(async () => { running1 = true; }),
+        isTurnRunning: () => running1,
+        events: () => queue1,
+        abort: vi.fn(async () => {}),
+        close: vi.fn(async () => { running1 = false; queue1.end(); }),
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle;
+
+      const session1 = new Session({
+        id: 'rearm-shutdown-session',
+        agentKind: 'claude-code',
+        workDir: '/repo',
+        handle: handle1,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+        turnStallMs: 0,
+      });
+      const events1: AgentEvent[] = [];
+      session1.onEvent((event) => events1.push(event));
+
+      await session1.send('still running');
+      await session1.abort();
+      expect(vi.getTimerCount()).toBe(1);
+
+      session1.prepareForHostShutdown();
+      expect(vi.getTimerCount()).toBe(0);
+
+      await session1.abort();
+      expect(vi.getTimerCount()).toBe(1);
+
+      await session1.close();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(events1.some((event) => event.type === 'done' && (event.data as { status?: string }).status === 'cancelled')).toBe(true);
+      expect((session1 as unknown as { abortRecoveryScheduledFor: number | null }).abortRecoveryScheduledFor).toBeNull();
+
+      const queue2 = createAsyncQueue<AgentEvent>();
+      let running2 = false;
+      const handle2 = {
+        id: 'failed-detach-handle',
+        agentKind: 'claude-code' as const,
+        model: 'claude-sonnet-4-6',
+        send: vi.fn(async () => { running2 = true; }),
+        isTurnRunning: () => running2,
+        events: () => queue2,
+        abort: vi.fn(async () => {}),
+        detach: vi.fn(async () => { throw new Error('detach failed'); }),
+        close: vi.fn(async () => { running2 = false; queue2.end(); }),
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle;
+
+      const session2 = new Session({
+        id: 'failed-detach-session',
+        agentKind: 'claude-code',
+        workDir: '/repo',
+        handle: handle2,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+        turnStallMs: 0,
+      });
+
+      await session2.send('work');
+      await session2.abort();
+      expect(vi.getTimerCount()).toBe(1);
+
+      await expect(session2.detach()).rejects.toThrow('detach failed');
+      expect(vi.getTimerCount()).toBe(0);
+      expect((session2 as unknown as { abortRecoveryScheduledFor: number | null }).abortRecoveryScheduledFor).toBeNull();
+      await session2.close();
+
+      const queue3 = createAsyncQueue<AgentEvent>();
+      let running3 = false;
+      const handle3 = {
+        id: 'failed-close-handle',
+        agentKind: 'claude-code' as const,
+        model: 'claude-sonnet-4-6',
+        send: vi.fn(async () => { running3 = true; }),
+        isTurnRunning: () => running3,
+        events: () => queue3,
+        abort: vi.fn(async () => {}),
+        close: vi.fn(async () => { throw new Error('close failed'); }),
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle;
+
+      const session3 = new Session({
+        id: 'failed-close-session',
+        agentKind: 'claude-code',
+        workDir: '/repo',
+        handle: handle3,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+        turnStallMs: 0,
+      });
+
+      await session3.send('work');
+      await session3.abort();
+      expect(vi.getTimerCount()).toBe(1);
+
+      await expect(session3.close()).rejects.toThrow('close failed');
+      expect(vi.getTimerCount()).toBe(0);
+      expect((session3 as unknown as { abortRecoveryScheduledFor: number | null }).abortRecoveryScheduledFor).toBeNull();
+      queue3.end();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
