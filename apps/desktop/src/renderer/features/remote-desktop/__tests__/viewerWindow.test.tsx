@@ -17,6 +17,7 @@ const lifecycle = vi.hoisted(() => ({
   keys: vi.fn(),
   workspaceAction: vi.fn(async () => {}),
   resolutionModes: vi.fn(async (): Promise<unknown[]> => []),
+  fixedResolution: vi.fn(async () => {}),
   followWindow: vi.fn(async () => {}),
   restoreDisplay: vi.fn(async () => {}),
   resolution: vi.fn(async () => {}),
@@ -46,6 +47,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     keys = lifecycle.keys;
     workspaceAction = lifecycle.workspaceAction;
     resolutionModes = lifecycle.resolutionModes;
+    fixedResolution = lifecycle.fixedResolution;
     followWindow = lifecycle.followWindow;
     restoreDisplay = lifecycle.restoreDisplay;
     resolution = lifecycle.resolution;
@@ -798,6 +800,33 @@ it('offers native and follow window with confirmed dimensions and no separate mo
   await act(async () => lifecycle.update?.({ ...state, fittedDisplay: { width: 1512, height: 982 } }));
   expect(follow.getAttribute('aria-checked')).toBe('true');
   expect(panel.getByText('1512 × 982')).toBeTruthy();
+  const button = (name: string) => panel.getByRole('button', { name });
+  fireEvent.click(button('自定义分辨率'));
+  fireEvent.click(panel.getByRole('radio', { name: '16:9' }));
+  fireEvent.click(button('1920 × 1080'));
+  const width = panel.getByRole('textbox', { name: '宽度' }) as HTMLInputElement;
+  const height = panel.getByRole('textbox', { name: '高度' }) as HTMLInputElement;
+  fireEvent.change(width, { target: { value: '1600' } });
+  expect(height.value).toBe('900');
+  fireEvent.click(button('切换竖屏'));
+  expect(width.value).toBe('900');
+  expect(height.value).toBe('1600');
+  fireEvent.click(button('锁定比例'));
+  fireEvent.change(height, { target: { value: '2561' } });
+  expect(button('应用分辨率').hasAttribute('disabled')).toBe(true);
+  fireEvent.change(height, { target: { value: '1513' } });
+  expect(lifecycle.fixedResolution).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(button('应用分辨率')));
+  expect(lifecycle.fixedResolution).toHaveBeenCalledExactlyOnceWith({ width: 900, height: 1513 });
+  await act(async () =>
+    lifecycle.update?.({
+      ...state,
+      fittedDisplay: { fixed: true, width: 900, height: 1513 },
+    }),
+  );
+  expect(button('自定义 · 900 × 1513').getAttribute('aria-expanded')).toBe('false');
+  expect(follow.getAttribute('aria-checked')).toBe('false');
+  expect(native.getAttribute('aria-checked')).toBe('false');
   fireEvent.click(native);
   expect(lifecycle.restoreDisplay).toHaveBeenCalledOnce();
   await act(async () => lifecycle.update?.({ ...state, controlling: false }));

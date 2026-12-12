@@ -44,6 +44,7 @@ import { Switch } from '@/components/ui/switch';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { toast, ToastContainer } from '@/components/ui/toast';
+import { CustomResolution } from './CustomResolution';
 import { supportsWindowDisplay } from './displayChoices';
 
 const TOOLBAR_REVEAL_EDGE = 8;
@@ -232,6 +233,8 @@ export function RemoteDesktopViewerWindow() {
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
   const display =
     state?.fittedDisplay ?? state?.caps?.displays.find((item) => item.id === state.displayId);
+  const resolutionMode = state?.fittedDisplay?.fixed ? 'fixed' : state?.fittedDisplay ? 'window' : 'native';
+  const displayDisabled = !state?.controlling || state.controlPending || state.closing;
   const modeRequest = useRef(0);
   const loadModes = useCallback(() => {
     const owner = generation.current;
@@ -527,39 +530,57 @@ export function RemoteDesktopViewerWindow() {
               />
             )}
             {windowDisplay && state && (
-              <FormField
-                label={t('remoteDesktop.viewer.resolution')}
-                labelAction={display && (
-                  <span className="text-12 tabular-nums text-[var(--text-secondary)]">
-                    {display.width} × {display.height}
-                  </span>
-                )}
-                hint={t('remoteDesktop.viewer.windowResolutionHint')}
-                error={state.displayChangeFailed ? t('remoteDesktop.viewer.settingsFailed') : undefined}
-              >
-                {() => (
-                  <SegmentedControl<'native' | 'window'>
-                    fullWidth
-                    aria-label={t('remoteDesktop.viewer.resolution')}
-                    disabled={!state.controlling || state.controlPending || state.closing}
-                    value={state.fittedDisplay ? 'window' : 'native'}
-                    options={[
-                      { value: 'native', label: t('remoteDesktop.viewer.remoteNative') },
-                      { value: 'window', label: t('remoteDesktop.viewer.followWindow') },
-                    ]}
-                    onValueChange={(value) => {
-                      const owner = generation.current;
-                      const change = value === 'native'
-                        ? controller.current?.restoreDisplay()
-                        : controller.current?.followWindow();
-                      void change?.catch(() => {
-                        if (owner === generation.current)
-                          setNotice(t('remoteDesktop.viewer.settingsFailed'));
-                      });
+              <div className="flex flex-col gap-2">
+                <FormField
+                  label={t('remoteDesktop.viewer.resolution')}
+                  labelAction={
+                    display &&
+                    !state.fittedDisplay?.fixed && (
+                      <span className="text-12 tabular-nums text-[var(--text-secondary)]">
+                        {display.width} × {display.height}
+                      </span>
+                    )
+                  }
+                  error={
+                    state.displayChangeFailed ? t('remoteDesktop.viewer.settingsFailed') : undefined
+                  }
+                >
+                  {() => (
+                    <SegmentedControl<'native' | 'window'>
+                      fullWidth
+                      aria-label={t('remoteDesktop.viewer.resolution')}
+                      disabled={displayDisabled}
+                      value={resolutionMode === 'fixed' ? null : resolutionMode}
+                      options={[
+                        { value: 'native', label: t('remoteDesktop.viewer.remoteNative') },
+                        { value: 'window', label: t('remoteDesktop.viewer.followWindow') },
+                      ]}
+                      onValueChange={(value) => {
+                        const owner = generation.current;
+                        const change =
+                          value === 'native'
+                            ? controller.current?.restoreDisplay()
+                            : controller.current?.followWindow();
+                        void change?.catch(() => {
+                          if (owner === generation.current)
+                            setNotice(t('remoteDesktop.viewer.settingsFailed'));
+                        });
+                      }}
+                    />
+                  )}
+                </FormField>
+                {display && (
+                  <CustomResolution
+                    key={state.displayId + ':' + resolutionMode}
+                    display={display}
+                    active={resolutionMode === 'fixed'}
+                    disabled={displayDisabled}
+                    apply={async (size) => {
+                      await controller.current?.fixedResolution(size);
                     }}
                   />
                 )}
-              </FormField>
+              </div>
             )}
             {state?.caps?.videoSettings && (
               <>

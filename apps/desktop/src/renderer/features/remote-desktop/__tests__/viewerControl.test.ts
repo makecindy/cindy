@@ -867,6 +867,46 @@ it('coalesces dragging and cancels a pending resize when restoring the original 
   expect(f.memory).toHaveBeenLastCalledWith(1, 'one', null);
 });
 
+it('pins an exact size until follow is selected again, including a queued drag', async () => {
+  const f = await fixture();
+  const request = vi.spyOn(f.api, 'request');
+  const sizes = () => request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay');
+  present();
+  await controller.followWindow();
+  resize(f.root, 1102, 720);
+  const fixed = { width: 1920, height: 1080 };
+  await controller.fixedResolution(fixed);
+  resize(f.root, 1060, 738);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sizes()).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ ...fixed, fixed: true });
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fixed', ...fixed });
+  await controller.fixedResolution({ width: 900, height: 1600 });
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fixed', width: 900, height: 1600 });
+  await controller.followWindow();
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fit', width: 1060, height: 738 });
+  resize(f.root, 1111, 763);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1111, height: 763 });
+});
+
+it('reconnects at the exact saved size, rejects invalid input and restores the source', async () => {
+  const f = await fixture(undefined, false, {
+    remembered: { kind: 'fixed', width: 1537, height: 946 },
+  });
+  const request = vi.spyOn(f.api, 'request');
+  present();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(snapshot.fittedDisplay).toEqual({ fixed: true, width: 1537, height: 946 });
+  await expect(controller.fixedResolution({ width: 2561, height: 960 })).rejects.toThrow(
+    'DESKTOP_DISPLAY_MODE_MISSING',
+  );
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+  await controller.restoreDisplay();
+  expect(snapshot.fittedDisplay).toBeNull();
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', null);
+});
+
 it('remembers system modes per monitor and forgets the computer’s own mode', async () => {
   const f = await fixture(undefined, true);
   const original = f.api.request;
@@ -991,7 +1031,26 @@ it('does not reapply a timed-out resize on reconnect or loop on the same window 
   expect(snapshot.fittedDisplay).toBeNull();
 });
 
-it('does not retry a remembered choice that failed in this window', async () => {
+it('keeps the saved resolution after a failed switch and retries on a new connection', async () => {
+  const f = await fixture();
+  present();
+  await controller.fixedResolution({ width: 1440, height: 900 });
+  const original = f.api.request;
+  const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+    if (r.op === 'viewerDisplay' && r.width === 1920) throw new Error('DESKTOP_DISPLAY_FAILED');
+    return original(generation, r);
+  });
+  await expect(controller.fixedResolution({ width: 1920, height: 1080 })).rejects.toThrow();
+  expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
+});
+
+it('tries a failed remembered mode once per connection even if control changes', async () => {
   const f = await fixture(undefined, true, {
     remembered: { kind: 'mode', modeId: '4k', width: 3840, height: 2160 },
   });
@@ -1001,11 +1060,12 @@ it('does not retry a remembered choice that failed in this window', async () => 
   expect(f.resolution).toHaveBeenCalledOnce();
   f.heartbeat.mockResolvedValueOnce({ controlling: false });
   await vi.advanceTimersByTimeAsync(3000);
+  expect(f.resolution).toHaveBeenCalledOnce();
   controller.retry();
   await vi.advanceTimersByTimeAsync(0);
   present();
   await vi.advanceTimersByTimeAsync(0);
-  expect(f.resolution).toHaveBeenCalledOnce();
+  expect(f.resolution).toHaveBeenCalledTimes(2);
 });
 
 const channelFixture = async (caps: Record<string, unknown> = { channelRequests: true }) => {
