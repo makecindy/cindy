@@ -602,6 +602,28 @@ async function hasInheritedSparseCheckout(
   return true;
 }
 
+async function checkoutFullScope(
+  worktreePath: string,
+  options: GitExecOpts,
+  excluded: readonly string[] = [],
+  checkedOutPaths: readonly string[] = [],
+): Promise<void> {
+  const pathspecs = ['.', ...excluded.map((name) => `:(exclude)${name}`)];
+  try {
+    await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...pathspecs], worktreePath, options);
+  } catch (err) {
+    if (!(err instanceof GitExecError) || err.exitCode !== 1 || err.aborted || err.timedOut || err.cleanupUnconfirmed) throw err;
+    throwIfCreateAborted(options.signal);
+    const unmatched = pathspecs.map((spec) => `error: pathspec '${spec}' did not match any file(s) known to git`);
+    if (!err.stderr.trimEnd().split(/\r?\n/).every((line) => unmatched.includes(line))) throw err;
+
+    const { stdout } = await gitExec(['ls-tree', '-z', '--name-only', 'HEAD'], worktreePath, options);
+    const entries = stdout.split('\0').filter(Boolean);
+    if (entries.some((entry) => !excluded.includes(entry) || !checkedOutPaths.includes(entry))) throw err;
+    throwIfCreateAborted(options.signal);
+  }
+}
+
 async function stageCheckout(
   worktreePath: string,
   onCheckoutChildSpawn: (pid: number) => void,
@@ -633,6 +655,7 @@ async function stageCheckout(
   }
 
   throwIfCreateAborted(signal);
+  let checkedOutPaths: string[] = [];
   if (existingPaths.length > 0) {
     try {
       await withCheckoutQueue(() => gitExec(
@@ -640,6 +663,7 @@ async function stageCheckout(
         worktreePath,
         { disableAutoMaintenance: true, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
       ), signal, onQueueWaitStart);
+      checkedOutPaths = existingPaths;
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
@@ -656,11 +680,7 @@ async function stageCheckout(
 
   throwIfCreateAborted(signal);
   const bgT0 = Date.now();
-  const fullCheckoutPromise = withCheckoutQueue(() => gitExec(
-    [
-      'checkout', '--no-recurse-submodules', 'HEAD', '--', '.',
-      ':(exclude).claude', ':(exclude).sivi',
-    ],
+  const fullCheckoutPromise = withCheckoutQueue(() => checkoutFullScope(
     worktreePath,
     {
       disableAutoMaintenance: true,
@@ -668,6 +688,8 @@ async function stageCheckout(
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
     },
+    ['.claude', '.sivi'],
+    checkedOutPaths,
   ), signal, onQueueWaitStart)
     .then(() => {
       log.info(
@@ -1640,7 +1662,7 @@ async function createWorktreeInner(
                 snap.checkoutIncomplete = false;
                 await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {
-                await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'], worktreePath, gitOptions);
+                await checkoutFullScope(worktreePath, gitOptions);
                 snap.checkoutIncomplete = false;
               }
             }, signal));
