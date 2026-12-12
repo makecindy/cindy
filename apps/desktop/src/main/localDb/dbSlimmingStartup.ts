@@ -6,6 +6,7 @@ import type {
   RunDbSlimmingMaintenanceOutcome,
 } from './dbSlimmingMaintenance';
 import {
+  canCancelDbSlimmingMaintenance,
   discardCancelledDbSlimmingMaintenance,
   hasRestoredScheduledDatabase,
   needsDbSlimmingRecovery,
@@ -117,7 +118,11 @@ export async function runPendingDbSlimmingAtStartup(
   }
 
   const runMaintenance = options.runMaintenance ?? runDbSlimmingMaintenanceInWorker;
-  const progressJob = beginDbSlimmingStartupProgress(request, options.now ?? Date.now);
+  const progressJob = beginDbSlimmingStartupProgress(
+    request,
+    options.now ?? Date.now,
+    canCancelDbSlimmingMaintenance(options.dbFilePath, request),
+  );
   let maintenance: RunDbSlimmingMaintenanceOutcome;
   try {
     try {

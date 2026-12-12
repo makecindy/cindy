@@ -44,6 +44,7 @@ export interface DbSlimmingRequestRecord {
   backupDirectoryIdentity?: string;
   phase: DbSlimmingRequestPhase;
   rollbackFailureReason?: DbSlimmingFailureReason;
+  displacedRollbackVerified?: true;
 }
 
 export class InvalidDbSlimmingRequestMarkerError extends Error {

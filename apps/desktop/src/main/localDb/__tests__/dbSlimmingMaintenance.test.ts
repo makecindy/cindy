@@ -978,7 +978,7 @@ describe('runDbSlimmingMaintenance', () => {
       originalDatabaseReady: true,
       result: {
         status: 'failed',
-        reason: 'recovery-failed',
+        reason: 'cleanup-failed',
         originalDatabaseRestored: true,
       },
     });
@@ -1613,6 +1613,140 @@ describe('runDbSlimmingMaintenance', () => {
     expect(fs.lstatSync(`${rollback}-wal`, { bigint: true }).size).toBeGreaterThanOrEqual(4096n);
     expect(readMarker(rollback)).toBe('committed-in-wal');
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  it('opens the intact live database after a restart with a duplicate displaced file', async () => {
+    createMarkerDatabase(dbFilePath, 'live');
+    const pending = request();
+    const displaced = `${dbFilePath}.slimming-${pending.id}.work.displaced`;
+    fs.copyFileSync(dbFilePath, displaced);
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance: runDbSlimmingMaintenance,
+      log,
+    });
+
+    expect(outcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed' },
+    });
+    expect(readMarker(dbFilePath)).toBe('live');
+    expect(fs.existsSync(displaced)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
+  it.each([false, true])('resumes an interrupted rollback with a duplicate of the original source (default backup=%s)', async (backupEnabled) => {
+    const pending = request({ phase: 'swap-prepared', backupEnabled });
+    const source = backupEnabled ? `${dbFilePath}.slimming-backup` : `${dbFilePath}.slimming-${pending.id}.rollback`;
+    const displaced = `${dbFilePath}.slimming-${pending.id}.work.displaced`;
+    createMarkerDatabase(source, 'original');
+    fs.copyFileSync(source, displaced);
+    if (backupEnabled) createMarkerDatabase(`${source}.${pending.id}.previous`, 'previous backup');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+    });
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(fs.existsSync(displaced)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    if (backupEnabled) expect(readMarker(source)).toBe('previous backup');
+    else expect(fs.existsSync(source)).toBe(false);
+  });
+
+  it('keeps the verified rollback marker until displaced cleanup can finish', async () => {
+    createMarkerDatabase(dbFilePath, 'replacement');
+    const pending = request();
+    const work = `${dbFilePath}.slimming-${pending.id}.work`;
+    const displaced = `${work}.displaced`;
+    createMarkerDatabase(`${dbFilePath}.slimming-${pending.id}.rollback`, 'original');
+    createMarkerDatabase(work, 'work');
+    writeDbSlimmingRequest(tmpDir, pending);
+    const remove = fs.rmSync.bind(fs);
+    const removeSpy = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      if (file === displaced) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      return remove(file, options);
+    });
+
+    const first = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+    removeSpy.mockRestore();
+
+    expect(first.originalDatabaseReady).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(readMarker(displaced)).toBe('replacement');
+    const durable = readDbSlimmingRequest(tmpDir)!;
+    expect(durable.displacedRollbackVerified).toBe(true);
+    const second = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: durable, log });
+    expect(second.originalDatabaseReady).toBe(true);
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(fs.existsSync(displaced)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
+  it.each([true, false])('retains a different checkpointed database after rollback rename fails (source installed=%s)', async (sourceInstalled) => {
+    createMarkerDatabase(dbFilePath, 'unique checkpointed data');
+    const pending = request();
+    const rollback = `${dbFilePath}.slimming-${pending.id}.rollback`;
+    const displaced = `${dbFilePath}.slimming-${pending.id}.work.displaced`;
+    createMarkerDatabase(rollback, 'different original snapshot');
+    writeDbSlimmingRequest(tmpDir, pending);
+    const rename = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if ((sourceInstalled && from === dbFilePath && to === rollback) ||
+          (!sourceInstalled && to === dbFilePath && (from === rollback || from === displaced))) {
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+    const prepare = Database.prototype.prepare;
+    const prepareSpy = vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: Database.Database, sql: string) {
+      if (sourceInstalled && this.name === dbFilePath && sql === 'PRAGMA foreign_key_check') {
+        throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' });
+      }
+      return prepare.call(this, sql);
+    });
+
+    const first = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+    renameSpy.mockRestore();
+    prepareSpy.mockRestore();
+    expect(first.originalDatabaseReady).toBe(false);
+
+    const retry = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: readDbSlimmingRequest(tmpDir)!, log });
+    expect(retry.originalDatabaseReady).toBe(false);
+    expect(readMarker(displaced)).toBe('unique checkpointed data');
+    expect(readMarker(sourceInstalled ? dbFilePath : rollback)).toBe('different original snapshot');
+    expect(fs.existsSync(dbFilePath)).toBe(sourceInstalled);
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  it('preserves a committed WAL split between the work and displaced names', async () => {
+    createMarkerDatabase(dbFilePath, 'live');
+    const pending = request();
+    const work = `${dbFilePath}.slimming-${pending.id}.work`;
+    const displaced = `${work}.displaced`;
+    createUncheckpointedWalMarkerDatabase(displaced, 'before commit', 'committed');
+    fs.renameSync(displaced, work);
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+
+    expect(outcome.originalDatabaseReady).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('live');
+    expect(fs.existsSync(`${displaced}-wal`)).toBe(true);
+    expect(fs.existsSync(`${work}-wal`)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toEqual(pending);
+    fs.renameSync(work, displaced);
+    expect(readMarker(displaced)).toBe('committed');
   });
 
   it('preserves live and its committed WAL when rollback rename fails with EPERM', async () => {
