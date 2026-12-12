@@ -1,4 +1,5 @@
 import type { VisibleSettingsTab } from '@/lib/tabLabels';
+import type { WaylandPortalUnavailableReason } from '../../../shared/waylandGlobalShortcuts';
 import type { ImBotIdentity } from './imBotVisibility';
 
 export interface SettingsSearchContext extends ImBotIdentity {
@@ -15,7 +16,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
   waylandGlobalShortcuts?: {
     isWayland: boolean;
     portalAvailable: boolean;
-    unavailableReason?: 'app-id-required' | 'portal-unavailable';
+    unavailableReason?: WaylandPortalUnavailableReason;
     isHyprland?: boolean;
   };
   speakerFilter?: { supported: boolean; enrolled: boolean };

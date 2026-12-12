@@ -384,6 +384,31 @@ describe('Linux three-state global shortcuts settings UI', () => {
     expect(screen.queryByRole('button', { name: 'settings.shortcuts.waylandPortalConfigure' })).toBeNull();
   });
 
+  it('shows PyGObject dependency guidance instead of portal-unavailable when helper-dependency-missing is reported', async () => {
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: false,
+      triggers: {},
+      boundShortcuts: {},
+      unavailableReason: 'helper-dependency-missing',
+      isHyprland: false,
+      appId: 'cindy',
+    };
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    expect(
+      screen.getByText('settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing'),
+    ).toBeTruthy();
+    expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalUnavailable')).toBeNull();
+    expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalAppIdRequired')).toBeNull();
+    expect(screen.queryByText('settings.voiceInput.shortcut.linuxUnsupported')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.shortcuts.waylandPortalConfigure' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.voiceInput.shortcut.ariaLabel' })).toBeNull();
+  });
+
   it('distinguishes bound-without-trigger on Hyprland from unbound and shows config guidance with actual appId', async () => {
     mocks.waylandStatus = {
       isWayland: true,

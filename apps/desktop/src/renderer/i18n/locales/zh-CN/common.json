@@ -3655,6 +3655,7 @@
         "waylandPortalAvailable": "通过系统全局快捷键接口（GlobalShortcuts）按住说话。在 Wayland 下，识别结果会复制到剪贴板，请按 Ctrl+V 粘贴。",
         "waylandPortalHyprlandAvailable": "通过系统全局快捷键接口（GlobalShortcuts）按住说话。在 Hyprland 下会自动粘贴到当前应用，不可用时改为复制到剪贴板。",
         "waylandPortalAppIdRequired": "系统未能识别 Cindy，无法通过 GlobalShortcuts 注册全局语音快捷键。请从桌面应用菜单启动安装版 Cindy，或改用应用内的语音输入按钮。",
+        "waylandPortalHelperDependencyMissing": "Wayland 下的全局语音快捷键需要 PyGObject，但当前系统尚未安装。请安装后重启 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用应用内的语音输入按钮。",
         "waylandPortalBound": "已绑定",
         "waylandPortalHyprlandHint": "已向 Hyprland 注册全局快捷键，请在 Hyprland 配置中把按键绑到 {{shortcutId}}。示例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },

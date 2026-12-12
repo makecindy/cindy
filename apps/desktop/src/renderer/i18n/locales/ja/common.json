@@ -3655,6 +3655,7 @@
         "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。",
         "waylandPortalHyprlandAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Hyprland では認識されたテキストがアクティブなアプリに自動で貼り付けられ、自動貼り付けが利用できない場合はクリップボードにコピーされます。",
         "waylandPortalAppIdRequired": "システムが Cindy を識別できなかったため、GlobalShortcuts でグローバル音声ショートカットを登録できません。アプリケーションメニューからインストール版の Cindy を起動するか、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalHelperDependencyMissing": "Wayland でのグローバル音声ショートカットには PyGObject が必要ですが、このシステムにはインストールされていません。インストール後に Cindy を再起動するか（Ubuntu/Debian: sudo apt install python3-gi / Arch: sudo pacman -S python-gobject / Fedora: sudo dnf install python3-gobject）、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalBound": "バインド済み",
         "waylandPortalHyprlandHint": "Hyprland に登録済みです。Hyprland の設定でキーを {{shortcutId}} に割り当ててください。例：{{legacyBind}}、または Hyprland 0.56 Lua：{{luaBind}}。"
       },

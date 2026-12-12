@@ -25,6 +25,7 @@ import {
   isHyprlandWaylandSession,
   isWaylandGlobalShortcutsEnvironment,
   resolveLinuxPortalAppId,
+  toUnavailableReason,
   WaylandGlobalShortcutsService,
 } from '../WaylandGlobalShortcutsService.js';
 
@@ -326,6 +327,56 @@ describe('WaylandGlobalShortcutsService', () => {
       unavailableReason: 'app-id-required',
       isHyprland: false,
       appId: 'cindy',
+    });
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps gi-unavailable to helper-dependency-missing and preserves it after helper exits', async () => {
+    expect(toUnavailableReason('gi-unavailable')).toBe('helper-dependency-missing');
+    expect(toUnavailableReason('app-id-required')).toBe('app-id-required');
+    expect(toUnavailableReason('portal-unavailable')).toBe('portal-unavailable');
+    expect(toUnavailableReason('unexpected-reason')).toBe('portal-unavailable');
+    expect(toUnavailableReason(undefined)).toBe('portal-unavailable');
+
+    const fake = createFakeChild();
+    const spawnProcess = vi.fn(() => fake.child);
+    const service = new WaylandGlobalShortcutsService({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'KDE' },
+      resolveHelperScriptPath: () => '/opt/portal.py',
+      resolveAppId: () => 'cindy',
+      spawnProcess,
+    });
+
+    const startPromise = service.start();
+    fake.stdout.write(
+      JSON.stringify({ type: 'status', available: false, reason: 'gi-unavailable' }) + '\n',
+    );
+    fake.raw.exitCode = 0;
+    fake.raw.emit('exit', 0, null);
+    await expect(startPromise).resolves.toBe(false);
+    expect(service.getStatus()).toEqual({
+      isWayland: true,
+      portalAvailable: false,
+      triggers: {},
+      boundShortcuts: {},
+      unavailableReason: 'helper-dependency-missing',
+      isHyprland: false,
+      appId: 'cindy',
+    });
+    await expect(
+      service.configureShortcuts([{ id: 'voice-input', description: 'Voice' }]),
+    ).resolves.toEqual({
+      ok: false,
+      status: {
+        isWayland: true,
+        portalAvailable: false,
+        triggers: {},
+        boundShortcuts: {},
+        unavailableReason: 'helper-dependency-missing',
+        isHyprland: false,
+        appId: 'cindy',
+      },
     });
     expect(spawnProcess).toHaveBeenCalledTimes(1);
   });

@@ -11,6 +11,7 @@ import {
 } from '../../shared/appShortcuts';
 import {
   EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  isWaylandPortalUnavailableReason,
   type WaylandGlobalShortcutsStatus,
   type WaylandPortalShortcutId,
   type WaylandPortalUnavailableReason,
@@ -58,7 +59,7 @@ function readWaylandGlobalShortcuts(raw: unknown): WaylandGlobalShortcutsStatus 
     boundShortcuts['voice-input'] = true;
   }
   const unavailableReason: WaylandPortalUnavailableReason | undefined =
-    rec.unavailableReason === 'app-id-required' || rec.unavailableReason === 'portal-unavailable'
+    isWaylandPortalUnavailableReason(rec.unavailableReason)
       ? rec.unavailableReason
       : undefined;
   const isHyprland = typeof rec.isHyprland === 'boolean' ? rec.isHyprland : undefined;

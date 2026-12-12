@@ -3693,6 +3693,7 @@
         "waylandPortalAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Wayland wird erkannter Text in die Zwischenablage kopiert — zum Einfügen Strg+V drücken.",
         "waylandPortalHyprlandAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Hyprland wird erkannter Text automatisch in die aktive App eingefügt oder in die Zwischenablage kopiert, falls automatisches Einfügen nicht verfügbar ist.",
         "waylandPortalAppIdRequired": "Das System konnte Cindy nicht als App erkennen; globale Sprachtastenkürzel lassen sich daher nicht über GlobalShortcuts registrieren. Starte die installierte Version von Cindy über das Anwendungsmenü oder nutze die Spracheingabe-Schaltfläche in der App.",
+        "waylandPortalHelperDependencyMissing": "Globale Sprachtastenkürzel unter Wayland erfordern PyGObject, das auf diesem System nicht installiert ist. Installiere es und starte Cindy neu (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) oder nutze die Spracheingabe-Schaltfläche in der App.",
         "waylandPortalBound": "Gebunden",
         "waylandPortalHyprlandHint": "Bei Hyprland registriert. Binde in deiner Hyprland-Konfiguration eine Taste an {{shortcutId}}, z. B. {{legacyBind}} oder in Hyprland 0.56 Lua: {{luaBind}}."
       },

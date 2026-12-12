@@ -3693,6 +3693,7 @@
         "waylandPortalAvailable": "Hold to speak via the system GlobalShortcuts portal. On Wayland, recognized text is copied to your clipboard — press Ctrl+V to paste.",
         "waylandPortalHyprlandAvailable": "Hold to speak via the system GlobalShortcuts portal. On Hyprland, recognized text is pasted automatically into the active app, or copied to your clipboard if auto-paste isn’t available.",
         "waylandPortalAppIdRequired": "The desktop couldn’t identify Cindy, so global voice shortcuts can’t be registered via GlobalShortcuts. Launch the installed Cindy app from your application menu, or use the in-app voice input button instead.",
+        "waylandPortalHelperDependencyMissing": "Global voice shortcuts on Wayland require PyGObject, which isn’t installed on this system. Install it and restart Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject), or use the in-app voice input button instead.",
         "waylandPortalBound": "Bound",
         "waylandPortalHyprlandHint": "Registered with Hyprland. Bind a key to {{shortcutId}} in your Hyprland config, e.g. {{legacyBind}} or in Hyprland 0.56 Lua: {{luaBind}}."
       },

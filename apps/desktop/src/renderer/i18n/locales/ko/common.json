@@ -3655,6 +3655,7 @@
         "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요.",
         "waylandPortalHyprlandAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Hyprland에서는 인식된 텍스트가 활성 앱에 자동으로 붙여넣어지며, 자동 붙여넣기를 사용할 수 없는 경우 클립보드에 복사됩니다.",
         "waylandPortalAppIdRequired": "시스템이 Cindy를 식별하지 못해 GlobalShortcuts로 전역 음성 단축키를 등록할 수 없습니다. 앱 메뉴에서 설치된 Cindy를 실행하거나 앱 내 음성 입력 버튼을 사용하세요.",
+        "waylandPortalHelperDependencyMissing": "Wayland의 전역 음성 단축키에는 PyGObject가 필요하지만 이 시스템에 설치되어 있지 않습니다. 설치 후 Cindy를 다시 시작하거나(Ubuntu/Debian: sudo apt install python3-gi, Arch: sudo pacman -S python-gobject, Fedora: sudo dnf install python3-gobject) 앱 내 음성 입력 버튼을 사용하세요.",
         "waylandPortalBound": "바인딩됨",
         "waylandPortalHyprlandHint": "Hyprland에 등록되었습니다. Hyprland 설정에서 키를 {{shortcutId}}에 바인딩하세요. 예: {{legacyBind}} 또는 Hyprland 0.56 Lua: {{luaBind}}."
       },

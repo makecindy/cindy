@@ -2633,7 +2633,9 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                   ? t(
                     waylandGlobalShortcuts.unavailableReason === 'app-id-required'
                       ? 'settings.voiceInput.shortcut.waylandPortalAppIdRequired'
-                      : 'settings.voiceInput.shortcut.waylandPortalUnavailable',
+                      : waylandGlobalShortcuts.unavailableReason === 'helper-dependency-missing'
+                        ? 'settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing'
+                        : 'settings.voiceInput.shortcut.waylandPortalUnavailable',
                   )
                   : t('settings.voiceInput.shortcut.linuxUnsupported')
           }

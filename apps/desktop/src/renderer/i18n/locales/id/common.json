@@ -3690,6 +3690,7 @@
         "waylandPortalAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Wayland, teks hasil pengenalan disalin ke papan klip — tekan Ctrl+V untuk menempel.",
         "waylandPortalHyprlandAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Hyprland, teks hasil pengenalan otomatis ditempel ke aplikasi aktif, atau disalin ke papan klip jika tempel otomatis tidak tersedia.",
         "waylandPortalAppIdRequired": "Sistem tidak dapat mengenali Cindy, sehingga pintasan input suara global tidak dapat didaftarkan lewat GlobalShortcuts. Buka Cindy versi terpasang dari menu aplikasi, atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalHelperDependencyMissing": "Pintasan input suara global di Wayland memerlukan PyGObject, yang belum terpasang di sistem ini. Pasang lalu mulai ulang Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject), atau pakai tombol input suara di dalam aplikasi.",
         "waylandPortalBound": "Terikat",
         "waylandPortalHyprlandHint": "Terdaftar di Hyprland. Ikat tombol ke {{shortcutId}} di konfigurasi Hyprland Anda, misalnya {{legacyBind}} atau di Lua Hyprland 0.56: {{luaBind}}."
       },
