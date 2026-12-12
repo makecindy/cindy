@@ -24082,7 +24082,8 @@
       "companionModel": "伙伴自带模型",
       "leadMemberUpdates": "Lead 后续会收到成员变化，也能查看完整名单",
       "viewProgress": "查看进度",
-      "retryFailed": "重试没建成的"
+      "retryFailed": "重试没建成的",
+      "taskComputer": "任务所在电脑"
     },
     "teamView": {
       "localComputerDescription": "本机 · 这台电脑",

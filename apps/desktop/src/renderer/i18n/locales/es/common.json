@@ -24497,7 +24497,8 @@
       "companionModel": "Modelo propio del amigo",
       "leadMemberUpdates": "El Lead recibirá avisos sobre los cambios en el equipo y podrá consultar la lista completa de miembros",
       "viewProgress": "Ver progreso",
-      "retryFailed": "Reintentar con los miembros que no se crearon"
+      "retryFailed": "Reintentar con los miembros que no se crearon",
+      "taskComputer": "Equipo donde se ejecuta la tarea"
     },
     "teamView": {
       "localComputerDescription": "Local · Este equipo",

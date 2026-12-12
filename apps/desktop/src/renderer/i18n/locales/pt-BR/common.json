@@ -24497,7 +24497,8 @@
       "companionModel": "Modelo próprio do amigo",
       "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
       "viewProgress": "Ver progresso",
-      "retryFailed": "Tentar criar novamente os membros que falharam"
+      "retryFailed": "Tentar criar novamente os membros que falharam",
+      "taskComputer": "Computador que executa a tarefa"
     },
     "teamView": {
       "localComputerDescription": "Local · Este computador",

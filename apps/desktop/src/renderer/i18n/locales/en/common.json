@@ -24219,7 +24219,8 @@
       "companionModel": "Buddy’s own model",
       "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
-      "retryFailed": "Retry failed members"
+      "retryFailed": "Retry failed members",
+      "taskComputer": "Computer running this session"
     },
     "teamView": {
       "localComputerDescription": "Local · This computer",

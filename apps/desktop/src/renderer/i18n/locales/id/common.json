@@ -24182,7 +24182,8 @@
       "companionModel": "Model bawaan rekan",
       "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
-      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
+      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
+      "taskComputer": "Komputer yang menjalankan tugas"
     },
     "teamView": {
       "localComputerDescription": "Lokal · Komputer ini",

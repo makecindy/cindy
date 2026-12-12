@@ -24082,7 +24082,8 @@
       "companionModel": "夥伴自帶模型",
       "leadMemberUpdates": "Lead 後續會收到成員異動，也能查看完整名單",
       "viewProgress": "查看進度",
-      "retryFailed": "重試未建成的成員"
+      "retryFailed": "重試未建成的成員",
+      "taskComputer": "任務所在電腦"
     },
     "teamView": {
       "localComputerDescription": "本機 · 這台電腦",

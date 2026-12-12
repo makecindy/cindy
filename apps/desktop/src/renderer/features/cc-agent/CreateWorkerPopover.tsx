@@ -2334,6 +2334,7 @@ function CreateWorkerPopoverForm({
     modelLabel: teamLeadModelLabel,
     computer: {
       name: teamLeadName || leadComputerLabel,
+      nameIsFallback: !teamLeadName,
       platform: teamLeadComputer?.platform ?? (!leadDeviceId ? window.electronAPI?.platform ?? null : null),
       isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId,
     },

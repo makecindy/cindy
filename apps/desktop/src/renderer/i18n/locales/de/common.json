@@ -24221,7 +24221,8 @@
       "companionModel": "Eigenes Modell des Freundes",
       "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
       "viewProgress": "Fortschritt ansehen",
-      "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
+      "taskComputer": "Computer, auf dem die Aufgabe läuft"
     },
     "teamView": {
       "localComputerDescription": "Lokal · Dieser Computer",

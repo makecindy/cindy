@@ -24082,7 +24082,8 @@
       "companionModel": "同伴自备模型",
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
-      "retryFailed": "再试未置之员"
+      "retryFailed": "再试未置之员",
+      "taskComputer": "任务所在之机"
     },
     "teamView": {
       "localComputerDescription": "本机 · 此机",

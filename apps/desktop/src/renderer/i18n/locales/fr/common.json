@@ -24497,7 +24497,8 @@
       "companionModel": "Modèle de l’ami",
       "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
       "viewProgress": "Voir la progression",
-      "retryFailed": "Réessayer pour les membres en échec"
+      "retryFailed": "Réessayer pour les membres en échec",
+      "taskComputer": "Ordinateur qui exécute la tâche"
     },
     "teamView": {
       "localComputerDescription": "Local · Cet ordinateur",
