@@ -537,7 +537,7 @@ export function RemoteDesktopViewerWindow() {
           <ViewerPanel
             label={t('remoteDesktop.viewer.displayPanel')}
             icon={<SlidersHorizontal size={16} />}
-            className="remote-viewer-media rounded-2xl"
+            className="remote-viewer-media rounded-xl"
             open={settings === 'display' || settings === 'resolution'}
             restoreFocus={() => activePanel.current === null}
             onOpenChange={(open) => openPanel('display', open)}
@@ -570,7 +570,7 @@ export function RemoteDesktopViewerWindow() {
                   <Select
                     label={t('remoteDesktop.display')}
                     size="inline"
-                    className="-ml-1 min-w-0 shrink rounded-md text-13 font-medium"
+                    className="-ml-1 min-w-0 shrink rounded-lg text-13 font-medium"
                     value={state?.displayId ?? ''}
                     options={
                       state?.caps?.displays.map((display) => ({

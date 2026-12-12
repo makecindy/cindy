@@ -118,7 +118,7 @@ export function CustomResolution({ display, disabled, apply }: Props) {
               <>
                 <span className="flex h-7 items-center justify-center" aria-hidden="true">
                   <span
-                    className="rounded-[3px] border-[1.5px] border-current"
+                    className="rounded-sm border-[1.5px] border-current"
                     style={{ width: 28 * Math.min(1, factor), height: 28 / Math.max(1, factor) }}
                   />
                 </span>
