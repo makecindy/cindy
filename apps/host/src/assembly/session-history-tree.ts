@@ -23,7 +23,6 @@ export function bindSessionHistoryTree<L>(profile: string, lease: DomainAdmissio
         return runtime.resume(id, row, check);
       },
       async close(id, original) {
-        admission();
         if (runtime.getLive(id) === original) await runtime.close(id, original);
       },
     });
@@ -33,12 +32,16 @@ export function bindSessionHistoryTree<L>(profile: string, lease: DomainAdmissio
         admission = check;
         return prepare(id, kind);
       },
-      release(id: string, original: L, check: () => void) {
-        admission = check;
-        check();
-        if (runtime.getLive(id) !== original) throw new Error('Task history runtime replaced');
-        return prepare.release(id);
+      async release(id: string, original: L, check: () => void) {
+        const replaced = runtime.getLive(id) !== original;
+        try {
+          check();
+          if (replaced) throw new Error('Task history runtime replaced');
+        } finally {
+          await prepare.release(id);
+        }
       },
+      discard: (id: string) => prepare.release(id),
     }, assertWriter() {
       checkLease();
       if (realpathSync.native(getUserDataDir()) !== lease.profile)
@@ -54,7 +57,10 @@ export function bindSessionHistoryTree<L>(profile: string, lease: DomainAdmissio
     const guarded = actions();
     const action = captureHistoryAction(guarded, sessionId, clientId);
     return action.lock(async () => {
-      const live = await action.prepare('rewind');
+      const live = await action.prepare('rewind').catch(async (error: unknown) => {
+        await guarded.runtime.discard(sessionId);
+        throw error;
+      });
       try {
         const check = () => {
           action.checkLocked();

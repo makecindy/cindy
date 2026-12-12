@@ -18,6 +18,8 @@ function fixture(t: TestContext, packaged = false) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'session-tree-')));
   roots.push(root);
   const f = openForkDatabase(root);
+  f.raw.exec('CREATE UNIQUE INDEX identity ON messages(session_id,client_id)');
+  f.raw.pragma('journal_mode = WAL');
   const require = createRequire(import.meta.url);
   const script = path.join(root, 'worker.cjs');
   if (packaged) {
@@ -28,11 +30,11 @@ function fixture(t: TestContext, packaged = false) {
   const worker = new WorkerThreadTransport({ dbPath: path.join(root, 'sessions.db'), drizzleDir: root,
     ...(packaged ? { workerScriptPath: script } : { useInlineWorker: true }) });
   t.after(async () => { try { await worker.close(); } finally { await f.close(); } });
-  f.raw.exec('CREATE UNIQUE INDEX identity ON messages(session_id,client_id)');
   const owner = getCurrentDbClientSnapshot();
-  const live = {};
-  const state = { lease: true, source: true, generation: 1, live: true, worker: true, prepares: 0, sends: 0, commits: 0, notices: 0,
-    duringPrepare: async () => {}, beforeSend: async () => {}, beforeCommit: () => {} };
+  const live = { isTurnRunning: () => false };
+  const state = { lease: true, source: true, generation: 1, live: true, worker: true, prepares: 0, sends: 0, commits: 0, notices: 0, closes: 0,
+    row: { status: 'active', agentKind: 'acp', sdkSessionId: null as string | null },
+    duringPrepare: async () => {}, afterResume: () => {}, onPreview: () => {}, beforeSend: async () => {}, beforeCommit: () => {} };
   configureOwnerContext({ read: () => ({ dataOwnerId: f.owner, generation: state.generation, boundaryPending: false }), fallbackBaseDir: () => root });
   f.client.tx = (async (name: string, args: unknown, transfer?: unknown[], preSend?: () => void) => {
     let count = 0;
@@ -48,10 +50,12 @@ function fixture(t: TestContext, packaged = false) {
       async load() {
         state.prepares++;
         await state.duringPrepare();
-        return { status: 'active', agentKind: 'acp', sdkSessionId: null };
+        return state.row;
       },
       ownerGeneration: () => state.generation, hasPendingMessageRewind: async () => false,
-      holdsPendingRewind: () => false, resume: async () => live, close: async () => {} },
+      holdsPendingRewind: () => false,
+      async resume() { state.live = true; state.afterResume(); return live; },
+      async close() { state.closes++; state.live = false; } },
     supportsTree: () => true,
     async tree(_, check) { state.prepares++; await state.duringPrepare(); check(); return tree; },
     navigation: {
@@ -75,7 +79,7 @@ function fixture(t: TestContext, packaged = false) {
     },
   };
   const api = bindSessionHistoryTree(root, { profile: root, assertCurrent() { if (!state.lease) throw Error('lease retired'); } }, ports,
-    { getMaker: () => ({ getSession: () => undefined, getSessionMeta: async () => null, closeSession: async () => {} }),
+    { getMaker: () => ({ getSession: () => { state.onPreview(); return (state.live ? live : undefined) as never; }, getSessionMeta: async () => null, closeSession: async () => {} }),
       resolveHandoffWindow: async () => null, setLastAssistantTranscriptUuid() {} });
   return { api, state, f, root, tree, visible: () => f.raw.prepare('SELECT count(*) FROM messages WHERE rewind_at IS NULL').pluck().get() };
 }
@@ -162,4 +166,32 @@ test('preview rejects a hidden anchor after runtime preparation', async t => {
   state.live = false;
   state.duringPrepare = async () => { f.raw.prepare("UPDATE messages SET rewind_at=9 WHERE client_id='q'").run(); };
   await assert.rejects(api.preview('source','q'), /target unavailable/);
+});
+
+for (const kind of ['codex', 'pi'] as const) test('a healthy preview of a cold ' + kind + ' task closes the runtime it restored', async t => {
+  const { api, state } = fixture(t);
+  state.live = false;
+  state.row = { status: 'active', agentKind: kind, sdkSessionId: 'native' };
+  const result = await api.preview('source', 'q');
+  assert.equal(result.canRewind, true);
+  assert.deepEqual([state.closes, state.live], [1, false]);
+});
+
+for (const stage of ['resume', 'preview'] as const) test('a preview rejected after its ' + stage + ' still closes the runtime it restored', async t => {
+  const { api, state } = fixture(t);
+  state.live = false;
+  state.row = { status: 'active', agentKind: 'codex', sdkSessionId: 'native' };
+  if (stage === 'resume') state.afterResume = () => { state.lease = false; };
+  else state.onPreview = () => { state.lease = false; };
+  await assert.rejects(api.preview('source', 'q'), /retired/);
+  assert.deepEqual([state.closes, state.live], [1, false]);
+});
+
+test('a preview does not close a runtime that replaced the one it restored', async t => {
+  const { api, state } = fixture(t);
+  state.live = false;
+  state.row = { status: 'active', agentKind: 'codex', sdkSessionId: 'native' };
+  state.onPreview = () => { state.live = false; };
+  await assert.rejects(api.preview('source', 'q'), /changed|replaced/);
+  assert.equal(state.closes, 0);
 });
