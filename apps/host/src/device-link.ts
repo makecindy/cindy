@@ -490,7 +490,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       assertAccess();
       return companionControl.active(assertAccess);
     },
-    mergeSupported: false,
     inactiveFailure: { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' },
   });
   registry.register(REMOTE_RESOURCE_MANIFEST_CHANNEL, ([raw]) => {

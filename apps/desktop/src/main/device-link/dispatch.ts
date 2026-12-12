@@ -204,7 +204,7 @@ import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatfo
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
 import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { memberWriter, type MemberAccess } from './memberWriteFence.js';
-import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
+import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_GET, ORCA_WORKER_ROLES_APPLY, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
@@ -7527,7 +7527,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
     const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
       ? ports.captureMessageDeleteAccess?.(src) : undefined;
-    const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
+    const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE ||
+      payload.channel === ORCA_WORKER_ROLES_GET || payload.channel === ORCA_WORKER_ROLES_APPLY
       ? captureInboundController(src) : undefined;
     const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
       && acceptedLinkControllers.get(src)?.githubPluginOrigin ? captureInboundController(src) : undefined;
