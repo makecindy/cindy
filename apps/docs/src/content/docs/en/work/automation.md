@@ -5,12 +5,15 @@ sidebar:
   order: 2
 sources:
   - "apps/desktop/src/renderer/features/scheduler/**"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionLifecycleActions.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
+  - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
-verified: 2026-12-10
-verifiedRevision: 9d94e910d15e91b37977505848397eb94b662ea6
+verified: 2026-12-12
+verifiedRevision: bf8944741d18460a91d8e2ab13a29efec3e1c14e
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
@@ -22,6 +25,14 @@ Open Automation on the computer that should do the work, or ask Cindy “Summari
 Keep Cindy running and the computer online. When traveling, check the time zone saved with the automation.
 
 When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Saving an explicit override is rejected. If the companion later switches to ACP, ask Cindy to check its bound automations: `schedule_get` and `schedule_list` return `modelSelectionWarning` for incompatible overrides. To repair one, use `schedule_update` to clear `modelAgentKind`, `model`, `providerId`, `effort` and `modelAgentDeviceId` with `null`, and set `fastMode` to `false`. This restriction applies to companion main conversations; ordinary desktop ACP tasks still support temporary model selection.
+
+## Will an automation still run after I archive its task?
+
+Yes. Archiving hides the task. The linked automation restores it the next time it runs. If the run finishes quietly and you haven't interacted with the task, Cindy puts it back in the archive with its original archive time. To stop runs temporarily, pause the automation in Automations.
+
+When archiving a task on desktop, check the names before selecting **Delete linked automation** or **Delete linked automations**, if available. Once you confirm, Cindy pauses the selected automations and deletes them only after the task is archived. Deletion is permanent.
+
+If archiving doesn't complete, check the status in Automations and resume any automation you want to keep running. If the task was archived but deletion failed, check the names and delete the remaining automations manually.
 
 ## Check a manual Webhook address
 
