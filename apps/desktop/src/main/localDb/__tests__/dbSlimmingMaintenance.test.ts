@@ -13,7 +13,11 @@ import {
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
-import { DbSlimmingWorkerPreReplacementError } from '../dbSlimmingWorkerClient';
+import {
+  DbSlimmingCancelledError,
+  DbSlimmingWorkerPreReplacementError,
+  DbSlimmingWorkerStartupError,
+} from '../dbSlimmingWorkerClient';
 import { sessions } from '../schema';
 import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
 import {
@@ -1274,6 +1278,193 @@ describe('runDbSlimmingMaintenance', () => {
     expect(outcome).toMatchObject({ originalDatabaseReady: false, result: { reason: 'recovery-failed', originalDatabaseRestored: false } });
     expect(fs.existsSync(dbFilePath)).toBe(live);
     expect([readMarker(rollback), readMarker(work)]).toEqual(['only original', 'replacement']);
+  });
+
+  it.each([
+    ['pre-replacement', () => new DbSlimmingWorkerPreReplacementError('worker exited')],
+    ['startup', () => new DbSlimmingWorkerStartupError('worker unavailable')],
+  ] as const)('completes a valid committed database when the worker fails (%s)', async (_kind, createError) => {
+    createMarkerDatabase(dbFilePath, 'committed-replacement');
+    const rollback = dbFilePath + '.slimming-' + REQUEST_ID + '.rollback';
+    const work = dbFilePath + '.slimming-' + REQUEST_ID + '.work';
+    createMarkerDatabase(rollback, 'original');
+    createMarkerDatabase(work, 'work');
+    const pending = request({ phase: 'committed', beforeBytes: fs.statSync(dbFilePath).size });
+    writeDbSlimmingRequest(tmpDir, pending);
+    const existingResult = {
+      id: pending.id,
+      ownerId: pending.ownerId,
+      status: 'completed' as const,
+      finishedAt: 2_500,
+      archiveAgeMonths: pending.archiveAgeMonths,
+      deletedTaskCount: 1,
+      archivedTaskCount: 1,
+      messageCount: 1,
+      beforeBytes: pending.beforeBytes,
+      afterBytes: pending.beforeBytes,
+      reclaimedBytes: 0,
+      backupCreated: false,
+    };
+    writeDbSlimmingResult(tmpDir, existingResult);
+
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      now: () => 3_000,
+      log,
+      loadVectorExtension: () => false,
+      runMaintenance: async () => {
+        throw createError();
+      },
+    });
+
+    expect(outcome).toEqual({
+      handled: true,
+      originalDatabaseReady: true,
+      result: existingResult,
+    });
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(readDbSlimmingResult(tmpDir)).toEqual(existingResult);
+    expect([rollback, work].map((file) => fs.existsSync(file))).toEqual([false, false]);
+    expect(readMarker(dbFilePath)).toBe('committed-replacement');
+  });
+
+  it('fails closed when a committed database is invalid and the worker exits', async () => {
+    const rollback = dbFilePath + '.slimming-' + REQUEST_ID + '.rollback';
+    createMarkerDatabase(rollback, 'original');
+    fs.writeFileSync(dbFilePath, 'not a sqlite database');
+    const pending = request({ phase: 'committed', beforeBytes: fs.statSync(dbFilePath).size });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      now: () => 3_000,
+      log,
+      loadVectorExtension: () => false,
+      runMaintenance: async () => {
+        throw new DbSlimmingWorkerPreReplacementError('worker exited');
+      },
+    });
+
+    expect(outcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ phase: 'committed' });
+    expect(readMarker(rollback)).toBe('original');
+  });
+
+  it('completes a committed database when the worker exits after advancing from replacement-installed', async () => {
+    createMarkerDatabase(dbFilePath, 'committed-replacement');
+    const rollback = dbFilePath + '.slimming-' + REQUEST_ID + '.rollback';
+    createMarkerDatabase(rollback, 'original');
+    const pending = request({ phase: 'replacement-installed', beforeBytes: fs.statSync(dbFilePath).size });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      now: () => 3_000,
+      log,
+      loadVectorExtension: () => false,
+      runMaintenance: async () => {
+        writeDbSlimmingRequest(tmpDir, { ...pending, phase: 'committed' });
+        throw new DbSlimmingWorkerPreReplacementError('worker exited after commit');
+      },
+    });
+
+    expect(outcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'completed', backupCreated: false },
+    });
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(fs.existsSync(rollback)).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('committed-replacement');
+  });
+
+  it('finishes rollback-completed when the worker exits with a verified original database', async () => {
+    createMarkerDatabase(dbFilePath, 'original');
+    const work = dbFilePath + '.slimming-' + REQUEST_ID + '.work';
+    createMarkerDatabase(work, 'replacement');
+    const pending = {
+      ...request({ phase: 'rollback-completed', rollbackFailureReason: 'integrity-check-failed' }),
+      originalDatabaseRestored: true,
+    };
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      now: () => 3_000,
+      log,
+      loadVectorExtension: () => false,
+      runMaintenance: async () => {
+        throw new DbSlimmingWorkerPreReplacementError('worker exited');
+      },
+    });
+
+    expect(outcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'integrity-check-failed', originalDatabaseRestored: true },
+    });
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(fs.existsSync(work)).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('original');
+  });
+
+  it.each(['exit', 'cancel'] as const)('follows durable phase after worker advances past swap-prepared (%s)', async (mode) => {
+    const rollback = dbFilePath + '.slimming-' + REQUEST_ID + '.rollback';
+    const work = dbFilePath + '.slimming-' + REQUEST_ID + '.work';
+    createMarkerDatabase(rollback, 'original');
+    createMarkerDatabase(work, 'replacement');
+    const pending = request({ phase: 'swap-prepared' });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      now: () => 3_000,
+      log,
+      loadVectorExtension: () => false,
+      runMaintenance: async () => {
+        fs.renameSync(rollback, dbFilePath);
+        writeDbSlimmingRequest(tmpDir, {
+          ...pending,
+          phase: 'scheduled',
+          originalDatabaseRestored: true,
+        } as DbSlimmingRequestRecord);
+        throw mode === 'cancel'
+          ? new DbSlimmingCancelledError()
+          : new DbSlimmingWorkerPreReplacementError('worker exited');
+      },
+    });
+
+    if (mode === 'cancel') {
+      expect(outcome).toEqual({ handled: false, originalDatabaseReady: true });
+    } else {
+      expect(outcome).toMatchObject({
+        handled: true,
+        originalDatabaseReady: true,
+        result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+      });
+    }
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(fs.existsSync(work)).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('original');
   });
 
   it('retains verified restoration across a rescheduled recovery', async () => {
