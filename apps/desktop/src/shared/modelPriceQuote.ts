@@ -558,31 +558,13 @@ export function catalogReferenceModelKey(modelId: string, registry: ModelRegistr
 export function resolveCatalogModelReferencePrice(
   modelId: string,
   registry: ModelRegistry | null | undefined,
-  options: { at: Date; aggregateInputTokens: number; singleRequest?: boolean },
+  options: { at: Date; aggregateInputTokens: number },
 ): ModelReferencePrice | undefined {
   const normalized = normalizeCatalogReferenceModelId(modelId);
   if (!normalized || normalized === 'unknown') return undefined;
-  const { at, aggregateInputTokens, singleRequest } = options;
+  const { at, aggregateInputTokens } = options;
   if (!Number.isFinite(at.getTime())) return undefined;
   const resolvedModelId = findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
-  if (singleRequest === true) {
-    return (
-      resolveBaseModelReferencePrice(registry, resolvedModelId, {
-        at,
-        inputTokens: aggregateInputTokens,
-        priceGroup: 'global',
-      }) ??
-      resolveBaseModelReferencePrice(registry, resolvedModelId, {
-        at,
-        inputTokens: aggregateInputTokens,
-        currency: 'USD',
-      }) ??
-      resolveBaseModelReferencePrice(registry, resolvedModelId, {
-        at,
-        inputTokens: aggregateInputTokens,
-      })
-    )?.price;
-  }
   const price = (
     resolveBaseModelReferencePrice(registry, resolvedModelId, { at, priceGroup: 'global' }) ??
     resolveBaseModelReferencePrice(registry, resolvedModelId, { at, currency: 'USD' }) ??
