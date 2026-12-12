@@ -8047,8 +8047,18 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
 
 const sessionTurnObserverDependencies = {
   onLocalTurnTerminal: settleDirectProviderDispatch,
-  onProviderInitiatedTurn: (session: Session, generation: number) =>
-    agentInputCoordinatorHolder?.noteProviderInitiatedTurn(session.id, generation),
+  onProviderInitiatedTurn: (session: Session, generation: number) => {
+    agentInputCoordinatorHolder?.noteProviderInitiatedTurn(session.id, generation);
+    if (!session.remoteHostId) {
+      const anchorClientId = agentInputCoordinatorHolder?.getActiveInputClientId(session.id, generation);
+      if (anchorClientId) {
+        const init = beginTurnChangeSetAtDispatch(session, anchorClientId).catch((error) => {
+          log.warn('provider-initiated turn change-set init failed', { sessionId: session.id, error });
+        });
+        session.holdEventStream(init.then(() => [] as const));
+      }
+    }
+  },
   beforeLocalProviderStart: (session: Session) =>
     withCindyMakeProjectUse(app.getPath('userData'), session.workDir, async () => undefined),
   healStaleExplicitProviderRoute: async (sessionId: string, model: string, providerId: string) =>

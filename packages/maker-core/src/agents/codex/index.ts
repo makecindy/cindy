@@ -234,6 +234,7 @@ import {
   translatePlanUpdatedNotification,
   extractRolloutUpdatePlanFunctionCallEvent,
   finalizeCodexCitationText,
+  readCodexSubagentFollowupTargets,
   readCodexSubagentSpawnRegistration,
   type CodexRuntimeState,
 } from './translator.js';
@@ -984,14 +985,57 @@ const CODEX_AUTO_REVIEW_INTENT = Symbol('codexAutoReviewIntent');
 const CODEX_YIELD_CONTINUATION = Symbol('codexYieldContinuation');
 const CODEX_INTERNAL_CONTINUATION = Symbol('codexInternalContinuation');
 const CODEX_INTERACTION_CONTINUATION = Symbol('codexInteractionContinuation');
+const CODEX_SUBAGENT_WAKE_CONTINUATION = Symbol('codexSubagentWakeContinuation');
 const YIELD_CONTINUATION_MAX_ATTEMPTS = 2;
+const SUBAGENT_WAKE_DEBOUNCE_MS = 250;
 type CodexInternalSendOptions = SendOptions & {
   [CODEX_INHERITED_CAPABILITY_SELECTION]?: string;
   [CODEX_AUTO_REVIEW_INTENT]?: AutoReviewUserIntent;
   [CODEX_YIELD_CONTINUATION]?: number;
   [CODEX_INTERNAL_CONTINUATION]?: true;
   [CODEX_INTERACTION_CONTINUATION]?: true;
+  [CODEX_SUBAGENT_WAKE_CONTINUATION]?: true;
 };
+type SubagentWakeTerminalStatus = 'completed' | 'failed' | 'stopped';
+type SubagentWakeTerminalOutcome = {
+  threadId: string;
+  status: SubagentWakeTerminalStatus;
+  name?: string;
+};
+type PendingSubagentWake = {
+  armedAtTurnId: string;
+  watchedThreadIds: Set<string>;
+  completedChildren: Map<string, SubagentWakeTerminalOutcome>;
+  permissionPolicy: TurnPermissionPolicy | null;
+  capabilitySelectionText: string;
+  autoReviewIntent: AutoReviewUserIntent | undefined;
+  debounceTimer: ReturnType<typeof setTimeout> | null;
+  readyToFlush: boolean;
+};
+function formatSubagentWakeContinuationPrompt(
+  completed: readonly SubagentWakeTerminalOutcome[],
+  stillRunning: readonly { threadId: string; name?: string }[],
+): string {
+  const finishedLines = completed.map((child) => {
+    const label = child.name ? `${child.name} (${child.threadId})` : child.threadId;
+    return `- ${label}: ${child.status}`;
+  });
+  const runningLines = stillRunning.map((child) => (
+    child.name ? `- ${child.name} (${child.threadId})` : `- ${child.threadId}`
+  ));
+  const sections = [
+    '[CODEX_SUBAGENT_WAKE_CONTINUATION]',
+    'The following in-process subagent(s) finished after your previous turn ended:',
+    ...finishedLines,
+  ];
+  if (runningLines.length > 0) {
+    sections.push('Still running subagent(s):', ...runningLines);
+  }
+  sections.push(
+    'Inspect the completed subagent result(s) (for example via `wait_agent`), continue the user request, and report the outcome clearly. If you also need results from any still-running subagent before replying, wait for them in this turn using `wait_agent`.',
+  );
+  return sections.join('\n');
+}
 type InteractionContinuationClaim = {
   id: number;
   state: 'awaiting' | 'active' | 'cancelled';
@@ -5694,6 +5738,8 @@ assertRouteCurrent();
       update: SubagentLiveCardUpdate,
       lifecycle: Pick<AgentEvent, 'turnScope' | 'backgroundTurnStartedAt'> = {},
     ): void => {
+      const cardThreadIds = subagentLiveCards.getCardThreadIds(update.taskId);
+      const recoveredFollowup = subagentLiveCards.isRecoveredFollowupCard(update.taskId);
       emittingDescendantUpdate = true;
       try {
         eventQueue.push({
@@ -5701,12 +5747,13 @@ assertRouteCurrent();
         data: {
           provider: 'codex',
           taskId: update.taskId,
-          parentToolUseId: update.taskId,
+          ...(!recoveredFollowup ? { parentToolUseId: update.taskId } : {}),
           status: update.status,
           subagentObservation: {
             kind: update.status === 'running' ? 'progress' : 'terminal',
             logicalSubagentId: update.taskId,
-            parentToolUseId: update.taskId,
+            ...(!recoveredFollowup ? { parentToolUseId: update.taskId } : {}),
+            ...(cardThreadIds.length > 0 ? { identityAliases: cardThreadIds } : {}),
           },
           ...(update.subagentTranscript ? {
             subagentTranscript: update.subagentTranscript,
@@ -5717,6 +5764,7 @@ assertRouteCurrent();
           ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),
           ...(update.lastToolSummary ? { lastToolSummary: update.lastToolSummary } : {}),
           ...(update.recentActivities ? { recentActivities: update.recentActivities } : {}),
+          ...(update.usageDelta ? { subagentUsageDelta: update.usageDelta } : {}),
           usage: {
             ...(update.totalTokens > 0 ? { totalTokens: update.totalTokens } : {}),
             ...(update.toolUses > 0 ? { toolUses: update.toolUses } : {}),
@@ -5728,6 +5776,246 @@ assertRouteCurrent();
         });
       } finally {
         emittingDescendantUpdate = false;
+      }
+    };
+
+    let pendingSubagentWake: PendingSubagentWake | null = null;
+    let idleWakeCandidate: {
+      originTurnId: string;
+      permissionPolicy: TurnPermissionPolicy | null;
+      capabilitySelectionText: string;
+      autoReviewIntent: AutoReviewUserIntent | undefined;
+    } | null = null;
+    let subagentWakeInFlight = false;
+    let subagentWakeAbort: AbortController | null = null;
+    let rewindInFlight = false;
+    let wakeDisabledThroughSendGen = 0;
+
+    const cancelPendingSubagentWake = (
+      reason: string,
+      options?: { disableCurrentSend?: boolean },
+    ): void => {
+      if (options?.disableCurrentSend) {
+        wakeDisabledThroughSendGen = Math.max(wakeDisabledThroughSendGen, sendGeneration);
+      }
+      idleWakeCandidate = null;
+      if (pendingSubagentWake) {
+        if (pendingSubagentWake.debounceTimer) {
+          clearTimeout(pendingSubagentWake.debounceTimer);
+          pendingSubagentWake.debounceTimer = null;
+        }
+        log.debug('cancelled pending Codex subagent wake', {
+          threadId,
+          reason,
+          armedAtTurnId: pendingSubagentWake.armedAtTurnId,
+          remainingWatched: pendingSubagentWake.watchedThreadIds.size,
+          completedCount: pendingSubagentWake.completedChildren.size,
+        });
+        pendingSubagentWake = null;
+      }
+      if (subagentWakeAbort) {
+        subagentWakeAbort.abort();
+        subagentWakeAbort = null;
+      }
+    };
+
+    const runningDirectChildThreadIds = (): string[] =>
+      subagentLiveCards
+        .getRunningChildThreadIds()
+        .filter((childId) => descendantParentThreadByThreadId.get(childId) === threadId);
+
+    const hasPermanentWakeBlocker = (): boolean =>
+      closed
+      || rewindInFlight
+      || subagentWakeInFlight
+      || isTurnInFlight
+      || manualCompact !== null
+      || yieldContinuationInFlight
+      || activeYieldContinuationClaim() != null
+      || interactionContinuation != null
+      || overloadRetryPending();
+
+    const ensurePendingSubagentWakeFromCandidate = (
+      watched: readonly string[],
+    ): PendingSubagentWake | null => {
+      if (pendingSubagentWake) {
+        for (const childId of watched) {
+          if (!pendingSubagentWake.completedChildren.has(childId)) {
+            pendingSubagentWake.watchedThreadIds.add(childId);
+          }
+        }
+        return pendingSubagentWake;
+      }
+      if (!idleWakeCandidate) return null;
+      pendingSubagentWake = {
+        armedAtTurnId: idleWakeCandidate.originTurnId,
+        watchedThreadIds: new Set(watched),
+        completedChildren: new Map(),
+        permissionPolicy: idleWakeCandidate.permissionPolicy,
+        capabilitySelectionText: idleWakeCandidate.capabilitySelectionText,
+        autoReviewIntent: idleWakeCandidate.autoReviewIntent,
+        debounceTimer: null,
+        readyToFlush: false,
+      };
+      log.debug('armed Codex idle subagent wake watcher', {
+        threadId,
+        originTurnId: idleWakeCandidate.originTurnId,
+        watchedThreadIds: [...watched],
+      });
+      return pendingSubagentWake;
+    };
+
+    const armPendingSubagentWake = (
+      originTurnId: string,
+      permissionPolicy: TurnPermissionPolicy | null,
+      capabilitySelectionText: string,
+      autoReviewIntent: AutoReviewUserIntent | undefined,
+    ): void => {
+      idleWakeCandidate = {
+        originTurnId,
+        permissionPolicy,
+        capabilitySelectionText,
+        autoReviewIntent,
+      };
+      const watched = runningDirectChildThreadIds();
+      if (watched.length === 0) return;
+      if (pendingSubagentWake?.debounceTimer) {
+        clearTimeout(pendingSubagentWake.debounceTimer);
+      }
+      pendingSubagentWake = null;
+      ensurePendingSubagentWakeFromCandidate(watched);
+    };
+
+    async function flushPendingSubagentWake(wake: PendingSubagentWake): Promise<void> {
+      if (pendingSubagentWake !== wake) return;
+      if (hasPermanentWakeBlocker()) {
+        pendingSubagentWake = null;
+        idleWakeCandidate = null;
+        return;
+      }
+      if (isTurnStartPending) {
+        wake.readyToFlush = true;
+        return;
+      }
+      const completed = [...wake.completedChildren.values()];
+      pendingSubagentWake = null;
+      idleWakeCandidate = null;
+      if (completed.length === 0) return;
+      const completedIds = new Set(completed.map((child) => child.threadId));
+      const remainingIds = runningDirectChildThreadIds().filter((id) => !completedIds.has(id));
+      const resolvedRunning = subagentLiveCards.resolveCollabTargets(remainingIds);
+      const stillRunning = remainingIds.map((id) => {
+        const name = resolvedRunning.namesByThreadId.get(id);
+        return name ? { threadId: id, name } : { threadId: id };
+      });
+      subagentWakeInFlight = true;
+      const abort = new AbortController();
+      subagentWakeAbort = abort;
+      const sendOptions: CodexInternalSendOptions = {
+        [CODEX_INTERNAL_CONTINUATION]: true,
+        [CODEX_SUBAGENT_WAKE_CONTINUATION]: true,
+        signal: abort.signal,
+        ...(wake.permissionPolicy ? { turnPermissionPolicy: wake.permissionPolicy } : {}),
+        ...(wake.capabilitySelectionText
+          ? { [CODEX_INHERITED_CAPABILITY_SELECTION]: wake.capabilitySelectionText }
+          : {}),
+        ...(wake.autoReviewIntent
+          ? { [CODEX_AUTO_REVIEW_INTENT]: wake.autoReviewIntent }
+          : {}),
+      };
+      try {
+        await handle.send(
+          { type: 'user', content: formatSubagentWakeContinuationPrompt(completed, stillRunning) },
+          sendOptions,
+        );
+      } catch (error) {
+        if (!abort.signal.aborted && !closed) {
+          log.warn('Codex subagent wake continuation failed to start', {
+            threadId,
+            error: String(error),
+          });
+        }
+      } finally {
+        if (subagentWakeAbort === abort) subagentWakeAbort = null;
+        subagentWakeInFlight = false;
+      }
+    }
+
+    const queueWakeTerminalChild = (
+      wake: PendingSubagentWake,
+      childThreadId: string,
+      status: SubagentWakeTerminalStatus,
+    ): void => {
+      wake.watchedThreadIds.delete(childThreadId);
+      const name = subagentLiveCards
+        .resolveCollabTargets([childThreadId])
+        .namesByThreadId.get(childThreadId);
+      wake.completedChildren.set(childThreadId, {
+        threadId: childThreadId,
+        status,
+        ...(name ? { name } : {}),
+      });
+      wake.readyToFlush = false;
+      if (wake.debounceTimer) clearTimeout(wake.debounceTimer);
+      wake.debounceTimer = setTimeout(() => {
+        wake.debounceTimer = null;
+        void flushPendingSubagentWake(wake);
+      }, SUBAGENT_WAKE_DEBOUNCE_MS);
+      (wake.debounceTimer as unknown as { unref?: () => void }).unref?.();
+    };
+
+    const noteWatchedSubagentTerminal = (
+      childThreadId: string,
+      status: SubagentWakeTerminalStatus,
+    ): void => {
+      const wake = pendingSubagentWake;
+      if (!wake || !wake.watchedThreadIds.has(childThreadId)) return;
+      queueWakeTerminalChild(wake, childThreadId, status);
+    };
+
+    const reconcilePendingSubagentWake = (
+      originTurnId?: string,
+      confirmedTargetThreadIds?: readonly string[],
+    ): void => {
+      if (
+        originTurnId
+        && idleWakeCandidate?.originTurnId === originTurnId
+        && !hasPermanentWakeBlocker()
+      ) {
+        const liveDirect = runningDirectChildThreadIds();
+        if (liveDirect.length > 0) {
+          ensurePendingSubagentWakeFromCandidate(liveDirect);
+        }
+        if (confirmedTargetThreadIds && confirmedTargetThreadIds.length > 0) {
+          for (const childId of confirmedTargetThreadIds) {
+            if (descendantParentThreadByThreadId.get(childId) !== threadId) continue;
+            const status = subagentLiveCards.getThreadStatus(childId);
+            if (!status || status === 'running') continue;
+            const wake = ensurePendingSubagentWakeFromCandidate([]);
+            if (wake && !wake.completedChildren.has(childId)) {
+              queueWakeTerminalChild(wake, childId, status);
+            }
+          }
+        }
+      }
+      const wake = pendingSubagentWake;
+      if (!wake) return;
+      for (const childThreadId of [...wake.watchedThreadIds]) {
+        const status = subagentLiveCards.getThreadStatus(childThreadId);
+        if (status === undefined) {
+          wake.watchedThreadIds.delete(childThreadId);
+          continue;
+        }
+        if (status !== 'running') {
+          noteWatchedSubagentTerminal(childThreadId, status);
+        }
+      }
+      if (
+        pendingSubagentWake === wake
+        && wake.watchedThreadIds.size === 0
+        && wake.completedChildren.size === 0
+      ) {
+        cancelPendingSubagentWake('watched_threads_disappeared');
       }
     };
 
@@ -5770,20 +6058,37 @@ assertRouteCurrent();
 
     const reserveSubagentSpawnLineage = (item: unknown): string[] => {
       const registration = readCodexSubagentSpawnRegistration(item);
-      if (!registration) return [];
-      for (const childThreadId of registration.childThreadIds) {
+      if (registration) {
+        for (const childThreadId of registration.childThreadIds) {
+          reserveDescendantThreadRouting(childThreadId, threadId);
+        }
+        return registration.childThreadIds;
+      }
+      const followup = readCodexSubagentFollowupTargets(item);
+      if (!followup || followup.failed) return [];
+      for (const childThreadId of followup.childThreadIds) {
         reserveDescendantThreadRouting(childThreadId, threadId);
       }
-      return registration.childThreadIds;
+      return followup.childThreadIds;
     };
 
-    const registerSubagentSpawnLineage = (item: unknown, rootTurnId: string): boolean => {
-      const registration = readCodexSubagentSpawnRegistration(item);
-      if (!registration) return false;
-      for (const childThreadId of registration.childThreadIds) {
-        registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
+    const noteSubagentFollowupItem = (
+      item: unknown,
+      rootTurnId: string,
+      phase: SubagentSpawnItemPhase,
+    ): SubagentLiveCardUpdate[] => {
+      const followup = readCodexSubagentFollowupTargets(item);
+      if (!followup) return [];
+      if (!followup.failed) {
+        for (const childThreadId of followup.childThreadIds) {
+          registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
+        }
       }
-      return true;
+      const updates = subagentLiveCards.noteFollowupItem(item, phase);
+      if (phase === 'completed' && !followup.failed) {
+        reconcilePendingSubagentWake(rootTurnId, followup.childThreadIds);
+      }
+      return updates;
     };
 
     const pendingSpawnLineageByTurn = new Map<string, Set<string>>();
@@ -5857,6 +6162,14 @@ assertRouteCurrent();
                 replayedNested,
                 descendantUpdateLifecycle(grandChildThreadId),
               );
+            }
+          }
+          if (nested.failed) reconcilePendingSubagentWake();
+        } else {
+          const nestedFollowup = readCodexSubagentFollowupTargets(record?.item);
+          if (nestedFollowup && !nestedFollowup.failed) {
+            for (const grandChildThreadId of nestedFollowup.childThreadIds) {
+              registerDescendantThreadRouting(grandChildThreadId, childThreadId);
             }
           }
         }
@@ -5992,15 +6305,26 @@ assertRouteCurrent();
         const status = record?.turn && typeof record.turn === 'object'
           ? (record.turn as Record<string, unknown>).status
           : undefined;
-        if (turnId && status !== 'inProgress') {
+        if (status !== 'inProgress') {
+          if (turnId) {
+            terminalDescendantTurnIds.add(turnId);
+            capabilitySelectionTextByTurnId.delete(turnId);
+            clearActiveToolContextsForTurn(turnId);
+          }
+          const terminalStatus: SubagentWakeTerminalStatus = status === 'failed'
+            ? 'failed'
+            : status === 'interrupted'
+              ? 'stopped'
+              : 'completed';
+          noteWatchedSubagentTerminal(childThreadId, terminalStatus);
+        }
+      } else if (method === 'error' && record?.willRetry !== true) {
+        if (turnId) {
           terminalDescendantTurnIds.add(turnId);
           capabilitySelectionTextByTurnId.delete(turnId);
           clearActiveToolContextsForTurn(turnId);
         }
-      } else if (method === 'error' && turnId && record?.willRetry !== true) {
-        terminalDescendantTurnIds.add(turnId);
-        capabilitySelectionTextByTurnId.delete(turnId);
-        clearActiveToolContextsForTurn(turnId);
+        noteWatchedSubagentTerminal(childThreadId, 'failed');
       }
     };
 
@@ -6054,8 +6378,19 @@ assertRouteCurrent();
       rootTurnId: string,
       phase: SubagentSpawnItemPhase,
     ): SubagentLiveCardUpdate | null => {
-      if (!registerSubagentSpawnLineage(item, rootTurnId)) return null;
-      return subagentLiveCards.noteSpawnItem(item, undefined, phase);
+      const registration = readCodexSubagentSpawnRegistration(item);
+      if (!registration) return null;
+      for (const childThreadId of registration.childThreadIds) {
+        registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
+      }
+      const update = subagentLiveCards.noteSpawnItem(item, undefined, phase);
+      if (phase === 'completed') {
+        reconcilePendingSubagentWake(
+          registration.failed ? undefined : rootTurnId,
+          registration.failed ? undefined : registration.childThreadIds,
+        );
+      }
+      return update;
     };
     const terminateHandleAfterThreadCleanupFailure = (reason: string): void => {
       if (closed) return;
@@ -10447,6 +10782,14 @@ assertRouteCurrent();
         deferredTerminalTurnCompletions.delete(turnId);
         handleTurnCompleted(params);
       }
+      const wake = pendingSubagentWake;
+      if (wake?.readyToFlush) {
+        queueMicrotask(() => {
+          if (pendingSubagentWake === wake && wake.readyToFlush) {
+            void flushPendingSubagentWake(wake);
+          }
+        });
+      }
     };
 
     const armHttpRecoveryForError = (
@@ -10780,6 +11123,7 @@ assertRouteCurrent();
       const assistantReply = assistantReplyByTurn.get(turn.id);
       assistantReplyByTurn.delete(turn.id);
       const finalAssistantText = assistantReply?.finalText ?? assistantReply?.lastText ?? '';
+      const turnWasUserStopped = turnInterruptOrigins.get(turn.id)?.source === 'user-stop';
       turnInterruptOrigins.delete(turn.id);
       if (reconnectStallTurnId === turn.id) clearReconnectStall();
       const downshiftRejection = previousCompactionModelRejection(params.threadId, turn.id);
@@ -11022,6 +11366,7 @@ assertRouteCurrent();
       );
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
+        cancelPendingSubagentWake(`turn_${turn.status}`);
         proposedPlanText = null;
         planCycleActive = false;
         currentTurnPlanModeActive = false;
@@ -11119,6 +11464,7 @@ assertRouteCurrent();
         yieldClaim.capabilitySelectionText = completedCapabilitySelectionText;
         yieldClaim.autoReviewIntent = currentAutoReviewIntent;
       }
+      let planReviewTriggered = false;
       if (!suppressSuccessfulYieldBoundary && yieldClaim?.state !== 'awaiting') {
         const livePlan = proposedPlanText?.trim() || null;
         proposedPlanText = null;
@@ -11129,6 +11475,7 @@ assertRouteCurrent();
           : (existingYieldClaim?.deferredPlanCapabilitySelectionText || completedCapabilitySelectionText);
         if (planCycleActive && (completedTurnWasPlanMode || deferredPlan)) {
           if (planForReview) {
+            planReviewTriggered = true;
             void runPlanReviewFlow(planForReview, planReviewTurnId, planCapabilitySelection);
           } else {
             planCycleActive = false;
@@ -11195,6 +11542,19 @@ assertRouteCurrent();
         }
         proposedPlanText = null;
         void startYieldContinuation(yieldClaim);
+      } else if (
+        !turnWasUserStopped
+        && (turnOriginByTurnId.get(turn.id)?.sendGen ?? sendGeneration) > wakeDisabledThroughSendGen
+        && !suppressSuccessfulYieldBoundary
+        && !interactionContinuation
+        && !planReviewTriggered
+      ) {
+        armPendingSubagentWake(
+          turn.id,
+          activeTurnPermissionPolicy,
+          completedCapabilitySelectionText,
+          currentAutoReviewIntent,
+        );
       }
       flushInteractionIdleWaiters();
       flushDeferredTerminalTurnCompletionsIfIdle();
@@ -11664,10 +12024,12 @@ assertRouteCurrent();
           pendingToolCount: pendingToolItemIds.size,
         });
         if (!hadPendingWork) {
+          cancelPendingSubagentWake('app-server force-retired', { disableCurrentSend: true });
           log.info('idle Codex session invalidated by forced host retirement', { threadId });
           eventQueue.end();
           return;
         }
+        cancelPendingSubagentWake('app-server force-retired', { disableCurrentSend: true });
         discardYieldContinuationClaims('app-server force-retired');
 
         markInFlightStartsTerminallySettled();
@@ -11783,6 +12145,7 @@ assertRouteCurrent();
         }
         if (shouldIgnoreStaleTurnEvent(params.turn.id)) return;
         if (turnsCompletedBeforeStartResp.has(params.turn.id)) return;
+        idleWakeCandidate = null;
         threadMayHaveRollout = true;
         const wasSameTurn = currentTurnId === params.turn.id;
         const startedOwnerEntries = [...inFlightStarts.entries()];
@@ -12072,6 +12435,9 @@ assertRouteCurrent();
           params.turnId,
           'started',
         );
+        const replayedFollowupUpdates = replayedSubagentUpdate
+          ? []
+          : noteSubagentFollowupItem(translatedItem, params.turnId, 'started');
         translateItemNotification('started', translatedParams, eventQueue, {
           rt: translatorRt,
           log,
@@ -12081,6 +12447,7 @@ assertRouteCurrent();
             subagentLiveCards.resolveCollabTargets(receiverThreadIds),
         });
         if (replayedSubagentUpdate) emitSubagentCardUpdate(replayedSubagentUpdate);
+        for (const followupUpdate of replayedFollowupUpdates) emitSubagentCardUpdate(followupUpdate);
       },
       itemUpdated: (params) => {
         const reservedChildThreadIds = reserveSubagentSpawnLineage(params.item);
@@ -12114,6 +12481,9 @@ assertRouteCurrent();
           params.turnId,
           'updated',
         );
+        const replayedFollowupUpdatesOnUpdated = replayedSubagentUpdateOnUpdated
+          ? []
+          : noteSubagentFollowupItem(translatedItem, params.turnId, 'updated');
         translateItemNotification('updated', translatedParams, eventQueue, {
           rt: translatorRt,
           log,
@@ -12124,6 +12494,9 @@ assertRouteCurrent();
         if (translatedItem.type === 'agentMessage' || translatedItem.type === 'reasoning') maybePushUsageRefresh();
         if (replayedSubagentUpdateOnUpdated) {
           emitSubagentCardUpdate(replayedSubagentUpdateOnUpdated);
+        }
+        for (const followupUpdate of replayedFollowupUpdatesOnUpdated) {
+          emitSubagentCardUpdate(followupUpdate);
         }
       },
       itemCompleted: (params) => {
@@ -12185,6 +12558,9 @@ assertRouteCurrent();
           params.turnId,
           'completed',
         );
+        const replayedFollowupUpdatesOnCompleted = replayedSubagentUpdateOnCompleted
+          ? []
+          : noteSubagentFollowupItem(translatedItem, params.turnId, 'completed');
         const itemEventQueue = collabTerminalEventQueue(params.turnId, isLateCollabTerminal);
         const denialKey = approvalDenialKey(params.threadId, params.turnId, params.item.id);
         const approvalDenialReason = approvalDenials.get(denialKey)?.reason;
@@ -12216,6 +12592,18 @@ assertRouteCurrent();
                 : {},
             );
           }
+        }
+        for (const followupUpdate of replayedFollowupUpdatesOnCompleted) {
+          emitSubagentCardUpdate(
+            followupUpdate,
+            isLateCollabTerminal
+              ? {
+                turnScope: 'background',
+                backgroundTurnStartedAt:
+                  turnOriginByTurnId.get(params.turnId)?.startedAtMs ?? 0,
+              }
+              : {},
+          );
         }
         if (isTurnInFlight && !isLateCollabTerminal) pushStatus('Generating...');
       },
@@ -12391,6 +12779,7 @@ assertRouteCurrent();
           terminalDescendantTurnIds.clear();
           submittedUserInputByTurn.clear();
           clearAllPendingUserInputInteractions();
+          cancelPendingSubagentWake('transport error', { disableCurrentSend: true });
           cancelActiveYieldContinuation('transport error');
         }
         if (!isTransportError && shouldIgnoreStaleTurnEvent(params.turnId)) return;
@@ -12725,6 +13114,7 @@ assertRouteCurrent();
       descendantUsageStateByThread.clear();
       for (const update of subagentLiveCards.drainRunningForShutdown()) emitSubagentCardUpdate(update);
       subagentLiveCards.clear();
+      cancelPendingSubagentWake('session closed', { disableCurrentSend: true });
       discardYieldContinuationClaims('session closed');
       abandonBufferedTurns('session closed');
       abandonPendingCapabilitySteers();
@@ -12818,6 +13208,7 @@ assertRouteCurrent();
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
         if (manualCompact) throw new Error('Cannot send while Codex is compacting');
+        if (rewindInFlight) throw new Error('Cannot send while Codex is rewinding');
         if (rejectClosedOrCancelledSend(sendOpts, 'before start')) {
           return;
         }
@@ -12835,6 +13226,7 @@ assertRouteCurrent();
           throw new Error('Cannot change the tool policy while a Codex turn is active.');
         }
         if (yieldAttempt == null && internalOpts?.[CODEX_INTERNAL_CONTINUATION] !== true) {
+          cancelPendingSubagentWake('new send');
           cancelActiveYieldContinuation('new send');
           yieldContinuationProductFailed = false;
         }
@@ -12881,6 +13273,9 @@ assertRouteCurrent();
             status: turnStartPick.text,
             ...liveUsageSnapshot(),
             isRunning: true,
+            ...(internalOpts?.[CODEX_SUBAGENT_WAKE_CONTINUATION]
+              ? { providerInitiatedTurn: true }
+              : {}),
           },
           source: 'codex',
         });
@@ -13399,6 +13794,7 @@ assertRouteCurrent();
           }
         }
         if (finalErr) {
+          cancelPendingSubagentWake('turn/start failed');
           if (overloadRetry?.sendGen === mySendGen) {
             discardOverloadRetry('original turn/start failed');
           }
@@ -13555,7 +13951,12 @@ assertRouteCurrent();
         setAutoReviewIntent(appendAutoReviewUserIntent(priorAutoReviewIntent(), message.content, sendOpts), undefined, isAutoReviewNewUserInput(sendOpts));
       },
 
+      cancelPendingIdleWake() {
+        cancelPendingSubagentWake('session-send-reserved', { disableCurrentSend: true });
+      },
+
       async requestGracefulStop(stopOpts) {
+        cancelPendingSubagentWake('graceful stop', { disableCurrentSend: true });
         if (!currentTurnId && interactionContinuation) {
           await handle.abort();
           return;
@@ -13666,6 +14067,7 @@ assertRouteCurrent();
       },
 
       async abort() {
+        cancelPendingSubagentWake('aborted', { disableCurrentSend: true });
         const pendingHelperRecovery = mcpRecoveryPending;
         mcpRecoveryAbort?.abort();
         if (pendingHelperRecovery) await pendingHelperRecovery.catch(() => {});
@@ -14072,6 +14474,7 @@ assertRouteCurrent();
       },
 
       async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts) {
+        cancelPendingSubagentWake('rewind', { disableCurrentSend: true });
         const tailTurnsToDrop = normalizeTailTurnsToDrop(rewindOpts?.tailTurnsToDrop);
         if (tailTurnsToDrop <= 0) {
           log.warn('commitRewindFiles called without tailTurnsToDrop; skipping thread/rollback', {
@@ -14079,136 +14482,141 @@ assertRouteCurrent();
           });
           return { sdkSessionId: threadId };
         }
-        const previousThreadId = threadId;
-        let replacementThread: ThreadRollbackResponse['thread'] | undefined;
-        let rollbackUnavailableReason: string | undefined = supportsCodexThreadRollback(initResp.userAgent)
-          ? undefined
-          : `thread/rollback removed in Codex app-server ${initResp.userAgent ?? 'unknown'} (0.156.0+)`;
-        if (!rollbackUnavailableReason) {
-          log.info('commitRewindFiles ▶ thread/rollback', {
-            threadId,
-            tailTurnsToDrop,
-          });
-          assertCurrentHost('thread/rollback');
-          try {
-            const rollbackResp = await host.request<ThreadRollbackResponse>(
-              Method.ThreadRollback,
-              { threadId, numTurns: tailTurnsToDrop } as ThreadRollbackParams,
-            );
-            replacementThread = rollbackResp.thread;
-          } catch (error) {
-            if (!isCodexRollbackUnavailableError(error)) throw error;
-            rollbackUnavailableReason = isCodexRollbackMethodRemovedError(error)
-              ? `thread/rollback rejected as unknown method by Codex app-server ${initResp.userAgent ?? 'unknown'}`
-              : 'paginated thread rejects thread/rollback';
-          }
-        }
-        if (!replacementThread) {
-          const unavailableReason = rollbackUnavailableReason ?? 'thread/rollback unavailable';
-          const rollbackMethodRemoved = unavailableReason.includes('unknown method')
-            || unavailableReason.includes('removed in Codex');
-          if (
-            rewindOpts?.rewindsToNativeThreadStart === true
-            && !normalizeNativeForkTurnId(rewindOpts.lastTurnId)
-            && rewindOpts.forkAtTimestampMs === undefined
-          ) {
-            log.info('commitRewindFiles ▶ rewinding to native thread start; replacing with a fresh thread', {
-              threadId,
-              tailTurnsToDrop,
-              reason: unavailableReason,
-            });
-            await replaceThreadWithCurrentProfile();
-            currentTurnId = null;
-            isTurnInFlight = false;
-            log.info('commitRewindFiles ◀ fresh thread replaced rewound thread', {
-              previousThreadId,
+        rewindInFlight = true;
+        try {
+          const previousThreadId = threadId;
+          let replacementThread: ThreadRollbackResponse['thread'] | undefined;
+          let rollbackUnavailableReason: string | undefined = supportsCodexThreadRollback(initResp.userAgent)
+            ? undefined
+            : `thread/rollback removed in Codex app-server ${initResp.userAgent ?? 'unknown'} (0.156.0+)`;
+          if (!rollbackUnavailableReason) {
+            log.info('commitRewindFiles ▶ thread/rollback', {
               threadId,
               tailTurnsToDrop,
             });
-            return sdkSessionId ? { sdkSessionId } : {};
+            assertCurrentHost('thread/rollback');
+            try {
+              const rollbackResp = await host.request<ThreadRollbackResponse>(
+                Method.ThreadRollback,
+                { threadId, numTurns: tailTurnsToDrop } as ThreadRollbackParams,
+              );
+              replacementThread = rollbackResp.thread;
+            } catch (error) {
+              if (!isCodexRollbackUnavailableError(error)) throw error;
+              rollbackUnavailableReason = isCodexRollbackMethodRemovedError(error)
+                ? `thread/rollback rejected as unknown method by Codex app-server ${initResp.userAgent ?? 'unknown'}`
+                : 'paginated thread rejects thread/rollback';
+            }
           }
-          if (!rollbackMethodRemoved && !supportsCodexNativeTurnFork(initResp.userAgent)) {
-            throw new Error(
-              `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and predates native turn fork (0.145.0); rewind is unavailable for this thread`,
-            );
-          }
-          let lastTurnId = normalizeNativeForkTurnId(rewindOpts?.lastTurnId);
-          if (!lastTurnId) {
-            if (!rollbackMethodRemoved && !codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])) {
+          if (!replacementThread) {
+            const unavailableReason = rollbackUnavailableReason ?? 'thread/rollback unavailable';
+            const rollbackMethodRemoved = unavailableReason.includes('unknown method')
+              || unavailableReason.includes('removed in Codex');
+            if (
+              rewindOpts?.rewindsToNativeThreadStart === true
+              && !normalizeNativeForkTurnId(rewindOpts.lastTurnId)
+              && rewindOpts.forkAtTimestampMs === undefined
+            ) {
+              log.info('commitRewindFiles ▶ rewinding to native thread start; replacing with a fresh thread', {
+                threadId,
+                tailTurnsToDrop,
+                reason: unavailableReason,
+              });
+              await replaceThreadWithCurrentProfile();
+              currentTurnId = null;
+              isTurnInFlight = false;
+              log.info('commitRewindFiles ◀ fresh thread replaced rewound thread', {
+                previousThreadId,
+                threadId,
+                tailTurnsToDrop,
+              });
+              return sdkSessionId ? { sdkSessionId } : {};
+            }
+            if (!rollbackMethodRemoved && !supportsCodexNativeTurnFork(initResp.userAgent)) {
               throw new Error(
-                `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and cannot list native turns (0.153.4); rewind is unavailable for this thread`,
+                `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and predates native turn fork (0.145.0); rewind is unavailable for this thread`,
               );
             }
-            lastTurnId = await resolveForkTurnAnchor(
-              (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+            let lastTurnId = normalizeNativeForkTurnId(rewindOpts?.lastTurnId);
+            if (!lastTurnId) {
+              if (!rollbackMethodRemoved && !codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])) {
+                throw new Error(
+                  `Codex app-server ${initResp.userAgent ?? 'unknown'}: ${unavailableReason} and cannot list native turns (0.153.4); rewind is unavailable for this thread`,
+                );
+              }
+              lastTurnId = await resolveForkTurnAnchor(
+                (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+                threadId,
+                rewindOpts?.forkAtTimestampMs,
+              );
+            }
+            log.info('commitRewindFiles ▶ thread/rollback unavailable; forking at native turn boundary', {
               threadId,
-              rewindOpts?.forkAtTimestampMs,
-            );
+              tailTurnsToDrop,
+              lastTurnId,
+              reason: unavailableReason,
+            });
+            assertCurrentHost('thread/fork (rewind)');
+            const forkParams: ThreadForkParams = {
+              threadId,
+              lastTurnId,
+              ...(rollbackMethodRemoved || supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
+              ...(opts.workingDir ? { cwd: opts.workingDir } : {}),
+              ...currentThreadWorkspaceConfig(),
+              ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
+              ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+              ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
+              ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
+            };
+            const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
+              Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
+            ));
+            replacementThread = forkResp.thread;
           }
-          log.info('commitRewindFiles ▶ thread/rollback unavailable; forking at native turn boundary', {
+          const nextThreadId = replacementThread.id || previousThreadId;
+          await recordNativeThreadLocation(replacementThread);
+          if (nextThreadId !== previousThreadId) {
+            const released = await releaseCurrentThreadSubscription('thread/rollback subscription release');
+            if (!released) {
+              throw staleHostError('thread/rollback subscription cleanup');
+            }
+            unregisterCodexMcpContext(previousThreadId);
+            if (closed) {
+              await unsubscribeDetachedThread(
+                nextThreadId,
+                'thread/rollback replacement cleanup after close',
+              );
+              log.info('commitRewindFiles discarded replacement after concurrent close', {
+                previousThreadId,
+                nextThreadId,
+              });
+              return sdkSessionId ? { sdkSessionId } : {};
+            }
+            threadId = nextThreadId;
+            sdkSessionId = nextThreadId;
+            workspacePermissionProfileActive = false;
+            workspacePermissionProfileFingerprint = null;
+            threadMayHaveRollout = true;
+            subscription = host.subscribeThread(threadId, handlers, threadOwner);
+            registerRootCodexMcpContext();
+            refreshCodexAutoReviewerRoute(threadId);
+            registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+            eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
+            await reportExpectedRuntimeMcpAvailability();
+          } else {
+            sdkSessionId = threadId;
+            threadMayHaveRollout = true;
+          }
+          currentTurnId = null;
+          isTurnInFlight = false;
+          log.info('commitRewindFiles ◀ thread/rollback done', {
             threadId,
             tailTurnsToDrop,
-            lastTurnId,
-            reason: unavailableReason,
           });
-          assertCurrentHost('thread/fork (rewind)');
-          const forkParams: ThreadForkParams = {
-            threadId,
-            lastTurnId,
-            ...(rollbackMethodRemoved || supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
-            ...(opts.workingDir ? { cwd: opts.workingDir } : {}),
-            ...currentThreadWorkspaceConfig(),
-            ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-            ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
-            ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
-            ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
-          };
-          const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
-            Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
-          ));
-          replacementThread = forkResp.thread;
+          return sdkSessionId ? { sdkSessionId } : {};
+        } finally {
+          rewindInFlight = false;
         }
-        const nextThreadId = replacementThread.id || previousThreadId;
-        await recordNativeThreadLocation(replacementThread);
-        if (nextThreadId !== previousThreadId) {
-          const released = await releaseCurrentThreadSubscription('thread/rollback subscription release');
-          if (!released) {
-            throw staleHostError('thread/rollback subscription cleanup');
-          }
-          unregisterCodexMcpContext(previousThreadId);
-          if (closed) {
-            await unsubscribeDetachedThread(
-              nextThreadId,
-              'thread/rollback replacement cleanup after close',
-            );
-            log.info('commitRewindFiles discarded replacement after concurrent close', {
-              previousThreadId,
-              nextThreadId,
-            });
-            return sdkSessionId ? { sdkSessionId } : {};
-          }
-          threadId = nextThreadId;
-          sdkSessionId = nextThreadId;
-          workspacePermissionProfileActive = false;
-          workspacePermissionProfileFingerprint = null;
-          threadMayHaveRollout = true;
-          subscription = host.subscribeThread(threadId, handlers, threadOwner);
-          registerRootCodexMcpContext();
-          refreshCodexAutoReviewerRoute(threadId);
-          registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
-          eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
-          await reportExpectedRuntimeMcpAvailability();
-        } else {
-          sdkSessionId = threadId;
-          threadMayHaveRollout = true;
-        }
-        currentTurnId = null;
-        isTurnInFlight = false;
-        log.info('commitRewindFiles ◀ thread/rollback done', {
-          threadId,
-          tailTurnsToDrop,
-        });
-        return sdkSessionId ? { sdkSessionId } : {};
       },
 
       compactSession(instructions?: string): Promise<ManualCompactResult> {
@@ -14225,6 +14633,7 @@ assertRouteCurrent();
         }
         assertCurrentHost('thread/compact/start');
         resubscribeAfterTransportErrorIfNeeded();
+        cancelPendingSubagentWake('manual compact', { disableCurrentSend: true });
         discardOverloadRetry('manual compact');
         compactionStormTracker.reset();
         usageTracker.beginTurn();
@@ -14257,7 +14666,7 @@ assertRouteCurrent();
 
       async hasLiveBackgroundWork() {
         if (closed) return false;
-        if (subagentLiveCards.hasRunning) return true;
+        if (subagentLiveCards.hasRunning || pendingSubagentWake !== null || subagentWakeInFlight) return true;
         if (yieldedExecCellsByTurnId.size > 0 || interactionContinuation !== null) return true;
         for (const claim of yieldContinuationClaims.values()) if (!claim.settled || claim.pendingBoundaryEvents > 0) return true;
         for (const claim of interactionContinuationClaims.values()) if (!claim.settled || claim.pendingBoundaryEvents > 0) return true;
@@ -14275,6 +14684,7 @@ assertRouteCurrent();
         return manualCompact !== null || isTurnInFlight
           || overloadRetryPending()
           || yieldContinuationInFlight
+          || subagentWakeInFlight
           || activeYieldContinuationClaim() != null
           || interactionContinuation != null;
       },

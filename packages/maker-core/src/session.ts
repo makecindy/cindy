@@ -643,7 +643,7 @@ export class Session {
   } {
     if (
       this.turnGeneration <= 0 ||
-      this.terminalEventObservedGeneration !== this.turnGeneration ||
+      !this.hasSettledGeneration(this.turnGeneration) ||
       this.terminalEventObservedKind == null
     ) {
       return { kind: 'none' };
@@ -895,7 +895,7 @@ export class Session {
     this.turnGeneration += 1;
     if (
       previousTurnGeneration > 0 &&
-      this.terminalEventObservedGeneration !== previousTurnGeneration
+      !this.hasSettledGeneration(previousTurnGeneration)
     ) {
       this.pendingPriorGeneration = previousTurnGeneration;
     } else {
@@ -906,6 +906,7 @@ export class Session {
     this.sendReservation = reservation;
     this.unacceptedSendGeneration = reservedTurnGeneration;
     this.terminalObservedDuringReservation = null;
+    this.handle.cancelPendingIdleWake?.();
     let releaseReservation: ((dispatched: boolean) => void) | void = undefined;
     const cleanupExternalAbort = this.attachExternalCancellation(reservation, handleOpts.signal);
     let originInstalled = false;
@@ -1040,8 +1041,7 @@ export class Session {
             signal: reservation.abortController.signal,
           }, reservedTurnGeneration, () => {
             if (reservedTurnGeneration !== this.turnGeneration) return undefined;
-            return this.terminalEventObservedGeneration === reservedTurnGeneration
-              && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
+            return this.hasSettledGeneration(reservedTurnGeneration) ? 'settled' : 'unsettled';
           }));
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
@@ -1141,7 +1141,7 @@ export class Session {
         }
         if (
           previousTurnGeneration > 0 &&
-          this.terminalEventObservedGeneration !== previousTurnGeneration
+          !this.hasSettledGeneration(previousTurnGeneration)
         ) {
           this.pendingPriorGeneration = previousTurnGeneration;
         } else {
@@ -1519,7 +1519,7 @@ export class Session {
 
   claimHostTurnContinuation(generation: number): void {
     if (this.terminationStarted || generation !== this.turnGeneration
-      || this.terminalEventObservedGeneration !== generation) return;
+      || !this.hasSettledGeneration(generation)) return;
     this.retirementContinuationGeneration = generation;
   }
 
@@ -1529,9 +1529,14 @@ export class Session {
     this.finishRetirementIfSettled();
   }
 
+  private hasSettledGeneration(generation: number): boolean {
+    return this.terminalEventObservedGeneration === generation
+      && this.unsolicitedTurnGeneration !== generation;
+  }
+
   private hasUnsettledTurn(): boolean {
     return this.turnControlState?.generation === this.turnGeneration
-      && this.terminalEventObservedGeneration !== this.turnGeneration;
+      && !this.hasSettledGeneration(this.turnGeneration);
   }
 
   private finishRetirementIfSettled(): void {
@@ -1666,7 +1671,7 @@ export class Session {
     try {
       const interruptedCompaction = teardown.reason === 'navigation' && this.handle.isCompactingDeliveredReply?.();
       if (crashMessage !== undefined) {
-        if (this.terminalEventObservedGeneration !== this.turnGeneration) {
+        if (!this.hasSettledGeneration(this.turnGeneration)) {
           this.emitUnfinishedTurn(crashMessage, 'session_event_loop_crashed', interruptedCompaction);
         }
       } else if (origin === 'orca-archive') {
@@ -2603,7 +2608,7 @@ export class Session {
     isBackgroundEvent: boolean,
     isCurrentGeneration: boolean,
   ): boolean {
-    const providerStart = event.source === 'claude-code' && event.type === 'status' &&
+    const providerStart = (event.source === 'claude-code' || event.source === 'codex') && event.type === 'status' &&
       (event.data as { isRunning?: unknown; providerInitiatedTurn?: unknown } | null)?.isRunning === true &&
       (event.data as { providerInitiatedTurn?: unknown } | null)?.providerInitiatedTurn === true;
     if (isBackgroundEvent || !isCurrentGeneration || (!providerStart && !this.isNewTurnProgressEvent(event))) return false;
@@ -2625,6 +2630,10 @@ export class Session {
     }
     this.providerTerminalObservedGeneration = null;
     this.unsolicitedTurnGeneration = generation;
+    if (this.turnControlState?.generation !== generation) {
+      this.beginTurnControl(generation);
+      this.observeTurnControl(event, generation);
+    }
     const carriedSteer = this.steerAcceptedGeneration === generation;
     this.steerAcceptedGeneration = null;
     return !carriedSteer;
@@ -2927,6 +2936,8 @@ export class Session {
     }
     if (this.isProviderInitiatedTurnStart(event, isBackgroundEvent, isCurrentGeneration)) {
       this.providerInitiatedTurnRevision++;
+      const holdable = fromEventLoop && isCurrentGeneration && !isBackgroundEvent && !isTerminalTurnEvent(event);
+      if (holdable) this.holdableFanOutEvent = event;
       try {
         this.turnLifecycleObserver?.onProviderInitiatedTurn?.(resolvedGeneration);
       } catch (error) {
@@ -2934,6 +2945,8 @@ export class Session {
           turnGeneration: resolvedGeneration,
           error: String(error),
         });
+      } finally {
+        if (holdable) this.holdableFanOutEvent = null;
       }
     }
     const listenerEvent = redactEventForListeners(event);
@@ -3426,7 +3439,7 @@ export class Session {
           : this.turnGeneration;
         const awaitingCanAdoptNextGeneration =
           awaitingGeneration === 0 ||
-          this.terminalEventObservedGeneration === awaitingGeneration ||
+          this.hasSettledGeneration(awaitingGeneration) ||
           (preDispatch && this.pendingPriorGeneration === null);
         this.eventLoopAwaiting = true;
         let result: IteratorResult<AgentEvent>;

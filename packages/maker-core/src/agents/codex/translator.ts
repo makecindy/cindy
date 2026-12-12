@@ -2494,6 +2494,38 @@ export function readCodexSubagentSpawnRegistration(item: unknown): {
   return null;
 }
 
+export function readCodexSubagentFollowupTargets(item: unknown): {
+  itemId: string;
+  childThreadIds: string[];
+  failed?: boolean;
+} | null {
+  if (!item || typeof item !== 'object') return null;
+  const record = item as Record<string, unknown>;
+  if (record.type !== 'collabAgentToolCall') return null;
+  const itemId = typeof record.id === 'string' && record.id ? record.id : null;
+  if (!itemId) return null;
+  const tool = typeof record.tool === 'string' ? record.tool.trim().toLowerCase() : '';
+  if (
+    tool !== 'sendinput'
+    && tool !== 'send_input'
+    && tool !== 'followuptask'
+    && tool !== 'followup_task'
+    && tool !== 'resumeagent'
+    && tool !== 'resume_agent'
+  ) {
+    return null;
+  }
+  const receivers = Array.isArray(record.receiverThreadIds)
+    ? record.receiverThreadIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+  if (receivers.length === 0) return null;
+  return {
+    itemId,
+    childThreadIds: receivers,
+    ...(record.status === 'failed' ? { failed: true } : {}),
+  };
+}
+
 function handleSubAgentActivity(
   phase: ItemPhase,
   item: SubAgentActivityItem,

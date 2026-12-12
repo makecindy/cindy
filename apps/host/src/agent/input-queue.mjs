@@ -549,6 +549,9 @@ export function createInputQueue(deps) {
       onGroupRecoveryFailed: finishGroupInput,
       groupCardsActive: deps.groupCardsActive,
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
+      onProviderInitiatedTurn: (id, generation) => {
+        if (typeof generation === 'number') coordinator.noteProviderInitiatedTurn(id, generation);
+      },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       onTerminal: (id, type, error, meta, direct, handedOver, terminal) => {

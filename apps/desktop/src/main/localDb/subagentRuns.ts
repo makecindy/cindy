@@ -80,6 +80,47 @@ function boundedNumber(value: number | undefined): number | undefined {
     : undefined;
 }
 
+const appliedCodexUsageDeltaPayloads = new WeakSet<object>();
+
+function readCodexUsageDelta(data: unknown): {
+  totalTokens?: number;
+  toolUses?: number;
+  durationMs?: number;
+} | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const raw = (data as Record<string, unknown>).subagentUsageDelta;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const totalTokens = boundedNumber(typeof record.totalTokens === 'number' ? record.totalTokens : undefined);
+  const toolUses = boundedNumber(typeof record.toolUses === 'number' ? record.toolUses : undefined);
+  const durationMs = boundedNumber(typeof record.durationMs === 'number' ? record.durationMs : undefined);
+  if (totalTokens === undefined && toolUses === undefined && durationMs === undefined) return null;
+  return { totalTokens, toolUses, durationMs };
+}
+
+function mergeUsageMetric(
+  existingValue: number | null | undefined,
+  incomingValue: number | undefined,
+  deltaValue: number | undefined,
+  options: { isCodex: boolean; hasDelta: boolean; resetOnResume: boolean },
+): number | null {
+  if (options.hasDelta) {
+    const delta = deltaValue ?? 0;
+    if (existingValue != null) {
+      return Math.min(Number.MAX_SAFE_INTEGER, existingValue + delta);
+    }
+    return delta > 0 ? delta : null;
+  }
+  const incoming = boundedNumber(incomingValue);
+  if (incoming !== undefined) {
+    if (options.isCodex && existingValue != null && !options.resetOnResume) {
+      return Math.max(existingValue, incoming);
+    }
+    return incoming;
+  }
+  return options.resetOnResume ? null : (existingValue ?? null);
+}
+
 function boundedCost(value: number | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -573,19 +614,34 @@ export async function persistSubagentTaskUpdate(
   }
   const existingProviderRunIds = existing ? parseStringArray(existing.providerRunIds) : [];
   const isPiDurable = update.provider === 'pi' && update.taskType === 'pi_subagent';
+  const codexResumed = Boolean(
+    update.provider === 'codex'
+    && existing
+    && terminal(existing.status)
+    && update.status === 'running',
+  );
+  const codexTerminalRefresh = Boolean(
+    update.provider === 'codex'
+    && observation.kind === 'terminal'
+    && existing
+    && terminal(existing.status)
+    && existing.endedAt !== null
+    && updatedAt > existing.endedAt,
+  );
   const resumed = Boolean(update.provider === 'acp' && observation.kind === 'spawn' && update.status === 'running' && existing && terminal(existing.status)) || Boolean(
     isPiDurable
     && existing
     && terminal(existing.status)
     && observation.kind === 'spawn'
     && incomingProviderRunIds.some((id) => !existingProviderRunIds.includes(id)),
-  );
+  ) || codexResumed;
+  const resetUsageOnResume = resumed && !codexResumed;
   const startedAt = existing?.startedAt ?? finiteTime(update.createdAt, updatedAt);
   const status = mergeStatus(
     existing?.status,
     update.status,
     update.provider,
-    resumed,
+    resumed || codexTerminalRefresh,
     isPiDurableAuthority(update),
   );
   const aliases = mergeUnique(
@@ -593,8 +649,12 @@ export async function persistSubagentTaskUpdate(
     incomingIdentityAliases,
     MAX_ALIAS_COUNT,
   );
-  const trackerChildren = source === 'codex' && existing?.parentToolUseId === observation.parentToolUseId &&
-    existing && update.provider === 'codex' ? (data as Record<string, unknown>).subagentTranscriptChildren : undefined;
+  const trackerChildren = source === 'codex'
+    && (!observation.parentToolUseId || existing?.parentToolUseId === observation.parentToolUseId)
+    && existing
+    && update.provider === 'codex'
+    ? (data as Record<string, unknown>).subagentTranscriptChildren
+    : undefined;
   const providerRunIds = mergeUnique(
     existingProviderRunIds,
     Array.isArray(trackerChildren)
@@ -617,6 +677,21 @@ export async function persistSubagentTaskUpdate(
     boundedText(observation.parentToolUseId, TEXT_LIMITS.id) ??
     existing?.parentToolUseId ??
     null;
+  const codexUsageDeltaPayload = data && typeof data === 'object' && !Array.isArray(data)
+    ? (data as object)
+    : null;
+  const rawCodexUsageDelta = source === 'codex' && update.provider === 'codex'
+    ? readCodexUsageDelta(data)
+    : null;
+  const codexUsageDelta = rawCodexUsageDelta && codexUsageDeltaPayload
+    && !appliedCodexUsageDeltaPayloads.has(codexUsageDeltaPayload)
+    ? rawCodexUsageDelta
+    : null;
+  const usageMergeOptions = {
+    isCodex: update.provider === 'codex',
+    hasDelta: rawCodexUsageDelta !== null,
+    resetOnResume: resetUsageOnResume,
+  };
   const values = {
     parentToolUseId,
     aliases: JSON.stringify(aliases),
@@ -635,11 +710,24 @@ export async function persistSubagentTaskUpdate(
       boundedText(update.reasoningEffort, TEXT_LIMITS.reasoningEffort) ??
       existing?.reasoningEffort ??
       null,
-    totalTokens:
-      boundedNumber(update.usage?.totalTokens) ?? (resumed ? null : existing?.totalTokens ?? null),
-    toolUses: boundedNumber(update.usage?.toolUses) ?? (resumed ? null : existing?.toolUses ?? null),
-    durationMs:
-      boundedNumber(update.usage?.durationMs) ?? (resumed ? null : existing?.durationMs ?? null),
+    totalTokens: mergeUsageMetric(
+      existing?.totalTokens,
+      update.usage?.totalTokens,
+      codexUsageDelta?.totalTokens,
+      usageMergeOptions,
+    ),
+    toolUses: mergeUsageMetric(
+      existing?.toolUses,
+      update.usage?.toolUses,
+      codexUsageDelta?.toolUses,
+      usageMergeOptions,
+    ),
+    durationMs: mergeUsageMetric(
+      existing?.durationMs,
+      update.usage?.durationMs,
+      codexUsageDelta?.durationMs,
+      usageMergeOptions,
+    ),
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,
@@ -650,7 +738,9 @@ export async function persistSubagentTaskUpdate(
       : returnedResultValues(undefined, false, existing)),
     startedAt,
     updatedAt: Math.max(existing?.updatedAt ?? 0, updatedAt),
-    endedAt: terminal(status) ? (resumed ? updatedAt : existing?.endedAt ?? updatedAt) : null,
+    endedAt: terminal(status)
+      ? (resumed || codexTerminalRefresh ? updatedAt : existing?.endedAt ?? updatedAt)
+      : null,
   };
 
   if (existing) {
@@ -659,8 +749,11 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
+    if (update.provider === 'acp' || update.provider === 'codex') {
+      await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
+    }
     await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
-    if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
+    if (codexUsageDelta && codexUsageDeltaPayload) appliedCodexUsageDeltaPayloads.add(codexUsageDeltaPayload);
     return { runId: existing.id, created: false, firstForSession: false };
   }
 
@@ -684,6 +777,7 @@ export async function persistSubagentTaskUpdate(
     logicalAgentId: observation.logicalSubagentId,
     ...values,
   });
+  if (codexUsageDelta && codexUsageDeltaPayload) appliedCodexUsageDeltaPayloads.add(codexUsageDeltaPayload);
   await persistAliasProjection(
     { id, sessionId, provider: update.provider },
     mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
