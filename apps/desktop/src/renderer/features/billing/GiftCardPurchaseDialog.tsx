@@ -142,6 +142,9 @@ export function GiftCardPurchaseDialog({
       : undefined) ??
     selected?.purchaseOptions[0] ??
     null;
+  const showPaymentMethod = offers.some((entry) =>
+    entry.purchaseOptions.some((item) => item.provider !== option?.provider),
+  );
   const senderName = sender.trim();
   const unitAmount = selected ? unitOf(selected) : null;
   const total = unitAmount === null ? null : giftCardOrderTotal(unitAmount, effectiveQuantity);
@@ -486,7 +489,7 @@ export function GiftCardPurchaseDialog({
                 )}
               </FormField>
 
-              {selected && selected.purchaseOptions.length > 1 && (
+              {selected && showPaymentMethod && (
                 <section aria-labelledby="gift-card-payment-label">
                   <p id="gift-card-payment-label" className="text-12 text-[var(--text-secondary)]">
                     {t('billing.giftCardPurchase.fields.paymentMethod')}

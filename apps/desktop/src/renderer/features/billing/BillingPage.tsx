@@ -858,7 +858,8 @@ export function BillingSettingsSection({
     (!currentSubscription.cancelAtPeriodEnd ||
       ((currentProvider === 'alipay' || currentProvider === 'wechat_pay') &&
         currentSubscription.currentPeriodEndAt !== null &&
-        Date.parse(currentSubscription.currentPeriodEndAt) > Date.now())) &&
+        Date.parse(currentSubscription.currentPeriodEndAt) >
+          Date.now() + (currentProvider === 'wechat_pay' ? 24 * 3_600_000 : 0))) &&
     currentPlan.offer.interval === 'MONTH';
   const currentPlanFacts = useMemo(() => {
     if (!currentSubscription) return null;

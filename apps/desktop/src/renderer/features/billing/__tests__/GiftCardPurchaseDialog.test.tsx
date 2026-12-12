@@ -205,10 +205,14 @@ describe('GiftCardPurchaseDialog', () => {
     }), '500');
 
     fireEvent.click(button(/^\D*1,000(\.00)?$/));
+    expect(button('billing.providers.alipay').getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(button('billing.giftCardPurchase.pay'));
     expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
       offerCode: 'gift_card_1000', purchaseOptionId: 'listing_alipay_1000',
     }), '1000');
+
+    fireEvent.click(button(/^\D*100(\.00)?$/));
+    expect(button('billing.providers.wechat_pay').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('submits the chosen design, amount, quantity, sender and message', async () => {

@@ -3370,6 +3370,22 @@ describe('BillingPage plan change', () => {
     expect(checkout.startSubscription).not.toHaveBeenCalled();
   });
 
+  it.each([12, 24])('hides canceled WeChat upgrades with %i hours left in the paid period', async (hours) => {
+    const billing = install(billingMocks());
+    billing.getCurrentSubscription.mockResolvedValue({
+      subscription: {
+        ...activeSubscription(null, 'MONTH', 'ACTIVE', true),
+        provider: 'wechat_pay',
+        currentPeriodEndAt: new Date(Date.now() + hours * 3_600_000).toISOString(),
+      },
+    });
+
+    render(<BillingPage />);
+    await openSubscriptionManagementMenu();
+    expect(screen.queryByRole('menuitem', { name: 'billing.settings.subscriptionCard.changeAction' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'billing.settings.subscriptionCard.action' })).toBeTruthy();
+  });
+
   it('offers a WeChat Pay upgrade within the paid period after scheduling cancellation', async () => {
     const billing = install(billingMocks());
     const base = activeSubscription(null, 'MONTH', 'ACTIVE', true);
