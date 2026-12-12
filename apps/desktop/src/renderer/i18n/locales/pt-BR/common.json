@@ -3736,7 +3736,13 @@
           "recordingFailed": "Não foi possível iniciar a gravação do atalho: {{error}}",
           "listenerUnavailable": "Não foi possível iniciar a escuta de atalhos — reinicie o Cindy e tente novamente",
           "pendingInputMonitoring": "Atalho salvo — entrará em vigor após você conceder a permissão de escuta de atalhos"
-        }
+        },
+        "waylandPortalUnavailable": "Este ambiente Wayland não oferece o portal GlobalShortcuts, portanto os atalhos globais de voz não estão disponíveis. Escolha o ambiente X11 (Xorg) ao entrar ou use o botão de entrada de voz no aplicativo.",
+        "waylandPortalAvailable": "Segure para falar usando o portal GlobalShortcuts do sistema. No Wayland, o texto reconhecido é copiado para a área de transferência — pressione Ctrl+V para colar.",
+        "waylandPortalAppIdRequired": "O sistema não conseguiu identificar o Cindy, portanto não foi possível registrar atalhos globais de voz pelo GlobalShortcuts. Abra o Cindy instalado pelo menu de aplicativos ou use o botão de entrada de voz no aplicativo.",
+        "waylandPortalHelperDependencyMissing": "Os atalhos globais de voz no Wayland exigem o PyGObject, que não está instalado neste sistema. Instale-o e reinicie o Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) ou use o botão de entrada de voz no aplicativo.",
+        "waylandPortalBound": "Vinculado",
+        "waylandPortalHyprlandHint": "Registrado no Hyprland. Vincule uma tecla a {{shortcutId}} na configuração do Hyprland, por exemplo {{legacyBind}} ou em Lua do Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Concedida",
@@ -9893,7 +9899,10 @@
       "resetAllConfirm": {
         "heading": "Redefinir todos os atalhos para o padrão?",
         "message": "Isso restaura {{count}} atalhos personalizados para a combinação padrão."
-      }
+      },
+      "waylandPortalConfigure": "Configurar atalhos do sistema",
+      "waylandUnsupportedBadge": "Não compatível",
+      "waylandScreenshotUnavailable": "A captura de tela por área ainda não está disponível no Wayland. Escolha o ambiente X11 (Xorg) ao entrar para usá-la."
     },
     "ghosts": {
       "title": "Plugins",
@@ -18461,7 +18470,9 @@
       "inputFailed": "Falha na inserção",
       "transcriptKept": "Texto reconhecido preservado",
       "permissionRequired": "Permissão necessária",
-      "error": "Falha na entrada por voz"
+      "error": "Falha na entrada por voz",
+      "copiedToClipboard": "Copiado para a área de transferência",
+      "clipboardUnconfirmed": "Copiar manualmente"
     },
     "hint": "Pressione o atalho novamente para inserir",
     "placeholder": "Comece a falar…",
@@ -18472,7 +18483,9 @@
       "unconfirmed": "Não foi possível confirmar se a inserção automática funcionou. Copie a transcrição se necessário.",
       "permission": "A permissão de acessibilidade é necessária para inserir o texto de voz no aplicativo atual. Conceda a permissão e tente novamente.",
       "appNotAllowed": "{{app}} não tem permissão para controlar este app, por isso o texto não foi inserido. Adicione este app para {{app}} em “System & App Protection Override” ou copie o texto e cole você mesmo.",
-      "failed": "Falha na inserção automática. Copie a transcrição e insira manualmente."
+      "failed": "Falha na inserção automática. Copie a transcrição e insira manualmente.",
+      "copiedToClipboard": "Pressione Ctrl+V para colar no aplicativo atual.",
+      "clipboardUnconfirmed": "Não foi possível confirmar se a área de transferência do sistema foi atualizada. Clique em Copiar para copiar o texto manualmente."
     },
     "permissionPrompts": {
       "microphone": {

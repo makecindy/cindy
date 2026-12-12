@@ -262,9 +262,25 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
-    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported }) => {
+    keywordKeys: [
+      'settings.voiceInput.shortcut.waylandPortalHyprlandHint',
+    ],
+    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported, waylandGlobalShortcuts }) => {
       const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
-      return supported ? undefined : 'settings.voiceInput.shortcut.linuxUnsupported';
+      if (supported) return undefined;
+      if (waylandGlobalShortcuts?.isWayland) {
+        if (waylandGlobalShortcuts.portalAvailable) {
+          return 'settings.voiceInput.shortcut.waylandPortalAvailable';
+        }
+        if (waylandGlobalShortcuts.unavailableReason === 'app-id-required') {
+          return 'settings.voiceInput.shortcut.waylandPortalAppIdRequired';
+        }
+        if (waylandGlobalShortcuts.unavailableReason === 'helper-dependency-missing') {
+          return 'settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing';
+        }
+        return 'settings.voiceInput.shortcut.waylandPortalUnavailable';
+      }
+      return 'settings.voiceInput.shortcut.linuxUnsupported';
     },
   },
   serviceSource: {

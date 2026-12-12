@@ -11,7 +11,7 @@ import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { serializeCiVitePackaging } from './scripts/ci/forge-ci-vite';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
-import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
+import { CindyMakerDeb, linuxDebRecommends, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
   BRAND_IDENTITY,
   allDeepLinkSchemes,
@@ -773,6 +773,21 @@ function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
     path.join(__dirname, 'native', 'voice-input', 'linux-x11-text-insertion.py'),
     dest,
   );
+}
+
+function stageLinuxWaylandShortcutsHelper(platform: ForgePlatform): void {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'linux-wayland-shortcuts');
+  const dest = path.join(destDir, 'global-shortcuts-portal.py');
+  if (platform !== 'linux') {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    return;
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'native', 'linux-wayland-shortcuts', 'global-shortcuts-portal.py'),
+    dest,
+  );
+  fs.chmodSync(dest, 0o755);
 }
 
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1614,6 +1629,7 @@ const makers: ForgeConfig['makers'] = [
         name: CINDY_EXE.toLowerCase(),
         bin: CINDY_EXE,
         productName: CINDY_EXE,
+        recommends: linuxDebRecommends(),
       },
     },
     ['linux'],
@@ -1860,6 +1876,7 @@ const config: ForgeConfig = {
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
       buildLinuxVoiceInputHelper(platform);
+      stageLinuxWaylandShortcutsHelper(platform);
       buildMacAgentIslandHelper(platform, arch);
       buildMacComputerPermissionGuideHelper(platform, arch);
       buildMacSessionDragReleaseHelper(platform, arch);

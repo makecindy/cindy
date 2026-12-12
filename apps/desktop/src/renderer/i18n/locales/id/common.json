@@ -3685,7 +3685,13 @@
           "recordingFailed": "Tidak bisa memulai perekaman pintasan: {{error}}",
           "listenerUnavailable": "Pendengar pintasan tidak bisa dijalankan. Mulai ulang Cindy lalu coba lagi.",
           "pendingInputMonitoring": "Pintasan tersimpan — berlaku setelah izin pendengar pintasan diberikan"
-        }
+        },
+        "waylandPortalUnavailable": "Desktop Wayland ini tidak menyediakan portal GlobalShortcuts, sehingga pintasan input suara global tidak tersedia. Pilih desktop X11 (Xorg) saat masuk, atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Wayland, teks hasil pengenalan disalin ke papan klip — tekan Ctrl+V untuk menempel.",
+        "waylandPortalAppIdRequired": "Sistem tidak dapat mengenali Cindy, sehingga pintasan input suara global tidak dapat didaftarkan lewat GlobalShortcuts. Buka Cindy versi terpasang dari menu aplikasi, atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalHelperDependencyMissing": "Pintasan input suara global di Wayland memerlukan PyGObject, yang belum terpasang di sistem ini. Pasang lalu mulai ulang Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject), atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalBound": "Terikat",
+        "waylandPortalHyprlandHint": "Terdaftar di Hyprland. Ikat tombol ke {{shortcutId}} di konfigurasi Hyprland Anda, misalnya {{legacyBind}} atau di Lua Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Diizinkan",
@@ -9783,7 +9789,10 @@
       "resetAllConfirm": {
         "heading": "Atur ulang semua pintasan ke bawaan?",
         "message": "Ini mengembalikan {{count}} pintasan kustom ke kombinasi bawaannya."
-      }
+      },
+      "waylandPortalConfigure": "Atur pintasan sistem",
+      "waylandUnsupportedBadge": "Tidak didukung",
+      "waylandScreenshotUnavailable": "Tangkapan layar area belum tersedia di Wayland. Pilih desktop X11 (Xorg) saat masuk untuk menggunakannya."
     },
     "ghosts": {
       "title": "Plugin",
@@ -18270,7 +18279,9 @@
       "inputFailed": "Input gagal",
       "transcriptKept": "Teks hasil pengenalan disimpan",
       "permissionRequired": "Perlu izin",
-      "error": "Input suara gagal"
+      "error": "Input suara gagal",
+      "copiedToClipboard": "Disalin ke papan klip",
+      "clipboardUnconfirmed": "Salin manual"
     },
     "hint": "Tekan pintasan lagi untuk input",
     "placeholder": "Mulai bicara…",
@@ -18281,7 +18292,9 @@
       "unconfirmed": "Tidak bisa dipastikan apakah input otomatis berhasil. Salin teksnya lalu masukkan secara manual.",
       "permission": "Izin Aksesibilitas diperlukan agar input suara bisa masuk ke aplikasi ini. Setelah diizinkan, coba lagi.",
       "appNotAllowed": "{{app}} tidak diizinkan mengendalikan aplikasi ini, jadi teksnya tidak dimasukkan. Tambahkan aplikasi ini untuk {{app}} di Penggantian Perlindungan Sistem & Aplikasi, atau salin teksnya dan tempel sendiri.",
-      "failed": "Input otomatis gagal. Salin teksnya lalu masukkan secara manual."
+      "failed": "Input otomatis gagal. Salin teksnya lalu masukkan secara manual.",
+      "copiedToClipboard": "Tekan Ctrl+V untuk menempel ke aplikasi saat ini.",
+      "clipboardUnconfirmed": "Tidak bisa dipastikan apakah papan klip sistem telah diperbarui. Klik Salin untuk menyalin teks secara manual."
     },
     "permissionPrompts": {
       "microphone": {
