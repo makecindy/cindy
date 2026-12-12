@@ -31,7 +31,7 @@ import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkOnline } from '@/device-link/deviceLinkStateStore';
 import {
   cachedBotItem,
   readRemoteResourceSnapshot,
@@ -124,8 +124,7 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
   const { t, i18n } = useTranslation();
   const push = useGuardedPush();
   const { user } = useAuth();
-  const { status, getPresenceAvailability } = useDeviceLink();
-  const online = status === 'online' && getPresenceAvailability(deviceId) !== false;
+  const online = useDeviceLinkOnline(deviceId);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const userId = user?.id ?? '';

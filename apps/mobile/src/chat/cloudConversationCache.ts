@@ -29,14 +29,30 @@ function shrinkCloudConversationForDisk(page: CachedCloudConversation): CachedCl
   return lean;
 }
 
+export const MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES = 16;
 let owner = getMobileAuthOwner();
 const pages = new Map<string, CachedCloudConversation>();
 const invalidated = new Set<(actorId: string) => void>();
+function rememberCloudConversation(actorId: string, page: CachedCloudConversation): void {
+  pages.delete(actorId);
+  pages.set(actorId, page);
+  while (pages.size > MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES) {
+    const oldest = pages.keys().next().value;
+    if (oldest === undefined) break;
+    pages.delete(oldest);
+  }
+}
 export function subscribeCloudConversationInvalidation(listener: (actorId: string) => void) {
   invalidated.add(listener); return () => { invalidated.delete(listener); };
 }
 function own() { if (!isMobileAuthOwnerCurrent(owner)) { owner = getMobileAuthOwner(); pages.clear(); } }
-export function peekCloudConversation(actorId: string) { own(); return owner.accountId ? pages.get(actorId) ?? null : null; }
+export function peekCloudConversation(actorId: string) {
+  own();
+  if (!owner.accountId) return null;
+  const cached = pages.get(actorId) ?? null;
+  if (cached) rememberCloudConversation(actorId, cached);
+  return cached;
+}
 export async function readCloudConversation(actorId: string) {
   own();
   const cached = peekCloudConversation(actorId);
@@ -49,14 +65,14 @@ export async function readCloudConversation(actorId: string) {
         && /^\d{1,30}$/.test(message.seq) && typeof message.authorId === 'string' && !!message.author
         && typeof message.author.name === 'string' && Array.isArray(message.content));
   });
-  if (saved && authority.current() && !pages.has(actorId)) pages.set(actorId, saved);
+  if (saved && authority.current() && !pages.has(actorId)) rememberCloudConversation(actorId, saved);
   return authority.current() ? peekCloudConversation(actorId) : null;
 }
 export async function cacheCloudConversation(actorId: string, page: CachedCloudConversation) {
   own();
   const authority = historyDiskAuthority(namespace, actorId);
   if (!authority.current()) return;
-  pages.set(actorId, page);
+  rememberCloudConversation(actorId, page);
   await writeConversationDisk(authority, shrinkCloudConversationForDisk(page));
 }
 export function forgetCloudConversation(actorId: string) {

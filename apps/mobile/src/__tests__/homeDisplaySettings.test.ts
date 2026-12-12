@@ -24,6 +24,7 @@ import type { RemoteSessionListItem } from '@/session/sessionList';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
 import { reorderVisibleProjectByDropIndex } from '@/session/homeProjectOrder';
 import { createLowPriorityReadGate } from '@/device-link/lowPriorityReadGate';
+import { createHomeSessionPrScheduler } from '@/session/homeSessionPrScheduler';
 import {
   __testing as prStoreTesting,
   clearHomeSessionPrCache,
@@ -605,10 +606,15 @@ describe('task info and retained Home behavior', () => {
     const loadHomeSessionPr = vi.fn();
     const refreshHomeSessionPr = vi.fn((_key: string, load: () => unknown, _options: unknown) => { load(); return 0; });
     const AppState = { currentState: 'active', addEventListener: (_event: string, callback: typeof foreground) => { foreground = callback; return { remove }; } };
+    const subscribeHomeSessionPrSchedule = createHomeSessionPrScheduler({
+      addAppStateListener: (listener) => AppState.addEventListener('change', listener),
+      startInterval: (fn) => { poll = fn; return 1 as unknown as ReturnType<typeof setInterval>; },
+      stopInterval: clearInterval,
+      intervalMs: 90_000,
+    });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
       isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
-      PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval, clearTimeout: vi.fn(),
-      setInterval: (fn: () => void) => { poll = fn; return 1; }, setTimeout: vi.fn(),
+      subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(), setTimeout: vi.fn(),
       onResume: (fn: () => void) => { resume = fn; return stopResume; } });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
@@ -616,11 +622,12 @@ describe('task info and retained Home behavior', () => {
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
     visible = true; resume();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
-    expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: true });
+    expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
     AppState.currentState = 'background'; poll();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
     AppState.currentState = 'active'; foreground('active');
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(3);
+    expect(refreshHomeSessionPr.mock.calls[2]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
     poll();
     expect(loadHomeSessionPr.mock.calls.map(args => args.at(-1))).toEqual([false, false, false, true]);
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
@@ -640,11 +647,17 @@ describe('task info and retained Home behavior', () => {
     if (!callback) throw new Error('Missing PR lifecycle effect');
     let scheduledRetry: (() => void) | undefined;
     const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 5_000);
-    const AppState = { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) };
+    const AppState = { currentState: 'active', addEventListener: (_event: string, _listener: (state: string) => void) => ({ remove: vi.fn() }) };
+    const subscribeHomeSessionPrSchedule = createHomeSessionPrScheduler({
+      addAppStateListener: (listener) => AppState.addEventListener('change', listener),
+      startInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+      stopInterval: vi.fn(),
+      intervalMs: 90_000,
+    });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
       isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
-      PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval: vi.fn(), clearTimeout: vi.fn(),
-      setInterval: () => 1, setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
+      subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(),
+      setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
       onResume: () => vi.fn() });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);

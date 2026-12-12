@@ -30,6 +30,7 @@ vi.mock('react', async (importOriginal) => ({
     const index = mount.cursor.ref++;
     return (mount.refs[index] ??= { current }) as { current: T };
   },
+  useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }));
 vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global' }));

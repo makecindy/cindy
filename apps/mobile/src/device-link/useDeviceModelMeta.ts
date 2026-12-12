@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from './deviceLinkStateStore';
 import type { MobileModelPricingMap } from './mobileMakerTransport';
 import {
   fetchDeviceApiKeyStatus,
@@ -18,7 +18,7 @@ export type { DeviceApiKeyStatus } from './deviceModelMetaCache';
 
 export function useDeviceModelPricing(deviceId?: string, enabled = true): MobileModelPricingMap | null {
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const { status, connectionEpoch } = useDeviceLink(deviceId);
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const revokedDevices = useRevokedDevices();
   const revoked = !!deviceId && revokedDevices.has(deviceId);
   const [evictRevision, setEvictRevision] = useState(0);
@@ -62,7 +62,7 @@ export function useDeviceModelPricing(deviceId?: string, enabled = true): Mobile
 
 export function useDeviceApiKeyStatus(deviceId?: string, enabled = true): DeviceApiKeyStatus {
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const { status: linkStatus, connectionEpoch } = useDeviceLink(deviceId);
+  const { status: linkStatus, connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const revokedDevices = useRevokedDevices();
   const revoked = !!deviceId && revokedDevices.has(deviceId);
   const [evictRevision, setEvictRevision] = useState(0);
