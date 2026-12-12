@@ -185,6 +185,8 @@ export function createAgentNetPromptDismissalStore(
 ): AgentNetPromptDismissalStore {
   const cache = new Map<string, string[]>();
   const hydrated = new Set<string>();
+  const pendingPersist = new Map<string, string[]>();
+  const dirtyVersion = new Map<string, number>();
   const inflight = new Map<string, Promise<boolean>>();
   const writeQueues = new Map<string, Promise<void>>();
   const listeners = new Set<() => void>();
@@ -198,9 +200,20 @@ export function createAgentNetPromptDismissalStore(
     if (cache.size <= MAX_CACHED_DISMISSED_SCOPES) return;
     for (const candidateKey of cache.keys()) {
       if (cache.size <= MAX_CACHED_DISMISSED_SCOPES) break;
+      if (inflight.has(candidateKey) || writeQueues.has(candidateKey) || pendingPersist.has(candidateKey)) {
+        continue;
+      }
+      cache.delete(candidateKey);
+      hydrated.delete(candidateKey);
+    }
+    if (cache.size <= MAX_CACHED_DISMISSED_SCOPES) return;
+    for (const candidateKey of cache.keys()) {
+      if (cache.size <= MAX_CACHED_DISMISSED_SCOPES) break;
       if (inflight.has(candidateKey) || writeQueues.has(candidateKey)) continue;
       cache.delete(candidateKey);
       hydrated.delete(candidateKey);
+      pendingPersist.delete(candidateKey);
+      dirtyVersion.delete(candidateKey);
     }
   };
 
@@ -224,7 +237,10 @@ export function createAgentNetPromptDismissalStore(
         if (gen !== generation) return false;
         const parsed = parseDismissedList(raw);
         const pendingInMemory = cache.get(key);
-        const merged = pendingInMemory ? mergeDismissedLists(parsed, pendingInMemory) : parsed;
+        const pendingToWrite = pendingPersist.get(key);
+        let merged = parsed;
+        if (pendingInMemory) merged = mergeDismissedLists(merged, pendingInMemory);
+        if (pendingToWrite) merged = mergeDismissedLists(merged, pendingToWrite);
         touchCache(key, merged);
         hydrated.add(key);
         emit();
@@ -245,6 +261,47 @@ export function createAgentNetPromptDismissalStore(
     return request;
   };
 
+  const enqueuePersist = (key: string): Promise<void> => {
+    const gen = generation;
+    const previous = writeQueues.get(key) ?? Promise.resolve();
+    const nextWrite = previous
+      .catch(() => undefined)
+      .then(async () => {
+        if (gen !== generation) return;
+        const loaded = await ensureLoaded(key);
+        if (gen !== generation || !loaded) return;
+        const pending = pendingPersist.get(key);
+        if (!pending || pending.length === 0) return;
+        const capturedVersion = dirtyVersion.get(key) ?? 0;
+        const current = cache.get(key) ?? [];
+        const persisted = mergeDismissedLists(current, pending);
+        if (
+          persisted.length !== current.length ||
+          persisted.some((id, index) => id !== current[index])
+        ) {
+          touchCache(key, persisted);
+          emit();
+        }
+        try {
+          await storage.setItem(key, JSON.stringify(persisted));
+        } catch {
+          return;
+        }
+        if (gen === generation && dirtyVersion.get(key) === capturedVersion) {
+          pendingPersist.delete(key);
+          dirtyVersion.delete(key);
+        }
+      });
+    const tracked = nextWrite.finally(() => {
+      if (writeQueues.get(key) === tracked) {
+        writeQueues.delete(key);
+      }
+      pruneCache();
+    });
+    writeQueues.set(key, tracked);
+    return tracked;
+  };
+
   return {
     isDismissed(scope: string, deviceId: string): boolean {
       const key = agentNetUpgradeStorageKey(scope);
@@ -255,7 +312,10 @@ export function createAgentNetPromptDismissalStore(
     async load(scope: string): Promise<readonly string[]> {
       const key = agentNetUpgradeStorageKey(scope);
       if (!key) return [];
-      await ensureLoaded(key);
+      const loaded = await ensureLoaded(key);
+      if (loaded && pendingPersist.has(key)) {
+        await enqueuePersist(key);
+      }
       return cache.get(key) ?? [];
     },
 
@@ -265,38 +325,12 @@ export function createAgentNetPromptDismissalStore(
       if (!key || !trimmedId) return;
       const existing = cache.get(key) ?? [];
       const optimistic = mergeDismissedLists(existing, [trimmedId]);
+      const nextPending = mergeDismissedLists(pendingPersist.get(key) ?? [], [trimmedId]);
+      pendingPersist.set(key, nextPending);
+      dirtyVersion.set(key, (dirtyVersion.get(key) ?? 0) + 1);
       touchCache(key, optimistic);
       emit();
-
-      const gen = generation;
-      const previous = writeQueues.get(key) ?? Promise.resolve();
-      const nextWrite = previous
-        .catch(() => undefined)
-        .then(async () => {
-          if (gen !== generation) return;
-          const loaded = await ensureLoaded(key);
-          if (gen !== generation || !loaded) return;
-          const current = cache.get(key) ?? [];
-          const persisted = current.includes(trimmedId)
-            ? current
-            : mergeDismissedLists(current, [trimmedId]);
-          if (persisted !== current) {
-            touchCache(key, persisted);
-            emit();
-          }
-          try {
-            await storage.setItem(key, JSON.stringify(persisted));
-          } catch {
-          }
-        });
-      const tracked = nextWrite.finally(() => {
-        if (writeQueues.get(key) === tracked) {
-          writeQueues.delete(key);
-        }
-        pruneCache();
-      });
-      writeQueues.set(key, tracked);
-      return tracked;
+      return enqueuePersist(key);
     },
 
     subscribe(listener: () => void): () => void {
@@ -310,6 +344,8 @@ export function createAgentNetPromptDismissalStore(
       generation += 1;
       cache.clear();
       hydrated.clear();
+      pendingPersist.clear();
+      dirtyVersion.clear();
       inflight.clear();
       writeQueues.clear();
       emit();

@@ -225,8 +225,8 @@ describe('agentNetUpgradePrompt', () => {
     await store.load('global:acct-a');
 
     const first = store.dismiss('global:acct-a', 'mac-1');
-    const second = store.dismiss('global:acct-a', 'mac-2');
     await firstWriteStarted;
+    const second = store.dismiss('global:acct-a', 'mac-2');
     expect(writeCount).toBe(1);
 
     releaseFirstWrite();
@@ -237,6 +237,49 @@ describe('agentNetUpgradePrompt', () => {
     await restarted.load('global:acct-a');
     expect(restarted.isDismissed('global:acct-a', 'mac-1')).toBe(true);
     expect(restarted.isDismissed('global:acct-a', 'mac-2')).toBe(true);
+  });
+
+  it('retains pending dismissal when initial read rejects and flushes merged records once load recovers', async () => {
+    const key = agentNetUpgradeStorageKey('global:acct-a')!;
+    const data = new Map<string, string>([[key, JSON.stringify(['mac-old'])]]);
+    let rejectInitialRead!: (reason?: unknown) => void;
+    let firstRead = true;
+    const setItem = vi.fn(async (storageKey: string, value: string) => {
+      data.set(storageKey, value);
+    });
+    const storage: AgentNetPromptStorage = {
+      getItem(storageKey: string) {
+        if (firstRead) {
+          firstRead = false;
+          return new Promise<string | null>((_resolve, reject) => {
+            rejectInitialRead = reject;
+          });
+        }
+        return Promise.resolve(data.get(storageKey) ?? null);
+      },
+      setItem,
+    };
+
+    const store = createAgentNetPromptDismissalStore(storage);
+    const failedLoad = store.load('global:acct-a');
+    const pendingDismiss = store.dismiss('global:acct-a', 'mac-new');
+
+    expect(store.isDismissed('global:acct-a', 'mac-new')).toBe(true);
+    rejectInitialRead(new Error('STORAGE_TEMP_ERROR'));
+    await Promise.all([failedLoad, pendingDismiss]);
+
+    expect(setItem).not.toHaveBeenCalled();
+    expect(store.isDismissed('global:acct-a', 'mac-new')).toBe(true);
+
+    await store.load('global:acct-a');
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(store.isDismissed('global:acct-a', 'mac-old')).toBe(true);
+    expect(store.isDismissed('global:acct-a', 'mac-new')).toBe(true);
+
+    const restarted = createAgentNetPromptDismissalStore(storage);
+    await restarted.load('global:acct-a');
+    expect(restarted.isDismissed('global:acct-a', 'mac-old')).toBe(true);
+    expect(restarted.isDismissed('global:acct-a', 'mac-new')).toBe(true);
   });
 
   it('bounds cached account scopes and reloads evicted accounts from storage', async () => {
