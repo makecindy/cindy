@@ -265,13 +265,23 @@ describe('pi session tree adapter', () => {
     const execute = custom('e', 'u', 'plan-mode-execute');
     const owned = node('a1', 'e', call('Owned'));
     const ownedResult = node('r1', 'a1', result('Owned'));
-    const complete = custom('c', 'r1', 'plan-complete');
+    const foreign = node('f', 'r1', {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'other', name: 'TodoWrite', arguments: { todos: [{ content: 'Foreign', status: 'pending' }] } }],
+    });
+    const foreignResult = node('fr', 'f', {
+      role: 'toolResult', toolCallId: 'other', toolName: 'TodoWrite', isError: false,
+      content: [{ type: 'text', text: 'ok' }],
+    });
+    const complete = custom('c', 'fr', 'plan-complete');
     const free = node('a2', 'c', call('Free'));
     const freeResult = node('r2', 'a2', result('Free'));
     user.children.push(execute);
     execute.children.push(owned);
     owned.children.push(ownedResult);
-    ownedResult.children.push(complete);
+    ownedResult.children.push(foreign);
+    foreign.children.push(foreignResult);
+    foreignResult.children.push(complete);
     complete.children.push(free);
     free.children.push(freeResult);
     const data = { leafId: 'r2', tree: [user] };
@@ -279,6 +289,7 @@ describe('pi session tree adapter', () => {
       .filter(message => message.role === 'tool_use');
     expect(rows.map(row => row.content)).toEqual([
       { toolUseId: 'dup', toolName: 'pi:todo_write', input: { todos: [{ content: 'Owned', status: 'pending' }] } },
+      { toolUseId: 'other', toolName: 'TodoWrite', input: { todos: [{ content: 'Foreign', status: 'pending' }] } },
       { toolUseId: 'dup', toolName: 'TodoWrite', input: { todos: [{ content: 'Free', status: 'completed' }] } },
     ]);
   });

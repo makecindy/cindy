@@ -191,6 +191,24 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
+  it('keeps nested TodoWrite calls off the foreground plan surface', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const tool = {
+      toolName: 'TodoWrite',
+      toolCallId: 'nested-1',
+      parentToolCallId: 'parent-tool',
+      args: { todos: [{ content: 'Step', status: 'pending' }] },
+    };
+    send('agent_start');
+    send('tool_execution_start', tool);
+    send('tool_execution_end', { ...tool, result: {} });
+    const rows = events.filter(event => event.type === 'tool_use').map(event => event.data);
+    expect(rows.at(-1)).toMatchObject({ toolName: 'pi:todo_write', input: tool.args });
+    disposePiTranslateContext(ctx);
+  });
+
   it('projects the executed TodoWrite list when a tool hook rewrites the input', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

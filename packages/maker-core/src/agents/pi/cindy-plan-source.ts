@@ -78,8 +78,16 @@ function registerTodoWrite(pi) {
       additionalProperties: false,
     },
     async execute(_toolCallId, params) {
-      const todos = normalizeTodos(params && params.todos);
-      return { content: [{ type: 'text', text: summarize(todos) }], details: { cindyTodos: todos } };
+      try {
+        const todos = normalizeTodos(params && params.todos);
+        return { content: [{ type: 'text', text: summarize(todos) }], details: { cindyTodos: todos } };
+      } catch (error) {
+        return {
+          content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+          details: { cindyTodos: [] },
+          isError: true,
+        };
+      }
     },
   });
   pi.on('tool_execution_start', (event, ctx) => {

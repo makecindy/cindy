@@ -379,10 +379,14 @@ export function activePiHistoryFromTree(
           const callKey = `${entryId}:${index}`;
           const outcome = callOutcomes.get(callKey);
           const suppressed = suppressedCalls.has(callKey);
+          const owned = rawName === 'TodoWrite' ? Array.isArray(outcome?.details?.cindyTodos)
+            : rawName === 'update_plan' ? Array.isArray(outcome?.details?.cindyPlan)
+              : false;
+          const neutral = owned && (outcome?.isError === true || suppressed);
           let toolName = rawName;
-          if ((outcome?.isError || suppressed) && rawName === 'TodoWrite') toolName = 'pi:todo_write';
-          if ((outcome?.isError || suppressed) && rawName === 'update_plan') toolName = 'pi:update_plan';
-          const details = outcome?.isError || suppressed ? undefined : outcome?.details;
+          if (neutral && rawName === 'TodoWrite') toolName = 'pi:todo_write';
+          if (neutral && rawName === 'update_plan') toolName = 'pi:update_plan';
+          const details = neutral ? undefined : outcome?.details;
           const input = rawName === 'TodoWrite' && Array.isArray(details?.cindyTodos)
             ? { todos: details.cindyTodos }
             : rawName === 'update_plan' && Array.isArray(details?.cindyPlan)

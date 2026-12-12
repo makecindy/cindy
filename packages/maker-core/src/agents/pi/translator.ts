@@ -1042,7 +1042,9 @@ function translatePiEventInternal(
             role: 'tool_use',
             content: {
               toolName: toolName === PI_SUBAGENT_TOOL_NAME ? PI_NATIVE_SUBAGENT_DISPLAY_NAME
-                : toolName === 'update_plan' ? 'pi:update_plan' : toolName,
+                : toolName === 'update_plan' ? 'pi:update_plan'
+                  : toolName === CINDY_TODO_WRITE_TOOL_NAME && event.parentToolCallId ? 'pi:todo_write'
+                    : toolName,
               input: toolArgs,
             },
             toolUseId,
