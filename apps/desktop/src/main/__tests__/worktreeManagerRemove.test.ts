@@ -1148,6 +1148,7 @@ describe('removeWorktreeForSession', () => {
         if (args[0] === 'branch') return { stdout: 'refs/heads/main\n', stderr: '' };
         if (args[0] === 'for-each-ref') return { stdout: 'main\n', stderr: '' };
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: '', stderr: '' };
+        if (args.join(' ') === 'ls-tree -z --name-only HEAD') return { stdout: 'tracked.txt\0', stderr: '' };
         if (args[0] === 'checkout' && args.includes(':(exclude).claude')) {
           sawBgCheckout = true;
           bgCheckoutSignal = opts?.signal;
