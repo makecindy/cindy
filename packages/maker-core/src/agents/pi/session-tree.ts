@@ -290,16 +290,25 @@ export function activePiHistoryFromTree(
   const entries = rawNodeMap(data, nativeCalls);
   const callOutcomes = new Map<string, { isError: boolean; details?: UnknownRecord }>();
   const openCalls = new Map<string, string[]>();
+  const suppressedCalls = new Set<string>();
+  let nativePlanActive = false;
   for (const entryId of snapshot.activePathIds) {
     const entry = entries.get(entryId);
     if (!entry || entry.type !== 'message') continue;
     const message = recordOf(entry.message);
+    if (message?.role === 'custom') {
+      if (message.customType === 'plan-mode-execute') nativePlanActive = true;
+      if (message.customType === 'plan-complete') nativePlanActive = false;
+      continue;
+    }
     if (message?.role === 'assistant' && Array.isArray(message.content)) {
       for (let index = 0; index < message.content.length; index += 1) {
         const block = recordOf(message.content[index]);
         if (block?.type !== 'toolCall' || typeof block.id !== 'string') continue;
         const queue = openCalls.get(block.id) ?? [];
-        queue.push(`${entryId}:${index}`);
+        const callKey = `${entryId}:${index}`;
+        queue.push(callKey);
+        if (nativePlanActive) suppressedCalls.add(callKey);
         openCalls.set(block.id, queue);
       }
       continue;
@@ -367,11 +376,13 @@ export function activePiHistoryFromTree(
           const rawName = block.name === PI_SUBAGENT_TOOL_NAME && nativeCalls.get(entryId)?.has(block.id)
             ? PI_NATIVE_SUBAGENT_DISPLAY_NAME
             : typeof block.name === 'string' ? block.name : 'tool';
-          const outcome = callOutcomes.get(`${entryId}:${index}`);
+          const callKey = `${entryId}:${index}`;
+          const outcome = callOutcomes.get(callKey);
+          const suppressed = suppressedCalls.has(callKey);
           let toolName = rawName;
-          if (outcome?.isError && rawName === 'TodoWrite') toolName = 'pi:todo_write';
-          if (outcome?.isError && rawName === 'update_plan') toolName = 'pi:update_plan';
-          const details = outcome?.isError ? undefined : outcome?.details;
+          if ((outcome?.isError || suppressed) && rawName === 'TodoWrite') toolName = 'pi:todo_write';
+          if ((outcome?.isError || suppressed) && rawName === 'update_plan') toolName = 'pi:update_plan';
+          const details = outcome?.isError || suppressed ? undefined : outcome?.details;
           const input = rawName === 'TodoWrite' && Array.isArray(details?.cindyTodos)
             ? { todos: details.cindyTodos }
             : rawName === 'update_plan' && Array.isArray(details?.cindyPlan)

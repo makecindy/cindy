@@ -240,6 +240,49 @@ describe('pi session tree adapter', () => {
     ]);
   });
 
+  it('keeps native-plan-owned plan calls out of the restored plan surface', () => {
+    type Node = {
+      entry: { type: string; id: string; parentId: string | null; timestamp: string; message: unknown };
+      children: Node[];
+    };
+    const node = (id: string, parentId: string | null, message: unknown): Node => ({
+      entry: { type: 'message', id, parentId, timestamp: '2026-12-07T00:00:00.000Z', message },
+      children: [],
+    });
+    const call = (text: string) => ({
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'dup', name: 'TodoWrite', arguments: { todos: [{ content: text, status: 'pending' }] } }],
+    });
+    const result = (text: string) => ({
+      role: 'toolResult', toolCallId: 'dup', toolName: 'TodoWrite', isError: false,
+      details: { cindyTodos: [{ content: text, status: 'completed' }] },
+      content: [{ type: 'text', text: 'ok' }],
+    });
+    const custom = (id: string, parentId: string, customType: string) => node(id, parentId, {
+      role: 'custom', customType, content: 'x', display: true,
+    });
+    const user = node('u', null, { role: 'user', content: 'go' });
+    const execute = custom('e', 'u', 'plan-mode-execute');
+    const owned = node('a1', 'e', call('Owned'));
+    const ownedResult = node('r1', 'a1', result('Owned'));
+    const complete = custom('c', 'r1', 'plan-complete');
+    const free = node('a2', 'c', call('Free'));
+    const freeResult = node('r2', 'a2', result('Free'));
+    user.children.push(execute);
+    execute.children.push(owned);
+    owned.children.push(ownedResult);
+    ownedResult.children.push(complete);
+    complete.children.push(free);
+    free.children.push(freeResult);
+    const data = { leafId: 'r2', tree: [user] };
+    const rows = activePiHistoryFromTree(data, normalizePiSessionTree(data))
+      .filter(message => message.role === 'tool_use');
+    expect(rows.map(row => row.content)).toEqual([
+      { toolUseId: 'dup', toolName: 'pi:todo_write', input: { todos: [{ content: 'Owned', status: 'pending' }] } },
+      { toolUseId: 'dup', toolName: 'TodoWrite', input: { todos: [{ content: 'Free', status: 'completed' }] } },
+    ]);
+  });
+
   it('normalizes branches and derives the active root-to-leaf path', () => {
     const snapshot = normalizePiSessionTree(treeData);
     expect(snapshot.leafId).toBe('tool-result');
