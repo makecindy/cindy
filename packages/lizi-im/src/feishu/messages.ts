@@ -34,6 +34,9 @@ export const messages = {
       const [name, fallback] = THINKING_VARIANTS[Math.floor(Math.random() * THINKING_VARIANTS.length)];
       return tt(`${K}.streaming.thinking.${name}`, fallback);
     },
+    get answerBelow(): string {
+      return tt(`${K}.streaming.answerBelow`, '回复见下方 👇');
+    },
     get preparingImage(): string {
       return tt(`${K}.streaming.preparingImage`, '🎨 图片冲洗中,稍等一下 ~');
     },

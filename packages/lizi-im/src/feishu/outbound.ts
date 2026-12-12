@@ -506,6 +506,10 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
   return true;
 }
 
+export type ReplyPin =
+  | { messageId: string; replyInThread: boolean }
+  | { chatId: string };
+
 type SendTarget =
   | { kind: 'open_id'; id: string }
   | { kind: 'chat_id'; id: string }
@@ -528,7 +532,7 @@ function threadReplyAllowed(messageId: string): boolean {
   return !S().threadReplyUnsupported.has(messageId);
 }
 
-function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): SendTarget | null {
+function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): SendTarget | null {
   if (userId.startsWith('feishu-topic:')) {
     return resolveSendTarget('', { ...opts, threadTs: userId });
   }
@@ -544,6 +548,11 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     return replyTarget(opts.threadTs, true);
   }
   if (!lane) return { kind: 'open_id', id: userId };
+  if (opts?.replyTo) {
+    return 'chatId' in opts.replyTo
+      ? { kind: 'chat_id', id: opts.replyTo.chatId }
+      : replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread);
+  }
 
   const state = S().laneAnchors.get(userId) ?? {
     queue: [],
@@ -569,6 +578,33 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     return { kind: 'reply', messageId: state.held };
   }
   return { kind: 'chat_id', id: lane.chatId };
+}
+
+export function advanceRoundAnchor(userId: string): ReplyPin | null {
+  const lane = decodeLaneUserId(userId);
+  if (!lane) return null;
+  const state = S().laneAnchors.get(userId) ?? {
+    queue: [],
+    held: null,
+    quotedHeld: false,
+    inThreadReply: false,
+  };
+  S().laneAnchors.set(userId, state);
+  if (state.queue.length === 0) {
+    if (lane.threadId) {
+      return state.held ? { messageId: state.held, replyInThread: state.inThreadReply } : null;
+    }
+    if (state.held && !state.quotedHeld) {
+      state.quotedHeld = true;
+      return { messageId: state.held, replyInThread: false };
+    }
+    return { chatId: lane.chatId };
+  }
+  state.held = state.queue.shift() ?? null;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = state.held !== null && !lane.threadId;
+  state.inThreadReply = false;
+  return state.held ? { messageId: state.held, replyInThread: false } : null;
 }
 
 const REPLY_IN_THREAD_UNSUPPORTED_CODE = 230072;
@@ -738,7 +774,7 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
-async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): Promise<SendTarget> {
+async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {
   let target = resolveSendTarget(userId, opts);
   const lane = decodeLaneUserId(userId);
   if (!target && lane?.threadId) {
@@ -769,7 +805,7 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
 
 async function withSendTarget<T>(
   userId: string,
-  opts: { advanceRound?: boolean; threadTs?: string } | undefined,
+  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin } | undefined,
   send: (target: SendTarget) => Promise<T>,
 ): Promise<T> {
   return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
@@ -1191,7 +1227,7 @@ export async function patchCardRaw(messageId: string, cardJson: unknown): Promis
 export async function sendCardRaw(
   userId: string,
   cardJson: unknown,
-  opts?: { threadTs?: string; advanceRound?: boolean },
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin },
 ): Promise<{ messageId: string }> {
   return withSendTarget(userId, { advanceRound: true, ...opts }, (target) => createMessage(
     target,

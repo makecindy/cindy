@@ -92,6 +92,19 @@ export function setBotImConnectionGroupActivation(
   return api.setGroupActivation({ id, chatId, mode });
 }
 
+export function botImConnectionFeishuResultOnlySupported(api: BotImConnectionApi | null): boolean {
+  return !!api && typeof api.setFeishuResultOnly === 'function';
+}
+
+export function setBotImConnectionFeishuResultOnly(
+  api: BotImConnectionApi | null,
+  id: string,
+  enabled: boolean,
+): Promise<BotImConnectionListPayload> {
+  if (!api?.setFeishuResultOnly) return Promise.reject(new Error('botImConnection IPC unavailable'));
+  return api.setFeishuResultOnly({ id, enabled });
+}
+
 export function botImConnectionDiscordChannelsSupported(api: BotImConnectionApi | null = botImConnectionApi()): boolean {
   return !!api && typeof api.listDiscordChannels === 'function' && typeof api.setDiscordChannelAccess === 'function';
 }

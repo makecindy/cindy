@@ -191,12 +191,13 @@ export const feishuIm: FeishuIM = createFeishuIM(host, {
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
 });
-export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
+export function createBotFeishuIM(secretKeyPrefix: string, connectionId: string): FeishuIM {
   return createFeishuIM(host, {
     secretKeyPrefix,
     ipc: false,
     guests: true,
     shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
+    resultOnlyReplies: () => readBotImConnection(connectionId)?.feishuResultOnly === true,
   });
 }
 

@@ -430,6 +430,66 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  it('result-only group rounds reply to their own trigger messages', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q2');
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    await first.finalize('first answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: { message_id: 'om_q1' } }),
+    );
+
+    const second = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await second.finalize('second answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: { message_id: 'om_q2' } }),
+    );
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.patch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the result-only answer quoting its question after a mid-turn attachment', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const handle = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await outbound.sendText('g/oc_g', 'attachment sent before the answer');
+    await handle.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: { message_id: 'om_q1' },
+        data: expect.objectContaining({ msg_type: 'interactive', content: expect.stringContaining('answer') }),
+      }),
+    );
+  });
+
+  it('keeps each result-only answer on its own question when rounds overlap', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q2');
+    const second = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await first.finalize('first answer');
+    await second.finalize('second answer');
+    expect(larkMocks.reply.mock.calls.map((call) => (call[0] as { path: { message_id: string } }).path.message_id))
+      .toEqual(['om_q1', 'om_q2']);
+  });
+
+  it('sends a result-only turn that started without a question to the group without taking a later question', async () => {
+    const scheduled = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    await scheduled.finalize('scheduled result');
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { receive_id_type: 'chat_id' } }),
+    );
+
+    const answer = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await answer.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: { message_id: 'om_q1' } }),
+    );
+  });
+
   it('delivers permission cards to the owner DM with the note prefixed', async () => {
     outbound.pushReplyAnchor('g/oc_g', 'om_t');
     await outbound.sendInteractive(

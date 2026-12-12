@@ -45,6 +45,7 @@ import {
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
+  setBotImConnectionFeishuResultOnly,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from './botImConnectionStore';
@@ -708,6 +709,16 @@ export async function setBotImDiscordChannelAccess(
   return listBotImDiscordChannels(id);
 }
 
+export async function setBotImFeishuResultOnly(id: string, enabled: boolean): Promise<BotImConnectionListPayload> {
+  const updated = await setBotImConnectionFeishuResultOnly(id, enabled);
+  if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+  const live = instances.get(id);
+  if (live) live.record = updated;
+  log.info(`bot im connection ${id}: feishu result-only=${enabled}`);
+  broadcastChanged();
+  return buildBotImConnectionListPayload();
+}
+
 const removalDeps: ConnectionRemovalDeps = {
   read: (id) => readBotImConnection(id),
   assertWritable: (channel) => assertDesktopImWritable(channel),
@@ -865,6 +876,13 @@ export function registerBotImConnectionIpc(): void {
     const p = (payload ?? {}) as { id?: unknown; access?: unknown };
     if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
     return setBotImDiscordChannelAccess(p.id, p.access);
+  });
+  ipcMain.handle('botImConnection:set-feishu-result-only', (e, payload) => {
+    assertTrustedAppRendererEvent(e);
+    const p = (payload ?? {}) as { id?: unknown; enabled?: unknown };
+    if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
+    if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled is invalid');
+    return setBotImFeishuResultOnly(p.id, p.enabled);
   });
   ipcMain.handle('botImConnection:set-group-activation', (e, payload) => {
     assertTrustedAppRendererEvent(e);

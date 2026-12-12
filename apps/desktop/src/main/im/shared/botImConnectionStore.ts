@@ -65,6 +65,7 @@ function normalizeRecord(id: string, raw: unknown): Omit<BotImConnectionRecord, 
       .map(([chat, route]) => [chat, { botId: route.botId, revision: route.revision, authorization: route.authorization,
         replyMode: route.replyMode === 'always' ? 'always' as const : 'mention' as const }])) : {};
   const discordChannelAccess = r.channel === 'discord' ? normalizeDiscordAccess(r.discordChannelAccess) : undefined;
+  const feishuResultOnly = r.channel === 'feishu' && r.feishuResultOnly === true;
   const archivedTaskRows = normalizeArchivedTaskRows(r.archivedTaskRows);
   const archivedTaskActivity = normalizeArchivedTaskActivity(r.archivedTaskActivity, archivedTaskRows);
   return {
@@ -76,6 +77,7 @@ function normalizeRecord(id: string, raw: unknown): Omit<BotImConnectionRecord, 
     botContextId,
     ...(groupActivation ? { groupActivation } : {}),
     ...(discordChannelAccess ? { discordChannelAccess } : {}),
+    ...(feishuResultOnly ? { feishuResultOnly: true as const } : {}),
     ...(archivedTaskRows ? { archivedTaskRows } : {}),
     ...(archivedTaskActivity ? { archivedTaskActivity } : {}),
   };
@@ -259,7 +261,7 @@ export async function claimIMessageGroup(id: string, chat: string, botId: string
 
 export async function updateBotImConnectionRecord(
   id: string,
-  patch: Partial<Pick<BotImConnectionRecord, 'botContextId' | 'groupActivation' | 'discordChannelAccess'>>,
+  patch: Partial<Pick<BotImConnectionRecord, 'botContextId' | 'groupActivation' | 'discordChannelAccess' | 'feishuResultOnly'>>,
 ): Promise<BotImConnectionRecord | null> {
   if (!isBotImConnectionId(id)) return null;
   let next: BotImConnectionRecord | null = null;
@@ -380,6 +382,15 @@ export async function setBotImConnectionDiscordChannelAccess(
   const current = readBotImConnection(id);
   if (!current || current.channel !== 'discord') return null;
   return updateBotImConnectionRecord(id, { discordChannelAccess: normalizeDiscordAccess(access) });
+}
+
+export async function setBotImConnectionFeishuResultOnly(
+  id: string,
+  enabled: boolean,
+): Promise<BotImConnectionRecord | null> {
+  const current = readBotImConnection(id);
+  if (!current || current.channel !== 'feishu') return null;
+  return updateBotImConnectionRecord(id, { feishuResultOnly: enabled ? true : undefined });
 }
 
 export async function removeBotImConnectionRecord(id: string): Promise<BotImConnectionRecord | null> {
