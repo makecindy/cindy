@@ -4352,7 +4352,7 @@ describe("remote desktop controls", () => {
             : finish(stored),
         );
         expect(requests().filter((r) => r.op === "start")).toEqual([
-          { op: "start", displayId: "display", lockOnExit: stored !== "false" },
+          { op: "start", displayId: "display", lockOnExit: stored === "true" },
         ]);
       } finally {
         read.mockRestore();

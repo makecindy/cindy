@@ -1,11 +1,28 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isScopedPeer } from '@cindy/device-link';
+import { parseGhostCardSessionLink } from '@cindy/maker-shared/ghost-card-form';
+import { buildSessionDeepLink } from '@/lib/deepLink';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { isSeparateLinkActivation } from './linkInteraction';
 import { toast } from '@/lib/toast';
 
-export function GhostCardSessionLink({ element }: { element: HTMLElement }) {
-  const { openTarget, navigationMode } = useSessionLinkTarget(element.dataset.ghostSessionLink ?? element.dataset.ghostLink ?? '');
+export function GhostCardSessionLink({
+  element,
+  href,
+  defaultDeviceId,
+}: {
+  element: HTMLElement;
+  href?: string;
+  defaultDeviceId?: string;
+}) {
+  const rawHref = href ?? element.dataset.ghostSessionLink ?? element.dataset.ghostLink ?? '';
+  const resolvedHref = useMemo(() => {
+    const parsed = parseGhostCardSessionLink(rawHref);
+    if (!parsed || parsed.deviceId || !defaultDeviceId || isScopedPeer(defaultDeviceId)) return rawHref;
+    return buildSessionDeepLink(parsed.sessionId, { deviceId: defaultDeviceId });
+  }, [rawHref, defaultDeviceId]);
+  const { openTarget, navigationMode } = useSessionLinkTarget(resolvedHref);
   const { t } = useTranslation();
   useEffect(() => {
     const open = (event: Event) => {

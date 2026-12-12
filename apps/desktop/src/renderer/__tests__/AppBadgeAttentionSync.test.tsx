@@ -49,6 +49,7 @@ vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBotSync: () => {}, us
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => state.owner,
+  subscribeDataOwnerGeneration: () => () => {},
   isDataOwnerPushCurrent: (stamp: { dataOwnerId: string; ownerGeneration: number }) =>
     stamp.dataOwnerId === state.owner.dataOwnerId && stamp.ownerGeneration === state.owner.generation,
   isDataOwnerGenerationCurrent: (owner: typeof state.owner) =>

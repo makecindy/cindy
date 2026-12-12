@@ -83,6 +83,7 @@ export interface CreateDbClientOptions {
   betterSqliteModulePath?: string;
   workerScriptPath?: string;
   useInlineWorker?: boolean;
+  optimizeInitialDelayMs?: number;
   onCorruption?: (error: Error) => void;
 }
 
@@ -244,6 +245,7 @@ function createTransport(kind: DbTransportKind, opts: CreateDbClientOptions): Db
     betterSqliteModulePath: opts.betterSqliteModulePath,
     workerScriptPath: opts.workerScriptPath,
     useInlineWorker: opts.useInlineWorker,
+    optimizeInitialDelayMs: opts.optimizeInitialDelayMs,
     onCorruption: opts.onCorruption,
   });
 }

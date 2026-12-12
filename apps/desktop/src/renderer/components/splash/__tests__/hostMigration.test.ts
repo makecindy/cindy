@@ -107,11 +107,10 @@ it('cold main Splash reads the paused real backup before database installation a
   expect(readDelegatedMigrationScope(abandoned, instanceId)).toBe(false);
   delegatedHostAuth.state = null;
   delegatedHostAuth.state = await refresh();
-  const started = performance.now();
   expect(await window.electronAPI.localDb.migration.getStartupProgress()).toEqual(status.state);
   const expiredAt = performance.now() + 5000;
   const clock = vi.spyOn(performance, 'now').mockReturnValue(expiredAt);
-  try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).rejects.toThrow(); } finally { clock.mockRestore(); }
+  try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).resolves.toEqual(status.state); } finally { clock.mockRestore(); }
   delegatedHostAuth.state = null;
   render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
   await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
@@ -145,9 +144,8 @@ it('cold main Splash reads the paused real backup before database installation a
     render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
     await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   }
-  await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull(), { timeout: 6000 });
-  expect(performance.now() - started).toBeGreaterThanOrEqual(4900);
-  expect(performance.now() - started).toBeLessThan(6100);
+  expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe(status.state.progress + '%');
+  expect(screen.getByTestId('splash-panel')).toBeTruthy();
   cleanup();
   const mirror = { dataOwnerId: abandoned.owner, ownerGeneration: abandoned.generation,
     realm: abandoned.realm, isAuthenticated: true } as NonNullable<typeof delegatedHostAuth.state>;

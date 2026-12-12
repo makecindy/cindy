@@ -151,10 +151,10 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(summary).toBeDefined();
     expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual([
       't-err',
-      't-unread',
-      't-read',
       't-pinned',
       't-run',
+      't-unread',
+      't-read',
     ]);
     expect(summary.archived).toHaveLength(0);
     expect(mergeTeammateTaskStatus('idle', summary)).toBe('error');
@@ -420,9 +420,10 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     const { lightColors } = await import('@/theme/tokens');
     expect(container.querySelector('[data-testid="home.teammatesStripTasks"]')!.getAttribute('data-fill'))
       .toBe(wallpaperReadingFill(lightColors.surface, 'light', { visibility: 100, blur: 0 }));
-    expect(container.querySelector('[data-testid="home.teammatesStripTasksSectionToggle.inbox"]')!.getAttribute('data-height')).toBe('26');
+    expect(container.querySelector('[data-testid="home.teammatesStripTasksSectionToggle.inbox"]')).toBeNull();
     const toggle = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksToggle"]');
     expect(toggle!.dataset.height).toBe('32');
+    expect(toggle!.textContent).not.toContain('devices.list.menu.inbox.inbox');
     await act(async () => toggle!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
 
@@ -655,11 +656,10 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
         }),
       );
     });
-    const inboxSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]');
-    const workingSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]');
-    expect(inboxSection).not.toBeNull();
-    expect(workingSection).not.toBeNull();
-    expect(inboxSection?.querySelectorAll('[data-testid^="home.teammateTask."]')).toHaveLength(4);
-    expect(workingSection?.querySelector('[data-testid="home.teammateTask.m-working-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]')).toBeNull();
+    expect(container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]')).toBeNull();
+    const rows = [...container.querySelectorAll('[data-testid^="home.teammateTask."]')];
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.getAttribute('data-testid')).toBe('home.teammateTask.m-working-1');
   });
 });

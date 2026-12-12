@@ -672,13 +672,17 @@ describe('existing task /goal send boundary', () => {
   });
   it.each(['set', 'clear', 'bare', 'failure', 'attachments', 'busy'] as const)('releases the complete send boundary after Goal %s so an ordinary message can follow', async scenario => {
     const h = existingHarness(scenario === 'clear' ? 'clear' : scenario === 'bare' ? '' : 'target');
+    const releaseGoalBackgroundSend = vi.fn();
+    h.bindings.beginOutboxBackgroundSend.mockReturnValueOnce(releaseGoalBackgroundSend);
     if (scenario === 'failure') h.bindings.maker.goal.set.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
     if (scenario === 'attachments') h.bindings.attachmentsRef.current = [{}];
     if (scenario === 'busy') h.bindings.goalBusy = true;
     await h.run();
     const goalDismissCount = scenario === 'attachments' || scenario === 'busy' ? 0 : 1;
     expect(h.bindings.Keyboard.dismiss).toHaveBeenCalledTimes(goalDismissCount);
-    expect(h.bindings.beginOutboxBackgroundSend).not.toHaveBeenCalled();
+    expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledOnce();
+    expect(releaseGoalBackgroundSend).toHaveBeenCalledOnce();
+    expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
     expect(h.bindings.sendInFlightRef.current).toBe(false);
     expect(h.bindings.sending).toBe(false);
     expect(h.release).toHaveBeenCalledOnce();
@@ -688,7 +692,7 @@ describe('existing task /goal send boundary', () => {
     h.bindings.setError.mockClear();
     await h.run();
     expect(h.bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
-    expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledOnce();
+    expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledTimes(2);
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
     }));

@@ -352,6 +352,7 @@ export type OrcaRemoteWorkerOpenResult =
     };
 
 export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
+  assertLease?: () => void;
   teamId: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
 }
@@ -374,7 +375,7 @@ export interface OrcaWorkerCreationDeps {
   resolveWorkerWorktreeSource?(directory: string, sourceBranch?: string, leadDirectory?: string | null): Promise<string | WorkerWorktreeSourceSelection>;
   getWorkerWorktree?(sessionId: string): WorkerOwnedWorktree | undefined;
   createWorkerWorktree?(sessionId: string, directory: string, sourceBranch: string): Promise<string>;
-  discardWorkerWorktree?(sessionId: string): Promise<void>;
+  discardWorkerWorktree?(sessionId: string, assertLease?: () => void): Promise<void>;
   getAvailableModels(agent: AgentKind): OrcaWorkerModelCapabilities[];
   getProviderRoutingContext(
     agent?: AgentKind,
@@ -402,10 +403,11 @@ export interface OrcaWorkerCreationDeps {
     createOpts: MakerSessionCreateOpts;
   }) => Promise<void>;
   allocateDialogueWorkspace?(sessionId: string, nowMs: number): string;
-  bootstrapSession(opts: MakerSessionCreateOpts): Promise<{
+  bootstrapSession(opts: MakerSessionCreateOpts, assertLease?: () => void): Promise<{
     session: { id: string; agentKind: EngineKind };
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
+    releaseIfCurrent?: () => Promise<void>;
   }>;
   admitPluginEngineWorker?(target: {
     providerId: string | null;
@@ -416,8 +418,8 @@ export interface OrcaWorkerCreationDeps {
   }):
     | { model: string; effort: string; permissionMode: string }
     | Promise<{ model: string; effort: string; permissionMode: string }>;
-  addOrUpdateWorker(worker: OrcaWorkerRecordInput): Promise<void>;
-  markOrcaRoleIfNeeded(sessionId: string, role: 'worker'): Promise<void>;
+  addOrUpdateWorker(worker: OrcaWorkerRecordInput, assertLease?: () => void): Promise<void>;
+  markOrcaRoleIfNeeded(sessionId: string, role: 'worker', assertLease?: () => void): Promise<void>;
   resolveBotWorkerSpec?(botId: string): Promise<
     | {
         ok: true;
@@ -433,10 +435,10 @@ export interface OrcaWorkerCreationDeps {
       }
     | { ok: false; errorCode: 'NOT_FOUND' | 'INVALID_PARAMS'; message: string }
   >;
-  linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
+  linkBotToCollabSession?(botId: string, sessionId: string, assertLease?: () => void): Promise<boolean>;
   unlinkBotCollabSession?(sessionId: string): Promise<void>;
   closeWorkerSession(sessionId: string): Promise<void>;
-  archiveWorkerSession(sessionId: string): Promise<void>;
+  archiveWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>): Promise<void>;
   forgetWorkerSession(sessionId: string): void;
   removeWorker(workerId: string): Promise<void>;
   dispatchWorkerTask(params: {
@@ -487,10 +489,24 @@ export interface OrcaWorkerCreationDeps {
   discardRemoteWorker?(input: { proxySessionId: string; deviceId: string; remoteSessionId: string }): Promise<void>;
 }
 
+export type OrcaWorkerCreatedCallback = (
+  assertCreatedCurrent: () => Promise<void>,
+  releaseCreatedSession?: () => Promise<void>,
+) => void;
+
 export interface OrcaWorkerCreationService {
   createWorker(params: OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>): Promise<OrcaWorkerCreationResult>;
   createWorkerInTeam(params: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>,
-    onCreated?: (assertCreatedCurrent: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult>;
+    onCreated?: OrcaWorkerCreatedCallback): Promise<OrcaWorkerCreationResult>;
+}
+
+function workerCreationLeaseRejection(assertLease?: () => void): { leaseError: unknown } | null {
+  try {
+    assertLease?.();
+    return null;
+  } catch (leaseError) {
+    return { leaseError };
+  }
 }
 
 function toInternalFailure(err: unknown): Extract<OrcaWorkerCreationResult, { ok: false }> {
@@ -847,14 +863,35 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     };
   }
 
-  async function cleanupBootstrappedWorkerSession(sessionId: string): Promise<void> {
-    await deps.closeWorkerSession(sessionId).catch(() => undefined);
-    try {
-      deps.forgetWorkerSession(sessionId);
-    } catch {
+  async function cleanupBootstrappedWorkerSession(input: {
+    sessionId: string;
+    releaseCreatedSession?: () => Promise<void>;
+    recordedWorkerId?: string;
+    assertLease?: () => void;
+  }): Promise<{ leaseError: unknown } | null> {
+    const { sessionId, releaseCreatedSession, recordedWorkerId, assertLease } = input;
+    const leaseLost = workerCreationLeaseRejection(assertLease);
+    if (leaseLost) {
+      await releaseCreatedSession?.().catch(() => undefined);
+      return leaseLost;
     }
-    await deps.unlinkBotCollabSession?.(sessionId).catch(() => undefined);
-    await deps.archiveWorkerSession(sessionId).catch(() => undefined);
+    await (releaseCreatedSession ? releaseCreatedSession() : deps.closeWorkerSession(sessionId)).catch(() => undefined);
+    const archiveArgs: [beforeMutation?: () => Promise<void>] = assertLease ? [async () => { assertLease(); }] : [];
+    const steps: Array<() => Promise<void> | void> = [
+      () => deps.forgetWorkerSession(sessionId),
+      async () => { await deps.unlinkBotCollabSession?.(sessionId); },
+      () => deps.archiveWorkerSession(sessionId, ...archiveArgs),
+      ...(recordedWorkerId ? [() => deps.removeWorker(recordedWorkerId)] : []),
+    ];
+    for (const step of steps) {
+      const lost = workerCreationLeaseRejection(assertLease);
+      if (lost) return lost;
+      try {
+        await step();
+      } catch {
+      }
+    }
+    return workerCreationLeaseRejection(assertLease);
   }
 
   async function createRemoteWorkerInTeam(input: {
@@ -864,7 +901,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     lead: OrcaLeadSessionSnapshot;
     settings: { workerSoftLimit: number; workerHardLimit: number };
     assertCurrent?: () => Promise<void>;
-    onCreated?: (assertCreatedCurrent: () => Promise<void>) => void;
+    onCreated?: OrcaWorkerCreatedCallback;
   }): Promise<OrcaWorkerCreationResult> {
     const { params, role, label, lead, settings, assertCurrent, onCreated } = input;
     const deviceId = typeof params.executionDeviceId === 'string' ? params.executionDeviceId.trim() : '';
@@ -1057,6 +1094,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     return createWorkerInTeam({
       ...params,
+      assertLease: undefined,
       teamId: team.id,
       ...(params.workerPermissionMode !== undefined
         ? { workerPermissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode) }
@@ -1089,7 +1127,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
   }
 
   async function createWorkerInTeam(request: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest,
-    assertCurrent?: () => Promise<void>, onCreated?: (guard: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult> {
+    assertCurrent?: () => Promise<void>, onCreated?: OrcaWorkerCreatedCallback): Promise<OrcaWorkerCreationResult> {
     if (request.botId !== undefined) {
       const botId = request.botId.trim();
       if (!botId) {
@@ -1154,7 +1192,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
   async function createResolvedWorkerInTeam(
     rawParams: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & { agent?: EngineKind },
     assertCurrent?: () => Promise<void>,
-    onCreated?: (assertCreatedCurrent: () => Promise<void>) => void,
+    onCreated?: OrcaWorkerCreatedCallback,
     rememberedRouting?: OrcaWorkerProviderRoutingContext,
     hasExplicitFallbackAgent = true,
   ): Promise<OrcaWorkerCreationResult> {
@@ -1813,29 +1851,42 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           vendorOptions: workerVendorOptions,
         });
 
+        const leaseArgs: [check?: () => void] = params.assertLease ? [params.assertLease] : [];
         let workerSession: { id: string; agentKind: EngineKind };
+        let releaseCreatedSession: (() => Promise<void>) | undefined;
         try {
           if (workerLead.remoteHostId && deps.ensureRemoteReadyForSessionStart) {
             await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
           }
           await assertCurrent?.();
-          const bootstrapped = await deps.bootstrapSession(workerOpts);
+          const bootstrapped = await deps.bootstrapSession(workerOpts, ...leaseArgs);
           workerSession = bootstrapped.session;
+          releaseCreatedSession = bootstrapped.releaseIfCurrent;
         } catch (err) {
-          if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);
-          return toInternalFailure(err);
+          const lost = createdWorktreeSessionId
+            ? await cleanupBootstrappedWorkerSession({ sessionId: createdWorktreeSessionId, assertLease: params.assertLease })
+            : workerCreationLeaseRejection(params.assertLease);
+          return toInternalFailure(lost ? lost.leaseError : err);
         }
 
         const renewed = reservationValid
           ? await deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS).catch(() => false)
           : false;
+        const abandonCreatedSession = (recordedWorkerId?: string) => cleanupBootstrappedWorkerSession({
+          sessionId: workerSession.id,
+          releaseCreatedSession,
+          recordedWorkerId,
+          assertLease: params.assertLease,
+        });
         if (!renewed) {
-          await cleanupBootstrappedWorkerSession(workerSession.id);
+          const lost = await abandonCreatedSession();
+          if (lost) return toInternalFailure(lost.leaseError);
           return { ok: false, errorCode: 'INTERNAL', message: 'worker creation reservation expired before persistence' };
         }
 
         try {
           await assertCurrent?.();
+          params.assertLease?.();
           await deps.addOrUpdateWorker({
             id: workerId,
             teamId: params.teamId,
@@ -1844,9 +1895,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
             label: labelValue,
             role: roleValue,
             focused: false,
-          });
+          }, ...leaseArgs);
         } catch (err) {
-          await cleanupBootstrappedWorkerSession(workerSession.id);
+          const lost = await abandonCreatedSession();
+          if (lost) return toInternalFailure(lost.leaseError);
           if (isWorkerLabelConstraintError(err)) {
             return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${labelValue}" already used in this team` };
           }
@@ -1854,21 +1906,23 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         }
 
         try {
-          await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker');
+          await assertCurrent?.();
+          params.assertLease?.();
+          await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker', ...leaseArgs);
           if (params.botId && deps.linkBotToCollabSession) {
-            const linked = await deps.linkBotToCollabSession(params.botId, workerSession.id);
+            params.assertLease?.();
+            const linked = await deps.linkBotToCollabSession(params.botId, workerSession.id, ...leaseArgs);
             if (!linked) {
               throw new Error(`companion ${params.botId} is no longer active`);
             }
           }
           await assertCurrent?.();
         } catch (err) {
-          await cleanupBootstrappedWorkerSession(workerSession.id);
-          await deps.removeWorker(workerId).catch(() => undefined);
-          return toInternalFailure(err);
+          const lost = await abandonCreatedSession(workerId);
+          return toInternalFailure(lost ? lost.leaseError : err);
         }
 
-        onCreated?.(async () => { await assertCurrent?.(); });
+        onCreated?.(async () => { await assertCurrent?.(); }, releaseCreatedSession);
         creationSucceeded = true;
         return {
           ok: true,
@@ -1898,8 +1952,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         return toInternalFailure(err);
       } finally {
         try {
-          if (createdWorktreeSessionId && !creationSucceeded) {
-            await deps.discardWorkerWorktree!(createdWorktreeSessionId);
+          if (createdWorktreeSessionId && !creationSucceeded && !workerCreationLeaseRejection(params.assertLease)) {
+            await deps.discardWorkerWorktree!(createdWorktreeSessionId, ...(params.assertLease ? [params.assertLease] : []));
           }
         } finally {
           clearInterval(renewalTimer);

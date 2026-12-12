@@ -242,8 +242,13 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
     expect(await invoke('maker:worker:update', { leadSessionId: 'lead', workerId: 'w', label: 'via-daemon' })).toMatchObject({ ok: true });
     control.closeLink('target', 'user');
     advertised = 'old';
+    locker.exec("UPDATE orca_workers SET focused=0, label=NULL; UPDATE sessions SET orca_role=NULL WHERE id='member'");
     await control.openLink('target', offer);
-    expect(await invoke('maker:mark-orca-role', 'member','worker')).toMatchObject({ ok: false, error: { message: expect.stringContaining('UNSUPPORTED_CAPABILITY') } });
+    expect(await invoke('maker:worker:switch-focus', { leadSessionId: 'lead', workerIdOrLabel: 'w' })).toMatchObject({ ok: true });
+    expect(await invoke('maker:worker:update', { leadSessionId: 'lead', workerId: 'w', label: 'legacy-target' })).toMatchObject({ ok: true });
+    expect(await invoke('maker:mark-orca-role', 'member', 'worker')).toMatchObject({ ok: true });
+    expect(locker.prepare('SELECT focused,label FROM orca_workers').get()).toEqual({ focused: 1, label: 'legacy-target' });
+    expect(locker.prepare("SELECT orca_role FROM sessions WHERE id='member'").get()).toEqual({ orca_role: 'worker' });
   } finally {
     if (daemon) attachDaemonInboundBridge(null);
     unwire(); target.stop(); control.stop(); registry.reset(); clearCurrentDbClient(client);

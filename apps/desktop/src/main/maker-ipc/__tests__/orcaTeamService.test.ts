@@ -4,7 +4,7 @@ import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorizat
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
@@ -883,7 +883,7 @@ describe('OrcaTeamService', () => {
     if (state === 'available') {
       expect(result).toMatchObject({ queued: true });
       await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ content: CONTINUE_AFTER_APP_EXIT_PROMPT }),
+        expect.objectContaining({ content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}` }),
         expect.objectContaining({ planMode: true, orcaRole: 'worker' }),
       ));
       expect(getWorker().status).toBe('running');
@@ -3898,6 +3898,24 @@ describe('OrcaTeamService superseded worker failure notices', () => {
       service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1' }),
     ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
     expect(getWorker().status).toBe('done');
+  });
+
+  it('preserves error status during archiveWorker only when preserveErrorStatus is set', async () => {
+    const { deps, service, setWorker, getWorker } = createDeps();
+    setWorker(createWorker({ status: 'error' }));
+
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('error');
+    expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
+
+    setWorker(createWorker({ status: 'idle' }));
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('done');
+    expect(deps.updateWorkerStatus).toHaveBeenCalledWith('worker-1', 'done');
   });
 
   it('hands the stale failure notice back in the receipt when the lead re-dispatches an errored worker', async () => {

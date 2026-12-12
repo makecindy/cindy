@@ -1,5 +1,5 @@
-import { gzip as gzipCb } from 'node:zlib';
-import { promisify } from 'node:util';
+import { handleGitReviewRemoteOp, GIT_REVIEW_MAX_JSON_BYTES, encodeResult, type GitReviewRemoteOpArgs } from './reviewWriteCommandsCore.js';
+export type { GitReviewRemoteOpArgs, GitReviewRemoteOpResult } from './reviewWriteCommandsCore.js';
 import { ipcMain } from 'electron';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 
@@ -30,39 +30,6 @@ import {
   TURN_CHANGE_SET_DETAIL_ID_LIMIT,
 } from '../turn-change-set/store.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-
-const log = createLogger('git-review/device-op');
-
-const gzipAsync = promisify(gzipCb);
-
-const GIT_REVIEW_MAX_JSON_BYTES = 1_800_000;
-
-export interface GitReviewRemoteOpArgs {
-  op: string;
-  payload: unknown;
-}
-
-export type GitReviewRemoteOpResult =
-  | { ok: true; result: unknown }
-  | { ok: true; resultGz: string }
-  | { ok: false; code: 'OVERSIZE' }
-  | { ok: false; message: string };
-
-function bad(message: string): GitReviewRemoteOpResult {
-  return { ok: false, message };
-}
-
-async function encodeResult(result: unknown): Promise<GitReviewRemoteOpResult> {
-  const json = JSON.stringify(result);
-  if (Buffer.byteLength(json, 'utf8') <= GIT_REVIEW_MAX_JSON_BYTES) {
-    return { ok: true, result };
-  }
-  const gzB64 = (await gzipAsync(Buffer.from(json, 'utf8'))).toString('base64');
-  if (gzB64.length <= GIT_REVIEW_MAX_JSON_BYTES) {
-    return { ok: true, resultGz: gzB64 };
-  }
-  return { ok: false, code: 'OVERSIZE' };
-}
 
 async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> {
   switch (op) {
@@ -117,40 +84,8 @@ async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> 
   }
 }
 
-const READ_OPS = new Set([
-  'turn-list',
-  'turn-get',
-  'get',
-  'summary',
-  'commits',
-  'commit-diff',
-  'branch-diff',
-  'file-diff',
-  'image-preview',
-  'markdown-preview',
-]);
-
-async function handleRemoteOp(args: GitReviewRemoteOpArgs): Promise<GitReviewRemoteOpResult> {
-  if (!args || typeof args.op !== 'string') {
-    return bad('invalid remote-op args');
-  }
-  if (!READ_OPS.has(args.op)) {
-    return bad(`unknown op: ${args.op}`);
-  }
-  try {
-    const result = await dispatchRemoteOp(args.op, args.payload);
-    return await encodeResult(result);
-  } catch (err) {
-    if (err instanceof Error && /\[(INVALID_PARAMS|PRECONDITION_FAILED)\]/.test(err.message)) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (/\[SSH_[A-Z_]+\]/.test(message)) {
-      log.warn('git-review remote-op SSH backend unavailable', { op: args.op });
-      return bad('SSH workspace review is unavailable on the controlled device');
-    }
-    log.warn('git-review remote-op failed', { op: args.op, message });
-    return bad(message);
-  }
-}
+const log = createLogger('git-review/device-op');
+const handleRemoteOp = (args: GitReviewRemoteOpArgs) => handleGitReviewRemoteOp(args, dispatchRemoteOp);
 
 export function registerGitReviewDeviceOp(): void {
   ipcMain.handle(GIT_REVIEW_REMOTE_OP_CHANNEL, async (_event, args: GitReviewRemoteOpArgs) => {

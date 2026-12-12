@@ -7,7 +7,7 @@ import type { SupportedLocale } from '../../../shared/locale.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
 import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults.js';
 import { inferBotTemplatePresetId, isBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
-import { isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
+import { isLiveBlackCatAvatar, isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { carryCompanionCloudSync } from '../../../shared/companionCloudSync.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
@@ -421,7 +421,8 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     else delete nextConfig.templateId;
     if (previous.invitation && !droppingMeeting) nextConfig.invitation = previous.invitation;
     else delete nextConfig.invitation;
-    if (restored?.avatarFallback ?? (previous.cloudAvatarFallback === true)) nextConfig.cloudAvatarFallback = true;
+    const replacesCloudFallback = !restored && previous.cloudAvatarFallback === true && isLiveBlackCatAvatar(patch.avatar);
+    if (restored?.avatarFallback ?? (previous.cloudAvatarFallback === true && !replacesCloudFallback)) nextConfig.cloudAvatarFallback = true;
     else delete nextConfig.cloudAvatarFallback;
     carryCompanionCloudSync(nextConfig, previous, restored?.cloudSync);
     if (Object.prototype.hasOwnProperty.call(body, 'userContextSource')) {
@@ -510,6 +511,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
           capabilitiesJson: safeJson(normalizedNextConfig),
           profileContentChanged,
           expectedCurrentVersion: current.currentVersion,
+          ...(replacesCloudFallback ? { expectedAvatar: current.avatar } : {}),
           clearBotAvatarRefs:
             patch.avatar !== undefined &&
             isManagedBotAvatarUrl(current.avatar) &&

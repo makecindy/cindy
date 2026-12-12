@@ -60,7 +60,8 @@ export const imBotSettings = defineSettings({
     targetId: 'cindy-im-slack',
     titleKey: 'settings.remoteControl.sections.hook',
     sectionKey: 'settings.imBot.groups.cindy',
-    aliases: ['Slack', 'Slack bot', 'IM'],
+    keywordKeys: ['settings.remoteControl.hook.slackPluginHint'],
+    aliases: ['Slack', 'Slack bot', 'Slack plugin', 'IM'],
   },
   cindyTelegram: {
     id: 'imBot.cindy.telegram',

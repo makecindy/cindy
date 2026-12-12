@@ -1,3 +1,4 @@
+import { openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,7 +24,8 @@ import {
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from './sharedTaskClosureSql';
 
-const TEMP_SPACE_MARGIN_BYTES = 64 * 1024 * 1024;
+import { dbSlimmingTemporaryBytesRequired, directoryFreeBytes, estimateDbFilesBytes, TEMP_SPACE_MARGIN_BYTES } from './dbSlimmingSpace.js';
+export { dbSlimmingTemporaryBytesRequired, dbVolumeFreeBytes, estimateDbFilesBytes } from './dbSlimmingSpace.js';
 const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
 
 export interface DbSlimmingMaintenanceLog {
@@ -79,36 +81,17 @@ class DbSlimmingMaintenanceError extends Error {
   }
 }
 
-export function dbSlimmingTemporaryBytesRequired(databaseBytes: number): number {
-  return Math.max(0, Math.ceil(databaseBytes * 2 + TEMP_SPACE_MARGIN_BYTES));
-}
-
-export function dbVolumeFreeBytes(dbFilePath: string): number | null {
-  return directoryFreeBytes(path.dirname(dbFilePath));
-}
-
-export function estimateDbFilesBytes(dbFilePath: string): number {
-  let total = 0;
-  for (const candidate of [dbFilePath, `${dbFilePath}-wal`]) {
-    try {
-      total += fs.statSync(candidate).size;
-    } catch {
-    }
-  }
-  return total;
-}
-
 export async function runDbSlimmingMaintenance(
   options: RunDbSlimmingMaintenanceOptions,
 ): Promise<RunDbSlimmingMaintenanceOutcome> {
   const now = options.now ?? Date.now;
   let request = options.request;
-  const paths = maintenancePaths(options.dbFilePath, request);
   let replacementInstalled = request.phase === 'replacement-installed';
   let committed = request.phase === 'committed';
 
   reportProgress(options, 'preparing', 2, request.phase === 'scheduled');
 
+  const { paths, pinned, backupFailure } = resolveBackupPaths(options.dbFilePath, request);
   try {
     if (request.phase === 'replacement-installed' && fs.existsSync(paths.work)) {
       request = {
@@ -175,8 +158,15 @@ export async function runDbSlimmingMaintenance(
         result.ownerId !== request.ownerId ||
         result.status !== 'completed'
       ) {
-        registerInstalledBackup(options, request, paths);
-        result = completedResult(request, paths, options.dbFilePath, now());
+        if (backupFailure) {
+          result = {
+            id: request.id, ownerId: request.ownerId, status: 'failed', finishedAt: now(),
+            archiveAgeMonths: request.archiveAgeMonths, reason: backupFailure.reason, originalDatabaseRestored: true,
+          };
+        } else {
+          registerInstalledBackup(options, request, paths);
+          result = completedResult(request, paths, options.dbFilePath, now());
+        }
         writeDbSlimmingResult(options.userDataDir, result);
       }
       try {
@@ -201,6 +191,7 @@ export async function runDbSlimmingMaintenance(
           'replacement database did not pass startup recovery validation',
         );
       }
+      if (backupFailure) throw backupFailure;
       registerInstalledBackup(options, request, paths);
       const recoveredResult = completedResult(request, paths, options.dbFilePath, now());
       try {
@@ -226,6 +217,7 @@ export async function runDbSlimmingMaintenance(
       return { result: recoveredResult, originalDatabaseReady: true };
     }
 
+    if (backupFailure) throw backupFailure;
     recoverInterruptedCustomBackupInstall(paths);
     cleanupUncommittedArtifacts(paths);
     assertMaintenanceSpace(options.dbFilePath, request, paths);
@@ -390,12 +382,35 @@ export async function runDbSlimmingMaintenance(
       error: maintenanceError.message,
     });
     return { result, originalDatabaseReady: originalDatabaseReady && recoveryStateDurable };
+  } finally { pinned?.close(); }
+}
+
+function resolveBackupPaths(dbFilePath: string, request: DbSlimmingRequestRecord): {
+  paths: MaintenancePaths;
+  pinned?: MaintenanceDirectory;
+  backupFailure?: DbSlimmingMaintenanceError;
+} {
+  if (!request.backupEnabled || !request.backupDirectory) return { paths: maintenancePaths(dbFilePath, request) };
+  let pinned: MaintenanceDirectory | undefined;
+  try {
+    if (!request.backupDirectoryIdentity) throw Error('Backup directory authorization is missing');
+    pinned = openMaintenanceDirectory(request.backupDirectory, { expectedIdentity: request.backupDirectoryIdentity });
+    if (pinned.identity !== request.backupDirectoryIdentity) throw Error('Backup directory authorization changed');
+    return { paths: maintenancePaths(dbFilePath, request, pinned.path), pinned };
+  } catch (cause) {
+    pinned?.close();
+    const { defaultDirectoryBackup } = maintenancePaths(dbFilePath, request);
+    return {
+      paths: maintenancePaths(dbFilePath, { ...request, backupEnabled: defaultDirectoryBackup, backupDirectory: undefined }),
+      backupFailure: new DbSlimmingMaintenanceError('backup-failed', 'Selected backup directory is unavailable', true, { cause }),
+    };
   }
 }
 
 function maintenancePaths(
   dbFilePath: string,
   request: DbSlimmingRequestRecord,
+  physicalBackupDir?: string,
 ): MaintenancePaths {
   const dbDir = path.dirname(dbFilePath);
   const customBackupDir = request.backupDirectory
@@ -404,7 +419,7 @@ function maintenancePaths(
   const defaultDirectoryBackup =
     request.backupEnabled &&
     (!customBackupDir || pathsEqual(customBackupDir, path.resolve(dbDir)));
-  const backupDir = request.backupEnabled ? (customBackupDir ?? dbDir) : null;
+  const backupDir = request.backupEnabled ? (physicalBackupDir ?? customBackupDir ?? dbDir) : null;
   const backupFinal = backupDir
     ? path.join(backupDir, `${path.basename(dbFilePath)}.slimming-backup`)
     : null;
@@ -451,25 +466,32 @@ function assertMaintenanceSpace(
       throw new DbSlimmingMaintenanceError('backup-failed', 'backup destination is not a directory');
     }
   }
-  if (backupDir && directoriesShareVolume(dbDir, backupDir)) {
+  const sharesVolume = backupDir !== null && directoriesShareVolume(dbDir, backupDir);
+  if (sharesVolume) {
     required += databaseBytes;
   }
-  const dbFree = directoryFreeBytes(dbDir);
-  if (dbFree !== null && dbFree < required) {
-    throw new DbSlimmingMaintenanceError(
-      'insufficient-space',
-      `database volume needs ${required} bytes but only ${dbFree} bytes are free`,
-    );
+  assertVolumeSpace(dbDir, 'database', required);
+  if (backupDir && !sharesVolume) {
+    assertVolumeSpace(backupDir, 'backup', databaseBytes + TEMP_SPACE_MARGIN_BYTES);
   }
-  if (paths.backupCandidate && backupDir && !directoriesShareVolume(dbDir, backupDir)) {
-    const backupFree = directoryFreeBytes(backupDir);
-    const backupRequired = databaseBytes + TEMP_SPACE_MARGIN_BYTES;
-    if (backupFree !== null && backupFree < backupRequired) {
+}
+
+function assertVolumeSpace(directory: string, volume: 'database' | 'backup', required: number): void {
+  const free = directoryFreeBytes(directory);
+  if (free === null) {
+    if (process.platform === 'linux') {
       throw new DbSlimmingMaintenanceError(
-        'insufficient-space',
-        `backup volume needs ${backupRequired} bytes but only ${backupFree} bytes are free`,
+        volume === 'backup' ? 'backup-failed' : 'cleanup-failed',
+        `could not measure free space on the ${volume} volume`,
       );
     }
+    return;
+  }
+  if (free < required) {
+    throw new DbSlimmingMaintenanceError(
+      'insufficient-space',
+      `${volume} volume needs ${required} bytes but only ${free} bytes are free`,
+    );
   }
 }
 
@@ -511,17 +533,19 @@ async function createAndInstallCustomBackup(
   if (!candidate || !finalPath || !previous) return;
   removeDatabaseFamily(candidate);
   removeDatabaseFamily(previous);
+  removeDatabaseFamily(paths.work);
   try {
-    await source.backup(candidate, {
+    await source.backup(paths.work, {
       progress: (progress) => {
         onProgress?.(backupFraction(progress));
         return 4_096;
       },
     });
-    if (!verifyDatabaseFile(candidate)) {
+    if (!verifyDatabaseFile(paths.work)) {
       throw new Error('backup integrity check failed');
     }
-    restrictDbFilePermissions(candidate);
+    restrictDbFilePermissions(paths.work);
+    await fs.promises.copyFile(paths.work, candidate, fs.constants.COPYFILE_EXCL);
     if (fs.existsSync(finalPath)) renameWithRetry(finalPath, previous);
     try {
       renameWithRetry(candidate, finalPath);
@@ -823,12 +847,14 @@ export function discardCancelledDbSlimmingMaintenance(
   dbFilePath: string,
   request: DbSlimmingRequestRecord,
 ): void {
-  const paths = maintenancePaths(dbFilePath, request);
-  recoverInterruptedCustomBackupInstall(paths);
-  if (!cleanupUncommittedArtifacts(paths)) {
-    throw new Error('cancelled database slimming artifacts could not be removed');
-  }
-  clearDbSlimmingRequestOrThrow(userDataDir);
+  const { paths, pinned } = resolveBackupPaths(dbFilePath, request);
+  try {
+    recoverInterruptedCustomBackupInstall(paths);
+    if (!cleanupUncommittedArtifacts(paths)) {
+      throw new Error('cancelled database slimming artifacts could not be removed');
+    }
+    clearDbSlimmingRequestOrThrow(userDataDir);
+  } finally { pinned?.close(); }
 }
 
 function reportProgress(
@@ -933,7 +959,7 @@ function completedResult(
     backupCreated: request.backupEnabled,
     ...(paths.backupLocation ? { backupLocation: paths.backupLocation } : {}),
     ...(request.backupEnabled && paths.backupFinal
-      ? { backupPath: paths.backupFinal }
+      ? { backupPath: request.backupDirectory ? path.join(request.backupDirectory, path.basename(paths.backupFinal)) : paths.backupFinal }
       : {}),
   };
 }
@@ -952,7 +978,7 @@ function registerInstalledBackup(
     );
   }
   try {
-    adoptDbSlimmingBackup(options.userDataDir, request.ownerId, paths.backupFinal);
+    adoptDbSlimmingBackup(options.userDataDir, request.ownerId, request.backupDirectory ? path.join(request.backupDirectory, path.basename(paths.backupFinal)) : paths.backupFinal);
   } catch (error) {
     throw new DbSlimmingMaintenanceError(
       'backup-failed',
@@ -1118,16 +1144,6 @@ function renameWithRetry(from: string, to: string): void {
         20 * (attempt + 1),
       );
     }
-  }
-}
-
-function directoryFreeBytes(directory: string): number | null {
-  try {
-    if (typeof fs.statfsSync !== 'function') return null;
-    const stat = fs.statfsSync(directory);
-    return stat.bsize * stat.bavail;
-  } catch {
-    return null;
   }
 }
 

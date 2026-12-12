@@ -1,7 +1,10 @@
 import {
+  findBaseModel,
+  resolveBaseModelReferencePrice,
   resolveModelReferencePrice,
   type AgentKind,
   type CatalogModel,
+  type ModelReferencePrice,
   type ModelRegistry,
 } from '@cindy/model-providers';
 
@@ -10,6 +13,7 @@ import {
   type ModelPriceQuote,
   type ModelPricingCatalog,
   type MoneyCurrency,
+  type RegionalMoney,
 } from './regionalMoney.js';
 import {
   CHATGPT_MODEL_PREFIX,
@@ -486,6 +490,65 @@ export function gatewayLedgerCurrency(
 ): MoneyCurrency | null {
   const currencies = new Set(Object.values(pricing?.xd ?? {}).map((quote) => quote.currency));
   return currencies.size === 1 ? (currencies.values().next().value ?? null) : null;
+}
+
+function normalizeCatalogReferenceModelId(modelId: string): string {
+  return modelId.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
+}
+
+export function catalogReferenceModelKey(modelId: string, registry: ModelRegistry | null | undefined): string {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  return findBaseModel(registry ?? undefined, normalized)?.id ?? normalized;
+}
+
+export function resolveCatalogModelReferencePrice(
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: { at: Date; aggregateInputTokens: number },
+): ModelReferencePrice | undefined {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  if (!normalized || normalized === 'unknown') return undefined;
+  const { at, aggregateInputTokens } = options;
+  if (!Number.isFinite(at.getTime())) return undefined;
+  const price = (
+    resolveBaseModelReferencePrice(registry, normalized, { at, priceGroup: 'global' }) ??
+    resolveBaseModelReferencePrice(registry, normalized, { at, currency: 'USD' }) ??
+    resolveBaseModelReferencePrice(registry, normalized, { at })
+  )?.price;
+  return price && (price.maxInputTokens === undefined || aggregateInputTokens < price.maxInputTokens)
+    ? price
+    : undefined;
+}
+
+export function computeReferencePriceTokensMoney(
+  raw: unknown,
+  tokens: readonly [number, number, number, number],
+): RegionalMoney | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const price = raw as Record<string, unknown>;
+  if (price.currency !== 'USD' && price.currency !== 'CNY') return undefined;
+  const rates = [
+    price.inputPerMtok,
+    price.outputPerMtok,
+    price.cacheReadPerMtok,
+    price.cacheWritePerMtok,
+  ];
+  let amount = 0;
+  for (const [index, count] of tokens.entries()) {
+    if (!isNonNegativeFinite(count)) return undefined;
+    if (count === 0) continue;
+    const rate = rates[index];
+    if (!isNonNegativeFinite(rate)) return undefined;
+    amount += (count / 1_000_000) * rate;
+  }
+  if (!Number.isFinite(amount)) return undefined;
+  return {
+    amount,
+    currency: price.currency,
+    approximate: true,
+    kind: 'value-estimate',
+    estimateReasons: ['reference-price'],
+  };
 }
 
 export function subscriptionDirectPriceQuote(

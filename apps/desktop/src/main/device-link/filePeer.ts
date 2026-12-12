@@ -1,3 +1,4 @@
+import { parsePeerInvoke, consumePeerBlock, settlePeerReply, writePeerBlock } from './filePeerIngressCore.js';
 import { app, ipcMain } from 'electron';
 import { randomUUID, createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
@@ -7,7 +8,6 @@ import {
   createFileReadQueue,
   createPeerTransferCooldown,
   canUsePeerInvoke,
-  canServePeerInvoke,
   type InvokeResultPayload,
   uploadPeerAttachment,
   FILE_PEER_CHUNK_BYTES,
@@ -154,6 +154,7 @@ const replies = new Map<
     reject(error: Error): void;
     timer: ReturnType<typeof setTimeout>;
     probe?: boolean;
+    current(): boolean;
   }
 >();
 let finishDataTraffic: ReturnType<typeof registerRtcTraffic> | undefined;
@@ -174,7 +175,9 @@ function probeStats(connection: string, budgetMs = 5_000): Promise<string | null
       resolve(null);
     }, budgetMs);
     timer.unref();
+    const original = connections.get(connection);
     replies.set(id, {
+      current: () => !!original && connections.get(connection) === original && isDataOwnerBroadcastScopeCurrent(original.owner),
       connection,
       resolve: (value) => resolve(value ?? null),
       reject: () => resolve(null),
@@ -479,7 +482,10 @@ function sendCommand(c: FilePeerCommand): Promise<string | undefined> {
           : FILE_PEER_COMMAND_TIMEOUT_MS,
     );
     timer.unref();
-    replies.set(id, { connection: c.connection, resolve, reject, timer });
+    const original = connections.get(c.connection);
+    replies.set(id, { connection: c.connection, resolve, reject, timer,
+      current: () => !!original && connections.get(c.connection) === original && isDataOwnerBroadcastScopeCurrent(original.owner),
+    });
     try {
       contents.send(FILE_PEER_LOCAL.COMMAND, id, c);
     } catch {
@@ -728,50 +734,26 @@ async function handleFilePeerRequest(
   }
 }
 
-async function serveRpc(id: unknown, text: unknown, body: unknown): Promise<string> {
-  if (
-    typeof id !== 'string' ||
-    typeof text !== 'string' ||
-    text.length > 4 * 1024 * 1024 ||
-    (body !== undefined &&
-      (!(body instanceof Uint8Array) || !body.length || body.length > RPC_BODY_MAX_BYTES))
-  )
-    throw new Error('FILE_PEER_DENIED');
+async function serveRpc(id: unknown, text: unknown, body: unknown, check?: () => void): Promise<string> {
+  if (typeof id !== 'string') throw new Error('FILE_PEER_DENIED');
   const c = touch(id);
-  const payload = JSON.parse(text);
-  if (
-    !c.incoming ||
-    !c.invoke ||
-    typeof payload.channel !== 'string' ||
-    !Array.isArray(payload.args) ||
-    !canServePeerInvoke(payload.channel, payload.args)
-  )
-    throw new Error('FILE_PEER_DENIED');
-  if (body !== undefined) {
-    const request = (payload.args[0] as { action?: unknown; request?: unknown }).request as
-      Record<string, unknown> | undefined;
-    if (
-      payload.channel !== FILE_PEER_CHANNEL ||
-      !request ||
-      typeof request !== 'object' ||
-      request.op !== 'write' ||
-      request.data !== undefined
-    )
-      throw new Error('FILE_PEER_DENIED');
-    request.data = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-  }
+  if (!c.incoming || !c.invoke) throw new Error('FILE_PEER_DENIED');
+  const payload = parsePeerInvoke(text, body);
   const stopKeepAlive = keepAlive(id);
   let result: unknown;
   try {
+    check?.();
     result = await c.invoke(payload.channel, payload.args);
   } finally {
     stopKeepAlive();
   }
+  check?.();
+  if (connections.get(id) !== c) throw new Error('FILE_PEER_CLOSED');
   touch(id);
   return JSON.stringify(result);
 }
 
-async function readSource(connection: unknown, ticket: unknown, offset: unknown, requestedBytes: unknown = FILE_PEER_CHUNK_BYTES): Promise<string> {
+async function readSource(connection: unknown, ticket: unknown, offset: unknown, requestedBytes: unknown = FILE_PEER_CHUNK_BYTES, check?: () => void): Promise<string> {
   if (
     typeof connection !== 'string' ||
     typeof ticket !== 'string' ||
@@ -782,53 +764,35 @@ async function readSource(connection: unknown, ticket: unknown, offset: unknown,
   const s = sources.get(ticket);
   if (!s || s.connection !== connection || s.busy || offset !== s.offset)
     throw new Error('FILE_PEER_BLOCK');
-  touch(connection);
-  s.busy = true;
-  try {
-    const bytes = Buffer.alloc(Math.min(requestedBytes as number, s.size - s.offset));
-    if (s.previewBytes) {
-      if (bytes.length) {
-        s.previewBytes.copy(bytes, 0, s.offset, s.offset + bytes.length);
-      }
-    } else {
-      const file = s.file;
-      if (!file) throw new Error('FILE_PEER_CLOSED');
-      const stat = await file.stat();
-      if (stat.size !== s.fileSize) throw new Error('FILE_PEER_CHANGED');
-      const current = await readFileVersion(file, s.absPath, stat, s.sourceVersion);
-      if (current.version !== s.version) throw new Error('FILE_PEER_CHANGED');
-      if (bytes.length) {
-        if (current.bytes) {
-          current.bytes.copy(bytes, 0, s.start + s.offset, s.start + s.offset + bytes.length);
-        } else {
-          const read = await file.read(bytes, 0, bytes.length, s.start + s.offset);
-          if (read.bytesRead !== bytes.length) throw new Error('FILE_PEER_CHANGED');
-        }
-      }
-    }
+  const original = touch(connection);
+  const assertCurrent = () => {
+    check?.();
+    if (sources.get(ticket) !== s || connections.get(connection) !== original)
+      throw new Error('FILE_PEER_CLOSED');
     touch(connection);
-    if (sources.get(ticket) !== s) throw new Error('FILE_PEER_CLOSED');
-    s.offset += bytes.length;
-    for (const pending of replies.values())
-      if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
-    if (!bytes.length) {
-      sources.delete(ticket);
-      s.previewBytes = undefined;
-      touch(connection);
-      if (s.file) await s.file.close();
-      log.debug(
-        `send done conn=${short(connection)} size=${s.size} ms=${Date.now() - s.openedAt}`,
-      );
-    }
-    return bytes.toString('base64');
+  };
+  try {
+    return await consumePeerBlock(s, offset, requestedBytes as number, assertCurrent, async eof => {
+      for (const pending of replies.values())
+        if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
+      if (eof) {
+        sources.delete(ticket);
+        s.previewBytes = undefined;
+        touch(connection);
+        if (s.file) await s.file.close();
+        log.debug(`send done conn=${short(connection)} size=${s.size} ms=${Date.now() - s.openedAt}`);
+      }
+    }, () => {
+      check?.();
+      if (connections.get(connection) !== original || !isDataOwnerBroadcastScopeCurrent(original.owner))
+        throw new Error('FILE_PEER_CLOSED');
+    });
   } catch (error) {
     log.warn(
       `send failed conn=${short(connection)} sent=${s.offset}/${s.size}B error=${errorText(error)}`,
     );
-    stopConnection(connection, 'read-failed');
+    if (connections.get(connection) === original) stopConnection(connection, 'read-failed');
     throw error;
-  } finally {
-    s.busy = false;
   }
 }
 
@@ -840,75 +804,53 @@ function readStreamBlock(connection: string, ticket: string, offset: number, max
   return block;
 }
 
-async function writeSink(id: unknown, offset: unknown, base64: unknown): Promise<void> {
-  if (typeof id !== 'string' || typeof base64 !== 'string' || base64.length > Math.ceil(FILE_PEER_WRITE_BATCH_BYTES / 3) * 4)
-    throw new Error('FILE_PEER_BLOCK');
-  const s = sinks.get(id),
-    bytes = Buffer.from(base64, 'base64');
-  if (
-    !s ||
-    s.busy ||
-    offset !== s.offset ||
-    bytes.length > FILE_PEER_WRITE_BATCH_BYTES ||
-    s.offset + bytes.length > s.size ||
-    bytes.toString('base64') !== base64
-  )
-    throw new Error('FILE_PEER_BLOCK');
-  touch(s.connection);
-  s.busy = true;
-  try {
-    const written = await s.file.write(bytes, 0, bytes.length, s.offset);
+async function writeSink(id: unknown, offset: unknown, base64: unknown, check?: () => void): Promise<void> {
+  if (typeof id !== 'string') throw new Error('FILE_PEER_BLOCK');
+  const s = sinks.get(id);
+  if (!s) throw new Error('FILE_PEER_BLOCK');
+  const original = connections.get(s.connection);
+  const assertCurrent = () => {
+    check?.();
+    if (sinks.get(id) !== s || original !== connections.get(s.connection)) throw new Error('FILE_PEER_CLOSED');
     touch(s.connection);
-    if (written.bytesWritten !== bytes.length || sinks.get(id) !== s)
-      throw new Error('FILE_PEER_CLOSED');
-    s.offset += bytes.length;
-    s.reportProgress();
-    for (const pending of replies.values())
-      if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
-  } finally {
-    s.busy = false;
-  }
+  };
+  await writePeerBlock(s, offset, base64, assertCurrent);
+  assertCurrent();
+  s.reportProgress();
+  for (const pending of replies.values())
+    if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
 }
 
 export function registerFilePeerIpc() {
   ipcMain.handle(FILE_PEER_LOCAL.INVOKE, async (e, id: unknown, text: unknown, body: unknown) => {
     host.assertSender(e);
-    return serveRpc(id, text, body);
+    return serveRpc(id, text, body, () => host.assertSender(e));
   });
   finishDataTraffic = registerRtcTraffic(host, FILE_PEER_LOCAL);
   ipcMain.handle(FILE_PEER_LOCAL.CLOSED, (e, id: unknown, reason: unknown) => {
+    if (host.retiringSender(e)) return;
     host.assertSender(e);
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('FILE_PEER_CLOSED');
     stopConnection(id, reason === 'failed' || reason === 'closed' || reason === 'disconnect-timeout'
       ? `transport-${reason}` : 'transport-closed');
   });
   ipcMain.handle(FILE_PEER_LOCAL.REPLY, (e, id: unknown, ok: unknown, value: unknown) => {
+    if (host.retiringSender(e)) return;
     host.assertSender(e);
-    if (
-      typeof id !== 'string' ||
-      typeof ok !== 'boolean' ||
-      (value !== undefined && (typeof value !== 'string' || value.length > 4 * 1024 * 1024))
-    )
-      throw new Error('FILE_PEER_REPLY');
-    const pending = replies.get(id);
-    if (!pending) return;
-    replies.delete(id);
-    clearTimeout(pending.timer);
-    if (ok) pending.resolve(value as string | undefined);
-    else pending.reject(new Error('FILE_PEER_UNAVAILABLE'));
+    settlePeerReply(replies, id, ok, value);
   });
   ipcMain.handle(
     FILE_PEER_LOCAL.READ,
     async (e, connection: unknown, ticket: unknown, offset: unknown, requestedBytes: unknown = FILE_PEER_CHUNK_BYTES) => {
       host.assertSender(e);
-      return readSource(connection, ticket, offset, requestedBytes);
+      return readSource(connection, ticket, offset, requestedBytes, () => host.assertSender(e));
     },
   );
   ipcMain.handle(
     FILE_PEER_LOCAL.WRITE,
     async (e, id: unknown, offset: unknown, base64: unknown) => {
       host.assertSender(e);
-      return writeSink(id, offset, base64);
+      return writeSink(id, offset, base64, () => host.assertSender(e));
     },
   );
   app.on('before-quit', () => stopFilePeers());

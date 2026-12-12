@@ -5,9 +5,13 @@ import {
   type GitSnapshotCoordinatorHostDeps,
 } from '../../../desktop/src/main/maker-host/gitSnapshotHostCore.js';
 
-export function createHostGitSnapshot(maker: Pick<Maker, 'getSessionMeta'>, deps: GitSnapshotCoordinatorHostDeps = {}) {
+export function createHostGitSnapshot(
+  maker: Pick<Maker, 'getSessionMeta'> & Partial<Pick<Maker, 'getSession'>>,
+  deps: GitSnapshotCoordinatorHostDeps = {},
+) {
   return createGitSnapshotCoordinator({
     getSessionMeta: id => maker.getSessionMeta(id),
+    ...(typeof maker.getSession === 'function' ? { getSession: id => maker.getSession!(id) } : {}),
   }, deps);
 }
 

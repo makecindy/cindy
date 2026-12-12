@@ -46,7 +46,7 @@ import {
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
 import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { LinkedMobileDeviceIcon } from "@/device-link/MobileDeviceIcon";
 import {
   getMobileAuthOwner,
@@ -136,7 +136,7 @@ export function ProjectSettingsSheet({
       );
     }
   };
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const projectArchive = useProjectArchiveAction();
   const [removingRecent, setRemovingRecent] = useState(false);
   const [recentRemoved, setRecentRemoved] = useState(false);

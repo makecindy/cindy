@@ -70,11 +70,11 @@ function sharedJournalLocationsRoot(): string {
   return path.join(getAppDataDir(), 'Cindy', 'shared-worktree-recycle-journals');
 }
 
-async function publishJournalLocation(root: string): Promise<void> {
+async function publishJournalLocation(root: string, assertCurrent?: () => void): Promise<void> {
   const directory = sharedJournalLocationsRoot();
   const id = createHash('sha256').update(root).digest('hex');
   await fs.mkdir(directory, { recursive: true });
-  await writeRecordFile(path.join(directory, `${id}.json`), { version: 1, root });
+  await writeRecordFile(path.join(directory, `${id}.json`), { version: 1, root }, assertCurrent);
 }
 
 function isGitObjectId(value: unknown): value is string {
@@ -199,19 +199,19 @@ export async function readRecycleRecordFrom(
   }
 }
 
-export async function writeRecycleRecord(record: WorktreeRecycleRecord, root = recycleJournalRoot()): Promise<void> {
+export async function writeRecycleRecord(record: WorktreeRecycleRecord, root = recycleJournalRoot(), assertCurrent?: () => void): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(record.id)) throw new Error('invalid worktree resource id');
   if (!isValidLosslessVerify(record.losslessVerify)) throw new Error('invalid worktree lossless verification manifest');
   await fs.mkdir(root, { recursive: true });
-  await publishJournalLocation(root);
+  await publishJournalLocation(root, assertCurrent);
   const removedSnapshot = record.snapshot ?? record.discardedSnapshot;
   if (removedSnapshot && record.phase === 'removed') {
     const history = path.join(root, 'history');
     await fs.mkdir(history, { recursive: true });
     const key = createHash('sha256').update(`${record.generation}:${record.requestedAt}:${removedSnapshot.commit}`).digest('hex');
-    await writeRecordFile(path.join(history, `${record.id}-${key}.json`), record);
+    await writeRecordFile(path.join(history, `${record.id}-${key}.json`), record, assertCurrent);
   }
-  await writeRecordFile(path.join(root, `${record.id}.json`), record);
+  await writeRecordFile(path.join(root, `${record.id}.json`), record, assertCurrent);
   notifyWorktreeRecycleRecordChanged(record.id);
 }
 
@@ -242,7 +242,7 @@ export async function watchRecycleJournal(onChange: () => void, onError: (error:
   return () => watcher.close();
 }
 
-async function writeRecordFile(target: string, record: WorktreeRecycleRecord | { version: 1; root: string }): Promise<void> {
+async function writeRecordFile(target: string, record: WorktreeRecycleRecord | { version: 1; root: string }, assertCurrent?: () => void): Promise<void> {
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
     const handle = await fs.open(temp, 'wx', 0o600);
@@ -252,6 +252,7 @@ async function writeRecordFile(target: string, record: WorktreeRecycleRecord | {
     } finally {
       await handle.close();
     }
+    assertCurrent?.();
     await fs.rename(temp, target);
   } finally {
     await fs.rm(temp, { force: true });

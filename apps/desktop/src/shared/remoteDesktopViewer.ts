@@ -113,7 +113,7 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   privacyScreen: true,
   hostMute: false,
   clipboardSync: false,
-  lockOnExit: true,
+  lockOnExit: false,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
 };

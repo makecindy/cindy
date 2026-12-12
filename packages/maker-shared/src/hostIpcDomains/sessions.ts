@@ -17,8 +17,10 @@ import { MAKER_TASK_PROJECTIONS_IPC } from '../hostIpcEntries/makerTaskProjectio
 import { MAKER_TITLE_PROMPT_IPC } from '../hostIpcEntries/makerTitlePrompt.js';
 import { MAKER_WORKER_PERMISSION_IPC } from '../hostIpcEntries/makerWorkerPermission.js';
 import { ORCA_MEMBERS_IPC } from '../hostIpcEntries/orcaMembers.js';
+import { ORCA_SAVED_TEAMS_IPC } from '../hostIpcEntries/orcaSavedTeams.js';
 import { ORCA_WORKER_INDEX_IPC } from '../hostIpcEntries/orcaWorkerIndex.js';
 import { SESSION_ACTIONS_IPC } from '../hostIpcEntries/sessionActions.js';
+import { SESSION_MODEL_PREFERENCE_IPC } from '../hostIpcEntries/sessionModelPreference.js';
 import { SESSION_READS_IPC } from '../hostIpcEntries/sessionReads.js';
 import { SESSION_TASK_SUMMARY_IPC } from '../hostIpcEntries/sessionTaskSummary.js';
 
@@ -42,8 +44,10 @@ export const families = {
   'maker-title-prompt': MAKER_TITLE_PROMPT_IPC,
   'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
   'orca-members': ORCA_MEMBERS_IPC,
+  'orca-saved-teams': ORCA_SAVED_TEAMS_IPC,
   'orca-worker-index': ORCA_WORKER_INDEX_IPC,
   'session-actions': SESSION_ACTIONS_IPC,
+  'session-model-preference': SESSION_MODEL_PREFERENCE_IPC,
   'session-reads': SESSION_READS_IPC,
   'session-task-summary': SESSION_TASK_SUMMARY_IPC,
 };

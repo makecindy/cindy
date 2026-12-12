@@ -76,7 +76,7 @@ export function createRemoteWorkingDirGuard(
   probeOptions: RemoteDirectoryProbeOptions = {},
 ): RemoteWorkingDirGuard {
   return async (dir, context) => {
-    if (context?.channel !== 'maker:create-session') return checkRemoteWorkingDir(dir, probeOptions);
+    if (context?.channel !== 'maker:create-session' && context?.channel !== 'maker:session:create-and-enqueue') return checkRemoteWorkingDir(dir, probeOptions);
     const normalized = normalizeWorkingDirForStorage(dir);
     if (!normalized) return { allowed: false, reason: 'invalid' };
     const explicitHost = context.remoteHostId;

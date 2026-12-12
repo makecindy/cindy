@@ -492,7 +492,7 @@ function enqueueEndedWrite(
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        if (update.run().changes !== 1) throw new Error('Turn marker is missing');
+        if ((await update.run()).changes !== 1) throw new Error('Turn marker is missing');
       } else {
         await update;
       }

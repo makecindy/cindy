@@ -62,6 +62,8 @@ export interface CodexThreadStateDump {
 }
 
 export interface ImportSharedCodexThreadParams {
+  pathFor?(logical: string): string;
+  assertCurrent?(): void;
   migration?: boolean;
   threadId: string;
   stateRows: {
@@ -2051,7 +2053,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   async function importSharedCodexThread(
     params: ImportSharedCodexThreadParams,
   ): Promise<ImportSharedCodexThreadResult> {
+    params.assertCurrent?.();
     const home = getDesktopCodexHome();
+    const bind = params.pathFor ?? ((file: string) => file);
     let rolloutPath: string | null = null;
     let rolloutWritten = false;
     if (params.rolloutBuffer || params.writeRollout) {
@@ -2060,9 +2064,10 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         : `rollout-imported-${params.threadId}.jsonl`;
       if (/^[\w.-]+\.jsonl$/.test(candidate) && !candidate.includes('..')) {
         rolloutPath = path.join(home, 'sessions', candidate);
-        await fsp.mkdir(path.dirname(rolloutPath), { recursive: true });
+        await fsp.mkdir(bind(path.dirname(rolloutPath)), { recursive: true });
         try {
-          if (params.writeRollout) await params.writeRollout(rolloutPath);
+          params.assertCurrent?.();
+          if (params.writeRollout) await params.writeRollout(bind(rolloutPath));
           else if (params.migration) atomicWriteFileSync(rolloutPath, params.rolloutBuffer!.toString('utf8'));
           else await fsp.writeFile(rolloutPath, params.rolloutBuffer!, { flag: 'wx' });
           rolloutWritten = true;
@@ -2080,9 +2085,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
     }
 
+    params.assertCurrent?.();
     let stateWritten = false;
     let previousState: ImportSharedCodexThreadResult['previousState'] = null;
-    const dbPath = findLatestStateDb(home);
+    const foundDb = findLatestStateDb(home);
+    const dbPath = foundDb && bind(foundDb);
     if (dbPath && params.stateRows.threads.length > 0) {
       const preExisting = readRawThreadRow(dbPath, params.threadId) !== null;
       let db: Database.Database | null = null;
@@ -2157,11 +2164,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
     }
 
+    params.assertCurrent?.();
     await appendSessionIndexEntry(home, {
       threadId: params.threadId,
       title: params.title,
       updatedAt: params.updatedAt,
-    } as CodexThreadSummary);
+    } as CodexThreadSummary, params.assertCurrent, bind);
 
     const statePresent = dbPath ? readRawThreadRow(dbPath, params.threadId) !== null : false;
     return { rolloutPath, rolloutWritten, stateWritten, previousState, statePresent };
@@ -3918,10 +3926,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
   }
 
-  async function appendSessionIndexEntry(home: string, thread: CodexThreadSummary): Promise<void> {
-    const indexPath = path.join(home, 'session_index.jsonl');
+  async function appendSessionIndexEntry(home: string, thread: CodexThreadSummary, assertCurrent?: () => void, bind = (file: string) => file): Promise<void> {
+    const indexPath = bind(path.join(home, 'session_index.jsonl'));
     try {
       await fsp.mkdir(path.dirname(indexPath), { recursive: true });
+      assertCurrent?.();
       await fsp.appendFile(
         indexPath,
         `${JSON.stringify({
@@ -3932,6 +3941,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         'utf-8',
       );
     } catch (err) {
+      assertCurrent?.();
       log.debug('failed to append Codex session_index.jsonl', {
         home,
         threadId: thread.threadId,

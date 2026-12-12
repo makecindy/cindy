@@ -296,13 +296,13 @@ import {
 } from '@/session/messagePaging';
 import type { InputProjection, PendingInteraction, RemoteMessage } from '@/session/types';
 import { NO_DEVICE_CONNECTIONS, readDeviceConnections, type ReadDeviceConnections } from './deviceManagementConnection';
-import { prepareVisualMockDeviceLinkContext } from '@/debug/visualMock';
 import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLinkTraffic';
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
+import { ensureOnlineForRequest } from '@/device-link/connectReady';
 
 const UNKNOWN_IP_CHECK_MIN_INTERVAL_MS = 1_000;
 
@@ -2190,6 +2190,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       };
     };
     const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
+      connectionEpochFor,
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
         forgetMobilePrReadSupportForDevice(deviceId);
@@ -2912,7 +2913,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
   }, [connectionEpochFor, getDevicePresenceEpoch]);
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
-    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]), openLink);
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
@@ -3037,9 +3038,11 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
   const [value, setValue] = useState<DeviceLinkContextValue | null>(null);
   useEffect(() => {
     let mounted = true;
-    void prepareVisualMockDeviceLinkContext().then((context) => {
-      if (mounted) setValue(context);
-    });
+    void import('@/debug/visualMock')
+      .then(({ prepareVisualMockDeviceLinkContext }) => prepareVisualMockDeviceLinkContext())
+      .then((context) => {
+        if (mounted) setValue(context);
+      });
     return () => { mounted = false; };
   }, []);
   if (!value) return null;
@@ -3049,6 +3052,7 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
 }
 
 type RouteFrameHandlers = {
+  connectionEpochFor?: (deviceId: string) => number;
   currentDataOwnerId?: string | null;
   onAccessRevoked?: (deviceId: string) => void;
   onLinkClosed?: (deviceId: string, reason?: string) => void;
@@ -3223,7 +3227,8 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     historyView?.applyWorkPatch(push.payload as HistoryWorkPatch);
     return;
   }
-  remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload);
+  remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload,
+    push.channel === 'maker:input:projection' ? handlers.connectionEpochFor?.(env.src) : undefined);
   const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown } } | null)?.patch;
   if (historyView && push.channel === 'local-db:sessions:patched'
     && (patch?.status === 'deleted' || patch?.status === 'archived')) {
@@ -3305,7 +3310,7 @@ async function rebuildSessionSnapshot(
       return remoteSessionStore.setInputProjectionIfCurrent(
         sessionId,
         value,
-        projectionEpochAtRequestStart,
+        projectionEpochAtRequestStart, { source: { deviceId, connectionEpoch } },
       );
     }
     return false;
@@ -3414,17 +3419,9 @@ async function rebuildSessionSnapshot(
   if (batchFailure.kind === 'reject') throw batchFailure.error;
 }
 
-const CONNECT_READY_TIMEOUT_MS = 1_500;
-
 function canUsePeerData(client: PeerLinks, deviceId: string): boolean {
   const connection = client.connectionFor(deviceId);
   return connection.getStatus() === 'online' || connection.hasOfflineDirectPath(deviceId);
-}
-
-function ensureOnlineForRequest(client: PeerLinks, deviceId?: string): Promise<void> {
-  const connection = deviceId ? client.connectionFor(deviceId) : client;
-  if (connection.getStatus() === 'online' || (deviceId && connection.hasOfflineDirectPath(deviceId))) return Promise.resolve();
-  return connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
 }
 
 function sendOpenLinkWithAccessHandling(
@@ -3508,8 +3505,12 @@ async function sendInvoke<T>(
   const slot = acquireDeviceSendSlot(deviceId, opts?.responsivenessCohort, {
     allowProbe: opts?.allowProbe,
   });
+  const requestTimeoutMs = opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args);
   try {
-    await ensureOnlineForRequest(client, deviceId);
+    await ensureOnlineForRequest(client, deviceId, {
+      cancelBeforeWrite: opts?.cancelBeforeWrite,
+      requestTimeoutMs,
+    });
     opts?.preSend?.();
   } catch (err) {
     settleDeviceSend(deviceId, slot, 'inconclusive');
@@ -3521,7 +3522,7 @@ async function sendInvoke<T>(
     const handOff = () => client.invoke(
       deviceId,
       { channel, args },
-      opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args),
+      requestTimeoutMs,
       { cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
         try {
           opts?.preSend?.();

@@ -12,7 +12,10 @@ vi.mock('../../hooks/useConfirmTaskArchive', () => ({ useConfirmTaskArchive: () 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({ loadActiveBoundSchedules: async () => new Map() }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({ useSessionRunningStatus: () => ({ runningSessionIds: new Set() }) }));
 vi.mock('@/lib/toast', () => ({ toast: { warning } }));
-vi.mock('@/lib/worktreeRemovalWarning', () => ({ resolveWorktreeRemovalPreflight: preflight }));
+vi.mock('@/lib/worktreeRemovalWarning', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/worktreeRemovalWarning')>(),
+  resolveWorktreeRemovalPreflight: preflight,
+}));
 vi.mock('@/lib/sessionService', () => ({}));
 vi.mock('../../hooks/useSessionLifecycleActions', () => ({
   useSessionLifecycleActions: () => ({

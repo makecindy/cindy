@@ -101,7 +101,7 @@ import type {
   ChatMessage,
   ContinuationInFlightProjectionCapability,
 } from '@/hooks/useCCAgentChat';
-import { findLastUserInputClientId, isAutoResumeRowInFlight } from '@/lib/autoResumePresentation';
+import { findLastUserInputClientId, foldAutoResumedErrors, isAutoResumeRowInFlight } from '@/lib/autoResumePresentation';
 import { InputHandoffRecordRow, readInputHandoffRecordData } from '@/features/input-handoff/InputHandoffRecordRow';
 export { findLastUserInputClientId, isAutoResumeRowInFlight } from '@/lib/autoResumePresentation';
 import { Spinner } from '@/components/ui/spinner';
@@ -1435,6 +1435,7 @@ export function buildRenderItems(
       !(opts?.cindyMakeCompletionInComposer && isCindyMakeCompletionMessage(message)) &&
       !isCindyMakePreparationMessage(message, opts?.cindyMakeSessionId),
   );
+  allMessages = foldAutoResumedErrors(allMessages);
   if (opts?.botSessionId) {
     allMessages = placeBotTaskCardsAfterIntroduction(allMessages, (message) => {
       if (message.role === 'user') {
@@ -6719,6 +6720,7 @@ const MessageItem = memo(function MessageItem({
         sessionId={sessionId}
         workingDir={workingDir}
         voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
+        onDiagnoseError={onDiagnoseError}
         autoResumeInFlight={isAutoResumeRowInFlight({
           isContinuationTurnOwner: isContinuationTurnOwner === true,
           sessionRunning: sessionRunning === true,
@@ -6794,6 +6796,7 @@ const MessageItem = memo(function MessageItem({
             sessionId={sessionId}
             workingDir={workingDir}
             voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
+            onDiagnoseError={onDiagnoseError}
           />
         );
         return simplifiedBotConversation && (message.systemCardType === 'bot-session-task'

@@ -1822,6 +1822,7 @@ export const REMOVAL_PREVIEW_BUDGET_MS = 5_000;
 
 export interface RemovalPreviewOptions {
   budgetMs?: number;
+  reuseRunningFsMonitor?: boolean;
 }
 
 function isPreviewTimeoutError(error: unknown): boolean {
@@ -1840,7 +1841,7 @@ export async function getRemovalPreview(
   sessionId: string,
   options?: RemovalPreviewOptions,
 ): Promise<WorktreeRemovalPreview> {
-  return inspectRemovalPreview(store.get(sessionId), options);
+  return inspectRemovalPreview(store.get(sessionId), { reuseRunningFsMonitor: true, ...options });
 }
 
 export async function inspectRemovalPreview(
@@ -1878,7 +1879,11 @@ export async function inspectRemovalPreview(
         }
       }
 
-      const status = await inspectWorktreeStatus(worktreePath, { repairSafeDirectory: false }, options?.exec);
+      const status = await inspectWorktreeStatus(
+        worktreePath,
+        { repairSafeDirectory: false, reuseRunningFsMonitor: options?.reuseRunningFsMonitor === true },
+        options?.exec,
+      );
       if (status.status === 'timed-out') {
         return { hasWorktree: true, dirty: true, state: 'timed-out' };
       }

@@ -1190,4 +1190,33 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     state.child.emit('close', 0, null);
     await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
   });
+
+  it('forces the builtin fsmonitor for reuse so a repo-configured fsmonitor hook never runs', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['status', '--porcelain'], '/repo', { reuseBuiltinFsMonitor: true });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'git',
+      ['-c', 'core.fsmonitor=true', 'status', '--porcelain'],
+      expect.objectContaining({ cwd: '/repo' }),
+    );
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
+  });
+
+  it('lets disableFsMonitor win over reuse so hardened read-only callers stay fsmonitor-free', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['status', '--porcelain'], '/repo', {
+      disableFsMonitor: true,
+      reuseBuiltinFsMonitor: true,
+    });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'git',
+      ['-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false', 'status', '--porcelain'],
+      expect.objectContaining({ cwd: '/repo' }),
+    );
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
+  });
 });

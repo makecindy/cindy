@@ -936,6 +936,46 @@ describe('startGhostOauthFlow', () => {
     expect(result).toMatchObject({ ok: true });
   });
 
+  it('scopeParam "user_scope" + broker bootstrap 无 transactionId(Slack OAuth v2 形态)', async () => {
+    const exchange = vi.fn(async (_slug: string, _req: Record<string, unknown>) => ({
+      ok: true as const,
+      bundle: { accessToken: 'xoxe.xoxp-1', refreshToken: 'xoxe-1', expiresAt: null, grantedScope: 'search:read,users:read' },
+    }));
+    const bootstrap = vi.fn(async () => ({ ok: true as const, clientId: 'slack-client-id' }));
+    const result = await startGhostOauthFlow({
+      config: {
+        authorizeUrl: 'https://slack.com/oauth/v2/authorize',
+        tokenUrl: 'https://slack.com/api/oauth.v2.access',
+        scopes: ['search:read', 'users:read'],
+        scopeDelimiter: ',',
+        scopeParam: 'user_scope',
+        pkce: false,
+        tokenBroker: 'slack',
+        extraAuthorizeParams: { user_scope: 'should-be-ignored' },
+      },
+      broker: {
+        bootstrap,
+        exchange,
+        refresh: vi.fn(),
+      },
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+      openExternal: (url) => {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get('client_id')).toBe('slack-client-id');
+        expect(parsed.searchParams.get('user_scope')).toBe('search:read,users:read');
+        expect(parsed.searchParams.get('scope')).toBeNull();
+        return browserRedirect(url, (au) => ({
+          code: 'slack-code-1',
+          state: au.searchParams.get('state') ?? '',
+        }));
+      },
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(bootstrap).toHaveBeenCalledTimes(1);
+    expect(exchange).toHaveBeenCalledWith('slack', expect.objectContaining({ code: 'slack-code-1' }));
+    expect(exchange.mock.calls[0]?.[1]).not.toHaveProperty('transactionId');
+  });
+
   it('非 https 端点 / 缺 clientId → INVALID_CONFIG', async () => {
     const openExternal = vi.fn();
     await expect(

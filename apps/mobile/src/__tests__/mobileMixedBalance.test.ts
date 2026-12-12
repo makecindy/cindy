@@ -60,7 +60,7 @@ describe('手机上的混合余额', () => {
       ['/'.concat(standalone)]: { accounts: [{ id: 'pro', plan: 'Pro', usage: codexUsage(100) }] },
       '/openai': { accounts: [{ id: 'plus', plan: 'Plus', usage: codexUsage(0) }] },
     });
-    expect(balances.get(mixedBalanceKeyOfSourceRoute('all'))?.left).toBe(9);
+    expect(balances.get(mixedBalanceKeyOfSourceRoute('all'))?.left).toBe(5);
   });
 
   it.each([false, true])('独立的 Spark 桶单独算，同用通用桶的两行只算一次（反序：%s）', (reverse) => {

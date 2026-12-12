@@ -164,8 +164,8 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
       '权限引导窗与 backdrop 视图无常驻装饰动画',
     ],
     [
-      'doc-tools/htmlPdfRenderer.ts',
-      '离屏 PDF 排版窗从不显示、不加载 Cindy Renderer，装饰动画闸门不适用',
+      'doc-tools/offscreenHtmlWindow.ts',
+      '离屏截图和 PDF 窗从不显示、不加载 Cindy Renderer，装饰动画闸门不适用',
     ],
   ]);
 

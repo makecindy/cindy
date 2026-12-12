@@ -359,6 +359,33 @@ describe('git-review pushOps', () => {
     await expect(revParse(remotePath, 'refs/heads/main')).resolves.toBe(localHead);
   });
 
+  it.each(['merge', 'apply'])('restores the branch after a %s rebase fails to sign a commit', async backend => {
+    const { repoPath, remotePath } = await initRepoWithUpstream();
+    const clonePath = await cloneRemote(remotePath);
+    await fs.writeFile(path.join(clonePath, 'remote-only.txt'), 'remote\n');
+    await runGit(['add', 'remote-only.txt'], { cwd: clonePath });
+    await runGit(['commit', '-m', 'remote only file'], { cwd: clonePath });
+    await runGit(['push'], { cwd: clonePath });
+    const remoteBefore = await revParse(clonePath, 'HEAD');
+    const localBefore = await commitFile(repoPath, 'local\n', 'local change');
+    await runGit(['fetch', 'origin'], { cwd: repoPath });
+    await runGit(['config', 'rebase.backend', backend], { cwd: repoPath });
+    await runGit(['config', 'core.logAllRefUpdates', 'true'], { cwd: repoPath });
+    await runGit(['config', 'gpg.format', 'openpgp'], { cwd: repoPath });
+    await runGit(['config', 'gpg.openpgp.program', path.join(repoPath, 'missing-signer')], { cwd: repoPath });
+    await runGit(['config', 'commit.gpgsign', 'true'], { cwd: repoPath });
+
+    const before = await status(repoPath);
+    await expect(pushBranch(before.scope, before, undefined, { syncBeforePush: true })).resolves.toMatchObject({
+      kind: 'needs-force',
+      canSyncCleanly: false,
+    });
+    await expect(runGit(['symbolic-ref', 'HEAD'], { cwd: repoPath })).resolves.toMatchObject({ stdout: 'refs/heads/main\n' });
+    await expect(revParse(repoPath, 'HEAD')).resolves.toBe(localBefore);
+    await expect(revParse(remotePath, 'refs/heads/main')).resolves.toBe(remoteBefore);
+    await expect(status(repoPath)).resolves.toMatchObject({ dirty: false, inProgress: [] });
+  });
+
   it('reports conflicting files on diverged branches and never leaves a rebase in progress', async () => {
     const { repoPath, remotePath } = await initRepoWithUpstream();
     const clonePath = await cloneRemote(remotePath);

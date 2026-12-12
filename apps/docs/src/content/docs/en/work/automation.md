@@ -4,13 +4,15 @@ description: "Set the time, device and instructions, then inspect a run."
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/renderer/components/chat/UnreadFailedScheduleBanner.tsx"
+  - "packages/maker-shared/src/scheduleModel.ts"
   - "apps/desktop/src/renderer/features/scheduler/**"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
-verified: 2026-12-10
-verifiedRevision: 9d94e910d15e91b37977505848397eb94b662ea6
+verified: 2026-12-12
+verifiedRevision: 1251d698c6ab86669e1e4a8364a798a33937d88f
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
@@ -22,6 +24,12 @@ Open Automation on the computer that should do the work, or ask Cindy “Summari
 Keep Cindy running and the computer online. When traveling, check the time zone saved with the automation.
 
 When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Saving an explicit override is rejected. If the companion later switches to ACP, ask Cindy to check its bound automations: `schedule_get` and `schedule_list` return `modelSelectionWarning` for incompatible overrides. To repair one, use `schedule_update` to clear `modelAgentKind`, `model`, `providerId`, `effort` and `modelAgentDeviceId` with `null`, and set `fastMode` to `false`. This restriction applies to companion main conversations; ordinary desktop ACP tasks still support temporary model selection.
+
+## What if a check stops a run before it starts?
+
+Check the automation name and the script that ran. When available, Cindy shows the script filename, error code and number of consecutive failed checks. Normal skips do not count as failures. Records from older computers may only show a short message.
+
+Expand **Error Details** to see the original error. Select **Diagnose** to include the check information in a draft, then review it before sending. The task itself did not run.
 
 ## Check a manual Webhook address
 

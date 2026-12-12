@@ -27,6 +27,7 @@ import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecove
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  openLink: vi.fn(async (_deviceId: string) => undefined),
   playHaptic: vi.fn(),
   online: true,
   presenceEpochs: new Map<string, number>(),
@@ -575,7 +576,7 @@ describe('task list mark-read', () => {
 
     const getReadyGeneration = () => offline ? undefined : 'reconnected';
     function ConnectionOnly({ version }: { version: string }) {
-      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, version);
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, version, mocks.openLink);
       return null;
     }
     act(() => root.render(createElement(ConnectionOnly, { version: 'offline' })));
@@ -668,7 +669,7 @@ describe('task list mark-read', () => {
       throw new Error('Unexpected replay write');
     });
     function ConnectionOnly() {
-      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, () => 'reconnected', 'reconnected');
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, () => 'reconnected', 'reconnected', mocks.openLink);
       return null;
     }
     await act(async () => root.render(createElement(ConnectionOnly)));
@@ -778,6 +779,7 @@ describe('task list mark-read', () => {
         mocks.invoke as RemoteInvoke,
         (deviceId) => (unresponsiveDevicesStore.has(deviceId) ? undefined : 'ready'),
         version,
+        mocks.openLink,
       );
       return null;
     }
@@ -837,7 +839,7 @@ describe('task list mark-read', () => {
       unresponsiveDevicesStore.has(deviceId) ? undefined : 'ready'
     );
     function RecoveryOnly() {
-      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, 'stable');
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, 'stable', mocks.openLink);
       return null;
     }
     try {

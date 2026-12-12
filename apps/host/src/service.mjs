@@ -20,7 +20,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
-    '/api/model-groups/switch-offer', '/api/model-groups/decisions',
+    '/api/model-groups/switch-offer', '/api/model-groups/decisions', '/api/model-groups/settings-read',
   ]),
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
@@ -413,6 +413,16 @@ export function createHostService(deps) {
     if (url.pathname === '/api/model-groups/set') {
         return { status: 200, body: await deps.modelGroups.set(body.config ?? body) };
     }
+    if (url.pathname === '/api/model-groups/settings-read') {
+        return { status: 200, body: await deps.modelGroups.readForSettings() };
+    }
+    if (url.pathname === '/api/model-groups/settings-save') {
+        if (typeof body?.revision !== 'string' || !body.revision) return { status: 400, body: { error: 'invalid_model_groups_revision' } };
+        return { status: 200, body: await deps.modelGroups.saveForSettings(body.update, {
+          expectedRevision: body.revision,
+          assertCurrent: () => {},
+        }) };
+    }
     if (url.pathname === '/api/model-groups/resolve') {
         return { status: 200, body: await deps.modelGroups.resolve(body) };
     }
@@ -436,6 +446,18 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/model-groups/decisions') {
         return { status: 200, body: await deps.modelGroups.decisions() };
+    }
+    if (url.pathname === '/api/model-groups/alignment-plan') {
+        return { status: 200, body: await deps.modelGroups.alignmentPlan(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-apply') {
+        return { status: 200, body: await deps.modelGroups.alignmentApply(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-undo') {
+        return { status: 200, body: await deps.modelGroups.alignmentUndo(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-pending') {
+        return { status: 200, body: await deps.modelGroups.alignmentPending(body) };
     }
     if (url.pathname === '/api/agents') {
         return { status: 200, body: await deps.agents() };

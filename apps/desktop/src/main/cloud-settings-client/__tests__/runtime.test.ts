@@ -176,8 +176,6 @@ it('makes no CIS request from any entry point while signed out', async () => {
     ['instanceList', {}],
     ['instanceCapacity', {}],
     ['instanceClaim', {}],
-    ['instanceInitialize', { deviceId }],
-    ['instanceLoginStart', { deviceId }],
     ['instanceRead', { deviceId }],
     ['instancePower', { deviceId, action: 'wake' }],
     ['instanceUpgrade', { deviceId, requestId: '00000000-0000-4000-8000-000000000000' }],

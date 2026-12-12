@@ -67,6 +67,7 @@ export interface QuotaHoverCardProps {
   hideIdentity?: boolean;
   updatedAtLabel?: string;
   account: UsageCardAccount;
+  detailNote?: string;
   pool?: WeightedQuotaPoolResult | null;
   routingInfo?: QuotaHoverCardRoutingInfo | null;
   switchNotice?: QuotaHoverCardSwitchNotice | null;
@@ -721,6 +722,7 @@ export function QuotaHoverCard({
   hideIdentity = false,
   updatedAtLabel,
   account,
+  detailNote,
   pool = null,
   routingInfo = null,
   switchNotice = null,
@@ -1020,7 +1022,7 @@ export function QuotaHoverCard({
             <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} maxWaves={2} />
           </>
         ) : null}
-        {details.length ? (
+        {details.length || detailNote ? (
           <>
             {!embedded && <CardDivider />}
             <section
@@ -1032,6 +1034,7 @@ export function QuotaHoverCard({
               {details.map((detail, index) => (
                 <div key={index}>{detail}</div>
               ))}
+              {detailNote && <p className="basis-full whitespace-normal">{detailNote}</p>}
             </section>
           </>
         ) : null}

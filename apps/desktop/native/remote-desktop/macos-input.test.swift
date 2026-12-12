@@ -219,4 +219,30 @@ do {
   moveGate.phase = 2
   precondition(moveGate.consume(physical: true, press: nil, down: false, trigger: false, swallowPassive: true) == (false, false))
 }
+do {
+  precondition(ExternalRemoteDesktopMatcher.matches(
+    path: "/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent",
+    bundleId: nil
+  ))
+  precondition(ExternalRemoteDesktopMatcher.matches(
+    path: "/System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/MacOS/AppleVNCServer",
+    bundleId: nil
+  ))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.apple.ScreensharingAgent"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: "/Applications/RustDesk.app/Contents/MacOS/rustdesk", bundleId: nil))
+  precondition(!ExternalRemoteDesktopMatcher.matches(
+    path: "/Applications/Cindy.app/Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input",
+    bundleId: "app.cindy.desktop"
+  ))
+  precondition(!ExternalRemoteDesktopMatcher.matches(path: "/usr/bin/osascript", bundleId: nil))
+  var matcher = ExternalRemoteDesktopMatcher()
+  var calls = 0
+  precondition(!matcher.isMatch(pid: 0, now: 1) { _ in calls += 1; return (nil, "com.apple.ScreensharingAgent") })
+  precondition(calls == 0)
+  precondition(matcher.isMatch(pid: 42, now: 1) { _ in calls += 1; return ("/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd", nil) })
+  precondition(matcher.isMatch(pid: 42, now: 3) { _ in calls += 1; return (nil, nil) })
+  precondition(calls == 1)
+  precondition(!matcher.isMatch(pid: 42, now: 7) { _ in calls += 1; return ("/usr/bin/osascript", nil) })
+  precondition(calls == 2)
+}
 print("native privacy gesture guard passed")

@@ -47,7 +47,9 @@ import {
 import {
   buildHookSessionTitle,
   createHookDispatcher,
+  MAX_SESSION_BUSY_DEFERRALS,
   normalizeTaskSource,
+  sessionBusyBeforeDispatchOutcome,
   type HookContinuationWatchRequest,
   type HookDispatcherDeps,
   type HookRunOutcome,
@@ -6989,4 +6991,197 @@ describe('official X companion assignment', () => {
       dispatcher.dispose();
     },
   );
+});
+
+describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
+  const LIVE = 'sess-live';
+  const KEY = 'team-slack:C1:1.1';
+
+  function liveSessionDispatcher(abortSession = vi.fn(async () => undefined)) {
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    const fr = fakeRunner({ sessions: { [LIVE]: { workingDir: WS_DIR, usable: true } } });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, abortSession });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    return { d, fr, c, abortSession };
+  }
+
+  it.each(['outcome', 'throw'] as const)(
+    '发送前撞上 SESSION_RUNNING (%s) 不发 error turn.end，会话空闲后同一请求重跑一次',
+    async (via) => {
+      vi.useFakeTimers();
+      const bindings = memoryBindings();
+      bindings.set('conn-1', KEY, LIVE);
+      const calls: HookRunRequest[] = [];
+      let attempts = 0;
+      const busy = new Set<string>();
+      const runner: HookSessionRunner = {
+        isBusy: (id) => busy.has(id),
+        inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+        run: async (req) => {
+          calls.push(req);
+          attempts += 1;
+          if (attempts === 1) {
+            busy.add(LIVE);
+            if (via === 'throw') {
+              throw Object.assign(new Error(`SESSION_RUNNING: Session ${LIVE} is already running a turn`), {
+                code: 'SESSION_RUNNING',
+              });
+            }
+            return sessionBusyBeforeDispatchOutcome(0);
+          }
+          return { status: 'ok', finalText: '接上了', errorMessage: null, durationMs: 1 };
+        },
+      };
+      const { d } = makeDispatcher({ runner, bindings });
+      const c = collector();
+      try {
+        d.onConnected('conn-1', c.send);
+        d.handleDispatch('conn-1', dispatch(), c.send);
+        await tick(30);
+        expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted', sessionId: LIVE });
+        expect(calls).toHaveLength(1);
+        expect(c.ofType('turn.end')).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(calls).toHaveLength(1);
+        expect(c.ofType('turn.end')).toHaveLength(0);
+
+        busy.delete(LIVE);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await tick(30);
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toMatchObject({ sessionId: LIVE, isNew: false, prompt: calls[0].prompt });
+        const ends = c.ofType('turn.end').map((m) => m.payload);
+        expect(ends).toHaveLength(1);
+        expect(ends[0]).toMatchObject({ requestId: 'req-1', status: 'ok', finalText: '接上了', errorMessage: null });
+      } finally {
+        d.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('上一条收口时会话已被别处占用，排队的下一条等空闲再开跑', async () => {
+    vi.useFakeTimers();
+    const { d, fr, c } = liveSessionDispatcher();
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'a' }), c.send);
+      await tick(30);
+      d.handleDispatch('conn-1', dispatch({ requestId: 'b' }), c.send);
+      await tick(30);
+      expect(c.ofType('task.ack').map((m) => m.payload.result)).toEqual(['accepted', 'queued']);
+
+      fr.busy.add(LIVE);
+      fr.finish({ finalText: 'A' });
+      await tick(30);
+      expect(fr.calls).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(fr.calls).toHaveLength(1);
+
+      fr.busy.delete(LIVE);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await tick(30);
+      expect(fr.calls).toHaveLength(2);
+      fr.finish({ finalText: 'B' });
+      await tick(30);
+      expect(c.ofType('turn.end').map((m) => [m.payload.requestId, m.payload.status])).toEqual([
+        ['a', 'ok'],
+        ['b', 'ok'],
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('等待期间取消只撤掉本条，不去停正在占用会话的那一轮', async () => {
+    vi.useFakeTimers();
+    const { d, fr, c, abortSession } = liveSessionDispatcher();
+    try {
+      d.handleDispatch('conn-1', dispatch(), c.send);
+      await tick(30);
+      fr.busy.add(LIVE);
+      fr.finish(sessionBusyBeforeDispatchOutcome(0));
+      await tick(30);
+
+      d.cancel('conn-1', 'req-1');
+      await tick(30);
+      fr.busy.delete(LIVE);
+      await vi.advanceTimersByTimeAsync(4_000);
+
+      expect(fr.calls).toHaveLength(1);
+      expect(abortSession).not.toHaveBeenCalled();
+      expect(c.ofType('turn.end').map((m) => m.payload)).toEqual([
+        expect.objectContaining({ requestId: 'req-1', status: 'cancelled', errorMessage: null }),
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('provider 已受理后才撞上会话占用时照常收口，不重跑同一条消息', async () => {
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    const calls: HookRunRequest[] = [];
+    const runner: HookSessionRunner = {
+      isBusy: () => false,
+      inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+      run: async (req) => {
+        calls.push(req);
+        await req.onProviderAccepted?.();
+        return sessionBusyBeforeDispatchOutcome(0);
+      },
+    };
+    const { d } = makeDispatcher({ runner, bindings });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    d.handleDispatch('conn-1', dispatch(), c.send);
+    await tick(30);
+    expect(calls).toHaveLength(1);
+    expect(c.ofType('turn.end').map((m) => [m.payload.requestId, m.payload.status])).toEqual([['req-1', 'error']]);
+    d.dispose();
+  });
+
+  it('会话持续拒收超过上限后按本地化文案失败，不外露 SESSION_RUNNING', async () => {
+    vi.useFakeTimers();
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    let attempts = 0;
+    const runner: HookSessionRunner = {
+      isBusy: () => false,
+      inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+      run: async () => {
+        attempts += 1;
+        return sessionBusyBeforeDispatchOutcome(0);
+      },
+    };
+    const { d } = makeDispatcher({ runner, bindings });
+    const c = collector();
+    try {
+      d.onConnected('conn-1', c.send);
+      d.handleDispatch('conn-1', dispatch(), c.send);
+      await tick(30);
+      for (let i = 0; i < MAX_SESSION_BUSY_DEFERRALS; i += 1) {
+        expect(c.ofType('turn.end')).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await tick(30);
+      }
+      expect(attempts).toBe(MAX_SESSION_BUSY_DEFERRALS + 1);
+      const ends = c.ofType('turn.end').map((m) => m.payload);
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toMatchObject({
+        requestId: 'req-1',
+        status: 'error',
+        errorMessage: imText('imBot.text.hook.run.sessionBusyUndelivered'),
+      });
+      expect(ends[0].errorMessage).not.toContain('SESSION_RUNNING');
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

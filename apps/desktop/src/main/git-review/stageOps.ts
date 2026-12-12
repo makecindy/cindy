@@ -1,9 +1,9 @@
-import { promises as fs } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { GitRunError, runGit } from './gitRunner.js';
+import { checkGitReviewDispatch, GitRunError, runGit } from './gitRunner.js';
 import { readFileDiff } from './diffReader.js';
-import { RepoContainedPathError, isPathInside, resolveRepoContainedRealPath } from './fsPathGuard.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { readStatus } from './statusReader.js';
 import type {
@@ -102,33 +102,147 @@ function toRepoFsPath(repoRoot: string, gitPath: string): string {
   return abs;
 }
 
-async function resolveUntrackedDiscardPath(repoRoot: string, gitPath: string): Promise<string> {
-  const fsPath = toRepoFsPath(repoRoot, gitPath);
-  try {
-    const linkStat = await fs.lstat(fsPath);
-    if (linkStat.isSymbolicLink()) {
-      const [repoRootReal, parentReal] = await Promise.all([
-        fs.realpath(repoRoot),
-        fs.realpath(path.dirname(fsPath)),
-      ]);
-      if (!isPathInside(repoRootReal, parentReal)) {
-        throw new GitReviewStageError(`refusing to discard path outside repository: ${gitPath}`);
-      }
-      return fsPath;
-    }
-  } catch (err) {
-    if (err instanceof GitReviewStageError) throw err;
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new GitReviewStageError(`untracked path is missing: ${gitPath}`);
-    throw err;
+const discardFromPinnedParent = String.raw`
+use strict;
+use warnings;
+use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW);
+my ($root_dev, $root_ino, $parent_dev, $parent_ino, @parts) = @ARGV;
+my $leaf = pop @parts;
+sub same_dir {
+  my ($dev, $ino) = @_;
+  my @st = stat('.');
+  return @st && "$st[0]" eq $dev && "$st[1]" eq $ino;
+}
+same_dir($root_dev, $root_ino) or exit 1;
+for my $part (@parts) {
+  sysopen(my $dir, $part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit 1;
+  chdir($dir) or exit 1;
+}
+same_dir($parent_dev, $parent_ino) or exit 1;
+$| = 1;
+print "ready\n";
+my $grant = <STDIN>;
+exit 1 unless defined($grant) && $grant eq "discard\n";
+lstat($leaf) && (-f _ || -l _) or exit 1;
+unlink($leaf) == 1 or exit 1;
+`;
+
+const pinWindowsDiscardParent = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class GitReviewDirectory {
+  public const uint FILE_SHARE_READ = 0x00000001;
+  public const uint FILE_SHARE_WRITE = 0x00000002;
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  public static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+    IntPtr security, uint creation, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass,
+    ref byte deleteFile, uint size);
+}
+'@
+$pins = @()
+$ancestorShare = [GitReviewDirectory]::FILE_SHARE_READ -bor [GitReviewDirectory]::FILE_SHARE_WRITE
+try {
+  $path = $env:CINDY_GIT_REVIEW_PARENT
+  $prefix = [IO.Path]::GetPathRoot($path)
+  $parts = $path.Substring($prefix.Length).Split('\', [StringSplitOptions]::RemoveEmptyEntries)
+  foreach ($name in (@('') + $parts)) {
+    if ($name) { $prefix = [IO.Path]::Combine($prefix, $name) }
+    $pin = [GitReviewDirectory]::CreateFileW($prefix, 128, $ancestorShare, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    if ($pin.IsInvalid) { throw 'directory unavailable' }
+    $pins += $pin
+    $attr = [IO.File]::GetAttributes($prefix)
+    if (($attr -band 0x400) -or -not ($attr -band 0x10)) { throw 'unexpected directory' }
   }
-  try {
-    const { targetReal } = await resolveRepoContainedRealPath(repoRoot, gitPath);
-    return targetReal;
-  } catch (err) {
-    if (err instanceof RepoContainedPathError) {
-      throw new GitReviewStageError(`refusing to discard path outside repository: ${gitPath}`);
+  [Console]::WriteLine('ready')
+  [Console]::Out.Flush()
+  if ([Console]::ReadLine() -ne 'discard') { exit 1 }
+  $target = [IO.Path]::Combine($path, $env:CINDY_GIT_REVIEW_LEAF)
+  $leaf = [GitReviewDirectory]::CreateFileW($target, 0x10080, 1, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+  if ($leaf.IsInvalid) { throw 'file unavailable' }
+  $pins += $leaf
+  $attrs = [IO.File]::GetAttributes($target)
+  if (($attrs -band 0x10) -and -not ($attrs -band 0x400)) { throw 'refusing to discard a directory' }
+  [byte]$delete = 1
+  if (-not [GitReviewDirectory]::SetFileInformationByHandle($leaf, 4, [ref]$delete, 1)) { throw 'unlink failed' }
+} finally { foreach ($pin in $pins) { $pin.Dispose() } }
+`;
+
+async function discardUntracked(repoRoot: string, gitPath: string): Promise<void> {
+  const root = await fs.realpath(repoRoot);
+  const parts = gitPath.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..' || (process.platform === 'win32' && /[\\:]/.test(part))))
+    throw new GitReviewStageError('invalid untracked path');
+  const target = toRepoFsPath(root, gitPath);
+  const parent = path.dirname(target);
+  const rootId = await fs.stat(root, { bigint: true });
+  const parentId = await fs.lstat(parent, { bigint: true });
+  if (!parentId.isDirectory() || !rootId.ino || !parentId.ino)
+    throw new GitReviewStageError('refusing to discard path outside repository');
+  const authorize = () => {
+    checkGitReviewDispatch(repoRoot, ['discard-untracked', gitPath]);
+    const currentRoot = statSync(root, { bigint: true });
+    const currentParent = statSync(parent, { bigint: true });
+    if (currentRoot.dev !== rootId.dev || currentRoot.ino !== rootId.ino
+      || currentParent.dev !== parentId.dev || currentParent.ino !== parentId.ino)
+      throw new GitReviewStageError('discard parent changed');
+  };
+  if (process.platform === 'linux') {
+    const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+    const handles = [await fs.open(root, flags)];
+    try {
+      const openedRoot = await handles[0]!.stat({ bigint: true });
+      if (openedRoot.dev !== rootId.dev || openedRoot.ino !== rootId.ino) throw new GitReviewStageError('discard root changed');
+      for (const part of parts.slice(0, -1))
+        handles.push(await fs.open('/proc/self/fd/' + handles.at(-1)!.fd + '/' + part, flags));
+      const directory = handles.at(-1)!;
+      const pinned = await directory.stat({ bigint: true });
+      if (pinned.dev !== parentId.dev || pinned.ino !== parentId.ino) throw new GitReviewStageError('discard parent changed');
+      const leaf = '/proc/self/fd/' + directory.fd + '/' + parts.at(-1)!;
+      const entry = lstatSync(leaf, { bigint: true });
+      if (!entry.isFile() && !entry.isSymbolicLink()) throw new GitReviewStageError('refusing to discard a non-file');
+      authorize();
+      await fs.unlink(leaf);
+    } finally {
+      await Promise.all(handles.map(handle => handle.close()));
     }
-    throw err;
+    return;
+  }
+  const windows = process.platform === 'win32';
+  const program = windows
+    ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+    : '/usr/bin/perl';
+  const args = windows
+    ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(pinWindowsDiscardParent, 'utf16le').toString('base64')]
+    : ['-e', discardFromPinnedParent, '--', String(rootId.dev), String(rootId.ino), String(parentId.dev), String(parentId.ino), ...parts];
+  const child = spawn(program, args, { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    env: windows ? { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
+      PATH: process.env.PATH, CINDY_GIT_REVIEW_PARENT: parent, CINDY_GIT_REVIEW_LEAF: parts.at(-1) } : { PATH: '/usr/bin:/bin' } });
+  const closed = new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new GitReviewStageError('refusing to discard path outside repository or changed parent')));
+  });
+  child.stdin.on('error', () => {});
+  try {
+    const ready = async () => {
+      let message = '';
+      for await (const chunk of child.stdout) {
+        message += String(chunk);
+        if (message.trimEnd() === 'ready' && message.endsWith('\n')) return;
+      }
+      throw new GitReviewStageError('refusing to discard path outside repository or changed parent');
+    };
+    await Promise.race([ready(), closed]);
+    authorize();
+    child.stdin.end('discard\n');
+    await closed;
+  } finally {
+    child.stdin.destroy();
+    await closed.catch(() => {});
   }
 }
 
@@ -165,7 +279,7 @@ export async function discardFile(scope: ReviewScope, status: ReviewStatus, targ
   const file = assertFreshFileTarget(status, 'unstaged', target);
 
   if (file.isUntracked) {
-    await fs.rm(await resolveUntrackedDiscardPath(repoRoot, file.path), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await discardUntracked(repoRoot, file.path);
     return;
   }
 

@@ -17,7 +17,7 @@ import { createLogger, maskPath } from '../../logger.js';
 import { getImDefaultEffortFor, type ResolvedImSessionDefaults } from '../defaultSessionSettings.js';
 import { listProjectsForControl } from './controlProjects.js';
 import { readPersonalChannelChoice, type PersonalChannel } from './personalChannelStore.js';
-import type { ImLaneProjectDefaults } from './types.js';
+import type { ImDefaultResolutionOptions, ImLaneProjectDefaults } from './types.js';
 
 const log = createLogger('im/project-ports');
 
@@ -39,7 +39,7 @@ export interface ImProjectPorts {
   resolveProject(
     alias: string,
     providers?: ProviderView[],
-    options?: { dryRun?: boolean },
+    options?: ImDefaultResolutionOptions,
   ): Promise<ImSharedProjectResolution>;
   listProviders(): Promise<ProviderView[] | null>;
 }

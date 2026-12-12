@@ -13,6 +13,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { cn } from '@/lib/utils';
 import { workingDirEquals } from '../../../shared/workingDir';
 import {
   qualifyLocalWorkerBranch,
@@ -180,6 +181,9 @@ export function useWorkerProjectSelection(
     setChecked: (worktreeChecked: boolean) => setDraft((current) => ({ ...current, worktreeChecked })),
     branch,
     setSourceBranch: (sourceBranch: string) => setDraft((current) => ({ ...current, sourceBranch })),
+    selectWorktreeSource: (sourceBranch: string) => setDraft((current) => ({
+      ...current, sourceBranch, worktreeChecked: true,
+    })),
     failed,
     explicitSelection,
     scope,
@@ -229,13 +233,16 @@ export function WorkerProjectField({
   disabled,
   remoteDevice,
   dialogueAllowed = false,
+  panel = false,
 }: {
   selection: ReturnType<typeof useWorkerProjectSelection>;
   disabled: boolean;
   remoteDevice?: { deviceId: string; deviceName: string };
   dialogueAllowed?: boolean;
+  panel?: boolean;
 }) {
   const { t } = useTranslation();
+  const worktreeLabel = t('ccAgent.sidebar.taskInfo.worktree');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [branchSnapshot, setBranchSnapshot] = useState<{
@@ -299,10 +306,39 @@ export function WorkerProjectField({
   const sourceBranchLabel =
     detached && branch === context?.selected.branch
       ? currentBranchLabel
-      : branch.replace(/^refs\/remotes\//, '');
+      : branch.replace(panel ? /^refs\/(?:heads|remotes)\// : /^refs\/remotes\//, '');
+  const pickerState = branchSnapshot?.scope === branchScope ? branchSnapshot : undefined;
+  const worktreePicker = (
+    <BranchWorktreeChip
+      branchOnly
+      compact
+      branchLabel={branch}
+      baseRepo={base}
+      deviceId={remoteDevice?.deviceId}
+      remoteDefaultBranch={pickerState?.remoteDefaultBranch}
+      branchDisplayLabel={sourceBranchLabel}
+      branches={pickerState?.values ?? []}
+      branchesLoading={branchLoading}
+      branchesFailed={pickerState?.failed === true}
+      onRetryBranches={loadBranches}
+      checked={false}
+      branchSourceSelected
+      branchInteractive={!disabled}
+      onPick={panel ? selection.selectWorktreeSource : selection.setSourceBranch}
+      onOpenRequested={loadBranches}
+      onToggle={() => {}}
+      worktreeField={panel ? {
+        label: worktreeLabel,
+        direct: !checked,
+        directLabel: t('orca.workerProject.worktreeDirect'),
+        createLabel: (ref) => t('orca.workerProject.worktreeFrom', { ref }),
+        onChooseDirect: () => selection.setChecked(false),
+      } : undefined}
+    />
+  );
   return (
-    <div className="mb-4 space-y-2 text-12 text-[var(--text-secondary)]">
-      <div className="font-medium text-[var(--text-tertiary)]">{t('orca.workerProject.label')}</div>
+    <div className={cn('space-y-2 text-12 text-[var(--text-secondary)]', !panel && 'mb-4')}>
+      <div className={cn(!panel && 'font-medium text-[var(--text-tertiary)]')}>{t('orca.workerProject.label')}</div>
       {!context ? (
         <div role="status">
           {selection.failed ? (
@@ -344,13 +380,15 @@ export function WorkerProjectField({
             <button
               type="button"
               disabled={disabled}
-              className="flex min-h-8 max-w-full items-center gap-2 rounded-full border border-[var(--border-default)] px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+              aria-label={panel ? t('orca.workerProject.label') : undefined}
+              className={cn('flex min-h-8 max-w-full items-center gap-2 border border-[var(--border-default)] px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
+                panel ? 'w-full rounded-lg bg-[var(--settings-input-bg)]' : 'rounded-full')}
             >
               {dialogueSelected ? <MessageCircle size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}
-              <span className="truncate">
-                {dialogueSelected ? t('newChat.folderPicker.dialogue') : sameProject ? t('orca.workerProject.current') : selectedName}
+              <span className="min-w-0 truncate" title={panel && !dialogueSelected ? selectedName : undefined}>
+                {dialogueSelected ? t('newChat.folderPicker.dialogue') : sameProject && !panel ? t('orca.workerProject.current') : selectedName}
               </span>
-              <ChevronDown size={12} className="shrink-0" />
+              <ChevronDown size={12} className={cn('shrink-0', panel && 'ml-auto')} />
             </button>
           </FolderPickerPopover>
           {remoteDevice && browseOpen ? <AddRemoteProjectDialog
@@ -370,7 +408,7 @@ export function WorkerProjectField({
           {dialogueSelected ? (
             <div>{t('orca.createWorker.remoteDirChatHint', { device: remoteDevice?.deviceName ?? t('settings.remoteControl.v2.node.thisComputer') })}</div>
           ) : <>
-          {context.selected.exists &&
+          {!panel && context.selected.exists &&
             context.selected.baseRepo &&
             context.selected.headState !== 'unborn' &&
             !checked && (
@@ -403,54 +441,38 @@ export function WorkerProjectField({
               {remoteDevice && selection.explicitSelection && <Button size="sm" variant="secondary" tone="quiet" onClick={selection.useDefault}>{t('orca.workerProject.useDefault')}</Button>}
             </div>
           ) : canWorktree ? (
-            <>
-              <label className="flex min-h-8 cursor-pointer items-center gap-2">
-                <Checkbox
-                  checked={checked}
-                  disabled={disabled}
-                  onChange={(event) => selection.setChecked(event.target.checked)}
-                />
-                {t('orca.workerProject.newWorktree')}
-              </label>
-              {checked && (
-                <>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>{t('orca.workerProject.from')}</span>
-                    <BranchWorktreeChip
-                      branchOnly
-                      compact
-                      branchLabel={branch}
-                      baseRepo={base}
-                      deviceId={remoteDevice?.deviceId}
-                      remoteDefaultBranch={
-                        branchSnapshot?.scope === branchScope
-                          ? branchSnapshot.remoteDefaultBranch
-                          : undefined
-                      }
-                      branchDisplayLabel={sourceBranchLabel}
-                      branches={branchSnapshot?.scope === branchScope ? branchSnapshot.values : []}
-                      branchesLoading={branchLoading}
-                      branchesFailed={
-                        branchSnapshot?.scope === branchScope && branchSnapshot.failed === true
-                      }
-                      onRetryBranches={loadBranches}
-                      checked={false}
-                      branchSourceSelected
-                      branchInteractive={!disabled}
-                      onPick={selection.setSourceBranch}
-                      onOpenRequested={loadBranches}
-                      onToggle={() => {}}
-                    />
-                    <span>{t('orca.workerProject.fromSuffix')}</span>
-                  </div>
-                  {sameProject && (
-                    <div className="leading-relaxed">
-                      {t('orca.workerProject.splitWarning', { branch: sourceBranchLabel })}
+            panel ? (
+              <div className="space-y-1.5">
+                <div>{worktreeLabel}</div>
+                {worktreePicker}
+                {checked && <p className="text-11">{t('orca.workerProject.worktreeFromHint')}</p>}
+              </div>
+            ) : (
+              <>
+                <label className="flex min-h-8 cursor-pointer items-center gap-2">
+                  <Checkbox
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={(event) => selection.setChecked(event.target.checked)}
+                  />
+                  {t('orca.workerProject.newWorktree')}
+                </label>
+                {checked && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{t('orca.workerProject.from')}</span>
+                      {worktreePicker}
+                      <span>{t('orca.workerProject.fromSuffix')}</span>
                     </div>
-                  )}
-                </>
-              )}
-            </>
+                    {sameProject && (
+                      <div className="leading-relaxed">
+                        {t('orca.workerProject.splitWarning', { branch: sourceBranchLabel })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )
           ) : (
             <div className="break-words">
               {t(

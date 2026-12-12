@@ -175,16 +175,17 @@ export async function createOrGetTeamForLead(input: {
   id?: string;
   leadSessionId: string;
   status?: OrcaTeamStatus;
-}): Promise<OrcaTeamRecord> {
+}, assertCurrent?: () => void): Promise<OrcaTeamRecord> {
   const existing = await getTeamByLeadSession(input.leadSessionId);
   if (existing) {
-    await setSessionOrcaRole(input.leadSessionId, 'lead');
+    await setSessionOrcaRole(input.leadSessionId, 'lead', { assertCurrent });
     return existing;
   }
 
   const db = getDbClient().drizzle;
   const now = Date.now();
   const id = input.id ?? createId();
+  assertCurrent?.();
   await db.insert(orcaTeams).values({
     id,
     leadSessionId: input.leadSessionId,
@@ -193,7 +194,7 @@ export async function createOrGetTeamForLead(input: {
     createdAt: now,
     updatedAt: now,
   });
-  await setSessionOrcaRole(input.leadSessionId, 'lead');
+  await setSessionOrcaRole(input.leadSessionId, 'lead', { assertCurrent });
   const created = await getTeamByLeadSession(input.leadSessionId);
   if (!created) throwIpcError('INTERNAL', `Orca team ${id} was not found after create`);
   return created;
@@ -450,12 +451,12 @@ export async function addOrUpdateWorker(input: {
   role?: string;
   focused?: boolean;
   idleSince?: number | null;
-}): Promise<OrcaWorkerRecord> {
+}, assertCurrent?: () => void): Promise<OrcaWorkerRecord> {
   const team =
     input.teamId
       ? await getTeamById(input.teamId)
       : input.leadSessionId
-        ? await createOrGetTeamForLead({ leadSessionId: input.leadSessionId })
+        ? await createOrGetTeamForLead({ leadSessionId: input.leadSessionId }, assertCurrent)
         : null;
   if (!team) {
     throwIpcError('INVALID_PARAMS', 'teamId or leadSessionId is required to add an Orca worker');
@@ -463,6 +464,7 @@ export async function addOrUpdateWorker(input: {
 
   const now = Date.now();
 
+  assertCurrent?.();
   await getDbClient().tx('orca.upsertWorker', {
     id: input.id,
     teamId: team.id,
@@ -474,8 +476,8 @@ export async function addOrUpdateWorker(input: {
     focused: input.focused,
     idleSince: input.idleSince,
     now,
-  });
-  await setSessionOrcaRole(input.sessionId, 'worker');
+  }, [], assertCurrent);
+  await setSessionOrcaRole(input.sessionId, 'worker', { assertCurrent });
   const workers = await listWorkersByLead(team.leadSessionId);
   const worker = workers.find((w) => w.id === input.id || w.sessionId === input.sessionId);
   if (!worker) throwIpcError('INTERNAL', `Orca worker ${input.id} was not found after save`);
@@ -572,6 +574,7 @@ export async function listWorkersByLeads(
 export async function linkBotToCollabSession(
   botId: string,
   sessionId: string,
+  check?: () => void,
 ): Promise<OrcaWorkerBotIdentity | null> {
   const db = getDbClient().drizzle;
   const [profile] = await db
@@ -588,6 +591,7 @@ export async function linkBotToCollabSession(
     .limit(1);
   if (!profile || profile.status !== 'active') return null;
   const now = Date.now();
+  check?.();
   await db
     .insert(botSessionLinks)
     .values({
@@ -714,12 +718,13 @@ export async function restoreWorkerDoneIfIdle(workerId: string): Promise<boolean
   return result.changes > 0;
 }
 
-export async function removeWorker(workerId: string): Promise<void> {
+export async function removeWorker(workerId: string, assertCurrent?: () => void): Promise<void> {
   const client = getDbClient();
   const removedSessionId = await client.tx('orca.removeWorker', {
     workerId,
     now: Date.now(),
-  });
+  }, [], assertCurrent);
+  assertCurrent?.();
   if (removedSessionId) {
     output?.broadcastSessionPatch(removedSessionId, { status: 'archived', orcaRole: null });
     void output?.compactSessionToolResults({ client, sessionId: removedSessionId });
