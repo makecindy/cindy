@@ -2026,6 +2026,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (isGlobalDropIntercepted(event.nativeEvent)) return;
     const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(event.dataTransfer);
     if (ghostMediaUri) {
+      pauseMentionReading();
       void attachGhostMediaToSession(ghostMediaUri, attachmentScope, t);
       return;
     }
@@ -2034,6 +2035,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (items.files.length > 0) void attachmentState.addFiles(items.files);
     };
     const dropped = getDroppedFileItems(event.dataTransfer);
+    if (dropped.files.length > 0 || dropped.unclassified.length > 0) pauseMentionReading();
     attach(dropped);
     if (dropped.unclassified.length > 0) {
       void classifyUnclassifiedDroppedItems(dropped.unclassified, {

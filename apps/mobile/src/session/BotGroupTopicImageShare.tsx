@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, useWindowDimensions } from 'react-native';
-import { presentNativeInformationalAlert } from './nativeModalPresentation';
+import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupAttachment, BotGroupMemberView, BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';

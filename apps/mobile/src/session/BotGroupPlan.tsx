@@ -23,7 +23,7 @@ import { BotGroupMenu, type BotGroupMenuSection } from './BotGroupMenu';
 import { NativeSwitch } from '@/platform/chrome/NativeSwitch';
 import { BotGroupPlanActions } from './BotGroupPlanActions';
 import { CompanionSheet } from './CompanionSheet';
-import { presentNativeInformationalAlert } from './nativeModalPresentation';
+import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 
 export const BOT_GROUP_COMPACT_HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 } as const;
 

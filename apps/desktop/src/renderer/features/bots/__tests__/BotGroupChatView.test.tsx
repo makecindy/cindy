@@ -772,8 +772,13 @@ describe('BotGroupChatView', () => {
     expect(mask.markMentionsRead).not.toHaveBeenCalled();
   });
 
-  it.each(['main', 'thread'] as const)('keeps personal mentions unread when a %s author shortcut deduplicates the draft', async pane => {
-    const threadId = pane === 'thread' ? 'mention-author-topic' : undefined;
+  it.each([
+    ['main', 'repeated author shortcut'],
+    ['thread', 'repeated author shortcut'],
+    ['main', 'image-only paste'],
+    ['thread', 'image-only paste'],
+  ] as const)('keeps personal mentions unread while editing the %s draft via %s', async (pane, action) => {
+    const threadId = pane === 'thread' ? (action === 'image-only paste' ? 'mention-paste-topic' : 'mention-author-topic') : undefined;
     const groupId = 'g1';
     const nana = { botId: 'nana', actorId: 'nana', name: 'Nana', actorKind: 'human' as const, status: 'active' as const, avatar: '', avatarColor: '' };
     const original = msg({ id: 'unread-author-original', sequence: 2, threadRootId: threadId, isSelf: false, authorName: nana.name, authorBotId: nana.botId, content: '@Me still unread' });
@@ -815,11 +820,21 @@ describe('BotGroupChatView', () => {
     const row = view.container.querySelector<HTMLElement>('[data-bot-group-message-id="unread-author-original"]')!;
     const observer = () => [...observers].find(([element]) => row.contains(element) || element.contains(row));
     expect(observer()).toBeUndefined();
-    clickAuthor(name);
+    if (action === 'repeated author shortcut') clickAuthor(name);
+    else {
+      fireEvent.pointerDown(screen.getByText('@Me still unread'));
+      expect(observer()).toBeDefined();
+      const image = new File(['fixture'], 'clipboard.png', { type: 'image/png' });
+      expect(fireEvent.paste(draft, { clipboardData: {
+        items: [{ kind: 'file', type: image.type, getAsFile: () => image }],
+        getData: () => '',
+      } })).toBe(false);
+    }
     expect(draft.value).toBe('@Nana ');
     expect(draft.selectionStart).toBe(6);
     expect(document.activeElement).toBe(draft);
     expect(observer()).toBeUndefined();
+    if (action === 'image-only paste') await screen.findByAltText(/^clipboard-\d+\.png$/);
 
     fireEvent.pointerDown(screen.getByText('@Me still unread'));
     const [element, callback] = observer()!;

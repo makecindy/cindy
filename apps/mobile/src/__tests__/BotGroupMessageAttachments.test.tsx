@@ -171,7 +171,8 @@ import { MessageContentLongPressContext } from '@/session/messageContentLongPres
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { getActiveNativeModalCount, hasActiveNativeModal, presentNativeInformationalAlert } from '@/session/nativeModalPresentation';
+import { getActiveNativeModalCount, hasActiveNativeModal } from '@/session/nativeModalPresentation';
+import { presentNativeInformationalAlert } from '@/session/nativeInformationalAlert';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;

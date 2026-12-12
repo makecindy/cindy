@@ -1,5 +1,5 @@
 import { NativePreviewModal } from "./NativePreviewModal";
-import { presentNativeInformationalAlert } from "./nativeModalPresentation";
+import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { TextDocumentPreview } from "./TextDocumentPreview";
 import {

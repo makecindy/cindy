@@ -9,6 +9,7 @@ import { BotGroupAvatar, BOT_GROUP_MENTION_AVATAR_SIZE } from './BotGroupAvatars
 import { botGroupMemberAvatar } from './botGroupRemote';
 import { BotGroupMentionPopover } from './BotGroupMentionPopover';
 import { botGroupMentionDisplayName, type BotGroupMentionPoint } from './botGroupMentions';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 
 export function BotGroupMentionIdentity({ member, anchor, deviceId, onClose }: {
   member: BotGroupMemberView | null; anchor: BotGroupMentionPoint | null; deviceId: string; onClose(): void;
@@ -19,6 +20,8 @@ export function BotGroupMentionIdentity({ member, anchor, deviceId, onClose }: {
   const { width, height } = useWindowDimensions();
   const viewport = useRef({ width, height, mode });
   const [position, setPosition] = useState<{ anchor: BotGroupMentionPoint; x: number; y: number; width: number } | null>(null);
+  const presentedPosition = anchor && position?.anchor === anchor ? position : null;
+  useNativeSheetPresentation({ kind: 'action-menu', name: 'group-mention-profile', visible: !!member && !!presentedPosition });
   useEffect(() => {
     const previous = viewport.current;
     viewport.current = { width, height, mode };
@@ -43,8 +46,8 @@ export function BotGroupMentionIdentity({ member, anchor, deviceId, onClose }: {
     ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : undefined))
     : undefined;
   return <View ref={surface} collapsable={false} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-    {member && anchor && position?.anchor === anchor ? <BotGroupMentionPopover
-      position={position} width={position.width} onClose={onClose}
+    {member && presentedPosition ? <BotGroupMentionPopover
+      position={presentedPosition} width={presentedPosition.width} onClose={onClose}
       name={botGroupMentionDisplayName(member)}
       external={member.external === true}
       displayName={member.nickname && member.displayName && member.nickname !== member.displayName ? member.displayName : undefined}

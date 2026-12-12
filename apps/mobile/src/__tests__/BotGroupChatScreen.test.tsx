@@ -854,6 +854,7 @@ describe('group timeline', () => {
     });
     await tapMention();
     expect(JSON.parse(byId('mentionPopover')!.getAttribute('data-position')!)).toMatchObject({ x: 108, y: 184 });
+    expect(hasActiveNativeModal()).toBe(true);
     expect(byId('botGroup.mention.identity')?.textContent).toContain('Cindy');
     expect(byId('botGroup.mention.identity')?.textContent).toContain('王悦 的伙伴');
     expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪 (王悦)');
@@ -863,10 +864,12 @@ describe('group timeline', () => {
     h.themeMode = 'dark';
     await render(topic ? data : parseBotGroupChatData(data)!, 'ready', topic ? 'topic-root' : undefined, topic ? '' : 'mac');
     expect(byId('botGroup.mention.identity')).toBeNull();
+    expect(hasActiveNativeModal()).toBe(false);
     await tapMention();
     expect(byId('botGroup.mention.identity')?.textContent).toContain('Cindy');
     await click('botGroup.mention.identity.close');
     expect(byId('botGroup.mention.identity')).toBeNull();
+    expect(hasActiveNativeModal()).toBe(false);
     expect(node.textContent).toContain('@咪咪 看看这段正文');
     await act(async () => mention.click());
     expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪 (王悦)');
@@ -2391,6 +2394,55 @@ describe('group attachments', () => {
     });
   }
   async function focusComposer() { await act(async () => { h.row.onFocus(); }); }
+
+  it.each([
+    ['ios', 'images'],
+    ['android', 'loading'],
+  ] as const)('keeps a visible personal mention unread during an image-only composer paste (%s, %s)', async (platform, paste) => {
+    vi.useFakeTimers();
+    h.platform.OS = platform;
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-paste-' + platform;
+    const item = message('paste-original', 1, { authorKind: 'user', isSelf: false, content: '@我 核对' });
+    const unread = [{ messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content }];
+    const receipts: string[] = [];
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+      if (input?.readIds) receipts.push(...input.readIds);
+      return { result: { mentions: receipts.length ? [] : unread, hasMore: false } };
+    });
+    await render(group({ id: room, serverBacked: true, supportsPersonalMask: true, supportsAttachments: true,
+      messages: [item], openPlan: null, plans: [] }), 'ready', undefined, 'mac', room);
+    await act(async () => {
+      h.inputFocused = true; h.keyboardVisible = true;
+      h.row.onFocus(); h.row.onChangeText('保留草稿');
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 80 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+      h.scroll.onTouchStart();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const uri = 'file:///cache/cindy-composer-paste-personal.png';
+    await act(async () => {
+      if (paste === 'loading') h.row.onPasteImagesLoading(1);
+      else h.row.onPasteImages([uri]);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(receipts).toEqual([]);
+    expect(h.row.value).toBe('保留草稿');
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+    if (paste === 'loading') {
+      expect(h.local.addPastedImages).not.toHaveBeenCalled();
+      await act(async () => h.row.onPasteImages([uri]));
+    }
+    expect(h.local.addPastedImages).toHaveBeenCalledWith([uri]);
+    await act(async () => h.scroll.onTouchStart());
+    await act(async () => { await vi.advanceTimersByTimeAsync(799); });
+    expect(receipts).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(receipts).toEqual([item.id]);
+    expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+  });
 
   it('opens topic attachments beside also-send and removes unavailable actions', async () => {
     h.chat.server = true;
@@ -6069,15 +6121,19 @@ it.each([
   ['android', 'attachment-no-location'],
   ['android', 'attachment-loading'],
   ['android', 'attachment-unavailable'],
+  ['android', 'member-profile'],
+  ['ios', 'member-profile'],
 ] as const)('pauses running and new personal mention dwell during native %s presentations (%s)', async (platform, outcome) => {
   vi.useFakeTimers();
   h.platform.OS = platform;
   h.chat.server = true; h.chat.verified = true;
   const room = `native-link-mention-${platform}-${outcome}`;
   const attachment = outcome.startsWith('attachment-');
+  const profile = outcome === 'member-profile';
   const first = message('first-link-mention', 1, {
     authorKind: 'bot', authorName: 'Nana', authorBotId: 'nana', isSelf: false,
-    content: '@我 [查看详情](https://example.com/mention)',
+    content: profile ? '@我 @咪咪' : '@我 [查看详情](https://example.com/mention)',
+    ...(profile ? { mentions: { all: false, botIds: ['mimi'] } } : {}),
     ...(attachment ? { attachments: [{
       id: 'file-original', name: 'brief.pdf', category: 'pdf', mimeType: 'application/pdf',
       size: 9, url: null, path: null,
@@ -6115,6 +6171,10 @@ it.each([
   if (attachment) {
     h.holdInformationalAlert = true;
     await click('attachment.file');
+  } else if (profile) {
+    const inlineName = [...byId('botGroup.row.' + first.id)!.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
+    await act(async () => { h.scroll.onTouchStart(); inlineName.click(); });
+    expect(byId('botGroup.mention.identity')).not.toBeNull();
   } else {
     const link = [...byId('botGroup.row.' + first.id)!.querySelectorAll('span')].find(span => span.textContent === '查看详情')!;
     await act(async () => link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
@@ -6122,6 +6182,8 @@ it.each([
   const dismiss = () => {
     if (attachment) {
       h.informationalAlertDismissals.pop()?.();
+    } else if (profile) {
+      byId('botGroup.mention.identity.close')!.click();
     } else if (platform === 'ios') {
       h.actionSheet.mock.lastCall![1](2);
     } else if (outcome === 'dismiss') {

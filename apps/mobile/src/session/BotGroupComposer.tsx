@@ -13,7 +13,7 @@ import type { ComposerPullThroughBridge } from './composerPullThrough';
 import type { TextInputInstance } from 'react-native';
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { presentNativeInformationalAlert } from './nativeModalPresentation';
+import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -603,10 +603,15 @@ export function BotGroupComposer({
       onFocus={() => { setFocused(true); onDraftEditing?.(); }}
       onBlur={() => setFocused(false)}
       onPasteImages={(uris) => {
-        if (pasteAllowedRef.current) void tray.addPastedImages(uris);
-        else tray.dropPastedImages(uris);
+        if (!pasteAllowedRef.current) { tray.dropPastedImages(uris); return; }
+        if (uris.length > 0) onDraftEditing?.();
+        void tray.addPastedImages(uris);
       }}
-      onPasteImagesLoading={(count) => { if (pasteAllowedRef.current) tray.beginPastePlaceholders(count); }}
+      onPasteImagesLoading={(count) => {
+        if (!pasteAllowedRef.current) return;
+        if (count > 0) onDraftEditing?.();
+        tray.beginPastePlaceholders(count);
+      }}
       onPasteImagesLoadFailed={() => { if (pasteAllowedRef.current) tray.failPastePlaceholders(); }}
       cardActive={cardActive}
       accessoryAbove={hasAttachments || showTopicTitleControls ? <View style={styles.accessoryStack}>

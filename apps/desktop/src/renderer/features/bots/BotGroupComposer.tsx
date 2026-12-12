@@ -631,12 +631,20 @@ export function BotGroupComposer({
     onSending?.();
   };
 
+  const addDraftAttachments = (files: File[], clipboardImages: File[] = []) => {
+    if (files.length === 0 && clipboardImages.length === 0) return false;
+    onDraftEditing?.();
+    for (const image of clipboardImages) void attachmentState.addClipboardImage(image);
+    if (files.length > 0) void attachmentState.addFiles(files);
+    return true;
+  };
+
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
     if (disabled || sendingRef.current) return;
     const items = event.clipboardData?.items;
 
     const filesWithPath: File[] = [];
-    let handled = false;
+    const clipboardImages: File[] = [];
     for (const item of Array.from(items ?? [])) {
       if (item.kind !== 'file') continue;
       const file = item.getAsFile();
@@ -644,14 +652,11 @@ export function BotGroupComposer({
       if (item.webkitGetAsEntry?.()?.isDirectory) continue;
       if (filePathOf(file)) {
         filesWithPath.push(file);
-        handled = true;
       } else if (item.type.startsWith('image/')) {
-        void attachmentState.addClipboardImage(file);
-        handled = true;
+        clipboardImages.push(file);
       }
     }
-    if (filesWithPath.length > 0) void attachmentState.addFiles(filesWithPath);
-    if (handled) { event.preventDefault(); return; }
+    if (addDraftAttachments(filesWithPath, clipboardImages)) { event.preventDefault(); return; }
     if (sending || voice.isBusy) return;
     const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
@@ -911,8 +916,8 @@ export function BotGroupComposer({
           {attachmentCount > 0 ? (
             <ThumbnailStrip
               attachments={attachmentState.attachments}
-              onRemove={sending ? noop : attachmentState.removeFile}
-              onUpdate={sending ? noop : attachmentState.updateFile}
+              onRemove={sending ? noop : (id) => { onDraftEditing?.(); attachmentState.removeFile(id); }}
+              onUpdate={sending ? noop : (id, update) => { onDraftEditing?.(); attachmentState.updateFile(id, update); }}
             />
           ) : null}
           {richText ? <Suspense fallback={<Spinner size={16} data-bot-group-composer-loading={!disabled ? '' : undefined} />}><BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste} inputRef={textareaRef}
@@ -950,7 +955,7 @@ export function BotGroupComposer({
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = '';
-                  if (files.length > 0) void attachmentState.addFiles(files);
+                  addDraftAttachments(files);
                 }}
               />
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>

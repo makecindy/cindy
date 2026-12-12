@@ -11,7 +11,7 @@ import {
 } from "@/chat/chatServerMediaCache";
 import type { ChatServerMedia, ResolveChatServerMedia } from "@/chat/chatServerClient";
 import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
-import { presentNativeInformationalAlert } from "./nativeModalPresentation";
+import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
