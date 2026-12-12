@@ -8,7 +8,7 @@ import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupSpeakerActivity, BotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
@@ -42,7 +42,7 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const { invoke, subscribe, unsubscribe } = useDeviceLink();
+  const { invoke, subscribe, unsubscribe } = useDeviceLinkActions();
   const lane = revealWaiting && executionStatus !== 'queued' ? sessionId ?? '' : '';
   useFocusEffect(useCallback(() => {
     if (!lane || !online) return;
@@ -100,7 +100,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
 function BotGroupLiveNotes({ deviceId, sessionId, clientId, groupId, executionId, since, running }: {
   deviceId: string; sessionId: string; clientId: string; groupId: string; executionId: string; since?: number; running: boolean;
 }) {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const messages = useRemoteSessionMessages(sessionId);
   const [history, setHistory] = useState<BotGroupProcessMessage[]>([]);
   useFocusEffect(useCallback(() => {

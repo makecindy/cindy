@@ -23,7 +23,7 @@ type Check = () => void;
 type RecordData = Record<string, unknown>;
 type RoomRoot = { botId: string; rootSessionId: string };
 type RestoreIdentity = { workingDir: string | null; remoteHostId: string | null; workspaceKind: 'dialogue' | 'project' };
-type HistoryTool = 'list_sessions' | 'list_teammates' | 'search_chat_history';
+type HistoryTool = 'list_sessions' | 'list_teammates' | 'search_chat_history' | 'list_tasks';
 
 export interface AccountRecordPorts {
   assertTopicWriter(botId: string, remote: boolean): Promise<void>;
@@ -189,7 +189,7 @@ export function createAccountRecordActions() {
         return delivered(async () => {
           const { tool, args: rawArgs } = requireObject(raw);
           const args = requireObject(rawArgs, 'args');
-          if ((tool !== 'list_sessions' && tool !== 'search_chat_history' && tool !== 'list_teammates') ||
+          if ((tool !== 'list_sessions' && tool !== 'search_chat_history' && tool !== 'list_teammates' && tool !== 'list_tasks') ||
               (args.device !== undefined && args.device !== 'local')) throwIpcError('INVALID_PARAMS', 'Invalid history query');
           const result = await ports.queryVisibleHistory(tool, { ...args, remoteVisibleOnly: true });
           scope.read();

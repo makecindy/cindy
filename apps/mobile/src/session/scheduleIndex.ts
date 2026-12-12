@@ -505,6 +505,11 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt
     && a.latestFailedRun?.scheduleId === b.latestFailedRun?.scheduleId
     && a.latestFailedRun?.scheduleStatus === b.latestFailedRun?.scheduleStatus
+    && a.latestFailedRun?.preRunBlocked === b.latestFailedRun?.preRunBlocked
+    && a.latestFailedRun?.scheduleName === b.latestFailedRun?.scheduleName
+    && a.latestFailedRun?.precheckContext?.code === b.latestFailedRun?.precheckContext?.code
+    && a.latestFailedRun?.precheckContext?.script === b.latestFailedRun?.precheckContext?.script
+    && a.latestFailedRun?.precheckContext?.failures === b.latestFailedRun?.precheckContext?.failures
     && a.latestFailedRun?.failureKind === b.latestFailedRun?.failureKind
     && a.latestFailedRun?.nextFireAt === b.latestFailedRun?.nextFireAt
     && a.latestFailedRun?.errorMsg === b.latestFailedRun?.errorMsg

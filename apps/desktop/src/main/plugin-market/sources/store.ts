@@ -59,12 +59,12 @@ export class MarketSourceStore {
       : this.filePathSource;
   }
 
-  list(): MarketSourceConfig[] {
-    return this.read().sources;
+  list(options?: { repair: false }): MarketSourceConfig[] {
+    return this.read(options).sources;
   }
 
-  get(name: string): MarketSourceConfig | null {
-    return this.read().sources.find((source) => source.name === name) ?? null;
+  get(name: string, options?: { repair: false }): MarketSourceConfig | null {
+    return this.read(options).sources.find((source) => source.name === name) ?? null;
   }
 
   add(config: MarketSourceConfig): void {
@@ -94,9 +94,9 @@ export class MarketSourceStore {
     return this.read().sources.some((config) => sourcesEqual(config.source, source));
   }
 
-  private read(): MarketSourcesData {
+  private read(options?: { repair: false }): MarketSourcesData {
     this.assertCurrent?.();
-    const text = readAtomicFileSync(this.filePath());
+    const text = readAtomicFileSync(this.filePath(), options);
     if (text === null) return emptySources();
     let raw: unknown;
     try {

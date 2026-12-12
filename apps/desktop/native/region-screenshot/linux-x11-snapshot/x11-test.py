@@ -26,10 +26,6 @@ ButtonPress = 4
 ButtonRelease = 5
 ButtonPressMask = 1 << 2
 ButtonReleaseMask = 1 << 3
-KeyPressMask = 1 << 0
-KeyReleaseMask = 1 << 1
-KeyPress = 2
-KeyRelease = 3
 CWOverrideRedirect = 1 << 9
 
 
@@ -128,6 +124,16 @@ def load_x11():
     return lib
 
 
+def read_exact(stream, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            raise AssertionError(f"EOF after {len(buf)}/{n} bytes")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def set_ulong_prop(lib, dpy, win, prop, ptype, values):
     arr = (ctypes.c_ulong * len(values))(*values)
     lib.XChangeProperty(dpy, win, prop, ptype, 32, PropModeReplace, arr, len(values))
@@ -188,6 +194,9 @@ def main():
     assert dpy, f"could not open DISPLAY={os.environ.get('DISPLAY')}"
     screen = lib.XDefaultScreen(dpy)
     root = lib.XRootWindow(dpy, screen)
+    lib.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.XDisplayWidth.restype = ctypes.c_int
+    root_width = lib.XDisplayWidth(dpy, screen)
 
     a_stacking = lib.XInternAtom(dpy, b"_NET_CLIENT_LIST_STACKING", 0)
     a_wm_pid = lib.XInternAtom(dpy, b"_NET_WM_PID", 0)
@@ -197,8 +206,8 @@ def main():
     a_wm_type_dock = lib.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_DOCK", 0)
     a_gtk_extents = lib.XInternAtom(dpy, b"_GTK_FRAME_EXTENTS", 0)
 
-    back_win = lib.XCreateSimpleWindow(dpy, root, 50, 50, 500, 400, 0, 0, 0)
-    front_win = lib.XCreateSimpleWindow(dpy, root, 200, 150, 300, 200, 0, 0, 0)
+    back_win = lib.XCreateSimpleWindow(dpy, root, 50, 50, 500, 400, 0, 0, 0x112233)
+    front_win = lib.XCreateSimpleWindow(dpy, root, 200, 150, 300, 200, 0, 0, 0x336699)
     overlay_win = lib.XCreateSimpleWindow(dpy, root, 0, 0, 1280, 800, 0, 0, 0)
     hidden_win = lib.XCreateSimpleWindow(dpy, root, 700, 10, 290, 290, 0, 0, 0)
     dock_win = lib.XCreateSimpleWindow(dpy, root, 0, 0, 1280, 32, 0, 0, 0)
@@ -360,6 +369,7 @@ def main():
         finally:
             for w in (ssd_client2, ssd_frame2, ssd_client, ssd_frame, behind_ssd):
                 lib.XDestroyWindow(dpy, w)
+            set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win])
             lib.XSync(dpy, 0)
 
         shared = lib.XCreateSimpleWindow(dpy, root, 0, 400, 600, 400, 0, 0, 0)
@@ -385,6 +395,7 @@ def main():
         finally:
             for w in (framed_overlay, overlay_frame, framed_under, shared_overlay, shared_client, shared):
                 lib.XDestroyWindow(dpy, w)
+            set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win])
             lib.XSync(dpy, 0)
 
         vroot = lib.XCreateSimpleWindow(dpy, root, 0, 460, 1280, 340, 0, 0, 0)
@@ -412,9 +423,63 @@ def main():
         finally:
             for w in (vclient_b, vframe_b, vclient_a, vframe_a, vroot):
                 lib.XDestroyWindow(dpy, w)
+            set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win])
             lib.XSync(dpy, 0)
 
-        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame + overlay exclusion + virtual root frames)")
+        r30 = send_req(proc, {"id": 30, "op": "keys"})
+        assert r30 == {"id": 30, "keys": None}, r30
+
+        r33 = send_req(proc, {
+            "id": 33, "op": "frame", "x": 220, "y": 170, "width": 20, "height": 10,
+            "edge": 1920, "encoding": "bgra",
+        })
+        assert r33 == {"id": 33, "width": 20, "height": 10, "encoding": "bgra", "byteLength": 800}, r33
+        pixels33 = read_exact(proc.stdout, 800)
+        assert pixels33[:4] == b"\x99\x66\x33\xff", f"unexpected first pixel: {pixels33[:4].hex()}"
+        assert pixels33[-4:] == b"\x99\x66\x33\xff", f"unexpected last pixel: {pixels33[-4:].hex()}"
+
+        r34 = send_req(proc, {
+            "id": 34, "op": "frame", "x": 220, "y": 170, "width": 64, "height": 32,
+            "edge": 32, "encoding": "bgra",
+        })
+        assert r34 == {"id": 34, "width": 32, "height": 16, "encoding": "bgra", "byteLength": 2048}, r34
+        pixels34 = read_exact(proc.stdout, 2048)
+        assert pixels34[:4] == b"\x99\x66\x33\xff", f"unexpected scaled pixel: {pixels34[:4].hex()}"
+
+        r34b = send_req(proc, {
+            "id": 35, "op": "frame", "x": 220, "y": 170, "width": 65, "height": 33,
+            "edge": 1920, "encoding": "bgra", "even": True,
+        })
+        assert r34b == {"id": 35, "width": 64, "height": 32, "encoding": "bgra", "byteLength": 8192}, r34b
+        pixels34b = read_exact(proc.stdout, 8192)
+        assert pixels34b[:4] == b"\x99\x66\x33\xff", f"unexpected even pixel: {pixels34b[:4].hex()}"
+
+        r34c = send_req(proc, {
+            "id": 36, "op": "frame", "x": 220, "y": 170, "width": 65, "height": 33,
+            "edge": 33, "encoding": "bgra", "even": True,
+        })
+        assert r34c == {"id": 36, "width": 32, "height": 16, "encoding": "bgra", "byteLength": 2048}, r34c
+        pixels34c = read_exact(proc.stdout, 2048)
+        assert pixels34c[:4] == b"\x99\x66\x33\xff", f"unexpected scaled even pixel: {pixels34c[:4].hex()}"
+
+        r34d = send_req(proc, {
+            "id": 37, "op": "frame", "x": 220, "y": 170, "width": 65, "height": 33,
+            "edge": 1920, "encoding": "bgra",
+        })
+        assert r34d == {"id": 37, "width": 65, "height": 33, "encoding": "bgra", "byteLength": 8580}, r34d
+        pixels34d = read_exact(proc.stdout, 8580)
+        assert pixels34d[:4] == b"\x99\x66\x33\xff", f"unexpected odd scroll pixel: {pixels34d[:4].hex()}"
+
+        r35 = send_req(proc, {
+            "id": 38, "op": "frame", "x": root_width - 10, "y": 0, "width": 50, "height": 50,
+            "edge": 1920, "encoding": "bgra",
+        })
+        assert r35 == {"id": 38, "error": "capture-unavailable"}, r35
+
+        r36 = send_req(proc, {"id": 39, "op": "windows"})
+        assert r36["id"] == 39 and isinstance(r36.get("windows"), list), r36
+
+        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame + overlay exclusion + virtual root frames + BGRA frame)")
         return 0
     finally:
         proc.stdin.close()

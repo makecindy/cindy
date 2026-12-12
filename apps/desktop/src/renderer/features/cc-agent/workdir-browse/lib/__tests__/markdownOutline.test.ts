@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   MAX_OUTLINE_HEADINGS,
@@ -49,6 +49,32 @@ describe('stripInlineMarkdown', () => {
 });
 
 describe('extractMarkdownHeadings', () => {
+  it.each(['- ', '* ', '> - ', '- * '])('bounds regex scanning for long repeated %j containers', (prefix) => {
+    const source = [`${prefix.repeat(8_000)}x - -`, '## Visible', '### Next'].join('\n');
+    const originalTest = RegExp.prototype.test;
+    let testedCharacters = 0;
+    const testSpy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, input) {
+      testedCharacters += input.length;
+      return originalTest.call(this, input);
+    });
+    let result;
+    try {
+      result = extractMarkdownHeadings(source);
+    } finally {
+      testSpy.mockRestore();
+    }
+    expect(result).toEqual([
+      { id: 'h-2', level: 2, text: 'Visible', line: 2 },
+      { id: 'h-3', level: 3, text: 'Next', line: 3 },
+    ]);
+    expect(testedCharacters).toBeLessThanOrEqual(source.length * 4);
+  });
+
+  it.each(['- - -', '*\t* *', '1. * * *', '> - - -'])('keeps %j thematic breaks out of list continuation state', (rule) => {
+    const source = [rule, '  <!--', '## Hidden'].join('\n');
+    expect(extractMarkdownHeadings(source)).toEqual([]);
+  });
+
   it('extracts ATX H1-H6 with 1-based lines across CRLF and skips empty or indented non-headings', () => {
     const md = [
       '# Title',

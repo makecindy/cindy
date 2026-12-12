@@ -1,185 +1,188 @@
-import { z } from 'zod';
-import { ORCA_WORKER_PERMISSION_MODES } from '../../shared/orca-worker-permission-mode';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { createLogger } from '@/lib/logger';
+import {
+  parseOrcaLegacySavedTeams, parseOrcaSavedTeamsMutation,
+  type OrcaSavedTeamsError, type OrcaSavedTeamsMutation, type OrcaSavedTeamsSnapshot,
+} from '@cindy/maker-shared/orca-saved-teams';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { OrcaTeamFavorite, OrcaTeamFavoriteMember, OrcaTeamFavoriteWriteResult } from './orcaTeamFavorites.types';
-import { persistentWorkerRoleOwnerKey } from './workerCreationPrefs';
 
 export type { OrcaTeamFavorite, OrcaTeamFavoriteMember, OrcaTeamFavoriteWriteResult } from './orcaTeamFavorites.types';
+export { MAX_ORCA_TEAM_FAVORITES, MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH } from '@cindy/maker-shared/orca-saved-teams';
 
 const STORAGE_PREFIX = 'cindy.orcaTeamFavorites:';
-const STORAGE_VERSION = 1;
-const MAX_V1_FAVORITE_MEMBERS = 20;
-const CHANGE_EVENT = 'cindy:orca-team-favorites-changed';
-const log = createLogger('OrcaTeamFavorites');
+const unavailable = { ok: false, reason: 'storage-unavailable' } as const;
+const ownerChanged = { ok: false, reason: 'owner-changed' } as const;
 
-export const MAX_ORCA_TEAM_FAVORITES = 50;
-export const MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH = 120;
-
-const optionalText = z.string().min(1).optional();
-const memberSchema = z.object({
-  role: z.string().min(1),
-  botId: optionalText,
-  agent: z.enum(['claude-code', 'codex', 'pi', 'acp']),
-  model: z.string(),
-  modelGroup: optionalText,
-  effort: z.string().optional(),
-  fast: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
-  providerId: z.string().min(1).nullable(),
-  workerPermissionMode: z.enum(ORCA_WORKER_PERMISSION_MODES).optional(),
-  followsWorkerPermissionDefault: z.literal(true).optional(),
-  executionDeviceId: optionalText,
-  agentDeviceId: optionalText.nullable(),
-  workingDir: optionalText,
-  projectPath: optionalText,
-  worktree: z.object({ sourceBranch: z.string().min(1) }).optional(),
-  workerDialogue: z.literal(true).optional(),
-}) satisfies z.ZodType<OrcaTeamFavoriteMember>;
-
-const nameSchema = z.string().trim().min(1).max(MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH);
-const favoriteInputSchema = z.object({
-  name: nameSchema,
-  members: z.array(memberSchema).min(1).max(MAX_V1_FAVORITE_MEMBERS),
-});
-const favoriteSchema = favoriteInputSchema.extend({
-  id: z.string().min(1),
-  createdAt: z.number().int().nonnegative(),
-});
-
-function storageKey(ownerId: string | null): string | null {
-  if (ownerId === null) return null;
-  const scope = persistentWorkerRoleOwnerKey(ownerId);
-  return scope === null ? null : `${STORAGE_PREFIX}${scope}`;
+interface FavoritesCache {
+  owner: ReturnType<typeof getDataOwnerGeneration>;
+  api: Window['electronAPI']['orcaSavedTeams'];
+  scope: string;
+  snapshot?: OrcaSavedTeamsSnapshot;
+  error?: OrcaSavedTeamsError;
+  request?: Promise<OrcaTeamFavoriteWriteResult<OrcaSavedTeamsSnapshot>>;
+  dirty: boolean;
+  listeners: Set<() => void>;
+  unsubscribe?: () => void;
 }
 
-function readFavorites(storage: Storage, key: string): OrcaTeamFavorite[] | null {
-  const raw = storage.getItem(key);
-  if (raw === null) return [];
-  let stored: unknown;
+let active: FavoritesCache | undefined;
+
+subscribeDataOwnerGeneration(() => {
+  active?.unsubscribe?.();
+  active = undefined;
+});
+
+function cacheFor(ownerId: string | null): FavoritesCache | undefined {
+  const owner = getDataOwnerGeneration();
+  if (!ownerId || owner.dataOwnerId !== ownerId) return undefined;
+  const api = window.electronAPI?.orcaSavedTeams;
+  if (!api) return undefined;
+  if (active?.api === api && isDataOwnerGenerationCurrent(active.owner)) return active;
+  let scope: string;
   try {
-    stored = JSON.parse(raw);
+    scope = window.electronAPI.workerPrefsOwnerScopeKey(ownerId);
   } catch {
-    log.warn('Unable to parse stored team favorites');
-    return [];
+    return undefined;
   }
+  if (!/^[a-f0-9]{20}$/.test(scope)) return undefined;
+  active?.unsubscribe?.();
+  active = { owner, api, scope, listeners: new Set(), dirty: true };
+  return active;
+}
 
-  if (!stored || typeof stored !== 'object' || !('version' in stored)) return [];
-  if (stored.version !== STORAGE_VERSION) return null;
-  if (!('favorites' in stored) || !Array.isArray(stored.favorites)) return [];
+function isCurrent(cache: FavoritesCache): boolean {
+  return active === cache && isDataOwnerGenerationCurrent(cache.owner);
+}
 
-  const favorites: OrcaTeamFavorite[] = [];
-  const ids = new Set<string>();
-  for (const item of stored.favorites) {
-    const parsed = favoriteSchema.safeParse(item);
-    if (!parsed.success || ids.has(parsed.data.id)) continue;
-    ids.add(parsed.data.id);
-    favorites.push(parsed.data);
-    if (favorites.length === MAX_ORCA_TEAM_FAVORITES) break;
-  }
-  return favorites;
+function ipcOwner(cache: FavoritesCache) {
+  return { scope: cache.scope, generation: cache.owner.generation };
+}
+
+function publish(cache: FavoritesCache, result: OrcaTeamFavoriteWriteResult<OrcaSavedTeamsSnapshot>) {
+  if (!isCurrent(cache)) return;
+  if (result.ok) {
+    if (!cache.snapshot || result.value.revision >= cache.snapshot.revision) cache.snapshot = result.value;
+    cache.error = undefined;
+  } else cache.error = result;
+  for (const listener of cache.listeners) listener();
+}
+
+async function importLegacy(cache: FavoritesCache): Promise<OrcaTeamFavoriteWriteResult<OrcaSavedTeamsSnapshot>> {
+  const key = STORAGE_PREFIX + JSON.stringify(['v2', cache.scope]);
+  return navigator.locks.request(key, async () => {
+    if (!isCurrent(cache)) return ownerChanged;
+    let raw: string | null;
+    try { raw = window.localStorage.getItem(key); } catch { return { ok: false, reason: 'legacy-read-denied' }; }
+    const source = raw === null ? { kind: 'missing' } as const : { kind: 'present', raw } as const;
+    const parsed = parseOrcaLegacySavedTeams(source);
+    if (!parsed.ok) return parsed;
+    const result = await cache.api.apply(ipcOwner(cache), { kind: 'import', source });
+    return result.ok ? { ok: true, value: result.snapshot } : result;
+  });
+}
+
+function refresh(cache: FavoritesCache): Promise<OrcaTeamFavoriteWriteResult<OrcaSavedTeamsSnapshot>> {
+  if (cache.request) return cache.request;
+  cache.dirty = false;
+  cache.request = (async () => {
+    try {
+      const result = await cache.api.get(ipcOwner(cache));
+      if (!isCurrent(cache)) return ownerChanged;
+      if (!result.ok) return result;
+      if (result.canImport && !result.snapshot.legacyImport) return await importLegacy(cache);
+      return { ok: true as const, value: result.snapshot };
+    } catch {
+      return unavailable;
+    }
+  })().then(result => {
+    cache.request = undefined;
+    if (!isCurrent(cache)) return ownerChanged;
+    publish(cache, result);
+    if (cache.dirty && cache.listeners.size) void refresh(cache);
+    return result;
+  });
+  return cache.request;
 }
 
 export function listOrcaTeamFavorites(ownerId: string | null): OrcaTeamFavorite[] {
-  try {
-    const key = storageKey(ownerId);
-    return key === null ? [] : (readFavorites(window.localStorage, key) ?? []);
-  } catch {
-    return [];
-  }
+  return [...(cacheFor(ownerId)?.snapshot?.favorites ?? [])];
+}
+
+export function readOrcaTeamFavoritesStatus(ownerId: string | null): { ready: boolean; error?: OrcaSavedTeamsError['reason'] } {
+  const cache = cacheFor(ownerId);
+  return { ready: !!cache?.snapshot, error: cache ? cache.error?.reason : 'storage-unavailable' };
 }
 
 export function subscribeOrcaTeamFavorites(ownerId: string | null, listener: () => void): () => void {
-  const key = storageKey(ownerId);
-  if (key === null) return () => {};
-
-  const onStorage = (event: StorageEvent) => {
-    if ((event.key === key || event.key === null) && event.storageArea === window.localStorage) listener();
-  };
-  const onLocalChange = (event: Event) => {
-    if ((event as CustomEvent<string>).detail === key) listener();
-  };
-  window.addEventListener('storage', onStorage);
-  window.addEventListener(CHANGE_EVENT, onLocalChange);
+  const cache = cacheFor(ownerId);
+  if (!cache) return () => {};
+  cache.listeners.add(listener);
+  cache.unsubscribe ??= cache.api.onChanged(() => {
+    if (!isCurrent(cache)) return;
+    cache.dirty = true;
+    void refresh(cache);
+  });
+  void refresh(cache);
   return () => {
-    window.removeEventListener('storage', onStorage);
-    window.removeEventListener(CHANGE_EVENT, onLocalChange);
+    cache.listeners.delete(listener);
+    if (!cache.listeners.size) {
+      cache.unsubscribe?.();
+      cache.unsubscribe = undefined;
+    }
   };
 }
 
-async function mutateFavorites<T>(
-  ownerId: string | null,
-  mutate: (favorites: OrcaTeamFavorite[]) => OrcaTeamFavoriteWriteResult<T>,
-): Promise<OrcaTeamFavoriteWriteResult<T>> {
-  const owner = getDataOwnerGeneration();
-  const key = storageKey(ownerId);
-  if (key === null) return { ok: false, reason: 'storage-unavailable' };
-  if (ownerId !== owner.dataOwnerId) return { ok: false, reason: 'owner-changed' };
+type FavoriteAction = Exclude<OrcaSavedTeamsMutation, { kind: 'import' }>;
 
-  let result: OrcaTeamFavoriteWriteResult<T>;
+async function mutate(ownerId: string | null, action: FavoriteAction): Promise<OrcaTeamFavoriteWriteResult<OrcaTeamFavorite | undefined>> {
+  if (ownerId !== null && ownerId !== getDataOwnerGeneration().dataOwnerId) return ownerChanged;
+  const cache = cacheFor(ownerId);
+  if (!cache) return unavailable;
+  if (!cache.snapshot || cache.error) {
+    const result = await refresh(cache);
+    if (!result.ok) return result;
+  }
+  if (!isCurrent(cache)) return ownerChanged;
+  const parsed = parseOrcaSavedTeamsMutation(action);
+  if (!parsed) return { ok: false, reason: 'invalid-input' };
   try {
-    result = await navigator.locks.request(key, () => {
-      if (!isDataOwnerGenerationCurrent(owner)) return { ok: false, reason: 'owner-changed' };
-      const storage = window.localStorage;
-      const favorites = readFavorites(storage, key);
-      if (favorites === null) return { ok: false, reason: 'unsupported-version' };
-      const result = mutate(favorites);
-      if (result.ok) storage.setItem(key, JSON.stringify({ version: STORAGE_VERSION, favorites }));
+    const result = await cache.api.apply(ipcOwner(cache), parsed);
+    if (!isCurrent(cache)) return ownerChanged;
+    if (!result.ok) {
+      if (result.reason === 'conflict' || result.reason === 'not-found') void refresh(cache);
       return result;
-    });
+    }
+    publish(cache, { ok: true, value: result.snapshot });
+    return { ok: true, value: result.snapshot.favorites.find(team => team.id === result.valueId) };
   } catch {
-    return { ok: false, reason: 'storage-unavailable' };
+    return unavailable;
   }
-
-  if (result.ok) {
-    if (!isDataOwnerGenerationCurrent(owner)) return { ok: false, reason: 'owner-changed' };
-    window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: key }));
-  }
-  return result;
 }
 
 export async function saveOrcaTeamFavorite(
   ownerId: string | null,
-  input: { name: string; members: readonly OrcaTeamFavoriteMember[]; id?: string },
+  input: { name: string; members: readonly OrcaTeamFavoriteMember[] } &
+    ({ id?: undefined; expectedRevision?: undefined } | { id: string; expectedRevision: number }),
 ): Promise<OrcaTeamFavoriteWriteResult<OrcaTeamFavorite>> {
-  const parsed = favoriteInputSchema.safeParse(input);
-  if (!parsed.success) return { ok: false, reason: 'invalid-input' };
-  return mutateFavorites(ownerId, (favorites) => {
-    if (input.id !== undefined) {
-      const favorite = favorites.find(({ id }) => id === input.id);
-      if (!favorite) return { ok: false, reason: 'not-found' };
-      favorite.members = parsed.data.members;
-      return { ok: true, value: favorite };
-    }
-    if (favorites.length >= MAX_ORCA_TEAM_FAVORITES) return { ok: false, reason: 'limit' };
-    const favorite = { ...parsed.data, id: crypto.randomUUID(), createdAt: Date.now() };
-    favorites.unshift(favorite);
-    return { ok: true, value: favorite };
+  const intent = parseOrcaSavedTeamsMutation({ kind: 'add', name: input.name.trim(), members: input.members });
+  if (!intent || intent.kind !== 'add') return { ok: false, reason: 'invalid-input' };
+  const result = await mutate(ownerId, input.id === undefined ? intent : {
+    kind: 'overwrite', id: input.id, expectedRevision: input.expectedRevision, members: input.members,
   });
+  if (!result.ok) return result;
+  return result.value ? { ok: true, value: result.value } : unavailable;
 }
 
 export async function renameOrcaTeamFavorite(
-  ownerId: string | null,
-  id: string,
-  name: string,
+  ownerId: string | null, id: string, name: string, expectedRevision: number,
 ): Promise<OrcaTeamFavoriteWriteResult<OrcaTeamFavorite>> {
-  const parsed = nameSchema.safeParse(name);
-  if (!parsed.success) return { ok: false, reason: 'invalid-input' };
-  return mutateFavorites(ownerId, (favorites) => {
-    const favorite = favorites.find((favorite) => favorite.id === id);
-    if (!favorite) return { ok: false, reason: 'not-found' };
-    favorite.name = parsed.data;
-    return { ok: true, value: favorite };
-  });
+  const result = await mutate(ownerId, { kind: 'rename', id, name: name.trim(), expectedRevision });
+  if (!result.ok) return result;
+  return result.value ? { ok: true, value: result.value } : unavailable;
 }
 
-export function removeOrcaTeamFavorite(
-  ownerId: string | null,
-  id: string,
+export async function removeOrcaTeamFavorite(
+  ownerId: string | null, id: string, expectedRevision: number,
 ): Promise<OrcaTeamFavoriteWriteResult<void>> {
-  return mutateFavorites(ownerId, (favorites) => {
-    const index = favorites.findIndex((favorite) => favorite.id === id);
-    if (index === -1) return { ok: false, reason: 'not-found' };
-    favorites.splice(index, 1);
-    return { ok: true, value: undefined };
-  });
+  const result = await mutate(ownerId, { kind: 'delete', id, expectedRevision });
+  return result.ok ? { ok: true, value: undefined } : result;
 }

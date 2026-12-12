@@ -11,6 +11,7 @@ import {
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   type AgentDeps,
+  type AgentMcpSyncResult,
   type AgentSessionHandle,
   type SendOptions,
   type StartSessionOptions,
@@ -101,6 +102,7 @@ import {
   ACP_ERROR_AUTH_REQUIRED,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
+  ACP_SET_MCP_SERVERS_METHOD,
   ACP_STEERING_METHOD,
   JSONRPC_INVALID_PARAMS,
   JSONRPC_METHOD_NOT_FOUND,
@@ -133,6 +135,10 @@ import {
 } from './protocol.js';
 import { AcpGenerationTiming } from './generation-timing.js';
 import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
+import {
+  buildAcpMcpFingerprints,
+  diffMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
 
@@ -223,12 +229,21 @@ interface AcpContextSnapshotSource {
 
 type AcpBriefingRefreshReason = 'compaction' | 'legacy-fallback';
 
+export interface AcpMcpSyncResolution {
+  readonly servers: readonly AcpMcpServer[];
+  readonly providerFingerprints?: ReadonlyMap<string, string>;
+  commit(): void;
+  discard(): void;
+}
+
 export interface OpenAcpSessionOptions {
   recoverVerification?: AcpVerificationRecovery;
   transport: AcpLineTransport;
   cwd: string;
   clientInfo: AcpClientInfo;
   mcpServers?: readonly AcpMcpServer[];
+  initialMcpProviderFingerprints?: ReadonlyMap<string, string>;
+  resolveMcpServers?: (previewOnly: boolean) => Promise<AcpMcpSyncResolution | null>;
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
@@ -609,6 +624,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       configOptions: normalizeConfigOptions(result.configOptions),
       resumeOutcome: outcome,
       acceptedMcpServers,
+      acceptedMcpFingerprints: buildAcpMcpFingerprints(accepted, opts.initialMcpProviderFingerprints),
       droppedMcpServers: dropped,
       briefing: outcome === 'new'
         ? snapshot ? opts.dynamicBriefing ?? ''
@@ -778,6 +794,7 @@ interface AcpSessionInit {
   configOptions: AcpConfigOption[];
   resumeOutcome: AcpResumeOutcome;
   acceptedMcpServers: string[];
+  acceptedMcpFingerprints: Map<string, string>;
   droppedMcpServers: string[];
   briefing: string;
   snapshotBytes?: number;
@@ -850,11 +867,14 @@ export class AcpSession {
   private readonly expandSlashInvocation: ((text: string) => Promise<string | null>) | undefined;
   private readonly cancelGraceMs: number;
   private readonly onVendorOptionsChange: ((patch: Record<string, unknown>) => void) | undefined;
+  private readonly resolveMcpServers: OpenAcpSessionOptions['resolveMcpServers'];
+  private readonly requiredMcpServers: readonly string[];
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
   private readonly subagents: AcpSubagents;
-  private readonly acceptedMcpServers: readonly string[];
+  private acceptedMcpServers: readonly string[];
+  private mountedMcpFingerprints: Map<string, string>;
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
@@ -962,6 +982,9 @@ export class AcpSession {
     this.resumeOutcome = init.resumeOutcome;
     this.droppedMcpServers = init.droppedMcpServers;
     this.acceptedMcpServers = init.acceptedMcpServers;
+    this.mountedMcpFingerprints = init.acceptedMcpFingerprints;
+    this.resolveMcpServers = init.options.resolveMcpServers;
+    this.requiredMcpServers = init.options.requiredMcpServers ?? [];
     this.getOrcaRole = init.options.getOrcaRole;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
@@ -1129,6 +1152,74 @@ export class AcpSession {
   canResumeAfterClose(): boolean {
     const { loadSession, sessionCapabilities } = this.initializeResult.agentCapabilities;
     return sessionCapabilities.resume || loadSession;
+  }
+
+  async syncMcpServers(opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult> {
+    if (this.ended || this.reviewMode || this.hostToolsOnly || !this.resolveMcpServers) {
+      return { status: 'unsupported' };
+    }
+    const preview = await this.resolveMcpServers(true);
+    if (!preview) return { status: 'unsupported' };
+    let previewDiff: ReturnType<typeof diffMcpFingerprints>;
+    try {
+      const { accepted } = filterMcpServers(preview.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
+      const nextFingerprints = buildAcpMcpFingerprints(accepted, preview.providerFingerprints);
+      previewDiff = diffMcpFingerprints(this.mountedMcpFingerprints, nextFingerprints);
+    } finally {
+      preview.discard();
+    }
+    if (opts?.signal?.aborted || this.ended) return { status: 'unchanged' };
+    if (!previewDiff.changed) return { status: 'unchanged' };
+    if (!this.initializeResult.mcpHotReload) {
+      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+    }
+    const live = await this.resolveMcpServers(false);
+    if (!live) {
+      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+    }
+    let committed = false;
+    try {
+      const { accepted } = filterMcpServers(live.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
+      const missingRequired = this.requiredMcpServers.filter((name) => !accepted.some((server) => server.name === name));
+      if (this.ended || opts?.signal?.aborted) {
+        return { status: 'unchanged' };
+      }
+      if (missingRequired.length > 0) {
+        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+      }
+      const liveFingerprints = buildAcpMcpFingerprints(accepted, live.providerFingerprints);
+      const liveDiff = diffMcpFingerprints(this.mountedMcpFingerprints, liveFingerprints);
+      if (!liveDiff.changed) {
+        return { status: 'unchanged' };
+      }
+      try {
+        await this.connection.request(ACP_SET_MCP_SERVERS_METHOD, {
+          sessionId: this.id,
+          mcpServers: accepted,
+        });
+      } catch (error) {
+        this.logger?.warn('acp: native MCP hot-reload failed; falling back to recycle if resumable', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+      }
+      if (this.ended) {
+        return { status: 'unchanged' };
+      }
+      live.commit();
+      committed = true;
+      this.acceptedMcpServers = accepted.map((server) => server.name);
+      this.mountedMcpFingerprints = liveFingerprints;
+      this.onVendorOptionsChange?.({ cindyRuntimeMcpServerNames: [...this.acceptedMcpServers] });
+      return {
+        status: 'synced',
+        added: liveDiff.added,
+        removed: liveDiff.removed,
+        updated: liveDiff.updated,
+      };
+    } finally {
+      if (!committed) live.discard();
+    }
   }
 
   private hasBackgroundWork(): boolean {
