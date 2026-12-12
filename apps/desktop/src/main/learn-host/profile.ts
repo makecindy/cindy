@@ -114,12 +114,15 @@ export async function collectLearnProfile(
     let scopedLabel = '';
     if (originWorkdir && !isDialogueWorkdir(originWorkdir)) {
       const key = await resolveMemoryScopeKey(originWorkdir);
-      const scopedDir = path.join(root, 'maker-memory', memoryScopeDirName(key));
       scopedLabel = path.basename(originWorkdir);
-      const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
-        () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
-      );
-      if (isActive) scopedFiles.push(...(await listShardFiles(scopedDir, ['user', 'feedback', 'project'])));
+      const scopeDirs = new Set([memoryScopeDirName(key), memoryScopeDirName(originWorkdir)]);
+      for (const dir of scopeDirs) {
+        const scopedDir = path.join(root, 'maker-memory', dir);
+        const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
+          () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+        );
+        if (isActive) scopedFiles.push(...(await listShardFiles(scopedDir, ['user', 'feedback', 'project'])));
+      }
     }
 
     const shards: ProfileShard[] = [];

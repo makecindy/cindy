@@ -1,0 +1,93 @@
+import { execFile } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { buildMemoryScopeKey, memoryScopeDirName, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
+
+vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => 'test-owner',
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(os.tmpdir(), 'learn-profile-owner', ...parts),
+}));
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ warn: vi.fn() }),
+}));
+vi.mock('../../maker-host/memory-settings-store', () => ({
+  readMemorySettings: () => ({ maker: true }),
+}));
+
+import { collectLearnProfile } from '../profile';
+
+const execFileAsync = promisify(execFile);
+let fixture: string;
+let repo: string;
+let sub: string;
+let owner: string;
+
+beforeEach(async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'learn-profile-git-'));
+  repo = path.join(fixture, 'repo');
+  sub = path.join(repo, 'sub');
+  owner = path.join(fixture, 'owner');
+  await fs.mkdir(sub, { recursive: true });
+  await fs.mkdir(owner);
+  await execFileAsync('git', ['init', repo], { windowsHide: true });
+});
+
+afterEach(async () => {
+  await fs.rm(fixture, { recursive: true, force: true });
+});
+
+async function writeProject(scope: string, body: string, account = owner): Promise<string> {
+  const dir = path.join(account, 'maker-memory', memoryScopeDirName(scope));
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'project_rule.md'), body);
+  return dir;
+}
+
+it('reads the originating legacy sub-scope before any memory manager migration without changing files', async () => {
+  const legacy = await writeProject(sub, 'legacy source convention');
+  expect(await resolveMemoryScopeKey(sub)).toBe(await resolveMemoryScopeKey(repo));
+
+  const profile = await collectLearnProfile(sub, () => owner);
+
+  expect(profile.used).toBe(true);
+  expect(profile.block).toContain('legacy source convention');
+  expect(await fs.readdir(legacy)).toEqual(['project_rule.md']);
+  expect(await fs.readdir(path.join(owner, 'maker-memory'))).toEqual([memoryScopeDirName(sub)]);
+});
+
+it('keeps root and account memories while excluding merged, neighboring, other-account and local SSH sources', async () => {
+  await writeProject(repo, 'canonical root convention');
+  const legacy = await writeProject(sub, 'legacy source convention');
+  await writeProject(path.join(repo, 'sibling'), 'neighbor convention');
+  await writeProject(sub, 'other account convention', path.join(fixture, 'other-owner'));
+  const userDir = path.join(owner, 'user-memory');
+  await fs.mkdir(userDir);
+  await fs.writeFile(path.join(userDir, 'user_tone.md'), 'account preference');
+
+  const profile = await collectLearnProfile(sub, () => owner);
+  expect(profile.block).toContain('canonical root convention');
+  expect(profile.block).toContain('legacy source convention');
+  expect(profile.block).toContain('account preference');
+  expect(profile.block).not.toContain('neighbor convention');
+  expect(profile.block).not.toContain('other account convention');
+  const rootProfile = await collectLearnProfile(repo, () => owner);
+  expect(rootProfile.block.match(/canonical root convention/g)).toHaveLength(1);
+  expect(rootProfile.block).not.toContain('legacy source convention');
+
+  await fs.writeFile(path.join(legacy, SUBSCOPE_MERGE_RECEIPT), '{}');
+  const merged = await collectLearnProfile(sub, () => owner);
+  expect(merged.block).toContain('canonical root convention');
+  expect(merged.block).not.toContain('legacy source convention');
+
+  const remote = buildMemoryScopeKey(sub, 'remote-fixture');
+  await writeProject(remote, 'remote convention');
+  const ssh = await collectLearnProfile(remote, () => owner);
+  expect(ssh.block).toContain('remote convention');
+  expect(ssh.block).toContain('account preference');
+  expect(ssh.block).not.toContain('canonical root convention');
+  expect(ssh.block).not.toContain('legacy source convention');
+});
