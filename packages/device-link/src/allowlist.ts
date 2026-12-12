@@ -20,6 +20,7 @@ import { DL_VOICE_CALL_CHANNEL } from './voiceCall.js';
 import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
+import { REMOTE_UTILITY_TEXT_CHANNEL } from './remoteUtilityText.js';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -222,6 +223,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   WOL_WAKE_CHANNEL,
   REMOTE_AGENT_CHANNEL,
+  REMOTE_UTILITY_TEXT_CHANNEL,
   PROVIDER_GROUP_REMOTE_CHANNEL,
   DL_VOICE_TRANSCRIBE_CHANNEL,
   DL_VOICE_CREDENTIAL_SYNC_CHANNEL,
@@ -487,6 +489,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
 ]);
 
 export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
+  [REMOTE_UTILITY_TEXT_CHANNEL]: 120_000,
   'maker:review:start': 90_000,
   'maker:turn-change-set:apply': 90_000,
   [FILE_PEER_CHANNEL]: 30_000,

@@ -977,6 +977,7 @@ import {
   resolveLightestPluginTaskFallback,
 } from './pluginTaskDefaultRoute.js';
 import { reportPluginTaskAuxiliaryFallback } from '../utility-model/auxiliaryModelHealthService.js';
+import { isRemoteAuxiliaryModelRef } from '../../shared/remoteAuxiliaryModelRef.js';
 import { findRepositoryFolders, folderRepositories } from './groupProjectFolder.js';
 import { runGit } from '../git-review/gitRunner.js';
 import { refineGroupTopic } from './groupTaskNaming.js';
@@ -17621,12 +17622,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!sourceSessionId && pluginTaskSelectionIsOpen(selection)) {
           for (const { candidate, effort } of pluginTaskRouteAttempts(auxiliaryChainSessionCandidates(getEffectiveAuxiliaryModelRefs()))) {
             try {
+              if (candidate.agentDeviceId) {
+                const remote = await resolveRemotePluginTaskRoute({ ...candidate,
+                  agentKind: candidate.agentKind === 'claude-code' ? 'cc' : candidate.agentKind,
+                  effort: effort ?? '', fastMode: false,
+                }, {
+                  readProviders: readPluginRouteProviders,
+                  assertCurrent: () => assertPlugin(pluginId),
+                });
+                assertPlugin(pluginId);
+                return remote;
+              }
               execution = await resolveSessionExecution({ ...selection, ...candidate, ...(effort ? { effort } : {}) });
               assertPlugin(pluginId);
               break;
             } catch { execution = undefined; }
           }
           if (execution) reportPluginTaskAuxiliaryFallback(null);
+          else if (getEffectiveAuxiliaryModelRefs().some(isRemoteAuxiliaryModelRef)) return routeUnavailable();
           else {
             execution = await resolveLightestPluginTaskFallback(resolveSessionExecution, selection);
             assertPlugin(pluginId);

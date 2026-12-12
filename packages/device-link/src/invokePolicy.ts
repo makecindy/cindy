@@ -11,6 +11,7 @@ import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs 
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
+import { REMOTE_UTILITY_TEXT_CHANNEL } from './remoteUtilityText.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import {
   DL_VOICE_CALL_CHANNEL,
@@ -23,6 +24,12 @@ import {
   REMOTE_TERMINAL_OPEN_TIMEOUT_MS,
   REMOTE_TERMINAL_OP_TIMEOUT_MS,
 } from './remoteTerminal.js';
+
+export function isRemoteUtilityCancelInvoke(payload: InvokePayload | undefined): boolean {
+  const request = payload?.args?.[0];
+  return payload?.channel === REMOTE_UTILITY_TEXT_CHANNEL && !!request && typeof request === 'object'
+    && 'op' in request && request.op === 'cancel';
+}
 
 const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:provider:list',
@@ -137,6 +144,7 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
 }
 
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
+  if (isRemoteUtilityCancelInvoke(payload)) return true;
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   const request = payload.args?.[0];
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&

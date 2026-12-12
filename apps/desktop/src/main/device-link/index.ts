@@ -41,6 +41,7 @@ import {
   DL_VOICE_CALL_CHANNEL,
   DL_VOICE_CALL_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
+  isRemoteUtilityCancelInvoke,
   isProviderSharePeer,
   isScopedPeer,
   parseSharedTaskPeer,
@@ -3467,6 +3468,7 @@ async function remoteInvokeLive(
     (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
     || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
     || (channel === DL_VOICE_CALL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'end')
+    || isRemoteUtilityCancelInvoke({ channel, args })
   ) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
