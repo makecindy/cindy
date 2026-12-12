@@ -2875,6 +2875,21 @@
           "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen",
           "grant": "Zugriff erlauben",
           "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist"
+        },
+        "image": {
+          "label": "Bild des Sichtschutzes",
+          "hint": "Verwende ein Cindy-Hintergrundbild oder ein eigenes Bild als Abdeckung. Wer den Computer berührt, sperrt ihn sofort.",
+          "choose": "Bild wählen",
+          "defaultOption": "Cindy-Illustration",
+          "customOption": "Eigenes Bild",
+          "pickFile": "Datei wählen…",
+          "replaceFile": "Bild ersetzen…",
+          "preparing": "Bild wird vorbereitet…",
+          "failed": "Dieses Bild konnte nicht verwendet werden. Versuche es erneut.",
+          "done": "Fertig",
+          "pickerHeading": "Bild des Sichtschutzes",
+          "pickerBody": "Wähle ein Cindy-Hintergrundbild oder ein eigenes Bild. Der Statustext bleibt darüber sichtbar.",
+          "invalidImage": "Wähle ein PNG-, JPEG- oder WebP-Bild mit höchstens 20 MB und 40 Megapixeln."
         }
       }
     },

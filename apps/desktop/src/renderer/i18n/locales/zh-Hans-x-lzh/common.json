@@ -2837,6 +2837,21 @@
           "permissionMissing": "隐私画面须辅助功能之权",
           "grant": "往授之",
           "inactive": "启「以隐私画面代锁屏」后方生效"
+        },
+        "image": {
+          "label": "隐私画面之图",
+          "hint": "以 Cindy 壁纸预设或己图覆之；有人触机仍即锁屏。",
+          "choose": "择图",
+          "defaultOption": "Cindy 插画",
+          "customOption": "己图",
+          "pickFile": "择档…",
+          "replaceFile": "易图…",
+          "preparing": "方备其图…",
+          "failed": "此图不可用，请再试。",
+          "done": "毕",
+          "pickerHeading": "隐私画面之图",
+          "pickerBody": "择 Cindy 壁纸预设，或用己图。画面说明文字仍存。",
+          "invalidImage": "请择不大于 20 MB、四千万像素之 PNG、JPEG 或 WebP 图。"
         }
       }
     },

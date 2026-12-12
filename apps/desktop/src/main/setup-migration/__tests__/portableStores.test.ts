@@ -66,9 +66,9 @@ describe('portable store device-bound filters', () => {
       writeSwallowActivationClick,
       windowBehaviorPortableSettings,
     } = await import('../../window-behavior-settings-store.js');
-    writeSwallowActivationClick(true);
-    writeAwayGuard(true);
-    writeAwayGuardDelay(60);
+    await writeSwallowActivationClick(true);
+    await writeAwayGuard(true);
+    await writeAwayGuardDelay(60);
     expect(windowBehaviorPortableSettings.readCustomized()).toEqual({
       swallowActivationClick: true,
     });

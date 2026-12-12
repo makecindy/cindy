@@ -22,47 +22,49 @@ export const cindyMediaSchemePrivilege: CustomScheme = {
 };
 
 export function registerCindyMediaProtocolHandler(): void {
-  protocol.handle(SCHEME, async (request) => {
-    try {
-      if (blobStore.parseOrgSplashUrl(request.url)) {
-        const { buffer, mimeType } = await blobStore.readOrgSplashFile(request.url);
-        return buildRangedMediaResponse({
-          buffer,
-          mimeType,
-          rangeHeader: request.headers.get('range'),
-          cacheControl: 'public, max-age=31536000, immutable',
-        });
-      }
-      if (blobStore.parseClientWallpaperUrl(request.url)?.ext === '.mp4') {
-        return await buildRangedFileResponse({
-          ...(await blobStore.openClientWallpaperVideo(request.url)),
-          rangeHeader: request.headers.get('range'),
-          cacheControl: 'public, max-age=31536000, immutable',
-          signal: request.signal,
-        });
-      }
-      const { buffer, mimeType } = blobStore.parseClientWallpaperUrl(request.url)
-        ? await blobStore.readClientWallpaperFile(request.url)
-        : await blobStore.readFile(request.url);
-      const parsed = blobStore.parseBlobUrl(request.url);
-      if (parsed) void ledger.touchBlob(parsed.hash);
+  protocol.handle(SCHEME, handleCindyMediaRequest);
+}
+
+export async function handleCindyMediaRequest(request: Request): Promise<Response> {
+  try {
+    if (blobStore.parseOrgSplashUrl(request.url)) {
+      const { buffer, mimeType } = await blobStore.readOrgSplashFile(request.url);
       return buildRangedMediaResponse({
         buffer,
         mimeType,
         rangeHeader: request.headers.get('range'),
         cacheControl: 'public, max-age=31536000, immutable',
       });
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      const msg = (err as Error)?.message ?? '';
-      if (msg.includes('cindy-media:')) {
-        return new Response(null, { status: 403 });
-      }
-      if (code === 'ENOENT') {
-        return new Response(null, { status: 404 });
-      }
-      log.error('[cindy-media] handler error:', err);
-      return new Response(null, { status: 500 });
     }
-  });
+    if (blobStore.parseClientWallpaperUrl(request.url)?.ext === '.mp4') {
+      return await buildRangedFileResponse({
+        ...(await blobStore.openClientWallpaperVideo(request.url)),
+        rangeHeader: request.headers.get('range'),
+        cacheControl: 'public, max-age=31536000, immutable',
+        signal: request.signal,
+      });
+    }
+    const { buffer, mimeType } = blobStore.parseClientWallpaperUrl(request.url)
+      ? await blobStore.readClientWallpaperFile(request.url)
+      : await blobStore.readFile(request.url);
+    const parsed = blobStore.parseBlobUrl(request.url);
+    if (parsed) void ledger.touchBlob(parsed.hash);
+    return buildRangedMediaResponse({
+      buffer,
+      mimeType,
+      rangeHeader: request.headers.get('range'),
+      cacheControl: 'public, max-age=31536000, immutable',
+    });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    const msg = (err as Error)?.message ?? '';
+    if (msg.includes('cindy-media:')) {
+      return new Response(null, { status: 403 });
+    }
+    if (code === 'ENOENT') {
+      return new Response(null, { status: 404 });
+    }
+    log.error('[cindy-media] handler error:', err);
+    return new Response(null, { status: 500 });
+  }
 }

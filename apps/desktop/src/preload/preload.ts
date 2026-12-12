@@ -177,12 +177,15 @@ import {
 } from '../shared/menubarQuota';
 import {
   AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_IMPORT_IMAGE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  AWAY_GUARD_SET_IMAGE_CHANNEL,
   type AwayGuardDelaySeconds,
   type AwayGuardPreviewResult,
   type AwayGuardState,
+  type PrivacyScreenImage,
 } from '../shared/awayGuard';
 import {
   CODEX_MICRO_GUARD_GET_STATE_CHANNEL,
@@ -2377,6 +2380,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(AWAY_GUARD_SET_ENABLED_CHANNEL, enabled),
     setAwayGuardDelay: (delaySeconds: AwayGuardDelaySeconds | null): Promise<AwayGuardState> =>
       ipcRenderer.invoke(AWAY_GUARD_SET_DELAY_CHANNEL, delaySeconds),
+    setPrivacyScreenImage: (image: PrivacyScreenImage): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_SET_IMAGE_CHANNEL, image),
+    importPrivacyScreenImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_IMPORT_IMAGE_CHANNEL),
     previewAwayGuard: (): Promise<AwayGuardPreviewResult> => ipcRenderer.invoke(AWAY_GUARD_PREVIEW_CHANNEL),
     setSwallowActivationClick: (enabled: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(WINDOW_BEHAVIOR_SET_SWALLOW_ACTIVATION_CLICK_CHANNEL, enabled),

@@ -2923,6 +2923,21 @@
           "permissionMissing": "A tela de privacidade precisa da permissão de Acessibilidade",
           "grant": "Permitir acesso",
           "inactive": "Funciona enquanto “Usar tela de privacidade em vez de bloquear” estiver ativado"
+        },
+        "image": {
+          "label": "Imagem da tela de privacidade",
+          "hint": "Use um papel de parede Cindy ou sua própria imagem como cobertura. Tocar no computador bloqueia na hora.",
+          "choose": "Escolher imagem",
+          "defaultOption": "Ilustração Cindy",
+          "customOption": "Sua imagem",
+          "pickFile": "Escolher arquivo…",
+          "replaceFile": "Trocar imagem…",
+          "preparing": "Preparando a imagem…",
+          "failed": "Não foi possível usar esta imagem. Tente novamente.",
+          "done": "Concluído",
+          "pickerHeading": "Imagem da tela de privacidade",
+          "pickerBody": "Escolha um papel de parede Cindy ou sua própria imagem. O texto de status fica por cima.",
+          "invalidImage": "Escolha uma imagem PNG, JPEG ou WebP de até 20 MB e 40 megapixels."
         }
       }
     },

@@ -2923,6 +2923,21 @@
           "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité",
           "grant": "Autoriser",
           "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé"
+        },
+        "image": {
+          "label": "Image de l'écran de confidentialité",
+          "hint": "Utilisez un fond d'écran Cindy ou votre propre image comme voile. Toucher l'ordinateur le verrouille aussitôt.",
+          "choose": "Choisir une image",
+          "defaultOption": "Illustration Cindy",
+          "customOption": "Votre image",
+          "pickFile": "Choisir un fichier…",
+          "replaceFile": "Changer d'image…",
+          "preparing": "Préparation de l'image…",
+          "failed": "Cette image n'a pas pu être utilisée. Réessayez.",
+          "done": "Terminé",
+          "pickerHeading": "Image de l'écran de confidentialité",
+          "pickerBody": "Choisissez un fond Cindy ou votre propre image. Le texte d'état reste au-dessus.",
+          "invalidImage": "Choisissez une image PNG, JPEG ou WebP de 20 Mo maximum et 40 mégapixels au plus."
         }
       }
     },

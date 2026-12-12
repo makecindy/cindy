@@ -149,9 +149,11 @@ async function ensureWallpaperAsset(
             buffer: bytes,
             mimeType: kind === 'image' ? 'image/webp' : 'video/mp4',
           });
-          await recycleClientWallpapers(readReferencedClientWallpaperUrls(), ext).catch(
-            () => undefined,
-          );
+          try {
+            await recycleClientWallpapers(readReferencedClientWallpaperUrls(), ext);
+          } catch {
+            log.warn('Unused client wallpaper cleanup deferred');
+          }
           return media.url;
         });
         reporter.setPhase('completed');

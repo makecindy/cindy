@@ -1,9 +1,11 @@
-import type { KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { toast } from '@/lib/toast';
+import { getBuiltinWallpaperPreview } from '@/lib/wallpaper';
+import defaultArtwork from '@/assets/splash/illustration.webp';
 import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -15,6 +17,7 @@ import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
 import { BehaviorRow } from './BehaviorRow';
+import { PrivacyScreenImageDialog } from './PrivacyScreenImageDialog';
 
 type AwayMode = 'system' | 'awake' | 'privacy';
 
@@ -76,6 +79,8 @@ export function AwayFromComputerSection() {
   const platform = window.electronAPI?.platform;
   const canPreview = platform !== 'linux';
   const shortcutAvailable = useAwayGuardShortcutAvailable() && awayGuard.available && platform === 'darwin';
+  const [imageOpen, setImageOpen] = useState(false);
+  const imageButton = useRef<HTMLButtonElement>(null);
 
   const idle = awayGuard.preview === 'idle';
   const permissionUnknown = awayGuard.preview === 'checkFailed' ||
@@ -171,6 +176,42 @@ export function AwayFromComputerSection() {
 
   const privacySettings = privacyOn && awayGuard.state ? (
     <>
+      {platform === 'darwin' && (
+        <SettingsRow
+          title={
+            <span id={awayFromComputerSettings.awayGuardImage.targetId}>
+              {t(awayFromComputerSettings.awayGuardImage.titleKey)}
+            </span>
+          }
+          hint={t(awayFromComputerSettings.awayGuardImage.descriptionKey)}
+          trailing={
+            <div className="flex items-center gap-3">
+              <span
+                aria-hidden
+                className="h-9 w-14 shrink-0 rounded-lg border border-[var(--border-default)] bg-[var(--settings-input-bg)] bg-cover bg-center"
+                style={{
+                  backgroundImage:
+                    awayGuard.state!.image.kind === 'wallpaper'
+                      ? getBuiltinWallpaperPreview(awayGuard.state!.image.id)
+                      : awayGuard.state!.image.kind === 'custom' && awayGuard.state!.customImageUrl
+                        ? 'url("' + awayGuard.state!.customImageUrl + '")'
+                        : 'url("' + defaultArtwork + '")',
+                }}
+              />
+              <Button
+                data-setting-id={awayFromComputerSettings.awayGuardImage.id}
+                ref={imageButton}
+                variant="secondary"
+                size="sm"
+                type="button"
+                onClick={() => setImageOpen(true)}
+              >
+                {t('settings.windowBehavior.awayGuard.image.choose')}
+              </Button>
+            </div>
+          }
+        />
+      )}
       <SettingsRow
         flush
         className="cindy-segmented-row"
@@ -264,6 +305,19 @@ export function AwayFromComputerSection() {
           </div>
         )}
       </SettingsCard>
+      {privacyOn && awayGuard.state && platform === 'darwin' ? (
+        <PrivacyScreenImageDialog
+          open={imageOpen}
+          onOpenChange={setImageOpen}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            imageButton.current?.focus();
+          }}
+          state={awayGuard.state}
+          onSelect={awayGuard.setImage}
+          onImport={awayGuard.importImage}
+        />
+      ) : null}
     </SettingsSection>
   );
 }
