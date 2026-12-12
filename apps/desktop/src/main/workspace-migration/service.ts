@@ -926,10 +926,21 @@ async function canStartWithPreviousLocation(ownerRoot: string, receipt: Receipt)
   return usableWorkspace(ownerRoot, receipt);
 }
 
-export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string): Promise<void> {
+export function captureWorkspaceMoveReadiness(ownerRoot: string, botId: string) {
   const profile = captureWorkspaceProfile(ownerRoot);
-  await assertReceiptReady(ownerRoot, await read(ownerRoot, botId));
-  if (profile && !profile.isCurrent()) throw new Error('Directory changed');
+  const assertProfileCurrent = () => {
+    if (profile && !profile.isCurrent()) throw new Error('Directory changed');
+  };
+  const assertReady = async () => {
+    assertProfileCurrent();
+    await assertReceiptReady(ownerRoot, await read(ownerRoot, botId));
+    assertProfileCurrent();
+  };
+  return { assertReady, assertProfileCurrent };
+}
+
+export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string): Promise<void> {
+  await captureWorkspaceMoveReadiness(ownerRoot, botId).assertReady();
 }
 
 async function assertReceiptReady(ownerRoot: string, receipt: Receipt | null): Promise<void> {

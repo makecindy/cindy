@@ -23,7 +23,7 @@ import { mergeCompanionWorkbench, readCompanionWorkbench } from '../maker-ipc/bo
 import { assertCompanionIdentity, type CompanionMaterializeHost } from './materialize.js';
 import { applyProjectAutomations, applyProjectCarryover, applyProjectRules, mergeProjectRules, readProjectValues } from './project.js';
 import { readTeammateMemories, readTeammateMemory, teammateMemoryDirs } from '../maker-ipc/botProjectMemory.js';
-import { assertWorkspaceMoveReady } from '../workspace-migration/service.js';
+import { captureWorkspaceMoveReadiness } from '../workspace-migration/service.js';
 import { companionHomes, inactiveCompanionCopyIds } from './homes.js';
 import { createMcpServerNamesReader } from './mcpServerNames.js';
 import { companionHasLocalData } from './localData.js';
@@ -108,18 +108,29 @@ export interface CompanionCloudHostPorts {
   log?: CompanionLog;
 }
 
+function captureCompanionWorkspace(botId: string) {
+  const userDataDir = ownerScopedUserDataPath();
+  const { assertReady, assertProfileCurrent } = captureWorkspaceMoveReadiness(userDataDir, botId);
+  const ownerScopeKey = () => {
+    assertProfileCurrent();
+    return activeOwnerScopeKey();
+  };
+  return { userDataDir, assertReady, assertProfileCurrent, ownerScopeKey };
+}
+
 export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts, 'listMcpServers' | 'readModelChain' | 'projectIo'>) {
   const readMcpServerNames = createMcpServerNamesReader(ports.listMcpServers, activeOwnerScopeKey);
   return async function readCompanionValues(botId: string, selfDeviceId: string | null = null): Promise<CompanionPreferenceValue[]> {
-    const userDataDir = ownerScopedUserDataPath();
+    const { userDataDir, assertReady, assertProfileCurrent, ownerScopeKey } = captureCompanionWorkspace(botId);
     const [row] = await getDbClient().drizzle
       .select({ displayName: botProfiles.displayName, description: botProfiles.description, capabilities: botProfileVersions.capabilitiesJson })
       .from(botProfiles)
       .leftJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)))
       .where(eq(botProfiles.id, botId)).limit(1);
     if (!row) return [];
-    await assertWorkspaceMoveReady(userDataDir, botId);
+    await assertReady();
     const folder = await readBotProfileFolder(userDataDir, botId, { strict: true });
+    assertProfileCurrent();
     const templateId = profileTemplateId(row.capabilities, folder.identitySource);
     const values: CompanionPreferenceValue[] = [{ key: COMPANION_PROFILE_KEY, value: {
       name: row.displayName, description: row.description, soul: folder.identitySource,
@@ -138,7 +149,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       for (const key of [COMPANION_MEMORY_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_PROJECT_RULES_KEY, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_AUTOMATION_PREFIX]) {
         values.push({ key, value: null, unread: true });
       }
-    } else await readMemoriesAndSkills(values, userDataDir, botId, projectMode);
+    } else await readMemoriesAndSkills(values, userDataDir, botId, projectMode, ownerScopeKey);
     const part = async (prefix: string, read: () => Promise<CompanionPreferenceValue[]>) => {
       try { values.push(...await read()); } catch { values.push({ key: prefix, value: null, unread: true }); }
     };
@@ -151,7 +162,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       const isProject = projectMode;
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
-    await assertWorkspaceMoveReady(userDataDir, botId);
+    await assertReady();
     return values;
   }
 }
@@ -162,13 +173,20 @@ function skillSourceValue(skill: { slug: string; source: string; enabled: boolea
   } };
 }
 
-async function readMemoriesAndSkills(values: CompanionPreferenceValue[], userDataDir: string, botId: string, projectMode: boolean): Promise<void> {
+async function readMemoriesAndSkills(
+  values: CompanionPreferenceValue[],
+  userDataDir: string,
+  botId: string,
+  projectMode: boolean,
+  ownerScopeKey: () => string,
+): Promise<void> {
+  const skillScope = { ownerScopeKey };
   for (const { filename, content } of await readTeammateMemories(await teammateMemoryDirs(userDataDir, botId, projectMode))) {
     values.push({ key: `${COMPANION_MEMORY_PREFIX}${filename}`, value: { filename, content } });
   }
-  for (const skill of await listBotSkillSourcesForBot(botId)) {
+  for (const skill of await listBotSkillSourcesForBot(botId, skillScope)) {
     values.push(skillSourceValue(skill));
-    const files = await listBotSkillFilesForBot(botId, skill.slug, skill.enabled);
+    const files = await listBotSkillFilesForBot(botId, skill.slug, skill.enabled, skillScope);
     if (files.length) values.push({ key: `${COMPANION_SKILL_FILES_PREFIX}${skill.slug}`, value: null, localFiles: files });
   }
 }
@@ -431,10 +449,10 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     },
     readValues: async (botId, scope) => {
       if (scope !== 'skills') return readCompanionValues(botId, input.selfDeviceId?.() ?? null);
-      const userDataDir = ownerScopedUserDataPath();
-      await assertWorkspaceMoveReady(userDataDir, botId);
-      const skills = await listBotSkillSourcesForBot(botId);
-      await assertWorkspaceMoveReady(userDataDir, botId);
+      const { assertReady, ownerScopeKey } = captureCompanionWorkspace(botId);
+      await assertReady();
+      const skills = await listBotSkillSourcesForBot(botId, { ownerScopeKey });
+      await assertReady();
       return skills.map(skillSourceValue);
     },
     repairProfileSources: async (botId, fields, values, fence) => {

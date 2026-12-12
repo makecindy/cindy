@@ -1,0 +1,69 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { expect, it, vi } from 'vitest';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { configureUserDataDir } from '../../userDataPath.js';
+import { createCompanionValuesReader } from '../hostCore.js';
+import { COMPANION_PROFILE_KEY } from '../uploader.js';
+
+it('reads through a relocated profile and rejects an in-flight snapshot when it changes', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'companion-profile-'));
+  const profile = path.join(temp, 'profile');
+  const original = path.join(temp, 'original');
+  const replacement = path.join(temp, 'replacement');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const raw = new Database(':memory:');
+  try {
+    await fs.mkdir(original);
+    await fs.mkdir(replacement);
+    await fs.symlink(original, profile, linkType);
+    configureUserDataDir(profile);
+    commitVolatileAppSession('cloud', 'sync-owner');
+    const soul = path.join(ownerScopedUserDataPath(), 'bots', 'test-bot', 'SOUL.md');
+    await fs.mkdir(path.dirname(soul), { recursive: true });
+    await fs.writeFile(soul, 'Original companion');
+    raw.exec(`
+      CREATE TABLE bot_profiles (id TEXT, display_name TEXT, description TEXT, current_version INTEGER);
+      CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT);
+      INSERT INTO bot_profiles VALUES ('test-bot', 'Test companion', '', 1);
+      INSERT INTO bot_profile_versions VALUES ('test-bot', 1, 'null');
+    `);
+    setCurrentDbClient({ drizzle: drizzle(raw) } as unknown as DbClient, 'sync-owner');
+    const readValues = createCompanionValuesReader({
+      listMcpServers: async () => [],
+      readModelChain: () => null,
+      projectIo: {
+        hasRetiredReviewCheck: async () => false, projectDir: async () => null,
+        prepareProject: async () => { throw new Error('Unexpected project creation'); },
+        readRules: async () => null, writeRules: async () => {},
+        readCarryover: async () => null, writeCarryover: async () => {},
+        snapshot: async () => {}, automations: async () => [],
+        upsertAutomation: async () => {}, removeAutomation: async () => {}, setAutomationPaused: async () => {},
+      },
+    });
+    expect(await readValues('test-bot')).toContainEqual(expect.objectContaining({
+      key: COMPANION_PROFILE_KEY, value: expect.objectContaining({ soul: 'Original companion' }),
+    }));
+
+    const readFile = fs.readFile.bind(fs);
+    const spy = vi.spyOn(fs, 'readFile').mockImplementation(async (...args) => {
+      if (args[0] === soul) {
+        await fs.unlink(profile);
+        await fs.symlink(replacement, profile, linkType);
+      }
+      return readFile(...args);
+    });
+    await expect(readValues('test-bot')).rejects.toThrow('Directory changed');
+    expect(spy).toHaveBeenCalledWith(soul, 'utf8');
+  } finally {
+    vi.restoreAllMocks();
+    clearCurrentDbClient();
+    raw.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
