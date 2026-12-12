@@ -1106,11 +1106,6 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
-    "title": "Diese Automatisierungen benötigen Node.js",
-    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",
@@ -1281,19 +1276,6 @@
   },
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Terminal konnte nicht geöffnet werden",
-    "ended": "SSH-Verbindung beendet",
-    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
-    "reconnect": "Neu verbinden",
-    "retry": "Erneut versuchen",
-    "errors": {
-      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
-      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
-      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
@@ -24528,6 +24510,7 @@
       "budgetLimited": "Limit erreicht",
       "usageLimited": "Nutzung eingeschränkt",
       "capacityLimited": "Modelldienst ausgelastet",
+      "waiting": "Wartet",
       "networkWaiting": "Warte auf Netzwerk"
     },
     "turns": "{{used}} Runden",
@@ -24555,7 +24538,6 @@
     "capacityRetryAt": "Erneuter Versuch um {{time}}",
     "usageResumeNotice": "Nutzungslimit zurückgesetzt — Ziel wird weiterverfolgt",
     "capacityRetryNotice": "Modelldienst war ausgelastet — Ziel wird erneut versucht",
-    "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
     "complete": {
       "record": "Ziel erreicht · {{turns}} Runden · {{duration}}"
     },
@@ -24582,7 +24564,9 @@
       "failed": "Ziel konnte nicht festgelegt werden",
       "set": "Ziel festgelegt — wird verfolgt",
       "cleared": "Ziel entfernt"
-    }
+    },
+    "wake": "Ziel wecken",
+    "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
   "review": {
     "sessionTitle": "Review · {{title}}",
@@ -27951,6 +27935,24 @@
       "noAttentionTasks": "Keine Aufgaben warten derzeit auf Rückmeldung",
       "notificationsMuted": "Benachrichtigungen für diese Aufgabe stummgeschaltet",
       "notificationsUnmuted": "Benachrichtigungen für diese Aufgabe aktiviert"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
+    "title": "Diese Automatisierungen benötigen Node.js",
+    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Terminal konnte nicht geöffnet werden",
+    "ended": "SSH-Verbindung beendet",
+    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
+    "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
+    "errors": {
+      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
+      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
+      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
     }
   },
   "cloudComputer": {

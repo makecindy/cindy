@@ -71,6 +71,7 @@ export interface GoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface GoalStatusUpdate {
@@ -161,6 +162,7 @@ export interface GoalControllerDeps {
   logger: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void; error(msg: string, meta?: unknown): void };
   now?: () => number;
   continuationDebounceMs?: number;
+  waitingRecheckMs?: number;
   persistUserMessage?: (
     sessionId: string,
     content: string,

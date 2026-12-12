@@ -1106,11 +1106,6 @@
       "deleted": "Grup penyedia {{provider}} dihapus"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instal Node.js dan tambahkan direktori berkas yang dapat dieksekusi ke PATH yang digunakan untuk memulai Cindy. Mulai ulang Cindy dan buat kembali pemeriksaan awal.",
-    "title": "Otomatisasi berikut memerlukan Node.js",
-    "repair": "Cindy tidak menemukan node di PATH. Instal Node.js jika diperlukan. Jalankan node -p process.execPath di terminal. Di setiap otomatisasi, ganti hanya xdt-node dengan jalur absolut tersebut di dalam tanda kutip. Pertahankan argumennya, uji pemeriksaan awal, lalu simpan."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Sesuaikan lebar",
@@ -1281,19 +1276,6 @@
   },
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Tidak dapat membuka terminal",
-    "ended": "Koneksi SSH ditutup",
-    "disconnected": "Terputus (kode keluar {{code}})",
-    "reconnect": "Sambungkan ulang",
-    "retry": "Coba lagi",
-    "errors": {
-      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
-      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
-      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
@@ -24489,6 +24471,7 @@
       "budgetLimited": "Mencapai batas",
       "usageLimited": "Penggunaan dibatasi",
       "capacityLimited": "Layanan model sibuk",
+      "waiting": "Waiting",
       "networkWaiting": "Menunggu jaringan"
     },
     "turns": "{{used}} giliran",
@@ -24516,7 +24499,6 @@
     "capacityRetryAt": "{{time}} mencoba lagi",
     "usageResumeNotice": "Batas penggunaan direset, tujuan dilanjutkan",
     "capacityRetryNotice": "Layanan model sibuk, mencoba ulang tujuan",
-    "networkResumeNotice": "Jaringan pulih — melanjutkan target",
     "complete": {
       "record": "Tujuan tercapai · {{turns}} giliran · {{duration}}"
     },
@@ -24543,7 +24525,9 @@
       "failed": "Gagal menetapkan tujuan",
       "set": "Tujuan ditetapkan, mulai berjalan otomatis",
       "cleared": "Tujuan dihapus"
-    }
+    },
+    "wake": "Wake goal",
+    "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },
   "review": {
     "sessionTitle": "Tinjauan · {{title}}",
@@ -27912,6 +27896,24 @@
       "noAttentionTasks": "Saat ini tidak ada Tugas yang menunggu perhatian kamu",
       "notificationsMuted": "Notifikasi untuk Tugas ini dibisukan",
       "notificationsUnmuted": "Notifikasi untuk Tugas ini diaktifkan kembali"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instal Node.js dan tambahkan direktori berkas yang dapat dieksekusi ke PATH yang digunakan untuk memulai Cindy. Mulai ulang Cindy dan buat kembali pemeriksaan awal.",
+    "title": "Otomatisasi berikut memerlukan Node.js",
+    "repair": "Cindy tidak menemukan node di PATH. Instal Node.js jika diperlukan. Jalankan node -p process.execPath di terminal. Di setiap otomatisasi, ganti hanya xdt-node dengan jalur absolut tersebut di dalam tanda kutip. Pertahankan argumennya, uji pemeriksaan awal, lalu simpan."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Tidak dapat membuka terminal",
+    "ended": "Koneksi SSH ditutup",
+    "disconnected": "Terputus (kode keluar {{code}})",
+    "reconnect": "Sambungkan ulang",
+    "retry": "Coba lagi",
+    "errors": {
+      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
+      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
+      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
     }
   },
   "cloudComputer": {

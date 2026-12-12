@@ -1124,11 +1124,6 @@
       "addedAccounts_many": "{{count}} contas adicionadas ao grupo de provedores {{provider}}"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere a verificação prévia novamente.",
-    "title": "Estas automações precisam do Node.js",
-    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar à largura",
@@ -1299,19 +1294,6 @@
   },
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Não foi possível abrir o terminal",
-    "ended": "Conexão SSH encerrada",
-    "disconnected": "Desconectado (código de saída {{code}})",
-    "reconnect": "Reconectar",
-    "retry": "Tentar novamente",
-    "errors": {
-      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
-      "SSH_NOT_FOUND": "O comando ssh não foi encontrado neste computador",
-      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "Controle da tela de bloqueio",
@@ -24808,6 +24790,7 @@
       "budgetLimited": "Limite atingido",
       "usageLimited": "Uso limitado",
       "capacityLimited": "Serviço do modelo ocupado",
+      "waiting": "Aguardando",
       "networkWaiting": "Aguardando rede"
     },
     "turns": "{{used}} turnos",
@@ -24835,7 +24818,6 @@
     "capacityRetryAt": "Nova tentativa às {{time}}",
     "usageResumeNotice": "Limite de uso redefinido — retomando a meta",
     "capacityRetryNotice": "O serviço do modelo estava ocupado — tentando o objetivo novamente",
-    "networkResumeNotice": "Rede restabelecida — retomando o objetivo",
     "complete": {
       "record": "Meta atingida · {{turns}} turnos · {{duration}}"
     },
@@ -24862,7 +24844,9 @@
       "failed": "Falha ao definir meta",
       "set": "Meta definida — trabalhando para alcançá-la",
       "cleared": "Meta removida"
-    }
+    },
+    "wake": "Acordar meta",
+    "networkResumeNotice": "Rede restabelecida — retomando o objetivo"
   },
   "review": {
     "sessionTitle": "Revisão · {{title}}",
@@ -28284,6 +28268,24 @@
       "noAttentionTasks": "Nenhuma tarefa aguardando sua atenção",
       "notificationsMuted": "Notificações silenciadas para esta tarefa",
       "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere a verificação prévia novamente.",
+    "title": "Estas automações precisam do Node.js",
+    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Não foi possível abrir o terminal",
+    "ended": "Conexão SSH encerrada",
+    "disconnected": "Desconectado (código de saída {{code}})",
+    "reconnect": "Reconectar",
+    "retry": "Tentar novamente",
+    "errors": {
+      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
+      "SSH_NOT_FOUND": "O comando ssh não foi encontrado neste computador",
+      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
     }
   },
   "cloudComputer": {

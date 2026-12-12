@@ -1106,11 +1106,6 @@
       "deleted": "Deleted the {{provider}} computer group"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Install Node.js, add its executable directory to the PATH used to start Cindy, then restart Cindy and generate the check again.",
-    "title": "These automations need Node.js",
-    "repair": "Cindy cannot find node on its PATH. Install Node.js if needed. In a terminal, run node -p process.execPath. In each automation, replace only xdt-node with that absolute path in quotes, keeping all arguments. Choose Pre-run check → Test, then save."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Fit width",
@@ -1281,19 +1276,6 @@
   },
   "appBadge": {
     "attentionCount": "Sessions needing attention: {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Couldn't open the terminal",
-    "ended": "SSH connection closed",
-    "disconnected": "Disconnected (exit code {{code}})",
-    "reconnect": "Reconnect",
-    "retry": "Try again",
-    "errors": {
-      "SSH_NOT_READY": "SSH for this device isn't ready yet",
-      "SSH_NOT_FOUND": "No ssh command found on this computer",
-      "SPAWN_FAILED": "The terminal couldn't start"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "Lock screen control",
@@ -24526,6 +24508,7 @@
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
       "capacityLimited": "Model service busy",
+      "waiting": "Waiting",
       "networkWaiting": "Waiting for network"
     },
     "turns": "{{used}} turns",
@@ -24553,7 +24536,6 @@
     "capacityRetryAt": "Retrying at {{time}}",
     "usageResumeNotice": "Usage limit reset — resuming the goal",
     "capacityRetryNotice": "Model service was busy — retrying the goal",
-    "networkResumeNotice": "Network restored — resuming the goal",
     "complete": {
       "record": "Goal achieved · {{turns}} turns · {{duration}}"
     },
@@ -24580,7 +24562,9 @@
       "failed": "Failed to set goal",
       "set": "Goal set — working toward it",
       "cleared": "Goal cleared"
-    }
+    },
+    "wake": "Wake goal",
+    "networkResumeNotice": "Network restored — resuming the goal"
   },
   "review": {
     "sessionTitle": "Review · {{title}}",
@@ -27949,6 +27933,24 @@
       "noAttentionTasks": "No sessions currently waiting for your attention",
       "notificationsMuted": "Muted notifications for this session",
       "notificationsUnmuted": "Unmuted notifications for this session"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Install Node.js, add its executable directory to the PATH used to start Cindy, then restart Cindy and generate the check again.",
+    "title": "These automations need Node.js",
+    "repair": "Cindy cannot find node on its PATH. Install Node.js if needed. In a terminal, run node -p process.execPath. In each automation, replace only xdt-node with that absolute path in quotes, keeping all arguments. Choose Pre-run check → Test, then save."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Couldn't open the terminal",
+    "ended": "SSH connection closed",
+    "disconnected": "Disconnected (exit code {{code}})",
+    "reconnect": "Reconnect",
+    "retry": "Try again",
+    "errors": {
+      "SSH_NOT_READY": "SSH for this device isn't ready yet",
+      "SSH_NOT_FOUND": "No ssh command found on this computer",
+      "SPAWN_FAILED": "The terminal couldn't start"
     }
   },
   "cloudComputer": {

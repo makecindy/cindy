@@ -1094,11 +1094,6 @@
       "deleted": "已删除 {{provider}} 的电脑组"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "请安装 Node.js，将其可执行文件所在目录加入启动 Cindy 时使用的 PATH，然后重启 Cindy 并重新生成前置检查。",
-    "title": "以下自动化的前置检查需要 Node.js",
-    "repair": "Cindy 的 PATH 中找不到 node。如未安装，请先安装 Node.js。在终端运行 node -p process.execPath 获取绝对路径。编辑每项自动化，仅将 xdt-node 替换为加引号的该路径，保留后续参数。在「前置检查」中点「测试」，再保存。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适合宽度",
@@ -1269,19 +1264,6 @@
   },
   "appBadge": {
     "attentionCount": "需要关注的任务：{{count}}"
-  },
-  "deviceTerminal": {
-    "title": "终端",
-    "openFailed": "打不开终端",
-    "ended": "SSH 连接已结束",
-    "disconnected": "连接已断开（退出码 {{code}}）",
-    "reconnect": "重新连接",
-    "retry": "重试",
-    "errors": {
-      "SSH_NOT_READY": "这台设备的 SSH 还没准备好",
-      "SSH_NOT_FOUND": "这台电脑上没有找到 ssh 命令",
-      "SPAWN_FAILED": "终端没能启动"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "锁屏控制",
@@ -24388,6 +24370,7 @@
       "budgetLimited": "已达上限",
       "usageLimited": "用量受限",
       "capacityLimited": "模型服务繁忙",
+      "waiting": "等待中",
       "networkWaiting": "等待网络恢复"
     },
     "turns": "{{used}} 轮",
@@ -24415,7 +24398,6 @@
     "capacityRetryAt": "{{time}} 重试",
     "usageResumeNotice": "用量限制已重置，继续推进目标",
     "capacityRetryNotice": "模型服务繁忙，正在重试目标",
-    "networkResumeNotice": "网络已恢复，继续推进目标",
     "complete": {
       "record": "目标已达成 · {{turns}} 轮 · 耗时 {{duration}}"
     },
@@ -24442,7 +24424,9 @@
       "failed": "设置目标失败",
       "set": "目标已设置，开始自动推进",
       "cleared": "目标已清除"
-    }
+    },
+    "wake": "唤醒目标",
+    "networkResumeNotice": "网络已恢复，继续推进目标"
   },
   "review": {
     "sessionTitle": "审查 · {{title}}",
@@ -27787,6 +27771,24 @@
       "noAttentionTasks": "当前没有待处理的任务",
       "notificationsMuted": "已静音该任务通知",
       "notificationsUnmuted": "已恢复该任务通知"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "请安装 Node.js，将其可执行文件所在目录加入启动 Cindy 时使用的 PATH，然后重启 Cindy 并重新生成前置检查。",
+    "title": "以下自动化的前置检查需要 Node.js",
+    "repair": "Cindy 的 PATH 中找不到 node。如未安装，请先安装 Node.js。在终端运行 node -p process.execPath 获取绝对路径。编辑每项自动化，仅将 xdt-node 替换为加引号的该路径，保留后续参数。在「前置检查」中点「测试」，再保存。"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "打不开终端",
+    "ended": "SSH 连接已结束",
+    "disconnected": "连接已断开（退出码 {{code}}）",
+    "reconnect": "重新连接",
+    "retry": "重试",
+    "errors": {
+      "SSH_NOT_READY": "这台设备的 SSH 还没准备好",
+      "SSH_NOT_FOUND": "这台电脑上没有找到 ssh 命令",
+      "SPAWN_FAILED": "终端没能启动"
     }
   },
   "cloudComputer": {

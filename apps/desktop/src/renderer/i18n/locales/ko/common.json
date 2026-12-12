@@ -1094,11 +1094,6 @@
       "deleted": "{{provider}} 컴퓨터 그룹을 삭제했습니다"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
-    "title": "다음 자동화에 Node.js가 필요합니다",
-    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "너비에 맞추기",
@@ -1269,19 +1264,6 @@
   },
   "appBadge": {
     "attentionCount": "확인이 필요한 작업: {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "터미널",
-    "openFailed": "터미널을 열 수 없습니다",
-    "ended": "SSH 연결이 종료되었습니다",
-    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
-    "reconnect": "다시 연결",
-    "retry": "다시 시도",
-    "errors": {
-      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
-      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
-      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "잠금 화면 제어",
@@ -24388,6 +24370,7 @@
       "budgetLimited": "한도 도달",
       "usageLimited": "사용량 제한",
       "capacityLimited": "모델 서비스 혼잡",
+      "waiting": "대기 중",
       "networkWaiting": "네트워크 복구 대기 중"
     },
     "turns": "{{used}} 턴",
@@ -24415,7 +24398,6 @@
     "capacityRetryAt": "{{time}}에 다시 시도",
     "usageResumeNotice": "사용량이 회복되어 목표를 재개합니다",
     "capacityRetryNotice": "모델 서비스가 혼잡했습니다. 목표를 다시 시도합니다",
-    "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다",
     "complete": {
       "record": "목표 달성 · {{turns}}턴 · {{duration}}"
     },
@@ -24442,7 +24424,9 @@
       "failed": "목표 설정에 실패했습니다",
       "set": "목표를 설정했습니다 — 자동으로 진행합니다",
       "cleared": "목표를 지웠습니다"
-    }
+    },
+    "wake": "목표 깨우기",
+    "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다"
   },
   "review": {
     "sessionTitle": "검토 · {{title}}",
@@ -27792,6 +27776,24 @@
       "noAttentionTasks": "확인이 필요한 작업이 없습니다",
       "notificationsMuted": "이 작업의 알림을 음소거했습니다",
       "notificationsUnmuted": "이 작업의 알림 음소거를 해제했습니다"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
+    "title": "다음 자동화에 Node.js가 필요합니다",
+    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
+  },
+  "deviceTerminal": {
+    "title": "터미널",
+    "openFailed": "터미널을 열 수 없습니다",
+    "ended": "SSH 연결이 종료되었습니다",
+    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
+    "reconnect": "다시 연결",
+    "retry": "다시 시도",
+    "errors": {
+      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
+      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
+      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
     }
   },
   "cloudComputer": {

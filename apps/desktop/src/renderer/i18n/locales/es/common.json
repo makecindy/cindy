@@ -1124,11 +1124,6 @@
       "addedAccounts_many": "Se agregaron cuentas {{count}} al grupo de proveedores {{provider}}."
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instala Node.js, añade el directorio del ejecutable al PATH con el que se inicia Cindy y reinicia Cindy. Vuelve a generar la comprobación previa.",
-    "title": "Estas automatizaciones necesitan Node.js",
-    "repair": "Cindy no encuentra node en su PATH. Instala Node.js si hace falta. Ejecuta node -p process.execPath en un terminal. En cada automatización, sustituye solo xdt-node por esa ruta absoluta entre comillas y conserva los argumentos. Prueba la comprobación previa y guarda los cambios."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar al ancho",
@@ -1299,19 +1294,6 @@
   },
   "appBadge": {
     "attentionCount": "Tareas que requieren atención: {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "No se pudo abrir el terminal",
-    "ended": "Conexión SSH cerrada",
-    "disconnected": "Desconectado (código de salida {{code}})",
-    "reconnect": "Volver a conectar",
-    "retry": "Reintentar",
-    "errors": {
-      "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
-      "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",
-      "SPAWN_FAILED": "No se pudo iniciar el terminal"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "Control de pantalla de bloqueo",
@@ -24808,6 +24790,7 @@
       "budgetLimited": "Límite alcanzado",
       "usageLimited": "Uso limitado",
       "capacityLimited": "Servicio de modelo ocupado",
+      "waiting": "En espera",
       "networkWaiting": "Esperando red"
     },
     "turns": "{{used}} turnos",
@@ -24835,7 +24818,6 @@
     "capacityRetryAt": "Se reintentará a las {{time}}",
     "usageResumeNotice": "Límite de uso restablecido: reanudando el objetivo",
     "capacityRetryNotice": "El servicio de modelo estaba ocupado: reintentando el objetivo",
-    "networkResumeNotice": "Red restablecida — reanudando el objetivo",
     "complete": {
       "record": "Objetivo alcanzado · {{turns}} turnos · {{duration}}"
     },
@@ -24862,7 +24844,9 @@
       "failed": "No se pudo establecer el objetivo",
       "set": "Objetivo establecido: trabajando para alcanzarlo",
       "cleared": "Objetivo quitado"
-    }
+    },
+    "wake": "Despertar objetivo",
+    "networkResumeNotice": "Red restablecida — reanudando el objetivo"
   },
   "review": {
     "sessionTitle": "Revisión · {{title}}",
@@ -28283,6 +28267,24 @@
       "noAttentionTasks": "No hay tareas esperando tu atención",
       "notificationsMuted": "Notificaciones silenciadas para esta tarea",
       "notificationsUnmuted": "Notificaciones activadas para esta tarea"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instala Node.js, añade el directorio del ejecutable al PATH con el que se inicia Cindy y reinicia Cindy. Vuelve a generar la comprobación previa.",
+    "title": "Estas automatizaciones necesitan Node.js",
+    "repair": "Cindy no encuentra node en su PATH. Instala Node.js si hace falta. Ejecuta node -p process.execPath en un terminal. En cada automatización, sustituye solo xdt-node por esa ruta absoluta entre comillas y conserva los argumentos. Prueba la comprobación previa y guarda los cambios."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "No se pudo abrir el terminal",
+    "ended": "Conexión SSH cerrada",
+    "disconnected": "Desconectado (código de salida {{code}})",
+    "reconnect": "Volver a conectar",
+    "retry": "Reintentar",
+    "errors": {
+      "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
+      "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",
+      "SPAWN_FAILED": "No se pudo iniciar el terminal"
     }
   },
   "cloudComputer": {

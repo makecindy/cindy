@@ -1094,11 +1094,6 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
-    "title": "下列自动化须用 Node.js",
-    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",
@@ -1269,19 +1264,6 @@
   },
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
-  },
-  "deviceTerminal": {
-    "title": "终端",
-    "openFailed": "终端未能开启",
-    "ended": "SSH 连接已终",
-    "disconnected": "连接已断（退出码 {{code}}）",
-    "reconnect": "重连",
-    "retry": "再试",
-    "errors": {
-      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
-      "SSH_NOT_FOUND": "本机未见 ssh 指令",
-      "SPAWN_FAILED": "终端未能启动"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
@@ -24388,6 +24370,7 @@
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
       "capacityLimited": "模型繁忙",
+      "waiting": "等待中",
       "networkWaiting": "候网络复通"
     },
     "turns": "{{used}} 轮",
@@ -24415,7 +24398,6 @@
     "capacityRetryAt": "{{time}} 再试",
     "usageResumeNotice": "耗用已复，续推目标",
     "capacityRetryNotice": "模型服务繁忙，方再试目标",
-    "networkResumeNotice": "网络已复，续推目标",
     "complete": {
       "record": "目标已达 · {{turns}} 轮 · 历时 {{duration}}"
     },
@@ -24442,7 +24424,9 @@
       "failed": "设目标未成",
       "set": "目标已设，自此推进",
       "cleared": "目标已清"
-    }
+    },
+    "wake": "唤醒目标",
+    "networkResumeNotice": "网络已复，续推目标"
   },
   "review": {
     "sessionTitle": "审 · {{title}}",
@@ -27792,6 +27776,24 @@
       "noAttentionTasks": "今无待办差事",
       "notificationsMuted": "已静此差事报讯",
       "notificationsUnmuted": "已复此差事报讯"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
+    "title": "下列自动化须用 Node.js",
+    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "终端未能开启",
+    "ended": "SSH 连接已终",
+    "disconnected": "连接已断（退出码 {{code}}）",
+    "reconnect": "重连",
+    "retry": "再试",
+    "errors": {
+      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
+      "SSH_NOT_FOUND": "本机未见 ssh 指令",
+      "SPAWN_FAILED": "终端未能启动"
     }
   },
   "cloudComputer": {

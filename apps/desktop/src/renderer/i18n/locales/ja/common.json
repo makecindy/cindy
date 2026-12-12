@@ -1094,11 +1094,6 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
-    "title": "次の自動化には Node.js が必要です",
-    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",
@@ -1269,19 +1264,6 @@
   },
   "appBadge": {
     "attentionCount": "対応が必要なタスク：{{count}}"
-  },
-  "deviceTerminal": {
-    "title": "ターミナル",
-    "openFailed": "ターミナルを開けませんでした",
-    "ended": "SSH 接続が終了しました",
-    "disconnected": "切断されました (終了コード {{code}})",
-    "reconnect": "再接続",
-    "retry": "再試行",
-    "errors": {
-      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
-      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
-      "SPAWN_FAILED": "ターミナルを起動できませんでした"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "ロック画面の操作",
@@ -24388,6 +24370,7 @@
       "budgetLimited": "上限到達",
       "usageLimited": "利用上限",
       "capacityLimited": "モデルサービスが混雑",
+      "waiting": "待機中",
       "networkWaiting": "ネットワーク復旧待ち"
     },
     "turns": "{{used}} ターン",
@@ -24415,7 +24398,6 @@
     "capacityRetryAt": "{{time}} に再試行",
     "usageResumeNotice": "利用枠が回復しました。目標を再開します",
     "capacityRetryNotice": "モデルサービスが混雑していました。目標を再試行します",
-    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します",
     "complete": {
       "record": "目標達成 · {{turns}} ターン · {{duration}}"
     },
@@ -24442,7 +24424,9 @@
       "failed": "目標の設定に失敗しました",
       "set": "目標を設定しました。自動で進めます",
       "cleared": "目標をクリアしました"
-    }
+    },
+    "wake": "目標を起こす",
+    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {
     "sessionTitle": "レビュー · {{title}}",
@@ -27792,6 +27776,24 @@
       "noAttentionTasks": "確認待ちのタスクはありません",
       "notificationsMuted": "このタスクの通知をミュートしました",
       "notificationsUnmuted": "このタスクの通知ミュートを解除しました"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
+    "title": "次の自動化には Node.js が必要です",
+    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
+  },
+  "deviceTerminal": {
+    "title": "ターミナル",
+    "openFailed": "ターミナルを開けませんでした",
+    "ended": "SSH 接続が終了しました",
+    "disconnected": "切断されました (終了コード {{code}})",
+    "reconnect": "再接続",
+    "retry": "再試行",
+    "errors": {
+      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
+      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
+      "SPAWN_FAILED": "ターミナルを起動できませんでした"
     }
   },
   "cloudComputer": {
