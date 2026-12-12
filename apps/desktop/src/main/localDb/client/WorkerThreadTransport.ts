@@ -176,7 +176,8 @@ function applyPragmas(nextDb) {
   nextDb.pragma('journal_mode = WAL');
   nextDb.pragma('foreign_keys = ON');
   nextDb.pragma('synchronous = NORMAL');
-  nextDb.pragma('temp_store = MEMORY');
+  nextDb.pragma('temp_store = FILE');
+  nextDb.pragma('journal_size_limit = 67108864');
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
@@ -405,9 +406,6 @@ function createDatabase(opts) {
   const dbOpts = opts && opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {};
   const nextDb = new Database(dbPath, dbOpts);
   try {
-    // 顺序硬约束（#3841）：temp_store = MEMORY 会立即删除连接上所有已存在的
-    // TEMP 对象（SQLite 文档化语义），pragma 必须先于 TEMP 触发器挂载执行。
-    // 注意：本函数整体位于 WORKER_CODE 模板串内，注释里不能出现反引号。
     applyPragmas(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
