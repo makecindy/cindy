@@ -215,18 +215,19 @@ describe('home content filters (desktop 筛选 parity)', () => {
       hideTaskCreated: true,
     };
     expect(activeNarrowFilterCount(combined)).toBe(1);
-    expect(activeHideCount(combined)).toBe(2);
-    expect(activeContentFilterCount(combined)).toBe(3);
+    expect(activeHideCount(combined)).toBe(3);
+    expect(activeContentFilterCount(combined)).toBe(4);
 
-    const defaultHiddenTeammates: HomeContentFilters = {
+    const hiddenTeammates: HomeContentFilters = {
       ...NO_FILTERS,
       teammates: 'none',
       teammateKey: (row) => (row.session.id === 'bot-task' ? 'cindy' : undefined),
     };
-    expect(activeContentFilterCount(defaultHiddenTeammates)).toBe(0);
+    expect(activeHideCount(hiddenTeammates)).toBe(1);
+    expect(activeContentFilterCount(hiddenTeammates)).toBe(1);
     const botTask = item('bot-task');
-    const filteredDefault = applyHomeContentFilters(home({ projects: [project('p', [regular, botTask])] }), defaultHiddenTeammates, NOW);
-    expect(filteredDefault.projects[0]).toMatchObject({ sessions: [regular], sessionCount: 1 });
+    const filteredHidden = applyHomeContentFilters(home({ projects: [project('p', [regular, botTask])] }), hiddenTeammates, NOW);
+    expect(filteredHidden.projects[0]).toMatchObject({ sessions: [regular], sessionCount: 1 });
   });
 
   it('keeps awaiting and errored task-created rows visible under hideTaskCreated in tasks and inbox modes', () => {
@@ -605,7 +606,7 @@ describe('task info and retained Home behavior', () => {
     const refreshHomeSessionPr = vi.fn((_key: string, load: () => unknown, _options: unknown) => { load(); return 0; });
     const AppState = { currentState: 'active', addEventListener: (_event: string, callback: typeof foreground) => { foreground = callback; return { remove }; } };
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
+      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
       PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval, clearTimeout: vi.fn(),
       setInterval: (fn: () => void) => { poll = fn; return 1; }, setTimeout: vi.fn(),
       onResume: (fn: () => void) => { resume = fn; return stopResume; } });
@@ -641,7 +642,7 @@ describe('task info and retained Home behavior', () => {
     const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 5_000);
     const AppState = { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) };
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
+      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
       PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval: vi.fn(), clearTimeout: vi.fn(),
       setInterval: () => 1, setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
       onResume: () => vi.fn() });

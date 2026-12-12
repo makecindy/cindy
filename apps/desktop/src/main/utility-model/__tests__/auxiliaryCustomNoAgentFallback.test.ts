@@ -8,15 +8,19 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../');
 
 describe('custom auxiliary chain does not hit the session agent', () => {
   it('Help only allows the session oneShot fallback for the automatic chain', () => {
-    const source = readFileSync(path.join(root, 'maker-ipc/help.ts'), 'utf8');
-    expect(source.match(/const auxiliaryChain = getEffectiveAuxiliaryModelChain\(\);/g)?.length).toBe(2);
-    expect(source.match(/auxiliaryChain\.source === 'auto'/g)?.length).toBe(2);
+    const source = readFileSync(path.join(root, 'maker-ipc/helpOperationsCore.ts'), 'utf8');
+    expect(source.match(/await askOnce\(/g)?.length).toBe(2);
+    expect(source).toContain('const chain = ports.readAuxiliaryChain();');
+    expect(source.match(/chain\.source === 'auto'/g)?.length).toBe(1);
     expect(source).not.toContain('isAuxiliaryModelCustomized');
-    expect(source.match(/maker\.oneShot/g)?.length).toBeGreaterThan(0);
-    expect(source).toContain('const ownerScopeKey = activeOwnerScopeKey();');
-    expect(source.match(/beforeDispatch: async \(\) => isHelpOwnerScopeCurrent\(ownerScopeKey, auxiliaryChainSnapshot\)/g)?.length).toBe(2);
-    expect(source.match(/beforeDispatch: beforeSessionAgentDispatch/g)?.length).toBe(2);
-    expect(source).toContain('isHelpSessionAgentDispatchAllowed');
+    expect(source).toContain('await ports.maker.oneShot(target.agentKind, prompt');
+    expect(source).toContain('const ownerScopeKey = ports.readOwnerScopeKey();');
+    expect(source).toContain('const auxiliaryChainSnapshot = ports.readAuxiliaryChain().snapshot;');
+    expect(source).toContain('&& ports.readOwnerScopeKey() === scopeKey');
+    expect(source).toContain('&& ports.readAuxiliaryChain().snapshot === chainSnapshot;');
+    expect(source).toContain('beforeDispatch: async () => isCurrent(),');
+    expect(source).toContain('beforeDispatch: beforeSessionAgentDispatch');
+    expect(source).toContain('await ports.isAgentOneShotRouteDisabled(target.agentKind');
   });
 
   it('pinned-card summaries skip agent oneShot when the auxiliary list is customized', () => {

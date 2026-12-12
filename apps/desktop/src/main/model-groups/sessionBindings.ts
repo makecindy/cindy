@@ -4,6 +4,7 @@ import {
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
   modelGroupAgentDeviceId,
+  isAutoModelGroupId,
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
@@ -413,6 +414,7 @@ export function projectModelGroupSessionBinding(params: {
   config: ModelGroupsConfig;
   current?: ModelGroupSessionTarget | null;
   pending?: PendingModelGroupTarget | null;
+  readTaskAccount: (providerId: string) => string | undefined;
   deferredRoute?: ModelGroupSelection;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
@@ -438,6 +440,12 @@ export function projectModelGroupSessionBinding(params: {
     ...(entry.taskEffort && entry.taskEffortLevel ? { taskEffortLevel: entry.taskEffortLevel } : {}),
   };
   const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
+  const recordedAccountId = matchedCurrent && route.parent && isAutoModelGroupId(route.parent.id)
+    ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
+  const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
+    ? params.readTaskAccount(current.providerId) ?? recordedAccountId
+    : recordedAccountId;
+  const currentAccountFields = currentAccountId ? { currentAccountId } : {};
   if (pending) {
     if (pending.pickedKey !== undefined && pending.pickedKey !== entry.pickedKey) return null;
     if (!targetMatchesPickedKey(entry.pickedKey, {
@@ -450,6 +458,7 @@ export function projectModelGroupSessionBinding(params: {
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route),
       ...(!matchedCurrent ? { pendingSwitch: true as const } : {}),
+      ...currentAccountFields,
       ...taskEffortFields,
     };
   }
@@ -459,6 +468,7 @@ export function projectModelGroupSessionBinding(params: {
     routeName: route.parent?.name ?? route.name,
     ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
     autoSwitch: modelGroupAutoSwitchOn(route),
+    ...currentAccountFields,
     ...taskEffortFields,
   };
 }

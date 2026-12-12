@@ -1662,7 +1662,7 @@ describe('new session model', () => {
 
     expect(parseNewSessionDeviceOptions(encoded)).toEqual([
       { deviceId: 'pc', name: 'PC' },
-      { deviceId: 'mac', name: '另一台电脑' },
+      { deviceId: 'mac', name: '未命名电脑' },
     ]);
   });
 
@@ -1671,7 +1671,7 @@ describe('new session model', () => {
       { deviceId: 'pc', name: 'PC' },
     ]);
     expect(parseNewSessionDeviceOptions('not-json', { deviceId: 'pc', name: '' })).toEqual([
-      { deviceId: 'pc', name: '另一台电脑' },
+      { deviceId: 'pc', name: '未命名电脑' },
     ]);
     expect(parseNewSessionDeviceOptions('')).toEqual([]);
   });

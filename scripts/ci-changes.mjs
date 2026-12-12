@@ -163,6 +163,7 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/desktop/src/shared/pluginPageManual.mjs",
 	"apps/mobile/eas.json",
 	"apps/host/scripts/host-package-inputs.ts",
+	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
 	"apps/host/scripts/test-regressions.ts",
 	"apps/host/src/main.ts",

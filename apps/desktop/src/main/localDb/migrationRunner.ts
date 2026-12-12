@@ -32,7 +32,7 @@ export interface MigrationRuntimeIdentity {
 }
 
 export interface MigrationRuntimeManifest {
-  version: 1;
+  version: 1 | 2;
   legacyBaselineVersion: number;
   migrations: MigrationRuntimeIdentity[];
 }
@@ -124,6 +124,7 @@ function writeMigrationRuntimeManifestFile(
   fs.writeFileSync(tempPath, `${JSON.stringify(manifest)}\n`, {
     encoding: 'utf8',
     mode: 0o600,
+    flush: true,
   });
   try {
     fs.renameSync(tempPath, targetPath);
@@ -191,7 +192,7 @@ function readMigrationRuntimeManifest(dbFilePath: string): MigrationRuntimeManif
       fs.readFileSync(migrationRuntimeManifestPath(dbFilePath), 'utf8'),
     ) as MigrationRuntimeManifest;
     if (
-      parsed.version !== 1 ||
+      (parsed.version !== 1 && parsed.version !== 2) ||
       !Number.isSafeInteger(parsed.legacyBaselineVersion) ||
       !Array.isArray(parsed.migrations)
     ) {
@@ -208,12 +209,17 @@ export function prepareMigrationRuntimeManifest(
   dbFilePath: string,
   drizzleDir: string,
   databaseVersion: number,
+  hostWriter = false,
 ): { bootstrappedLegacyBaseline: boolean } {
   if (!Number.isSafeInteger(databaseVersion) || databaseVersion < -1) {
     throw new Error(`invalid database schema_version for runtime manifest: ${databaseVersion}`);
   }
   const expected = createMigrationRuntimeManifest(drizzleDir);
+  if (hostWriter && databaseVersion > (expected.migrations.at(-1)?.seq ?? -1)) {
+    throw new Error('WRITER_UPGRADE_REQUIRED: 请升级 Cindy 后重新启动。');
+  }
   const existing = readMigrationRuntimeManifest(dbFilePath);
+  if (existing?.version === 2 && !hostWriter) throw new Error('HOST_PROFILE_ADOPTED: 请使用新版 Cindy 客户端连接本机 Host。');
   if (existing) {
     const expectedBySeq = new Map(expected.migrations.map((identity) => [identity.seq, identity]));
     const existingBySeq = new Map(existing.migrations.map((identity) => [identity.seq, identity]));
@@ -243,7 +249,7 @@ export function prepareMigrationRuntimeManifest(
   }
 
   const next: MigrationRuntimeManifest = {
-    version: 1,
+    version: hostWriter ? 2 : 1,
     legacyBaselineVersion: existing?.legacyBaselineVersion ?? databaseVersion,
     migrations: expected.migrations,
   };
