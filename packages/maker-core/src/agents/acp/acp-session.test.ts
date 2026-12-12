@@ -26,6 +26,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpResumeUnavailableError,
+  AcpSessionSetupError,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
@@ -473,6 +474,123 @@ describe('openAcpSession handshake', () => {
     expect(agent.methods()).toEqual(['initialize', method]);
     expect((agent.sent[1]!.params as AcpRecord).systemPrompt).toEqual(expected);
     await session.close();
+  });
+
+  it.each([
+    { name: 'names the server Cindy sent that the peer mentions', details: 'mcp-client(readonly-docs): initial connection or tool synchronization failed token=abc123', failedServer: 'readonly-docs' },
+    { name: 'prefers the longest matching server name', details: 'mcp-client(cindy_bridge): failed', failedServer: 'cindy_bridge' },
+    { name: 'redacts a credential carried by the peer message', details: 'mcp-client(readonly-docs): failed', peerMessage: 'GET https://mcp.example/x?access_token=tok_live_abc123 failed', failedServer: 'readonly-docs' },
+  ])('keeps a failed MCP identifiable when session/new only says Internal error: $name', async ({ details, failedServer, peerMessage = 'Internal error' }) => {
+    const sent = [
+      { type: 'http' as const, name: 'cindy', url: 'http://127.0.0.1:2/c', headers: [] },
+      { type: 'http' as const, name: 'cindy_bridge', url: 'http://127.0.0.1:3/b', headers: [] },
+      { type: 'http' as const, name: 'readonly-docs', url: 'http://127.0.0.1:1/mcp?token=secret', headers: [{ name: 'Authorization', value: 'Bearer secret' }] },
+    ];
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true, sse: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(peerMessage), { code: -32603, data: { details } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, mcpServers: sent, logger,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    expect(failure).toMatchObject({ code: -32603, failedServer, cause: expect.any(Error) });
+    const message = (failure as Error).message;
+    expect(message).toContain(`MCP server "${failedServer}"`);
+    expect(message).not.toContain('External tools');
+    expect(message).toContain('Retry, or run this task with another engine.');
+    expect(message).not.toContain('secret');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![1]).toMatchObject({ code: -32603, failedServer });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('abc123');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('tok_live_abc123');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('names the MCP server by its settings label without putting the label on the wire', async () => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details: 'mcp-client(custom_mcp-2): failed' } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    expect(failure).toMatchObject({ failedServer: 'custom_mcp-2', failedServerLabel: '财务工具' });
+    expect((failure as Error).message).toContain('MCP server "财务工具"');
+    expect((failure as Error).message).toContain('Settings → Tools → External tools');
+    expect(warn.mock.calls[0]![1]).toMatchObject({ failedServer: 'custom_mcp-2' });
+    expect(agent.sent[1]!.params).toMatchObject({ mcpServers: [{ name: 'custom_mcp-2' }] });
+    expect(JSON.stringify(agent.sent)).not.toContain('财务工具');
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it.each([
+    { name: 'a diagnostic that names no server Cindy sent', data: { details: 'Unknown model gpt-x' }, message: 'Internal error', expected: 'AcpRpcError' },
+    { name: 'a transient network fault the send path must still retry', data: { details: 'mcp-client(readonly-docs): connect ECONNREFUSED 127.0.0.1:1' }, message: 'connect ECONNREFUSED 127.0.0.1:1', expected: 'AcpRpcError' },
+    { name: 'an account classification', data: { _meta: { cindy: { kind: 'usage-limit' } } }, message: 'quota', expected: 'AcpAccountError' },
+  ])('leaves a -32603 that is not a named MCP failure alone: $name', async ({ data, message, expected }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(message), { code: -32603, data }); } },
+    });
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' },
+      mcpServers: [{ type: 'http', name: 'readonly-docs', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
+    expect((failure as Error).name).toBe(expected);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it.each([
+    { name: 'a server name that only appears inside a word', details: 'Unable to initialize API client', server: 'client', peerMessage: 'Unable to initialize API client', rewritten: false },
+    { name: 'a name with no MCP marker next to it', details: 'cindy_bridge: failed', server: 'cindy_bridge', peerMessage: 'cindy_bridge: failed', rewritten: false },
+    { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
+    { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
+    { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
+    { name: 'a capability URL whose path is the credential', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'POST https://hooks.slack.com/services/T000/B000/xoxb-path-secret failed', rewritten: true },
+    { name: 'an unlabelled provider token with no URL around it', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'Slack authentication failed for xoxb-1234567890-abcdefghij and ghp_AbCdEfGhIjKlMnOpQrStUvWx', rewritten: true },
+    { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
+  ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(peerMessage), { code: -32603, data: { details } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: server, url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    const logged = JSON.stringify(warn.mock.calls);
+    if (rewritten) {
+      expect(failure).toBeInstanceOf(AcpSessionSetupError);
+      expect(logged).toContain('"failedServer":"cindy"');
+    } else {
+      expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
+      expect((failure as Error).name).toBe('AcpRpcError');
+    }
+    expect(logged).not.toContain('deadbeefcafe1234');
+    expect(logged).not.toContain('SuperSecretSig123');
+    expect(logged).not.toContain('p4ssw0rd');
+    expect(logged).not.toContain('xoxb-path-secret');
+    expect(logged).not.toContain('xoxb-1234567890');
+    expect(logged).not.toContain('ghp_AbCdEfGhIjKlMnOpQrStUvWx');
+    expect(logged).not.toMatch(/https?:\/\//);
+    expect(agent.closedByClient).toBe(true);
   });
 
   it('maps auth-required to a typed error and closes the endpoint', async () => {
@@ -3082,12 +3200,14 @@ describe('AcpAgent (the acp engine)', () => {
     expect(acpMcpServersFromBridge({
       mcpBridge: { token: 'tok', servers: [
         { name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools' },
+        { name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom' },
         { name: 'remote_ok', url: 'https://mcp.example/a', remote: { headerEnvVars: { 'X-Key': 'K1' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
         { name: 'remote_missing', url: 'https://mcp.example/b', remote: { headerEnvVars: { 'X-Key': 'K2' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
       ] },
       mcpEnv: { K1: 'secret' },
     })).toEqual([
       { type: 'http', name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
+      { type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
     ]);
   });
 
