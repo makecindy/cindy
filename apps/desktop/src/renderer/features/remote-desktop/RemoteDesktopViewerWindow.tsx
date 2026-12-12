@@ -243,7 +243,7 @@ export function RemoteDesktopViewerWindow() {
   const sourceDisplay = state?.caps?.displays.find((item) => item.id === state.displayId);
   const display = state?.fittedDisplay ?? sourceDisplay;
   const multipleDisplays = !state?.target?.handoff && (state?.caps?.displays.length ?? 0) > 1;
-  const editing = settings === 'resolution' && windowDisplay && !!display;
+  const editing = settings === 'resolution' && windowDisplay && !!state?.ready && !!display;
   const customTrigger = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
   useLayoutEffect(() => {
@@ -632,7 +632,7 @@ export function RemoteDesktopViewerWindow() {
                         ? controller.current?.restoreDisplay()
                         : controller.current?.followWindow();
                     void change?.catch(() => {
-                      if (owner === generation.current)
+                      if (owner === generation.current && latestState.current?.ready)
                         setNotice(t('remoteDesktop.viewer.settingsFailed'));
                     });
                   }}
@@ -751,7 +751,7 @@ export function RemoteDesktopViewerWindow() {
                           if (request === modeRequest.current) loadModes();
                         })
                         .catch(() => {
-                          if (request === modeRequest.current)
+                          if (request === modeRequest.current && latestState.current?.ready)
                             setNotice(t('remoteDesktop.viewer.settingsFailed'));
                         });
                     }}

@@ -1154,8 +1154,9 @@ export class DesktopViewerController {
       if (error instanceof Error && error.message === 'INVOKE_TIMEOUT') {
         this.cancel(true);
         void this.connect({ skipResolution: true });
+      } else if (choice?.kind === 'fixed') {
+        this.publish({ displayChangeFailed: true });
       }
-      if (choice?.kind === 'fixed') this.publish({ displayChangeFailed: true });
       throw error;
     } finally {
       if (this.session.lease === lease) {

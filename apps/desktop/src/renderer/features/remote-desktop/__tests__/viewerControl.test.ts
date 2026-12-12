@@ -1013,23 +1013,32 @@ it('never starts window matching without the ability to restore the display', as
   expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay')).toBe(false);
 });
 
-it('does not reapply a timed-out resize on reconnect or loop on the same window size', async () => {
-  const f = await fixture();
-  present();
-  await controller.followWindow();
-  const original = f.api.request;
-  const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
-    if (r.op === 'viewerDisplay') throw new Error('[PRECONDITION_FAILED] INVOKE_TIMEOUT');
-    return original(generation, r);
-  });
-  resize(f.root, 1024, 768);
-  await vi.advanceTimersByTimeAsync(300);
-  present();
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(request.mock.calls.some(([, r]) => r.op === 'start')).toBe(true);
-  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
-  expect(snapshot.fittedDisplay).toBeNull();
-});
+it.each(['resize', 'fixed resolution'])(
+  'does not replay a timed-out %s or carry its failure into a new connection',
+  async (operation) => {
+    const f = await fixture();
+    present();
+    await controller.followWindow();
+    const original = f.api.request;
+    const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+      if (r.op === 'viewerDisplay') throw new Error('[PRECONDITION_FAILED] INVOKE_TIMEOUT');
+      return original(generation, r);
+    });
+    if (operation === 'resize') {
+      resize(f.root, 1024, 768);
+    } else {
+      await expect(controller.fixedResolution({ width: 1024, height: 768 })).rejects.toThrow(
+        'INVOKE_TIMEOUT',
+      );
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    present();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(request.mock.calls.filter(([, r]) => r.op === 'start')).toHaveLength(1);
+    expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+    expect(snapshot).toMatchObject({ ready: true, fittedDisplay: null, displayChangeFailed: false });
+  },
+);
 
 it('resumes a pending window resize only after a failed disconnect', async () => {
   const pending = deferred<void>();

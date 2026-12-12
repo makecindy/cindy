@@ -840,6 +840,10 @@ it('offers native and follow window with confirmed dimensions and no separate mo
   expect(original.getAttribute('aria-checked')).toBe('false');
   fireEvent.click(original);
   expect(lifecycle.restoreDisplay).toHaveBeenCalledOnce();
+  fireEvent.click(button('自定义 · 900 × 1513'));
+  expect(panel.getByRole('textbox', { name: '宽度' })).toBeTruthy();
+  await act(async () => lifecycle.update?.({ ...state, ready: false, controlling: false }));
+  expect(panel.queryByRole('textbox', { name: '宽度' })).toBeNull();
   await act(async () =>
     lifecycle.update?.({
       ...state,
