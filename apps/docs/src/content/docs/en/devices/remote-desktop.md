@@ -10,9 +10,10 @@ sources:
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "packages/maker-shared/src/remote-desktop/viewerRuntime.js"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: 984466e88de6f02ec06d36ae9de211146165d4ca
+verifiedRevision: 1e6583c0e9cf34446babc18d4cb3338bc3174ad7
 ---
 
 1. [Connect your phone](/docs/en/devices/mobile/) and check that you can open a task on the computer.
@@ -24,8 +25,12 @@ If tasks open but the screen does not appear, check the remote desktop switch an
 
 ## Use an external keyboard and mouse on Android
 
-After connecting, open **Controls → Keyboard and mouse**. For each computer, you can set the scroll direction and sensitivity, and assign actions to mouse side buttons or a keyboard shortcut. The toolbar hides automatically when you use a mouse. To show it again, move the pointer to the right or bottom edge, or touch the screen.
+After connecting, open **Controls → Keyboard and mouse**. For each computer, you can set the scroll direction and sensitivity, and assign actions to mouse side buttons or a keyboard shortcut.
+
+By default, the toolbar hides when you use a mouse. To bring it back, move the pointer to the right or bottom edge, or tap the screen. When the toolbar is hidden, the first tap reveals the controls. Tap again to click on the computer.
+
+In split screen or a small window, scroll the side toolbar to reach any buttons that are out of view. Press Android’s Back button to go up one level in settings or close the keyboard or window list.
 
 - On a Mac, turn on **Use left Ctrl for ⌘ shortcuts** if you prefer Ctrl for common shortcuts. You can still use right Ctrl+C to interrupt a terminal command.
 - Turn on **Copy and paste across devices** to copy a selection from the computer to Android and paste from the Android clipboard into the computer. This is off by default.
-- Press Ctrl + Alt + ← or → to switch displays. If the host supports dragging between displays, hold the left mouse button while switching to move a window or file to another display.
+- Press Ctrl + Alt + ← or → to switch displays. If the host supports dragging between displays, hold the left mouse button while switching to move a window or file to another display. When using a temporary resolution, release the mouse button before switching displays.
