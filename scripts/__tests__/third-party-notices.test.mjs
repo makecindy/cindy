@@ -7,6 +7,14 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import parseSpdxExpression from "spdx-expression-parse";
+import {
+  WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS,
+  WINDOWS_CARGO_TARGETS,
+  buildWindowsEntries,
+  collectCargoClosure,
+  readAndroidPlatformToolsVersion,
+  resolveAndroidPlatformToolsDir,
+} from "../generate-third-party-notices.mjs";
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -85,8 +93,11 @@ test("generated artifact notices are platform-scoped and disclose restricted com
   );
 
   assert.match(windows, /@img\/sharp-win32-x64@/);
+  assert.match(windows, /@img\/sharp-win32-arm64@/);
   assert.doesNotMatch(windows, /@img\/sharp-darwin-/);
   assert.match(windows, /SECTION \d+: cargo packages/);
+  assert.match(windows, /windows_x86_64_msvc@/);
+  assert.match(windows, /windows_aarch64_msvc@/);
   assert.match(windows, /Android SDK Platform-Tools/);
   for (const notice of [windows, macos, linux]) {
     assert.match(notice, /OpenAI Codex CLI \(runtime-downloaded binary\) \d/);
@@ -99,6 +110,9 @@ test("generated artifact notices are platform-scoped and disclose restricted com
   assert.doesNotMatch(windowsRestricted, /@codesandbox\/nodebox/);
   assert.doesNotMatch(windowsRestricted, /Sustainable Use License/);
   assert.match(windowsRestricted, /Microsoft Visual C\+\+ Runtime/);
+  assert.match(windowsRestricted, /Windows \(x64\/arm64\) updater/);
+  assert.match(windowsRestricted, /@anthropic-ai\/claude-agent-sdk-win32-x64@/);
+  assert.match(windowsRestricted, /@anthropic-ai\/claude-agent-sdk-win32-arm64@/);
   assert.doesNotMatch(macosRestricted, /Microsoft Visual C\+\+ Runtime/);
   assert.doesNotMatch(linuxRestricted, /Microsoft Visual C\+\+ Runtime/);
   assert.match(iosRestricted, /WeChat OpenSDK for iOS@2\.0\.5/);
@@ -113,9 +127,36 @@ test("generated artifact notices are platform-scoped and disclose restricted com
 });
 
 test("multi-arch desktop notices describe every architecture they ship with", () => {
+  const windows = read("docs/legal/notices/desktop-win.txt");
+  const windowsSbom = JSON.parse(
+    read("docs/legal/notices/sbom/desktop-win.spdx.json"),
+  );
+  const desktopBundle = read("apps/desktop/resources/THIRD-PARTY-NOTICES.txt");
   const macos = read("docs/legal/notices/desktop-macos.txt");
   const linux = read("docs/legal/notices/desktop-linux.txt");
 
+  assert.match(windows, /Cindy desktop application — Windows x64\/arm64/);
+  assert.match(windows, /@img\/sharp-win32-x64 embedded native libraries/);
+  assert.match(windows, /@img\/sharp-win32-arm64 embedded native libraries/);
+  assert.match(windows, /Prebuilt sharp for use with Windows x64\./);
+  assert.match(windows, /Prebuilt sharp for use with Windows 64-bit ARM\./);
+  assert.match(desktopBundle, /@img\/sharp-win32-x64 embedded native libraries/);
+  assert.match(desktopBundle, /@img\/sharp-win32-arm64 embedded native libraries/);
+  assert.match(desktopBundle, /windows_aarch64_msvc@/);
+  const windowsSbomNames = new Set(windowsSbom.packages.map((pkg) => pkg.name));
+  for (const expectedName of [
+    "@img/sharp-win32-x64",
+    "@img/sharp-win32-arm64",
+    "@img/sharp-win32-x64 embedded native libraries",
+    "@img/sharp-win32-arm64 embedded native libraries",
+    "windows_x86_64_msvc",
+    "windows_aarch64_msvc",
+  ]) {
+    assert.ok(
+      windowsSbomNames.has(expectedName),
+      `desktop-win.spdx.json inventories ${expectedName}`,
+    );
+  }
   assert.match(
     macos,
     /@img\/sharp-libvips-darwin-x64 embedded native libraries/,
@@ -136,6 +177,108 @@ test("multi-arch desktop notices describe every architecture they ship with", ()
   );
   assert.match(linux, /for use with sharp on Linux \(glibc\) x64\./);
   assert.match(linux, /for use with sharp on Linux \(glibc\) 64-bit ARM\./);
+});
+
+test("Windows Cargo and Android Platform-Tools collection handles both x64 and arm64 explicitly", () => {
+  assert.deepEqual(WINDOWS_CARGO_TARGETS, [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+  ]);
+  assert.deepEqual(WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS, [
+    "win32-x64",
+    "win32-arm64",
+  ]);
+  const source = read("scripts/generate-third-party-notices.mjs");
+  const signature = source.match(/function collectCargoClosure\(([^)]*)\)/)?.[1];
+  assert.ok(signature, "找不到 collectCargoClosure 定义，守卫已失效");
+  assert.doesNotMatch(
+    signature,
+    /=/,
+    "collectCargoClosure target 不得有默认值：默认值会让缺 target 的调用只覆盖单一架构",
+  );
+  assert.throws(
+    () => collectCargoClosure("Cargo.toml"),
+    /collectCargoClosure\(\) requires an explicit target/,
+  );
+  assert.equal(
+    resolveAndroidPlatformToolsDir("win32-arm64"),
+    "apps/android-platform-tools-bin/win32-x64",
+  );
+
+  const fixtureRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cindy-win-notices-"),
+  );
+  try {
+    const x64Dir = path.join(
+      fixtureRoot,
+      "apps",
+      "android-platform-tools-bin",
+      "win32-x64",
+    );
+    fs.mkdirSync(x64Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(x64Dir, "source.properties"),
+      "Pkg.UserSrc=false\nPkg.Revision=32.0.0\n",
+    );
+    fs.writeFileSync(path.join(x64Dir, "NOTICE.txt"), "x64 notice\n");
+
+    assert.equal(
+      resolveAndroidPlatformToolsDir("win32-arm64", fixtureRoot),
+      "apps/android-platform-tools-bin/win32-x64",
+    );
+    assert.equal(
+      readAndroidPlatformToolsVersion(
+        resolveAndroidPlatformToolsDir("win32-arm64", fixtureRoot),
+        fixtureRoot,
+      ),
+      "32.0.0",
+    );
+    const sharedEntries = buildWindowsEntries(fixtureRoot);
+    assert.equal(sharedEntries.length, 1);
+    assert.equal(
+      sharedEntries[0].name,
+      "Android SDK Platform-Tools (bundled binaries)",
+    );
+    assert.equal(sharedEntries[0].version, "32.0.0");
+    assert.equal(sharedEntries[0].licenseText, "x64 notice");
+
+    const arm64Dir = path.join(
+      fixtureRoot,
+      "apps",
+      "android-platform-tools-bin",
+      "win32-arm64",
+    );
+    fs.mkdirSync(arm64Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(arm64Dir, "source.properties"),
+      "Pkg.UserSrc=false\nPkg.Revision=35.0.0\n",
+    );
+    fs.writeFileSync(path.join(arm64Dir, "NOTICE.txt"), "arm64 notice\n");
+
+    assert.equal(
+      resolveAndroidPlatformToolsDir("win32-arm64", fixtureRoot),
+      "apps/android-platform-tools-bin/win32-arm64",
+    );
+    const multiEntries = buildWindowsEntries(fixtureRoot);
+    assert.equal(multiEntries.length, 2);
+    assert.deepEqual(
+      multiEntries.map((entry) => [entry.name, entry.version, entry.licenseText]),
+      [
+        [
+          "Android SDK Platform-Tools (win32-x64 bundled binaries)",
+          "32.0.0",
+          "x64 notice",
+        ],
+        [
+          "Android SDK Platform-Tools (win32-arm64 bundled binaries)",
+          "35.0.0",
+          "arm64 notice",
+        ],
+      ],
+    );
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
 });
 
 test("mobile notices exclude build-time platform binaries but keep their JS packages", () => {
