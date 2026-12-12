@@ -1817,6 +1817,44 @@ describe('runDbSlimmingMaintenance', () => {
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
   });
 
+  it('preserves displaced database and its WAL when parking displaced onto work fails with EPERM', async () => {
+    createUncheckpointedWalMarkerDatabase(dbFilePath, 'pre-commit', 'committed');
+    const originalWalSize = fs.lstatSync(`${dbFilePath}-wal`, { bigint: true }).size;
+    expect(originalWalSize).toBeGreaterThanOrEqual(4096n);
+    const pending = request({ phase: 'scheduled', beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    const displaced = `${work}.displaced`;
+    createMarkerDatabase(rollback, 'only-original');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const originalRenameSync = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === displaced && String(to) === work) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalRenameSync(from, to);
+    });
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+    renameSpy.mockRestore();
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(fs.lstatSync(`${displaced}-wal`, { bigint: true }).size).toBe(originalWalSize);
+    expect(readMarker(displaced)).toBe('committed');
+    expect(fs.existsSync(work)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
   it.each([
     ['pre-replacement', () => new DbSlimmingWorkerPreReplacementError('worker exited')],
     ['startup', () => new DbSlimmingWorkerStartupError('worker unavailable')],

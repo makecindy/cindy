@@ -1143,14 +1143,10 @@ function installVerifiedSource(
         removeDatabaseFamily(displacedBase);
         return;
       }
-      removeSidecars(displacedBase);
       if (pathExistsNoFollow(displacedBase)) {
-        try {
-          renameWithRetry(displacedBase, workPath);
-        } catch {
-          removeDatabaseFamily(displacedBase);
-        }
+        renameWithRetry(displacedBase, workPath);
       }
+      removeSidecars(displacedBase);
     },
     rollbackSwap: () => {
       let movedBack = false;
