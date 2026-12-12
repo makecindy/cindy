@@ -10,6 +10,7 @@ import postcss from 'postcss';
 import tailwind from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig.js';
 import { chromium } from 'playwright-core';
+import { urlAssets } from './ui-page/build.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const renderer = path.join(desktop, 'src/renderer');
@@ -44,8 +45,10 @@ try {
     platform: 'browser',
     jsx: 'automatic',
     tsconfig: path.join(desktop, 'tsconfig.json'),
+    plugins: [urlAssets()],
     loader: {
       '.svg': 'dataurl',
+      '.gif': 'dataurl',
       '.png': 'dataurl',
       '.woff2': 'dataurl',
       '.woff': 'dataurl',
@@ -53,7 +56,9 @@ try {
     },
     define: { 'import.meta.env.PROD': 'true', 'import.meta.env.DEV': 'false' },
   });
-  const script = bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
+  const script = bundle.outputFiles.find(
+    (file) => path.basename(file.path) === 'mermaid-copy.js',
+  ).text;
   const styles =
     css +
     bundle.outputFiles
@@ -281,6 +286,21 @@ try {
     .click();
   await copyCount(1);
   await validatePng('#editor svg[viewBox]:not([class*="lucide"])');
+  await page.evaluate(() => window.fixture.render('not-a-diagram'));
+  await page.getByText(await label('chat.mermaid.renderFailed'), { exact: true }).waitFor();
+  await page.evaluate(() =>
+    window.fixture.render('flowchart LR\n A[Start] --> B{Ready?} --> C{Done?}\n style C fill:gold'),
+  );
+  const flowchart = page.locator('#root [data-chat-mermaid] svg.flowchart');
+  await flowchart.locator('rect.decision').waitFor();
+  assert.equal(
+    await flowchart.locator('.node rect.basic').evaluate((el) => window.getComputedStyle(el).rx),
+    '14px',
+  );
+  assert.equal(
+    await flowchart.locator('.node polygon').evaluate((el) => window.getComputedStyle(el).fill),
+    'rgb(255, 215, 0)',
+  );
   assert.deepEqual(pageErrors, []);
   console.log(
     JSON.stringify(
