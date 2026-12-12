@@ -733,5 +733,88 @@
       "disabled": "先にクラッシュとエラーの診断の自動送信をオンにしてください。",
       "failed": "送信に失敗しました。しばらくしてから再試行してください。"
     }
+  },
+  "mcp": {
+    "title": "MCP サーバー",
+    "description": "オンラインの Cindy デスクトップ上のカスタム HTTP / SSE MCP サーバーを管理します。",
+    "refresh": "更新",
+    "retry": "再試行",
+    "loading": "MCP サーバーを読み込み中…",
+    "deviceOffline": "このコンピューターはオフラインです。",
+    "emptyDevices": "利用可能なコンピューターがありません。",
+    "emptyServers": "カスタム MCP サーバーは設定されていません。",
+    "badges": {
+      "token": "トークン設定済み",
+      "headers": "ヘッダー {{count}} 件"
+    },
+    "actions": {
+      "addServer": "カスタム MCP サーバーを追加",
+      "add": "追加",
+      "save": "保存",
+      "edit": "サーバーを編集",
+      "setToken": "Bearer トークンを設定",
+      "replaceToken": "Bearer トークンを変更",
+      "removeToken": "Bearer トークンを削除",
+      "addHeader": "ヘッダーを追加または更新",
+      "removeHeader": "ヘッダーを削除",
+      "removeNamedHeader": "ヘッダーを削除: {{header}}",
+      "delete": "サーバーを削除"
+    },
+    "editor": {
+      "addTitle": "MCP サーバーを追加",
+      "editTitle": "MCP サーバーを編集",
+      "tokenTitle": "Bearer トークン",
+      "headerTitle": "カスタムヘッダー"
+    },
+    "fields": {
+      "url": "サーバー URL",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "表示名",
+      "namePlaceholder": "マイ MCP サーバー",
+      "transport": "トランスポート",
+      "token": "Bearer トークン",
+      "tokenPlaceholder": "Bearer トークンを貼り付け",
+      "headerName": "ヘッダー名",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "ヘッダー値",
+      "headerValuePlaceholder": "値を入力"
+    },
+    "confirm": {
+      "endpointChangeTitle": "サーバー URL を変更しますか？",
+      "endpointChangeBody": "URL を変更すると、この MCP サーバーは新しいエンドポイントに再接続します。",
+      "removeTokenTitle": "Bearer トークンを削除しますか？",
+      "removeTokenBody": "「{{name}}」の保存済み Bearer トークンを削除しますか？",
+      "removeHeaderTitle": "ヘッダーを削除しますか？",
+      "removeHeaderBody": "「{{name}}」からヘッダー「{{header}}」を削除しますか？",
+      "deleteTitle": "MCP サーバーを削除しますか？",
+      "deleteBody": "このコンピューターから「{{name}}」を削除しますか？"
+    },
+    "feedback": {
+      "added": "MCP サーバーを追加しました。",
+      "saved": "MCP サーバーを更新しました。",
+      "tokenSaved": "Bearer トークンを更新しました。",
+      "tokenRemoved": "Bearer トークンを削除しました。",
+      "headerSaved": "ヘッダーを保存しました。",
+      "headerRemoved": "ヘッダーを削除しました。",
+      "deleted": "MCP サーバーを削除しました。"
+    },
+    "errors": {
+      "loadDevicesFailed": "コンピューター一覧を読み込めませんでした。",
+      "hostUnsupported": "ヘッドレス Host ではカスタム MCP のリモート管理に対応していません。",
+      "updateRequired": "MCP サーバーをリモート管理するには、このコンピューターの Cindy を更新してください。",
+      "revoked": "このコンピューターのリモート操作が無効または取り消されています。",
+      "unavailable": "このコンピューターから MCP サーバーを読み込めませんでした。",
+      "changed": "このコンピューターの MCP 設定が変更されました。一覧を更新したため確認して再試行してください。",
+      "expired": "表示の有効期限が切れました。一覧を更新したため再試行してください。",
+      "clearCredentialsFirst": "URL を変更する前に Bearer トークンとカスタムヘッダーを削除してください。",
+      "invalidInput": "入力内容が無効です。確認して再試行してください。",
+      "invalidUrl": "認証情報や # を含まない有効な http:// または https:// URL を入力してください。",
+      "nameRequired": "サーバー名を入力してください。",
+      "tokenRequired": "Bearer トークンを入力してください。",
+      "invalidHeaderName": "有効な HTTP ヘッダー名を入力してください。",
+      "headerValueRequired": "ヘッダー値を入力してください。",
+      "unknownOutcome": "確認前に接続が中断されました。最新状態を確認するため一覧を更新しました。",
+      "actionFailed": "MCP サーバーを更新できませんでした。再試行してください。"
+    }
   }
 }

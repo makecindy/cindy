@@ -733,5 +733,88 @@
       "disabled": "Turn on crash and error diagnostics first.",
       "failed": "Couldn’t send. Try again later."
     }
+  },
+  "mcp": {
+    "title": "MCP servers",
+    "description": "Manage custom HTTP or SSE MCP servers configured on your online Cindy desktop computers.",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "loading": "Loading MCP servers…",
+    "deviceOffline": "This computer is offline.",
+    "emptyDevices": "No computers available yet.",
+    "emptyServers": "No custom MCP servers configured.",
+    "badges": {
+      "token": "Bearer token",
+      "headers": "{{count}} header(s)"
+    },
+    "actions": {
+      "addServer": "Add custom MCP server",
+      "add": "Add",
+      "save": "Save",
+      "edit": "Edit server",
+      "setToken": "Set bearer token",
+      "replaceToken": "Replace bearer token",
+      "removeToken": "Remove bearer token",
+      "addHeader": "Add or update header",
+      "removeHeader": "Remove header",
+      "removeNamedHeader": "Remove header: {{header}}",
+      "delete": "Delete server"
+    },
+    "editor": {
+      "addTitle": "Add MCP server",
+      "editTitle": "Edit MCP server",
+      "tokenTitle": "Bearer token",
+      "headerTitle": "Custom header"
+    },
+    "fields": {
+      "url": "Server URL",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Display name",
+      "namePlaceholder": "My MCP server",
+      "transport": "Transport",
+      "token": "Bearer token",
+      "tokenPlaceholder": "Paste bearer token",
+      "headerName": "Header name",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Header value",
+      "headerValuePlaceholder": "Enter value"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Change server URL?",
+      "endpointChangeBody": "Updating the endpoint URL will reconnect this MCP server to the new address.",
+      "removeTokenTitle": "Remove bearer token?",
+      "removeTokenBody": "Remove the saved bearer token from \"{{name}}\"?",
+      "removeHeaderTitle": "Remove header?",
+      "removeHeaderBody": "Remove header \"{{header}}\" from \"{{name}}\"?",
+      "deleteTitle": "Delete MCP server?",
+      "deleteBody": "Delete \"{{name}}\" from this computer?"
+    },
+    "feedback": {
+      "added": "MCP server added.",
+      "saved": "MCP server updated.",
+      "tokenSaved": "Bearer token updated.",
+      "tokenRemoved": "Bearer token removed.",
+      "headerSaved": "Header saved.",
+      "headerRemoved": "Header removed.",
+      "deleted": "MCP server deleted."
+    },
+    "errors": {
+      "loadDevicesFailed": "Could not load your computers.",
+      "hostUnsupported": "Custom MCP management is not supported on headless Host devices.",
+      "updateRequired": "Update Cindy on this computer to manage MCP servers remotely.",
+      "revoked": "Remote control is disabled or revoked on this computer.",
+      "unavailable": "Could not load MCP servers from this computer.",
+      "changed": "MCP settings changed on this computer. List refreshed — please review and retry.",
+      "expired": "This view expired. List refreshed — please try again.",
+      "clearCredentialsFirst": "Remove the bearer token and custom headers before changing the server URL.",
+      "invalidInput": "Invalid server configuration. Check the fields and try again.",
+      "invalidUrl": "Enter a valid http:// or https:// URL without credentials or #hash.",
+      "nameRequired": "Enter a server name.",
+      "tokenRequired": "Enter a bearer token.",
+      "invalidHeaderName": "Enter a valid HTTP header name.",
+      "headerValueRequired": "Enter a header value.",
+      "unknownOutcome": "Connection interrupted before confirmation. List refreshed to show current state.",
+      "actionFailed": "Could not update MCP server. Please try again."
+    }
   }
 }

@@ -733,5 +733,88 @@
       "disabled": "请先开启自动发送崩溃与异常诊断。",
       "failed": "发送失败，请稍后重试。"
     }
+  },
+  "mcp": {
+    "title": "MCP 服务器",
+    "description": "远程管理在线 Cindy 桌面端电脑上的自定义 HTTP / SSE MCP 服务器。",
+    "refresh": "刷新",
+    "retry": "重试",
+    "loading": "正在加载 MCP 服务器…",
+    "deviceOffline": "该电脑当前离线。",
+    "emptyDevices": "暂无可管理的电脑。",
+    "emptyServers": "尚未配置自定义 MCP 服务器。",
+    "badges": {
+      "token": "已设令牌",
+      "headers": "{{count}} 个请求头"
+    },
+    "actions": {
+      "addServer": "添加自定义 MCP 服务器",
+      "add": "添加",
+      "save": "保存",
+      "edit": "编辑服务器",
+      "setToken": "设置 Bearer 令牌",
+      "replaceToken": "更换 Bearer 令牌",
+      "removeToken": "移除 Bearer 令牌",
+      "addHeader": "添加或更新请求头",
+      "removeHeader": "移除请求头",
+      "removeNamedHeader": "移除请求头：{{header}}",
+      "delete": "删除服务器"
+    },
+    "editor": {
+      "addTitle": "添加 MCP 服务器",
+      "editTitle": "编辑 MCP 服务器",
+      "tokenTitle": "Bearer 令牌",
+      "headerTitle": "自定义请求头"
+    },
+    "fields": {
+      "url": "服务器地址",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "名称",
+      "namePlaceholder": "我的 MCP 服务器",
+      "transport": "传输方式",
+      "token": "Bearer 令牌",
+      "tokenPlaceholder": "粘贴 Bearer 令牌",
+      "headerName": "请求头名称",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "请求头值",
+      "headerValuePlaceholder": "输入请求头值"
+    },
+    "confirm": {
+      "endpointChangeTitle": "确认更改服务器地址？",
+      "endpointChangeBody": "修改地址后，该 MCP 服务器将连接到新的端点。",
+      "removeTokenTitle": "移除 Bearer 令牌？",
+      "removeTokenBody": "确认移除「{{name}}」保存的 Bearer 令牌？",
+      "removeHeaderTitle": "移除请求头？",
+      "removeHeaderBody": "确认从「{{name}}」移除请求头「{{header}}」？",
+      "deleteTitle": "删除 MCP 服务器？",
+      "deleteBody": "确认从此电脑删除「{{name}}」？"
+    },
+    "feedback": {
+      "added": "已添加 MCP 服务器。",
+      "saved": "已更新 MCP 服务器。",
+      "tokenSaved": "已更新 Bearer 令牌。",
+      "tokenRemoved": "已移除 Bearer 令牌。",
+      "headerSaved": "已保存请求头。",
+      "headerRemoved": "已移除请求头。",
+      "deleted": "已删除 MCP 服务器。"
+    },
+    "errors": {
+      "loadDevicesFailed": "无法加载电脑列表。",
+      "hostUnsupported": "无头 Host 设备暂不支持远程管理自定义 MCP。",
+      "updateRequired": "请先更新该电脑上的 Cindy 以远程管理 MCP 服务器。",
+      "revoked": "该电脑未开启远程控制或已撤销授权。",
+      "unavailable": "暂时无法读取该电脑的 MCP 服务器。",
+      "changed": "该电脑上的 MCP 配置已变化，已刷新列表，请确认后重试。",
+      "expired": "当前快照已过期，已刷新列表，请重试。",
+      "clearCredentialsFirst": "更改服务器地址前，请先移除 Bearer 令牌和自定义请求头。",
+      "invalidInput": "配置无效，请检查填写内容后重试。",
+      "invalidUrl": "请输入有效的 http:// 或 https:// 地址（不含账号密码与 # 片段）。",
+      "nameRequired": "请输入服务器名称。",
+      "tokenRequired": "请输入 Bearer 令牌。",
+      "invalidHeaderName": "请输入有效的 HTTP 请求头名称。",
+      "headerValueRequired": "请输入请求头值。",
+      "unknownOutcome": "确认前连接中断，已刷新列表以核对最新状态。",
+      "actionFailed": "更新 MCP 服务器失败，请重试。"
+    }
   }
 }

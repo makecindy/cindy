@@ -1,0 +1,1052 @@
+import { useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTranslation } from 'react-i18next';
+import { Plus, RefreshCw, Trash2 } from 'lucide-react-native';
+import { isSharedTaskPeer, type DeviceView } from '@cindy/device-link';
+import { useAuth } from '@/auth/AuthContext';
+import { Text, TextInput } from '@/components/AppText';
+import { ErrorNotice } from '@/components/ErrorNotice';
+import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { isMobilePlatform } from '@/device-link/devices';
+import {
+  inferMcpDefaultsFromUrl,
+  isValidMcpHeaderName,
+  listRemoteMcpForDevice,
+  runRemoteMcpAction,
+  type RemoteMcpDeviceSnapshot,
+  type RemoteMcpManagementAction,
+  type RemoteMcpOperationFailureReason,
+  type RemoteMcpServerSummary,
+  type RemoteMcpTransport,
+} from '@/settings/remoteMcpManagement';
+import { SettingsSubpage } from '@/settings/SettingsSubpage';
+import { ActionInfoRow, SettingsGroup } from '@/session/SettingsGroupRows';
+import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
+import { SheetModal } from '@/session/SheetModal';
+import { SheetSurface } from '@/session/SheetSurface';
+import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+
+type EditorMode =
+  | { kind: 'create'; deviceId: string; deviceName: string; action: RemoteMcpManagementAction }
+  | { kind: 'manage'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary }
+  | { kind: 'edit'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction }
+  | { kind: 'token'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction }
+  | { kind: 'header'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction };
+
+function isDesktopCandidate(device: DeviceView): boolean {
+  if (device.isSelf || isSharedTaskPeer(device.deviceId)) return false;
+  if (device.deviceId.startsWith('cloud-device-')) return false;
+  return !isMobilePlatform(device.platform);
+}
+
+function outcomeMessage(
+  reason: RemoteMcpOperationFailureReason,
+  t: (key: string) => string,
+): string {
+  switch (reason) {
+    case 'changed':
+      return t('settings.mcp.errors.changed');
+    case 'expired':
+      return t('settings.mcp.errors.expired');
+    case 'clear-credentials-first':
+      return t('settings.mcp.errors.clearCredentialsFirst');
+    case 'invalid-input':
+      return t('settings.mcp.errors.invalidInput');
+    case 'revoked':
+      return t('settings.mcp.errors.revoked');
+    case 'unsupported':
+      return t('settings.mcp.errors.updateRequired');
+    case 'unknown':
+      return t('settings.mcp.errors.unknownOutcome');
+    default:
+      return t('settings.mcp.errors.actionFailed');
+  }
+}
+
+export default function McpSettingsScreen() {
+  const params = useLocalSearchParams<{ deviceId?: string | string[] }>();
+  const focusedDeviceId = useMemo(() => {
+    const raw = Array.isArray(params.deviceId) ? params.deviceId[0] : params.deviceId;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+  }, [params.deviceId]);
+
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const windowDimensions = useWindowDimensions();
+  const safeAreaInsets = useSafeAreaInsets();
+  const sheetHeights = useMemo(
+    () => computeContextSheetSnapHeights({
+      safeAreaTopInset: safeAreaInsets.top,
+      screenHeight: windowDimensions.height,
+    }),
+    [safeAreaInsets.top, windowDimensions.height],
+  );
+  const [sheetSnap, setSheetSnap] = useState<ContextSheetSnap>('half');
+  const auth = useAuth();
+  const { invoke, readDeviceList, status: linkStatus, presenceVersion } = useDeviceLink();
+
+  const [devices, setDevices] = useState<DeviceView[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
+  const [snapshots, setSnapshots] = useState<Record<string, RemoteMcpDeviceSnapshot>>({});
+  const [loadingByDevice, setLoadingByDevice] = useState<Record<string, boolean>>({});
+  const [editor, setEditor] = useState<EditorMode | null>(null);
+  const [urlInput, setUrlInput] = useState('');
+  const [nameInput, setNameInput] = useState('');
+  const [nameTouched, setNameTouched] = useState(false);
+  const [transportInput, setTransportInput] = useState<RemoteMcpTransport>('http');
+  const [transportTouched, setTransportTouched] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
+  const [headerNameInput, setHeaderNameInput] = useState('');
+  const [headerValueInput, setHeaderValueInput] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+  const accountGenerationRef = useRef(auth.accountGeneration);
+  const editorOpenRef = useRef(false);
+  editorOpenRef.current = editor !== null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (accountGenerationRef.current !== auth.accountGeneration) {
+      accountGenerationRef.current = auth.accountGeneration;
+      generationRef.current += 1;
+      setDevices([]);
+      setSnapshots({});
+      setLoadingByDevice({});
+      setEditor(null);
+      setEditorError(null);
+      setBannerMessage(null);
+    }
+  }, [auth.accountGeneration]);
+
+  const loadDeviceSnapshot = useCallback(async (deviceId: string, gen: number) => {
+    const scopeGuard = () => {
+      if (!mountedRef.current || generationRef.current !== gen) {
+        throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+      }
+    };
+    setLoadingByDevice((prev) => ({ ...prev, [deviceId]: true }));
+    try {
+      const snap = await listRemoteMcpForDevice(invoke, deviceId, { preSend: scopeGuard });
+      if (!mountedRef.current || generationRef.current !== gen) return;
+      setSnapshots((prev) => ({ ...prev, [deviceId]: snap }));
+    } finally {
+      if (mountedRef.current && generationRef.current === gen) {
+        setLoadingByDevice((prev) => ({ ...prev, [deviceId]: false }));
+      }
+    }
+  }, [invoke]);
+
+  const loadAll = useCallback(async (fresh = false) => {
+    const gen = ++generationRef.current;
+    setDevicesLoading(true);
+    setDevicesError(null);
+    try {
+      const res = await readDeviceList({ fresh });
+      if (!mountedRef.current || generationRef.current !== gen) return;
+      const candidates = res.devices
+        .filter(isDesktopCandidate)
+        .filter((device) => !focusedDeviceId || device.deviceId === focusedDeviceId)
+        .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+      setDevices(candidates);
+      setDevicesLoading(false);
+      const online = candidates.filter((device) => device.online && device.remoteControlEnabled !== false);
+      await Promise.all(online.map((device) => loadDeviceSnapshot(device.deviceId, gen)));
+    } catch {
+      if (!mountedRef.current || generationRef.current !== gen) return;
+      setDevicesError(t('settings.mcp.errors.loadDevicesFailed'));
+      setDevicesLoading(false);
+    }
+  }, [focusedDeviceId, loadDeviceSnapshot, readDeviceList, t]);
+
+  useEffect(() => {
+    if (editorOpenRef.current) return;
+    void loadAll(false);
+  }, [auth.accountGeneration, linkStatus, presenceVersion, loadAll]);
+
+  const closeEditor = useCallback(() => {
+    if (submitting) return;
+    setEditor(null);
+    setEditorError(null);
+  }, [submitting]);
+
+  const openCreateEditor = useCallback((device: DeviceView, action: RemoteMcpManagementAction) => {
+    setUrlInput('');
+    setNameInput('');
+    setNameTouched(false);
+    setTransportInput('http');
+    setTransportTouched(false);
+    setEditorError(null);
+    setBannerMessage(null);
+    setEditor({ kind: 'create', deviceId: device.deviceId, deviceName: device.name, action });
+  }, []);
+
+  const openManageSheet = useCallback((device: DeviceView, server: RemoteMcpServerSummary) => {
+    setEditorError(null);
+    setBannerMessage(null);
+    setEditor({ kind: 'manage', deviceId: device.deviceId, deviceName: device.name, server });
+  }, []);
+
+  const openEditEditor = useCallback((deviceId: string, deviceName: string, server: RemoteMcpServerSummary) => {
+    if (!server.actions.edit) return;
+    setUrlInput(server.url);
+    setNameInput(server.name);
+    setNameTouched(true);
+    setTransportInput(server.transport);
+    setTransportTouched(true);
+    setEditorError(null);
+    setEditor({ kind: 'edit', deviceId, deviceName, server, action: server.actions.edit });
+  }, []);
+
+  const openTokenEditor = useCallback((deviceId: string, deviceName: string, server: RemoteMcpServerSummary) => {
+    if (!server.actions.setToken) return;
+    setTokenInput('');
+    setEditorError(null);
+    setEditor({ kind: 'token', deviceId, deviceName, server, action: server.actions.setToken });
+  }, []);
+
+  const openHeaderEditor = useCallback((deviceId: string, deviceName: string, server: RemoteMcpServerSummary) => {
+    if (!server.actions.setHeader) return;
+    setHeaderNameInput('');
+    setHeaderValueInput('');
+    setEditorError(null);
+    setEditor({ kind: 'header', deviceId, deviceName, server, action: server.actions.setHeader });
+  }, []);
+
+  const handleUrlChange = useCallback((next: string) => {
+    setUrlInput(next);
+    const inferred = inferMcpDefaultsFromUrl(next);
+    if (inferred.valid) {
+      if (!nameTouched && inferred.suggestedName) {
+        setNameInput(inferred.suggestedName);
+      }
+      if (!transportTouched) {
+        setTransportInput(inferred.suggestedTransport);
+      }
+    }
+  }, [nameTouched, transportTouched]);
+
+  const executeMutation = useCallback(async (
+    deviceId: string,
+    actionId: string,
+    values: Record<string, string>,
+    successKey: string,
+  ) => {
+    const gen = generationRef.current;
+    setSubmitting(true);
+    setEditorError(null);
+    try {
+      const outcome = await runRemoteMcpAction(invoke, deviceId, actionId, values, {
+        preSend: () => {
+          if (!mountedRef.current || generationRef.current !== gen) {
+            throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+          }
+        },
+      });
+      if (!mountedRef.current || generationRef.current !== gen) return;
+      if (outcome.ok) {
+        setEditor(null);
+        setBannerMessage(t(successKey));
+        await loadDeviceSnapshot(deviceId, gen);
+        return;
+      }
+      const message = outcomeMessage(outcome.reason, t);
+      if (outcome.reason === 'changed' || outcome.reason === 'expired' || outcome.reason === 'unknown') {
+        setEditor(null);
+        setBannerMessage(message);
+        await loadDeviceSnapshot(deviceId, gen);
+      } else {
+        setEditorError(message);
+      }
+    } finally {
+      if (mountedRef.current) setSubmitting(false);
+    }
+  }, [invoke, loadDeviceSnapshot, t]);
+
+  const handleSubmitEditor = useCallback(() => {
+    if (!editor || submitting) return;
+    if (editor.kind === 'create') {
+      const inferred = inferMcpDefaultsFromUrl(urlInput);
+      const trimmedName = nameInput.trim();
+      if (!inferred.valid) {
+        setEditorError(t('settings.mcp.errors.invalidUrl'));
+        return;
+      }
+      if (!trimmedName) {
+        setEditorError(t('settings.mcp.errors.nameRequired'));
+        return;
+      }
+      void executeMutation(
+        editor.deviceId,
+        editor.action.id,
+        { name: trimmedName, url: inferred.normalizedUrl, transport: transportInput },
+        'settings.mcp.feedback.added',
+      );
+      return;
+    }
+    if (editor.kind === 'edit') {
+      const trimmedName = nameInput.trim();
+      const trimmedUrl = urlInput.trim();
+      if (!trimmedName) {
+        setEditorError(t('settings.mcp.errors.nameRequired'));
+        return;
+      }
+      if (trimmedUrl) {
+        const inferred = inferMcpDefaultsFromUrl(trimmedUrl);
+        if (!inferred.valid) {
+          setEditorError(t('settings.mcp.errors.invalidUrl'));
+          return;
+        }
+      }
+      const payload: Record<string, string> = {
+        name: trimmedName,
+        transport: transportInput,
+        ...(trimmedUrl ? { url: trimmedUrl } : {}),
+      };
+      const urlChanging = trimmedUrl.length > 0 && trimmedUrl !== editor.server.url;
+      if (urlChanging) {
+        Alert.alert(
+          t('settings.mcp.confirm.endpointChangeTitle'),
+          t('settings.mcp.confirm.endpointChangeBody'),
+          [
+            { text: t('shared.cancel'), style: 'cancel' },
+            {
+              text: t('settings.mcp.actions.save'),
+              onPress: () => {
+                void executeMutation(editor.deviceId, editor.action.id, payload, 'settings.mcp.feedback.saved');
+              },
+            },
+          ],
+        );
+        return;
+      }
+      void executeMutation(editor.deviceId, editor.action.id, payload, 'settings.mcp.feedback.saved');
+      return;
+    }
+    if (editor.kind === 'token') {
+      const trimmedToken = tokenInput.trim();
+      if (!trimmedToken) {
+        setEditorError(t('settings.mcp.errors.tokenRequired'));
+        return;
+      }
+      void executeMutation(
+        editor.deviceId,
+        editor.action.id,
+        { bearerToken: trimmedToken },
+        'settings.mcp.feedback.tokenSaved',
+      );
+      return;
+    }
+    if (editor.kind === 'header') {
+      const trimmedHeader = headerNameInput.trim();
+      if (!isValidMcpHeaderName(trimmedHeader)) {
+        setEditorError(t('settings.mcp.errors.invalidHeaderName'));
+        return;
+      }
+      if (!headerValueInput.trim()) {
+        setEditorError(t('settings.mcp.errors.headerValueRequired'));
+        return;
+      }
+      void executeMutation(
+        editor.deviceId,
+        editor.action.id,
+        { headerName: trimmedHeader, headerValue: headerValueInput },
+        'settings.mcp.feedback.headerSaved',
+      );
+    }
+  }, [editor, executeMutation, headerNameInput, headerValueInput, nameInput, submitting, t, tokenInput, transportInput, urlInput]);
+
+  const confirmRemoveToken = useCallback((deviceId: string, server: RemoteMcpServerSummary) => {
+    const action = server.actions.removeToken;
+    if (!action || submitting) return;
+    Alert.alert(
+      t('settings.mcp.confirm.removeTokenTitle'),
+      t('settings.mcp.confirm.removeTokenBody', { name: server.name }),
+      [
+        { text: t('shared.cancel'), style: 'cancel' },
+        {
+          text: t('settings.mcp.actions.removeToken'),
+          style: 'destructive',
+          onPress: () => {
+            void executeMutation(deviceId, action.id, {}, 'settings.mcp.feedback.tokenRemoved');
+          },
+        },
+      ],
+    );
+  }, [executeMutation, submitting, t]);
+
+  const confirmRemoveHeader = useCallback((deviceId: string, server: RemoteMcpServerSummary, headerName: string) => {
+    const action = server.actions.removeHeader;
+    if (!action || submitting) return;
+    Alert.alert(
+      t('settings.mcp.confirm.removeHeaderTitle'),
+      t('settings.mcp.confirm.removeHeaderBody', { header: headerName, name: server.name }),
+      [
+        { text: t('shared.cancel'), style: 'cancel' },
+        {
+          text: t('settings.mcp.actions.removeHeader'),
+          style: 'destructive',
+          onPress: () => {
+            void executeMutation(deviceId, action.id, { headerName }, 'settings.mcp.feedback.headerRemoved');
+          },
+        },
+      ],
+    );
+  }, [executeMutation, submitting, t]);
+
+  const confirmDeleteServer = useCallback((deviceId: string, server: RemoteMcpServerSummary) => {
+    const action = server.actions.delete;
+    if (!action || submitting) return;
+    Alert.alert(
+      t('settings.mcp.confirm.deleteTitle'),
+      t('settings.mcp.confirm.deleteBody', { name: server.name }),
+      [
+        { text: t('shared.cancel'), style: 'cancel' },
+        {
+          text: t('settings.mcp.actions.delete'),
+          style: 'destructive',
+          onPress: () => {
+            void executeMutation(deviceId, action.id, {}, 'settings.mcp.feedback.deleted');
+          },
+        },
+      ],
+    );
+  }, [executeMutation, submitting, t]);
+
+  const headerRight = (
+    <Pressable
+      accessibilityLabel={t('settings.mcp.refresh')}
+      accessibilityRole="button"
+      disabled={devicesLoading}
+      hitSlop={spacing.sm}
+      onPress={() => void loadAll(true)}
+      style={({ pressed }) => [styles.headerIconButton, pressed && styles.pressed]}
+      testID="settings.mcp.refresh"
+    >
+      <RefreshCw color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+    </Pressable>
+  );
+
+  const editorTitle = editor?.kind === 'manage'
+    ? editor.server.name
+    : editor?.kind === 'create'
+      ? t('settings.mcp.editor.addTitle')
+      : editor?.kind === 'edit'
+        ? t('settings.mcp.editor.editTitle')
+        : editor?.kind === 'token'
+          ? t('settings.mcp.editor.tokenTitle')
+          : editor?.kind === 'header'
+            ? t('settings.mcp.editor.headerTitle')
+            : t('settings.mcp.title');
+
+  const overlays = (
+    <SheetModal
+      backdropTestID="settings.mcp.editorBackdrop"
+      keyboardAvoiding
+      onBackdropPress={closeEditor}
+      onRequestClose={closeEditor}
+      visible={editor !== null}
+    >
+      <SheetSurface
+        bottomInset={safeAreaInsets.bottom}
+        heights={sheetHeights}
+        onClose={closeEditor}
+        onSnapChange={setSheetSnap}
+        snap={sheetSnap}
+        testID="settings.mcp.editorSheet"
+        title={editorTitle}
+      >
+        {editor?.kind === 'manage' ? (
+          <View style={styles.sheetBody}>
+            <Text style={styles.sheetTitle} numberOfLines={1}>
+              {editor.server.name}
+            </Text>
+            <Text style={styles.sheetSubtitle} numberOfLines={2}>
+              {`${editor.server.transport.toUpperCase()}${editor.server.url ? ` · ${editor.server.url}` : ''}`}
+            </Text>
+            {editorError ? (
+              <ErrorNotice accessibilityRole="alert" message={editorError} style={styles.sheetError} />
+            ) : null}
+            <View style={styles.sheetActionList}>
+              {editor.server.actions.edit ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={submitting}
+                  onPress={() => openEditEditor(editor.deviceId, editor.deviceName, editor.server)}
+                  style={({ pressed }) => [styles.sheetRowButton, pressed && styles.pressed]}
+                  testID="settings.mcp.manage.edit"
+                >
+                  <Text style={styles.sheetRowText}>{t('settings.mcp.actions.edit')}</Text>
+                </Pressable>
+              ) : null}
+              {editor.server.actions.setToken ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={submitting}
+                  onPress={() => openTokenEditor(editor.deviceId, editor.deviceName, editor.server)}
+                  style={({ pressed }) => [styles.sheetRowButton, pressed && styles.pressed]}
+                  testID="settings.mcp.manage.setToken"
+                >
+                  <Text style={styles.sheetRowText}>
+                    {editor.server.hasToken ? t('settings.mcp.actions.replaceToken') : t('settings.mcp.actions.setToken')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {editor.server.actions.removeToken ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={submitting}
+                  onPress={() => confirmRemoveToken(editor.deviceId, editor.server)}
+                  style={({ pressed }) => [styles.sheetRowButton, pressed && styles.pressed]}
+                  testID="settings.mcp.manage.removeToken"
+                >
+                  <Text style={styles.sheetRowDangerText}>{t('settings.mcp.actions.removeToken')}</Text>
+                </Pressable>
+              ) : null}
+              {editor.server.actions.setHeader ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={submitting}
+                  onPress={() => openHeaderEditor(editor.deviceId, editor.deviceName, editor.server)}
+                  style={({ pressed }) => [styles.sheetRowButton, pressed && styles.pressed]}
+                  testID="settings.mcp.manage.setHeader"
+                >
+                  <Text style={styles.sheetRowText}>{t('settings.mcp.actions.addHeader')}</Text>
+                </Pressable>
+              ) : null}
+              {editor.server.headerNames.map((headerName) => (
+                <Pressable
+                  key={headerName}
+                  accessibilityRole="button"
+                  disabled={submitting}
+                  onPress={() => confirmRemoveHeader(editor.deviceId, editor.server, headerName)}
+                  style={({ pressed }) => [styles.sheetRowButton, pressed && styles.pressed]}
+                  testID={`settings.mcp.manage.removeHeader.${headerName}`}
+                >
+                  <Text style={styles.sheetRowDangerText} numberOfLines={1}>
+                    {t('settings.mcp.actions.removeNamedHeader', { header: headerName })}
+                  </Text>
+                </Pressable>
+              ))}
+              {editor.server.actions.delete ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={submitting}
+                  onPress={() => confirmDeleteServer(editor.deviceId, editor.server)}
+                  style={({ pressed }) => [styles.sheetRowButton, pressed && styles.pressed]}
+                  testID="settings.mcp.manage.delete"
+                >
+                  <View style={styles.sheetRowInline}>
+                    <Trash2 color={colors.destructive} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                    <Text style={styles.sheetRowDangerText}>{t('settings.mcp.actions.delete')}</Text>
+                  </View>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : editor ? (
+          <View style={styles.sheetBody}>
+            <Text style={styles.sheetTitle} numberOfLines={1}>
+              {editor.kind === 'create'
+                ? t('settings.mcp.editor.addTitle')
+                : editor.kind === 'edit'
+                  ? t('settings.mcp.editor.editTitle')
+                  : editor.kind === 'token'
+                    ? t('settings.mcp.editor.tokenTitle')
+                    : t('settings.mcp.editor.headerTitle')}
+            </Text>
+            <Text style={styles.sheetSubtitle} numberOfLines={1}>
+              {editor.deviceName}
+            </Text>
+            {editorError ? (
+              <ErrorNotice accessibilityRole="alert" message={editorError} style={styles.sheetError} />
+            ) : null}
+
+            {editor.kind === 'create' || editor.kind === 'edit' ? (
+              <>
+                <Text style={styles.fieldLabel}>{t('settings.mcp.fields.url')}</Text>
+                <TextInput
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!submitting}
+                  keyboardType="url"
+                  onChangeText={handleUrlChange}
+                  placeholder={t('settings.mcp.fields.urlPlaceholder')}
+                  placeholderTextColor={colors.textPlaceholder}
+                  style={styles.input}
+                  testID="settings.mcp.input.url"
+                  value={urlInput}
+                />
+                <Text style={styles.fieldLabel}>{t('settings.mcp.fields.name')}</Text>
+                <TextInput
+                  autoCapitalize="none"
+                  editable={!submitting}
+                  maxLength={60}
+                  onChangeText={(value) => {
+                    setNameTouched(true);
+                    setNameInput(value);
+                  }}
+                  placeholder={t('settings.mcp.fields.namePlaceholder')}
+                  placeholderTextColor={colors.textPlaceholder}
+                  style={styles.input}
+                  testID="settings.mcp.input.name"
+                  value={nameInput}
+                />
+                <Text style={styles.fieldLabel}>{t('settings.mcp.fields.transport')}</Text>
+                <View style={styles.transportRow}>
+                  {(['http', 'sse'] as const).map((option) => {
+                    const selected = transportInput === option;
+                    return (
+                      <Pressable
+                        key={option}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected }}
+                        disabled={submitting}
+                        onPress={() => {
+                          setTransportTouched(true);
+                          setTransportInput(option);
+                        }}
+                        style={[styles.transportChip, selected && styles.transportChipSelected]}
+                        testID={`settings.mcp.transport.${option}`}
+                      >
+                        <Text style={selected ? styles.transportChipTextSelected : styles.transportChipText}>
+                          {option.toUpperCase()}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </>
+            ) : null}
+
+            {editor.kind === 'token' ? (
+              <>
+                <Text style={styles.fieldLabel}>{t('settings.mcp.fields.token')}</Text>
+                <TextInput
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!submitting}
+                  onChangeText={setTokenInput}
+                  placeholder={t('settings.mcp.fields.tokenPlaceholder')}
+                  placeholderTextColor={colors.textPlaceholder}
+                  secureTextEntry
+                  style={styles.input}
+                  testID="settings.mcp.input.token"
+                  value={tokenInput}
+                />
+              </>
+            ) : null}
+
+            {editor.kind === 'header' ? (
+              <>
+                <Text style={styles.fieldLabel}>{t('settings.mcp.fields.headerName')}</Text>
+                <TextInput
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!submitting}
+                  onChangeText={setHeaderNameInput}
+                  placeholder={t('settings.mcp.fields.headerNamePlaceholder')}
+                  placeholderTextColor={colors.textPlaceholder}
+                  style={styles.input}
+                  testID="settings.mcp.input.headerName"
+                  value={headerNameInput}
+                />
+                <Text style={styles.fieldLabel}>{t('settings.mcp.fields.headerValue')}</Text>
+                <TextInput
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!submitting}
+                  onChangeText={setHeaderValueInput}
+                  placeholder={t('settings.mcp.fields.headerValuePlaceholder')}
+                  placeholderTextColor={colors.textPlaceholder}
+                  secureTextEntry
+                  style={styles.input}
+                  testID="settings.mcp.input.headerValue"
+                  value={headerValueInput}
+                />
+              </>
+            ) : null}
+
+            <View style={styles.sheetFooterButtons}>
+              <MainWindowActionButton
+                action={{
+                  disabled: submitting,
+                  label: t('shared.cancel'),
+                  onPress: closeEditor,
+                  testID: 'settings.mcp.editor.cancel',
+                }}
+                style={styles.sheetFooterButton}
+              />
+              <MainWindowActionButton
+                action={{
+                  busy: submitting,
+                  label: editor.kind === 'create' ? t('settings.mcp.actions.add') : t('settings.mcp.actions.save'),
+                  onPress: handleSubmitEditor,
+                  testID: 'settings.mcp.editor.submit',
+                  tone: 'primary',
+                }}
+                style={styles.sheetFooterButton}
+              />
+            </View>
+          </View>
+        ) : null}
+      </SheetSurface>
+    </SheetModal>
+  );
+
+  return (
+    <SettingsSubpage
+      headerRight={headerRight}
+      keyboardShouldPersistTaps="handled"
+      overlays={overlays}
+      testID="settings.mcp"
+      title={t('settings.mcp.title')}
+    >
+      <Text style={styles.pageHint}>{t('settings.mcp.description')}</Text>
+
+      {bannerMessage ? (
+        <View style={styles.feedbackBanner} testID="settings.mcp.feedback">
+          <Text style={styles.feedbackText}>{bannerMessage}</Text>
+        </View>
+      ) : null}
+
+      {devicesError ? (
+        <ErrorNotice accessibilityRole="alert" message={devicesError} style={styles.errorBlock}>
+          <MainWindowActionButton
+            action={{
+              busy: devicesLoading,
+              label: t('settings.mcp.retry'),
+              onPress: () => void loadAll(true),
+              testID: 'settings.mcp.retryDevices',
+            }}
+            style={styles.retryButton}
+          />
+        </ErrorNotice>
+      ) : null}
+
+      {devicesLoading && devices.length === 0 ? (
+        <ActivityIndicator color={colors.textSecondary} style={styles.loading} />
+      ) : null}
+
+      {!devicesLoading && !devicesError && devices.length === 0 ? (
+        <View style={styles.emptyBlock} testID="settings.mcp.emptyDevices">
+          <Text style={styles.emptyText}>{t('settings.mcp.emptyDevices')}</Text>
+        </View>
+      ) : null}
+
+      {devices.map((device) => {
+        const snapshot = snapshots[device.deviceId];
+        const loading = loadingByDevice[device.deviceId] === true;
+        const offline = !device.online;
+        const disabledRemote = device.online && device.remoteControlEnabled === false;
+
+        return (
+          <SettingsGroup
+            key={device.deviceId}
+            testID={`settings.mcp.device.${device.deviceId}`}
+            title={device.name}
+          >
+            {offline ? (
+              <View style={styles.stateRow}>
+                <Text style={styles.stateText}>{t('settings.mcp.deviceOffline')}</Text>
+              </View>
+            ) : disabledRemote ? (
+              <View style={styles.stateRow}>
+                <Text style={styles.stateText}>{t('settings.mcp.errors.revoked')}</Text>
+              </View>
+            ) : loading && !snapshot ? (
+              <View style={styles.stateRow}>
+                <ActivityIndicator color={colors.textSecondary} size="small" />
+                <Text style={styles.stateText}>{t('settings.mcp.loading')}</Text>
+              </View>
+            ) : snapshot?.status === 'host-unsupported' ? (
+              <View style={styles.stateRow}>
+                <Text style={styles.stateText}>{t('settings.mcp.errors.hostUnsupported')}</Text>
+              </View>
+            ) : snapshot?.status === 'update-required' ? (
+              <View style={styles.stateRow}>
+                <Text style={styles.stateText}>{t('settings.mcp.errors.updateRequired')}</Text>
+              </View>
+            ) : snapshot?.status === 'revoked' ? (
+              <View style={styles.stateRow}>
+                <Text style={styles.stateText}>{t('settings.mcp.errors.revoked')}</Text>
+              </View>
+            ) : snapshot?.status === 'unavailable' ? (
+              <View style={styles.stateColumn}>
+                <Text style={styles.stateText}>{t('settings.mcp.errors.unavailable')}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void loadDeviceSnapshot(device.deviceId, generationRef.current)}
+                  style={({ pressed }) => [styles.inlineRetryButton, pressed && styles.pressed]}
+                  testID={`settings.mcp.retry.${device.deviceId}`}
+                >
+                  <Text style={styles.inlineRetryText}>{t('settings.mcp.retry')}</Text>
+                </Pressable>
+              </View>
+            ) : snapshot?.status === 'supported' ? (
+              <>
+                {snapshot.servers.length === 0 ? (
+                  <View style={styles.stateRow}>
+                    <Text style={styles.stateText}>{t('settings.mcp.emptyServers')}</Text>
+                  </View>
+                ) : (
+                  snapshot.servers.map((server) => {
+                    const metaParts = [server.transport.toUpperCase()];
+                    if (server.hasToken) metaParts.push(t('settings.mcp.badges.token'));
+                    if (server.headerNames.length > 0) {
+                      metaParts.push(t('settings.mcp.badges.headers', { count: server.headerNames.length }));
+                    }
+                    return (
+                      <ActionInfoRow
+                        key={server.itemId}
+                        accessibilityLabel={server.name}
+                        label={server.name}
+                        onPress={() => openManageSheet(device, server)}
+                        testID={`settings.mcp.server.${device.deviceId}.${server.serverId}`}
+                        value={metaParts.join(' · ')}
+                      />
+                    );
+                  })
+                )}
+                {snapshot.createAction ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => openCreateEditor(device, snapshot.createAction!)}
+                    style={({ pressed }) => [styles.addRow, pressed && styles.pressed]}
+                    testID={`settings.mcp.add.${device.deviceId}`}
+                  >
+                    <Plus color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                    <Text style={styles.addRowText}>{t('settings.mcp.actions.addServer')}</Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : null}
+          </SettingsGroup>
+        );
+      })}
+    </SettingsSubpage>
+  );
+}
+
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
+    pageHint: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      color: colors.textSecondary,
+      marginBottom: spacing.md,
+    },
+    headerIconButton: {
+      padding: spacing.xs,
+      borderRadius: radius.pill,
+    },
+    pressed: {
+      opacity: 0.72,
+    },
+    loading: {
+      marginVertical: spacing.xl,
+    },
+    errorBlock: {
+      marginBottom: spacing.md,
+    },
+    retryButton: {
+      marginTop: spacing.sm,
+      alignSelf: 'flex-start',
+    },
+    feedbackBanner: {
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.container,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      marginBottom: spacing.md,
+    },
+    feedbackText: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      color: colors.textSecondary,
+    },
+    emptyBlock: {
+      paddingVertical: spacing.xl,
+      alignItems: 'center',
+    },
+    emptyText: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      color: colors.textSecondary,
+      textAlign: 'center',
+    },
+    stateRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+    },
+    stateColumn: {
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+    },
+    stateText: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      color: colors.textSecondary,
+    },
+    inlineRetryButton: {
+      alignSelf: 'flex-start',
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    inlineRetryText: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
+      color: colors.textPrimary,
+    },
+    addRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+    },
+    addRowText: {
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
+      color: colors.textPrimary,
+    },
+    sheetBody: {
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.lg,
+      gap: spacing.sm,
+    },
+    sheetTitle: {
+      fontSize: typeScale.subtitle,
+      lineHeight: lineHeight.subtitle,
+      fontWeight: fontWeight.semibold,
+      color: colors.textPrimary,
+    },
+    sheetSubtitle: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      color: colors.textSecondary,
+      marginBottom: spacing.xs,
+    },
+    sheetError: {
+      marginBottom: spacing.xs,
+    },
+    sheetActionList: {
+      gap: spacing.xs,
+    },
+    sheetRowButton: {
+      paddingVertical: spacing.md,
+      paddingHorizontal: spacing.md,
+      borderRadius: radius.control,
+      backgroundColor: colors.surfaceChip,
+    },
+    sheetRowInline: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    sheetRowText: {
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
+      color: colors.textPrimary,
+    },
+    sheetRowDangerText: {
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
+      color: colors.destructive,
+    },
+    fieldLabel: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
+      color: colors.textSecondary,
+      marginTop: spacing.xs,
+    },
+    input: {
+      fontSize: typeScale.bodySmall,
+      fontWeight: fontWeight.regular,
+      color: colors.textPrimary,
+      backgroundColor: colors.surfaceChip,
+      borderColor: colors.border,
+      borderWidth: 1,
+      borderRadius: radius.control,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+    },
+    transportRow: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+    },
+    transportChip: {
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceChip,
+    },
+    transportChipSelected: {
+      backgroundColor: colors.cta,
+      borderColor: colors.cta,
+    },
+    transportChipText: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
+      color: colors.textPrimary,
+    },
+    transportChipTextSelected: {
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
+      color: colors.ctaText,
+    },
+    sheetFooterButtons: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+      marginTop: spacing.md,
+    },
+    sheetFooterButton: {
+      flex: 1,
+    },
+  });
+}

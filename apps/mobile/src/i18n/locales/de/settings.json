@@ -733,6 +733,88 @@
       "disabled": "Schalte zuerst die Absturz- und Fehlerdiagnosen ein.",
       "failed": "Senden fehlgeschlagen. Versuche es später erneut."
     }
-
+  },
+  "mcp": {
+    "title": "MCP-Server",
+    "description": "Verwalte benutzerdefinierte HTTP- oder SSE-MCP-Server auf deinen verbundenen Cindy-Desktop-Computern.",
+    "refresh": "Aktualisieren",
+    "retry": "Erneut versuchen",
+    "loading": "MCP-Server werden geladen…",
+    "deviceOffline": "Dieser Computer ist offline.",
+    "emptyDevices": "Noch keine Computer verfügbar.",
+    "emptyServers": "Keine benutzerdefinierten MCP-Server eingerichtet.",
+    "badges": {
+      "token": "Bearer-Token",
+      "headers": "{{count}} Header"
+    },
+    "actions": {
+      "addServer": "Benutzerdefinierten MCP-Server hinzufügen",
+      "add": "Hinzufügen",
+      "save": "Speichern",
+      "edit": "Server bearbeiten",
+      "setToken": "Bearer-Token festlegen",
+      "replaceToken": "Bearer-Token ersetzen",
+      "removeToken": "Bearer-Token entfernen",
+      "addHeader": "Header hinzufügen oder aktualisieren",
+      "removeHeader": "Header entfernen",
+      "removeNamedHeader": "Header entfernen: {{header}}",
+      "delete": "Server löschen"
+    },
+    "editor": {
+      "addTitle": "MCP-Server hinzufügen",
+      "editTitle": "MCP-Server bearbeiten",
+      "tokenTitle": "Bearer-Token",
+      "headerTitle": "Benutzerdefinierter Header"
+    },
+    "fields": {
+      "url": "Server-URL",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Anzeigename",
+      "namePlaceholder": "Mein MCP-Server",
+      "transport": "Transport",
+      "token": "Bearer-Token",
+      "tokenPlaceholder": "Bearer-Token einfügen",
+      "headerName": "Header-Name",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Header-Wert",
+      "headerValuePlaceholder": "Wert eingeben"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Server-URL ändern?",
+      "endpointChangeBody": "Durch das Ändern der URL verbindet sich dieser MCP-Server mit der neuen Adresse.",
+      "removeTokenTitle": "Bearer-Token entfernen?",
+      "removeTokenBody": "Gespeicherten Bearer-Token von „{{name}}“ entfernen?",
+      "removeHeaderTitle": "Header entfernen?",
+      "removeHeaderBody": "Header „{{header}}“ von „{{name}}“ entfernen?",
+      "deleteTitle": "MCP-Server löschen?",
+      "deleteBody": "„{{name}}“ von diesem Computer löschen?"
+    },
+    "feedback": {
+      "added": "MCP-Server hinzugefügt.",
+      "saved": "MCP-Server aktualisiert.",
+      "tokenSaved": "Bearer-Token aktualisiert.",
+      "tokenRemoved": "Bearer-Token entfernt.",
+      "headerSaved": "Header gespeichert.",
+      "headerRemoved": "Header entfernt.",
+      "deleted": "MCP-Server gelöscht."
+    },
+    "errors": {
+      "loadDevicesFailed": "Computer konnten nicht geladen werden.",
+      "hostUnsupported": "Die Remote-Verwaltung benutzerdefinierter MCP-Server wird auf Headless-Hosts nicht unterstützt.",
+      "updateRequired": "Aktualisiere Cindy auf diesem Computer, um MCP-Server remote zu verwalten.",
+      "revoked": "Fernsteuerung ist auf diesem Computer deaktiviert oder widerrufen.",
+      "unavailable": "MCP-Server konnten von diesem Computer nicht geladen werden.",
+      "changed": "Die MCP-Einstellungen haben sich geändert. Liste aktualisiert — bitte prüfen und erneut versuchen.",
+      "expired": "Diese Ansicht ist abgelaufen. Liste aktualisiert — bitte erneut versuchen.",
+      "clearCredentialsFirst": "Entferne zuerst Bearer-Token und eigene Header, bevor du die URL änderst.",
+      "invalidInput": "Ungültige Eingabe. Bitte Felder prüfen und erneut versuchen.",
+      "invalidUrl": "Gib eine gültige http://- oder https://-URL ohne Zugangsdaten oder # an.",
+      "nameRequired": "Gib einen Servernamen ein.",
+      "tokenRequired": "Gib einen Bearer-Token ein.",
+      "invalidHeaderName": "Gib einen gültigen HTTP-Header-Namen ein.",
+      "headerValueRequired": "Gib einen Header-Wert ein.",
+      "unknownOutcome": "Verbindung vor der Bestätigung unterbrochen. Liste wurde aktualisiert.",
+      "actionFailed": "MCP-Server konnte nicht aktualisiert werden. Bitte erneut versuchen."
+    }
   }
 }

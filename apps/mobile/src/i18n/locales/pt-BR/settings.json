@@ -733,5 +733,88 @@
       "disabled": "Ative primeiro os diagnósticos de falhas e erros.",
       "failed": "Falha no envio. Tente novamente mais tarde."
     }
+  },
+  "mcp": {
+    "title": "Servidores MCP",
+    "description": "Gerencie servidores MCP HTTP ou SSE personalizados nos seus computadores Cindy online.",
+    "refresh": "Atualizar",
+    "retry": "Tentar novamente",
+    "loading": "Carregando servidores MCP…",
+    "deviceOffline": "Este computador está offline.",
+    "emptyDevices": "Nenhum computador disponível ainda.",
+    "emptyServers": "Nenhum servidor MCP personalizado configurado.",
+    "badges": {
+      "token": "Token Bearer",
+      "headers": "{{count}} cabeçalho(s)"
+    },
+    "actions": {
+      "addServer": "Adicionar servidor MCP personalizado",
+      "add": "Adicionar",
+      "save": "Salvar",
+      "edit": "Editar servidor",
+      "setToken": "Definir token Bearer",
+      "replaceToken": "Substituir token Bearer",
+      "removeToken": "Remover token Bearer",
+      "addHeader": "Adicionar ou atualizar cabeçalho",
+      "removeHeader": "Remover cabeçalho",
+      "removeNamedHeader": "Remover cabeçalho: {{header}}",
+      "delete": "Excluir servidor"
+    },
+    "editor": {
+      "addTitle": "Adicionar servidor MCP",
+      "editTitle": "Editar servidor MCP",
+      "tokenTitle": "Token Bearer",
+      "headerTitle": "Cabeçalho personalizado"
+    },
+    "fields": {
+      "url": "URL do servidor",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Nome",
+      "namePlaceholder": "Meu servidor MCP",
+      "transport": "Transporte",
+      "token": "Token Bearer",
+      "tokenPlaceholder": "Cole o token Bearer",
+      "headerName": "Nome do cabeçalho",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Valor do cabeçalho",
+      "headerValuePlaceholder": "Digite o valor"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Alterar URL do servidor?",
+      "endpointChangeBody": "Atualizar a URL reconectará este servidor MCP ao novo endereço.",
+      "removeTokenTitle": "Remover token Bearer?",
+      "removeTokenBody": "Remover o token Bearer salvo de \"{{name}}\"?",
+      "removeHeaderTitle": "Remover cabeçalho?",
+      "removeHeaderBody": "Remover o cabeçalho \"{{header}}\" de \"{{name}}\"?",
+      "deleteTitle": "Excluir servidor MCP?",
+      "deleteBody": "Excluir \"{{name}}\" deste computador?"
+    },
+    "feedback": {
+      "added": "Servidor MCP adicionado.",
+      "saved": "Servidor MCP atualizado.",
+      "tokenSaved": "Token Bearer atualizado.",
+      "tokenRemoved": "Token Bearer removido.",
+      "headerSaved": "Cabeçalho salvo.",
+      "headerRemoved": "Cabeçalho removido.",
+      "deleted": "Servidor MCP excluído."
+    },
+    "errors": {
+      "loadDevicesFailed": "Não foi possível carregar seus computadores.",
+      "hostUnsupported": "O gerenciamento remoto de MCP personalizados não é compatível com dispositivos Host sem interface.",
+      "updateRequired": "Atualize o Cindy neste computador para gerenciar servidores MCP remotamente.",
+      "revoked": "O controle remoto está desativado ou revogado neste computador.",
+      "unavailable": "Não foi possível carregar os servidores MCP deste computador.",
+      "changed": "As configurações de MCP mudaram neste computador. Lista atualizada — revise e tente novamente.",
+      "expired": "Esta visualização expirou. Lista atualizada — tente novamente.",
+      "clearCredentialsFirst": "Remova o token Bearer e os cabeçalhos personalizados antes de alterar a URL.",
+      "invalidInput": "Configuração inválida. Verifique os campos e tente novamente.",
+      "invalidUrl": "Digite uma URL http:// ou https:// válida sem credenciais ou #.",
+      "nameRequired": "Digite um nome para o servidor.",
+      "tokenRequired": "Digite um token Bearer.",
+      "invalidHeaderName": "Digite um nome de cabeçalho HTTP válido.",
+      "headerValueRequired": "Digite um valor para o cabeçalho.",
+      "unknownOutcome": "Conexão interrompida antes da confirmação. Lista atualizada com o estado atual.",
+      "actionFailed": "Não foi possível atualizar o servidor MCP. Tente novamente."
+    }
   }
 }

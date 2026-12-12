@@ -733,5 +733,88 @@
       "disabled": "Aktifkan diagnostik crash dan error terlebih dahulu.",
       "failed": "Gagal mengirim. Coba lagi nanti."
     }
+  },
+  "mcp": {
+    "title": "Server MCP",
+    "description": "Kelola server MCP HTTP atau SSE kustom pada komputer desktop Cindy yang sedang online.",
+    "refresh": "Muat ulang",
+    "retry": "Coba lagi",
+    "loading": "Memuat server MCP…",
+    "deviceOffline": "Komputer ini sedang offline.",
+    "emptyDevices": "Belum ada komputer tersedia.",
+    "emptyServers": "Belum ada server MCP kustom.",
+    "badges": {
+      "token": "Token Bearer",
+      "headers": "{{count}} header"
+    },
+    "actions": {
+      "addServer": "Tambah server MCP kustom",
+      "add": "Tambah",
+      "save": "Simpan",
+      "edit": "Edit server",
+      "setToken": "Atur token Bearer",
+      "replaceToken": "Ganti token Bearer",
+      "removeToken": "Hapus token Bearer",
+      "addHeader": "Tambah atau perbarui header",
+      "removeHeader": "Hapus header",
+      "removeNamedHeader": "Hapus header: {{header}}",
+      "delete": "Hapus server"
+    },
+    "editor": {
+      "addTitle": "Tambah server MCP",
+      "editTitle": "Edit server MCP",
+      "tokenTitle": "Token Bearer",
+      "headerTitle": "Header kustom"
+    },
+    "fields": {
+      "url": "URL server",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Nama",
+      "namePlaceholder": "Server MCP saya",
+      "transport": "Transpor",
+      "token": "Token Bearer",
+      "tokenPlaceholder": "Tempel token Bearer",
+      "headerName": "Nama header",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Nilai header",
+      "headerValuePlaceholder": "Masukkan nilai"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Ubah URL server?",
+      "endpointChangeBody": "Mengubah URL akan menghubungkan ulang server MCP ini ke alamat baru.",
+      "removeTokenTitle": "Hapus token Bearer?",
+      "removeTokenBody": "Hapus token Bearer tersimpan dari \"{{name}}\"?",
+      "removeHeaderTitle": "Hapus header?",
+      "removeHeaderBody": "Hapus header \"{{header}}\" dari \"{{name}}\"?",
+      "deleteTitle": "Hapus server MCP?",
+      "deleteBody": "Hapus \"{{name}}\" dari komputer ini?"
+    },
+    "feedback": {
+      "added": "Server MCP ditambahkan.",
+      "saved": "Server MCP diperbarui.",
+      "tokenSaved": "Token Bearer diperbarui.",
+      "tokenRemoved": "Token Bearer dihapus.",
+      "headerSaved": "Header disimpan.",
+      "headerRemoved": "Header dihapus.",
+      "deleted": "Server MCP dihapus."
+    },
+    "errors": {
+      "loadDevicesFailed": "Tidak dapat memuat daftar komputer.",
+      "hostUnsupported": "Pengelolaan MCP kustom jarak jauh tidak didukung pada perangkat Host tanpa antarmuka.",
+      "updateRequired": "Perbarui Cindy di komputer ini untuk mengelola server MCP dari jarak jauh.",
+      "revoked": "Kontrol jarak jauh dinonaktifkan atau dicabut pada komputer ini.",
+      "unavailable": "Tidak dapat memuat server MCP dari komputer ini.",
+      "changed": "Pengaturan MCP di komputer ini berubah. Daftar dimuat ulang — periksa lalu coba lagi.",
+      "expired": "Tampilan ini kedaluwarsa. Daftar dimuat ulang — silakan coba lagi.",
+      "clearCredentialsFirst": "Hapus token Bearer dan header kustom terlebih dahulu sebelum mengubah URL server.",
+      "invalidInput": "Konfigurasi tidak valid. Periksa kolom lalu coba lagi.",
+      "invalidUrl": "Masukkan URL http:// atau https:// yang valid tanpa kredensial atau #.",
+      "nameRequired": "Masukkan nama server.",
+      "tokenRequired": "Masukkan token Bearer.",
+      "invalidHeaderName": "Masukkan nama header HTTP yang valid.",
+      "headerValueRequired": "Masukkan nilai header.",
+      "unknownOutcome": "Koneksi terputus sebelum konfirmasi. Daftar dimuat ulang untuk status terbaru.",
+      "actionFailed": "Gagal memperbarui server MCP. Silakan coba lagi."
+    }
   }
 }
