@@ -5,8 +5,6 @@ import {
   REMOTE_DESKTOP_MAX_FRAME_BYTES,
   RemoteDesktopViewerSession,
   REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
-  viewerDisplaySize,
-  fittedDisplayModes,
   findRememberedMode,
   RemoteDesktopViewerMedia,
   RemoteDesktopAutoVideoRoute,
@@ -47,8 +45,8 @@ import {
   type RemoteViewerSafety,
   type RemoteViewerCredentialState,
 } from '../../../shared/remoteDesktopViewer';
+import { supportsWindowDisplay, windowDisplaySize, type Size } from './displayChoices';
 
-type Size = { width: number; height: number };
 const log = createLogger('remote-desktop:viewer');
 type FailureSource =
   'connection-timeout' | 'connect' | 'heartbeat' | 'frame' | 'media' | 'input-overflow' | 'input';
@@ -76,6 +74,7 @@ export interface ViewerSnapshot {
   credentialBusy: boolean;
   credentialNotice: string | null;
   fittedDisplay: Size | null;
+  displayChangeFailed?: boolean;
   window?: { app: string; title?: string } | null;
   pasteFailure?: { code: string; attempt: number } | null;
   screen?: RemoteDesktopLeaseScreen | null;
@@ -221,7 +220,8 @@ export class DesktopViewerController {
     { op: RemoteDesktopRequest['op']; settle(outcome: ChannelOutcome): void }
   >();
   private hostMode: { lease: string; modeId?: string } | null = null;
-  private fittedRequest: { lease: string; size: Size } | null = null;
+  private lastWindowRequest: Size | null = null;
+  private windowResizeTimer: ReturnType<typeof setTimeout> | null = null;
   private rememberedLease: string | null = null;
   private rememberedGaveUp = false;
   private credentialRetry: {
@@ -445,6 +445,9 @@ export class DesktopViewerController {
   }
   private cancel(preserveFrame = false, preserveLease = false): void {
     this.epoch++;
+    this.cancelWindowResize();
+    this.lastWindowRequest = null;
+    this.rememberedLease = null;
     this.unlockAttempt = null;
     this.heartbeats = new DesktopHeartbeatHistory();
     this.lastRequestFailure = null;
@@ -481,6 +484,7 @@ export class DesktopViewerController {
       videoQuality: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       fittedDisplay: null,
+      displayChangeFailed: false,
     });
   }
   private async connect(takeover = false): Promise<void> {
@@ -662,7 +666,10 @@ export class DesktopViewerController {
     }
     this.publish({ controlling });
     this.runtime.receive({ type: 'control', enabled: controlling });
-    if (controlling) void this.applyRememberedResolution();
+    if (controlling) {
+      if (this.state.fittedDisplay) this.scheduleWindowResize();
+      else void this.applyRememberedResolution();
+    }
   }
   deviceInput(events: DesktopInput[]): boolean {
     if (!this.state.controlling || !this.session.lease?.screen) return false;
@@ -719,6 +726,7 @@ export class DesktopViewerController {
     this.cancel(true);
     this.videoRoute.restart();
     this.resuming = false;
+    this.rememberedGaveUp = false;
     this.publish({ displayId });
     void this.connect();
   }
@@ -868,7 +876,11 @@ export class DesktopViewerController {
         this.hiddenTimer = null;
         void this.syncHidden();
       }, HIDDEN_VIDEO_PAUSE_MS);
-    else void this.syncHidden();
+    else {
+      void this.syncHidden();
+      if (this.state.fittedDisplay) this.scheduleWindowResize();
+      else void this.applyRememberedResolution();
+    }
   }
   private hiddenSettled(): boolean {
     return this.hidden && this.hiddenTimer === null;
@@ -908,6 +920,7 @@ export class DesktopViewerController {
     const lease = this.session.lease;
     if (!lease || !this.state.ready) return;
     this.runtime.receive({ type: 'actualSize' });
+    if (this.state.fittedDisplay) return;
     const toolbar = this.root.parentElement?.querySelector<HTMLElement>('.remote-viewer-toolbar');
     const inset = Number.parseFloat(
       toolbar?.style.getPropertyValue('--remote-viewer-system-inset') ?? '',
@@ -988,7 +1001,7 @@ export class DesktopViewerController {
   async permissionGuide(): Promise<void> {
     await this.request({ op: 'permissions', action: 'guide' });
   }
-  async displayModes(): Promise<RemoteDesktopDisplayMode[]> {
+  async resolutionModes(): Promise<RemoteDesktopDisplayMode[]> {
     const lease = this.session.lease;
     if (!lease) return [];
     const modes = await this.request<RemoteDesktopDisplayMode[]>({
@@ -998,71 +1011,67 @@ export class DesktopViewerController {
     if (this.session.lease !== lease) throw new Error('DESKTOP_STOPPED');
     if (this.hostMode?.lease !== lease.lease)
       this.hostMode = { lease: lease.lease, modeId: modes.find((mode) => mode.current)?.id };
-    return modes;
-  }
-  async resolutionModes(): Promise<RemoteDesktopDisplayMode[]> {
-    const lease = this.session.lease;
-    if (!lease) return [];
-    if (this.state.fittedDisplay)
-      return fittedDisplayModes(
-        this.state.fittedDisplay,
-        this.fittedRequest?.lease === lease.lease ? this.fittedRequest.size : lease.display,
-      );
-    const modes = await this.displayModes();
     const reference = modes.find((mode) => mode.current) ?? lease.display;
     return modes.filter((mode) => sameAspect(mode, reference.width, reference.height));
   }
   async resolution(mode: RemoteDesktopDisplayMode): Promise<void> {
-    if (!this.session.lease) return;
-    const caps = this.state.caps;
-    if (
-      (caps?.resolutionRestore || (caps?.viewerDisplay && caps.viewerDisplayRestore)) &&
-      (caps?.resolutionRestore ||
-        [mode.width, mode.height].every((size) => size >= 320 && size <= 2560))
-    ) {
-      await this.fitDisplay(
-        mode.width,
-        mode.height,
-        true,
-        !this.state.fittedDisplay && caps?.resolutionRestore ? mode.id : undefined,
-      );
+    if (!this.state.caps?.resolutionRestore || supportsWindowDisplay(this.state.caps))
+      throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    await this.changeDisplay(mode, mode.id);
+  }
+  private cancelWindowResize(): void {
+    if (this.windowResizeTimer !== null) clearTimeout(this.windowResizeTimer);
+    this.windowResizeTimer = null;
+  }
+  private windowSize(): Size | null {
+    return windowDisplaySize(this.root.clientWidth, this.root.clientHeight);
+  }
+  private scheduleWindowResize(): void {
+    this.cancelWindowResize();
+    if (!this.state.fittedDisplay || !this.state.controlling || this.hidden || this.state.closing)
       return;
-    }
-    throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    const lease = this.session.lease;
+    this.windowResizeTimer = setTimeout(() => {
+      this.windowResizeTimer = null;
+      if (!lease || this.session.lease !== lease || !this.state.fittedDisplay || this.hidden) return;
+      const size = this.windowSize();
+      if (
+        !size ||
+        (this.lastWindowRequest?.width === size.width && this.lastWindowRequest.height === size.height)
+      ) return;
+      void this.changeDisplay(size).catch(() => {
+        if (this.session.lease === lease) this.publish({ displayChangeFailed: true });
+      });
+    }, 250);
+  }
+  async followWindow(): Promise<void> {
+    const size = this.windowSize();
+    if (!size) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+    await this.changeDisplay(size);
   }
   async restoreDisplay(): Promise<void> {
-    const fitted = this.state.fittedDisplay;
-    if (!fitted || !this.state.caps?.viewerDisplayRestore) return;
-    await this.fitDisplay(fitted.width, fitted.height, false, undefined, { restore: true });
+    if (this.state.fittedDisplay) await this.changeDisplay(this.state.fittedDisplay, undefined, true);
   }
-  async fitDisplay(
-    width: number,
-    height: number,
-    exactResolution = false,
-    modeId?: string,
-    options: { ratio?: Size; remembered?: boolean; restore?: boolean } = {},
-  ): Promise<void> {
-    if (
-      exactResolution &&
-      !modeId &&
-      ![width, height].every((value) => Number.isInteger(value) && value >= 320 && value <= 2560)
-    )
-      throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-    const size = exactResolution ? { width, height } : viewerDisplaySize(width, height);
+  private async changeDisplay(size: Size, modeId?: string, restore = false): Promise<void> {
     const lease = this.session.lease;
     const caps = this.state.caps;
     if (
-      !size ||
       !lease?.controlling ||
-      !(modeId ? caps?.resolutionRestore : caps?.viewerDisplay) ||
-      this.state.controlPending
+      !caps ||
+      !this.state.controlling ||
+      this.state.closing ||
+      this.state.controlPending ||
+      this.scope.target?.handoff ||
+      this.scope.target?.screen ||
+      !(modeId ? caps.resolutionRestore : supportsWindowDisplay(caps))
     )
       return;
-    const fitted = this.state.fittedDisplay;
-    const restore = Boolean(options.restore && fitted && caps?.viewerDisplayRestore);
-    this.publish({ controlPending: true });
+    this.cancelWindowResize();
+    const resizing = !!this.state.fittedDisplay && !restore;
+    if (!restore && !modeId) this.lastWindowRequest = size;
+    this.publish({ controlPending: true, displayChangeFailed: false });
     this.syncControl();
-    const keepVideo = caps?.liveDisplaySwitch === true;
+    const keepVideo = caps.liveDisplaySwitch === true;
     if (!keepVideo) this.media.retireAttempt();
     const sourceDisplayId = this.state.displayId;
     try {
@@ -1072,29 +1081,25 @@ export class DesktopViewerController {
         restore,
         modeId,
         keepVideo,
-        caps?.autoControl === true,
+        caps.autoControl === true,
       );
       if (this.session.lease !== lease) return;
+      this.rememberedGaveUp = false;
       const ownMode = this.hostMode?.lease === lease.lease && this.hostMode.modeId === modeId;
-      void this.rememberResolution(
-        sourceDisplayId,
-        restore || (modeId && ownMode)
-          ? null
-          : modeId
-            ? { kind: 'mode', modeId, width, height }
-            : { kind: 'fit', width: size.width, height: size.height },
-      );
-      this.fittedRequest = modeId || restore ? null : { lease: lease.lease, size: { ...size } };
+      if (!resizing) {
+        void this.rememberResolution(
+          sourceDisplayId,
+          restore || (modeId && ownMode)
+            ? null
+            : modeId
+              ? { kind: 'mode', modeId, width: size.width, height: size.height }
+              : { kind: 'fit', ...size },
+        );
+      }
       this.publish({
         displayId: sourceDisplayId,
         caps,
-        fittedDisplay:
-          modeId || restore
-            ? null
-            : (options.ratio ??
-              (exactResolution && fitted
-                ? fitted
-                : { width: next.display.width, height: next.display.height })),
+        fittedDisplay: modeId || restore ? null : { width: next.display.width, height: next.display.height },
       });
       const geometry = {
         width: next.display.width,
@@ -1116,7 +1121,8 @@ export class DesktopViewerController {
       }
       if (!next.controlling) await this.session.control(true);
     } catch (error) {
-      if (options.remembered) this.rememberedGaveUp = true;
+      if (this.session.lease !== lease) return;
+      this.rememberedGaveUp = true;
       if (error instanceof Error && error.message === 'INVOKE_TIMEOUT') {
         this.cancel(true);
         void this.connect();
@@ -1145,8 +1151,11 @@ export class DesktopViewerController {
       !lease ||
       !this.state.ready ||
       !this.state.controlling ||
+      this.hidden ||
       !this.api.resolution ||
-      !(caps?.resolutionRestore || caps?.viewerDisplay) ||
+      !(caps?.resolutionRestore || supportsWindowDisplay(caps)) ||
+      this.scope.target?.handoff ||
+      this.scope.target?.screen ||
       this.state.fittedDisplay ||
       this.rememberedGaveUp ||
       this.rememberedLease === lease.lease
@@ -1154,32 +1163,24 @@ export class DesktopViewerController {
       return;
     this.rememberedLease = lease.lease;
     const displayId = this.state.displayId;
-    const { id, width, height } = lease.display;
+    const original = lease.display;
     const unchanged = () =>
-      this.session.lease === lease &&
-      lease.display.id === id &&
-      lease.display.width === width &&
-      lease.display.height === height &&
-      !this.state.fittedDisplay;
+      this.session.lease === lease && lease.display === original && !this.state.controlPending;
     try {
       const remembered = await this.api.resolution(this.scope.generation, displayId);
       if (!remembered) return;
       await this.unlockAttempt;
       if (!unchanged()) return;
-      if (remembered.kind === 'fit') {
-        if (!caps.viewerDisplay) return;
-        const size = { width: remembered.width, height: remembered.height };
-        await this.fitDisplay(size.width, size.height, true, undefined, {
-          ratio: size,
-          remembered: true,
-        });
+      if (supportsWindowDisplay(caps)) {
+        if (remembered.kind === 'fit') await this.followWindow();
         return;
       }
-      if (!caps.resolutionRestore) return;
+      if (!caps?.resolutionRestore || remembered.kind !== 'mode') return;
       const mode = findRememberedMode(await this.resolutionModes(), remembered);
       if (!mode || mode.current || !unchanged()) return;
-      await this.fitDisplay(mode.width, mode.height, true, mode.id, { remembered: true });
+      await this.resolution(mode);
     } catch {
+      if (this.session.lease === lease) this.rememberedGaveUp = true;
     }
   }
   private async heartbeat(): Promise<void> {
@@ -1271,6 +1272,9 @@ export class DesktopViewerController {
       return;
     }
     switch (message.type) {
+      case 'viewportChanged':
+        this.scheduleWindowResize();
+        break;
       case 'scaleMode':
         if (message.mode === 'fit' || message.mode === 'actual' || message.mode === 'custom')
           this.publish({ scaleMode: message.mode });

@@ -44,16 +44,7 @@ import { Switch } from '@/components/ui/switch';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { toast, ToastContainer } from '@/components/ui/toast';
-import {
-  fittedChoices,
-  ratioLabel,
-  recommendedFit,
-  sameRatio,
-  tagRecommendedModes,
-  type ResolutionChoice,
-  type ResolutionTier,
-  type Size,
-} from './displayChoices';
+import { supportsWindowDisplay } from './displayChoices';
 
 const TOOLBAR_REVEAL_EDGE = 8;
 const TOOLBAR_HIDE_MARGIN = 16;
@@ -86,20 +77,6 @@ const ROUTE_LABELS = {
   direct: 'remoteDesktop.viewer.routeDirect',
   relay: 'remoteDesktop.viewer.routeRelay',
 } as const satisfies Record<RemoteDesktopConnectionRoute, string>;
-
-const ASPECT_LABELS = {
-  original: 'remoteDesktop.viewer.aspectOriginal',
-  screen: 'remoteDesktop.viewer.aspectScreen',
-  window: 'remoteDesktop.viewer.aspectWindow',
-  current: 'remoteDesktop.viewer.aspectCurrent',
-} as const;
-
-const TIER_LABELS = {
-  same: 'remoteDesktop.viewer.resolutionSame',
-  larger: 'remoteDesktop.viewer.resolutionLarger',
-  more: 'remoteDesktop.viewer.resolutionMore',
-  max: 'remoteDesktop.viewer.resolutionMax',
-} as const satisfies Record<ResolutionTier, string>;
 
 export function RemoteDesktopViewerWindow() {
   const { t } = useTranslation();
@@ -249,92 +226,44 @@ export function RemoteDesktopViewerWindow() {
       controller.current = null;
     };
   }, [api, requestClose]);
-  const loadModes = () => {
+  const desktop = !state?.target?.handoff && !state?.target?.screen;
+  const windowDisplay = desktop && supportsWindowDisplay(state?.caps);
+  const systemModes =
+    desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
+  const display =
+    state?.fittedDisplay ?? state?.caps?.displays.find((item) => item.id === state.displayId);
+  const modeRequest = useRef(0);
+  const loadModes = useCallback(() => {
     const owner = generation.current;
+    const request = ++modeRequest.current;
     setModesStatus('loading');
     void controller.current
       ?.resolutionModes()
       .then((value) => {
-        if (owner !== generation.current) return;
+        if (owner !== generation.current || request !== modeRequest.current) return;
         setModes(value);
         setModesStatus('idle');
       })
       .catch(() => {
-        if (owner === generation.current) setModesStatus('failed');
+        if (owner === generation.current && request === modeRequest.current) setModesStatus('failed');
       });
-  };
+  }, []);
+  useEffect(() => {
+    setModes([]);
+    setModesStatus('idle');
+    if (settings === 'display' && systemModes && state?.ready) loadModes();
+    return () => {
+      modeRequest.current++;
+    };
+  }, [loadModes, settings, systemModes, state?.displayId, state?.ready]);
   const openPanel = (panel: 'display' | 'clipboard' | 'security', open: boolean) => {
     controller.current?.releaseInput();
     setSettings((current) => (open ? panel : current === panel ? null : current));
-    if (open && panel === 'display' && (state?.caps?.displayModes || state?.fittedDisplay))
-      loadModes();
   };
   const onSelectOpenChange = (open: boolean) => {
     setSelectOpen(open);
     if (open) controller.current?.releaseInput();
   };
-  const [viewport, setViewport] = useState(0);
-  useEffect(() => {
-    if (settings !== 'display') return;
-    const update = () => setViewport((value) => value + 1);
-    const scale = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
-    window.addEventListener('resize', update);
-    scale?.addEventListener('change', update);
-    return () => {
-      window.removeEventListener('resize', update);
-      scale?.removeEventListener('change', update);
-    };
-  }, [settings, viewport]);
-  const screenSize = { width: window.screen.width, height: window.screen.height };
-  const windowSize =
-    root.current && root.current.clientWidth > 0 && root.current.clientHeight > 0
-      ? { width: root.current.clientWidth, height: root.current.clientHeight }
-      : null;
-  const ownDisplay = state?.caps?.displays.find((display) => display.id === state.displayId);
-  const fitted = state?.fittedDisplay ?? null;
-  const showWindow = !!windowSize && !sameRatio(windowSize, screenSize);
-  const aspectValue = !fitted
-    ? 'original'
-    : sameRatio(fitted, screenSize)
-      ? 'screen'
-      : showWindow && sameRatio(fitted, windowSize)
-        ? 'window'
-        : 'current';
-  const showScreen = aspectValue === 'screen' || !sameRatio(ownDisplay, screenSize);
-  const aspectOption = (
-    value: 'original' | 'screen' | 'window' | 'current',
-    size: Size | null | undefined,
-    recommended = false,
-  ) => {
-    const label = [t(ASPECT_LABELS[value]), size && ratioLabel(size)].filter(Boolean).join(' · ');
-    return {
-      value,
-      label: recommended ? t('remoteDesktop.viewer.recommended', { label }) : label,
-      disabled: value === 'original' && !!fitted && !state?.caps?.viewerDisplayRestore,
-    };
-  };
-  const aspect = {
-    value: aspectValue,
-    options: [
-      aspectOption('original', ownDisplay, !showScreen),
-      ...(showScreen ? [aspectOption('screen', screenSize, true)] : []),
-      ...(showWindow ? [aspectOption('window', windowSize)] : []),
-      ...(aspectValue === 'current' ? [aspectOption('current', fitted)] : []),
-    ],
-  };
-  const areaFor = (value: string) => (value === 'window' && windowSize ? windowSize : screenSize);
-  const applyRatio = (value: 'screen' | 'window') => {
-    const ratio = areaFor(value);
-    const size = recommendedFit(ratio, ratio);
-    if (!size) return Promise.resolve();
-    return controller.current?.fitDisplay(size.width, size.height, true, undefined, { ratio });
-  };
-  const ratioArea = areaFor(aspectValue);
-  const currentMode = modes.find((mode) => mode.current);
-  const resolutionChoices: ResolutionChoice[] =
-    fitted && currentMode
-      ? fittedChoices(fitted, ratioArea, currentMode, window.devicePixelRatio)
-      : tagRecommendedModes(modes, ratioArea, window.devicePixelRatio);
   const workspaceAction = (action: 'workspaceLeft' | 'workspaceRight' | 'omarchyMenu') => {
     const owner = generation.current;
     void controller.current?.workspaceAction(action).catch(() => {
@@ -597,6 +526,41 @@ export function RemoteDesktopViewerWindow() {
                 onOpenChange={onSelectOpenChange}
               />
             )}
+            {windowDisplay && state && (
+              <FormField
+                label={t('remoteDesktop.viewer.resolution')}
+                labelAction={display && (
+                  <span className="text-12 tabular-nums text-[var(--text-secondary)]">
+                    {display.width} × {display.height}
+                  </span>
+                )}
+                hint={t('remoteDesktop.viewer.windowResolutionHint')}
+                error={state.displayChangeFailed ? t('remoteDesktop.viewer.settingsFailed') : undefined}
+              >
+                {() => (
+                  <SegmentedControl<'native' | 'window'>
+                    fullWidth
+                    aria-label={t('remoteDesktop.viewer.resolution')}
+                    disabled={!state.controlling || state.controlPending || state.closing}
+                    value={state.fittedDisplay ? 'window' : 'native'}
+                    options={[
+                      { value: 'native', label: t('remoteDesktop.viewer.remoteNative') },
+                      { value: 'window', label: t('remoteDesktop.viewer.followWindow') },
+                    ]}
+                    onValueChange={(value) => {
+                      const owner = generation.current;
+                      const change = value === 'native'
+                        ? controller.current?.restoreDisplay()
+                        : controller.current?.followWindow();
+                      void change?.catch(() => {
+                        if (owner === generation.current)
+                          setNotice(t('remoteDesktop.viewer.settingsFailed'));
+                      });
+                    }}
+                  />
+                )}
+              </FormField>
+            )}
             {state?.caps?.videoSettings && (
               <>
                 <FormField label={t('remoteDesktop.viewer.fps')} className="remote-viewer-field">
@@ -635,39 +599,6 @@ export function RemoteDesktopViewerWindow() {
                 </FormField>
               </>
             )}
-            {state?.caps?.viewerDisplay && (
-              <FormField
-                label={t('remoteDesktop.viewer.aspect')}
-                hint={t('remoteDesktop.viewer.aspectHint')}
-                className="remote-viewer-field remote-viewer-field-wide"
-              >
-                {(control) => (
-                  <Select
-                    {...control}
-                    className="w-full"
-                    label={t('remoteDesktop.viewer.aspect')}
-                    disabled={!state.controlling || state.controlPending}
-                    value={aspect.value}
-                    options={aspect.options}
-                    onValueChange={(value) => {
-                      if (value === 'current') return;
-                      const owner = generation.current;
-                      void (
-                        value === 'original'
-                          ? controller.current?.restoreDisplay()
-                          : applyRatio(value === 'window' ? 'window' : 'screen')
-                      )
-                        ?.then(loadModes)
-                        .catch(() => {
-                          if (owner === generation.current)
-                            setNotice(t('remoteDesktop.viewer.settingsFailed'));
-                        });
-                    }}
-                    onOpenChange={onSelectOpenChange}
-                  />
-                )}
-              </FormField>
-            )}
             {modesStatus === 'loading' && (
               <p role="status">{t('remoteDesktop.loadingDisplayModes')}</p>
             )}
@@ -679,14 +610,9 @@ export function RemoteDesktopViewerWindow() {
                 </Button>
               </div>
             )}
-            {resolutionChoices.length > 0 && (
+            {systemModes && modes.length > 0 && (
               <FormField
                 label={t('remoteDesktop.viewer.resolution')}
-                hint={
-                  resolutionChoices.some((mode) => mode.tier)
-                    ? t('remoteDesktop.viewer.resolutionTierHint')
-                    : undefined
-                }
                 className="remote-viewer-field remote-viewer-field-wide"
               >
                 {(control) => (
@@ -695,24 +621,29 @@ export function RemoteDesktopViewerWindow() {
                     className="w-full"
                     label={t('remoteDesktop.viewer.resolution')}
                     disabled={!state?.controlling || state.controlPending}
-                    value={resolutionChoices.find((mode) => mode.current)?.id ?? ''}
-                    options={resolutionChoices.map((mode) => ({
+                    value={modes.find((mode) => mode.current)?.id ?? ''}
+                    options={modes.map((mode) => ({
                       value: mode.id,
                       label: [
                         `${mode.width} × ${mode.height}`,
-                        mode.tier && t(TIER_LABELS[mode.tier]),
                         mode.native && t('remoteDesktop.nativeResolution'),
                       ]
                         .filter(Boolean)
                         .join(' · '),
                     }))}
                     onValueChange={(value) => {
-                      const mode = resolutionChoices.find((item) => item.id === value);
+                      const mode = modes.find((item) => item.id === value);
                       if (!mode) return;
+                      const request = modeRequest.current;
                       void controller.current
                         ?.resolution(mode)
-                        .then(loadModes)
-                        .catch(() => setNotice(t('remoteDesktop.viewer.settingsFailed')));
+                        .then(() => {
+                          if (request === modeRequest.current) loadModes();
+                        })
+                        .catch(() => {
+                          if (request === modeRequest.current)
+                            setNotice(t('remoteDesktop.viewer.settingsFailed'));
+                        });
                     }}
                     onOpenChange={onSelectOpenChange}
                   />
@@ -720,7 +651,7 @@ export function RemoteDesktopViewerWindow() {
               </FormField>
             )}
 
-            {(state?.caps?.displayModes || state?.fittedDisplay) && (
+            {systemModes && modes.length > 0 && (
               <p>{t('remoteDesktop.viewer.resolutionHint')}</p>
             )}
             <div className="remote-viewer-panel-section">
