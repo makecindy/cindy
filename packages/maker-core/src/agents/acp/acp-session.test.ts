@@ -4752,6 +4752,35 @@ describe('AcpSession extraDirs and writableDirs', () => {
     } finally { await session.close(); }
   });
 
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } }, mode: 'ask' },
+    { method: 'session/load', caps: { loadSession: true }, mode: 'auto' },
+  ] as const)('replaces restored full access guidance before the first prompt after $method switches to $mode',
+    async ({ method, caps, mode }) => {
+      const agent = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
+      const { session } = await open(agent, {
+        resumeSessionId: 'old-bypass-session',
+        permissionMode: 'bypassPermissions',
+      });
+      try {
+        expect(session.resumeOutcome).not.toBe('new');
+        await session.setPermissionMode(mode);
+        await session.send({ type: 'user', content: 'Check disk usage' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        const prompt = JSON.stringify(agent.prompts[0]!.params.prompt);
+        expect(prompt).toContain('<cindy-directory-grants-update>');
+        expect(prompt).toContain('stay within the task working directory');
+        expect(prompt).not.toContain('Full access is enabled');
+        agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+        await session.send({ type: 'user', content: 'Summarize the result' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+        expect(JSON.stringify(agent.prompts[1]!.params.prompt)).not.toContain('<cindy-directory-grants-update>');
+        agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      } finally {
+        await session.close();
+      }
+    });
+
   it('omits write-restriction guidance under bypassPermissions and syncs directory guidance across full-access toggles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'acp-bypass-dir-guidance-'));
     try {

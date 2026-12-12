@@ -848,6 +848,7 @@ export class AcpSession {
   private directoryGeneration = 0;
   private directoryGrantsDirty = false;
   private initialDirectoryBriefingPending: boolean;
+  private resumedFullAccessBriefingPending: boolean;
   private compactionDynamicBriefingPending = false;
   private readonly hasContextSnapshot: boolean;
   private pendingSnapshotFootprintBytes: number | undefined;
@@ -968,8 +969,9 @@ export class AcpSession {
     this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
       ? undefined
       : init.options.libraryRoot;
-    this.initialDirectoryBriefingPending = !this.reviewMode
-      && (init.resumeOutcome === 'new' || init.options.permissionMode === 'bypassPermissions');
+    this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
+    this.resumedFullAccessBriefingPending = !this.reviewMode
+      && init.resumeOutcome !== 'new' && init.options.permissionMode === 'bypassPermissions';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
     this.providerId = init.options.providerId;
@@ -2141,7 +2143,7 @@ export class AcpSession {
           directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         } else if (this.directoryGrantsDirty) {
           directoryGrantsText = formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
-        } else if (this.compactionDynamicBriefingPending) {
+        } else if (this.resumedFullAccessBriefingPending || this.compactionDynamicBriefingPending) {
           directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         }
         if (directoryGrantsText) hostParts.push(directoryGrantsText);
@@ -2252,6 +2254,7 @@ export class AcpSession {
       if (deliveredRoleText) this.lastDeliveredRoleBriefing = deliveredRoleText;
       this.pendingLegacyRoleBriefing = undefined;
       this.initialDirectoryBriefingPending = false;
+      this.resumedFullAccessBriefingPending = false;
       this.directoryGrantsDirty = false;
       discovery?.onSent();
       roleBriefing?.onSent();
