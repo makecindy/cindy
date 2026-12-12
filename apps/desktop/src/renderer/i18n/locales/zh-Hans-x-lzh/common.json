@@ -20394,6 +20394,13 @@
       "filterSummaryActive": "{{count}} 项生效",
       "filterReset": "复原筛选",
       "displayHeading": "示",
+      "strongerHierarchy": "明层级",
+      "hierarchyGuideLineHeading": "树引线",
+      "hierarchyGuideLine": {
+        "none": "无",
+        "subtle": "轻",
+        "strong": "明"
+      },
       "taskInfoHeading": "差事信息",
       "taskInfoSummaryNone": "无",
       "taskInfoSummarySeparator": "、",

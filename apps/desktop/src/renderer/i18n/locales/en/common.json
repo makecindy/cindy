@@ -20503,6 +20503,13 @@
       "filterSummaryActive": "{{count}} active",
       "filterReset": "Reset filters",
       "displayHeading": "Display",
+      "strongerHierarchy": "Stronger hierarchy",
+      "hierarchyGuideLineHeading": "Tree guide lines",
+      "hierarchyGuideLine": {
+        "none": "None",
+        "subtle": "Subtle",
+        "strong": "Clear"
+      },
       "taskInfoHeading": "Session info",
       "taskInfoSummaryNone": "None",
       "taskInfoSummarySeparator": ", ",

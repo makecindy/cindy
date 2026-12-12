@@ -10,6 +10,19 @@ sources:
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/hooks/useSidebarHierarchy.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/DeviceSectionHeader.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectsSection.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectNode.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/ProjectIcon.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInbox.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInboxSectionList.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionCard.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionInfoMeta.tsx"
+  - "apps/desktop/src/renderer/styles/globals.css"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
   - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
@@ -26,8 +39,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-11
-verifiedRevision: d88bd4fb49245705cb898ba4dc1045258f974420
+verified: 2026-12-12
+verifiedRevision: 2394d922885613f50e154a4619d73d6787877ad3
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -42,6 +55,10 @@ In an open desktop task, hover over the storage indicator below the message box 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+## Make projects and tasks easier to tell apart
+
+On desktop, open the display settings beside the sidebar task list heading and turn on **Stronger hierarchy**. Projects/groups and tasks separate into a clearer indented tree (adding a top-level device header for a three-level tree when linked remote devices are available and grouped by device; in Inbox, sections and tasks indent under each section), project rows show their configured or automatically detected icons when available, and tasks (including leading model icons when shown) indent under each group. You can also adjust **Tree guide lines** (**None**, **Subtle**, or **Clear**) once Stronger hierarchy is on. The option is off by default. Tasks and Inbox remember your choice separately.
 
 ## Switch models within a task
 

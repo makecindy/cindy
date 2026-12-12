@@ -51,6 +51,7 @@ import { SortableList, type SortableReorderMove } from '@/components/sidebar/Sor
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import { ProjectNode } from './ProjectNode';
 import { UnclassifiedSection } from './UnclassifiedSection';
 import { getSessionListCollapseView } from '../../lib/sessionListCollapse';
@@ -308,6 +309,7 @@ export function ProjectsSection({
   const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
   const { mode: taskListMode } = useTaskListMode();
   const { mode: mainViewMode } = useSidebarMainViewMode();
+  const { enabled: strongerHierarchy } = useSidebarHierarchy();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   const projectOrderScope = useMemo(
     () => projectOrderWriteScopeForSelection(selectedMachineForOrder),
@@ -1193,7 +1195,11 @@ export function ProjectsSection({
                 const showDeviceTrailingStatus =
                   !online || Boolean(sectionCollapsed && (sectionLamp.running || sectionLamp.dotTone));
                 return (
-                  <div key={key} className={cn('flex flex-col', prevExpandedWithContent && 'mt-2')}>
+                  <div
+                    key={key}
+                    data-sidebar-device-section="true"
+                    className={cn('flex flex-col', prevExpandedWithContent && 'mt-2')}
+                  >
                     <DeviceSectionHeader
                       deviceId={section.deviceId}
                       name={name}
@@ -1209,6 +1215,7 @@ export function ProjectsSection({
                     >
                       <button
                         type="button"
+                        data-sidebar-device-header="true"
                         onClick={() => toggleDeviceSection(key)}
                         aria-expanded={!sectionCollapsed}
                         aria-label={
@@ -1217,26 +1224,55 @@ export function ProjectsSection({
                             : t('ccAgent.sidebar.deviceGroup.collapse')
                         }
                         className={cn(
-                          'flex h-6 min-w-0 flex-1 items-center gap-1 rounded-full pl-3',
+                          'flex min-w-0 flex-1 items-center',
+                          strongerHierarchy
+                            ? 'h-8 gap-1.5 rounded-lg pl-2'
+                            : 'h-6 gap-1 rounded-full pl-3',
                           mainSessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
                           'text-[var(--cmd-palette-item-meta)] transition-colors hover:text-[var(--sidebar-nav-text)]',
                         )}
                       >
+                        {strongerHierarchy && (
+                          sectionCollapsed ? (
+                            <ChevronRight
+                              size={13}
+                              strokeWidth={2.2}
+                              data-sidebar-tree-chevron="true"
+                              className="shrink-0 text-[var(--text-primary)]"
+                              aria-hidden
+                            />
+                          ) : (
+                            <ChevronDown
+                              size={13}
+                              strokeWidth={2.2}
+                              data-sidebar-tree-chevron="true"
+                              className="shrink-0 text-[var(--text-primary)]"
+                              aria-hidden
+                            />
+                          )
+                        )}
                         <LinkedDeviceIcon
                           deviceId={section.deviceId ?? 'self'}
-                          size={12}
-                          className={cn('mr-0.5', !online && 'opacity-50')}
+                          size={strongerHierarchy ? 15 : 12}
+                          className={cn(strongerHierarchy ? 'shrink-0' : 'mr-0.5', !online && 'opacity-50')}
                         />
-                        <span className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
-                        {sectionCollapsed ? (
-                          <ChevronRight
-                            size={11}
-                            strokeWidth={2}
-                            className="shrink-0 opacity-75"
-                            aria-hidden
-                          />
-                        ) : (
-                          <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+                        <span
+                          data-sidebar-device-title
+                          className="min-w-0 truncate text-11 font-medium tracking-[0.01em]"
+                        >
+                          {name}
+                        </span>
+                        {!strongerHierarchy && (
+                          sectionCollapsed ? (
+                            <ChevronRight
+                              size={11}
+                              strokeWidth={2}
+                              className="shrink-0 opacity-75"
+                              aria-hidden
+                            />
+                          ) : (
+                            <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+                          )
                         )}
                         {showDeviceTrailingStatus && (
                           <span
@@ -1278,6 +1314,7 @@ export function ProjectsSection({
                       innerClassName={instantRevealDeviceKey === key ? 'duration-0' : undefined}
                     >
                       <div
+                        data-sidebar-device-children
                         className={cn(
                           'flex flex-col gap-1',
                           section.entries.length > 0 && 'pt-1',
@@ -1480,6 +1517,7 @@ export function SessionGroupNode({
   sessionVariant: 'text' | 'list';
 }) {
   const { t } = useTranslation();
+  const { enabled: strongerHierarchy } = useSidebarHierarchy();
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const restoreHeaderFocusOnClose = useRef(false);
@@ -1489,6 +1527,7 @@ export function SessionGroupNode({
     <div className="relative flex w-full select-none flex-col" data-no-drag>
       <div
         ref={headerRef}
+        data-sidebar-group-header="true"
         role="button"
         tabIndex={0}
         aria-expanded={!collapsed}
@@ -1512,15 +1551,27 @@ export function SessionGroupNode({
           }
         }}
         className={cn(
-          'group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full pl-3',
+          'group flex h-8 w-full cursor-pointer items-center rounded-full',
+          strongerHierarchy ? 'gap-1.5 pl-2' : 'gap-2.5 pl-3',
           sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
           'text-sm font-normal text-[var(--sidebar-list-muted)]',
           'transition-colors hover:bg-sidebar-item-hover',
         )}
       >
+        {strongerHierarchy && (
+          <Chevron
+            size={12}
+            strokeWidth={2}
+            aria-hidden
+            data-sidebar-tree-chevron="true"
+            className="shrink-0 text-[var(--text-tertiary)]"
+          />
+        )}
         <span
+          data-sidebar-project-icon="folder"
           className={cn(
-            'inline-flex shrink-0',
+            'inline-flex shrink-0 items-center justify-center',
+            strongerHierarchy && 'w-4',
             showRunning
               ? 'text-[var(--status-bar-accent)] session-status-breathing'
               : 'text-[var(--sidebar-list-muted)]',
@@ -1528,16 +1579,18 @@ export function SessionGroupNode({
         >
           {groupIcon ?? <MessagesSquare size={15} strokeWidth={1.8} aria-hidden />}
         </span>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 shrink truncate">
+        <div className={cn('flex min-w-0 flex-1 items-center gap-1.5', strongerHierarchy && 'ml-0.5')}>
+          <span data-sidebar-project-title className="min-w-0 shrink truncate">
             {groupTitle ?? t('ccAgent.sidebar.dialogues')}
           </span>
-          <Chevron
-            size={13}
-            strokeWidth={2}
-            aria-hidden
-            className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100"
-          />
+          {!strongerHierarchy && (
+            <Chevron
+              size={13}
+              strokeWidth={2}
+              aria-hidden
+              className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100"
+            />
+          )}
         </div>
         {onCreateDialogue ? (
           <div className="group/slot relative ml-auto flex h-6 shrink-0 items-center justify-end">
@@ -1595,7 +1648,7 @@ export function SessionGroupNode({
         )}
       </div>
       <SectionCollapse collapsed={collapsed} data-no-drag>
-        <div className="flex flex-col gap-0.5 pt-0.5">
+        <div data-sidebar-project-children className="flex flex-col gap-0.5 pt-0.5">
           <SessionEntryList
             sessions={sessions}
             activeSessionId={activeSessionId}

@@ -20724,6 +20724,13 @@
       "filterSummaryActive": "{{count}} ativos",
       "filterReset": "Redefinir filtros",
       "displayHeading": "Exibição",
+      "strongerHierarchy": "Hierarquia mais nítida",
+      "hierarchyGuideLineHeading": "Linhas-guia da árvore",
+      "hierarchyGuideLine": {
+        "none": "Nenhuma",
+        "subtle": "Sutil",
+        "strong": "Nítida"
+      },
       "taskInfoHeading": "Informações da tarefa",
       "taskInfoSummaryNone": "Nenhum",
       "taskInfoSummarySeparator": ", ",

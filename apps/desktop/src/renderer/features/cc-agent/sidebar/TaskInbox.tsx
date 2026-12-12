@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import {
   taskInboxSection,
   taskInboxSignalsFromRank,
@@ -124,6 +125,7 @@ export function TaskInbox({
   ...rows
 }: TaskInboxProps) {
   const { t } = useTranslation();
+  const { enabled: strongerHierarchy } = useSidebarHierarchy();
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
   const localInboxPolicies = useLocalTurnInboxPolicies();
@@ -298,6 +300,7 @@ export function TaskInbox({
             count={count}
             collapsedByDefault={section !== 'inbox'}
             sessionVariant={rows.sessionVariant}
+            strongerHierarchy={strongerHierarchy}
             expansion={expansion}
             empty={section !== 'inbox' ? null : contentFiltered ? (
               <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>

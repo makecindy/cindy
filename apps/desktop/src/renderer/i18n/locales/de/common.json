@@ -20505,6 +20505,13 @@
       "filterSummaryActive": "{{count}} aktiv",
       "filterReset": "Filter zurücksetzen",
       "displayHeading": "Anzeige",
+      "strongerHierarchy": "Klarere Hierarchie",
+      "hierarchyGuideLineHeading": "Baum-Führungslinien",
+      "hierarchyGuideLine": {
+        "none": "Keine",
+        "subtle": "Dezent",
+        "strong": "Deutlich"
+      },
       "taskInfoHeading": "Aufgabeninfo",
       "taskInfoSummaryNone": "Keine",
       "taskInfoSummarySeparator": ", ",

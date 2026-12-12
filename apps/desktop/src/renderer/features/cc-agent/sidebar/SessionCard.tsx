@@ -991,6 +991,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
           </div>
 
           <p
+            data-sidebar-task-summary={!awaitingText || undefined}
             data-split-group-drag-handle={splitDragHandleActive ? 'true' : undefined}
             data-no-drag={splitDragHandleActive ? 'true' : undefined}
             draggable={splitDragHandleActive}
@@ -1176,6 +1177,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
           </div>
 
           <p
+            data-sidebar-task-summary={!awaitingText || undefined}
             data-split-group-drag-handle={splitDragHandleActive ? 'true' : undefined}
             data-no-drag={splitDragHandleActive ? 'true' : undefined}
             draggable={splitDragHandleActive}

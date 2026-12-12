@@ -1,3 +1,10 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const avatarData =
+  'data:image/png;base64,' +
+  readFileSync(new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
+
 export default {
   name: 'sidebar-status-dot-alignment',
   entry: './fixture.tsx',
@@ -43,6 +50,16 @@ export default {
     },
   },
   cases: {
+    'hierarchy-text': {
+      data: { avatarData },
+      viewport: { width: 320, height: 680 },
+      about: 'Stronger hierarchy renders 3-level tree (device > project with custom icon > indented tasks with model icons) in compact text mode',
+    },
+    'hierarchy-list': {
+      data: { avatarData },
+      viewport: { width: 320, height: 780 },
+      about: 'Stronger hierarchy renders 3-level tree with custom project icons, indented model icons, and aligned previews in list mode',
+    },
     default: { about: 'Text mode: top nav, collapsed groups, project, automation group and task dots share one vertical column and swap on hover' },
     list: { about: 'List mode: collapsed groups, project, automation group and list task card dots share one vertical column' },
     devices: { about: 'Device grouping (text mode): each device header leads with its hardware icon (Mac Studio / Mac mini / MacBook); remote task rows end with the same icon; collapsed device dots align with nested group/project/task dots and swap on hover' },
@@ -54,6 +71,135 @@ export default {
   },
   async check(page, ui) {
     await page.mouse.move(4, 4);
+
+    if (ui.case === 'hierarchy-text' || ui.case === 'hierarchy-list') {
+      const sidebar = page.locator('[data-ui-page-subject]');
+      const deviceHeader = sidebar.locator('[data-sidebar-device-header]').first();
+      const deviceTitle = sidebar.locator('[data-sidebar-device-title]').first();
+      const cindyRow = sidebar.locator('[data-project-working-dir="local:/Projects/Cindy"] [data-project-header]');
+      const toolkitHeader = sidebar.locator('[data-project-working-dir="local:/Projects/Toolkit"] [data-project-header]');
+      const row = sidebar.locator('[data-session-id="proj-open-done"]');
+      const title = sidebar.locator('[data-sidebar-project-title]').filter({ hasText: 'Toolkit' });
+      const measure = () => row.evaluate(el => ({
+        left: el.getBoundingClientRect().left,
+        right: el.getBoundingClientRect().right,
+        background: getComputedStyle(el).backgroundColor,
+      }));
+      await row.waitFor();
+      const baseline = await measure();
+      const baselineProjectLeft = await toolkitHeader.evaluate(el => el.getBoundingClientRect().left);
+      const baselineDeviceLeft = await deviceHeader.evaluate(el => el.getBoundingClientRect().left);
+      const baselineDeviceSize = await deviceTitle.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      const normalWeight = await title.evaluate(el => getComputedStyle(el).fontWeight);
+      assert.equal(await sidebar.getAttribute('data-sidebar-stronger-hierarchy'), null);
+      assert.equal(await cindyRow.locator('img').count(), 0);
+      await ui.capture('default-hierarchy');
+
+      const header = sidebar.locator('[class~="group/sidebar-header"]');
+      await header.hover();
+      const trigger = header.locator('button[aria-haspopup="menu"][aria-pressed]');
+      await trigger.click();
+      const option = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.strongerHierarchy') });
+      assert.equal(await option.getAttribute('aria-checked'), 'false');
+      await option.click();
+      assert.equal(await option.getAttribute('aria-checked'), 'true');
+      await ui.capture('display-settings');
+      await page.keyboard.press('Escape');
+      await option.waitFor({ state: 'hidden' });
+      await page.mouse.move(4, 4);
+      await trigger.blur();
+      await page.getByRole('tooltip').waitFor({ state: 'hidden' });
+
+      await cindyRow.locator('img').waitFor();
+      const enabled = await measure();
+      const enabledProjectLeft = await toolkitHeader.evaluate(el => el.getBoundingClientRect().left);
+      const enabledDeviceLeft = await deviceHeader.evaluate(el => el.getBoundingClientRect().left);
+      const enabledDeviceSize = await deviceTitle.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      const strong = await title.evaluate(el => getComputedStyle(el).fontWeight);
+      assert.equal(await row.getAttribute('aria-current'), 'page');
+      const time = row.locator('[data-sidebar-task-time]');
+      const secondary = await time.evaluate(el => {
+        const actual = getComputedStyle(el).color;
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--text-secondary-mid)';
+        el.append(probe);
+        const expected = getComputedStyle(probe).color;
+        probe.remove();
+        return { actual, expected };
+      });
+      assert.equal(secondary.actual, secondary.expected);
+      if (ui.case === 'hierarchy-list') {
+        const summary = row.locator('[data-sidebar-task-summary]');
+        assert.ok((await summary.textContent()).trim());
+        assert.equal(await summary.evaluate(el => getComputedStyle(el).color), secondary.actual);
+      }
+      assert.equal(await sidebar.getAttribute('data-sidebar-stronger-hierarchy'), 'true');
+      assert.ok(enabledDeviceSize > baselineDeviceSize, 'Level 1 device title should step up');
+      assert.equal(Math.round(enabledDeviceLeft - baselineDeviceLeft), 0);
+      assert.equal(Math.round(enabledProjectLeft - baselineProjectLeft), 20);
+      assert.equal(Math.round(enabled.left - baseline.left), 46);
+      assert.equal(enabled.right, baseline.right);
+      assert.equal(enabled.background, baseline.background);
+      const deviceWeight = await deviceTitle.evaluate(el => Number(getComputedStyle(el).fontWeight));
+      const taskTitle = row.locator('[data-sidebar-task-title] > span').first();
+      const taskSize = await taskTitle.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      const projectSize = await title.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      assert.ok(deviceWeight > Number(strong), 'Level 1 device weight should be heavier than Level 2 project');
+      assert.ok(enabledDeviceSize > projectSize && projectSize > taskSize, 'Font size should step down across all 3 tree levels');
+      assert.ok(Number(strong) > Number(normalWeight));
+      assert.equal(await toolkitHeader.locator('[data-sidebar-project-icon="custom"]').count(), 1);
+      assert.equal(await toolkitHeader.locator('[data-sidebar-tree-chevron="true"]').count(), 1);
+      assert.equal(await sidebar.getAttribute('data-sidebar-hierarchy-guides'), 'strong');
+      await ui.capture('stronger-hierarchy');
+
+      const deviceChildren = sidebar.locator('[data-sidebar-device-children]').first();
+      const readGuideLine = () =>
+        deviceChildren.evaluate((el) => {
+          const style = getComputedStyle(el, '::before');
+          return { display: style.display, width: style.width };
+        });
+      assert.equal((await readGuideLine()).width, '2px');
+
+      await header.hover();
+      await trigger.click();
+      const guideTrigger = page.getByRole('menuitem', {
+        name: new RegExp(`^${await ui.t('ccAgent.sidebar.hierarchyGuideLineHeading')}`),
+      });
+      await guideTrigger.hover();
+      const subtleOption = page.getByRole('menuitem', {
+        name: await ui.t('ccAgent.sidebar.hierarchyGuideLine.subtle'),
+        exact: true,
+      });
+      await subtleOption.waitFor();
+      await subtleOption.click();
+      assert.equal(await sidebar.getAttribute('data-sidebar-hierarchy-guides'), 'subtle');
+      assert.equal((await readGuideLine()).width, '1px');
+      await page.keyboard.press('Escape');
+      await option.waitFor({ state: 'hidden' });
+      await page.mouse.move(4, 4);
+      await trigger.blur();
+      await page.getByRole('tooltip').waitFor({ state: 'hidden' });
+      await ui.capture('guides-subtle');
+
+      await header.hover();
+      await trigger.click();
+      await guideTrigger.hover();
+      const noneOption = page.getByRole('menuitem', {
+        name: await ui.t('ccAgent.sidebar.hierarchyGuideLine.none'),
+        exact: true,
+      });
+      await noneOption.waitFor();
+      await noneOption.click();
+      assert.equal(await sidebar.getAttribute('data-sidebar-hierarchy-guides'), 'none');
+      assert.equal((await readGuideLine()).display, 'none');
+      await page.keyboard.press('Escape');
+      await option.waitFor({ state: 'hidden' });
+      await page.mouse.move(4, 4);
+      await trigger.blur();
+      await page.getByRole('tooltip').waitFor({ state: 'hidden' });
+      await ui.capture('guides-none');
+      return;
+    }
 
     const measureDoneDots = async () =>
       page.evaluate(() => {

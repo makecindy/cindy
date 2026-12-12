@@ -6,6 +6,7 @@ import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
 import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
@@ -1718,6 +1719,7 @@ function ExpandedView({
   const includeEmptyRemoteProjects = !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
 
   const { mode: taskListMode } = useTaskListMode();
+  const { enabled: strongerHierarchy, guideLine: hierarchyGuideLine } = useSidebarHierarchy();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   useMarkActiveTaskUnpinned(
     activeSessionId,
@@ -3705,6 +3707,8 @@ function ExpandedView({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={sidebarScrollRef}
+          data-sidebar-stronger-hierarchy={strongerHierarchy || undefined}
+          data-sidebar-hierarchy-guides={strongerHierarchy ? hierarchyGuideLine : undefined}
           className="flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1"
           onContextMenu={handleSidebarBlankContextMenu}
           style={

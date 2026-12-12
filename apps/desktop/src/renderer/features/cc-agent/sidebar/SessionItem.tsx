@@ -246,6 +246,7 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
   return (
     <span
       ref={containerRef}
+      data-sidebar-task-title
       className="sidebar-title-marquee min-w-0 max-w-full shrink overflow-hidden"
       title={title}
     >

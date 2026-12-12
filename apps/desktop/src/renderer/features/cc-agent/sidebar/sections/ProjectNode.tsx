@@ -54,9 +54,12 @@ import { getRemoteProjectMachineIdentity } from '../../lib/remoteProjectIdentity
 import type { CollapsedProjectAttentionTone } from '../projectCollapsedAttention';
 import {
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
+  resolveProjectIcon,
   resolveProjectNotificationsMuted,
 } from '@cindy/maker-shared/project-alias-sync';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import { toggleProjectNotificationsMuted, useProjectInfo } from '../../hooks/useProjectInfo';
+import { ProjectIcon, useAutomaticProjectIcon } from '../ProjectIcon';
 import { projectHostKey } from '../ProjectSettingsDialog';
 
 const log = createLogger('ProjectNode');
@@ -160,7 +163,7 @@ export const ProjectNode = memo(function ProjectNode({
       />
 
       <SectionCollapse collapsed={isCollapsed} data-no-drag>
-        <div className="flex flex-col gap-0.5 pt-0.5">
+        <div data-sidebar-project-children className="flex flex-col gap-0.5 pt-0.5">
           <SessionEntryList
             sessions={displaySessions ?? project.sessions}
             inboxMode={inboxMode}
@@ -235,8 +238,25 @@ const ProjectHeader = memo(function ProjectHeader({
   const isDeviceLink = project.deviceLinkDeviceId != null;
   const remoteIdentity = getRemoteProjectMachineIdentity(project);
   const projectWritesBlocked = isDeviceLinkWriteBlocked(project);
+  const { enabled: strongerHierarchy } = useSidebarHierarchy();
   const projectInfo = useProjectInfo(project.deviceLinkDeviceId ?? null);
-  const projectMuted = resolveProjectNotificationsMuted(projectInfo, projectHostKey(project));
+  const hostKey = projectHostKey(project);
+  const projectMuted = resolveProjectNotificationsMuted(projectInfo, hostKey);
+  const savedProjectIcon = strongerHierarchy ? resolveProjectIcon(projectInfo, hostKey) : null;
+  const automaticProjectIcon = useAutomaticProjectIcon(
+    hostKey,
+    project.deviceLinkDeviceId,
+    strongerHierarchy &&
+      savedProjectIcon === null &&
+      (projectInfo?.settingsVersion ?? 0) >= 4 &&
+      Boolean(hostKey),
+  );
+  const showResolvedProjectIcon =
+    strongerHierarchy &&
+    Boolean(
+      savedProjectIcon !== null ||
+        (!automaticProjectIcon.result?.candidate && automaticProjectIcon.result?.image),
+    );
   const Chevron = isCollapsed ? ChevronRight : ChevronDown;
   const collapsedStatusTone =
     collapsedAttentionTone === 'error'
@@ -321,7 +341,8 @@ const ProjectHeader = memo(function ProjectHeader({
           setMenuPos({ x: e.clientX, y: e.clientY });
         }}
         className={cn(
-          'group flex h-8 w-full items-center gap-2.5 rounded-full pl-3',
+          'group flex h-8 w-full items-center rounded-full',
+          strongerHierarchy ? 'gap-1.5 pl-2' : 'gap-2.5 pl-3',
           sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
           'text-sm font-normal text-[var(--sidebar-list-muted)]',
           isEditingName ? 'cursor-text' : 'cursor-pointer',
@@ -330,17 +351,51 @@ const ProjectHeader = memo(function ProjectHeader({
           located && 'bg-sidebar-item-hover',
         )}
       >
+        {strongerHierarchy && (
+          <Chevron
+            size={12}
+            strokeWidth={2}
+            aria-hidden="true"
+            data-sidebar-tree-chevron="true"
+            className="shrink-0 text-[var(--text-tertiary)]"
+          />
+        )}
         <span
+          data-sidebar-project-icon={showResolvedProjectIcon ? 'custom' : 'folder'}
           className={cn(
-            'inline-flex shrink-0',
-            isCollapsed && lamp?.running
-              ? 'text-[var(--status-bar-accent)] session-status-breathing'
-              : 'text-[var(--sidebar-list-muted)]',
+            'inline-flex shrink-0 items-center justify-center',
+            showResolvedProjectIcon
+              ? 'relative size-4'
+              : strongerHierarchy && 'w-4',
+            !showResolvedProjectIcon &&
+              (isCollapsed && lamp?.running
+                ? 'text-[var(--status-bar-accent)] session-status-breathing'
+                : 'text-[var(--sidebar-list-muted)]'),
           )}
         >
-          <FolderIcon size={15} strokeWidth={1.8} aria-hidden="true" />
+          {showResolvedProjectIcon ? (
+            <>
+              <ProjectIcon
+                value={savedProjectIcon}
+                projectKey={hostKey}
+                projectName={project.displayName}
+                deviceId={project.deviceLinkDeviceId}
+                automaticEnabled={(projectInfo?.settingsVersion ?? 0) >= 4}
+                size={16}
+              />
+              {isCollapsed && lamp?.running && (
+                <span
+                  data-project-icon-running="true"
+                  aria-hidden="true"
+                  className="project-icon-running-ring"
+                />
+              )}
+            </>
+          ) : (
+            <FolderIcon size={15} strokeWidth={1.8} aria-hidden="true" />
+          )}
         </span>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className={cn('flex min-w-0 flex-1 items-center gap-1.5', strongerHierarchy && 'ml-0.5')}>
           {isEditingName ? (
             <input
               ref={inputRef}
@@ -368,7 +423,7 @@ const ProjectHeader = memo(function ProjectHeader({
               )}
             />
           ) : (
-            <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
+            <span data-sidebar-project-title className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
           {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <RemoteProjectIcon
@@ -401,7 +456,7 @@ const ProjectHeader = memo(function ProjectHeader({
               </span>
             </Tip>
           ) : null}
-          {!isEditingName && (
+          {!isEditingName && !strongerHierarchy && (
             <Chevron
               size={13}
               strokeWidth={2}

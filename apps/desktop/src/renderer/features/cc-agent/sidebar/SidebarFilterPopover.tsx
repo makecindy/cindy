@@ -15,6 +15,7 @@ import {
   List,
   ListChecks,
   ListOrdered,
+  ListTree,
   MessageCircle,
   MessageSquare,
   Monitor,
@@ -60,6 +61,10 @@ import { cn } from '@/lib/utils';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Tip } from '@/components/ui/tooltip';
+import {
+  useSidebarHierarchy,
+  type SidebarHierarchyGuideLine,
+} from '@/hooks/useSidebarHierarchy';
 import { useSidebarMainViewMode, type SidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import {
   DropdownMenu,
@@ -192,6 +197,12 @@ const TASK_INFO_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
 const MAIN_VIEW_OPTIONS: ReadonlyArray<Option<SidebarMainViewMode>> = [
   { value: 'text', labelKey: 'ccAgent.sidebar.viewStyleList', Icon: AlignJustify },
   { value: 'list', labelKey: 'ccAgent.sidebar.viewStyleListWide', Icon: LayoutList },
+];
+
+const HIERARCHY_GUIDE_LINE_OPTIONS: ReadonlyArray<Option<SidebarHierarchyGuideLine>> = [
+  { value: 'none', labelKey: 'ccAgent.sidebar.hierarchyGuideLine.none' },
+  { value: 'subtle', labelKey: 'ccAgent.sidebar.hierarchyGuideLine.subtle' },
+  { value: 'strong', labelKey: 'ccAgent.sidebar.hierarchyGuideLine.strong' },
 ];
 
 const DEVICE_VIEW_OPTIONS: ReadonlyArray<Option<SidebarDeviceView>> = [
@@ -577,6 +588,12 @@ export function SidebarFilterPopover({
 
   const { fields: taskInfoFields, toggleField: toggleTaskInfoField } = useTaskInfoFields();
 
+  const {
+    enabled: strongerHierarchy,
+    setEnabled: setStrongerHierarchy,
+    guideLine: hierarchyGuideLine,
+    setGuideLine: setHierarchyGuideLine,
+  } = useSidebarHierarchy();
   const { mode: mainViewMode, setMode: setMainViewMode } = useSidebarMainViewMode();
 
   const statusValue = optionLabel(STATUS_OPTIONS, status, t);
@@ -1175,6 +1192,27 @@ export function SidebarFilterPopover({
                   />
                 ))}
               </MenuSubRow>
+              <CheckMenuItem
+                label={t('ccAgent.sidebar.strongerHierarchy')}
+                checked={strongerHierarchy}
+                onToggle={() => setStrongerHierarchy(!strongerHierarchy)}
+              />
+              {strongerHierarchy && (
+                <MenuSubRow
+                  label={t('ccAgent.sidebar.hierarchyGuideLineHeading')}
+                  value={optionLabel(HIERARCHY_GUIDE_LINE_OPTIONS, hierarchyGuideLine, t)}
+                  Icon={ListTree}
+                >
+                  {HIERARCHY_GUIDE_LINE_OPTIONS.map((option) => (
+                    <SelectMenuItem
+                      key={option.value}
+                      label={t(option.labelKey)}
+                      selected={hierarchyGuideLine === option.value}
+                      onSelect={() => setHierarchyGuideLine(option.value)}
+                    />
+                  ))}
+                </MenuSubRow>
+              )}
               <MenuSubRow
                 label={t('ccAgent.sidebar.taskInfoHeading')}
                 contentClassName="w-max min-w-[220px] max-w-[340px]"

@@ -61,12 +61,13 @@ interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
   headerAction?: ReactNode;
   collapsedByDefault?: boolean;
   sessionVariant?: 'text' | 'list';
+  strongerHierarchy?: boolean;
   empty?: ReactNode;
 }
 
 export function TaskInboxSectionList<T>({
   id, label, items, itemKey, renderItem, expansion, count = items.length, testId, headerAction,
-  collapsedByDefault = false, sessionVariant, previewLimit = 20, moreLabel, lessLabel, empty,
+  collapsedByDefault = false, sessionVariant, strongerHierarchy = false, previewLimit = 20, moreLabel, lessLabel, empty,
 }: TaskInboxSectionListProps<T>) {
   const { t } = useTranslation();
   const [collapsed, setCollapsed] = useState(collapsedByDefault);
@@ -76,18 +77,41 @@ export function TaskInboxSectionList<T>({
   const header = (
     <button
       type="button"
+      data-sidebar-group-header="true"
       aria-expanded={!collapsed}
       className={cn(
-        'flex h-6 w-full min-w-0 items-center gap-1 rounded-full pl-3 text-11 font-medium tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
+        'flex w-full min-w-0 items-center rounded-full text-11 font-medium tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
+        strongerHierarchy ? 'h-8 gap-1.5 pl-2' : 'h-6 gap-1 pl-3',
         sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
       )}
       onClick={() => setCollapsed(previous => !previous)}
     >
-      <span className="truncate">{label}</span>
-      {collapsed ? (
-        <ChevronRight size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
-      ) : (
-        <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+      {strongerHierarchy && (
+        collapsed ? (
+          <ChevronRight
+            size={12}
+            strokeWidth={2}
+            data-sidebar-tree-chevron="true"
+            className="shrink-0 text-[var(--text-secondary-mid)]"
+            aria-hidden
+          />
+        ) : (
+          <ChevronDown
+            size={12}
+            strokeWidth={2}
+            data-sidebar-tree-chevron="true"
+            className="shrink-0 text-[var(--text-secondary-mid)]"
+            aria-hidden
+          />
+        )
+      )}
+      <span data-sidebar-project-title className="truncate">{label}</span>
+      {!strongerHierarchy && (
+        collapsed ? (
+          <ChevronRight size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+        ) : (
+          <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+        )
       )}
       {count !== null && <span className="ml-auto font-medium tabular-nums">{count}</span>}
     </button>
@@ -97,7 +121,7 @@ export function TaskInboxSectionList<T>({
       {headerAction ? <div className="flex items-center gap-1">{header}{headerAction}</div> : header}
       <SectionCollapse collapsed={collapsed}>
         {items.length === 0 ? empty : (
-          <div className="flex flex-col gap-0.5 pt-0.5">
+          <div data-sidebar-project-children className="flex flex-col gap-0.5 pt-0.5">
             {visible.map(item => <Fragment key={itemKey(item)}>{renderItem(item)}</Fragment>)}
             {hasOverflow && (!expanded || lessLabel) && (
               <button

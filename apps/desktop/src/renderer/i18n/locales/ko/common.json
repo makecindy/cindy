@@ -20394,6 +20394,13 @@
       "filterSummaryActive": "{{count}}개 적용 중",
       "filterReset": "필터 초기화",
       "displayHeading": "표시",
+      "strongerHierarchy": "계층 강조",
+      "hierarchyGuideLineHeading": "트리 안내선",
+      "hierarchyGuideLine": {
+        "none": "없음",
+        "subtle": "은은하게",
+        "strong": "뚜렷하게"
+      },
       "taskInfoHeading": "작업 정보",
       "taskInfoSummaryNone": "없음",
       "taskInfoSummarySeparator": ", ",
