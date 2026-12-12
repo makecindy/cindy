@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { SUPPORTED_LOCALES } from '../../../../../../shared/locale';
 import { reviewGitErrorText } from '../reviewGitErrorCopy';
 
 const LOCALES = path.resolve(__dirname, '../../../../../i18n/locales');
@@ -14,7 +15,7 @@ function lookup(locale: string) {
 describe('review git error copy', () => {
   it('explains every non-interactive SSH refusal in every locale instead of the raw Host message', () => {
     const locales = fs.readdirSync(LOCALES);
-    expect(locales).toHaveLength(13);
+    expect(locales.sort()).toEqual([...SUPPORTED_LOCALES].sort());
     for (const locale of locales) {
       const t = lookup(locale);
       for (const code of ['SSH_HOST_UNVERIFIED', 'SSH_PASSPHRASE_REQUIRED', 'SSH_AGENT_UNAVAILABLE', 'SSH_HOST_KEY_MISMATCH']) {

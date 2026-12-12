@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from assets/usage-widgets/text.json (the picker reads these). -->
+<resources>
+  <string name="cindy_widget_quota_label">Quota dell'abbonamento</string>
+  <string name="cindy_widget_quota_description">La quota residua di ogni abbonamento e quando si rinnova.</string>
+  <string name="cindy_widget_usage_label">Utilizzo giornaliero</string>
+  <string name="cindy_widget_usage_description">L'utilizzo di oggi e l'andamento degli ultimi giorni.</string>
+</resources>

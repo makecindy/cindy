@@ -199,7 +199,7 @@ const core = {
   ...group('computer', { enabled: bool }, 'computer-use', 'ComputerUseSection', 'main/maker-host/plugins/settings-reader.ts', 'owner', 'nextTask'),
 };
 export const SETTINGS_DISPLAY_LOCALES = [
-  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
+  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'it', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
 ] as const;
 const desktop = {
   ...group('desktop', {

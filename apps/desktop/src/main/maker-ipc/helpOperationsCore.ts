@@ -17,6 +17,7 @@ import type {
   HelpTabId,
 } from '../../shared/helpTypes.js';
 import { truncateHelpHistory } from '../../shared/helpTypes.js';
+import { isLocalePreference } from '../../shared/locale.js';
 import { HELP_KNOWLEDGE, type HelpKnowledgeDoc } from './helpKnowledge.generated.js';
 
 const log = createLogger('maker-ipc/help');
@@ -64,6 +65,7 @@ const LOCALE_NAME: Record<HelpLocale, string> = {
   "pt-PT": "European Portuguese",
   "pt-BR": "Brazilian Portuguese",
   "id": "Indonesian",
+  "it": "Italian",
   "zh-Hant-x-lzh": "Classical Chinese (文言) in Traditional characters, keeping UI names exactly as shown in the app",
   "zh-Hans-x-lzh": "Classical Chinese (文言) in Simplified characters, keeping UI names exactly as shown in the app",
 };
@@ -73,10 +75,12 @@ type HelpOneShotTarget = {
   options: OneShotOptions;
 };
 
+function isHelpLocale(locale: unknown): locale is HelpLocale {
+  return isLocalePreference(locale) && locale !== 'system';
+}
+
 export function normalizeLocale(locale: unknown): HelpLocale {
-  return locale === 'zh-CN' || locale === 'zh-TW' || locale === 'en' || locale === 'ja' || locale === 'ko' || locale === 'es' || locale === 'fr' || locale === 'de' || locale === 'pt-PT' || locale === 'pt-BR' || locale === 'zh-Hant-x-lzh' || locale === 'zh-Hans-x-lzh'
-    ? locale
-    : 'en';
+  return isHelpLocale(locale) ? locale : 'en';
 }
 
 function renderTranscript(history: HelpMessage[]): string {
@@ -337,8 +341,6 @@ export function createHelpAsk(ports: HelpAskPorts) {
   };
 }
 
-const VALID_LOCALES: ReadonlySet<HelpLocale> = new Set<HelpLocale>(['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
-
 function isDraftRecord(value: unknown): value is HelpFeedbackDraft {
   if (!value || typeof value !== 'object') return false;
   const d = value as HelpFeedbackDraft;
@@ -370,7 +372,7 @@ export function validateHelpFeedbackInput(raw: unknown): HelpFeedbackDraftInput 
   if (typeof i.body !== 'string') {
     throwIpcError('INVALID_PARAMS', 'body required (string)');
   }
-  if (typeof i.locale !== 'string' || !VALID_LOCALES.has(i.locale as HelpLocale)) {
+  if (!isHelpLocale(i.locale)) {
     throwIpcError('INVALID_PARAMS', `invalid locale (got ${String(i.locale)})`);
   }
   return {
@@ -378,7 +380,7 @@ export function validateHelpFeedbackInput(raw: unknown): HelpFeedbackDraftInput 
     answer: i.answer,
     title: i.title,
     body: i.body,
-    locale: i.locale as HelpLocale,
+    locale: i.locale,
   };
 }
 

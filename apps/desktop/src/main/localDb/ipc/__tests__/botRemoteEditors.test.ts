@@ -157,6 +157,20 @@ describe('portable teammate editors', () => {
     }
     expect(f.deps.update).not.toHaveBeenCalled();
   });
+  it('renders the Italian core skill summary with one line per capability', async () => {
+    const { get, context } = fixture();
+    const core = await get(context, 'settings:bot-a/skills/_core', 'it');
+    const markdown = core.blocks?.find(block => block.id === 'core')?.fallbackMarkdown;
+    expect(markdown?.split('\n').slice(2)).toEqual([
+      expect.stringMatching(/^Ogni amico /),
+      expect.stringMatching(/^· Attività:/),
+      expect.stringMatching(/^· Amici:/),
+      expect.stringMatching(/^· Modelli e strumenti:/),
+      expect.stringMatching(/^· Memoria:/),
+      expect.stringMatching(/^· Conoscenza e configurazione di Cindy:/),
+    ]);
+    expect(markdown).not.toContain('\\n');
+  });
   it('turns a learned skill off without rewriting it and back on together with an edit', async () => {
     const f = fixture();
     const detail = await f.resource('settings:bot-a/skills/learned');

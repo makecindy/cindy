@@ -64,10 +64,12 @@ describe('help entry points refuse untrusted renderers', () => {
   });
 
   it('stores no feedback draft for an untrusted renderer', async () => {
+    const italianDraft = { ...draft, locale: 'it' };
     registerHelpFeedbackIpc();
-    await expect(handlers.get('maker:help:feedback:create')!({ trusted: false }, draft)).rejects.toThrow('PERMISSION_DENIED');
+    await expect(handlers.get('maker:help:feedback:create')!({ trusted: false }, italianDraft)).rejects.toThrow('PERMISSION_DENIED');
     expect(await readdir(userData.dir)).toEqual([]);
-    await expect(handlers.get('maker:help:feedback:create')!({ trusted: true }, draft)).resolves.toMatchObject({ title: 'Add a provider' });
+    await expect(handlers.get('maker:help:feedback:create')!({ trusted: true }, italianDraft))
+      .resolves.toMatchObject({ title: 'Add a provider', locale: 'it' });
     expect(JSON.parse(await readFile(path.join(userData.dir, 'help-feedback-drafts.json'), 'utf8'))).toHaveLength(1);
   });
 });
@@ -92,10 +94,11 @@ describe('help ask core', () => {
 
   it('answers through the session agent when the automatic chain has no utility answer', async () => {
     const { value, maker } = ports();
-    await expect(createHelpAsk(value)(question)).resolves.toEqual({
+    await expect(createHelpAsk(value)({ ...question, locale: 'it' })).resolves.toEqual({
       kind: 'ai', answer: 'Open providers', action: { kind: 'settings-tab', tab: 'providers' },
     });
     expect(maker.oneShot).toHaveBeenCalledTimes(2);
+    expect(maker.oneShot).toHaveBeenNthCalledWith(2, 'codex', expect.stringContaining('Reply in Italian.'), expect.anything());
   });
 
   it('never falls back to the session agent for a custom chain', async () => {

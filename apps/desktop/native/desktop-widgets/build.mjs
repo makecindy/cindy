@@ -24,7 +24,7 @@ const SHARED_SOURCES = [
   'ComputerIntent.swift',
 ];
 const FONTS = ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf'];
-const LOCALIZATIONS = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT', 'id'];
+const LOCALIZATIONS = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT', 'id', 'it'];
 
 function log(message) {
   console.log(`[desktop-widgets] ${message}`);

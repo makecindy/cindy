@@ -53,7 +53,7 @@ export function readForwardedRequestSource(value: unknown): ForwardedRequestSour
 
 export function formatForwardedRequest(source: ForwardedRequestSource, supplement: string, locale: SupportedLocale = DEFAULT_LOCALE): string {
   if (source.plainBody) return supplement;
-  const wireLocale = locale === 'es' || locale === 'fr' || locale === 'de' || locale === 'pt-PT' || locale === 'pt-BR'
+  const wireLocale = locale === 'es' || locale === 'fr' || locale === 'de' || locale === 'pt-PT' || locale === 'pt-BR' || locale === 'it'
     ? 'en' : locale;
   return formatReceiptDialect(source, supplement, wireLocale);
 }

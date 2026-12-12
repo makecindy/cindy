@@ -55,7 +55,7 @@ const KNOWN_ENGLISH_COPY_ISSUES: readonly string[] = [
   'desktop:oauthResultPage.ghost.errors.invalid-callback\ten-please\tplease×1\td53f3921b575',
 ];
 
-const LANGS: OAuthResultPageLang[] = ['zh', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh'];
+const LANGS: OAuthResultPageLang[] = ['zh', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'it', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh'];
 const toLocale = (lang: OAuthResultPageLang) => (lang === 'zh' ? 'zh-CN' : lang);
 
 const PROVIDER = 'Notion';

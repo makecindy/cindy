@@ -59,7 +59,7 @@ it.each(['ios', 'android'])('only evaluates the active locale and its fallbacks 
     { transformerPath: config.transformerPath, transformerConfig: config.transformer },
   );
   const names = dependencies.map((dep: { name: string }) => dep.name);
-  for (const language of ['en', 'zh-CN', 'zh-Hant-x-lzh'] as const) {
+  for (const language of ['en', 'zh-CN', 'zh-Hant-x-lzh', 'it'] as const) {
     const i18n = require('i18next').createInstance();
     const loaded = new Set<string>();
     const load = (name: string) => {
@@ -75,10 +75,14 @@ it.each(['ios', 'android'])('only evaluates the active locale and its fallbacks 
     };
     const factory = new Function('__d', output[0].data.code);
     factory((init: (...args: unknown[]) => void) => init({}, load, null, null, {}, {}, names));
-    expect([...loaded]).toEqual(locale.requiredLocalesFor(language));
+    const expectedLoaded = new Set(locale.requiredLocalesFor(language));
+    expect([...loaded]).toEqual([...expectedLoaded]);
     expect(i18n.t('id')).toBe(language);
-    await i18n.changeLanguage('fr');
-    expect(i18n.t('id')).toBe('fr');
-    expect([...loaded]).toEqual([...locale.requiredLocalesFor(language), 'fr']);
+    for (const target of ['fr', 'it'] as const) {
+      await i18n.changeLanguage(target);
+      expect(i18n.t('id')).toBe(target);
+      expectedLoaded.add(target);
+      expect([...loaded]).toEqual([...expectedLoaded]);
+    }
   }
 });

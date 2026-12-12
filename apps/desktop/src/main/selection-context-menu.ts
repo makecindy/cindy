@@ -72,6 +72,7 @@ function localizedActionLabel(
     if (resolvedLocale === 'pt-PT') return "Adicionar à conversa";
     if (resolvedLocale === 'pt-BR') return "Adicionar à conversa";
     if (resolvedLocale === 'id') return 'Tambahkan ke obrolan';
+    if (resolvedLocale === 'it') return "Aggiungi alla chat";
     return 'Add to chat';
   }
   if (action === 'copy') return editableMenuLabels(locale).copy;
@@ -88,6 +89,7 @@ function localizedActionLabel(
     if (resolvedLocale === 'pt-PT') return `Pesquisar «${preview}»`;
     if (resolvedLocale === 'pt-BR') return `Consultar “${preview}”`;
     if (resolvedLocale === 'id') return `Cari “${preview}”`;
+    if (resolvedLocale === 'it') return `Cerca “${preview}”`;
     return `Look Up “${preview}”`;
   }
   if (resolvedLocale === 'zh-CN') return `在网页中搜索“${preview}”`;
@@ -101,6 +103,8 @@ function localizedActionLabel(
   if (resolvedLocale === 'de') return `Im Web nach „${preview}“ suchen`;
   if (resolvedLocale === 'pt-PT') return `Pesquisar «${preview}» na Web`;
   if (resolvedLocale === 'pt-BR') return `Pesquisar “${preview}” na Web`;
+  if (resolvedLocale === 'id') return `Cari “${preview}” di web`;
+  if (resolvedLocale === 'it') return `Cerca “${preview}” nel web`;
   return `Search the web for “${preview}”`;
 }
 

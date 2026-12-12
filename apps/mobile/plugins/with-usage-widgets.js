@@ -17,7 +17,7 @@ const SOURCES = [
   'CindyAgentActivityWidget.swift',
   'CindyAgentActivityAttributes.swift',
 ];
-const LOCALIZATIONS = ['en.lproj', 'zh-Hans.lproj', 'zh-Hant.lproj', 'ja.lproj', 'ko.lproj', 'de.lproj', 'es.lproj', 'fr.lproj', 'pt-BR.lproj', 'pt-PT.lproj', 'id.lproj'];
+const LOCALIZATIONS = ['en.lproj', 'zh-Hans.lproj', 'zh-Hant.lproj', 'ja.lproj', 'ko.lproj', 'de.lproj', 'es.lproj', 'fr.lproj', 'pt-BR.lproj', 'pt-PT.lproj', 'id.lproj', 'it.lproj'];
 const FONTS = ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf'];
 const FONT_DIR = '../desktop/native/menubar';
 const APP_GROUPS = 'com.apple.security.application-groups';
