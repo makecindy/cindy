@@ -25,6 +25,7 @@ export interface RemoteMediaResolveQueueDeps {
     hooks?: RemoteMediaResolveHooks,
   ): Promise<MobileResolvedRemoteMedia>;
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
+  shouldRevalidate?(request: RemoteMediaRequest): boolean;
   now?(): number;
   onOrphanResolved?(media: MobileResolvedRemoteMedia): void;
 }
@@ -237,7 +238,8 @@ export function createRemoteMediaResolveQueue(
   ): Promise<MobileResolvedRemoteMedia> {
     const key = requestKeyOf(media);
     const cached = cache.get(key);
-    if (cached && !opts.forceRefresh && isFresh(cached, now())) {
+    if (cached && !opts.forceRefresh && isFresh(cached, now()) &&
+      (opts.cachedOnly || !deps.shouldRevalidate?.(media))) {
       touchCacheEntry(key, cached);
       return Promise.resolve(cached);
     }
