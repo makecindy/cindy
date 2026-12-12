@@ -447,6 +447,64 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
+it.each([
+  { name: 'empty-background', awaitFullCheckout: false, files: [] },
+  { name: 'empty-synchronous', awaitFullCheckout: true, files: [] },
+  { name: 'excluded-only', awaitFullCheckout: false, files: ['.claude/settings.json', '.sivi/settings.json'] },
+  { name: 'nonempty', awaitFullCheckout: false, files: ['.claude/settings.json', 'notes with spaces.txt'] },
+])('finishes real Git checkout for $name', async ({ name, awaitFullCheckout, files }) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-content-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd, windowsHide: true, timeout: 10_000 });
+  await git(fixture, 'init', '-b', 'main');
+  for (const file of files) {
+    const target = path.join(fixture, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, file);
+  }
+  await git(fixture, 'add', '.');
+  await git(fixture, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
+
+  const created = await createWorktree(
+    { sessionId: name, baseRepo: fixture, name, sourceBranch: 'main' },
+    { awaitFullCheckout, trackBackgroundCheckout: true },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  if (!created.ok) return;
+
+  await ensureBackgroundCheckoutReady(name);
+  expect(metadata.get(name)).toBeDefined();
+  expect(metadata.get(name)?.backgroundCheckoutPending).toBeUndefined();
+  expect((await git(created.meta.path, 'ls-files', '-z')).stdout.split('\0').filter(Boolean)).toEqual(files);
+  for (const file of files) expect(await fs.readFile(path.join(created.meta.path, file), 'utf8')).toBe(file);
+}, 30_000);
+
+it.each(['.', '.claude'])('keeps a real smudge failure in %s visible at first send', async (directory) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-smudge-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = (...args: string[]) => exec('git', args, { cwd: fixture, windowsHide: true, timeout: 10_000 });
+  await git('init', '-b', 'main');
+  const trackedDirectory = path.join(fixture, directory);
+  await fs.mkdir(trackedDirectory, { recursive: true });
+  await fs.writeFile(path.join(trackedDirectory, '.gitattributes'), 'broken.txt filter=fixture-failure\n');
+  await fs.writeFile(path.join(trackedDirectory, 'broken.txt'), 'tracked');
+  await git('add', '.');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
+  await git('config', 'filter.fixture-failure.smudge', 'false');
+  await git('config', 'filter.fixture-failure.required', 'true');
+
+  const sessionId = 'smudge-failure';
+  const created = await createWorktree(
+    { sessionId, baseRepo: fixture, name: sessionId, sourceBranch: 'main' },
+    { trackBackgroundCheckout: true },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('fixture-failure');
+  await awaitBackgroundCheckout(sessionId);
+  expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('fixture-failure');
+}, 30_000);
+
 it('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
