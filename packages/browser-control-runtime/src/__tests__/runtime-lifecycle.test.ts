@@ -247,6 +247,7 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
       { targetId: 'tab-2', wsUrl: 'ws://127.0.0.1/2' },
     ];
     let tabsStatus = 200;
+    let tabsRunning = true;
     let actBlockedByDialog = false;
     let tabsCalls = 0;
 
@@ -256,12 +257,14 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
         if (req.query?.profile === 'work') {
           return {
             status: 200,
-            body: { tabs: [{ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/work-1' }] },
+            body: { running: true, tabs: [{ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/work-1' }] },
           };
         }
         return {
           status: tabsStatus,
-          body: tabsStatus < 400 ? { tabs: defaultTabs } : { error: 'tabs unavailable' },
+          body: tabsStatus < 400
+            ? { running: tabsRunning, tabs: tabsRunning ? defaultTabs : [] }
+            : { error: 'tabs unavailable' },
         };
       }
       if (req.method === 'POST' && req.path === '/act') {
@@ -299,6 +302,13 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
       expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef2 } })).ok).toBe(true);
 
       actBlockedByDialog = false;
+      tabsRunning = false;
+      expect((await rt.call({ action: 'act', request: { kind: 'close' } })).ok).toBe(true);
+      expect(defTab2.dispose).not.toHaveBeenCalled();
+      expect(workTab1.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef2 } })).ok).toBe(true);
+
+      tabsRunning = true;
       tabsStatus = 500;
       expect((await rt.call({ action: 'act', request: { kind: 'close' } })).ok).toBe(true);
       expect(defTab2.dispose).not.toHaveBeenCalled();

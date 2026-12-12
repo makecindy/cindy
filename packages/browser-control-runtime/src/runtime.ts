@@ -396,8 +396,13 @@ export function createBrowserControlRuntime(
                 path: '/tabs',
                 query: request.profile ? { profile: request.profile } : undefined,
               });
-              const listedBody = listed.body as { tabs?: unknown } | undefined;
-              if (listed.status < 400 && listedBody && Array.isArray(listedBody.tabs)) {
+              const listedBody = listed.body as { running?: unknown; tabs?: unknown } | undefined;
+              if (
+                listed.status < 400
+                && listedBody
+                && listedBody.running !== false
+                && Array.isArray(listedBody.tabs)
+              ) {
                 const liveTargetIds = new Set<string>();
                 let validList = true;
                 for (const item of listedBody.tabs) {
