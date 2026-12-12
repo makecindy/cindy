@@ -517,3 +517,11 @@ export async function ensureAttachedWorktreeReadyForSession(
 export async function restoreMissingManagedWorktreeForSession(sessionId: string, expectedWorkingDir: string): Promise<boolean> {
   return await getManagedWorktreeReadinessForSession(sessionId, expectedWorkingDir) === 'ready';
 }
+
+export async function ensureImWorktreeReady(sessionId: string, workingDir: string): Promise<boolean> {
+  if (!workingDir.trim()) return false;
+  if (findManagedWorktreeRoot(workingDir)) {
+    return await getManagedWorktreeReadinessForSession(sessionId, workingDir) === 'ready';
+  }
+  return (await ensureAttachedWorktreeReadyForSession(sessionId, workingDir)).status === 'ready';
+}

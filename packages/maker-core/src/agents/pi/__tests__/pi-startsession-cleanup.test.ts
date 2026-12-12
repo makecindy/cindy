@@ -2799,6 +2799,44 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await handle.close();
   });
 
+  it('requests an isolated worktree only from an active IM project query in this Pi process', async () => {
+    const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history') };
+    const handle = await new PiAgent(buildDeps({
+      mcpProviders: [{ name: 'cindy_group_history',
+        toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }) }],
+      getMcpToolApprovalPolicy: () => 'auto-approve',
+    })).startSession({ ...opts(), readOnlyTools: true, imProjectQuery });
+    try {
+      const env = knobs.spawnedEnvs.at(-1)!;
+      expect(env.CINDY_PI_IM_PROJECT_QUERY).toBe('1');
+      expect(env.CINDY_PI_REVIEW_ONLY).toBe('1');
+      const request = (token: string | undefined) => knobs.onEvent?.({
+        type: 'extension_ui_request', method: 'notify', message: 'cindy:request-worktree:' + token,
+      });
+      request(env.CINDY_PI_TURN_TOOL_POLICY);
+      expect(imProjectQuery.requested).toBe(false);
+      await handle.send({ type: 'user', content: 'Edit the project.' });
+      knobs.onEvent?.({ type: 'agent_start' });
+      const query = (token: string | undefined) => knobs.onEvent?.({
+        type: 'extension_ui_request', method: 'input', id: 'query-' + token, title: 'cindy:project-query:' + token,
+        placeholder: JSON.stringify({ operation: 'group_history', arguments_json: '{"query":"status"}' }),
+      });
+      query('another-process');
+      expect(imProjectQuery.invoke).not.toHaveBeenCalled();
+      query(env.CINDY_PI_TURN_TOOL_POLICY);
+      await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
+        type: 'extension_ui_response', value: JSON.stringify({ text: 'scoped history' }),
+      })));
+      expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
+      request('another-process');
+      expect(imProjectQuery.requested).toBe(false);
+      request(env.CINDY_PI_TURN_TOOL_POLICY);
+      expect(imProjectQuery.requested).toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('does not surface an aborted gateway error when Host stop beats agent_start', async () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     const events: Array<{ type: string; data?: unknown }> = [];
