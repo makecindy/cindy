@@ -491,6 +491,40 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
     expect(readHomeSessionPr(stripKey138)?.status).toEqual(newerOpen138);
   });
 
+  it('applies a PR push whose observedAt is older than a prior poll and fences in-flight polls while still dropping out-of-order pushes', async () => {
+    const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-push-vs-poll')}:strip`;
+    const ref141 = makeRef(141, 20);
+    const pollOpen2000 = makeStatus(141, 'open', { observedAt: 2000 });
+    const pushMerged1800 = makeStatus(141, 'merged', { observedAt: 1800 });
+    const latePollOpen2500 = makeStatus(141, 'open', { observedAt: 2500 });
+    const delayedPushOpen1500 = makeStatus(141, 'open', { observedAt: 1500 });
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({ ref: ref141, status: pollOpen2000, additional: [] }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    await flush();
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(pollOpen2000);
+
+    let resolveInFlightPoll!: (value: HomeSessionPrInfo) => void;
+    refreshHomeSessionPr(
+      stripKey,
+      () => new Promise<HomeSessionPrInfo>((resolve) => { resolveInFlightPoll = resolve; }),
+      { now: 20_000, refreshKey: 'v2', reuseTaskStatuses: false },
+    );
+
+    applyHomeSessionPrStatus('1', 'mac', pushMerged1800);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(pushMerged1800);
+
+    resolveInFlightPoll({ ref: ref141, status: latePollOpen2500, additional: [] });
+    await flush();
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(pushMerged1800);
+
+    applyHomeSessionPrStatus('1', 'mac', delayedPushOpen1500);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(pushMerged1800);
+  });
+
   it('deduplicates card invalidation per PR so sibling untracked cards do not alternate loops', async () => {
     const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-1')}:strip`;
     const ref136 = makeRef(136, 20);

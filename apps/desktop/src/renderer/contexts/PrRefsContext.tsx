@@ -160,6 +160,7 @@ function createPrCacheStore(): PrCacheStore {
   const successfulStatusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
   const refreshErrors = new Map<string, Set<'refs' | 'statuses'>>();
   const lastPushSeq = new Map<string, number>();
+  const lastPushObservedAt = new Map<string, number>();
   let pushSeq = 0;
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -182,24 +183,36 @@ function createPrCacheStore(): PrCacheStore {
       const key = prStatusKey(result);
       const seqKey = `${sessionId}\0${key}`;
       const prev = map.get(key);
-      if (
-        prev?.ok &&
-        result.ok &&
-        typeof prev.observedAt === 'number' &&
-        typeof result.observedAt === 'number' &&
-        result.observedAt < prev.observedAt
-      ) {
-        continue;
-      }
       if (opts?.fromPush) {
+        const prevPushObservedAt = lastPushObservedAt.get(seqKey);
+        if (
+          result.ok &&
+          typeof result.observedAt === 'number' &&
+          prevPushObservedAt !== undefined &&
+          result.observedAt < prevPushObservedAt
+        ) {
+          continue;
+        }
         pushSeq += 1;
         lastPushSeq.set(seqKey, pushSeq);
+        if (result.ok && typeof result.observedAt === 'number') {
+          lastPushObservedAt.set(seqKey, result.observedAt);
+        }
       } else {
         const readSeq =
           typeof opts?.asOfPushSeq === 'number'
             ? opts.asOfPushSeq
             : opts?.asOfPushSeq?.[i];
         if (readSeq !== undefined && (lastPushSeq.get(seqKey) ?? 0) > readSeq) continue;
+        if (
+          prev?.ok &&
+          result.ok &&
+          typeof prev.observedAt === 'number' &&
+          typeof result.observedAt === 'number' &&
+          result.observedAt < prev.observedAt
+        ) {
+          continue;
+        }
       }
       if (sameStatus(prev, result)) continue;
       map.set(key, result);
@@ -347,11 +360,13 @@ function createPrCacheStore(): PrCacheStore {
         refsBySession.size === 0 &&
         statusesBySession.size === 0 &&
         refreshErrors.size === 0 &&
-        lastPushSeq.size === 0
+        lastPushSeq.size === 0 &&
+        lastPushObservedAt.size === 0
       )
         return;
       refreshErrors.clear();
       lastPushSeq.clear();
+      lastPushObservedAt.clear();
       refsBySession.clear();
       statusesBySession.clear();
       statusSnapshots.clear();
@@ -427,6 +442,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   );
   const remotePushSeqRef = useRef(0);
   const remotePushSeqByKeyRef = useRef(new Map<string, number>());
+  const remotePushObservedAtByKeyRef = useRef(new Map<string, number>());
   const remoteDeviceStatusCache = useRef(
     new Map<
       string,
@@ -558,6 +574,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
       remotePushSeqByKeyRef.current.clear();
+      remotePushObservedAtByKeyRef.current.clear();
       remoteDeviceBySession.current.clear();
     }
     if (dataOwnerId === null || waitingForAssignment) return;
@@ -637,27 +654,39 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           const status = parsePushedPrStatusResult(push.payload);
           if (!status) return;
           const key = prStatusKey(status);
+          const remotePushKey = `${push.deviceId}\0${key}`;
+          const prevPushObservedAt = remotePushObservedAtByKeyRef.current.get(remotePushKey);
+          if (
+            status.ok &&
+            typeof status.observedAt === 'number' &&
+            prevPushObservedAt !== undefined &&
+            status.observedAt < prevPushObservedAt
+          ) {
+            return;
+          }
           const now = Date.now();
           let bucket = remoteDeviceStatusCache.current.get(push.deviceId);
           if (!bucket) {
             bucket = new Map();
             remoteDeviceStatusCache.current.set(push.deviceId, bucket);
           }
-          const existing = bucket.get(key);
-          const staleObservedAt = existing?.result.ok && status.ok
-            && typeof existing.result.observedAt === 'number'
-            && typeof status.observedAt === 'number'
-            && status.observedAt < existing.result.observedAt;
-          if (staleObservedAt) return;
           remotePushSeqRef.current += 1;
           const nextRemotePushSeq = remotePushSeqRef.current;
-          const remotePushKey = `${push.deviceId}\0${key}`;
           remotePushSeqByKeyRef.current.delete(remotePushKey);
           remotePushSeqByKeyRef.current.set(remotePushKey, nextRemotePushSeq);
           while (remotePushSeqByKeyRef.current.size > MAX_REMOTE_DEVICE_STATUS_CACHE * 4) {
             const oldest = remotePushSeqByKeyRef.current.keys().next().value;
             if (oldest === undefined) break;
             remotePushSeqByKeyRef.current.delete(oldest);
+          }
+          if (status.ok && typeof status.observedAt === 'number') {
+            remotePushObservedAtByKeyRef.current.delete(remotePushKey);
+            remotePushObservedAtByKeyRef.current.set(remotePushKey, status.observedAt);
+            while (remotePushObservedAtByKeyRef.current.size > MAX_REMOTE_DEVICE_STATUS_CACHE * 4) {
+              const oldest = remotePushObservedAtByKeyRef.current.keys().next().value;
+              if (oldest === undefined) break;
+              remotePushObservedAtByKeyRef.current.delete(oldest);
+            }
           }
           store.applyPushedStatus(
             status,
@@ -1292,6 +1321,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
       remotePushSeqByKeyRef.current.clear();
+      remotePushObservedAtByKeyRef.current.clear();
       remoteDevicePeriodicBackoff.current.clear();
       remoteSessionPeriodicBackoff.current.clear();
       remotePeriodicProbeCursor.current.clear();

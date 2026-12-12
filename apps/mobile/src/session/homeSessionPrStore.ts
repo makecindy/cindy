@@ -85,6 +85,7 @@ interface LatestDeviceStatusEntry {
 }
 
 const lastPushSeq = new Map<string, number>();
+const lastPushObservedAt = new Map<string, number>();
 const latestDeviceStatuses = new Map<string, LatestDeviceStatusEntry>();
 const lastCardSyncTrigger = new Map<string, string>();
 const remotePrPushOwnerGen = new Map<string, { dataOwnerId: string; ownerGeneration: number }>();
@@ -317,7 +318,7 @@ function recordLatestDeviceStatus(
   if (!status.ok && status.reason !== 'not-found') return false;
   const seqKey = statusPushSeqKey(scope, deviceId, prStatusKey(status));
   const existing = latestDeviceStatuses.get(seqKey);
-  if (isStaleByObservedAt(existing?.status, status)) return false;
+  if (!fromPush && isStaleByObservedAt(existing?.status, status)) return false;
   const changed = !samePrStatus(existing?.status, status);
   setBoundedMap(
     latestDeviceStatuses,
@@ -349,7 +350,7 @@ function updateEntriesWithStatus(
     let entryChanged = false;
     const nextRows = rows.map((row) => {
       if (prStatusKey(row.ref) !== prKey) return row;
-      if (isStaleByObservedAt(row.status, status) || samePrStatus(row.status, status)) return row;
+      if ((!options?.fromPush && isStaleByObservedAt(row.status, status)) || samePrStatus(row.status, status)) return row;
       entryChanged = true;
       return { ...row, status };
     });
@@ -395,11 +396,25 @@ export function applyHomeSessionPrStatus(
 ): boolean {
   if (!status.ok && status.reason !== 'not-found') return false;
   const prKey = prStatusKey(status);
+  const seqKey = statusPushSeqKey(scope, deviceId, prKey);
   const fromPush = options?.source !== 'card';
-  if (!fromPush && latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey))?.fromPush) {
-    return false;
+  if (fromPush) {
+    const prevPushObservedAt = lastPushObservedAt.get(seqKey);
+    if (
+      status.ok
+      && typeof status.observedAt === 'number'
+      && prevPushObservedAt !== undefined
+      && status.observedAt < prevPushObservedAt
+    ) {
+      return false;
+    }
+    if (status.ok && typeof status.observedAt === 'number') {
+      setBoundedMap(lastPushObservedAt, seqKey, status.observedAt, MAX_PUSH_SEQ_ENTRIES);
+    }
+  } else {
+    if (latestDeviceStatuses.get(seqKey)?.fromPush) return false;
+    if (isStaleAgainstTrackedEntries(scope, deviceId, prKey, status)) return false;
   }
-  if (isStaleAgainstTrackedEntries(scope, deviceId, prKey, status)) return false;
   const changed = updateEntriesWithStatus(scope, deviceId, status, {
     fromPush,
     recordPush: fromPush ? 'always' : 'if-changed',
@@ -811,6 +826,7 @@ export async function clearHomeSessionPrCache(): Promise<void> {
   hydrations.clear();
   entries.clear();
   lastPushSeq.clear();
+  lastPushObservedAt.clear();
   latestDeviceStatuses.clear();
   lastCardSyncTrigger.clear();
   remotePrPushOwnerGen.clear();
@@ -871,6 +887,7 @@ export const __testing = {
     invalidationListeners.clear();
     deviceStatusListeners.clear();
     lastPushSeq.clear();
+    lastPushObservedAt.clear();
     latestDeviceStatuses.clear();
     lastCardSyncTrigger.clear();
     remotePrPushOwnerGen.clear();

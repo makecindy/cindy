@@ -2213,3 +2213,134 @@ it('does not let a queued lane poll with higher observedAt poison the remote dev
     dataOwnerGenerationTesting.reset();
   }
 });
+
+it('applies a remote push whose observedAt is older than a poll-cached status and fences in-flight polls while still dropping out-of-order pushes', async () => {
+  const clock = statusClock();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  remotePushFenceTesting.reset();
+  dataOwnerGenerationTesting.reset();
+  mocks.dataOwnerId = 'user-1';
+  setDataOwnerGeneration('user-1');
+  mocks.listAllPrRefs.mockResolvedValue([]);
+
+  let onRemotePush: ((push: { deviceId: string; channel: string; payload: unknown; ownerStamp?: unknown }, localOwnerStamp?: unknown) => void) | undefined;
+  let resolveSecondPoll!: (value: unknown) => void;
+  let statusPollCount = 0;
+  const makeRef = (sessionId: string) => ({
+    id: `pr-${sessionId}-136`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 136,
+    url: 'https://github.com/makecindy/cindy/pull/136',
+    firstSeenAt: 1,
+    lastSeenAt: 136,
+  });
+  const baseStatus = {
+    ok: true as const,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 136,
+    status: 'open' as const,
+    title: 'PR 136',
+    htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+    branch: 'fix/136',
+    unresolvedCount: 1,
+    observedAt: 2000,
+  };
+
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:pr-refs:list') return [makeRef(String(args[0]))];
+    if (channel === 'git-context:pr-status') {
+      statusPollCount += 1;
+      if (statusPollCount === 1) return [baseStatus];
+      if (statusPollCount === 2) {
+        return await new Promise((resolve) => { resolveSecondPoll = resolve; });
+      }
+      return [{ ...baseStatus, status: 'merged', observedAt: 1800 }];
+    }
+    return [];
+  });
+
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke,
+      onRemotePush: vi.fn((cb) => {
+        onRemotePush = cb;
+        return () => { onRemotePush = undefined; };
+      }),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function SessionProbe({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+    const status = usePrStatus(sessionId, 'makecindy/cindy#136');
+    useEffect(() => registerPrConsumer(sessionId, 'mac-studio'), [registerPrConsumer, sessionId]);
+    return (
+      <button data-testid={`obs-${sessionId}`} onClick={() => fetchStatusesForSession(sessionId)}>
+        {status?.ok ? status.status : 'none'}
+      </button>
+    );
+  }
+
+  const localStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const remoteStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const tree = (showSibling: boolean) => (
+    <PrRefsProvider>
+      <SessionProbe sessionId="sess-1" />
+      {showSibling ? <SessionProbe sessionId="sess-2" /> : null}
+    </PrRefsProvider>
+  );
+  const { rerender, unmount } = render(tree(false));
+  try {
+    await act(async () => {});
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('open');
+
+    clock.later();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('obs-sess-1'));
+    });
+
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'merged', unresolvedCount: 0, observedAt: 1800 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('merged');
+
+    await act(async () => {
+      resolveSecondPoll([{ ...baseStatus, status: 'open', observedAt: 2500 }]);
+    });
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('merged');
+
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'open', observedAt: 1500 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('merged');
+
+    rerender(tree(true));
+    await act(async () => {});
+    expect(screen.getByTestId('obs-sess-2').textContent).toBe('merged');
+  } finally {
+    unmount();
+    focus.mockRestore();
+    clock.restore();
+    remotePushFenceTesting.reset();
+    dataOwnerGenerationTesting.reset();
+  }
+});
