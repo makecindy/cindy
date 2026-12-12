@@ -7,8 +7,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SshKeySetupDialog.tsx"
   - "packages/maker-remote-ssh/src/sshAuthentication.ts"
   - "packages/maker-remote-ssh/src/bootstrap/installer.ts"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+verified: 2026-12-12
+verifiedRevision: 9e6bb0bc76025e64f0bc2724dd5a26f368e74fae
 ---
 
 Have the hostname, port, username and an SSH key accepted by the server ready. Get its host-key fingerprint from the administrator or a trusted console.
