@@ -1140,7 +1140,10 @@
       "discord": "Discord"
     },
     "voice": "Appel vocal",
-    "wallpaper": "Fond d'écran"
+    "wallpaper": "Fond d'écran",
+    "keepLocalProject": "Conserver le dossier du projet local et les automatisations",
+    "deleteDescriptionPurge": "Supprime {{name}}, déconnecte les discussions de groupe et canaux IM externes, et efface son dossier local, ses automatisations, son historique et ses worktrees. Cette action est irréversible.",
+    "deleteDescriptionKeepProject": "Supprime {{name}} et déconnecte les discussions de groupe et canaux IM externes, tout en conservant le dossier local, les fichiers et les automatisations comme projet ordinaire."
   },
   "companionImport": {
     "title": "Importer un ami",
@@ -1279,7 +1282,12 @@
     "switchConflict": "L'ordinateur principal de {{name}} a déjà changé, il n'a donc pas été déplacé",
     "homeOutdated": "L'ordinateur principal « {{device}} » utilise une ancienne version de Cindy. Mettez-le à jour ou changez l'ordinateur principal depuis celui-ci",
     "homeUnreachable": "Impossible de joindre « {{device}} ». Il doit être en ligne avec l'option « Autoriser les appareils du même compte à contrôler cette machine » activée",
-    "sendUnreachable": "Votre message n'est pas parvenu à l'ordinateur principal « {{device}} » ; il est peut-être hors ligne. Vous pouvez continuer sur un autre ordinateur."
+    "sendUnreachable": "Votre message n'est pas parvenu à l'ordinateur principal « {{device}} » ; il est peut-être hors ligne. Vous pouvez continuer sur un autre ordinateur.",
+    "deleteAction": "Supprimer l’ami",
+    "deleteTitle": "Supprimer « {{name}} » ?",
+    "deleteConfirm": "Supprimer l’ami",
+    "deleteDescriptionPurge": "Supprime immédiatement {{name}} et déconnecte les discussions de groupe et canaux IM externes. Dès que l’ordinateur d’origine sera de nouveau en ligne, il nettoiera en arrière-plan le dossier local, les automatisations, l’historique et les worktrees.",
+    "deleteDescriptionKeepProject": "Supprime immédiatement {{name}} et déconnecte les discussions de groupe et canaux IM externes. Dès que l’ordinateur d’origine sera de nouveau en ligne, il conservera en arrière-plan le dossier local, les fichiers et les automatisations comme projet ordinaire."
   },
   "sessionImport": {
     "search": "Rechercher des tâches ou des dossiers",

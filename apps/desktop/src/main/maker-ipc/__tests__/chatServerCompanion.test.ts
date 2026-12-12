@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
+import { applyActorChangedEvent, type Actor } from '../chatServerGroupCore.js';
 const fixture = vi.hoisted(() => ({ handle: vi.fn(), token: 'isolated-test-token', refresh: vi.fn(async () => true),
   profiles: [] as unknown[], savedProfiles: null as unknown[] | null,
   capabilitiesJson: '{}', sockets: [] as import('ws').WebSocket[] }));
@@ -728,5 +729,28 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(calls('/me').length).toBe(before + 1);
     expect(host.homes.homeOf('local-bot')).toBe('laptop');
+  });
+
+  it('clears cached deleteDisposition on actor.changed with disabled=false even when legacy replicas omit deleteDisposition', () => {
+    const actors: Actor[] = [
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Local', homeDeviceId: null, disabled: true, deleteDisposition: 'purge' },
+    ];
+    expect(applyActorChangedEvent(actors, {
+      entityId: botActor,
+      data: { homeDeviceId: 'desk-1', disabled: false },
+    })).toBe(true);
+    expect(actors[0]).toMatchObject({ homeDeviceId: 'desk-1', disabled: false, deleteDisposition: null });
+
+    expect(applyActorChangedEvent(actors, {
+      entityId: botActor,
+      data: { homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' },
+    })).toBe(true);
+    expect(actors[0]).toMatchObject({ homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' });
+
+    expect(applyActorChangedEvent(actors, {
+      entityId: botActor,
+      data: { homeDeviceId: null, disabled: true },
+    })).toBe(true);
+    expect(actors[0]).toMatchObject({ homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' });
   });
 });

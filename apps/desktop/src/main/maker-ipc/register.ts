@@ -16861,6 +16861,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setSessionSnoozePatchedListener((sessionId) => scheduleBotRemoteResourceChangedForSession(sessionId));
   registerBotLifecycleHandlers({
     maker,
+    async withTaskInputSuspended(ids, work) {
+      const coordinator = agentInputCoordinatorHolder;
+      if (!coordinator) throw new Error('Agent input coordinator is not initialized');
+      const lock = `companion-delete:${randomUUID()}`;
+      for (const id of ids) coordinator.setInteractionLock(id, lock, true, { preserveOnStop: true });
+      try {
+        return await work();
+      } finally {
+        if (agentInputCoordinatorHolder === coordinator) {
+          for (const id of ids) coordinator.setInteractionLock(id, lock, false);
+        }
+      }
+    },
+    async migrateProjectSchedules(from, to, assertCurrent) {
+      const { getProjectAutomationLoader } = await import('../scheduler-host/index.desktop.js');
+      return getProjectAutomationLoader().migrateProjectSchedules(from, to, assertCurrent);
+    },
     restartRuntime: restartBotCanonicalRuntime,
     onBeforeDelete: async (botId) => {
       const ownerKey = activeOwnerScopeKey();
@@ -16870,19 +16887,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       clearOfficialCompanionAssignments(botId);
       await prepareCompanionImportDeletion(botId);
     },
-    onDeleted: async (botId, assertOwner) => {
+    onDeleted: async (botId, assertOwner, context) => {
       assertOwner();
       settleCompanionOwner();
-      void activeCompanionCloud()?.retire(botId).catch((error: unknown) => {
-        log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
-      });
+      const keepLocalProject = context?.keepLocalProject === true;
+      if (!context?.skipCloudRetire) {
+        void activeCompanionCloud()?.retire(botId, { keepLocalProject }).catch((error: unknown) => {
+          log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
+        });
+      }
       const ownerRoot = ownerScopedUserDataPath();
       await import('../scheduler-host/index.desktop.js')
         .then(async ({ getProjectAutomationLoader }) => {
           const { teammateWorkspaceDir } = await import('./botProjectMemory.js');
-          await getProjectAutomationLoader().deleteProjectSchedules(teammateWorkspaceDir(ownerRoot, botId));
+          const oldDir = teammateWorkspaceDir(ownerRoot, botId);
+          if (!keepLocalProject) {
+            await getProjectAutomationLoader().deleteProjectSchedules(oldDir);
+          }
         })
-        .catch((error: unknown) => log.warn('buddy project automations not removed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' }));
+        .catch((error: unknown) => log.warn('buddy project automations cleanup failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' }));
       assertOwner();
       await finishCompanionEnvironmentRemoval(ownerRoot, botId, assertOwner);
     },
@@ -17154,6 +17177,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (mock?.botId === id) return mock.takeOver();
     currentCompanionHomes();
     return activeCompanionCloud()?.takeOver(id, companionTakeOverOptions(options)) ?? companionNotEnabled;
+  });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_DELETE, async (event, botId: unknown, options?: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = companionBotId(botId);
+    const parsedOptions = options && typeof options === 'object' && !Array.isArray(options)
+      && typeof (options as { keepLocalProject?: unknown }).keepLocalProject === 'boolean'
+      ? { keepLocalProject: (options as { keepLocalProject: boolean }).keepLocalProject }
+      : undefined;
+    currentCompanionHomes();
+    return activeCompanionCloud()?.deleteCompanion(id, parsedOptions) ?? companionNotEnabled;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_REPAIR_PROFILE, async (event, botId: unknown, request: unknown) => {
     assertTrustedAppRendererEvent(event);

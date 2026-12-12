@@ -1132,7 +1132,10 @@
       "discord": "Discord"
     },
     "voice": "語音通話",
-    "wallpaper": "桌布"
+    "wallpaper": "桌布",
+    "keepLocalProject": "保留本機專案目錄與自運",
+    "deleteDescriptionPurge": "刪 {{name}} 後，除其同伴之名，斷群聊與外道，並盡清本機目錄、自運、對話與 worktree。此舉不可復原。",
+    "deleteDescriptionKeepProject": "刪 {{name}} 後，除其同伴之名，斷群聊與外道，然仍留本機目錄、卷宗與自運，作常務專案續用。"
   },
   "companionImport": {
     "title": "納同伴",
@@ -1269,7 +1272,12 @@
     "switchConflict": "{{name}} 之主力機已變，此次未更換",
     "homeOutdated": "主力之機「{{device}}」上之 Cindy 版本較舊，請先更新之，或於彼機更換",
     "homeUnreachable": "今連不上「{{device}}」，彼須在線並開啟「允許同帳號裝置控制本機」",
-    "sendUnreachable": "訊尚未達主力之機「{{device}}」，彼或已離線。可易機續之。"
+    "sendUnreachable": "訊尚未達主力之機「{{device}}」，彼或已離線。可易機續之。",
+    "deleteAction": "刪同伴",
+    "deleteTitle": "刪「{{name}}」乎？",
+    "deleteConfirm": "刪同伴",
+    "deleteDescriptionPurge": "立除 {{name}} 之同伴名並斷群聊與外道；原機他日復連時，自於後台盡清本機目錄、自運、對話與 worktree。",
+    "deleteDescriptionKeepProject": "立除 {{name}} 之同伴名並斷群聊與外道；原機他日復連時，自於後台留其本機目錄、卷宗與自運為常務專案。"
   },
   "sessionImport": {
     "entry": "自他器納入",

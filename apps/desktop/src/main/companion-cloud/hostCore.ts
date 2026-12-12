@@ -89,6 +89,7 @@ export interface CompanionCloudHostPorts {
   getAssistantSamplingRuntimeId(sessionId: string): string | null;
   onProfileChanged(botId: string): void;
   onWorkbenchChanged?(botId: string): void;
+  removeRetiredCompanion?: CompanionCloudHost['removeRetiredCompanion'];
   repairStateOnRead?: boolean;
   onLocalChange?: CompanionCloudHost['onLocalChange'];
   resolveBlob(url: string): { absPath: string; mimeType: string };
@@ -389,6 +390,7 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
   };
   return {
     homes: companionHomes,
+    ...(input.removeRetiredCompanion ? { removeRetiredCompanion: input.removeRetiredCompanion } : {}),
     retireLocalCopy: async (botId, current) => {
       if (!current()) throw new Error('OWNER_CHANGED');
       const client = getDbClient();

@@ -1132,7 +1132,10 @@
       "discord": "Discord"
     },
     "voice": "음성 통화",
-    "wallpaper": "배경화면"
+    "wallpaper": "배경화면",
+    "keepLocalProject": "로컬 프로젝트 폴더 및 자동화 유지",
+    "deleteDescriptionPurge": "{{name}}을(를) 삭제하면 그룹 채팅과 외부 IM 연결이 해제되고 로컬 폴더, 자동화, 대화 기록 및 worktree가 모두 정리됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 삭제하고 그룹 채팅과 외부 IM 연결을 해제하지만 로컬 프로젝트 폴더, 파일 및 자동화는 일반 프로젝트로 유지합니다."
   },
   "companionImport": {
     "title": "동반자 가져오기",
@@ -1269,7 +1272,12 @@
     "switchConflict": "{{name}}의 주 컴퓨터가 이미 바뀌어 이번에는 옮기지 않았습니다",
     "homeOutdated": "주 컴퓨터 “{{device}}”의 Cindy가 이전 버전입니다. 업데이트하거나 그 컴퓨터에서 변경하세요",
     "homeUnreachable": "“{{device}}”에 연결할 수 없습니다. 온라인 상태이고 “동일 계정 기기의 이 컴퓨터 제어 허용”이 켜져 있어야 합니다",
-    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다."
+    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다.",
+    "deleteAction": "동반자 삭제",
+    "deleteTitle": "“{{name}}”을(를) 삭제할까요?",
+    "deleteConfirm": "동반자 삭제",
+    "deleteDescriptionPurge": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 자동화, 대화 기록 및 worktree를 자동으로 정리합니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 파일 및 자동화를 일반 프로젝트로 전환해 유지합니다."
   },
   "sessionImport": {
     "entry": "다른 도구에서 가져오기",

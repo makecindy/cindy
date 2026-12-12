@@ -1132,7 +1132,10 @@
       "discord": "Discord"
     },
     "voice": "语音通话",
-    "wallpaper": "壁纸"
+    "wallpaper": "壁纸",
+    "keepLocalProject": "保留本地项目目录与自动化",
+    "deleteDescriptionPurge": "删除 {{name}} 后，将移除伙伴身份、断开群聊与外部 IM 通道，并彻底清理本地伙伴目录、自动化、对话记录与关联 worktree。此操作无法撤销。",
+    "deleteDescriptionKeepProject": "删除 {{name}} 后，将移除伙伴身份、断开群聊与外部 IM 通道，但会保留本地项目目录、文件与自动化，作为普通项目继续使用。"
   },
   "companionImport": {
     "title": "导入伙伴",
@@ -1269,7 +1272,12 @@
     "switchConflict": "{{name}} 的主力电脑已经变了，这次没有更换",
     "homeOutdated": "主力电脑「{{device}}」上的 Cindy 版本较旧，请先更新它，或在那台电脑上更换",
     "homeUnreachable": "现在连不上「{{device}}」，它需要在线并开启「允许同账号设备控制本机」",
-    "sendUnreachable": "消息还没送到主力电脑「{{device}}」，它可能已离线。可以换一台电脑继续。"
+    "sendUnreachable": "消息还没送到主力电脑「{{device}}」，它可能已离线。可以换一台电脑继续。",
+    "deleteAction": "删除伙伴",
+    "deleteTitle": "删除「{{name}}」？",
+    "deleteConfirm": "删除伙伴",
+    "deleteDescriptionPurge": "将立即移除 {{name}} 的伙伴身份并断开群聊与外部 IM 通道；原电脑下次上线后，会自动在后台彻底清理本地伙伴目录、自动化、对话记录与关联 worktree。",
+    "deleteDescriptionKeepProject": "将立即移除 {{name}} 的伙伴身份并断开群聊与外部 IM 通道；原电脑下次上线后，会自动将本地目录、文件与自动化保留为普通项目。"
   },
   "sessionImport": {
     "entry": "从其他工具导入",

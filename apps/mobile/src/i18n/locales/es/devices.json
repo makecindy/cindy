@@ -1140,7 +1140,10 @@
       "discord": "Discord"
     },
     "voice": "Llamada de voz",
-    "wallpaper": "Fondo de pantalla"
+    "wallpaper": "Fondo de pantalla",
+    "keepLocalProject": "Conservar la carpeta del proyecto local y las automatizaciones",
+    "deleteDescriptionPurge": "Elimina a {{name}}, desconecta los chats grupales y canales IM externos, y limpia su carpeta local, automatizaciones, historial y worktrees. Esta acción no se puede deshacer.",
+    "deleteDescriptionKeepProject": "Elimina a {{name}} y desconecta los chats grupales y canales IM externos, pero conserva la carpeta local, los archivos y las automatizaciones como proyecto normal."
   },
   "companionImport": {
     "title": "Importar un amigo",
@@ -1279,7 +1282,12 @@
     "switchConflict": "La computadora principal de {{name}} ya cambió, así que no se trasladó",
     "homeOutdated": "La computadora principal “{{device}}” ejecuta una versión antigua de Cindy. Actualízala o cambia la computadora principal allí.",
     "homeUnreachable": "No se puede acceder a “{{device}}”. Debe estar en línea con “Permitir que dispositivos con la misma cuenta controlen esta máquina” activado",
-    "sendUnreachable": "Tu mensaje no ha llegado a la computadora principal “{{device}}”; puede que esté desconectado. Puedes continuar en otra computadora."
+    "sendUnreachable": "Tu mensaje no ha llegado a la computadora principal “{{device}}”; puede que esté desconectado. Puedes continuar en otra computadora.",
+    "deleteAction": "Eliminar amigo",
+    "deleteTitle": "¿Eliminar a «{{name}}»?",
+    "deleteConfirm": "Eliminar amigo",
+    "deleteDescriptionPurge": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, limpiará en segundo plano la carpeta local, las automatizaciones, el historial y los worktrees.",
+    "deleteDescriptionKeepProject": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, conservará en segundo plano la carpeta local, los archivos y las automatizaciones como proyecto normal."
   },
   "sessionImport": {
     "search": "Buscar tareas o carpetas",

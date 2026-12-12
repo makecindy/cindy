@@ -1140,7 +1140,10 @@
       "discord": "Discord"
     },
     "voice": "Chamada de voz",
-    "wallpaper": "Imagem de fundo"
+    "wallpaper": "Imagem de fundo",
+    "keepLocalProject": "Manter pasta do projeto local e automatizações",
+    "deleteDescriptionPurge": "Remove {{name}}, desliga chats de grupo e canais IM externos e limpa a pasta local, automatizações, histórico e worktrees. Esta ação não pode ser anulada.",
+    "deleteDescriptionKeepProject": "Remove {{name}} e desliga chats de grupo e canais IM externos, mantendo a pasta local, os ficheiros e as automatizações como projeto normal."
   },
   "companionImport": {
     "title": "Importar um amigo",
@@ -1279,7 +1282,12 @@
     "switchConflict": "O computador principal de {{name}} já foi alterado, pelo que não foi movido",
     "homeOutdated": "O computador principal «{{device}}» tem uma versão antiga do Cindy. Atualize-a ou altere o computador principal nesse dispositivo",
     "homeUnreachable": "Não é possível contactar «{{device}}». Tem de estar online com a opção «Permitir que dispositivos da mesma conta controlem esta máquina» ativada",
-    "sendUnreachable": "A sua mensagem não chegou ao computador principal «{{device}}»; este pode estar offline. Pode continuar noutro computador."
+    "sendUnreachable": "A sua mensagem não chegou ao computador principal «{{device}}»; este pode estar offline. Pode continuar noutro computador.",
+    "deleteAction": "Eliminar amigo",
+    "deleteTitle": "Eliminar “{{name}}”?",
+    "deleteConfirm": "Eliminar amigo",
+    "deleteDescriptionPurge": "Remove {{name}} de imediato e desliga chats de grupo e canais IM externos. Quando o computador original voltar a ficar online, irá limpar em segundo plano a pasta local, automatizações, histórico e worktrees.",
+    "deleteDescriptionKeepProject": "Remove {{name}} de imediato e desliga chats de grupo e canais IM externos. Quando o computador original voltar a ficar online, irá manter em segundo plano a pasta local, os ficheiros e as automatizações como projeto normal."
   },
   "sessionImport": {
     "search": "Procurar tarefas ou pastas",

@@ -134,7 +134,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
       if (!source) {
         throw new RemoteResourceRegistryError('NOT_FOUND', 'remote resource does not exist');
       }
-      const resource = management && request.client.primitives.includes('form') ? await management.get(context, source.id) : management && source.invitation ? await management.getInvitation(context, source.id) : botRemoteResourceFromSource(source);
+      const resource = management && request.client.primitives.includes('form') ? await management.get(context, source.id, request.client.primitives) : management && source.invitation ? await management.getInvitation(context, source.id) : botRemoteResourceFromSource(source);
       if (management && request.client.primitives.includes('form')) {
         for (const page of ['avatar', 'skills', 'connections', 'projects'] as const) {
           const block = resource.blocks?.find(block => block.id === page);
