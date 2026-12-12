@@ -11,6 +11,7 @@ export interface AlternateDraftModel {
   prefs: Pick<VendorPrefs, 'model' | 'providerId' | 'effort'>;
   fast: boolean | 'ultrafast';
   favoriteUid: string | null;
+  recentScope?: 'effort-only' | 'task-only-model';
   agentDevice?: { deviceId: string; name: string } | null;
   modelGroup?: ModelGroupSelection | null;
 }

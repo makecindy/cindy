@@ -6,7 +6,6 @@ import { refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import {
   PROVIDER_GROUP_IPC,
-  parseProviderGroupRemoteView,
   type ProviderGroupReshareSummary,
 } from '../../shared/providerGroup.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
@@ -29,13 +28,12 @@ import {
 } from './runtime.js';
 import { listProviderGroups, readProviderGroup, writeProviderGroup } from './store.js';
 import { invokeProviderManagement } from './managementClient.js';
-import { recoverProviderGroupViewShares } from './remoteClient.js';
-import { captureProviderManagementScope } from './managementScope.js';
 import { groupFastPolicyPending, syncGroupFastPolicy } from './fastPolicyRuntime.js';
 import { notifyProviderShareCatalogChanged } from '../device-link/dispatch.desktop.js';
 import { localOpenAiKeyChecks, openAiGroupAccountResult, setOpenAiGroupAccountChangedListener, testOpenAiGroupApiAccount } from './localOpenAiAccounts.js';
 import { mergeOpenAiPoolConnections, migrateLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
-import { executeProviderGroupCommand, markMembersUnreachableHere, parseProviderGroupCommand, type ProviderGroupCommandDeps } from './ipcCore.js';
+import { createProviderGroupCommandDispatch } from './commandDispatchCore.js';
+import type { ProviderGroupCommandDeps } from './ipcCore.js';
 
 export {
   executeProviderGroupCommand,
@@ -106,29 +104,13 @@ export function registerProviderGroupIpc(options: { reshare?: ProviderGroupIpcRe
     tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, {});
   });
 
+  const dispatch = createProviderGroupCommandDispatch(deps, {
+    keyChecks: localOpenAiKeyChecks, captureShareRecovery: captureProviderShareGroupRecovery,
+    manage: (id, request) => invokeProviderManagement(remoteInvoke, id, request, remoteBackgroundInvoke),
+  });
   ipcMain.handle(PROVIDER_GROUP_IPC.COMMAND, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Provider groups are local only');
     assertTrustedAppRendererEvent(event);
-    const command = parseProviderGroupCommand(raw);
-    if (command.action === 'list' && command.includeKeyChecks) {
-      return { groups: deps.listGroups(), keyChecks: localOpenAiKeyChecks() };
-    }
-    if (command.action === 'remote-manage') {
-      const assertOwner = captureProviderManagementScope(deps.ownerKey);
-      const recoverShares = captureProviderShareGroupRecovery();
-      const result = await invokeProviderManagement(remoteInvoke, command.deviceId, command.request, remoteBackgroundInvoke);
-      assertOwner();
-      if (command.request.action !== 'manage-group' || command.request.command.action === 'candidates') return result;
-      const remoteView = parseProviderGroupRemoteView(result, command.request.command.providerId);
-      recoverProviderGroupViewShares(remoteView, recoverShares);
-      const view = await markMembersUnreachableHere(
-        remoteView,
-        deps.directory,
-        deps.localDeviceId(),
-      );
-      assertOwner();
-      return view;
-    }
-    return executeProviderGroupCommand(deps, command);
+    return dispatch(raw);
   });
 }

@@ -88,6 +88,7 @@ test('Host serves plugin management to certified controllers and binds package c
   for (const table of [sessions, pluginTaskRequests]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   setCurrentDbClient(db, ownerId);
   cleanup.after(() => { clearCurrentDbClient(db); sqlite.close(); });

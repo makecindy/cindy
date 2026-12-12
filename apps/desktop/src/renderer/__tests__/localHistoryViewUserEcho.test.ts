@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Message } from '@/lib/ccAgent.types';
+import { buildMessageStreamRenderProjection } from '@/components/chat/MessageStream';
 import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
@@ -159,12 +160,33 @@ function renderedClientIds(sessionId: string): string[] {
       && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
     build: (rows) => rows.map((row) => row.clientId),
     structure: {
-      placeholder: () => { throw new Error('fixture contains prose only'); },
+      placeholder: summary => ({
+        id: summary.firstMessageId,
+        clientId: summary.anchorClientId ?? summary.key,
+        role: 'thinking',
+        content: '',
+        createdAt: new Date(summary.startedAtMs).toISOString(),
+      }),
       children: () => undefined,
       sourceIds: () => [],
       rebuild: (item) => item,
     },
   });
+}
+
+function messageStreamTimeline(sessionId: string, handoff: HistoryViewHandoff<HistoryChatMessage>): string[] {
+  const view = getRemoteHistoryView(sessionId)!;
+  const snapshot = view.getSnapshot();
+  const state = makerChatStore.getSnapshot(sessionId);
+  const live = state.messages.map(row => ({
+    ...row, id: row.id ?? row.clientId, createdAt: row.createdAt ?? '',
+  }));
+  return buildMessageStreamRenderProjection({
+    historyView: view, historySnapshot: snapshot, historyLiveMessages: live,
+    isSessionStreaming: state.isStreaming, handoff: handoff.reconcile(snapshot, live),
+    generatedFilesItemCache: new Map(),
+    buildRaw: () => { throw new Error('Ready history must use the MessageStream history projection'); },
+  }).items.map(item => item.type === 'work_group' ? 'work' : item.type === 'message' ? item.message.clientId : item.key);
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -195,6 +217,171 @@ afterEach(() => {
   delete (globalThis as { window?: unknown }).window;
   vi.clearAllMocks();
   dataOwnerTesting.reset();
+});
+
+it('renders a background team card in its original place when the local HistoryView first loads it', async () => {
+  const sessionId = sid();
+  const clientId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+    clientId: 'team-creation', createdAt: '2026-09-28T00:00:00.500Z',
+  });
+  persist(dbMessage(sessionId, 'older', 'Before creation', '2026-09-28T00:00:00.000Z', 'assistant'));
+  for (let index = 1; index <= 11; index += 1) {
+    persist(dbMessage(sessionId, `newer-${index}`, 'After creation',
+      new Date(Date.parse('2026-09-28T00:00:00Z') + index * 1000).toISOString(), 'assistant'));
+  }
+  expect(makerChatStore.getSnapshot(sessionId).messages.some(row => row.clientId === clientId)).toBe(false);
+
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    expect(renderedClientIds(sessionId).slice(0, 3)).toEqual(['older', clientId, 'newer-1']);
+    await getRemoteHistoryView(sessionId)?.refresh();
+    await flush();
+    expect(renderedClientIds(sessionId).filter(id => id === clientId)).toHaveLength(1);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+  }
+});
+
+it('renders a restored team card before a later folded work group in the local HistoryView', async () => {
+  const sessionId = sid();
+  makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+    clientId: 'before-work', createdAt: '2026-09-28T00:00:01.000Z',
+  });
+  const others = Array.from({ length: 24 }, sid);
+  for (const id of others) makerChatStore.getSnapshot(id);
+  expect(makerChatStore.getSnapshot(sessionId).messages).toEqual([]);
+  completedWork(sessionId, 8);
+
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const snapshot = getRemoteHistoryView(sessionId)!.getSnapshot();
+    const summary = historyWorkSummaries(snapshot.items)[0];
+    expect(snapshot.expanded.has(summary.key)).toBe(false);
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['before-work', 'work', 'finished']);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+    for (const id of others) makerChatStore.purgeSession(id);
+  }
+});
+
+it('keeps retained team cards in place around folded work while the Lead streams', async () => {
+  const sessionId = sid();
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const view = getRemoteHistoryView(sessionId)!;
+    const cardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'retained-team', createdAt: '2026-09-28T00:00:01.000Z',
+    });
+    const card = makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === cardId);
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    const project = () => messageStreamTimeline(sessionId, handoff);
+    expect(project()).toEqual([cardId]);
+
+    completedWork(sessionId, 8);
+    await view.refresh();
+    await flush();
+    expect(makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === cardId)).toBe(card);
+    expect(view.getSnapshot().expanded.size).toBe(0);
+    expect(project()).toEqual([cardId, 'work', 'finished']);
+
+    const laterCardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'later-run' }, {
+      clientId: 'after-work', createdAt: '2026-09-28T00:00:05.000Z',
+    });
+    const afterWork = [cardId, 'work', 'finished', laterCardId];
+    expect(project()).toEqual(afterWork);
+
+    for (const text of ['Continuing', 'Continuing work']) {
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'text', persistId: 'streaming-reply', data: { text, isFinal: false },
+      });
+      expect(makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === 'streaming-reply')?.isStreaming).toBe(true);
+      expect(project()).toEqual([...afterWork, 'streaming-reply']);
+    }
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+  }
+});
+
+it('moves only the team card ahead of folded work and keeps it below the user message', async () => {
+  const sessionId = sid();
+  persist(dbMessage(sessionId, 'lead-prompt', 'Continue the task', '2026-09-28T00:00:00.000Z', 'user'));
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const cardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'before-read', createdAt: '2026-09-28T00:00:01.000Z',
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-28T00:00:01.250Z'));
+    const statusId = makerChatStore.insertSystemCard(sessionId, 'status');
+    vi.setSystemTime(new Date('2026-09-28T00:00:01.500Z'));
+    const costId = makerChatStore.insertSystemCard(sessionId, 'cost');
+
+    completedWork(sessionId, 8);
+    await getRemoteHistoryView(sessionId)!.refresh();
+    await flush();
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    const folded = messageStreamTimeline(sessionId, handoff);
+    expect(folded[0]).toBe('lead-prompt');
+    expect(folded).toEqual(['lead-prompt', cardId, 'work', statusId, costId, 'finished']);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+    vi.useRealTimers();
+  }
+});
+
+it('puts a team card before overlapping folded work and restores the tool order when expanded', async () => {
+  const sessionId = sid();
+  persist(dbMessage(sessionId, 'lead-prompt', 'Read two files', '2026-09-28T00:00:00.000Z', 'user'));
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const view = getRemoteHistoryView(sessionId)!;
+    const firstTool = {
+      ...dbMessage(sessionId, 'first-read', '', '2026-09-28T00:00:00.500Z', 'tool_use'),
+      content: { toolName: 'Read', input: { file_path: 'first.txt' }, toolUseId: 'tool-first' },
+      toolUseId: 'tool-first',
+    };
+    const firstResult = {
+      ...dbMessage(sessionId, 'first-result', 'first file', '2026-09-28T00:00:00.800Z', 'tool_result'),
+      toolUseId: 'tool-first',
+    };
+    persist(firstTool);
+    persist(firstResult);
+    const cardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'between-reads', createdAt: '2026-09-28T00:00:01.000Z',
+    });
+    const { tool, result } = completedWork(sessionId, 8);
+    await view.refresh();
+    await flush();
+    const summary = historyWorkSummaries(view.getSnapshot().items)[0];
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', cardId, 'work', 'finished']);
+
+    vi.mocked(window.electronAPI.localDb.messages.workDetails).mockResolvedValue({
+      version: 1, messages: [firstTool, firstResult, tool, result], hasMore: false, nextCursor: null,
+    });
+    view.setExpanded(summary.key, true);
+    await view.loadDetails(summary);
+    await flush();
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', 'work', cardId, 'work', 'finished']);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+  }
 });
 
 describe('local history view retires completed bodies', () => {

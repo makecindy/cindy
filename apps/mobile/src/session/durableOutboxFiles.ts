@@ -19,7 +19,8 @@ export function durableOutboxDirectory(
 ): string {
   if (!FileSystem.documentDirectory)
     throw new Error("OUTBOX_STORAGE_UNAVAILABLE");
-  return `${FileSystem.documentDirectory}message-outbox/${[record.accountId, record.deviceId, record.storageSessionId ?? record.item.sessionId, record.item.clientId].map(segment).join("/")}/`;
+  const deviceSegment = record.deviceId || "__chat__";
+  return `${FileSystem.documentDirectory}message-outbox/${[record.accountId, deviceSegment, record.storageSessionId ?? record.item.sessionId, record.item.clientId].map(segment).join("/")}/`;
 }
 export function durableOutboxUploadUri(
   record: DurableOutboxRecord,
@@ -85,8 +86,11 @@ export function initializeOutboxFiles(): Promise<void> {
       const raw = await AsyncStorage.getItem(key);
       if (raw === null) continue;
       const record = JSON.parse(raw) as DurableOutboxRecord;
-      if (record?.deviceId === '' && record.accountId && record.uploads?.length === 0
-        && isLoadableOutboxRecord(record, record.accountId, key)) continue;
+      if (record?.deviceId === '' && record.accountId
+        && isLoadableOutboxRecord(record, record.accountId, key)) {
+        for (const upload of record.uploads) retained.add(durableOutboxUploadUri(record, upload));
+        continue;
+      }
       if (record.version !== 1 || !record.accountId || !record.deviceId
         || !record.item?.sessionId || !record.item.clientId || !Array.isArray(record.uploads)) {
         throw new Error('OUTBOX_STORAGE_INVALID');

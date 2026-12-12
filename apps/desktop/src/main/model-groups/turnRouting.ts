@@ -1,3 +1,4 @@
+import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
   findModelGroupRoute,
@@ -19,22 +20,27 @@ import {
 } from '../../shared/modelGroups.js';
 import {
   pickModelGroupCandidate,
+  modelGroupCandidateHasQuota,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
   type ModelGroupPick,
 } from './pick.js';
-import { modelGroupRouteFor } from './routeFor.js';
-import type { ModelGroupSessionBinding } from './sessionBindings.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import { modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
+import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
   | 'source-disabled'
   | 'image-input'
-  | 'cache-expired';
+  | 'cache-expired'
+  | 'alignment';
 
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
+  usesCredits?: true;
 }
 
 export interface ModelGroupTurnCurrentRoute {
@@ -50,6 +56,7 @@ export interface ModelGroupTurnCurrentRoute {
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
+  contextWindow?: number | null;
 }
 
 export interface ModelGroupTurnContext {
@@ -69,11 +76,13 @@ export interface ModelGroupTurnDecisionKeep {
 export interface ModelGroupTurnDecisionSwitch {
   action: 'switch';
   cause: ModelGroupTurnSwitchCause;
+  alignment?: ModelGroupPendingAlignment;
   selection: ModelGroupSelection;
   groupName: string;
   fromLabel: string;
   toLabel: string;
   fromSource?: string;
+  usesCredits?: true;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -101,6 +110,7 @@ export interface ModelGroupStatefulPickInput {
   route: ModelGroupRoute;
   facts: readonly ModelGroupCandidateFacts[];
   needsImage: boolean;
+  context?: ModelGroupResolveRequest['context'];
 }
 
 export interface ModelGroupStatefulPick {
@@ -109,6 +119,7 @@ export interface ModelGroupStatefulPick {
 }
 
 export interface ModelGroupTurnRoutingDeps {
+  clearAlignment?(sessionId: string, expected: ModelGroupPendingAlignment): void;
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
@@ -167,6 +178,7 @@ export async function evaluateModelGroupBeforeSend(
   const config = await deps.config();
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
+    if (bindingActive && storedBinding.alignment) deps.clearAlignment?.(sessionId, storedBinding.alignment);
     return { action: 'keep', reason: 'route-missing' };
   }
 
@@ -182,31 +194,42 @@ export async function evaluateModelGroupBeforeSend(
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
   const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
-  const preferredTaskEffort = bindingActive && storedBinding.taskEffort
-    ? (storedBinding.taskEffortLevel ?? current.effort ?? undefined)
-    : undefined;
-  const effectiveContextEffort = preferredTaskEffort ?? current.effort ?? undefined;
-  const facts = await deps.candidateFacts(
+  const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
+  const candidateFacts = await deps.candidateFacts(
     route,
-    {
-      ...(turn.hasImages ? { hasImages: true } : {}),
-      ...(turn.scheduled ? { scheduled: true } : {}),
-      ...(effectiveContextEffort ? { effort: effectiveContextEffort } : {}),
-      ...(current.fastMode ? { fastMode: current.fastMode } : {}),
-      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
-    },
+    context,
     { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
   );
+
+  const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
+  const currentFact = candidateFacts[currentIdx];
+  const taskWindow = current.contextWindow;
+  const currentWindow = typeof taskWindow === 'number' && Number.isFinite(taskWindow) && taskWindow > 0
+    ? taskWindow
+    : currentFact?.contextWindow;
+  const contextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens) && current.contextTokens > 0
+    ? current.contextTokens
+    : 0;
+  const facts = hasRunNativeThread && contextTokens === 0
+    ? candidateFacts.map((fact, idx) => {
+      const candidate = route.candidates[idx];
+      if (idx === currentIdx || !isSameEngine(candidate, current)
+        || (candidate.agentDeviceId || undefined) !== currentLocation
+        || (candidate.providerId === current.providerId && (candidate.accountId ?? null) !== (currentAccountId ?? null))) {
+        return fact;
+      }
+      return modelSwitchPreservesContextWindow(currentWindow, fact.contextWindow) ? fact : { ...fact, available: false };
+    })
+    : candidateFacts;
 
   const fullPick = pickModelGroupCandidate(route, facts, {
     now,
     lastPickedKey: currentKey,
     needsImage: false,
+    context,
   });
 
-  const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
   const currentCandidate = currentIdx >= 0 ? route.candidates[currentIdx] : undefined;
-  const currentFact = currentIdx >= 0 ? facts[currentIdx] : undefined;
   const currentTrace = currentIdx >= 0 ? fullPick.trace[currentIdx] : undefined;
 
   const hoursRedirected = target.via.some((e) => e.type === 'hours');
@@ -241,19 +264,11 @@ export async function evaluateModelGroupBeforeSend(
     && current.lastTurnEndedAt > 0
     ? now - current.lastTurnEndedAt
     : null;
-  const knownContextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens)
-    ? current.contextTokens
-    : 0;
-  const currentWindow = currentFact?.contextWindow ?? null;
   const staleAndHeavy = idleMs !== null
     && idleMs >= Math.max(cacheTtlMs, MODEL_GROUP_REVISIT_IDLE_MS)
-    && !!currentWindow && currentWindow > 0
-    && knownContextTokens >= currentWindow * MODEL_GROUP_REVISIT_CONTEXT_SHARE;
+    && !!currentFact?.contextWindow && currentFact.contextWindow > 0
+    && contextTokens >= currentFact.contextWindow * MODEL_GROUP_REVISIT_CONTEXT_SHARE;
   const cacheExpired = staleAndHeavy || (leftByHours && idleMs !== null && idleMs >= cacheTtlMs);
-
-  const contextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens) && current.contextTokens > 0
-    ? current.contextTokens
-    : 0;
 
   const usablePick = (pick: ReturnType<typeof pickModelGroupCandidate>) =>
     pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
@@ -263,16 +278,7 @@ export async function evaluateModelGroupBeforeSend(
     candidates: route.candidates.map((c, idx) => (predicate(c, idx) ? c : { ...c, off: true })),
   });
 
-  const fitsContext = (idx: number): boolean => {
-    if (contextTokens <= 0) return true;
-    const win = facts[idx]?.contextWindow;
-    return !win || win >= Math.ceil(contextTokens * 1.1);
-  };
-
-  const isSameEngine = (
-    a: { agentKind: ModelGroupAgentKind; providerId: string },
-    b: { agentKind: ModelGroupAgentKind; providerId: string },
-  ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
+  const fitsContext = (idx: number): boolean => modelGroupFitsContext(contextTokens, facts[idx]?.contextWindow);
 
   const excludedCandidateKeys = turn.excludedCandidateKeys;
   const fromLabel = currentTrace
@@ -304,6 +310,7 @@ export async function evaluateModelGroupBeforeSend(
       fromLabel,
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
       ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
+      ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {
         agentKind: chosen.agentKind,
@@ -321,6 +328,24 @@ export async function evaluateModelGroupBeforeSend(
     };
   };
 
+  const alignment = bindingActive ? storedBinding.alignment : undefined;
+  if (alignment && !turn.autoResume && !turn.forceCurrentUnavailable) {
+    const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
+    const candidate = route.candidates[index];
+    const fact = facts[index];
+    if (candidate && (route.strategy === 'rotate' || route.strategy === 'weighted')
+      && alignment.targetKey !== currentKey && !excludedCandidateKeys?.has(alignment.targetKey)
+      && !currentLocation && !sshHostId && !current.readOnlyLocal
+      && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
+      && modelGroupCandidateHasQuota(candidate, fact, now)
+      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
+      && (!turn.hasImages || fact.acceptsImage === true)) {
+      const planned = switchTo('alignment', { ...fullPick, index });
+      if (planned.action === 'switch') return { ...planned, alignment };
+    }
+    deps.clearAlignment?.(sessionId, alignment);
+  }
+
   const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
   const disabledInAutoRoute = currentInRoute
     ? isAutoModelGroupId(target.route.parent?.id ?? '') && target.route.candidates[currentIdx]?.off === true
@@ -332,29 +357,37 @@ export async function evaluateModelGroupBeforeSend(
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
       return eligible ? fact : { ...fact, available: false };
     });
-    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) =>
-      !route.candidates[idx].off
-      && fact.available
-      && fact.acceptsImage === true
-      && !isLimitedInTrace(fullPick.trace[idx]),
-    );
+    const isUsable = (fact: ModelGroupCandidateFacts, idx: number) => {
+      const candidate = route.candidates[idx];
+      return !candidate.off && fact.available
+        && (!isLimitedInTrace(fullPick.trace[idx]) || (fact.credits === true && candidate.allowCredits === true));
+    };
+    const needsImage = turn.hasImages === true && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && fact.acceptsImage);
+    const preferFitting = route.strategy === 'expiring' && contextTokens > 0
+      && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && (!needsImage || fact.acceptsImage) && fitsContext(idx));
+    const compatibleFacts = preferFitting
+      ? eligibleFacts.map((fact, idx) => fitsContext(idx) ? fact : { ...fact, available: false })
+      : eligibleFacts;
     const pickInput: ModelGroupStatefulPickInput = {
       selection,
       groupName: target.groupName,
       via: target.via,
       route,
-      facts: eligibleFacts,
-      needsImage: turn.hasImages === true && hasUsableVisionAlternative,
+      facts: compatibleFacts,
+      needsImage,
+      context,
     };
-    const stateful = eligibleFacts.some((fact, idx) => fact.available && !route.candidates[idx].off)
+    const stateful = compatibleFacts.some((fact, idx) => fact.available && !route.candidates[idx].off)
       ? (deps.pickWithRouteState
         ? await deps.pickWithRouteState(pickInput)
-        : { pick: pickModelGroupCandidate(route, eligibleFacts, { now, needsImage: pickInput.needsImage }) })
+        : { pick: pickModelGroupCandidate(route, compatibleFacts, { now, needsImage, context }) })
       : null;
-    const picked = stateful ? usablePick(stateful.pick) : null;
-    if (!stateful || !picked) return { action: 'keep', reason: 'no-alternative' };
+    const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
+    if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
+      return { action: 'keep', reason: 'no-alternative' };
+    }
     const traceSourceName = currentTrace?.sourceName;
-    return switchTo('source-disabled', picked, {
+    return switchTo('source-disabled', stateful.pick, {
       fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
       ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
     });
@@ -370,47 +403,24 @@ export async function evaluateModelGroupBeforeSend(
       ? 'image-input'
       : 'cache-expired';
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
-  if (cause === 'preflight-unavailable') {
-    const sameExhaustedSource = isLimitedInTrace(currentTrace)
+  if (cause !== 'cache-expired') {
+    const sameExhaustedSource = cause === 'preflight-unavailable' && isLimitedInTrace(currentTrace)
       ? (c: ModelGroupCandidate) => c.providerId === current.providerId
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
       : () => false;
-    const eligible = (c: ModelGroupCandidate) => {
+    const eligible = makeFilteredRoute((c, idx) => {
       const key = modelGroupCandidateKey(c);
-      return key !== currentKey && !excludedCandidateKeys?.has(key) && !sameExhaustedSource(c);
-    };
-    const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
-      const filtered = makeFilteredRoute((c, idx) => eligible(c) && pred(c, idx));
-      if (!filtered.candidates.some((c) => !c.off)) return null;
-      return usablePick(pickModelGroupCandidate(filtered, facts, {
-        now,
-        lastPickedKey: currentKey,
-        needsImage: turn.hasImages === true && hasUsableVision,
-      }));
-    };
-    picked =
-      tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation)
-      ?? tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current))
-      ?? tryBucket((c, i) => fitsContext(i) && (c.agentDeviceId || undefined) === currentLocation)
-      ?? tryBucket((_c, i) => fitsContext(i))
-      ?? tryBucket((c) => isSameEngine(c, current))
-      ?? tryBucket(() => true);
-  } else if (cause === 'image-input') {
-    const visionOnly = (c: ModelGroupCandidate, idx: number) => {
-      const key = modelGroupCandidateKey(c);
-      return key !== currentKey && !excludedCandidateKeys?.has(key) && facts[idx]?.acceptsImage === true;
-    };
-    const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
-      const filtered = makeFilteredRoute((c, idx) => visionOnly(c, idx) && pred(c, idx));
-      if (!filtered.candidates.some((c) => !c.off)) return null;
-      return usablePick(pickModelGroupCandidate(filtered, facts, { now, lastPickedKey: currentKey, needsImage: true }));
-    };
-    picked =
-      tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation)
-      ?? tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current))
-      ?? tryBucket((_c, i) => fitsContext(i))
-      ?? tryBucket(() => true);
+      return key !== currentKey && !excludedCandidateKeys?.has(key) && !sameExhaustedSource(c)
+        && (cause !== 'image-input' || facts[idx]?.acceptsImage === true);
+    });
+    picked = pickRecoveryCandidate(eligible, facts, {
+      now,
+      lastPickedKey: currentKey,
+      current,
+      contextTokens,
+      context,
+    });
   } else {
     const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)
       && (c.agentDeviceId || undefined) === currentLocation;
@@ -419,7 +429,9 @@ export async function evaluateModelGroupBeforeSend(
     picked = usablePick(pickModelGroupCandidate(pool, facts, {
       now,
       keepKey: currentInRoute ? currentKey : null,
+      ...(staleAndHeavy && hasRunNativeThread && currentInRoute ? { preservesContext: sameSeat } : {}),
       needsImage: turn.hasImages === true && hasUsableVision,
+      context,
     }));
   }
 

@@ -397,13 +397,6 @@ interface PopoverBodyProps {
   onClose: () => void;
 }
 
-function resolveTriggerClickTab(target: EventTarget | null): 'inUse' | 'reclaimable' | null {
-  if (!(target instanceof Element)) return null;
-  if (target.closest('[data-testid="worktree-storage-seg-reclaimable"]')) return 'reclaimable';
-  if (target.closest('[data-testid="worktree-storage-seg-current"]')) return 'inUse';
-  return null;
-}
-
 function WorktreeStoragePopoverBody({
   model,
   aliasRepo,
@@ -1805,6 +1798,17 @@ export function WorktreeStorageChip({
     model.isDiskLow && model.diskFreeBytes !== null && model.diskFreePercent !== null;
   const showStorageTrigger =
     model.shouldRenderTrigger && (showPrimary || showReclaimable || showDiskLow);
+  const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | null = isCleaning
+    ? 'cleaning'
+    : showDiskLow
+      ? 'disk'
+      : showReclaimable && (model.shouldShowReclaimHighlight || !showPrimary)
+        ? 'reclaimable'
+        : showPrimary
+          ? 'current'
+          : null;
+  const footerSegmentTab: 'inUse' | 'reclaimable' | null =
+    footerSegment === null ? null : footerSegment === 'current' ? 'inUse' : 'reclaimable';
 
   const currentArchivableItem =
     isWorktreeSession &&
@@ -2018,14 +2022,14 @@ export function WorktreeStorageChip({
                   type="button"
                   data-testid="worktree-storage-trigger"
                   aria-label={t('ccAgent.worktreeStorage.triggerAria')}
-                  onPointerDown={(event) => {
+                  onPointerDown={() => {
                     if (!open) {
-                      openTargetTabRef.current = resolveTriggerClickTab(event.target);
+                      openTargetTabRef.current = footerSegmentTab;
                     }
                   }}
-                  onClick={(event) => {
+                  onClick={() => {
                     if (!open) {
-                      openTargetTabRef.current = resolveTriggerClickTab(event.target);
+                      openTargetTabRef.current = footerSegmentTab;
                     }
                   }}
                   className={cn(
@@ -2035,7 +2039,46 @@ export function WorktreeStorageChip({
                     open && 'bg-[var(--surface-hover)] text-[var(--text-primary)]',
                   )}
                 >
-                  {showPrimary && (
+                  {footerSegment === 'cleaning' && (
+                    <span
+                      data-testid="worktree-storage-seg-cleaning"
+                      className="inline-flex items-center gap-1 text-[var(--usage-model-1)]"
+                    >
+                      <Spinner
+                        size={11.5}
+                        data-testid="worktree-storage-trigger-cleaning"
+                        className="shrink-0"
+                      />
+                      <span>{t('ccAgent.worktreeStorage.cleaning')}</span>
+                    </span>
+                  )}
+                  {footerSegment === 'disk' && model.diskFreeBytes !== null && (
+                    <span
+                      data-testid="worktree-storage-seg-disk"
+                      className={cn('inline-flex items-center gap-1', diskLowColor)}
+                    >
+                      <HardDrive size={11.5} strokeWidth={1.9} aria-hidden className="shrink-0" />
+                      <span>
+                        {t('ccAgent.worktreeStorage.footerDiskLow', {
+                          free: formatWorktreeStorageBytes(model.diskFreeBytes),
+                        })}
+                      </span>
+                    </span>
+                  )}
+                  {footerSegment === 'reclaimable' && (
+                    <span
+                      data-testid="worktree-storage-seg-reclaimable"
+                      className="inline-flex items-center gap-1 text-[var(--usage-model-1)]"
+                    >
+                      <Trash2 size={11.5} strokeWidth={1.9} aria-hidden className="shrink-0" />
+                      <span>
+                        {t('ccAgent.worktreeStorage.footerReclaimable', {
+                          size: formatWorktreeStorageBytes(model.reclaimableBytes),
+                        })}
+                      </span>
+                    </span>
+                  )}
+                  {footerSegment === 'current' && (
                     <span data-testid="worktree-storage-seg-current" className="inline-flex items-center gap-1">
                       <FolderGit2
                         size={12}
@@ -2044,38 +2087,6 @@ export function WorktreeStorageChip({
                         className="shrink-0 text-[var(--workingdir-icon)]"
                       />
                       <span>{formatWorktreeStorageBytes(primaryBytes)}</span>
-                    </span>
-                  )}
-                  {showReclaimable ? (
-                    <span
-                      data-testid="worktree-storage-seg-reclaimable"
-                      className="inline-flex items-center gap-1 text-[var(--usage-model-1)]"
-                    >
-                      {isCleaning ? (
-                        <Spinner
-                          size={11.5}
-                          data-testid="worktree-storage-trigger-cleaning"
-                          className="shrink-0"
-                        />
-                      ) : (
-                        <Trash2 size={11.5} strokeWidth={1.9} aria-hidden className="shrink-0" />
-                      )}
-                      <span>{formatWorktreeStorageBytes(model.reclaimableBytes)}</span>
-                    </span>
-                  ) : isCleaning ? (
-                    <Spinner
-                      size={11.5}
-                      data-testid="worktree-storage-trigger-cleaning"
-                      className="shrink-0 text-[var(--usage-model-1)]"
-                    />
-                  ) : null}
-                  {showDiskLow && model.diskFreeBytes !== null && (
-                    <span
-                      data-testid="worktree-storage-seg-disk"
-                      className={cn('inline-flex items-center gap-1', diskLowColor)}
-                    >
-                      <HardDrive size={11.5} strokeWidth={1.9} aria-hidden className="shrink-0" />
-                      <span>{formatWorktreeStorageBytes(model.diskFreeBytes)}</span>
                     </span>
                   )}
                 </button>

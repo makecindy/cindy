@@ -1,3 +1,5 @@
+import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore.js';
+import { publishMemberChange } from '../device-link/invoke-context.js';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sender';
@@ -410,12 +412,13 @@ export interface OrcaTeamServiceDeps {
   ): Promise<void>;
   hasPendingAgentSwitch?(sessionId: string): boolean;
   updateWorkerIdentity: (input: {
+    leadSessionId?: string;
     workerId: string;
     role: string;
     label: string | null;
     previousRole: string;
     previousLabel: string | null;
-  }) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
+  }, assertCurrent?: () => void) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
   cancelWorkerResume?(sessionId: string): void;
   updateWorkerStatus(workerId: string, status: OrcaWorkerStatus): Promise<void>;
   markWorkerIdle(workerId: string): Promise<void>;
@@ -432,7 +435,7 @@ export interface OrcaTeamServiceDeps {
   clearManualInterrupt(sessionId: string): void;
   restoreManualInterrupt(sessionId: string, snapshot: OrcaManualInterruptSnapshot): void;
   forgetWorkerSession?(sessionId: string): void;
-  broadcastOrcaWorkerChanged(leadSessionId: string): void;
+  broadcastOrcaWorkerChanged(leadSessionId: string, scope?: DataOwnerBroadcastScope): void;
   onLeadWorkerReportsSettled?(leadSessionId: string): void;
   dispatchWorkerMessage(params: {
     targetSessionId: string;
@@ -526,13 +529,13 @@ export interface OrcaTeamService {
     workerId: string;
     expectedStatus?: 'done';
   }, opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> }): Promise<OrcaOkResult>;
-  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void> }): Promise<OrcaOkResult>;
+  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void>; preserveErrorStatus?: boolean }): Promise<OrcaOkResult>;
   updateWorker(params: {
     callerLeadSessionId: string;
     workerId: string;
     role?: string;
     label?: string;
-  }): Promise<UpdateWorkerResult>;
+  }, assertCurrent?: () => void): Promise<UpdateWorkerResult>;
   resolveWorkerSession(params: { callerLeadSessionId: string; workerId: string }): Promise<
     | { ok: true; workerId: string; sessionId: string }
     | { ok: false; errorCode: 'WORKER_NOT_FOUND' | 'INTERNAL'; message: string }
@@ -596,6 +599,12 @@ export interface OrcaTeamService {
   hasPendingWorkerReports(leadSessionId: string): boolean;
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
+  handleWorkerRejectedInput(params: {
+    sessionId: string;
+    clientId: string;
+    error: string | null;
+    location?: 'queue-head' | 'active-turn';
+  }): Promise<void>;
   captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture;
   noteWorkerProductTerminal(capture: WorkerTerminalTurnCapture | undefined): void;
   handleWorkerTerminalTurn(params: WorkerTerminalTurnParams): Promise<void>;
@@ -1677,6 +1686,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     workerId: string;
     onlyIfIdle?: boolean;
     beforeArchive?: () => Promise<void>;
+    preserveErrorStatus?: boolean;
   }): Promise<OrcaOkResult> {
     const perform = async (): Promise<OrcaOkResult> => {
     const found = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
@@ -1712,7 +1722,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
     await params.beforeArchive?.();
     if (remote) clearArchiveState();
-    await deps.updateWorkerStatus(worker.id, 'done');
+    if (!(params.preserveErrorStatus && worker.status === 'error')) {
+      await deps.updateWorkerStatus(worker.id, 'done');
+    }
     deps.broadcastOrcaWorkerChanged(link.leadSessionId);
     const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, worker.sessionId);
     return {
@@ -1740,7 +1752,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     workerId: string;
     role?: string;
     label?: string;
-  }): Promise<UpdateWorkerResult> {
+  }, assertCurrent?: () => void): Promise<UpdateWorkerResult> {
+    assertCurrent?.();
     const initial = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
     if (!initial.ok) {
       if (initial.errorCode === 'NOT_FOUND') {
@@ -1774,17 +1787,19 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         label = normalized.value;
       }
 
+      assertCurrent?.();
       if (role === worker.role && label === worker.label) {
         return { ok: true as const, workerId: worker.id, role, label };
       }
 
       const updated = await deps.updateWorkerIdentity({
+        leadSessionId: params.callerLeadSessionId,
         workerId: worker.id,
         role,
         label,
         previousRole: worker.role,
         previousLabel: worker.label,
-      });
+      }, assertCurrent);
       if (!updated.ok) {
         if (updated.errorCode === 'DUPLICATE_LABEL') {
           return {
@@ -1795,7 +1810,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         }
         return { ok: false as const, errorCode: 'WORKER_NOT_FOUND' as const, message: `worker ${params.workerId} not found` };
       }
-      deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+      publishMemberChange(deps.broadcastOrcaWorkerChanged, link.leadSessionId);
       return { ok: true as const, workerId: worker.id, role, label };
     });
   }
@@ -2375,6 +2390,50 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);
       });
       deferredDoneAcknowledgements.delete(link.workerId);
+    },
+    async handleWorkerRejectedInput(params) {
+      const link = await deps.getWorkerLinkBySessionId(params.sessionId);
+      if (!link) return;
+      let shouldNotify = false;
+      await withWorkerTransition(link.workerId, async () => {
+        const workers = await deps.listWorkersByLead(link.leadSessionId);
+        const worker = workers.find((item) => item.id === link.workerId);
+        if (!worker || worker.status === 'running') return;
+        shouldNotify = true;
+        if (worker.status !== 'error') {
+          await deps.updateWorkerStatus(link.workerId, 'error');
+          deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+        }
+      });
+      if (!shouldNotify) return;
+      const errorText = params.error?.trim() || 'Worker queued input could not start.';
+      const hint = workerRouteFailureHint(errorText);
+      const detail = hint ? `${hint}\n\n${errorText}` : errorText;
+      const hostNote = params.location === 'active-turn'
+        ? `(Host note: message ${params.clientId} was saved in Worker ${params.sessionId}'s history, but startup failed before the turn could run. ` +
+          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or continue via send_to_worker.)`
+        : `(Host note: queued message ${params.clientId} is still at the head of Worker ${params.sessionId}'s queue and was not delivered. ` +
+          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or withdraw queued message ${params.clientId} before sending duplicate work.)`;
+      const report =
+        `${ORCA_AUTO_BRIDGE_FAILURE_HEADER}\n\n` +
+        `${detail}\n\n` +
+        hostNote;
+      try {
+        await deps.sendAutoBridgeToLead(
+          link.leadSessionId,
+          report,
+          link.workerId,
+          undefined,
+          `orca-blocked:${params.clientId}`,
+        );
+      } catch (err) {
+        deps.log.warn('orca blocked input notice to lead failed', {
+          sessionId: params.sessionId,
+          workerId: link.workerId,
+          clientId: params.clientId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
     },
     async handleWorkerTerminalTurn(params) {
       const capture =

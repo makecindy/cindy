@@ -25,6 +25,7 @@ vi.mock('../service.js', () => ({ getPluginMarketService: () => ({
   hasPendingRemovalNotice: () => foreground.pending,
   snapshot: foreground.snapshot,
   refreshCustomGitSourcesForBackground: foreground.background,
+  reconcileByokBindings: async () => {},
 }) }));
 vi.mock('../../cindy-brain/index.js', () => ({
   sendToTrustedAppWindows: foreground.notify,

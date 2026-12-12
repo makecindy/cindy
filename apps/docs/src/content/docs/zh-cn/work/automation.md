@@ -4,10 +4,18 @@ description: "设置时间、执行设备与任务说明，查看一次实际运
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/renderer/components/chat/UnreadFailedScheduleBanner.tsx"
+  - "packages/maker-shared/src/scheduleModel.ts"
   - "apps/desktop/src/renderer/features/scheduler/**"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionLifecycleActions.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
+  - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
+  - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
+  - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
+verified: 2026-12-12
+verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 ---
 
 在想执行任务的电脑上打开自动化，也可以直接对 Cindy 说：「每周五下午五点，在这个项目统计本周完成的事项。」
@@ -19,3 +27,21 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 电脑必须在线并运行 Cindy。跨时区使用时，以自动化里保存的时区为准。
 
 绑定使用 ACP 插件引擎的伙伴主对话时，请清空模型覆盖，沿用伙伴当前模型；显式覆盖会在保存时被拒绝。若伙伴之后切到 ACP，可请 Cindy 检查已绑定的自动化：`schedule_get`、`schedule_list` 会用 `modelSelectionWarning` 提示失效覆盖。修复时，在同一次 `schedule_update` 中将 `modelAgentKind`、`model`、`providerId`、`effort`、`modelAgentDeviceId` 设为 `null`，并将 `fastMode` 设为 `false`。此限制针对伙伴主对话；普通桌面 ACP 任务仍支持临时模型选择。
+
+## 启动前检查失败怎么办
+
+如果提示「启动前检查未通过，本轮未开始」，先核对自动化名称和检查脚本。Cindy 会在能识别时显示脚本文件名、错误码和连续失败次数。正常跳过不会计入失败次数。旧版电脑保存的记录可能只有简短提示。
+
+展开「错误详情」查看原始报错，点「诊断」把本次检查信息带到诊断草稿。核对后再发送。检查失败时，任务正文没有执行。
+
+## 归档后，自动化还会运行吗？
+
+会。归档只是收起任务。关联的自动化下次运行时会恢复任务。如果这一轮静默结束，期间你也没有操作任务，任务会按原归档时间放回。只想暂时停用时，请到「自动化」暂停它。
+
+在桌面端归档任务时，如果确认框里有 **删除关联的自动化**，勾选前请核对名称。确认后，Cindy 会先暂停选中的自动化，归档成功后再删除。删除后无法恢复。
+
+如果提示归档未完成，请到「自动化」核对运行状态，恢复你希望继续运行的项目。如果任务已归档但自动化未删除，请核对名称后手动删除。
+
+## 查看手动 Webhook 的接收地址
+
+打开自动化详情，在「GitHub · 手动 Webhook」中展开「连接设置」。首次取得地址前，详情显示「正在准备接收地址…」。如果已有地址连续十分钟无法刷新，详情会隐藏地址，并提示「接收地址暂时不可用。」刷新成功后，原地址会自动出现。

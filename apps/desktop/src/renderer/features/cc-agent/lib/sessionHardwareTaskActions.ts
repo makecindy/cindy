@@ -8,7 +8,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
-import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
+import { archivesWithoutWorktreeNotice, resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 
 import { useSessionLifecycleActions } from '../hooks/useSessionLifecycleActions';
 import { readBindingActionState } from './sessionBindingAction';
@@ -85,7 +85,7 @@ export function useSessionHardwareTaskActions({
           ])).get(sessionId) ?? [];
         const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
         if (!isCurrent()) return false;
-        return preflight === 'clean' && boundSchedules.length === 0
+        return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
           : confirmTaskArchive(preflight, boundSchedules);
       },

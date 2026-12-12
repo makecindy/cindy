@@ -151,7 +151,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     const size = iconSize.sm;
     if (it.status === 'queued') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: tr('queued') };
     if (it.status === 'running') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: it.step === 'copy' ? tr('copy') : it.step === 'verify' ? tr('verify') : tr('messages', { count: it.messagesWritten }) };
-    if (it.status === 'action') return { icon: <TriangleAlert size={size} strokeWidth={iconStroke.regular} color={colors.warningFg} />, text: tr('missingDir') };
+    if (it.status === 'action') return { icon: <TriangleAlert size={size} strokeWidth={iconStroke.regular} color={colors.warningFg} />, text: it.issue === 'directory-unconfirmed' ? tr('folderUnconfirmed') : tr('missingDir') };
     if (it.status === 'failed') return { icon: <CircleX size={size} strokeWidth={iconStroke.regular} color={colors.statusError} />, text: tr(`failure.${it.issue ?? 'read-failed'}`) };
     if (it.status === 'cancelled') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: tr('cancelled') };
     const harness = it.harnessLabel || HARNESS[it.harness ?? 'cc'] || 'Claude Code';

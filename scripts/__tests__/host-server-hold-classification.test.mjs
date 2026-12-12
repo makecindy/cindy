@@ -16,6 +16,8 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     'startsWith:/api/': 'service',
     'startsWith:/api/auth/': 'service',
     'startsWith:/api/relaunch/': 'service',
+    '/api/auth/enter-local': 'refused: the local transition holds a profile write admission lease and re-checks it before every profile read and write',
+    '/api/auth/exit-local': 'refused: same local transition admission as /api/auth/enter-local',
     '/api/auth/logout': 'exception: sign-out updates the shared account vault under its cross-process lock',
     '/api/sessions/create': 'refused: SSH creation checks write admission before committing; otherwise uses the service creation gate',
     '/api/input/enqueue': 'refused: the queue checks write admission before accepting input, including SSH input',

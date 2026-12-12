@@ -133,6 +133,80 @@ it('persists native sampling uncertainty and releases exact accepted items witho
   clearSessionPersistState(sessionId);
 });
 
+it('flushes sampling metadata behind only its own session and unattributed durable writes', async () => {
+  const busy = 'sampling-flush-busy';
+  const idle = 'sampling-flush-idle';
+  for (const id of [busy, idle]) {
+    clearSessionPersistState(id);
+    noteSessionAgentKind(id, 'codex');
+  }
+  await drainPersistQueue();
+  let releaseBusy = () => {};
+  let releaseExternal = () => {};
+  const externalGate = new Promise<void>(resolve => { releaseExternal = resolve; });
+  const busyWriting = new Promise<void>(entered => {
+    vi.mocked(createMessage).mockImplementationOnce(() => new Promise(resolve => {
+      releaseBusy = () => resolve({} as never);
+      entered();
+    }));
+  });
+  try {
+    onAssistantTextEvent(busy, { agentMessageId: 'item', text: 'still writing', isFinal: true }, null);
+    await busyWriting;
+    const settled: string[] = [];
+    const track = (label: string, flush: Promise<boolean>) => flush.then(flushed => {
+      settled.push(label);
+      return flushed;
+    });
+    const idleFlush = track('idle', flushAssistantSamplingMetadata(idle));
+    const busyFlush = track('busy', flushAssistantSamplingMetadata(busy));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle']);
+    const external = enqueueDurableWrite('unattributed-write', () => externalGate);
+    const idleBehindExternal = track('idle-behind-external', flushAssistantSamplingMetadata(idle));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle']);
+    releaseBusy();
+    await busyFlush;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle', 'busy']);
+    releaseExternal();
+    await external;
+    expect(await idleBehindExternal).toBe(true);
+    expect(await idleFlush).toBe(true);
+    expect(settled).toEqual(['idle', 'busy', 'idle-behind-external']);
+  } finally {
+    releaseBusy();
+    releaseExternal();
+    await drainPersistQueue();
+    for (const id of [busy, idle]) clearSessionPersistState(id);
+  }
+});
+
+it('keeps unsettled metadata for an authorized retry when the flush loses admission in the queue', async () => {
+  const id = 'guarded-sampling';
+  const file = ownerScopeState.scope.ownerScopeKey + '/guarded';
+  settlements.entries.set(file, { file, sessionId: id, persistId: 'one', patch: { samplingAttemptPending: false } });
+  const list = await import('../assistantSamplingSettlement.js');
+  let current = true;
+  const guard = () => { if (!current) throw new Error('lease revoked'); };
+  const original = list.assistantSamplingSettlements.list;
+  const spy = vi.spyOn(list.assistantSamplingSettlements, 'list').mockImplementationOnce(sessionId => {
+    const entries = original(sessionId);
+    queueMicrotask(() => { current = false; });
+    return entries;
+  });
+  try {
+    await expect(flushAssistantSamplingMetadata(id, guard)).rejects.toThrow('lease revoked');
+    expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls.filter(([key]) => key === id)).toHaveLength(0);
+    expect(settlements.entries.has(file)).toBe(true);
+    current = true;
+    expect(await flushAssistantSamplingMetadata(id, guard)).toBe(true);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenLastCalledWith(id, 'one', { samplingAttemptPending: false }, guard);
+    expect(settlements.entries.has(file)).toBe(false);
+  } finally { spy.mockRestore(); settlements.entries.delete(file); }
+});
+
 it.each(['accepted', 'failed'])('retries a rejected %s metadata patch and retires its native runtime on close', async outcome => {
   const sessionId = `sampling-retry-${outcome}`;
   clearSessionPersistState(sessionId);
@@ -4179,7 +4253,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     }
     await flushWrites();
     const [, body] = vi.mocked(createMessage).mock.calls[0];
-    expect(body.content).toEqual(expected);
+    expect(body.content).toEqual({ ...expected, occurredAtMs: expect.any(Number) });
   });
 
   it('persists only bounded output-limit usage for later history rendering', async () => {
@@ -4237,7 +4311,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(first).toBeTruthy();
     expect(final).toBe(first);
     expect(vi.mocked(createMessage).mock.calls.map(([, row]) => [row.role, row.content])).toEqual([
-      ['error', { message: 'missing credentials' }],
+      ['error', { message: 'missing credentials', occurredAtMs: expect.any(Number) }],
       ['assistant', 'Hello world'],
     ]);
   });
@@ -4250,11 +4324,11 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('reason / sdkError 缺省时 content 只含 message', async () => {
+  it('reason / sdkError 缺省时仍记录实际报错时间', async () => {
     onTurnErrorEvent(SESSION, { message: 'boom' });
     await flushWrites();
     const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
-    expect((bodyArg as { content: unknown }).content).toEqual({ message: 'boom' });
+    expect((bodyArg as { content: unknown }).content).toEqual({ message: 'boom', occurredAtMs: expect.any(Number) });
   });
 
   it('redacts credentials before writing terminal errors to the local database', async () => {
@@ -4296,16 +4370,23 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect('providerId' in body.content).toBe(false);
   });
 
-  it('error 前的在飞 assistant 文本先 flush 落库,error 行排在其后', async () => {
-    onAssistantTextEvent(SESSION, { text: '正在收尾…', isFinal: false }, null);
-    onTurnErrorEvent(SESSION, { message: 'turn 崩了' });
+  it('长时间静默后报错时保留消息排序并单独记录报错时间', async () => {
+    const occurredAt = Date.now();
+    const earlierAt = occurredAt - 5 * 60 * 60 * 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(earlierAt);
+    try {
+      onAssistantTextEvent(SESSION, { text: '正在收尾…', isFinal: false }, null);
+      clock.mockReturnValue(occurredAt);
+      onTurnErrorEvent(SESSION, { message: 'turn 崩了' });
+    } finally {
+      clock.mockRestore();
+    }
 
     await flushWrites();
     expect(createMessage).toHaveBeenCalledTimes(2);
-    const roles = vi.mocked(createMessage).mock.calls.map(
-      (c) => (c[1] as { role: string }).role,
-    );
-    expect(roles).toEqual(['assistant', 'error']);
+    const [assistant, error] = vi.mocked(createMessage).mock.calls.map(([, body]) => body);
+    expect(assistant).toMatchObject({ role: 'assistant', createdAt: earlierAt });
+    expect(error).toMatchObject({ role: 'error', createdAt: earlierAt + 1, content: { occurredAtMs: occurredAt } });
   });
 
   it.each([undefined, 'native-item'])('error 事件自带的 agentMeta 透传给 flush 边界与 error 行(rewind/fork 锚点不丢, item=%s)', async (agentMessageId) => {
@@ -4423,7 +4504,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
         SESSION,
         expect.objectContaining({
           role: 'error',
-          content: { message: '换电脑没成', reason: 'usage_limit' },
+          content: { message: '换电脑没成', reason: 'usage_limit', occurredAtMs: occurredAt },
           agentMeta: { uuid: 'failed-turn' },
           createdAt: occurredAt + 1,
         }),
@@ -4454,7 +4535,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       await flushWrites();
       expect(createMessage).toHaveBeenCalledWith(
         SESSION,
-        expect.objectContaining({ role: 'error', content: { message: 'agent stopped' } }),
+        expect.objectContaining({ role: 'error', content: { message: 'agent stopped', occurredAtMs: row!.occurredAt } }),
         expect.anything(),
       );
     });
@@ -5121,6 +5202,19 @@ it('persists bound results with the final seal, and a failed result lookup canno
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'other', { turnCompleted: true });
 });
 
+it('keeps the persisted size limit when media arrives after the result', async () => {
+  const fullText = 'a'.repeat(32_000);
+  onToolUseEvent(SESSION, { toolUseId: 'large-image', toolName: 'Read', input: {} }, null);
+  const result = onToolResultFullEvent(SESSION, { toolUseId: 'large-image', fullText }, null)!;
+  await persistToolProcessMedia(SESSION, result.persistId, fullText, [{ kind: 'image', data: 'bytes' }]);
+  await drainPersistQueue();
+  const updated = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === result.persistId);
+  const payload = updated![2] as string;
+  expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(8192);
+  expect(JSON.parse(payload)).toMatchObject({ text: expect.stringMatching(/^a+$/),
+    cindy_process_media: [expect.objectContaining({ kind: 'image' })] });
+});
+
 it('persists process media on its accepted result and broadcasts the durable row', async () => {
   onToolUseEvent(SESSION, { toolUseId: 'native-image', toolName: 'Read', input: {} }, null);
   const result = onToolResultFullEvent(SESSION, { toolUseId: 'native-image', fullText: 'read' }, null)!;
@@ -5240,4 +5334,35 @@ it('persists empty ask_user closes as cancelled and saves skippedKeys and answer
     displayName: 'Fico',
     memberId: 'm2',
   });
+});
+
+const { withAccountMessageEditAdmission } = await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
+
+it('rejects attachment edits before submitting the account write and accepts plain text', async () => {
+  const submit = vi.fn(async () => 'saved');
+  const edit = withAccountMessageEditAdmission(submit);
+  expect(() => edit('s', 'm', { image: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' }))
+    .toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
+  expect(submit).not.toHaveBeenCalled();
+  await expect(edit('s', 'm', 'plain')).resolves.toBe('saved');
+});
+
+it('rechecks the writing lease after a restored image waits for the session media lock', async () => {
+  const { getDbClient } = await import('../localDb/client/current.js');
+  const { withSessionMediaRefLock } = await import('../cindy-media/ledger.js');
+  const { createTaskImageDelivery } = await import('../cindy-media/taskImageDeliveryCore.js');
+  const client = getDbClient();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const holding = withSessionMediaRefLock(client.drizzle, 's', () => wait);
+  const unused = vi.fn(() => { throw Error('unexpected media access'); });
+  const images = createTaskImageDelivery({ ingestMedia: unused, captureMediaRefCompensationScope: unused, withMediaRefCompensation: unused });
+  let admitted = true;
+  const row = { id: 'm', sessionId: 's', content: '![pic](/tmp/fixture.png)', role: 'assistant' as const, rewindAt: null, createdAt: 1 };
+  const pending = images.restoreTaskImageRows(client, [row], () => { if (!admitted) throw Error('retired image lease'); });
+  admitted = false;
+  release();
+  await holding;
+  await expect(pending).rejects.toThrow('retired image lease');
+  expect(unused).not.toHaveBeenCalled();
 });

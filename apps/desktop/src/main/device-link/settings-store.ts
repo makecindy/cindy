@@ -1,3 +1,5 @@
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { advanceMemberEpochs, captureMemberPolicy, MemberPolicyUnavailable, MemberPolicyPending, MemberPolicyPublishedError } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import type { app } from 'electron';
@@ -11,6 +13,7 @@ import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsO
 import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
 export interface DeviceLinkSettings {
+  memberEpochs?: Record<string, number>;
   agentNetEnabled?: boolean;
   agentNetOnlyEncrypted?: boolean;
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
@@ -75,6 +78,8 @@ function normalize(raw: unknown): DeviceLinkSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
   return {
+    ...(isSettingsObject(r.memberEpochs) ? { memberEpochs: Object.fromEntries(Object.entries(r.memberEpochs)
+      .filter((entry): entry is [string, number] => Number.isSafeInteger(entry[1]) && Number(entry[1]) >= 0)) } : {}),
     agentNetEnabled: r.agentNetEnabled !== false,
     agentNetOnlyEncrypted: r.agentNetOnlyEncrypted === true,
     ...optional('agentNetChangedBy', normalizeAgentNetChange(r.agentNetChangedBy)),
@@ -190,7 +195,8 @@ function statFileIdentity(file: string): string | null {
   }
 }
 
-function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSettings {
+let publishedFloor: { file: string; epochs: Record<string, number> } | undefined;
+function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
   const file = settingsFilePath();
   if (cachedPath !== file) {
     cached = null;
@@ -209,8 +215,10 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   try {
     identity = statFileIdentity(file);
     if (!forceRead && cached && identity === cachedIdentity) return cached;
+    if (!identity && forceRead === 'published') throw new MemberPolicyUnavailable('Member policy missing');
     if (identity !== null) contents = fs.readFileSync(file, 'utf-8');
   } catch (error) {
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy read failed', { cause: error });
     const now = performance.now();
     if (now >= retryReadAt) {
       log.warn('device-link-settings.json read failed → falling back to defaults', {
@@ -226,12 +234,24 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   retryReadAt = 0;
   try {
     if (contents !== undefined) {
-      cached = normalize(JSON.parse(contents));
+      const raw: unknown = JSON.parse(contents);
+      if (forceRead === 'published') {
+        if (!isSettingsObject(raw)) throw new Error('Invalid member policy');
+        validateOptionalSettingsFields(raw, { remoteControlEnabled: isSettingBoolean, revokedControllers: isSettingStringList });
+        if ('memberEpochs' in raw && (!isSettingsObject(raw.memberEpochs) || !isSettingBoolean(raw.remoteControlEnabled)
+          || !isSettingStringList(raw.revokedControllers) || !Object.values(raw.memberEpochs).every(n => Number.isSafeInteger(n) && Number(n) >= 0)))
+          throw new Error('Invalid published member policy');
+      }
+      const value = normalize(raw);
+      if (forceRead === 'published' && publishedFloor?.file === file && Object.entries(publishedFloor.epochs)
+        .some(([scope, epoch]) => (value.memberEpochs?.[scope] ?? 0) < epoch)) throw new Error('Stale member policy');
+      cached = value;
       cachedIdentity = identity;
       cachedUnreadable = false;
       return cached;
     }
   } catch (err) {
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy unverified', { cause: err });
     log.warn('device-link-settings.json read failed → falling back to defaults', {
       error: err instanceof Error ? err.message : String(err),
       path: file,
@@ -296,28 +316,42 @@ function onDeviceLinkSettingChanged(listener: (key: keyof DeviceLinkSettings) =>
   return () => { settingsChangeListeners.delete(listener); };
 }
 
-function writeMergedOnce<K extends keyof DeviceLinkSettings>(
+function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   file: string,
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
-  tag: string,
-): DeviceLinkSettings[K] {
+  peer?: string,
+  publish?: (file: string, serialized: string) => void,
+): () => DeviceLinkSettings[K] {
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
   const nextValue = updater(current[key]);
   const next = { ...current, [key]: nextValue };
-  const tmp = `${file}.${process.pid}.${tag}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
-  cached = null;
-  cachedIdentity = null;
-  return nextValue;
+  if (key === 'remoteControlEnabled' || key === 'revokedControllers') advanceMemberEpochs(current, next, key, peer);
+  return () => {
+    const serialized = JSON.stringify(next, null, 2);
+    if (publish) publish(file, serialized);
+    else {
+      const tmp = `${file}.${process.pid}.locked.tmp`;
+      fs.writeFileSync(tmp, serialized, 'utf-8');
+      fs.renameSync(tmp, file);
+    }
+    cached = null;
+    cachedIdentity = null;
+    if (next.memberEpochs) publishedFloor = { file, epochs: next.memberEpochs };
+    return nextValue;
+  };
 }
 
 function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
+  peer?: string,
+  publish?: (file: string, serialized: string) => void,
 ): Promise<DeviceLinkSettings[K]> {
+  const policy = captureMemberPolicy(key, readDeviceLinkSettings);
+  const owner = policy && getCurrentDbClientSnapshot();
+  let publishedEpochs: Record<string, number> = {};
   const write = async () => {
     const file = settingsFilePath();
     const unlock = await acquireWriteLock(file);
@@ -327,7 +361,9 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     let written: DeviceLinkSettings[K];
     try {
-      written = writeMergedOnce(file, key, updater, 'locked');
+      if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
+      written = prepareSettingsWrite(file, key, updater, peer, publish)();
+      if (policy) publishedEpochs = publishedFloor!.epochs;
     } finally {
       unlock();
     }
@@ -341,7 +377,13 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
     ? withAvailabilityPolicyMutation(undefined, write) : write());
   writeChain = task.catch(() => undefined);
-  return task;
+  return policy ? task.then(async value => {
+    try { await policy(publishedEpochs); } catch (cause) {
+      if (cause instanceof MemberPolicyPending) throw cause;
+      throw new MemberPolicyPublishedError('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
+    }
+    return value;
+  }) : task;
 }
 
 function writeDeviceLinkSetting<K extends keyof DeviceLinkSettings>(

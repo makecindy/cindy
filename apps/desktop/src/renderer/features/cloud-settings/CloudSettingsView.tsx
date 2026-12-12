@@ -63,6 +63,7 @@ import { CloudImSettings, cloudImSettingsSummary, useCloudImDisplays } from './C
 import { CloudBotAuthorization } from './CloudBotAuthorization';
 import { CloudMcpAuthorization } from './CloudMcpAuthorization';
 import { RemoteProvidersPage } from './RemoteProvidersPage';
+import { CloudAutoUpdatePolicy } from './CloudAutoUpdatePolicy';
 import { CLOUD_GROUP_TITLE_KEYS, NativeCloudSections } from './NativeCloudSections';
 import type { CloudBotNotificationPreferences } from './CloudBotNotificationSettings';
 import { cloudSearchEntryAllowed } from './search';
@@ -74,6 +75,7 @@ import {
   CLOUD_SETTINGS_VISIBILITY,
   cloudLinkOpensDeviceCard,
   cloudSearchEntryTab,
+  cloudSearchTabIds,
   cloudTabDomains,
   cloudTabFromLink,
   type CloudSettingsPageTab,
@@ -628,7 +630,7 @@ export function CloudSettingsPanel({
             <SettingsSidebarNav
               tabIds={tabs}
               extraTabsBefore={['storage', 'help', 'about']}
-              searchTabIds={visibility.tabs.includes('general') ? tabs : [...tabs, 'general']}
+              searchTabIds={cloudSearchTabIds(tabs, visibility)}
               activeTab={tab === 'instance' || tab === 'schedules' || tab === 'more' ? null : tab}
               leadingTab={
                 showInstance
@@ -836,6 +838,15 @@ export function CloudSettingsPanel({
                               name={name}
                               states={statesOf(group)}
                               memoryAgentRows={visibility.memoryAgentRows}
+                              autoUpdate={
+                                group === 'about' && tab === group && online && !isHostRuntime && !trial && deviceId ? (
+                                  <CloudAutoUpdatePolicy
+                                    deviceId={deviceId}
+                                    appVersion={version}
+                                    disabled={reconnecting || paused || writing || !!failure}
+                                  />
+                                ) : undefined
+                              }
                               unreadableNotice={
                                 blockRetry.exhausted && tab === group
                                   ? {

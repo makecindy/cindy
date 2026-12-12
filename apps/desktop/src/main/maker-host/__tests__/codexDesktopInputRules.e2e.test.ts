@@ -24,6 +24,9 @@ describe.skipIf(!existsSync(bundledCodex))('native Codex desktop input rules', (
       'execpolicy', 'check', '--rules', rules, '--resolve-host-executables', '--', ...argv,
     ], { encoding: 'utf8' }));
     expect(check('cua-driver', 'call', 'run_steps').decision).toBe('forbidden');
+    for (const program of ['/Applications/CuaDriver.app/Contents/MacOS/cua-driver', path.join(os.homedir(), '.local', 'bin', 'cua-driver')]) {
+      expect(check(program, 'click').decision).toBe('forbidden');
+    }
     for (const argv of [['cua-driver', '--version'], ['cua-driver', 'status'], ['rg', 'cua-driver call']]) {
       expect(check(...argv).matchedRules).toEqual([]);
     }

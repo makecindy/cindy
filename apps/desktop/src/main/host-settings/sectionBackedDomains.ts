@@ -8,7 +8,7 @@ import { getAuxiliaryModelSettingsStore } from '../utility-model/auxiliary-model
 import { desktopPreferenceExpected, desktopPreferencePatch, isDesktopPreferenceDomain } from './desktopPreferenceDomains.js';
 
 const SECTION_OF = {
-  appearance: 'appearance', gitSafety: 'git-safety', agentResource: 'agent-resources', memory: 'memory',
+  appearance: 'appearance', gitSafety: 'git-safety', gitSafetyMode: 'git-safety', agentResource: 'agent-resources', memory: 'memory',
   subagentModel: 'subagent-models', auxiliaryModel: 'auxiliary-models',
   desktopGeneral: 'preferences', desktopChat: 'preferences', desktopNotifications: 'preferences',
 } as const;
@@ -16,7 +16,7 @@ export type SectionDomain = keyof typeof SECTION_OF;
 export const isSectionDomain = (domain: string): domain is SectionDomain => Object.hasOwn(SECTION_OF, domain);
 
 const RESET_ONLY: Partial<Record<SectionDomain, readonly string[]>> = {
-  gitSafety: ['autoSnapshotEnabled'], auxiliaryModel: ['models'],
+  gitSafety: ['autoSnapshotEnabled'], gitSafetyMode: ['mode'], auxiliaryModel: ['models'],
 };
 
 type Values = Record<string, unknown>;

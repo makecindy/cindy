@@ -130,7 +130,7 @@ describe('SshAccessSetting (this computer)', () => {
   });
 
   it('revokes a device only after a confirmation that says remote control goes too, and removes a manual key directly', async () => {
-    const { api } = stubApi(base);
+    const { api } = stubApi(base, { removeDevice: vi.fn(async () => ({ state: { ...base, devices: [] }, revoked: true, sessions: null, pending: true })) });
     await renderSetting();
     await expandList();
     const removeButtons = screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' });
@@ -144,6 +144,8 @@ describe('SshAccessSetting (this computer)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.remoteControl.revokeConfirm.confirm' }));
     await act(async () => {});
     expect(api.removeDevice).toHaveBeenCalledWith('studio');
+    expect(toast.error).toHaveBeenCalledWith('settings.remoteControl.toast.databasePending');
+    expect(screen.queryByText('Studio Mac')).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' })[0]!);

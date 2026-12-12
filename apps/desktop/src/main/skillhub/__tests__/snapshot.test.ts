@@ -127,4 +127,47 @@ describe('skillhub/snapshot', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('reads a regular publish file through a non-blocking open', async () => {
+    const dir = makeTmpDir();
+    const openSync = vi.spyOn(fs, 'openSync');
+    try {
+      writeFile(dir, 'SKILL.md', 'publish me');
+      const root = fs.realpathSync.native(dir);
+      const { readPublishFile } = await import('../snapshot');
+      const file = path.join(root, 'SKILL.md');
+      expect(readPublishFile(root, file).toString('utf-8')).toBe('publish me');
+      const publishOpen = openSync.mock.calls.find(([target]) => target === file);
+      expect(publishOpen?.[1]).toBe(fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    } finally {
+      openSync.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects and closes a non-regular publish descriptor without reading it', async () => {
+    const { readPublishFile } = await import('../snapshot');
+    const dir = makeTmpDir();
+    const originalFstatSync = fs.fstatSync;
+    const fstatSync = vi.spyOn(fs, 'fstatSync');
+    const readSync = vi.spyOn(fs, 'readSync');
+    const closeSync = vi.spyOn(fs, 'closeSync');
+    try {
+      writeFile(dir, 'SKILL.md', 'skill');
+      const root = fs.realpathSync.native(dir);
+      const file = path.join(root, 'SKILL.md');
+      readSync.mockClear();
+      closeSync.mockClear();
+      fstatSync.mockImplementationOnce(fd => Object.assign(originalFstatSync(fd, { bigint: true }), { isFile: () => false }));
+      expect(() => readPublishFile(root, file)).toThrow('Skill file changed');
+      expect(fstatSync).toHaveBeenCalledOnce();
+      expect(readSync).not.toHaveBeenCalled();
+      expect(closeSync).toHaveBeenCalledExactlyOnceWith(fstatSync.mock.calls[0][0]);
+    } finally {
+      fstatSync.mockRestore();
+      readSync.mockRestore();
+      closeSync.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

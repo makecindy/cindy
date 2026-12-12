@@ -1,5 +1,6 @@
+import { captureBotResourceRoot } from './botReadStateCore.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import {
   type BotReadStateResult,
 } from '../../shared/botReadStateStorage.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const MAX_RECORD_BYTES = 16 * 1024;
@@ -58,7 +60,13 @@ function decodePosition(raw: string | null, name: string): BotReadPosition | nul
   return position;
 }
 
+function directoryIdentity(root: string): string | undefined {
+  const stat = lstatSync(root, { bigint: true, throwIfNoEntry: false });
+  return stat && `${stat.dev}:${stat.ino}`;
+}
+
 interface Partition {
+  identity: string | undefined;
   root: string;
   revision: number;
   records: Map<string, BotReadPosition | null>;
@@ -68,6 +76,7 @@ interface Partition {
 export interface BotReadStateStorageDependencies {
   currentOwner: () => { dataOwnerId: string | null; generation: number };
   boundaryPending: () => boolean;
+  beforeWrite?: () => Promise<void>;
   ownerRoot: () => string;
   publish?: (event: BotReadStateChanged, identity: BotReadIdentity) => void;
 }
@@ -75,6 +84,7 @@ export interface BotReadStateStorageDependencies {
 export function createBotReadStateStorage(deps: BotReadStateStorageDependencies) {
   const instanceId = randomUUID();
   const partitions = new Map<string, Partition>();
+  let retired = false;
   let chain: Promise<unknown> = Promise.resolve();
 
   function checkOwner(owner: BotReadOwner): void {
@@ -89,19 +99,20 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     const root = deps.ownerRoot();
     const key = JSON.stringify([owner.dataOwnerId, owner.generation, root]);
     let partition = partitions.get(key);
-    if (!partition) {
+    const identity = directoryIdentity(root);
+    if (!partition || partition.identity !== identity) {
       partitions.clear();
-      partition = { root, revision: 0, records: new Map(), names: null };
+      partition = { root, identity, revision: partition ? partition.revision + 1 : 0, records: new Map(), names: null };
       partitions.set(key, partition);
     }
     return partition;
   }
 
-  function read(partition: Partition, name: string): BotReadPosition | null {
+  function read(partition: Partition, name: string, guarded = false): BotReadPosition | null {
     if (partition.records.has(name)) return partition.records.get(name)!;
     let position: BotReadPosition | null;
     try {
-      position = decodePosition(readAtomicFileSync(path.join(partition.root, `${name}.json`)), name);
+      position = decodePosition(readAtomicFileSync(path.join(partition.root, `${name}.json`), { repair: !guarded }), name);
     } catch {
       throwIpcError('INTERNAL', 'BOT_READ_STATE_READ_FAILED');
     }
@@ -123,10 +134,10 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     return partition.names;
   }
 
-  function merge(partition: Partition, owner: BotReadOwner, incoming: BotReadPosition): BotReadPosition {
-    checkOwner(owner);
+  async function merge(partition: Partition, owner: BotReadOwner, incoming: BotReadPosition, check: (name?: string) => void, guarded: boolean, deliver: (name: string) => void): Promise<BotReadPosition> {
     const name = digest(incoming.identity);
-    const previous = read(partition, name);
+    deliver(name);
+    const previous = read(partition, name, guarded);
     const next: BotReadPosition = { ...(previous ?? { identity: incoming.identity }) };
     if (incoming.initialAt !== undefined) next.initialAt = Math.min(previous?.initialAt ?? Infinity, incoming.initialAt);
     if (incoming.ackAt !== undefined) next.ackAt = Math.max(previous?.ackAt ?? 0, incoming.ackAt);
@@ -134,17 +145,22 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     if (JSON.stringify(next) === JSON.stringify(previous)) return next;
     const raw = JSON.stringify({ schemaVersion: 1, position: next });
     if (Buffer.byteLength(raw, 'utf8') > MAX_RECORD_BYTES) throwIpcError('INVALID_PARAMS', 'BOT_READ_RECORD_TOO_LARGE');
+    if (deps.beforeWrite) await deps.beforeWrite();
+    check(name);
     try { atomicWriteFileSync(path.join(partition.root, `${name}.json`), raw); }
     catch { throwIpcError('INTERNAL', 'BOT_READ_STATE_WRITE_FAILED'); }
     partition.records.set(name, next);
     partition.names?.add(name);
     partition.revision += 1;
+    partition.identity ??= directoryIdentity(partition.root);
+    deliver(name);
     try { deps.publish?.({ owner: { ...owner }, instanceId, revision: partition.revision }, incoming.identity); }
     catch { }
     return next;
   }
 
-  async function run(input: unknown): Promise<BotReadStateResult> {
+  async function run(input: unknown, assertCurrent?: () => void, assertPath?: (target: string, file?: boolean) => void, assertDelivery?: () => void): Promise<BotReadStateResult> {
+    assertCurrent?.();
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) throwIpcError('INVALID_PARAMS', 'INVALID_BOT_READ_STATE_REQUEST');
     const request = parsed.data;
@@ -153,12 +169,29 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     }
     const { owner } = request;
     const partition = partitionFor(owner);
+    if (assertCurrent && !assertPath) {
+      let anchor = path.dirname(partition.root);
+      if (path.basename(path.dirname(anchor)) === 'owners') anchor = path.dirname(path.dirname(anchor));
+      while (!existsSync(anchor) && path.dirname(anchor) !== anchor) anchor = path.dirname(anchor);
+      assertPath = captureBotResourceRoot(anchor);
+    }
+    const checkPath = (name?: string) => {
+      assertPath?.(partition.root);
+      if (name) {
+        const file = path.join(partition.root, `${name}.json`);
+        assertPath?.(file, true);
+        assertPath?.(file + '.bak', true);
+      }
+    };
+    const check = (name?: string) => { checkOwner(owner); assertCurrent?.(); checkPath(name); };
+    check();
     const version = () => ({ owner: { ...owner }, instanceId, revision: partition.revision });
     if (request.action === 'merge') {
       const positions: BotReadPosition[] = [];
+      const deliver = (name?: string) => { checkOwner(owner); assertDelivery?.(); checkPath(name); };
       for (const incoming of request.positions) {
-        positions.push(merge(partition, owner, incoming));
-        if (positions.length % 32 === 0) { await yieldToMain(); checkOwner(owner); }
+        positions.push(await merge(partition, owner, incoming, check, !!assertCurrent, deliver));
+        if (positions.length % 32 === 0 && positions.length < request.positions.length) { await yieldToMain(); deliver(); }
       }
       return { ...version(), positions };
     }
@@ -177,7 +210,8 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     let bytes = Buffer.byteLength(JSON.stringify({ ...version(), positions }), 'utf8') + 1024;
     for (let index = 0; index < names.length; index += 1) {
       const name = names[index]!;
-      const position = read(partition, name);
+      check(name);
+      const position = read(partition, name, !!assertCurrent);
       const size = position ? Buffer.byteLength(JSON.stringify(position), 'utf8') + 1 : 0;
       if (bytes + size > PAGE_BYTES) {
         return { ...version(), positions, nextCursor: Buffer.from(JSON.stringify({
@@ -185,19 +219,26 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
         })).toString('base64url') };
       }
       if (position) { positions.push(position); bytes += size; }
-      if ((index + 1) % 32 === 0) { await yieldToMain(); checkOwner(owner); }
+      if ((index + 1) % 32 === 0) { await yieldToMain(); check(); }
     }
     checkOwner(owner);
     return { ...version(), positions };
   }
 
   function enqueue<T>(run: () => Promise<T>): Promise<T> {
+    if (retired) return Promise.reject(createIpcError('PRECONDITION_FAILED', 'BOT_READ_STORAGE_RETIRED'));
     const operation = chain.then(run);
     chain = operation.catch(() => undefined);
     return operation;
   }
 
   return {
+    assertCurrentOwner: checkOwner,
+    async retire(): Promise<void> {
+      retired = true;
+      await chain;
+      partitions.clear();
+    },
     readPosition(owner: BotReadOwner, identity: BotReadIdentity): Promise<number | undefined> {
       return enqueue(async () => {
         const partition = partitionFor(owner);
@@ -215,8 +256,8 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
         return position ? effectiveBotReadAt(position) : undefined;
       });
     },
-    access(input: unknown): Promise<BotReadStateResult> {
-      return enqueue(() => run(input));
+    access(input: unknown, assertCurrent?: () => void, assertPath?: (target: string, file?: boolean) => void, assertDelivery?: () => void): Promise<BotReadStateResult> {
+      return enqueue(() => run(input, assertCurrent, assertPath, assertDelivery));
     },
   };
 }

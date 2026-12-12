@@ -45,6 +45,16 @@ const projection: InputProjection = {
 };
 
 describe('systemCard', () => {
+  it('displays the saved credits switch reason as the body of the routing card', () => {
+    const reason = '你在智能路由里关掉了 OpenAI-Codex，已自动换来源，这次用的是 credits';
+    expect(formatMobileSystemCard('plugin-model-route', {
+      pluginName: 'OpenAI Auto',
+      outcome: 'routed',
+      modelName: 'GPT',
+      reason,
+    }).body).toBe(reason);
+  });
+
   it('detects only mobile-local system slash commands', () => {
     expect(parseMobileLocalSystemCommand('/help')).toBe('help');
     expect(parseMobileLocalSystemCommand('/context ')).toBe('context');
@@ -311,4 +321,12 @@ describe('commandNeedsRemoteSession', () => {
     expect(MOBILE_LOCAL_SYSTEM_COMMANDS.map((command) => command.name).sort())
       .toEqual(['context', 'cost', 'help', 'pwd', 'status']);
   });
+});
+
+it.each([
+  ['complete', 'Session resumed with intervening history'],
+  ['condensed', 'Session resumed with condensed updates'],
+])('distinguishes resumed history from a fresh handoff (%s)', (handoffCoverage, value) => {
+  const card = formatMobileSystemCard('agent-switch', { resumed: true, handoffCoverage });
+  expect(card.rows.map(row => row.value)).toContain(value);
 });

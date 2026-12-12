@@ -158,7 +158,7 @@ it("distinguishes unnamed device choices without changing their selection target
     { deviceId: "host-a", name: "host-a" },
   ] });
   const rows = [...container.querySelectorAll('[data-testid="newSession.deviceOption"]')] as HTMLButtonElement[];
-  expect(rows.map(row => row.textContent)).toEqual(["another computer (2)", "another computer (1)"]);
+  expect(rows.map(row => row.textContent)).toEqual(["Unnamed computer (2)", "Unnamed computer (1)"]);
   act(() => rows[0].click());
   expect(props.onDevice).toHaveBeenCalledExactlyOnceWith("host-b");
 });

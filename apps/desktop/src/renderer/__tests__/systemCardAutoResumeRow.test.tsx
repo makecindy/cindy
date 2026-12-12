@@ -3,11 +3,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) =>
       vars ? `${key}(${JSON.stringify(vars)})` : key,
@@ -33,6 +34,7 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
 }));
 
 import { SystemCard } from '@/components/chat/SystemCard';
+import { foldAutoResumedErrors } from '@/lib/autoResumePresentation';
 
 afterEach(() => {
   cleanup();
@@ -227,5 +229,97 @@ describe('SystemCard auto-resume 行', () => {
     expect(slot?.className).toContain('h-[18px]');
     expect(slot?.className).toContain('ml-auto');
     expect(slot?.querySelector('svg')).toBeNull();
+  });
+});
+
+describe('SystemCard 自动续跑行按中断原因写', () => {
+  const recovered = (data: Record<string, unknown>) => ({
+    reason: 'network-recovery',
+    attempt: 1,
+    maxAttempts: 3,
+    sessionTotal: 0,
+    outcome: 'succeeded',
+    ...data,
+  });
+  const labelWithAttempt = (key: string) =>
+    `chat.systemCard.autoResume.labelWithAttempt(${JSON.stringify({ label: key, attempt: 1, total: 3 })})`;
+
+  it.each([
+    {
+      name: '上游在回复中途断流',
+      data: { interruptionReason: 'upstream-stream-interrupted', error: 'The request failed during streaming.' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
+      name: '旧记录没有原因码时按原始报错认出断流',
+      data: { error: 'stream disconnected before completion: stream closed before response.completed' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
+      name: '长时间没有回复',
+      data: { interruptionReason: 'upstream_response_idle_timeout', error: 'No response from upstream' },
+      key: 'chat.systemCard.autoResume.labelNoResponse',
+    },
+    {
+      name: '服务端出错',
+      data: { interruptionReason: 'upstream-server-error', error: 'Internal server error' },
+      key: 'chat.systemCard.autoResume.labelServerError',
+    },
+    {
+      name: '网络确实断过',
+      data: { error: 'TypeError: fetch failed' },
+      key: 'chat.systemCard.autoResume.labelNetworkRecovered',
+    },
+  ])('$name', ({ data, key }) => {
+    render(<SystemCard cardType="auto-resume" data={recovered(data)} />);
+    const row = screen.getByRole('button');
+    expect(row.textContent).toBe(labelWithAttempt(key));
+  });
+
+  it.each([
+    { cardType: 'auto-resume-pending', role: 'assistant', reason: 'upstream-stream-interrupted',
+      label: 'chat.systemCard.autoResumePending.labelWithProgress({"attempt":1,"total":3})' },
+    { cardType: 'auto-resume', role: 'user', reason: undefined,
+      label: 'chat.systemCard.autoResume.labelNeutral' },
+  ] as const)('$cardType 并入的报错只在展开后可见', ({ cardType, role, reason, label }) => {
+    const error = 'The request failed during streaming.';
+    const [continuation] = foldAutoResumedErrors([
+      { clientId: 'error', role: 'error', content: error, isStreaming: false, errorReason: reason },
+      { clientId: 'resume', role, content: '', isStreaming: false, systemCardType: cardType,
+        systemCardData: { attempt: 1, maxAttempts: 3 } },
+    ]);
+    const onDiagnoseError = vi.fn();
+    render(<SystemCard cardType={cardType} data={continuation?.systemCardData} onDiagnoseError={onDiagnoseError} />);
+
+    const row = screen.getByRole('button', { expanded: false });
+    expect(row.textContent).toBe(label);
+    fireEvent.click(row);
+    expect(screen.getByText(error)).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({ message: label, details: error, reason });
+  });
+
+  it('展开后给出脱敏的原始报错和诊断入口，诊断带上中断原因', () => {
+    const onDiagnoseError = vi.fn();
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={recovered({
+          interruptionReason: 'upstream-stream-interrupted',
+          error: 'The request failed during streaming. Authorization: Bearer sk-live-abcdef123456',
+        })}
+        onDiagnoseError={onDiagnoseError}
+      />,
+    );
+    expect(screen.queryByText('chat.errorBanner.diagnose')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    const detail = screen.getByText(/The request failed during streaming\./);
+    expect(detail.textContent).not.toContain('sk-live-abcdef123456');
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({
+      message: labelWithAttempt('chat.systemCard.autoResume.labelStreamInterrupted'),
+      details: detail.textContent,
+      reason: 'upstream-stream-interrupted',
+    });
   });
 });

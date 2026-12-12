@@ -1,6 +1,7 @@
 import type { ModelCatalogEntry as ModelAccessGatewayModel } from "./modelAccessBean.js";
 import { parseListModelsResponse } from "./modelAccessValidator.js";
 
+export const BYOK_PLUGIN_ENGINES_CAPABILITY = "byok_plugin_engines";
 export const BYOK_PROVIDERS_V3_PATH =
   "/api/model-access/byok/providers?schemaVersion=3";
 export const BYOK_PROVIDERS_PATH =
@@ -28,6 +29,8 @@ export function isByokSupportedMode(mode: unknown): boolean {
 type ModelOverride = NonNullable<ModelAccessGatewayModel["perAgent"]>["pi"];
 export type ByokModel = Omit<ModelAccessGatewayModel, "perAgent"> & {
   nativeApi?: ByokNativeApi;
+  pluginEngine?: ByokPluginEngineModel;
+  invalidPluginEngineModel?: true;
   perAgent: Partial<
     Record<
       "claude-code" | "codex" | "pi",
@@ -44,7 +47,20 @@ export interface ByokUpstreamAccess {
   applyUrl?: string;
 }
 
+export interface ByokPluginEngineModel {
+  wireProtocol: "anthropic-messages";
+}
+
+export interface ByokPluginEngineBinding {
+  market: "organization";
+  pluginId: string;
+  ghostId: string;
+  name: string;
+}
+
 export interface ByokProvider {
+  pluginEngine?: ByokPluginEngineBinding;
+  invalidPluginEngine?: { ghostId?: string; pluginId?: string; name?: string };
   id: string;
   name: string;
   connectionRevision: number;
@@ -62,6 +78,7 @@ export interface ByokProvider {
 }
 export interface ByokProvidersResponse {
   schemaVersion: 1 | 2 | 3;
+  capabilities?: string[];
   organizationId: string;
   revision: string;
   providers: ByokProvider[];
@@ -103,6 +120,10 @@ export const isByokProviderId = (value: unknown): value is string =>
 const fields = (value: Record<string, unknown>, allowed: string[]) =>
   Object.keys(value).every((key) => allowed.includes(key));
 
+function validPluginModel(value: unknown): value is ByokPluginEngineModel {
+  return record(value) && fields(value, ["wireProtocol"]) && value.wireProtocol === "anthropic-messages";
+}
+
 function upstreamAccess(value: unknown): value is ByokUpstreamAccess {
   if (
     !record(value) ||
@@ -131,6 +152,8 @@ function envelope(
 
 export function parseByokProvidersResponse(
   value: unknown,
+  capabilities: readonly string[] = [],
+  cached = false,
 ): Parsed<ByokProvidersResponse> {
   if (
     !record(value) ||
@@ -154,7 +177,7 @@ export function parseByokProvidersResponse(
       !text(item.name, 128) ||
       !revision(item.connectionRevision) ||
       !Array.isArray(item.models) ||
-      item.models.length === 0 ||
+      (item.models.length === 0 && !(cached && record(item.invalidPluginEngine))) ||
       item.models.length > 2000
     ) {
       return fail("Invalid or duplicate BYOK provider");
@@ -165,7 +188,33 @@ export function parseByokProvidersResponse(
     ) {
       return fail("Invalid BYOK upstream access");
     }
+    const negotiated = value.schemaVersion === 3 && capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY);
+    const binding = item.pluginEngine;
+    const pluginEngine = negotiated && record(binding) && fields(binding, ["market", "pluginId", "ghostId", "name"])
+      && binding.market === "organization" && typeof binding.pluginId === "string" && /^c[a-z0-9]{24}$/.test(binding.pluginId)
+      && typeof binding.ghostId === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(binding.ghostId)
+      && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(binding.ghostId)
+      && text(binding.name, 128)
+      ? { market: "organization" as const, pluginId: binding.pluginId, ghostId: binding.ghostId as string, name: binding.name }
+      : undefined;
+    const invalidModelBinding = (model: Record<string, unknown>) =>
+      Object.hasOwn(model, "pluginEngine") && (!pluginEngine || !validPluginModel(model.pluginEngine)
+        || isByokImageMode(model.mode) || (model.nativeApi !== undefined && model.nativeApi !== "anthropic-messages"));
+    const invalid = negotiated && (
+      (Object.hasOwn(item, "pluginEngine") && !pluginEngine)
+      || item.models.some(model => record(model) && invalidModelBinding(model))
+      || (cached && record(item.invalidPluginEngine))
+    );
+    const hints = record(binding) ? binding : cached && record(item.invalidPluginEngine) ? item.invalidPluginEngine : {};
+    const invalidPluginEngine = invalid ? {
+      ...(typeof hints.ghostId === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(hints.ghostId) ? { ghostId: hints.ghostId } : {}),
+      ...(typeof hints.pluginId === "string" && /^c[a-z0-9]{24}$/.test(hints.pluginId) ? { pluginId: hints.pluginId } : {}),
+      ...(text(hints.name, 128) ? { name: hints.name } : {}),
+    } : undefined;
     const modelInputs = item.models;
+    const declaredPluginModel = (model: Record<string, unknown>) =>
+      negotiated && (Object.hasOwn(model, "pluginEngine") || (cached && invalid && model.invalidPluginEngineModel === true));
+    const pluginOnlyIds = new Set<string>();
     const transports = new Map<string, ByokWireProtocol>();
     const nativeApis = new Map<string, ByokNativeApi>();
     const modelIds = new Set<string>();
@@ -202,7 +251,8 @@ export function parseByokProvidersResponse(
         }
         continue;
       }
-      if (model.agents.length === 0 || !record(model.perAgent)) {
+      const pluginOnly = model.agents.length === 0 && declaredPluginModel(model);
+      if ((!model.agents.length && !pluginOnly) || (!pluginOnly && !record(model.perAgent)) || (pluginOnly && model.perAgent !== undefined && (!record(model.perAgent) || Object.keys(model.perAgent).length > 0))) {
         return fail("BYOK chat models require explicit engine protocols");
       }
       if (model.nativeApi !== undefined) {
@@ -217,6 +267,7 @@ export function parseByokProvidersResponse(
         nativeApis.set(model.id, model.nativeApi as ByokWireProtocol);
       }
       for (const agent of model.agents) {
+        if (!record(model.perAgent)) return fail("Invalid BYOK engine");
         if (typeof agent !== "string" || !record(model.perAgent[agent]))
           return fail("Invalid BYOK engine");
         const protocol = (model.perAgent[agent] as Record<string, unknown>)
@@ -241,6 +292,8 @@ export function parseByokProvidersResponse(
         const model = value as Record<string, unknown>;
         const perAgent = record(model.perAgent) ? model.perAgent : {};
         const { nativeApi: _nativeApi, ...metadata } = model;
+        if (negotiated) { delete metadata.pluginEngine; if (cached) delete metadata.invalidPluginEngineModel; }
+        if (declaredPluginModel(model) && Array.isArray(model.agents) && !model.agents.length && !isByokImageMode(model.mode)) pluginOnlyIds.add(`byok-model-${index}`);
         return {
           ...metadata,
           id: `byok-model-${index}`,
@@ -257,7 +310,7 @@ export function parseByokProvidersResponse(
           },
         };
       }),
-    });
+    }, pluginOnlyIds);
     if (!models.ok) return fail("Invalid BYOK model metadata");
     ids.add(item.id);
     const parsedModels: ByokModel[] = models.value.models.map(
@@ -278,6 +331,10 @@ export function parseByokProvidersResponse(
             ? { nativeApi: nativeApis.get(modelId)! }
             : {}),
           perAgent,
+          ...(pluginEngine && !invalidModelBinding(modelInputs[index] as Record<string, unknown>) && validPluginModel((modelInputs[index] as Record<string, unknown>).pluginEngine)
+            ? { pluginEngine: { wireProtocol: "anthropic-messages" as const } }
+            : declaredPluginModel(modelInputs[index] as Record<string, unknown>) && !isByokImageMode(model.mode)
+              ? { invalidPluginEngineModel: true as const } : {}),
         };
       },
     );
@@ -307,11 +364,14 @@ export function parseByokProvidersResponse(
     const access = upstreamAccess(item.upstreamAccess)
       ? item.upstreamAccess
       : undefined;
+    if (!parsedModels.length && !invalidPluginEngine) continue;
     providers.push({
       ...(icon ? { icon } : {}),
       id: item.id,
       name: item.name,
       connectionRevision: item.connectionRevision,
+      ...(pluginEngine ? { pluginEngine } : {}),
+      ...(invalidPluginEngine ? { invalidPluginEngine } : {}),
       models: parsedModels,
       ...(imageBinding ? { imageBinding } : {}),
       ...(access
@@ -331,6 +391,9 @@ export function parseByokProvidersResponse(
     ok: true,
     value: {
       schemaVersion: value.schemaVersion,
+      ...(value.schemaVersion === 3 && capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY)
+        && Array.isArray(value.capabilities) && value.capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY)
+        ? { capabilities: [BYOK_PLUGIN_ENGINES_CAPABILITY] } : {}),
       organizationId: value.organizationId,
       revision: value.revision,
       providers,

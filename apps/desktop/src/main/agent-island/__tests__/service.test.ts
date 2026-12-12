@@ -714,6 +714,30 @@ describe('AgentIslandService native publishing', () => {
     expect(service.getSessionActivitySnapshots()).toEqual([]);
   });
 
+  it('suspends once while away and restores the current island state when uncovered', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const { setAwayCoverActive } = await import('../../remote-desktop/privacyScreenPresence.js');
+    const publish = vi.fn(() => true);
+    const suspend = vi.fn();
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish, suspend } });
+    syncEnabledForTest(service, publish);
+    suspend.mockClear();
+    const owner = {};
+    try {
+      setAwayCoverActive(owner, true);
+      service.refreshCoverVisibility();
+      service.refreshCoverVisibility();
+      expect(suspend).toHaveBeenCalledOnce();
+      expect(publish).not.toHaveBeenCalled();
+      setAwayCoverActive(owner, false);
+      service.refreshCoverVisibility();
+      expect(publish).toHaveBeenCalledOnce();
+    } finally {
+      setAwayCoverActive(owner, false);
+      service.resetRuntimeState();
+    }
+  });
+
   it.each(['completed', 'error'] as const)('keeps a forgotten %s Worker out of notifications after a late close', async phase => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
@@ -2009,7 +2033,7 @@ describe('AgentIslandService native publishing', () => {
 
       expect(publish).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(49);
+      await vi.advanceTimersByTimeAsync(199);
       expect(publish).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);
@@ -7848,7 +7872,7 @@ describe('会话关闭原因决定条目去留', () => {
     expect(service.getSessionActivitySnapshot('page')).toBeNull();
   });
 
-  it('ledger-only error 在新一轮 running 被 App badge 镜像后,passive 仍免疫', async () => {
+  it('未过期的 ledger-only error 在新一轮 running 被 App badge 镜像后 passive 仍免疫，且超 4 小时自动清账本并广播收尾', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
     const { markSessionNeedsAttention, clearAllSessionAttention } = await import('../../appBadgeService.js');
@@ -7861,10 +7885,8 @@ describe('会话关闭原因决定条目去留', () => {
         nativeHost: { failed: false, headless: true, publish, suspend: () => undefined },
       });
       service.setEnabled(false);
-      service.handleUserPrompt({ sessionId: 's-err', agentKind: 'codex' }, 'run tests');
-      service.handleAgentEvent({ sessionId: 's-err', agentKind: 'codex' }, terminalErrorEvent('boom'));
+      service.handlePageSessionUpdate('s-err', 'error');
       markSessionNeedsAttention('s-err');
-      await vi.advanceTimersByTimeAsync(AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 50);
       const islandState = (
         service as unknown as { state: { sessions: Map<string, { phase: string; unread: boolean }>; remoteUnreadTerminals: Map<string, { phase: string }> } }
       ).state;
@@ -7889,6 +7911,33 @@ describe('会话关闭原因决定条目去留', () => {
       service.handleSessionAttentionCleared('s-err', 'explicit');
       expect(islandState.remoteUnreadTerminals.has('s-err')).toBe(false);
       expect(islandState.sessions.get('s-err')?.unread).toBe(false);
+
+      service.handleUserPrompt({ sessionId: 's-expire', agentKind: 'codex' }, 'run tests');
+      const failedAt = Date.now();
+      service.handleAgentEvent({ sessionId: 's-expire', agentKind: 'codex' }, terminalErrorEvent('boom'));
+      expect(islandState.sessions.get('s-expire')?.phase).toBe('error');
+      await vi.advanceTimersByTimeAsync(AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS - 1_000);
+      service.handleAgentEvent({ sessionId: 's-expire', agentKind: 'codex' }, {
+        type: 'tool_result',
+        turnScope: 'background',
+        data: { toolUseId: 'late-tool' },
+      });
+      const replay = vi.fn();
+      service.replaySessionActivity(replay);
+      expect(replay).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 's-expire',
+        phase: 'error',
+        attention: true,
+        lastActivityAtMs: failedAt,
+      }));
+      mocks.tapWindowBroadcast.mockClear();
+      await vi.advanceTimersByTimeAsync(1_050);
+      expect(islandState.sessions.has('s-expire')).toBe(false);
+      expect(islandState.remoteUnreadTerminals.has('s-expire')).toBe(false);
+      expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(
+        SESSION_ACTIVITY_CHANNEL,
+        expect.objectContaining({ sessionId: 's-expire', attention: false }),
+      );
     } finally {
       clearAllSessionAttention();
       vi.useRealTimers();

@@ -142,13 +142,8 @@ describe('ChatInput session switch focus contract', () => {
   });
 
   it('passes route ownership and device origin to the local project scope hook', () => {
-    const projectScopeEffect = extractBetween(
-      sessionViewSource,
-      '}, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);',
-      'const pendingSendRef = useRef<{',
-    );
-
-    expect(projectScopeEffect).toContain('useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);');
+    const sessionHooks = extractBetween(sessionViewSource, 'const isRemoteSession =', 'const pendingSendRef = useRef<{');
+    expect(sessionHooks).toContain('useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);');
   });
 
   it('keeps deferred editor mount autofocus at the draft end', () => {

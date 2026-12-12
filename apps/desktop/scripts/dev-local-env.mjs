@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   applyDesktopDevStartupConfig,
-  stripDesktopDevRegionArgs,
+  normalizeElectronForgeStartArgs,
 } from '../../../scripts/shared/desktop-dev-region.mjs';
 import { withDesktopDevNodeOptions } from '../../../scripts/shared/desktop-dev-node-options.mjs';
 import { generateEndpointLocalFile } from '../../../scripts/shared/endpoint-local-file.mjs';
@@ -20,7 +20,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const env = withDesktopDevNodeOptions({ ...process.env, XDT_DESKTOP_DEV_MODE: 'local' });
 delete env.CINDY_DEV_TERMINAL_SPAWNED;
 const startupConfig = applyDesktopDevStartupConfig({ argv: rawArgs, env, mode: 'local' });
-const args = stripDesktopDevRegionArgs(rawArgs);
+const args = normalizeElectronForgeStartArgs(command, rawArgs);
 if (!env.XDT_ENDPOINT_MANIFEST_FILE?.trim()) {
   env.XDT_ENDPOINT_MANIFEST_FILE = generateEndpointLocalFile({
     repoRoot,

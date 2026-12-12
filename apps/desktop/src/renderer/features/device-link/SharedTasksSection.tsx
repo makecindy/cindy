@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  isScopedPeer,
   isSharedTaskPeer,
   startSharedTaskListPoller,
   type SharedTaskOwnedItem,
@@ -17,6 +16,7 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import type { SessionMoveTarget } from '@/features/cc-agent/sidebar/sessionMoveTarget';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import type { Session } from '@/lib/ccAgent.types';
@@ -33,7 +33,7 @@ import {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
   filterVisibleSharedTasks,
-  noteSharedTaskPeerPresenceDisabled,
+  handleSharedTaskHostPresence,
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 
@@ -55,6 +55,7 @@ function sharedTaskActivity(session?: Session): number | null {
 }
 
 interface SharedTasksSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
   activeSessionId?: string | null;
   localSessions?: readonly Session[];
   runningSessionIds?: ReadonlySet<string>;
@@ -68,7 +69,7 @@ interface SharedTasksSectionProps {
   projectOptions?: readonly FolderPickerOption[];
 }
 
-export function SharedTasksSection({ activeSessionId, localSessions = [], runningSessionIds = EMPTY_IDS, attachedSessionIds = EMPTY_IDS, notifications = EMPTY_IDS, onSelect, onAction = () => {}, onRename = () => {}, onTogglePin = () => {}, onMoveSession, projectOptions = [] }: SharedTasksSectionProps) {
+export function SharedTasksSection({ scrollAnchor, activeSessionId, localSessions = [], runningSessionIds = EMPTY_IDS, attachedSessionIds = EMPTY_IDS, notifications = EMPTY_IDS, onSelect, onAction = () => {}, onRename = () => {}, onTogglePin = () => {}, onMoveSession, projectOptions = [] }: SharedTasksSectionProps) {
   const { t } = useTranslation();
   const { mode } = useSidebarMainViewMode();
   const { isAuthenticated, dataOwnerId } = useAuth();
@@ -143,12 +144,7 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       if (current()) poller.refresh();
     });
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (!current() || isScopedPeer(snap.deviceId) || snap.online !== true) return;
-      if (snap.remoteControlEnabled === false) {
-        noteSharedTaskPeerPresenceDisabled(snap.deviceId);
-      } else {
-        clearSharedTaskHostRemoteDisabled(snap.deviceId);
-      }
+      if (current()) handleSharedTaskHostPresence(snap);
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
       if (current() && state.status === 'online') {
@@ -249,18 +245,19 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       onMoveSession: navigationOnly ? undefined : onMoveSession,
       projectOptions: navigationOnly ? [] : projectOptions,
       sharedTaskRole: role,
+      scrollAnchorKey: `shared:${role}:${key}`,
     };
     return mode === 'list'
       ? <SessionCard key={key} {...props} variant="list" />
       : <SessionItem key={key} {...props} />;
   };
   if (!isAuthenticated) return null;
-  return <>{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
+  return <><SidebarScrollAnchorProbe tracker={scrollAnchor} />{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
     onContextMenu={event => {
       event.preventDefault();
       event.stopPropagation();
     }}>
-    <div className="flex min-h-8 items-center justify-between gap-2">
+    <div data-scroll-key="shared:heading" className="flex min-h-8 items-center justify-between gap-2">
       <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}
         className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-full px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]">
         {collapsed ? <ChevronRight size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
@@ -303,7 +300,7 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
           }, row.key, false, 'owned', item.sharedTaskId)}
         </div>;
       }
-      return <button key={row.key} type="button"
+      return <button key={row.key} type="button" data-scroll-key={`shared:owned:${row.key}`}
         aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
         onMouseDown={preventMiddleClickAutoscroll}
         onClick={(event) => void openOwned(item, isSidebarNewWindowActivation(event))}

@@ -897,3 +897,22 @@ it('keeps task labels in cached title search results', () => {
   const page = searchCachedSessionsByTitle([session({ id: 'tagged', title: 'needle', tags })], { query: 'needle' });
   expect(page.results[0]?.session.tags).toEqual(tags);
 });
+
+it('keeps archived Orca workers searchable while excluding active Orca workers', () => {
+  const activeWorker = session({ id: 'worker-active', title: 'needle worker', orcaRole: 'worker', status: 'active' });
+  const archivedWorker = session({ id: 'worker-archived', title: 'needle worker', orcaRole: 'worker', status: 'archived' });
+  const lead = session({ id: 'lead-1', title: 'needle lead', orcaRole: 'lead', status: 'active' });
+
+  const cachedPage = searchCachedSessionsByTitle([activeWorker, archivedWorker, lead], { query: 'needle' });
+  expect(cachedPage.results.map((item) => item.session.id).sort()).toEqual(['lead-1', 'worker-archived']);
+
+  const filteredPage = filterResultsByRequestFilters(
+    response([
+      result('worker-active', 10, { orcaRole: 'worker', status: 'active' }),
+      result('worker-archived', 9, { orcaRole: 'worker', status: 'archived' }),
+      result('lead-1', 8, { orcaRole: 'lead', status: 'active' }),
+    ]),
+    { filters: { status: 'all' } },
+  );
+  expect(filteredPage.results.map((item) => item.session.id)).toEqual(['worker-archived', 'lead-1']);
+});

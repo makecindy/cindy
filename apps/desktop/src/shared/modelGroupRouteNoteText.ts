@@ -26,7 +26,7 @@ function formatReset(ms: number, locale: string): string {
 }
 
 export function modelGroupWhyText(
-  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs'>,
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs'> & { sourceName?: string },
   t: ModelGroupTranslate,
   locale: string,
   picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
@@ -52,6 +52,11 @@ export function modelGroupWhyText(
     return entry.limitedUntilMs
       ? t(`modelGroups.why.${entry.why}Until`, { reset: formatReset(entry.limitedUntilMs, locale) })
       : t(`modelGroups.why.${entry.why}`);
+  }
+  if (entry.why === 'creditsFallback') {
+    return entry.sourceName
+      ? t('modelGroups.why.creditsFallbackSource', { source: entry.sourceName })
+      : t('modelGroups.why.creditsFallback');
   }
   if (entry.why === 'headroom' && left !== null) return t('modelGroups.why.headroomQuota', { left });
   if (entry.why === 'standby' && left !== null && reset) {
@@ -125,7 +130,10 @@ export function buildModelGroupRouteNote(
     ...(result.route.effort ? { effort: result.route.effort } : {}),
     reason: [
       modelGroupExceptionText(result.exceptions, t),
-      modelGroupWhyText({ why: result.why, quota: result.quota, limitedUntilMs: result.trace.find((entry) => entry.state === 'picked')?.limitedUntilMs }, t, locale),
+      modelGroupWhyText({
+        why: result.why, quota: result.quota, sourceName: result.sourceName,
+        limitedUntilMs: result.trace.find((entry) => entry.state === 'picked')?.limitedUntilMs,
+      }, t, locale),
     ].filter(Boolean).join(t('modelGroups.why.separator')),
     source: 'model-group',
   };

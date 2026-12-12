@@ -22,6 +22,7 @@ import { ghostInstallErrorKey } from './installErrorKey';
 interface InstallFlowDeps {
   t: TFunction;
   openPluginPanel?: (ghostId: string) => void;
+  alwaysConfirm?: boolean;
 }
 
 function showInstallError(error: unknown, deps: InstallFlowDeps, owner: DataOwnerGeneration): void {
@@ -62,6 +63,7 @@ async function runUpdate(
       expectedPackageSha256: packageSha256,
       expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
       expectedInstalledInstanceId: installedGhostStoragePart(installed),
+      ...(deps.alwaysConfirm ? { alwaysConfirm: true } : {}),
     });
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     toast.success(

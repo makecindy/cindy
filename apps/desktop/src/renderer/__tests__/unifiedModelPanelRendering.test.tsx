@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { CreateWorkerPopover } from '@/features/cc-agent/CreateWorkerPopover';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
-import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerHost';
+import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerViews';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import type { ProviderView } from '@cindy/model-providers';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
@@ -80,6 +80,7 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
   getCachedCapabilities: vi.fn(() => null),
   evictDeviceCapabilities: vi.fn(),
   prefetchDeviceCapabilities: vi.fn(async () => {}),
+  useCachedLocalWorkerHostCapabilities: vi.fn(() => null),
   useAgentCapabilities: (agent: string) => ({
     capabilities: workerCapabilities.byAgent[agent] ?? { hasFastMode: true, effortLevels: [], availableModels: [] },
     loading: false,
@@ -5094,6 +5095,26 @@ it('teammate model exposes supported Harness choices', async () => {
   expect(change).toHaveBeenLastCalledWith([expect.objectContaining({ harness: 'claude', providerId: 'openai', model: 'chatgpt/gpt-5.6' })]);
 });
 
+it('uses an accessible engine icon in the Worker model field and keeps the full engine names in the picker', async () => {
+  const { container } = render(<ModelSelector purpose="task-config" remoteAgent={undefined}
+    modelId="gpt-5.5" effort="high" vendorKey="codex" currentProviderId="xd"
+    triggerVariant="field" engineIconOnly showEffortField
+    unifiedAgents={['claude-code', 'codex']} onUnifiedSelect={vi.fn()}
+    onModelChange={vi.fn()} onEffortChange={vi.fn()} />);
+  const trigger = container.querySelector<HTMLButtonElement>('button[data-model-field]')!;
+  const icon = within(trigger).getByRole('img', { name: 'Codex' });
+  expect(icon.getAttribute('title')).toBe('Codex');
+  expect(trigger.textContent).toContain('GPT-5.5');
+  expect(trigger.textContent).not.toContain('Codex');
+
+  await act(async () => { fireEvent.click(trigger); });
+  const all = document.querySelector<HTMLButtonElement>('[data-rail-item="all"]');
+  if (all && all.getAttribute('aria-pressed') !== 'true') fireEvent.click(all);
+  const flyout = await openRowFlyout('GPT-5.6');
+  expect(within(flyout).getByRole('button', { name: /^Claude Code/ })).toBeTruthy();
+  expect(within(flyout).getByRole('button', { name: /^Codex/ })).toBeTruthy();
+});
+
 describe('harness configuration keeps the model menu open', () => {
   it.each(['success', 'cancel', 'error'] as const)('%s keeps both menus available', async (outcome) => {
     let finish!: (value: boolean) => void;
@@ -5649,6 +5670,17 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     const sourceRow = list.querySelector('[data-model-source-details]');
     expect(sourceRow?.textContent).toContain('OpenAI');
     expect(within(list).queryByText(/A very long English description/)).toBeNull();
+  });
+
+  it('点最近行时把历史配置随模型交给新任务', async () => {
+    recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex', effort: 'medium' }, 1000);
+    const onUnifiedSelect = vi.fn();
+    renderPanel({ onUnifiedSelect });
+    await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement));
+    await act(async () => fireEvent.click(within(screen.getByRole('listbox')).getByText('GPT-5.6')));
+    expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'openai', modelId: 'gpt-5.6', engine: 'codex', effort: 'medium', fromRecent: true,
+    }));
   });
 
   it('最近视图为空时显示引导空态', async () => {

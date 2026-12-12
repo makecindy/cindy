@@ -250,7 +250,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return { read, store, credentials, key: secretKey };
     }
 
-    async function readApp(attest?: (isCurrent: () => boolean) => void) {
+    async function readApp(attest?: (isCurrent: () => boolean) => void, allowRefresh = true) {
       if (!secretKey) return null;
       const { read, store, credentials, key } = await authorization();
       check();
@@ -264,7 +264,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
         return value.accessToken;
       };
       if (value.expiresAt > Date.now() + 120_000) return useGrant();
-      if (deps.held() || hold !== deps.profileHoldGeneration()) {
+      if (!allowRefresh || deps.held() || hold !== deps.profileHoldGeneration()) {
         if (value.expiresAt > Date.now()) return useGrant();
         if ('refreshPending' in value || 'recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
         return null;
@@ -381,10 +381,10 @@ export function createHostGithubService(deps: GithubHostDeps) {
         check: op.checkOwner,
         checkGithub,
         checkWrite() { checkGithub(); op.checkWriteBoundary(); },
-        async readToken() {
+        async readToken(allowRefresh) {
           const gh = await op.readGh(false);
           if (gh.ok) return { ...gh, source: 'gh-cli' as const };
-          const app = (await op.readApp(attestGithub).catch(unavailable))?.trim();
+          const app = (await op.readApp(attestGithub, allowRefresh).catch(unavailable))?.trim();
           if (app) return { ok: true as const, token: app, source: 'github-app' as const };
           const pat = (await op.readFallback(attestGithub).catch(unavailable))?.trim();
           return pat ? { ok: true as const, token: pat, source: 'plugin-pat' as const } : gh;

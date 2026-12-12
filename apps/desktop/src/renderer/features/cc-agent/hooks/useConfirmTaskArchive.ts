@@ -12,6 +12,7 @@ import {
   type ActiveBoundSchedule,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
+  archivesWithoutWorktreeNotice,
   isDirtyWorktree,
   isGitOperationWorktree,
   isUnmergedWorktree,
@@ -71,7 +72,7 @@ export const prepareSessionArchive = async ({
   if (blocked || !isCurrent()) return false;
   const preflight = await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId);
   if (!isCurrent()) return false;
-  return preflight === 'clean' && boundSchedules.length === 0
+  return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
     ? true
     : confirmArchive(preflight, boundSchedules);
 };
@@ -111,19 +112,16 @@ export function useConfirmTaskArchive() {
     };
     const unmerged = isUnmergedWorktree(preflight);
     const gitOperation = isGitOperationWorktree(preflight);
-    const worktreeCheckStatus =
-      preflight === 'timed-out' || preflight === 'unknown' ? preflight : undefined;
+    const worktreeCheckStatus = preflight === 'unknown' ? preflight : undefined;
     const saveWarning = unmerged
       ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
       : gitOperation
         ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
-        : worktreeCheckStatus === 'timed-out'
-          ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
-          : worktreeCheckStatus === 'unknown'
-            ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
-            : isDirtyWorktree(preflight)
-              ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-              : '';
+        : worktreeCheckStatus === 'unknown'
+          ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+          : isDirtyWorktree(preflight)
+            ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+            : '';
     const canDiscard =
       preflight === 'dirty-discardable'
       || preflight === 'git-operation-discardable'

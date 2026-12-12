@@ -7,11 +7,12 @@ import type { ModelPricingCatalog } from '../../shared/regionalMoney.js';
 import { isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { createLogger } from '../logger.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
+import { createModelGroupAlignmentRuntime } from './alignmentSessionCore.js';
 import { recordModelGroupDecision } from './decisionLog.js';
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupResolveLimits, type ModelGroupResolverDeps } from './resolver.js';
-import { readModelGroupBindingForDispatch, readModelGroupSessionBinding } from './sessionBindings.js';
+import { clearModelGroupAlignments, readModelGroupBindingForDispatch, readModelGroupSessionBinding } from './sessionBindings.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 import { createSshModelGroupSupport } from './sshFilter.js';
 import { readModelGroupsConfigForSelected, setModelGroupSourceCatalog } from './store.js';
@@ -48,6 +49,7 @@ export interface ModelGroupRuntimePorts {
   localAccount?: ModelGroupResolverDeps['localAccount'];
   localPluginEngineAvailable?: ModelGroupResolverDeps['localPluginEngineAvailable'];
   localCandidateAvailable?: ModelGroupResolverDeps['localCandidateAvailable'];
+  localSubscriptionQuota: NonNullable<ModelGroupResolverDeps['localSubscriptionQuota']>;
   taskAccount?(sessionId: string, providerId: string): string | undefined;
   pluginEngines?(): readonly PluginEngineView[];
   localAgents(): readonly string[];
@@ -287,6 +289,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     poolQuota: ports.poolQuota ? (source, nowMs, quota) => ports.poolQuota!(source, nowMs, quota) : undefined,
     localCandidateAvailable: ports.localCandidateAvailable ? (view, agent, model) => ports.localCandidateAvailable!(view, agent, model) : undefined,
     localAccount: ports.localAccount ? (providerId, accountId, model, agent) => ports.localAccount!(providerId, accountId, model, agent) : undefined,
+    localSubscriptionQuota: (view, accountId, now, quota, model) => ports.localSubscriptionQuota(view, accountId, now, quota, model),
     localPluginEngineAvailable: ports.localPluginEngineAvailable
       ? (providerId, model, accountId, options) => ports.localPluginEngineAvailable!(providerId, model, accountId, options)
       : undefined,
@@ -335,6 +338,21 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery, hint);
   }
 
+  const alignment = (
+    pendingTarget: Parameters<typeof createModelGroupAlignmentRuntime>[0]['pendingTarget'],
+    profileHeld: () => boolean,
+  ) =>
+    createModelGroupAlignmentRuntime({
+      scope: () => ports.scope(),
+      profileHeld,
+      now,
+      refresh: () => refreshAutoModelGroupRoutes({ requireLocalCatalog: true }),
+      candidateFacts: (route, options) => resolver.candidateFacts(route, undefined, options),
+      running: () => new Set(ports.runningSessions().map(session => session.id)),
+      taskAccount: (sessionId, providerId) => ports.taskAccount?.(sessionId, providerId),
+      pendingTarget,
+    });
+
   async function evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -344,6 +362,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     const runEvaluate = (forceWaitRemote = false) => evaluateModelGroupBeforeSend(
       {
         readBinding: readModelGroupBindingForDispatch,
+        clearAlignment: (sessionId, expected) => { clearModelGroupAlignments(expected.routeId, expected.id, sessionId); },
         ...(ports.taskAccount ? { readTaskAccount: ports.taskAccount } : {}),
         config: async () => {
           const scope = ports.scope();
@@ -390,6 +409,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     const { decisionId } = result;
     return {
       route: result.route,
+      result,
       commit: () => { if (decisionId) resolver.commit(decisionId); },
     };
   }
@@ -416,6 +436,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   return {
     resolver,
+    alignment,
     localProviderView,
     localProviderViews,
     autoModelPriorities,

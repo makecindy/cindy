@@ -24,6 +24,7 @@ import {
   isMobileOverloadError,
   isMobileQuotaExhaustedError,
   isMobileStreamInterruptedError,
+  mobileRequestBudgetGuidance,
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
 } from './chatErrorExplain';
@@ -126,6 +127,8 @@ export function localizeAgentError(
 ): string | null {
   const companionGuidance = companionModelRequiredGuidance(message);
   if (companionGuidance) return companionGuidance;
+  const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
+  if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;

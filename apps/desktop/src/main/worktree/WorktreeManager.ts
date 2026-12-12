@@ -26,6 +26,7 @@ import {
   safeDirectorySpellings,
   withWorktreeGitAdmission,
 } from './gitExec';
+import { refreshWorktreePackIndex } from './worktreePackIndexCore';
 import { gitPathOutput } from './gitPathOutput';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
@@ -457,6 +458,19 @@ export async function revParseCommit(repoDir: string, ref: string): Promise<stri
     return stdout.trim() || null;
   } catch {
     return null;
+  }
+}
+
+async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
+    throwIfCreateAborted(signal);
+    return true;
+  } catch (error) {
+    throwIfCreateAborted(signal);
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted
+      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return false;
+    throw error;
   }
 }
 
@@ -916,6 +930,36 @@ function shouldCopyPath(srcRoot: string, srcPath: string, opts?: CopyDirOptions)
   return !excluded.has(topLevel);
 }
 
+async function isDirectorySymlinkTarget(
+  srcPath: string,
+  destPath: string,
+  linkTarget: string,
+): Promise<boolean> {
+  const srcTarget = await fs.stat(srcPath).catch(() => undefined);
+  if (srcTarget) return srcTarget.isDirectory();
+  const destTarget = await fs
+    .stat(path.resolve(path.dirname(destPath), linkTarget))
+    .catch(() => undefined);
+  if (destTarget) return destTarget.isDirectory();
+  return /[\\/]$/.test(linkTarget);
+}
+
+async function createCopiedSymlink(
+  linkTarget: string,
+  destPath: string,
+  srcPath: string,
+): Promise<void> {
+  if (process.platform !== 'win32') {
+    await fs.symlink(linkTarget, destPath);
+    return;
+  }
+  if (await isDirectorySymlinkTarget(srcPath, destPath, linkTarget)) {
+    await fs.symlink(linkTarget, destPath, 'junction');
+    return;
+  }
+  await fs.symlink(linkTarget, destPath, 'file');
+}
+
 async function copyRelocatedSymlink(
   srcPath: string,
   destPath: string,
@@ -952,7 +996,7 @@ async function copyRelocatedSymlink(
     await fs.mkdir(destParent, { recursive: true });
   }
   assertWriteAllowed?.();
-  await fs.symlink(copiedTarget, destPath);
+  await createCopiedSymlink(copiedTarget, destPath, srcPath);
   return true;
 }
 
@@ -1031,7 +1075,7 @@ export async function copyDirIfExists(
       if (stat.isSymbolicLink()) {
         const link = await fs.readlink(source);
         assertWrite();
-        await fs.symlink(link, target);
+        await createCopiedSymlink(link, target, source);
       } else {
         assertWrite();
         await fs.copyFile(source, target);
@@ -1086,6 +1130,7 @@ export async function copyClaudeSiviDirs(
   worktreePath: string,
   options: CopyClaudeSiviDirsOptions = {},
 ): Promise<void> {
+  if (!(await pathExists(path.join(baseRepo, '.claude'))) && !(await pathExists(path.join(baseRepo, '.sivi')))) return;
   const tracked = await listProtectedClaudeSiviPaths(baseRepo, worktreePath);
   await copyDirIfExists(path.join(baseRepo, '.claude'), path.join(worktreePath, '.claude'), {
     excludeTopLevelDirs: CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS,
@@ -1190,6 +1235,10 @@ export interface CreateWorktreeOptions {
   signal?: AbortSignal;
   onStageChange?: (stage: 'queued' | 'creating') => void;
   onProgress?: (progress: MultiboxProgressUpdate) => void;
+}
+
+export function createWorktreeForHandoff(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
+  return createWorktree(req, { ...options, awaitFullCheckout: true });
 }
 
 export async function createWorktree(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
@@ -1367,11 +1416,8 @@ async function createWorktreeInner(
       }
     }
 
-    let sourceBranch = req.sourceBranch;
-    if (options?.refreshDefaultSource && sourceBranch?.startsWith('origin/')) {
-      const localRef = `refs/heads/${sourceBranch}`;
-      if (await revParseCommit(baseRepo, localRef)) sourceBranch = localRef;
-    }
+    const sourceBranch = req.sourceBranch;
+    const resolveOriginAlias = options?.refreshDefaultSource && sourceBranch.startsWith('origin/');
 
     if (recoveryKey) {
       const existing = readAfterWait(req.sessionId, options ?? {});
@@ -1380,7 +1426,8 @@ async function createWorktreeInner(
         const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
         const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
         const sameBranch = sameKey
-          && (existing.sourceBranch === sourceBranch || existing.sourceBranch === req.sourceBranch);
+          && (existing.sourceBranch === sourceBranch
+            || (resolveOriginAlias && existing.sourceBranch === `refs/heads/${sourceBranch}`));
         const sameSparseProfile = (existing.sparseProfile ?? undefined) === (sparseProfileId ?? undefined);
         if (sameKey && sameRepo && sameBranch && sameSparseProfile && !existing.quarantinePath && (await pathExists(existing.path))) {
           if (options?.awaitFullCheckout) {
@@ -1410,20 +1457,22 @@ async function createWorktreeInner(
       }
     }
 
-    const { branches } = await timed('list branches', () => listBranches(baseRepo));
-    if (!branches.includes(sourceBranch)) {
-      try {
-        await gitExec(['rev-parse', '--verify', `${sourceBranch}^{commit}`], baseRepo);
-      } catch {
-        return {
-          ok: false,
-          error: {
-            kind: 'unknown',
-            message: `源分支 "${sourceBranch}" 不存在`,
-            hint: '请刷新分支列表或选择其他源分支',
-          },
-        };
+    const checkoutSource = await timed('verify source', async () => {
+      if (!sourceBranch.startsWith('refs/') && sourceBranch !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceBranch)) {
+        const localRef = `refs/heads/${sourceBranch}`;
+        if (await verifyWorktreeSource(baseRepo, localRef, signal)) return localRef;
       }
+      return await verifyWorktreeSource(baseRepo, sourceBranch, signal) ? sourceBranch : null;
+    });
+    if (!checkoutSource) {
+      return {
+        ok: false,
+        error: {
+          kind: 'unknown',
+          message: `源分支 "${sourceBranch}" 不存在`,
+          hint: '请刷新分支列表或选择其他源分支',
+        },
+      };
     }
 
     if (options?.refreshDefaultSource) {
@@ -1486,7 +1535,8 @@ async function createWorktreeInner(
       const branch = getBranchName(name);
       const generation = randomUUID();
       const receipt: WorktreeMeta = {
-        sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch, sourceBranch,
+        sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch,
+        sourceBranch: resolveOriginAlias ? checkoutSource : sourceBranch,
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
         ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
       };
@@ -1496,7 +1546,7 @@ async function createWorktreeInner(
           branch: {
             baseRepo, branch,
             preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
-            sourceCommit: await revParseCommit(baseRepo, sourceBranch),
+            sourceCommit: await revParseCommit(baseRepo, checkoutSource),
           },
         };
         await store.set(req.sessionId, { ...receipt, backgroundCheckoutPending: true }, undefined, {
@@ -1523,7 +1573,7 @@ async function createWorktreeInner(
               baseRepo,
               branch,
               preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
-              sourceCommit: await revParseCommit(baseRepo, sourceBranch),
+              sourceCommit: await revParseCommit(baseRepo, checkoutSource),
             }
           : undefined);
       const createGitOpts = signal ? { signal } : undefined;
@@ -1548,7 +1598,7 @@ async function createWorktreeInner(
           };
           const added = await timed('git multibox add', () =>
             withMultiboxHeavyOpQueue(
-              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, multiboxGitOpts),
+              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, checkoutSource), baseRepo, multiboxGitOpts),
               {
                 baseRepo,
                 signal,
@@ -1579,7 +1629,7 @@ async function createWorktreeInner(
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
       } else {
-        const addArgs = buildWorktreeAddArgs(branch, worktreePath, sourceBranch);
+        const addArgs = buildWorktreeAddArgs(branch, worktreePath, checkoutSource);
         try {
           await timed('git worktree add', () => gitExec(addArgs, baseRepo, createGitOpts));
         } catch (err) {
@@ -1779,6 +1829,15 @@ async function createWorktreeInner(
         expectedGeneration: scopedReceipt ? generation : undefined,
       }));
 
+      if (owner.dataOwnerId && !useMultibox && !meta.backgroundCheckoutPending) {
+        void refreshWorktreePackIndex(baseRepo, () => {
+          assertPublish();
+          const current = store.captureOwnerStamp();
+          if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+            throw new Error('Worktree owner changed before pack index refresh');
+          }
+        });
+      }
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
     }, signal, assertWriteAllowed);
@@ -1822,6 +1881,7 @@ export const REMOVAL_PREVIEW_BUDGET_MS = 5_000;
 
 export interface RemovalPreviewOptions {
   budgetMs?: number;
+  reuseRunningFsMonitor?: boolean;
 }
 
 function isPreviewTimeoutError(error: unknown): boolean {
@@ -1840,7 +1900,7 @@ export async function getRemovalPreview(
   sessionId: string,
   options?: RemovalPreviewOptions,
 ): Promise<WorktreeRemovalPreview> {
-  return inspectRemovalPreview(store.get(sessionId), options);
+  return inspectRemovalPreview(store.get(sessionId), { reuseRunningFsMonitor: true, ...options });
 }
 
 export async function inspectRemovalPreview(
@@ -1878,7 +1938,11 @@ export async function inspectRemovalPreview(
         }
       }
 
-      const status = await inspectWorktreeStatus(worktreePath, { repairSafeDirectory: false }, options?.exec);
+      const status = await inspectWorktreeStatus(
+        worktreePath,
+        { repairSafeDirectory: false, reuseRunningFsMonitor: options?.reuseRunningFsMonitor === true },
+        options?.exec,
+      );
       if (status.status === 'timed-out') {
         return { hasWorktree: true, dirty: true, state: 'timed-out' };
       }

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -388,8 +389,10 @@ function isCurrentRuntime(state: OwnerRuntime): boolean {
   return state === runtime && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
 }
 
-function clearSlotCapacity(provider: SubscriptionProvider, id: string): void {
-  const cleared = provider === 'anthropic' ? clearClaudeAccountCapacity(id) : clearCodexAccountCapacity(id);
+function clearSlotCapacity(provider: SubscriptionProvider, id: string, reason: string): void {
+  const cleared = provider === 'anthropic'
+    ? clearClaudeAccountCapacity(id, undefined, reason)
+    : clearCodexAccountCapacity(id, undefined, reason);
   if (cleared) flushSubscriptionCapacityStore();
 }
 
@@ -1192,7 +1195,7 @@ async function snapshot(
           current = afterRestore !== beforeRestore ? afterRestore ?? restored : restored;
         }
         if (fingerprint && previousFingerprint !== fingerprint
-          && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id);
+          && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id, 'account-identity-changed');
         const sameAccount = (previous: AccountSnapshot | undefined) => previous?.auth.identity === auth.identity
           && (provider !== 'openai' || (!!accountKey && previous?.accountKey === accountKey));
         const claudeThrottle = provider === 'anthropic' && auth.authenticated
@@ -1452,6 +1455,23 @@ export function hasCreatedOpenAiImageAuth(providerId: string): boolean {
   });
 }
 
+function codexCreditsAvailable(credits: Usage['codexCredits']): boolean {
+  if (!credits) return false;
+  if (credits.unlimited) return true;
+  if (!credits.hasCredits) return false;
+  const balance = credits.balance === null ? Number.NaN : Number(credits.balance);
+  return !Number.isFinite(balance) || balance > 0;
+}
+
+export function readSubscriptionAccountCreditsAvailable(providerId: string, accountId: string): boolean {
+  const state = runtime;
+  if (!state || !isCurrentRuntime(state)) return false;
+  const found = poolFor(providerId);
+  if (found?.kind !== 'openai' || found.off || apiKeyPoolMember(accountId)) return false;
+  return accountProfilePeers(state, 'openai', accountId)
+    .some((id) => codexCreditsAvailable(state.cache.get(keyOf('openai', id))?.usage?.codexCredits));
+}
+
 export function subscriptionAccountSignInEvidence(kind: SubscriptionProvider, accountId: string): 'signed-in' | 'signed-out' | 'unknown' {
   return signInEvidenceOf(currentRuntime().cache.get(keyOf(kind, accountId)));
 }
@@ -1586,10 +1606,7 @@ export function readCachedSubscriptionPoolUsage(
   return accountUsage(cached.usage).usage ?? null;
 }
 
-export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
-  const ref = resolveSubscriptionPoolProvider(providerId);
-  return ref ? readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId : undefined;
-}
+export { readSessionBoundSubscriptionAccount } from './taskAccount.js';
 
 export async function bindSessionSubscriptionAccount(
   sessionId: string,
@@ -2445,12 +2462,7 @@ export async function canSwitchHostedSubscriptionAccount(
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
   }, { remote: true });
-  if (view.state === 'bound') {
-    return (view.account.blocked === true || view.account.paused === true)
-      && view.account.switchAvailable === true
-      && (!view.replacementProviderId || view.replacementProviderId === providerId);
-  }
-  return view.state === 'unavailable' && view.replacementProviderId === providerId;
+  return hasSamePoolReplacement(view, providerId);
 }
 
 export async function readSubscriptionPoolUsage(
@@ -3062,11 +3074,28 @@ export async function acquireSubscriptionAccount(
   const pausedBinding = options.resuming === false && !options.accountId && !!binding
     && (!boundConfig || boundConfig.paused);
   if (pinnedTarget && !pausedBinding) await prepareAccount(pinnedTarget, 'known');
+  const boundFreshUnusable = (account: { id: string } | undefined): boolean => {
+    if (!account || control || options.resuming !== false || options.accountId) return false;
+    if (options.exclude?.has(account.id)) return true;
+    if (provider === 'openai' && apiKeyPoolMember(account.id)) return false;
+    if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id)) return true;
+    const info = snapshots.has(account.id) ? state.cache.get(keyOf(provider, account.id)) : undefined;
+    if (!info || info.unavailable || !info.auth.authenticated) return true;
+    if (options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth)) return true;
+    if (createdImage && !info.codexImageAuth) return true;
+    if (needsModelMembership && !codexAccountSupportsModel(state, account.id, model)) return true;
+    const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
+    if (imported && legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
+      remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
+    }) !== true) return true;
+    return false;
+  };
   const currentBoundConfig = binding && accountsFor(readPool(provider)?.accounts ?? [], selectionProvider)
     .find(account => account.id === binding.accountId);
   const rebind = options.resuming === false && !options.accountId && !!binding
     && (!currentBoundConfig || currentBoundConfig.paused
-      || (!control && readSubscriptionAccountBlocked(provider, binding.accountId, model, agent)));
+      || (!control && (readSubscriptionAccountBlocked(provider, binding.accountId, model, agent)
+        || boundFreshUnusable(currentBoundConfig))));
   if (!pinnedTarget || rebind) {
     const reads = scoped.filter(account => !snapshots.has(account.id) && (control || !account.paused)
       && ![...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id));
@@ -3100,7 +3129,10 @@ export async function acquireSubscriptionAccount(
     const freshBlockReason = options.resuming === false && !control && !freshPausedBinding
       && !!boundAccount && !options.accountId
       ? readSubscriptionAccountBlockReason(provider, boundAccount.id, model, agent) : null;
-    const freshBlockedBinding = freshBlockReason !== null;
+    const freshExcludedBinding = options.resuming === false && !control && !freshPausedBinding
+      && !!boundAccount && !options.accountId && options.exclude?.has(boundAccount.id) === true;
+    const freshBlockedBinding = !freshPausedBinding
+      && (freshBlockReason !== null || freshExcludedBinding || boundFreshUnusable(boundAccount));
     const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted';
     const buildMembers = (rebind: boolean, credits: boolean) => {
       const now = Date.now();
@@ -3222,7 +3254,7 @@ export async function acquireSubscriptionAccount(
     weightStep = picked?.weightStep;
     let choice = pinned ?? picked?.key ?? null;
     if (!choice && pendingReads.size) return null;
-    if (freshBlockedBinding && !choice) {
+    if (freshBlockedBinding && !freshExcludedBinding && !choice) {
       members = buildMembers(false, true);
       pinned = boundAccount!.id;
       choice = pinned;
@@ -3713,7 +3745,7 @@ export async function runSubscriptionAccountCommand(
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
     assertOwner(state);
-    for (const removedId of managed) clearSlotCapacity(provider, removedId);
+    for (const removedId of managed) clearSlotCapacity(provider, removedId, 'account-removed');
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {
         provider,

@@ -330,7 +330,6 @@ export interface BotGroupTimelineItemProps {
   showActions?: boolean;
   reactionGroupId?: string;
   attachmentGroupId?: string;
-  failureReadGroupId?: string;
   readersEnabled?: boolean;
   readReceiptMessageId?: string;
   readReceiptRead?: boolean;
@@ -561,7 +560,6 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       return (
         <Row {...rowProps} block="system">
           <BotGroupRuntimeFailureNotice
-            groupId={props.failureReadGroupId} noticeId={message.id} updatedAt={message.createdAt}
             name={name}
             member={members.find(candidate => candidate.botId === message.authorBotId)}
             code={message.runtimeFailureCode}
@@ -622,7 +620,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       onOpen={() => props.onOpenThread!(message.id)} />
   ) : null;
   const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
-    <BotGroupInlineFailureNote members={members} groupId={props.failureReadGroupId} sourceCreatedAt={message.createdAt} failures={props.runtimeFailures} align={self && !thread && !topicCard ? 'end' : 'start'} />
+    <BotGroupInlineFailureNote members={members} failures={props.runtimeFailures} align={self && !thread && !topicCard ? 'end' : 'start'} />
   ) : null;
   const threadOrFailureRow = threadPreview && inlineFailure ? (
     <div

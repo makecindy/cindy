@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useState } from 'react';
+import { Profiler, StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -14,8 +14,12 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
+const voiceSettings = vi.hoisted(() => ({
+  microphoneDeviceId: null as string | null,
+  playInteractionSound: undefined as boolean | undefined,
+}));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ microphoneDeviceId: null }),
+  getVoiceInputSettings: () => voiceSettings,
 }));
 vi.mock('../../BotAvatar', () => ({ BotAvatar: () => <span>Avatar</span> }));
 vi.mock('@/voice-input/workletUrl', () => ({ getVoiceInputWorkletUrl: () => 'worklet.js' }));
@@ -72,7 +76,12 @@ vi.mock('@/hooks/useSessionBinding', () => ({
   },
 }));
 
-import type { VoiceCallCommand } from '@/../shared/voiceConversation';
+import type {
+  VoiceCallCommand,
+  VoiceCallStatus,
+  VoiceCallStatusUpdate,
+  VoiceConversationEvent,
+} from '@/../shared/voiceConversation';
 import { VoiceCallCoordinator } from '../../../../../main/voice-conversation/callCoordinator';
 import {
   GlobalVoiceCallHost,
@@ -80,12 +89,20 @@ import {
   VoiceCallComposerSlot,
   VoiceCallFloatingSlot,
 } from '../GlobalVoiceCall';
-import { sendVoiceCallCommand, useVoiceCallSummary } from '../voiceCallStore';
+import {
+  getVoiceCallLevel,
+  getVoiceCallStatus,
+  sendVoiceCallCommand,
+  subscribeVoiceCallLevel,
+  useVoiceCallSummary,
+} from '../voiceCallStore';
 
 const start = vi.fn(async (input: { callId: string }) => ({ callId: input.callId }));
 const end = vi.fn(async () => {});
 let coordinator: VoiceCallCoordinator;
 let deliver: (command: VoiceCallCommand) => void = () => {};
+let deliverEvent: (event: VoiceConversationEvent) => void = () => {};
+let lastStartedCallId = '';
 const publishCallStatus = vi.fn((update: Parameters<VoiceCallCoordinator['publish']>[1]) =>
   coordinator.publish(1, update),
 );
@@ -98,6 +115,14 @@ const startCommand = (sessionId: string, name = 'Partner'): VoiceCallCommand => 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  voiceSettings.microphoneDeviceId = null;
+  voiceSettings.playInteractionSound = undefined;
+  lastStartedCallId = '';
+  deliverEvent = () => {};
+  start.mockImplementation(async (input: { callId: string }) => {
+    lastStartedCallId = input.callId;
+    return { callId: input.callId };
+  });
   chat.light = {
     pendingPermission: null,
     pendingAskUser: null,
@@ -124,8 +149,14 @@ beforeEach(() => {
         preference: async () => ({ selection: null, customized: false }),
         start,
         end,
+        audio: vi.fn(),
         interrupt: vi.fn(async () => {}),
-        onEvent: () => () => {},
+        onEvent: (callback: (event: VoiceConversationEvent) => void) => {
+          deliverEvent = callback;
+          return () => {
+            deliverEvent = () => {};
+          };
+        },
         callStatus: async () => null,
         publishCallStatus,
         callCommand: vi.fn(async (command: VoiceCallCommand) => ({
@@ -732,3 +763,440 @@ it.each([
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
   },
 );
+
+function makePcmFrame(amplitude: number): { pcm16k: ArrayBuffer; trace: { chunkIndex: number } } {
+  const samples = new Int16Array(640);
+  samples.fill(amplitude);
+  return { pcm16k: samples.buffer, trace: { chunkIndex: 0 } };
+}
+
+async function runMessagePortBurst(count: number, onTick: (index: number) => void): Promise<unknown> {
+  const prevAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  const channel = new MessageChannel();
+  let caught: unknown = null;
+  let seen = 0;
+  try {
+    await new Promise<void>((resolve) => {
+      channel.port1.onmessage = () => {
+        try {
+          seen += 1;
+          onTick(seen);
+          if (seen >= count) resolve();
+        } catch (error) {
+          caught = error;
+          resolve();
+        }
+      };
+      for (let i = 1; i <= count; i += 1) channel.port2.postMessage(i);
+    });
+  } finally {
+    channel.port1.close();
+    channel.port2.close();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
+  }
+  return caught;
+}
+
+it('does not hit React error #185 or cascade host commits during MessagePort burst of microphone PCM frames', async () => {
+  voiceSettings.playInteractionSound = false;
+  let hostCommits = 0;
+  let summaryCommits = 0;
+  function SummaryObserver() {
+    const summary = useVoiceCallSummary();
+    return (
+      <Profiler id="summary" onRender={() => { summaryCommits += 1; }}>
+        <output data-testid="summary-open">{String(summary.open)}</output>
+      </Profiler>
+    );
+  }
+  render(
+    <MemoryRouter>
+      <SummaryObserver />
+      <VoiceCallFloatingSlot />
+      <Profiler id="host" onRender={() => { hostCommits += 1; }}>
+        <GlobalVoiceCallHost />
+      </Profiler>
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as
+    | ((chunk: { pcm16k: ArrayBuffer; trace: unknown }) => void)
+    | undefined;
+  expect(pushPcm).toBeTypeOf('function');
+
+  const hostBeforeBurst = hostCommits;
+  const summaryBeforeBurst = summaryCommits;
+
+  const burstError = await runMessagePortBurst(60, (index) => {
+    pushPcm!(makePcmFrame(300 + index * 40));
+  });
+  expect(burstError).toBeNull();
+  expect(hostCommits - hostBeforeBurst).toBe(0);
+  expect(summaryCommits - summaryBeforeBurst).toBe(0);
+});
+
+it('updates meter DOM smoothly with zero host commits and throttled IPC during sustained 25Hz microphone PCM frames', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  let hostCommits = 0;
+  let summaryCommits = 0;
+  function SummaryObserver() {
+    const summary = useVoiceCallSummary();
+    return (
+      <Profiler id="summary" onRender={() => { summaryCommits += 1; }}>
+        <output data-testid="summary-open">{String(summary.open)}</output>
+      </Profiler>
+    );
+  }
+  render(
+    <MemoryRouter>
+      <SummaryObserver />
+      <VoiceCallFloatingSlot />
+      <Profiler id="host" onRender={() => { hostCommits += 1; }}>
+        <GlobalVoiceCallHost />
+      </Profiler>
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as
+    | ((chunk: { pcm16k: ArrayBuffer; trace: unknown }) => void)
+    | undefined;
+  expect(pushPcm).toBeTypeOf('function');
+
+  const hostBeforeSustained = hostCommits;
+  const summaryBeforeSustained = summaryCommits;
+  const publishBeforeSustained = publishCallStatus.mock.calls.length;
+  for (let i = 0; i < 25; i += 1) {
+    pushPcm!(makePcmFrame(800 + (i % 5) * 600));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(40);
+    });
+  }
+  expect(hostCommits - hostBeforeSustained).toBe(0);
+  expect(summaryCommits - summaryBeforeSustained).toBe(0);
+  const sustainedPublishes = publishCallStatus.mock.calls.length - publishBeforeSustained;
+  expect(sustainedPublishes).toBeGreaterThan(0);
+  expect(sustainedPublishes).toBeLessThanOrEqual(11);
+
+  const meterBars = Array.from(document.querySelectorAll<HTMLElement>('.companion-voice-meter > span'));
+  expect(meterBars.length).toBe(4);
+  expect(meterBars.some((bar) => bar.style.transform !== 'scaleY(0.16)')).toBe(true);
+
+  pushPcm!(makePcmFrame(0));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120);
+  });
+  expect(meterBars.every((bar) => bar.style.transform === 'scaleY(0.16)')).toBe(true);
+});
+
+it('does not hit React error #185 during rapid non-level transcript bursts', async () => {
+  voiceSettings.playInteractionSound = false;
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  expect(lastStartedCallId).toBeTruthy();
+
+  const burstError = await runMessagePortBurst(60, (index) => {
+    deliverEvent({
+      callId: lastStartedCallId,
+      event: { type: 'draft', text: `word-${index}` },
+    });
+  });
+  expect(burstError).toBeNull();
+});
+
+const remoteStatus: VoiceCallStatus = {
+  open: true,
+  bot: { id: 'bot-a', name: 'Partner' },
+  sessionId: 'a',
+  callId: 'call-remote',
+  state: {
+    phase: 'listening',
+    transcript: '',
+    unsent: '',
+    level: 0.25,
+    error: null,
+    muted: false,
+    microphonePending: false,
+    microphoneError: false,
+    speakerFiltered: false,
+    exitCountdown: null,
+  },
+  loading: false,
+  blocked: false,
+  configurationError: false,
+  questionPending: false,
+  questionElsewhere: false,
+};
+
+it('updates secondary window meter levels without re-rendering RemoteVoiceCallSurface or resurrecting closed calls', async () => {
+  let receive: (update: VoiceCallStatusUpdate) => void = () => {};
+  let resolveBootstrap!: (value: VoiceCallStatus | null) => void;
+  window.electronAPI.voiceConversation.callStatus = () =>
+    new Promise<VoiceCallStatus | null>((resolve) => {
+      resolveBootstrap = resolve;
+    });
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback;
+    return () => {};
+  };
+
+  let remoteCommits = 0;
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <Profiler id="remote-surface" onRender={() => { remoteCommits += 1; }}>
+        <RemoteVoiceCallSurface />
+      </Profiler>
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+
+  await act(async () => {
+    receive({ status: remoteStatus });
+  });
+  await act(async () => {});
+  const meterBars = Array.from(document.querySelectorAll<HTMLElement>('.companion-voice-meter > span'));
+  expect(meterBars.length).toBe(4);
+  expect(meterBars[2]!.style.transform).toBe(`scaleY(${0.16 + 0.25 * 1 * 0.84})`);
+
+  const commitsBeforeLevels = remoteCommits;
+  await act(async () => {
+    for (let i = 1; i <= 25; i += 1) {
+      receive({ level: (i % 10) / 10 });
+    }
+  });
+  expect(remoteCommits - commitsBeforeLevels).toBe(0);
+  expect(meterBars[2]!.style.transform).toBe(`scaleY(${0.16 + 0.5 * 1 * 0.84})`);
+
+  await act(async () => {
+    receive({ status: null });
+  });
+  await act(async () => {
+    resolveBootstrap(remoteStatus);
+  });
+  await act(async () => {});
+  expect(document.querySelector('.companion-voice-toolbar')).toBeNull();
+});
+
+it.each([
+  { scenario: 'cold subscription', previous: undefined, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'same call', previous: remoteStatus.callId, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'same level as cached', previous: remoteStatus.callId, current: remoteStatus.callId, liveLevel: 0.25 },
+  { scenario: 'call id assigned', previous: null, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'new call', previous: remoteStatus.callId, current: 'replacement', liveLevel: 0.7 },
+  { scenario: 'call closed', previous: remoteStatus.callId, current: null, liveLevel: 0 },
+])('applies the ordered remote status stream after $scenario', async ({ previous, current, liveLevel }) => {
+  let receive: (update: VoiceCallStatusUpdate) => void = () => {};
+  const pending: VoiceCallStatusUpdate[] = [];
+  const replies: (() => void)[] = [];
+  const deliverPending = () => {
+    for (const update of pending.splice(0)) receive(update);
+  };
+  coordinator.configure({
+    hostSender: () => 1,
+    send: (sender, channel, update) => {
+      if (sender === 2 && channel === 'voice-conversation:call-status-changed') {
+        pending.push(update as VoiceCallStatusUpdate);
+      }
+    },
+    onActiveChange: () => {},
+    leaseHeld: () => false,
+  });
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback;
+    return () => { receive = () => {}; };
+  };
+  window.electronAPI.voiceConversation.callStatus = () => {
+    const snapshot = coordinator.subscribe(2);
+    return new Promise<VoiceCallStatus | null>((resolve) => {
+      replies.push(() => resolve(snapshot));
+    });
+  };
+  if (previous !== undefined) {
+    const unsubscribeInitial = subscribeVoiceCallLevel(vi.fn());
+    coordinator.publish(1, { status: { ...remoteStatus, callId: previous } });
+    deliverPending();
+    unsubscribeInitial();
+  }
+
+  const latest = current === null
+    ? null
+    : { ...remoteStatus, callId: current, state: { ...remoteStatus.state, transcript: 'current', level: 0.1 } };
+  coordinator.publish(1, { status: latest });
+  deliverPending();
+  const unsubscribe = subscribeVoiceCallLevel(vi.fn());
+  try {
+    if (latest) coordinator.publish(1, { level: liveLevel });
+    deliverPending();
+    for (const reply of replies.reverse()) reply();
+    await Promise.resolve();
+
+    if (latest) {
+      expect(getVoiceCallStatus()).toMatchObject({ callId: current, state: { transcript: 'current' } });
+    } else {
+      expect(getVoiceCallStatus()).toBeNull();
+    }
+    expect(getVoiceCallLevel()).toBe(liveLevel);
+  } finally {
+    coordinator.publish(1, { status: null });
+    deliverPending();
+    unsubscribe();
+  }
+});
+
+it('cleans up armed publisher level timers under StrictMode unmount and rejects stale callbacks after call replacement', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  const view = render(
+    <StrictMode>
+      <MemoryRouter>
+        <VoiceCallFloatingSlot />
+        <GlobalVoiceCallHost />
+        <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+      </MemoryRouter>
+    </StrictMode>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcmA = audio.onPcm16k.mock.calls.at(-1)?.[0] as (chunk: {
+    pcm16k: ArrayBuffer;
+    trace: unknown;
+  }) => void;
+  pushPcmA(makePcmFrame(2000));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pushPcmA(makePcmFrame(3500));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60);
+  });
+  view.unmount();
+  const publishesAfterUnmount = publishCallStatus.mock.calls.length;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  expect(publishCallStatus.mock.calls.length).toBe(publishesAfterUnmount);
+
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+      <VoiceCallComposerSlot sessionId="b" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const oldPushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as (chunk: {
+    pcm16k: ArrayBuffer;
+    trace: unknown;
+  }) => void;
+  oldPushPcm(makePcmFrame(2000));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  oldPushPcm(makePcmFrame(4000));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60);
+  });
+
+  const startsBeforeReplace = start.mock.calls.length;
+  await act(async () => {
+    expect(await sendVoiceCallCommand({ type: 'end', sessionId: 'a' })).toBe(true);
+  });
+  expect(await begin('b')).toBe(true);
+  expect(start.mock.calls.length).toBeGreaterThan(startsBeforeReplace);
+  const publishIndexAfterReplace = publishCallStatus.mock.calls.length;
+  oldPushPcm(makePcmFrame(4500));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  const leaked = publishCallStatus.mock.calls
+    .slice(publishIndexAfterReplace)
+    .filter(([payload]) => 'level' in payload && payload.level > 0);
+  expect(leaked).toEqual([]);
+});
+
+it('attaches live audio level to full status updates and isolates standalone level subscriptions', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as (chunk: {
+    pcm16k: ArrayBuffer;
+    trace: unknown;
+  }) => void;
+
+  pushPcm(makePcmFrame(2500));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(20);
+  });
+  await act(async () => {
+    deliverEvent({ callId: lastStartedCallId, event: { type: 'draft', text: 'hello' } });
+  });
+  const lastFullStatusCall = [...publishCallStatus.mock.calls]
+    .reverse()
+    .find(([payload]) => 'status' in payload && payload.status !== null);
+  expect(lastFullStatusCall?.[0]).toMatchObject({
+    status: {
+      state: {
+        transcript: 'hello',
+        level: 0.5,
+      },
+    },
+  });
+
+  cleanup();
+  let receive: (update: unknown) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback as typeof receive;
+    return () => {};
+  };
+  const levelListener = vi.fn();
+  const unsubscribe = subscribeVoiceCallLevel(levelListener);
+  receive({
+    status: {
+      open: true,
+      bot: { id: 'bot-a', name: 'Partner' },
+      sessionId: 'a',
+      callId: 'call-level-only',
+      state: {
+        phase: 'listening',
+        transcript: '',
+        unsent: '',
+        level: 0.3,
+        error: null,
+        muted: false,
+        microphonePending: false,
+        microphoneError: false,
+        speakerFiltered: false,
+        exitCountdown: null,
+      },
+      loading: false,
+      blocked: false,
+      configurationError: false,
+      questionPending: false,
+      questionElsewhere: false,
+    },
+  });
+  expect(getVoiceCallLevel()).toBe(0.3);
+  receive({ level: 0.7 });
+  expect(getVoiceCallLevel()).toBe(0.7);
+  expect(levelListener).toHaveBeenCalledTimes(2);
+  receive({ status: null });
+  expect(getVoiceCallLevel()).toBe(0);
+  unsubscribe();
+});

@@ -90,6 +90,26 @@ describe('private review cards', { concurrency: 2 }, () => {
     }
   });
 
+  test('a late delivery failure cannot overwrite confirmed receipt or findings', async t => {
+    const { dir, actor, openDb } = await source(t);
+    const db = openDb();
+    const live = actor('host', 'original', 'transfer');
+    assert.deepEqual(await live.next(), { done: 'original' });
+    await live.exit;
+    const key = { sourceSessionId: 'source', operationId: 'original', ownerScope: 'review-test' };
+    const receipt = tx(db, { name: 'reviewStart.receipt', args: { action: 'read', ...key } }) as ReviewStartReceipt;
+    const card = () => db.prepare("SELECT content, json_extract(agent_meta,'$.reviewRun.delivery') AS delivery FROM messages WHERE session_id=? AND client_id=?")
+      .get(key.sourceSessionId, receipt.cardId);
+    assert.equal(receipt.phase, 'completed');
+    assert.deepEqual(card(), { content: 'Finding in the fixture', delivery: 'delivered' });
+    for (const revision of [receipt.revision - 1, receipt.revision]) {
+      assert.equal(tx(db, { name: 'reviewStart.receipt', args: { ...key, action: 'transition', revision,
+        token: receipt.originalToken, command: { step: 'delivery', result: 'not-sent' } } }), null);
+      assert.deepEqual(card(), { content: 'Finding in the fixture', delivery: 'delivered' });
+    }
+    assert.deepEqual(invocations(dir), ['original prompt', 'original delivery']);
+  });
+
   test('a Claude Code reviewer is stored under the database engine name and completes', async t => {
     const { dir, actor, openDb } = await source(t);
     const db = openDb();

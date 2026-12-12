@@ -2,6 +2,7 @@ import type { CreationPreview } from '@/features/device-link/remoteProjectsStore
 import { isOrdinaryTaskListSession } from '../../shared/sessionSource';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
+import { clearWorkerTeamDraftMemory, workerTeamDraftScope } from '@/features/cc-agent/workerTeamDraftMemory';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { reconcileSessionListIdentity } from './reconcileSessionIdentity';
 import {
@@ -1231,6 +1232,7 @@ if (typeof window !== 'undefined') {
       if (multiboxWarnings?.length) toast.warning(multiboxWarnings.join('\n'));
       if (patch.status === 'archived' || patch.status === 'deleted') {
         clearSilentTurnArchivePending(sessionId);
+        clearWorkerTeamDraftMemory(workerTeamDraftScope(getDataOwnerGeneration(), sessionId));
       }
       applySessionRebalancePreferencePatch(sessionId, patch);
       sessionsStore.patchLocal(sessionId, patch);

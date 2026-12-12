@@ -1,8 +1,10 @@
 import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from './client/DbClient.js';
 import { messages, sessions } from './schema.js';
 import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
 import { drizzleForWrite } from './client/drizzleProxy.js';
+import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export async function writeWindowMessageAgentMeta(
@@ -36,10 +38,22 @@ export async function writeMessageContentRow(
   content: unknown,
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   assertCommit?: () => void,
+  remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
   const serialized = safeStringify(content);
-  if (autoReviewAnswer !== undefined) {
+  if (remoteReadCursor !== undefined) {
+    const update = drizzleForWrite(client, assertCommit).update(messages)
+      .set({
+        content: serialized,
+        agentMeta: sql`json_set(CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END,
+          '$.remoteReadCursor', json(${JSON.stringify(remoteReadCursor)}))`,
+      })
+      .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
+        eq(messages.role, 'assistant'), isNull(messages.rewindAt)));
+    if (!client.drizzleWithPreSend) assertCommit?.();
+    if ((await update.run()).changes === 0) return undefined;
+  } else if (autoReviewAnswer !== undefined) {
     await db
       .update(messages)
       .set({
@@ -159,25 +173,48 @@ export interface MessageAgentMetaPatchResult {
   next: Record<string, unknown>;
 }
 
+function mergeAgentMetaPatch(agentMeta: string | null, patch: Record<string, unknown>) {
+  const previous = parseAgentMetaRecord(agentMeta) ?? {};
+  const next = { ...previous, ...patch };
+  return { previous, next, serialized: serializePersistedAgentMeta(next) };
+}
+
 export async function patchMessageAgentMetaWithResultRow(
   dbClient: DbClient,
   sessionId: string,
   clientId: string,
   patch: Record<string, unknown>,
+  guard?: () => void,
 ): Promise<MessageAgentMetaPatchResult | null> {
+  const key = and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId));
+  if (guard) {
+    guard();
+    if (!dbClient.withMemberDatabase) throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded metadata writer unavailable');
+    return dbClient.withMemberDatabase(db => db.transaction(() => {
+      guard();
+      const fence = memberWriter.getStore();
+      if (fence) assertMemberFence(db, fence);
+      const store = drizzle(db);
+      const row = store.select({ agentMeta: messages.agentMeta }).from(messages).where(key).get();
+      if (!row) return null;
+      const { previous, next, serialized } = mergeAgentMetaPatch(row.agentMeta, patch);
+      store.update(messages).set({ agentMeta: serialized }).where(key).run();
+      guard();
+      return { previous, next };
+    }).immediate());
+  }
   const db = dbClient.drizzle;
   const rows = await db
     .select({ agentMeta: messages.agentMeta })
     .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
+    .where(key)
     .limit(1);
   if (rows.length === 0) return null;
-  const previous = parseAgentMetaRecord(rows[0].agentMeta) ?? {};
-  const next = { ...previous, ...patch };
+  const { previous, next, serialized } = mergeAgentMetaPatch(rows[0].agentMeta, patch);
   await db
     .update(messages)
-    .set({ agentMeta: serializePersistedAgentMeta(next) })
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)));
+    .set({ agentMeta: serialized })
+    .where(key);
   return { previous, next };
 }
 

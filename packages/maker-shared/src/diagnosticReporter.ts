@@ -115,7 +115,7 @@ export interface BoundedBatchSelection {
   byteLength: number;
 }
 
-const SIGNATURE_META_KEYS = ['service', 'code', 'disposition', 'region', 'action', 'wasOpen'] as const;
+const SIGNATURE_META_KEYS = ['service', 'code', 'disposition', 'region', 'action', 'wasOpen', 'phase', 'channel', 'reason'] as const;
 
 function eventsByteLength(events: readonly StructuredDiagnosticEvent[]): number {
   return utf8ByteLength(JSON.stringify(events));

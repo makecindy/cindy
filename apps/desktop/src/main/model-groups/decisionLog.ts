@@ -20,7 +20,7 @@ const FIELD_MAX = 256;
 const WHY_KNOWN: Record<ModelGroupTraceWhy, true> = {
   expiring: true, order: true, rotate: true, cheapest: true, cheapestFree: true, only: true, soonest: true,
   drain: true, drainNext: true, headroom: true, weighted: true,
-  usageHabit: true, autoBalance: true, lessBusy: true, secondaryFallback: true, paygFallback: true, tierFallback: true,
+  usageHabit: true, autoBalance: true, lessBusy: true, secondaryFallback: true, paygFallback: true, tierFallback: true, creditsFallback: true,
   standby: true, secondaryReserve: true, paygReserve: true, tierReserve: true,
   off: true, unavailable: true, limited: true, tight: true, noVision: true,
 };

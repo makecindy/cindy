@@ -3,7 +3,6 @@ import { CCAgentSidebarUpper } from '../../../src/renderer/features/cc-agent/CCA
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ConversationSearchProvider } from '../../../src/renderer/features/cc-agent/sidebar/conversationSearchContext';
-import { useLocation } from 'react-router-dom';
 
 const owner = { dataOwnerId: 'issue16627-fixture', ownerGeneration: 1 };
 const snapshot = { ...owner, pinnedOrderIsAuthoritative: true, pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] };
@@ -15,7 +14,6 @@ const rows = [
   { ...base, id: 'i16627-worker-child', title: 'WORKER child', workingDir: 'E:/synthetic/project/child', orcaRole: 'worker' },
   { ...base, id: 'i16627-live-worker', title: 'LIVE worker must stay hidden', orcaRole: 'worker', status: 'active' },
 ];
-function Location() { const location = useLocation(); return <div data-testid="current-route">{location.pathname}{location.search}</div>; }
 const noop = () => {};
 const sub = () => noop;
 const empty = async () => [];
@@ -35,4 +33,4 @@ void mountPage({ route: '/cc-agent', host: (ctx) => {
     agentIsland: {onChanged:sub,getState:async()=>({activities:[]})},
     logToMain: noop,
   };
-}, render: () => <WorktreeProvider><ConversationSearchProvider><AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={400}><div>Issue 16627 synthetic fixture</div><Location /></AppFrame></ConversationSearchProvider></WorktreeProvider> });
+}, render: () => <WorktreeProvider><ConversationSearchProvider><AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={400}><div>Issue 16627 synthetic fixture</div></AppFrame></ConversationSearchProvider></WorktreeProvider> });

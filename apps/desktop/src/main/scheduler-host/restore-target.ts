@@ -17,6 +17,8 @@ export function isManagedScheduledTarget(target: ScheduledTargetLifecycle): bool
 
 export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
+  routeLockHeld?: boolean;
+  onTargetRestoredFromArchive?: (sessionId: string, archivedAt: number | null) => void;
 }
 
 function isMissingDirectoryError(error: unknown): boolean {
@@ -78,21 +80,26 @@ return async function restoreScheduledTarget(
       if (!missing) return;
     }
   }
-  await withSessionRouteLock(sessionId, async () => {
+  const prepare = async (): Promise<void> => {
     signal?.throwIfAborted();
     let current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    signal?.throwIfAborted();
     if (!current || current.status === 'deleted') {
       throw new Error('Scheduled target became unavailable during preparation');
     }
     if (isManagedScheduledTarget(current)) return;
-    if (target.status === 'archived' && current.status === 'archived') {
+    if (current.status === 'archived') {
+      const archivedAt = current.archivedAt ?? null;
       await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+      signal?.throwIfAborted();
       current = await runtime.getSessionRowSnapshotStrict(sessionId);
+      signal?.throwIfAborted();
+      if (!current || current.status === 'archived' || current.status === 'deleted') {
+        throw new Error('Scheduled target became unavailable during preparation');
+      }
+      options?.onTargetRestoredFromArchive?.(sessionId, archivedAt);
+      if (isManagedScheduledTarget(current)) return;
     }
-    if (!current || current.status === 'archived' || current.status === 'deleted') {
-      throw new Error('Scheduled target became unavailable during preparation');
-    }
-    if (isManagedScheduledTarget(current)) return;
     const effectiveDir = current.workingDir ?? null;
     const effectiveWorktreePath = current.worktreePath ?? null;
     const effectiveRemoteHostId = current.remoteHostId ?? null;
@@ -130,6 +137,8 @@ return async function restoreScheduledTarget(
       }
     }
     signal?.throwIfAborted();
-  });
+  };
+  if (options?.routeLockHeld) return prepare();
+  return withSessionRouteLock(sessionId, prepare, signal);
 };
 }

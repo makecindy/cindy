@@ -545,8 +545,10 @@ export function registerSteerSessionTool(
     name: 'steer_session',
     category: 'control',
     description:
-      '向正在运行的本机或同账号已授权电脑上的 session 高优先级插话（跨电脑传 deviceId::sessionId）；消息复用该 session 的原生 same-turn steer，' +
-      '在 provider 的下一个输入安全间隙可见，不等待当前 turn 结束。目标不在运行、不支持或目标电脑版本过旧时明确失败。',
+      '向正在运行的本机或同账号已授权电脑上的 session 严格同轮插话（跨电脑传 deviceId::sessionId）；消息复用该 session 的原生 same-turn steer，' +
+      '在 provider 的下一个输入安全间隙可见，不等待当前 turn 结束。目标不在运行、不支持或目标电脑版本过旧时明确失败，不会退化成排队或唤醒。' +
+      '常规给已有任务发消息/纠偏时优先用 handoff 类的 send_to_session(..., delivery="steer")（运行中优先插话、空闲自动启动、不支持或边界忙时安全回退排队）；' +
+      '仅在明确要求「只在当前轮仍在跑时注入、跑完则放弃不发」时使用本工具。',
     inputShape: {
       session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
       message: z.string().min(1).describe('要注入当前 turn 的完整消息正文。'),

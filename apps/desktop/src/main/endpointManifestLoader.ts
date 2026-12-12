@@ -11,6 +11,7 @@ export function resolveDesktopEndpointManifest(
   region: ClientEndpointRegion,
   baseUrl: string,
   fetchText: ResilientEndpointDeps['fetchText'],
+  cacheMode: 'read-write' | 'read-only' = 'read-write',
 ) {
   const sourceUrl = baseUrl ? `${baseUrl.replace(/\/+$/, '')}/endpoint.json` : '';
   return resolveResilientEndpointManifest({
@@ -22,6 +23,8 @@ export function resolveDesktopEndpointManifest(
       if (readTrustedEndpointCache(scoped, region, sourceUrl)) return scoped;
       return readEndpointManifestCache(userDataDir);
     },
-    writeCache: (entry) => writeEndpointManifestCache(userDataDir, entry, region),
+    writeCache: cacheMode === 'read-write'
+      ? entry => writeEndpointManifestCache(userDataDir, entry, region)
+      : undefined,
   });
 }

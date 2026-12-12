@@ -258,6 +258,21 @@ it('names the main computer of a cloud companion and lets the profile change it'
   expect(h.homeSheet.visible).toBe(true);
 });
 
+it('omits runsOn when a cloud companion computer name is unknown and resolves from cloud deviceNames when available', async () => {
+  h.cloud = { supported: true, actors: [{ kind: 'bot', externalId: 'bot', homeDeviceId: 'pc' }] };
+  await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="another computer" online onBack={() => {}} onSearch={() => {}} />));
+  expect(host.textContent).not.toContain('devices.cloudCompanion.runsOn');
+  expect(host.textContent).not.toContain('another computer');
+  h.cloud = {
+    supported: true,
+    actors: [{ kind: 'bot', externalId: 'bot', homeDeviceId: 'pc' }],
+    deviceNames: new Map([['pc', 'Company Mac Studio']]),
+  } as typeof h.cloud;
+  await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="" online onBack={() => {}} onSearch={() => {}} />));
+  expect(host.textContent).toContain('devices.cloudCompanion.runsOn');
+  expect(h.homeSheet.homeName).toBe('Company Mac Studio');
+});
+
 it('offers no computer change for a companion without a known main computer', async () => {
   await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="PC" online onBack={() => {}} onSearch={() => {}} />));
   await act(async () => button('companion.settings').click());

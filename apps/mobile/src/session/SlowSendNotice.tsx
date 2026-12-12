@@ -22,9 +22,10 @@ export function SlowSendNotice({ startedAt, phase }: { startedAt: number | null;
   const { t } = useTranslation();
   const styles = useThemedStyles(makeComposerActivityPillStyles);
   const visible = useSlowSendVisible(startedAt);
+  if (!visible) return null;
   return (
     <View pointerEvents="none" style={styles.composerActivityStatus} testID="session.slowSendNotice">
-      {visible ? <ComposerActivityPill label={t(`session.new.slowSend.${phase}`)} live /> : null}
+      <ComposerActivityPill label={t(`session.new.slowSend.${phase}`)} live />
     </View>
   );
 }

@@ -125,6 +125,7 @@ export async function authorizeReviewExplicitArtifacts(input: {
   workingDir: string | null;
   focus?: string;
   attachments: ReviewArtifactAuthorizationAttachment[];
+  confirmedInlineKeys?: ReadonlySet<string>;
   resolvePath: (rawPath: string, workingDir: string) => Promise<ResolvedReviewArtifactPath | null>;
   confirm: (items: ReviewArtifactConfirmationItem[]) => Promise<boolean>;
 }): Promise<ReviewExplicitArtifactGrant & { attachmentPaths: readonly (string | null)[] }> {
@@ -191,7 +192,7 @@ export async function authorizeReviewExplicitArtifacts(input: {
     if (!resolved && attachment.base64) {
       const grantKey = reviewInlineAttachmentGrantKey(attachment);
       inlineAttachmentKeys.add(grantKey);
-      if (!confirmationKeys.has(`inline:${grantKey}`)) {
+      if (!input.confirmedInlineKeys?.has(grantKey) && !confirmationKeys.has(`inline:${grantKey}`)) {
         confirmationKeys.add(`inline:${grantKey}`);
         confirmationItems.push({ kind: 'inline', label });
       }

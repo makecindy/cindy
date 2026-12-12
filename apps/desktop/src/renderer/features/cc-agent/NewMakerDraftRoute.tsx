@@ -47,6 +47,12 @@ import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './dr
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import { isOrcaTeamModeEnabled } from './orcaTeamMode';
+import { readLegacyTeamMember } from './workerTeamDraft';
+import { BUILTIN_WORKER_ROLES } from './workerTemplates';
+import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { startNewTaskTeam } from './startNewTaskTeam';
+import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
@@ -999,6 +1005,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [newGoalOpen, setNewGoalOpen] = useState(false);
   const [newGoalInitialObjective, setNewGoalInitialObjective] = useState('');
   const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
+  const [teamComposerFocus, setTeamComposerFocus] = useState(0);
   const [wtEnabled, setWtEnabled] = useState(false);
   const [wtOneOff, setWtOneOff] = useState<{ sourceBranch: string } | null>(null);
   const [wtExistingWorktree, setWtExistingWorktree] = useState<SelectedExistingWorktree | null>(null);
@@ -1459,7 +1466,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const pluginEnginesProps = useMemo(
     () => {
       if (!(
-        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length)) ||
+        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length
+          || localProviders.some(provider => provider.byokPluginModels?.length))) ||
         controlledPluginEnginesAllowed
       )) {
         return undefined;
@@ -1716,6 +1724,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEngineList,
       pluginEngineDevices,
       pluginEngineChoices,
+      localProviders,
       activePluginEngine,
       dlPluginEngine,
       readPluginEngineCatalogues,
@@ -1887,7 +1896,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const showProviderOnboardingCard = providerOnboarding.visible;
   const effectiveExtraDirs = draft.extraDirs;
   const effectiveWritableDirs = draft.writableDirs;
-  const effectiveCollab = collab;
+  const teamDraftAvailable = isOrcaTeamModeEnabled() && !effectiveRemoteHostId
+    && !window.electronAPI?.hostClientMode && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '');
+  const teamHostDeviceId = effectiveDeviceLinkDeviceId ?? null;
+  const teamMembersToRecheck = useMemo(() => new Set(
+    collab.team ? getNewTaskTeamMembersToRecheck(collab.team, teamHostDeviceId) : [],
+  ), [collab.team, teamHostDeviceId]);
+  const teamNeedsReview = teamDraftAvailable && collab.enabled && teamMembersToRecheck.size > 0;
+  const effectiveCollab = useMemo(() => {
+    if (!collab.team) return collab;
+    if (!teamDraftAvailable) return { ...collab, enabled: false };
+    const team = teamNeedsReview ? collab.team : followNewTaskTeamHost(collab.team, teamHostDeviceId);
+    return team === collab.team ? collab : { ...collab, team };
+  }, [collab, teamDraftAvailable, teamHostDeviceId, teamNeedsReview]);
   const collabWorkspaceKind = effectiveWorkingDir ? 'project' : 'dialogue';
   const collabEntry = resolveCollabEntryPolicy({
     workspaceKind: collabWorkspaceKind,
@@ -2294,6 +2315,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return resolveNewMakerDraftEffort({
       currentEffort: chatPrefs.effort,
       presetEffort:
+        (localAlternate?.recentScope ? localAlternate.prefs.effort : undefined) ??
         activeRestoredWorkdir?.builtin?.effort ??
         getProviderModelEffort(
           capabilityAgentKind,
@@ -2314,6 +2336,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     calibratedDraftModel,
     chatPrefs.effort,
     modelPresetVersion,
+    localAlternate,
     activeRestoredWorkdir?.builtin?.effort,
   ]);
 
@@ -4588,6 +4611,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effort?: Effort;
       fast: boolean | 'ultrafast';
       favoriteUid: string | null;
+      fromRecent?: true;
       resetToRecommended?: true;
       agentDevice?: { deviceId: string; name: string } | null;
     }) => {
@@ -4611,7 +4635,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         });
       };
       const localRemoteChoice = !isDeviceLinkDraft && !effectiveRemoteHostId && selection.agentDevice;
-      if (!localRemoteChoice && (localAlternate || (!usesDeviceCatalog && localModelIssue)) && !effectiveRemoteHostId) {
+      const keepModelTaskOnly = !localRemoteChoice && !effectiveRemoteHostId && (
+        (localAlternate && localAlternate.recentScope !== 'effort-only') || (!usesDeviceCatalog && localModelIssue)
+      );
+      if (keepModelTaskOnly || selection.fromRecent) {
         if (localAlternate?.agentDevice) {
           setDlSel(null);
           dlSeedKeyRef.current = null;
@@ -4631,10 +4658,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           fast: selection.fast,
           favoriteUid: selection.favoriteUid,
+          ...(selection.fromRecent && { recentScope: keepModelTaskOnly ? 'task-only-model' : 'effort-only' }),
         });
-        return;
+        if (keepModelTaskOnly) return;
+      } else {
+        setAlternateModel(null);
       }
-      setAlternateModel(null);
       forgetRemoteAlternateDraftModel();
       setDraftFavoriteAnchor(
         normalizeDbAgentKind(selection.vendor),
@@ -4795,7 +4824,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const nextPrefs = {
         model: selection.modelId,
         providerId: selection.providerId,
-        ...(selection.effort ? { effort: selection.effort } : {}),
+        ...(!selection.fromRecent && selection.effort ? { effort: selection.effort } : {}),
       };
       if (selection.resetToRecommended) {
         patchVendorPrefsPreservingModelChoice(selection.vendor, nextPrefs);
@@ -4808,6 +4837,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       } else {
         markDefaultTupleCustomized();
         patchVendorPrefs(selection.vendor, nextPrefs);
+        if (selection.fromRecent) return;
         rememberLocalWorkdirModelChoice(
           buildBuiltinWorkdirModelChoice({
             vendor: selection.vendor,
@@ -6396,6 +6426,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           : null,
       });
+      if (effectiveCollab.team && teamNeedsReview) {
+        toast.warning(t('orca.newTaskTeam.recheckTeam'));
+        setCreateWorkerOpen(true);
+        return false;
+      }
       if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
@@ -6578,12 +6613,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             modelGroupAtSend && !pluginModelAtSend
               ? resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
+                  draftFastMode: sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
                     effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
                     ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
-                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                   },
                 }).then(
                   (value) => ({ ok: true as const, value }),
@@ -6628,12 +6663,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             : modelGroupAtSend
               ? await resolveDraftModelGroup(modelGroupAtSend, {
                   draftDeviceId: modelGroupDraftDeviceId,
+                  draftFastMode: sendBaseRoute.effectiveFastMode,
                   ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
                   context: {
                     hasImages: !!files?.some((file) => file.category === 'image'),
                     effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
                     ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
-                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                   },
                 })
               : null;
@@ -6808,7 +6843,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               builtInSkillIntent,
             };
             if (!isCurrentDataOwner()) return;
-            const remoteCollabOptions = shouldEnableCollab
+            const remoteCollabOptions = shouldEnableCollab && !effectiveCollab.team
               ? draftEnableOrcaOptions(
                   effectiveCollab,
                   agentCatalogProviders,
@@ -7098,15 +7133,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,
               mentions,
-              ...(shouldEnableCollab && remoteCollabOptions
-                ? {
-                    remoteCollab: {
-                      deviceId,
-                      pendingLeadInput: message,
-                      options: remoteCollabOptions,
-                    },
-                  }
-                : {}),
+              ...(shouldEnableCollab && effectiveCollab.team
+                ? { firstMessageIdentity, remoteCollab: { deviceId, pendingLeadInput: message, team: effectiveCollab.team } }
+                : remoteCollabOptions
+                  ? { remoteCollab: { deviceId, pendingLeadInput: message, options: remoteCollabOptions } }
+                  : {}),
               ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
               ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
               ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
@@ -7362,7 +7393,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 await refreshWorktreeForSession(newSession.id);
 
                 let deferredUiAssignment: DeferredUiAssignment | undefined;
-                if (shouldEnableCollab) {
+                if (shouldEnableCollab && effectiveCollab.team) {
+                  const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message, { firstMessageIdentity });
+                  if (!isCurrentDataOwner()) return;
+                  if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
+                    void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
+                      log.warn('[draft worktree send] could not open collaboration sidebar', err);
+                    });
+                  }
+                } else if (shouldEnableCollab) {
                   try {
                     const orcaOptions = draftEnableOrcaOptions(
                       effectiveCollab,
@@ -7428,6 +7467,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   await prepareModelGroup(newSession.id);
                   if (!isCurrentDataOwner()) return;
                 }
+                const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
+                  ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
                 const accepted = await makerChatStore.sendMessage(
                   newSession.id,
                   dispatchedMessage,
@@ -7439,6 +7480,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   mentions,
                   {
                     firstMessageIdentity,
+                    ...(shouldEnableCollab && effectiveCollab.team ? {
+                      onLocalInputRejected: orcaTeamEnableRuns.captureLeadInputRejection(newSession.id),
+                    } : {}),
                     ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
                     ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
                     ...(opts?.agentReferences?.length
@@ -7453,9 +7497,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 );
                 if (accepted) {
+                  acceptTeamLeadInput?.();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);
-                  void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
+                  if (!shouldEnableCollab || !effectiveCollab.team) void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
                     (err) => {
                       log.error('[draft worktree send] deferred Worker assignment failed', err);
                       toast.error(t('newChat.collaboration.assignmentFailed'));
@@ -7777,7 +7822,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           let orcaNavTarget: string | null = null;
           let orcaWorkersRevealState: { focusWorkerSessionId: string } | null = null;
           let deferredUiAssignment: DeferredUiAssignment | undefined;
-          if (shouldEnableCollab) {
+          const newTaskTeam = shouldEnableCollab ? effectiveCollab.team : undefined;
+          const teamFirstMessageIdentity = newTaskTeam
+            ? { clientId: makeDraftSessionId(), createdAt: new Date().toISOString() } : undefined;
+          if (shouldEnableCollab && !newTaskTeam) {
             try {
               const orcaOptions = draftEnableOrcaOptions(
                 effectiveCollab,
@@ -7811,6 +7859,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             rehydratedFiles,
           );
           const restoreFirstMessageDraft = () => {
+            if (newTaskTeam) flushDraft(newSession.id);
             restoreRemoteOptimisticDraft(newSession.id, {
               clientId: `local-first:${newSession.id}`,
               text: preNavDraftDoc ?? plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : message),
@@ -7819,6 +7868,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               browserComments: preNavBrowserComments,
               ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
             });
+            if (newTaskTeam) void deliverRecoverableHandoff(newSession.id, () => true);
             emitAutoTitlePreviewCleared(newSession.id);
             clearSessionStarting(newSession.id);
           };
@@ -7846,12 +7896,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             return;
           }
 
+          let navigatedWithTeam = false;
+          let releaseFirstInputHandoff: (() => void) | undefined;
           try {
             if (bindLocalGroupBeforeSend) {
               await prepareModelGroup(newSession.id);
               if (!isCurrentDataOwner()) return;
             }
+            if (newTaskTeam && !isCurrentDataOwner()) return;
             if (needsSlashHandoff) {
+              if (newTaskTeam) {
+                rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent());
+              }
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),
@@ -7867,12 +7923,29 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...(opts?.slashCommandRanges !== undefined
                   ? { slashCommandRanges: opts.slashCommandRanges }
                   : {}),
+                ...(newTaskTeam ? { newTaskTeam } : {}),
+                ...(teamFirstMessageIdentity ? { firstMessageIdentity: teamFirstMessageIdentity } : {}),
                 ...(deferredUiAssignment ? { deferredUiAssignment } : {}),
               });
               writePluginRouteNote(newSession.id);
               handOffDraftToSession();
               navigateToSession();
               return;
+            }
+
+            if (newTaskTeam) {
+              releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
+              rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent());
+              handOffDraftToSession();
+              navigateToSession();
+              navigatedWithTeam = true;
+              const team = await startNewTaskTeam(newSession.id, newTaskTeam, message, { firstMessageIdentity: teamFirstMessageIdentity });
+              if (!isCurrentDataOwner()) return;
+              if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
+                void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
+                  log.warn('[draft send] could not open collaboration sidebar', err);
+                });
+              }
             }
 
             const dispatchedMessage = isRoutedPluginEngine
@@ -7889,7 +7962,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               if (!ranges) return undefined;
               return rebaseInlineRangesAfterSlashCommandRewrite(ranges, message, dispatchedMessage);
             };
-            const sendPromise = makerChatStore.sendMessage(
+            if (newTaskTeam && !isCurrentDataOwner()) return;
+            const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
+              ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
+            const sendFirstMessage = () => makerChatStore.sendMessage(
               newSession.id,
               dispatchedMessage,
               model,
@@ -7899,6 +7975,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               rehydratedFiles,
               mentions,
               {
+                ...(teamFirstMessageIdentity ? { firstMessageIdentity: teamFirstMessageIdentity } : {}),
+                ...(newTaskTeam ? {
+                  onLocalInputRejected: orcaTeamEnableRuns.captureLeadInputRejection(newSession.id),
+                } : {}),
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
                 ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
                 ...(opts?.agentReferences?.length
@@ -7912,14 +7992,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   : {}),
               },
             );
-            handOffDraftToSession();
-            navigateToSession();
-            void sendPromise.then(
+            const sendPromise = newTaskTeam ? deliverRecoverableHandoff(newSession.id, sendFirstMessage) : sendFirstMessage();
+            if (!navigatedWithTeam) {
+              handOffDraftToSession();
+              navigateToSession();
+            }
+            const delivery = sendPromise.then(
               (accepted) => {
+                if (newTaskTeam && !isCurrentDataOwner()) return;
                 if (accepted) {
+                  acceptTeamLeadInput?.();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);
-                  void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
+                  if (!shouldEnableCollab || !effectiveCollab.team) void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
                     (err) => {
                       log.error('[draft send] deferred Worker assignment failed', err);
                       toast.error(t('newChat.collaboration.assignmentFailed'));
@@ -7933,15 +8018,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 }
               },
               (err) => {
+                if (newTaskTeam && !isCurrentDataOwner()) return;
                 log.error('[draft send]', err);
                 restoreFirstMessageDraft();
               },
             );
+            if (navigatedWithTeam) await delivery;
           } catch (err) {
+            if (newTaskTeam && !isCurrentDataOwner()) return;
             log.error('[draft send]', err);
             restoreFirstMessageDraft();
-            handOffDraftToSession();
-            navigateToSession();
+            if (!navigatedWithTeam) {
+              handOffDraftToSession();
+              navigateToSession();
+            }
+          } finally {
+            releaseFirstInputHandoff?.();
           }
         } catch (err) {
           if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
@@ -8033,6 +8125,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       collabPolicy.unsupported,
       effectiveCollab.worker,
       effectiveCollab.workerConfig,
+      effectiveCollab.team,
+      teamNeedsReview,
       localProviders,
       localProvidersLoading,
       vendorAuthGate,
@@ -8051,6 +8145,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     async (objective: string, limits: GoalLimitValues): Promise<void> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) {
         throw new Error(t('goal.newGoalDialog.busy'));
+      }
+      if (effectiveCollab.team && teamNeedsReview) {
+        throw new Error(t('orca.newTaskTeam.recheckTeam'));
       }
       if (localModelIssueText) throw new Error(localModelIssueText);
       if (rememberedPluginEngineDeviceId) {
@@ -8073,6 +8170,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let goalSessionId: string | null = null;
       let optimisticGoalTitle: string | null = null;
       let remoteGoalTitlePreviewId: string | null = null;
+      let releaseFirstInputHandoff: (() => void) | undefined;
       try {
         const selectedWorktree = { ...wtRef.current };
         const selectedWorkingDir =
@@ -8202,13 +8300,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const modelGroupRoute = goalModelGroup
           ? await resolveDraftModelGroup(goalModelGroup, {
               draftDeviceId: goalModelGroupDraftDeviceId,
+              draftFastMode: goalBaseRoute.effectiveFastMode,
               ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
               context: {
                 hasImages: false,
                 ...(goalRouteTaskEffort
                   ? { effort: goalRouteTaskEffort, taskEffort: true as const }
                   : goalBaseRoute.effort ? { effort: goalBaseRoute.effort } : {}),
-                ...(goalBaseRoute.effectiveFastMode ? { fastMode: goalBaseRoute.effectiveFastMode } : {}),
               },
             })
           : null;
@@ -8523,13 +8621,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   remoteCollab: {
                     deviceId,
                     pendingLeadInput: objective,
-                    options: draftEnableOrcaOptions(
-                      effectiveCollab,
-                      agentCatalogProviders,
-                      !deviceProvidersLoading,
-                      true,
-                      effectiveAgentDeviceId ?? null,
-                    ),
+                    ...(effectiveCollab.team ? { team: effectiveCollab.team } : {
+                      options: draftEnableOrcaOptions(
+                        effectiveCollab,
+                        agentCatalogProviders,
+                        !deviceProvidersLoading,
+                        true,
+                        effectiveAgentDeviceId ?? null,
+                      ),
+                    }),
                   },
                 }
               : {}),
@@ -8705,7 +8805,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         let orcaWorkersRevealState: { focusWorkerSessionId: string } | null = null;
         let deferredUiAssignment: DeferredUiAssignment | undefined;
-        if (shouldEnableCollab) {
+        const newTaskTeam = shouldEnableCollab ? effectiveCollab.team : undefined;
+        if (shouldEnableCollab && !newTaskTeam) {
           try {
             const orcaOptions = draftEnableOrcaOptions(
               effectiveCollab,
@@ -8731,32 +8832,78 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (goalModelGroup && !goalModelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
           await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : []));
         }
+        const readSourceDraftSnapshot = () => JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
+        let submittedDraftSnapshot: string | undefined;
+        let goalAccepted = false;
         try {
-          await window.electronAPI.maker.setGoal({ sessionId: newSession.id, objective, limits });
+          if (newTaskTeam) {
+            if (!isCurrentDataOwner()) return;
+            releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
+            rememberRecoverableHandoff(newSession.id, 'goal', objective);
+            navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+            submittedDraftSnapshot = readSourceDraftSnapshot();
+            const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now() });
+            if (!isCurrentDataOwner()) return;
+            if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
+              void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
+                log.warn('[draft goal] could not open collaboration sidebar', err);
+              });
+            }
+          }
+          const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
+            ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
+          const setGoal = () => window.electronAPI.maker.setGoal({ sessionId: newSession.id, objective, limits });
+          if (newTaskTeam) {
+            await deliverRecoverableHandoff(newSession.id, async () => {
+              await setGoal();
+              return true;
+            });
+          } else {
+            await setGoal();
+          }
+          goalAccepted = true;
+          if (newTaskTeam && !isCurrentDataOwner()) return;
+          acceptTeamLeadInput?.();
           writePluginModelRouteNote(newSession.id, pluginRoute);
           writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
           if (goalModelGroup && goalModelGroupOwner) commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
           else if (goalModelGroup && pluginRoute?.outcome !== 'routed') commitModelGroupDecision(modelGroupRoute);
-          void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch((err) => {
+          if (!shouldEnableCollab || !effectiveCollab.team) void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch((err) => {
             log.error('[draft goal] deferred Worker assignment failed', err);
             toast.error(t('newChat.collaboration.assignmentFailed'));
           });
         } catch (err) {
           if (optimisticGoalTitle) emitAutoTitlePreviewCleared(newSession.id);
           clearSessionStarting(newSession.id);
+          if (newTaskTeam && !goalAccepted && isCurrentDataOwner()) {
+            flushDraft(newSession.id);
+            restoreRemoteOptimisticDraft(newSession.id, {
+              clientId: `local-goal:${newSession.id}`,
+              text: plainTextToTiptapDoc(objective),
+              attachments: [],
+              browserComments: [],
+            });
+            await deliverRecoverableHandoff(newSession.id, () => true);
+            toast.error(t('newChat.collaboration.handoffRecoveredGoal'));
+          }
           if (deferredUiAssignment) {
             toast.error(t('newChat.collaboration.assignmentFailed'));
           }
           throw err;
         }
         makerChatStore.autoNameSession(newSession.id, objective, capabilityAgentKind);
-        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-        setAlternateModel(null);
-        resetDraftWorkspaceAfterSend();
-        navigate(`/cc-agent/${newSession.id}`, {
-          replace: true,
-          state: orcaWorkersRevealState ? { orcaWorkersReveal: orcaWorkersRevealState } : undefined,
-        });
+        if (newTaskTeam) flushDraft(NEW_MAKER_DRAFT_KEY);
+        if (!newTaskTeam || readSourceDraftSnapshot() === submittedDraftSnapshot) {
+          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+          setAlternateModel(null);
+          resetDraftWorkspaceAfterSend();
+        }
+        if (!newTaskTeam) {
+          navigate(`/cc-agent/${newSession.id}`, {
+            replace: true,
+            state: orcaWorkersRevealState ? { orcaWorkersReveal: orcaWorkersRevealState } : undefined,
+          });
+        }
       } catch (error) {
         if (goalSessionId && optimisticGoalTitle) emitAutoTitlePreviewCleared(goalSessionId);
         if (remoteGoalTitlePreviewId) {
@@ -8778,6 +8925,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         throw error;
       } finally {
+        releaseFirstInputHandoff?.();
         setWtCreatingInfo(null);
         markSendInFlight(false);
       }
@@ -8827,6 +8975,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveWritableDirs,
       chatInitialProviderId,
       effectiveCollab,
+      teamNeedsReview,
       collabPolicyEligible,
       collabPolicy.loading,
       collabPolicy.refresh,
@@ -9496,6 +9645,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     readModelGroupDevices={readModelGroupDevices}
                     {...(pluginEnginesProps ? { pluginEngines: pluginEnginesProps } : {})}
                     selectedFavoriteUid={selectedFavoriteUid}
+                    focusRequest={teamComposerFocus || undefined}
+                    draftTeam={effectiveCollab.enabled && effectiveCollab.team && collabPolicyEligible ? {
+                      label: t('orca.newTaskTeam.teamCount', { count: effectiveCollab.team.members.length }),
+                      membersLabel: t('orca.newTaskTeam.members', {
+                        names: effectiveCollab.team.members.map(({ form }) => BUILTIN_WORKER_ROLES.includes(form.role)
+                          ? t(`orca.createWorker.templates.${form.role}.name`) : form.role).join(' · '),
+                      }),
+                      sendLabel: t('orca.newTaskTeam.sendAndEnable'),
+                      notice: teamNeedsReview ? t('orca.newTaskTeam.recheckTeam') : undefined,
+                      onEdit: () => setCreateWorkerOpen(true),
+                    } : undefined}
                     collaboration={
                       collabPolicyEligible
                         ? {
@@ -9688,6 +9848,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           onCreate={(form: CreateWorkerForm) => {
             patchCollab({
               enabled: true,
+              team: undefined,
               worker: form.agent === 'claude-code' ? 'cc' : form.agent,
               workerConfig: {
                 role: form.role,
@@ -9711,6 +9872,28 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             });
             setCreateWorkerOpen(false);
           }}
+          teamEnable={teamDraftAvailable ? {
+            leadName: t('orca.newTaskTeam.lead'),
+            newTask: {
+              draftKey: NEW_MAKER_DRAFT_KEY,
+              seedDraft: readLegacyTeamMember(collab),
+              recheckMembers: teamMembersToRecheck,
+              recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>
+                teamMembersToRecheck.has(id) && hasWorkerPermissionSnapshot(form)),
+            },
+            editDraft: collab.team?.draft,
+            onSubmit: (members, teamDraft) => {
+              patchCollab({
+                enabled: true,
+                worker: 'codex',
+                workerConfig: undefined,
+                team: { version: 1, hostDeviceId: teamHostDeviceId, draft: teamDraft, members },
+              });
+              setCreateWorkerOpen(false);
+              setTeamComposerFocus(previous => previous + 1);
+              return true;
+            },
+          } : undefined}
           title={t('orca.createWorker.enableCollabTitle')}
           description={t('orca.createWorker.enableCollabDescription')}
           submitLabel={t('orca.createWorker.enableCollabSubmit')}

@@ -380,7 +380,7 @@ describe('least-privilege plugin secrets, URL-credential providers, unverified S
     expect(deps.transfer).toHaveBeenCalledTimes(1);
     expect(applyDeps.installSkill).not.toHaveBeenCalled();
     expect(codes).toEqual(['654321']);
-    expect(importLocalSkill).toHaveBeenCalledWith('local-ok', Buffer.from('PK\x03\x04zip'));
+    expect(importLocalSkill).toHaveBeenCalledWith('local-ok', Buffer.from('PK\x03\x04zip'), expect.any(Function));
     expect(setSkillEnabled).toHaveBeenCalledWith('/home/new/.agents/skills/local-ok', false);
     expect(finishSkills).toHaveBeenCalledTimes(1);
     expect(result.results).toEqual([
@@ -390,6 +390,44 @@ describe('least-privilege plugin secrets, URL-credential providers, unverified S
     expect(result.checklist).toEqual([
       { id: 'skill-manual:local-big', kind: 'skill-manual', label: 'local-big', ref: 'local-big' },
     ]);
+  });
+
+  it('hands the local skill importer the live account check so a switch mid-import fails the skill', async () => {
+    const src = snapshot({
+      transfer: 2,
+      skills: [{ name: 'local-ok', version: null, catalogScope: null, origin: null, enabled: false }],
+    });
+    const plan = buildSetupPlan(planInputs({ snapshot: src }));
+    let owner = 'owner-a';
+    const setSkillEnabled = vi.fn(async () => {});
+    const importLocalSkill = vi.fn<NonNullable<SetupTransferApplyDeps['importLocalSkill']>>(async (_name, _archive, assertCurrent) => {
+      owner = 'owner-b';
+      assertCurrent();
+      return { absolutePath: '/home/new/.agents/skills/local-ok' };
+    });
+    const { applyDeps } = setup({
+      transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+        secrets: null,
+        ssh: null,
+        skills: [{ name: 'local-ok', outcome: 'approved' }],
+        fetchSkillArchive: async () => Buffer.from('PK\x03\x04zip'),
+        finishSkills: async () => {},
+      })),
+      importLocalSkill,
+      setSkillEnabled,
+    });
+    applyDeps.assertCurrent = () => {
+      if (owner !== 'owner-a') throw Object.assign(new Error('account changed'), { code: 'SETUP_PLAN_EXPIRED' });
+    };
+
+    const result = await applySetupPlan(
+      { plan, snapshot: src, keys: new Set(['skill:local-ok']), approvedPluginKeys: new Set(), emit: () => {} },
+      applyDeps,
+    );
+
+    expect(importLocalSkill).toHaveBeenCalledTimes(1);
+    expect(setSkillEnabled).not.toHaveBeenCalled();
+    expect(result.results).toEqual([{ key: 'skill:local-ok', outcome: 'failed', code: 'SETUP_PLAN_EXPIRED' }]);
   });
 
   it('fetches local skills and releases the source grant before applying secrets or slow SSH host checks', async () => {

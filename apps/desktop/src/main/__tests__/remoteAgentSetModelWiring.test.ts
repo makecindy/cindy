@@ -52,7 +52,9 @@ describe('agent-device model selection wiring', () => {
 
   it('restores the agent computer from the task record when starting', () => {
     const start = source.indexOf('async function bootstrapSession(');
-    const body = source.slice(start, start + 4000);
+    const end = source.indexOf('const usingFallback =', start);
+    expect(end).toBeGreaterThan(start);
+    const body = source.slice(start, end);
     expect(body).toContain('const agentDeviceId = await readSessionAgentDeviceId(o.id);');
     expect(body).toContain('if (agentDeviceId) o.agentDeviceId = agentDeviceId;');
     expect(body).toContain('const agentOnOtherDevice = Boolean(o.agentDeviceId) && !o.remoteHostId;');

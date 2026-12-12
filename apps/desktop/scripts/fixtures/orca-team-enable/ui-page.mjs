@@ -6,10 +6,11 @@ export default {
   authRegion: 'dev',
   orcaTeamMode: true,
   viewport: { width: 1320, height: 840 },
-  real: 'Start Collaboration dialog, internal team switch, per-member editor, team queue, and progress dialog',
+  real: 'Start Collaboration dialog, internal team switch, per-member editor, team queue, progress dialog, and local chat summary',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',
   cases: {
     default: { about: 'Open the team planner, switch modes without losing the draft, then let progress continue in the background' },
+    partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
   },
   async ready(page) {
     await page.getByRole('button', { name: 'Reopen', exact: true }).waitFor();
@@ -36,9 +37,19 @@ export default {
     await ui.capture('creating');
     await progress.getByRole('button', { name: await ui.t('orca.teamProgress.background'), exact: true }).click();
     await progress.waitFor({ state: 'hidden' });
+    await page.getByRole('region', { name: await ui.t('orca.teamChatCard.creating'), exact: true }).waitFor();
+    await ui.capture('chat-progress');
     await page.evaluate(() => globalThis.collabStart.releaseTeamFirst());
-    await page.waitForFunction(() => globalThis.collabStart.teamMembers().length === 2);
-    await open.click();
+    const partial = page.getByRole('region', { name: await ui.t('orca.teamChatCard.partial'), exact: true });
+    const finished = page.getByRole('region', { name: await ui.t('orca.teamChatCard.finished'), exact: true });
+    if (ui.case === 'partial') {
+      await partial.waitFor();
+      await ui.capture('chat-partial');
+      await partial.getByRole('button', { name: await ui.t('orca.teamChatCard.retryFailed'), exact: true }).click();
+    }
+    await finished.waitFor();
+    await ui.capture('chat-summary');
+    await finished.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
     await progress.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => globalThis.collabStart.teamMembers()), ['developer', 'reviewer']);
     await ui.capture('finished');

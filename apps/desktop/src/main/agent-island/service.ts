@@ -121,6 +121,8 @@ import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { confirmIslandArchive } from './archiveConfirmation.js';
 import { AgentIslandLiveActivity, agentIslandLiveActivityStateFromPill } from './liveActivity.js';
 import {
+  isAwayCoverActive,
+  onAwayCoverChange,
   isLocalPrivacyScreenActive,
   onLocalPrivacyScreenChange,
 } from '../remote-desktop/privacyScreenPresence.js';
@@ -237,7 +239,7 @@ const log = createLogger('agent-island');
 const HARDWARE_NOTCH_CENTER_TOLERANCE_PX = 2;
 const SILENCED_COMPLETION_CLEAR_MS = 2_000;
 const LAYOUT_PREFERENCE_WRITE_DEBOUNCE_MS = 150;
-const STREAMING_PREVIEW_PUBLISH_DEBOUNCE_MS = 50;
+const STREAMING_PREVIEW_PUBLISH_DEBOUNCE_MS = 200;
 const REMOTE_DAEMON_CLOSED_REASON = 'remote_daemon_closed';
 const REMOTE_AUTH_ERROR_FALLBACK_MS = 30_000;
 const ISLAND_ENTRY_ALERT_TTL_MS = 60_000;
@@ -324,6 +326,7 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
     playSoundWithoutHelper: deps.playSoundWithoutHelper ?? (liveActivity ? playAgentIslandSoundWithAfplay : undefined),
   });
   setAgentIslandService(service);
+  if (supportsNativeIsland) app.on('will-quit', onAwayCoverChange(() => service.refreshCoverVisibility()));
   if (liveActivity) {
     liveActivity.setSuppressed(isLocalPrivacyScreenActive());
     const stopPrivacyWatch = onLocalPrivacyScreenChange((active) => liveActivity.setSuppressed(active));
@@ -359,6 +362,7 @@ function sessionActivitySnapshotsEqual(
     && left.recordStatus === right.recordStatus
     && left.startedAtMs === right.startedAtMs
     && left.lastActivityAtMs === right.lastActivityAtMs
+    && left.errorOccurredAtMs === right.errorOccurredAtMs
     && left.currentActionSummary === right.currentActionSummary
     && left.interactionKind === right.interactionKind
     && left.attention === right.attention
@@ -2051,7 +2055,7 @@ export class AgentIslandService {
   }
 
   private buildSessionActivityPayload(): AgentIslandSessionActivity[] {
-    return buildAllSessionActivitySnapshots(this.state).map(toSessionActivity);
+    return buildAllSessionActivitySnapshots(this.state, Date.now()).map(toSessionActivity);
   }
 
   private buildProcessLocalActivityPayload(
@@ -2065,11 +2069,18 @@ export class AgentIslandService {
   }
 
   getSessionActivitySnapshots(): SessionActivitySnapshot[] {
-    return this.buildSessionActivityPayload().map(canonicalSessionActivity);
+    return this.buildSessionActivityPayload().map((activity) => this.inboxActivitySnapshot(activity));
+  }
+
+  private inboxActivitySnapshot(activity: AgentIslandSessionActivity): SessionActivitySnapshot {
+    const runId = this.silencedSessionRunIds.get(activity.sessionId);
+    const inflightSilenced = this.silencedRelayHolds.has(activity.sessionId)
+      || (runId !== undefined && !this.silencedRunClearTimers.has(runId));
+    return { ...canonicalSessionActivity(activity), ...(inflightSilenced && { inflightSilenced }) };
   }
 
   getSessionActivityFlags(ids: Iterable<string>) {
-    return readSessionActivityFlags(this.state, ids);
+    return readSessionActivityFlags(this.state, ids, Date.now());
   }
 
   getNotificationRequestIds(sessionId: string): string[] {
@@ -2098,7 +2109,7 @@ export class AgentIslandService {
   }
 
   getLocalTaskActivitySnapshots(): AgentIslandSessionSnapshot[] {
-    return buildAllSessionActivitySnapshots(this.state);
+    return buildAllSessionActivitySnapshots(this.state, Date.now());
   }
 
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
@@ -2158,7 +2169,7 @@ export class AgentIslandService {
   getSessionActivitySnapshot(sessionId: string): SessionActivitySnapshot | null {
     const activity = this.buildSessionActivityPayload()
       .find((item) => item.sessionId === sessionId);
-    return activity ? canonicalSessionActivity(activity) : null;
+    return activity ? this.inboxActivitySnapshot(activity) : null;
   }
 
   isToolCallInFlight(sessionId: string): boolean {
@@ -2312,7 +2323,7 @@ export class AgentIslandService {
     if (!visibility) return false;
     const activity = activityOverride !== undefined
       ? activityOverride
-      : (readSessionActivityFlags(this.state, [sessionId]).get(sessionId) ?? null);
+      : (readSessionActivityFlags(this.state, [sessionId], Date.now()).get(sessionId) ?? null);
     if (visibility.hiddenSessionIds.has(sessionId)) {
       if (
         visibility.taskCreatedOnlyHiddenSessionIds.has(sessionId)
@@ -2409,6 +2420,10 @@ export class AgentIslandService {
     return activeSessionChanged;
   }
 
+  refreshCoverVisibility(): void {
+    this.publish();
+  }
+
   private publish(): void {
     this.publishState();
     if (resumeAgentIslandBackgroundWork(this.state, Date.now())) this.publishState();
@@ -2468,7 +2483,7 @@ export class AgentIslandService {
       chatDisplayState.sessions.find((session) => session.sessionId === pillSnapshot.priorityId)?.companion,
       taskUrl,
     ));
-    if (!this.enabled) {
+    if (!this.enabled || isAwayCoverActive()) {
       if (this.deps.liveActivity?.ownsAlerts()) {
         this.playSoundForDisplayTransition(this.lastSoundDisplayState, soundDisplayState, now);
       }

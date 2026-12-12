@@ -5,6 +5,7 @@ export interface ChannelModelGroupOverloadFallbackOptions {
   retryClientId?: string;
   isCurrent?: () => boolean;
   accountUnavailable?: boolean;
+  excludeCurrentModel?: boolean;
   providerGroupExhausted?: boolean;
   locationUnavailable?: boolean;
   fallbackReason?: string;
@@ -95,6 +96,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession, PreSwitc
             retrySameSource: false,
             accountUnavailable: options.accountUnavailable === true,
             hasImages: options.hasImages,
+            ...(options.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
             ...(options.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
             ...(options.locationUnavailable ? { locationUnavailable: true as const } : {}),
             ...(!modelGroupEligible ? { botOnly: true as const } : {}),

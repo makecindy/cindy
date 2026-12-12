@@ -129,7 +129,7 @@ function runTar(
   signal?: AbortSignal,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = execFile(tarBin, args, { timeout: timeoutMs }, (error) => {
+    const child = execFile(tarBin, args, { timeout: timeoutMs, windowsHide: true }, (error) => {
       if (error) reject(error);
       else resolve();
     });

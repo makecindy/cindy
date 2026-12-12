@@ -244,6 +244,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('composerActivityMetaText');
     expect(source).toContain('composerActivityFrame');
     expect(source).toContain('marginTop: spacing.lg');
+    expect(source).not.toMatch(/styles\.composerActivityFrame,\s*\{\s*paddingHorizontal:[^}]*minHeight:\s*44/s);
     expect(activityPillSource).toMatch(/composerActivityStatus: \{[^}]*minHeight: 44/s);
     expect(source).toContain('composerActivityStatusText');
     expect(source).toContain('composerActivityProgressText');

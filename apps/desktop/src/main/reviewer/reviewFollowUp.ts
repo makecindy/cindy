@@ -1,4 +1,3 @@
-import { t } from '../i18n.desktop.js';
 import {
   followUpReplyLanguageInstruction,
   type ReviewReplyLanguage,
@@ -13,7 +12,7 @@ const fill = (template: string, values: Record<string, string>): string =>
 const MAX_FOCUS_CHARS = 200;
 const MAX_FOLLOW_UP_RESULT_CHARS = 24_000;
 
-export function buildReviewInputSummary(input: {
+export function buildReviewInputSummary(t: (key: string) => string, input: {
   workingDir?: string;
   baseRef?: string;
   hasUncommittedChanges?: boolean;

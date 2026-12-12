@@ -213,7 +213,7 @@ function targetExecutable(item: VersionLaunchRequest): string {
   const target = readPersonalVersion(item.profile.userData, item.targetId);
   return path.join(versionDirectory(item.profile.userData, target.id), target.executable);
 }
-export function prepareCindyVersionStartup(): void {
+export function prepareCindyVersionStartup(beforeClaim?: (profile: string) => void): void {
   const profilePath = argvValue(FLAGS.profile) ?? process.env.CINDY_VERSION_PROFILE;
   const id =
     argvValue(FLAGS.helper) ?? argvValue(FLAGS.request) ?? process.env.CINDY_VERSION_LAUNCH;
@@ -249,6 +249,7 @@ export function prepareCindyVersionStartup(): void {
       if (!expectedApp || !sameVersionPath(app.getAppPath(), expectedApp))
         throw versionError('unavailable');
     }
+    beforeClaim?.(item.profile.userData);
     request = devRestart ? undefined : item;
     if (devRestart) applyProfile(item.profile);
     if (helper) {

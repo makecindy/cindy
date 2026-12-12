@@ -21,7 +21,7 @@
     "commander": "^12.1.0",
     "gray-matter": "^4.0.3",
     "ignore": "^5.3.2",
-    "js-yaml": "^4.1.0",
+    "js-yaml": "^4.3.3",
     "micromatch": "^4.0.8",
     "simple-git": "^4.3.0"
   },

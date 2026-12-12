@@ -1,3 +1,8 @@
+import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
+import { checkedTransferStatus } from '../../shared/pluginTransferStatusCore.js';
+import { contributionTransferStatus } from '../plugin-contributions/host.js';
+import { readOwnedPublisherTransfer } from '../plugin-publisher/host.js';
+import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
 import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
 import { runSshWindowRequest } from './ssh-window.desktop.js';
@@ -9,7 +14,7 @@ import { COMPUTER_TOOL_NAMES } from '@cindy/mcps/computer';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import { getAuthState } from '../authManager.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getComputerMcpDeps, cleanupComputerDriverSession, hasActiveComputerDriverOperations } from '../mcp-integrations/computer.desktop.js';
 import { isComputerPermissionGuideActive } from '../computer-permission-guide/window.js';
 import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.desktop.js';
@@ -19,7 +24,7 @@ import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maint
 import type { createWindowImTaskDefaults } from '../../shared/imTaskDefaultsCore.js';
 
 export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null,
-  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>) {
+  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>, applyPreference?: ReturnType<typeof createSessionPreferenceWindow>) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
@@ -70,7 +75,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
         const registrationId = registeredDesktopClientId();
-        return { protocol: 1, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults),
+        return { protocol: 1, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true,
           ...(registrationId && { sshWindowRegistrationId: registrationId }),
         };
       }
@@ -102,6 +107,27 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'preference.prepareSessionModel':
+        case 'preference.applySessionModel': {
+          if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');
+          const receipt = await applyPreference(op.method === 'preference.prepareSessionModel'
+            ? { method: op.method, owner: op.owner, pref: op.pref }
+            : { method: op.method, owner: op.owner, ticket: op.ticket }, signal);
+          check();
+          return receipt;
+        }
+        case 'plugin.publisherStatus':
+        case 'plugin.contributionStatus': {
+          if (typeof op.transferId !== 'string' || !op.transferId.trim() || op.transferId.length > 256 ||
+            op.ownerId !== ownerId) throw Error('PLATFORM_OPERATION_INVALID');
+          check(); signal.throwIfAborted();
+          if (op.method === 'plugin.publisherStatus') {
+            const progress = readOwnedPublisherTransfer(op.transferId, getActiveAppSession());
+            if (!progress) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
+            return checkedTransferStatus(op.method, op.transferId, { progress });
+          }
+          return checkedTransferStatus(op.method, op.transferId, contributionTransferStatus(op.transferId));
+        }
         case 'im.readTaskDefaults': return imTaskDefaults?.read() ?? null;
         case 'ssh.window-confirmation': {
           if (!isSshWindowConfirmation(value) || value.ownerId !== ownerId
@@ -112,6 +138,20 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
           check(); signal.throwIfAborted();
           if (value.registrationId !== registeredDesktopClientId()) throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
           return { nonce: value.nonce, ownerId, answer };
+        }
+        case 'review.workspace':
+        case 'review.confirm':
+        case 'review.verify': {
+          check(); signal.throwIfAborted();
+          return requestWindowReview(op.ticket, op.operation, op.child, op.method, op.payload);
+        }
+        case 'review.consume': {
+          check(); signal.throwIfAborted();
+          return consumeWindowReview(op.ticket, op.operation, op.child);
+        }
+        case 'review.release': {
+          check(); signal.throwIfAborted();
+          return releaseWindowReview(op.ticket, op.operation, op.child);
         }
         case 'project.check': return checkForwardedProjectWrite(op.requestId, op.check, signal);
         case 'computer.status': return computer.getStatus();
@@ -176,5 +216,5 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
   })();
   connect();
   app.once('before-quit', () => { void close(); });
-  return { close };
+  return { close, id };
 }

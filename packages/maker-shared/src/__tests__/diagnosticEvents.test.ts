@@ -496,6 +496,18 @@ describe('StructuredDiagnosticsReporter', () => {
     expect(queued.clientSessionId).toBe(reporter.getClientSessionId());
   });
 
+  it('separates phases, channels and reasons while retaining sanitized detail', async () => {
+    const { reporter } = createHarness();
+    await reporter.start();
+    for (const [phase, channel, reason] of [
+      ['pending', 'subscribe', 'IPC_ERROR'], ['projection', 'subscribe', 'IPC_ERROR'],
+      ['projection', 'invoke', 'IPC_ERROR'], ['projection', 'invoke', 'NOT_FOUND'],
+    ]) reporter.record({ category: 'sync-error', level: 'warn', code: 'SYNC_FAILED', meta: { phase, channel, reason } });
+    expect(reporter.peekQueue().map(({ event }) => event.meta?.reason)).toEqual([
+      'IPC_ERROR', 'IPC_ERROR', 'IPC_ERROR', 'NOT_FOUND',
+    ]);
+  });
+
   it('merges same-signature events within 10s and keeps meta bounded', async () => {
     const { reporter, state } = createHarness();
     await reporter.start();

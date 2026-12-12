@@ -46,7 +46,7 @@ import {
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import { useActionableAgentIslandActivities } from '@/state/agentIslandActivity';
 import { useSessionAttentionKinds } from '@/lib/sessionAttentionStore';
 import { remoteLampOf } from '../../lib/sessionLampAggregation';
 import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
@@ -58,6 +58,7 @@ import { projectKeyForDeepLink, type ProjectKeyComparisonScope } from '../../../
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import type { PinnedSortBy } from '../../hooks/helpers/sidebarFilterCore';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '../SidebarScrollAnchor';
 export type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
 
 const HEADER_HOVER_ACTION_CLASS = cn(
@@ -148,6 +149,7 @@ function ViewStyleMenu({
 }
 
 export interface PinnedSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
   projectKeyScope?: ProjectKeyComparisonScope;
   inboxMode?: boolean;
   sortBy: PinnedSortBy;
@@ -175,6 +177,7 @@ export interface PinnedSectionProps {
 }
 
 export function PinnedSection({
+  scrollAnchor,
   projectKeyScope,
   inboxMode = false,
   sortBy,
@@ -209,9 +212,9 @@ export function PinnedSection({
     setCollapsed(!collapsed);
   }, [collapsed]);
 
-  const activities = useAgentIslandActivityMap();
+  const activities = useActionableAgentIslandActivities();
   const attentionKinds = useSessionAttentionKinds();
-  useRemoteSessionActivityRevision();
+  useRemoteSessionActivityRevision('phase');
   const needsAttention = (session: Session) => hasPendingSessionInterruption(session)
     || notifications.has(session.id)
     || attentionKinds.has(session.id)
@@ -389,7 +392,8 @@ export function PinnedSection({
 
   return (
     <div data-sortable-scope="pinned" className="flex flex-col w-full">
-      <div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
+      <div data-scroll-key="s:pinned" className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <button
             type="button"
