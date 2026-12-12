@@ -25,6 +25,7 @@ export function inspectWindowBehaviorSettings() {
       linuxCloseBehavior: (value) => value === null || isLinuxCloseBehavior(value),
       awayGuard: isSettingBoolean,
       awayGuardDelaySeconds: (value) => value === null || isAwayGuardDelaySeconds(value),
+      awayGuardExternalRemote: isSettingBoolean,
     }),
   });
 }
@@ -35,6 +36,7 @@ export interface WindowBehaviorSettings {
   linuxCloseBehavior: LinuxCloseBehavior | null;
   awayGuard: boolean;
   awayGuardDelaySeconds: AwayGuardDelaySeconds | null;
+  awayGuardExternalRemote: boolean;
 }
 
 const DEFAULTS: WindowBehaviorSettings = {
@@ -43,6 +45,7 @@ const DEFAULTS: WindowBehaviorSettings = {
   linuxCloseBehavior: null,
   awayGuard: false,
   awayGuardDelaySeconds: null,
+  awayGuardExternalRemote: false,
 };
 
 function settingsFilePath(): string {
@@ -67,6 +70,10 @@ function normalize(raw: unknown): WindowBehaviorSettings {
     awayGuardDelaySeconds: isAwayGuardDelaySeconds(r.awayGuardDelaySeconds)
       ? r.awayGuardDelaySeconds
       : DEFAULTS.awayGuardDelaySeconds,
+    awayGuardExternalRemote:
+      typeof r.awayGuardExternalRemote === 'boolean'
+        ? r.awayGuardExternalRemote
+        : DEFAULTS.awayGuardExternalRemote,
   };
 }
 
@@ -108,9 +115,14 @@ export function writeAwayGuardDelay(awayGuardDelaySeconds: AwayGuardDelaySeconds
   log.info('away guard delay written', { awayGuardDelaySeconds });
 }
 
+export function writeAwayGuardExternalRemote(awayGuardExternalRemote: boolean): void {
+  store.writePatch({ awayGuardExternalRemote });
+  log.info('away guard external remote setting written', { awayGuardExternalRemote });
+}
+
 export const __testing = { normalize };
 
 export const windowBehaviorPortableSettings = portableOverrideSettings(store, {
-  omitKeys: ['awayGuard', 'awayGuardDelaySeconds'],
+  omitKeys: ['awayGuard', 'awayGuardDelaySeconds', 'awayGuardExternalRemote'],
 });
 export function getWindowBehaviorSettingsStore() { return store; }

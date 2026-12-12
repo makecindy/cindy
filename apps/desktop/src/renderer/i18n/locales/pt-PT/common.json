@@ -2910,6 +2910,10 @@
           "hint": "Tempo sem tocar no teclado nem no rato antes de mostrar o ecrã de privacidade. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
           "system": "Tempo de desligar o ecrã"
         },
+        "externalRemote": {
+          "label": "Mostrar ecrã de privacidade ao terminar controlo remoto externo",
+          "hint": "Mostra automaticamente o ecrã de privacidade quando a Partilha de Ecrã da Apple, o Apple Remote Desktop ou o RustDesk se desliga. Outras ferramentas remotas sem sinal fiável de ligação do sistema continuam a seguir o tempo de inatividade acima."
+        },
         "hintWindows": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",

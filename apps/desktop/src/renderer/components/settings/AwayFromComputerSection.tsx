@@ -8,6 +8,7 @@ import { usesMacProtectionOverride } from '../../../shared/macControlPermission'
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { useAwayGuardSetting } from '@/hooks/useAwayGuardSetting';
 import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
@@ -195,6 +196,23 @@ export function AwayFromComputerSection() {
           />
         }
       />
+      {awayGuard.state.externalRemoteAvailable && (
+        <SettingsRow
+          flush
+          id={awayFromComputerSettings.awayGuardExternalRemote.targetId}
+          title={t(awayFromComputerSettings.awayGuardExternalRemote.titleKey)}
+          hint={t(awayFromComputerSettings.awayGuardExternalRemote.descriptionKey)}
+          trailing={
+            <Switch
+              data-setting-id={awayFromComputerSettings.awayGuardExternalRemote.id}
+              checked={awayGuard.state.externalRemoteEnabled}
+              onCheckedChange={(enabled) => void awayGuard.setExternalRemote(enabled)}
+              aria-label={t(awayFromComputerSettings.awayGuardExternalRemote.titleKey)}
+              disabled={awayGuard.busy || !awayGuard.available}
+            />
+          }
+        />
+      )}
       {shortcutAvailable && <AwayGuardShortcutRow flush />}
     </>
   ) : null;

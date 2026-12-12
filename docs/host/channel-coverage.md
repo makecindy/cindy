@@ -276,6 +276,7 @@
 | `away-guard:preview` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
 | `away-guard:set-delay` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
 | `away-guard:set-enabled` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
+| `away-guard:set-external-remote` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop/awayGuardService.ts` |
 | `billing:cancel-current-subscription` | invoke | contract | — | 0 | `billing/index.ts` 等 2 个文件 |
 | `billing:cancel-plan-change` | invoke | contract | — | 0 | `billing/index.ts` 等 2 个文件 |
 | `billing:cancel-refund-request` | invoke | contract | — | 0 | `billing/index.ts` 等 2 个文件 |

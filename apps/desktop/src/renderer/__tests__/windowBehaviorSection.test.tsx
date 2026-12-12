@@ -30,16 +30,26 @@ vi.mock('@/hooks/useKeepAwakeSetting', () => ({
 const awayGuard = vi.hoisted(() => ({
   available: true,
   readFailed: false,
-  state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
+  state: {
+    available: true,
+    enabled: false,
+    delaySeconds: null,
+    externalRemoteAvailable: true,
+    externalRemoteEnabled: false,
+    permission: 'granted',
+  } as {
     available: boolean;
     enabled: boolean;
     delaySeconds: null;
+    externalRemoteAvailable: boolean;
+    externalRemoteEnabled: boolean;
     permission: string;
   },
   busy: false,
   preview: null,
   setEnabled: async (enabled: boolean) => { writes.push(`privacy:${enabled}`); },
   setDelay: () => {},
+  setExternalRemote: vi.fn(),
   startPreview: () => {},
 }));
 vi.mock('@/hooks/useAwayGuardSetting', () => ({ useAwayGuardSetting: () => awayGuard }));
@@ -354,7 +364,15 @@ describe('AwayFromComputerSection', () => {
     keepAwakeState.succeeds = true;
     awayGuard.available = true;
     awayGuard.readFailed = false;
-    awayGuard.state = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+    awayGuard.setExternalRemote.mockClear();
+    awayGuard.state = {
+      available: true,
+      enabled: false,
+      delaySeconds: null,
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
+      permission: 'granted',
+    };
   });
 
   it.each([
@@ -373,6 +391,33 @@ describe('AwayFromComputerSection', () => {
       expect(option(id)?.getAttribute('aria-checked')).toBe(String(mode === selected));
     }
     expect(option(awayFromComputerSettings.awayGuardDelay.targetId) !== null).toBe(enabled);
+    expect(option(awayFromComputerSettings.awayGuardExternalRemote.targetId) !== null).toBe(enabled);
+  });
+
+  it('toggles external remote privacy protection when available and hides it when unavailable', () => {
+    awayGuard.state = {
+      ...awayGuard.state,
+      enabled: true,
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
+    };
+    const { rerender } = render(<AwayFromComputerSection />);
+    const toggle = option(awayFromComputerSettings.awayGuardExternalRemote.targetId)?.querySelector('[role="switch"]');
+    expect(toggle?.getAttribute('data-setting-id')).toBe(
+      awayFromComputerSettings.awayGuardExternalRemote.id,
+    );
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle!);
+    expect(awayGuard.setExternalRemote).toHaveBeenCalledWith(true);
+
+    awayGuard.state = {
+      ...awayGuard.state,
+      enabled: true,
+      externalRemoteAvailable: false,
+      externalRemoteEnabled: false,
+    };
+    rerender(<AwayFromComputerSection />);
+    expect(option(awayFromComputerSettings.awayGuardExternalRemote.targetId)).toBeNull();
   });
 
   it('keeps the computer awake before turning the privacy screen off', async () => {
@@ -458,7 +503,14 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     awayGuard.available = true;
     awayGuard.readFailed = false;
     awayGuard.preview = null;
-    awayGuard.state = { available: true, enabled: true, delaySeconds: null, permission: 'granted' };
+    awayGuard.state = {
+      available: true,
+      enabled: true,
+      delaySeconds: null,
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
+      permission: 'granted',
+    };
   });
 
   it('shows no privacy screen settings until it is chosen', () => {
@@ -469,6 +521,7 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     renderSection();
     expect(row()).toBeNull();
     expect(document.getElementById(awayFromComputerSettings.awayGuardDelay.targetId)).toBeNull();
+    expect(document.getElementById(awayFromComputerSettings.awayGuardExternalRemote.targetId)).toBeNull();
     expect(document.getElementById(awayFromComputerSettings.awayGuard.targetId)?.getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByRole('button', { name: 'settings.windowBehavior.awayGuard.preview' })).toBeNull();
     expect(screen.queryByText('settings.windowBehavior.awayGuard.permissionMissing')).toBeNull();

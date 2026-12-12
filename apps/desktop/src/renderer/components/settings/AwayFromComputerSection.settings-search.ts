@@ -57,6 +57,17 @@ export const awayFromComputerSettings = defineSettings({
     ],
     isVisible: ({ platform }) => ['darwin', 'linux'].includes(platform),
   },
+  awayGuardExternalRemote: {
+    id: 'settings.windowBehavior.awayGuard.externalRemote.label',
+    fallbackTargetId: 'settings-away-from-computer',
+    tab: 'general',
+    targetId: 'settings-search-away-guard-external-remote',
+    titleKey: 'settings.windowBehavior.awayGuard.externalRemote.label',
+    aliases: ['外部远控', '屏幕共享', 'Apple Remote Desktop', 'RustDesk', '隐私屏', 'external remote', 'screen sharing'],
+    sectionKey: 'settings.awayFromComputer.title',
+    descriptionKey: 'settings.windowBehavior.awayGuard.externalRemote.hint',
+    isVisible: ({ platform, osRelease }) => isAwayGuardSupportedPlatform(platform, osRelease ?? ''),
+  },
   awayGuardShortcut: {
     id: 'settings.windowBehavior.awayGuard.shortcut.label',
     fallbackTargetId: 'settings-away-from-computer',

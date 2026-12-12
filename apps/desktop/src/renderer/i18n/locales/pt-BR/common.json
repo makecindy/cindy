@@ -2910,6 +2910,10 @@
           "hint": "Tempo sem tocar no teclado ou no mouse antes de mostrar a tela de privacidade. Por padrão, o tempo em que o sistema desliga a tela.",
           "system": "Tempo de desligar a tela"
         },
+        "externalRemote": {
+          "label": "Mostrar tela de privacidade ao encerrar controle remoto externo",
+          "hint": "Mostra automaticamente a tela de privacidade quando o Compartilhamento de Tela da Apple, o Apple Remote Desktop ou o RustDesk desconecta. Outras ferramentas remotas sem sinal confiável de conexão do sistema continuam seguindo o tempo de inatividade acima."
+        },
         "hintWindows": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
         "permissionMissing": "A tela de privacidade está desativada. A Cindy precisa de permissão para bloquear o Mac quando alguém clicar ou pressionar uma tecla.",

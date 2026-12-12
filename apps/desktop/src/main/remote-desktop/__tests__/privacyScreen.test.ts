@@ -151,7 +151,10 @@ import {
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
+  type ExternalRemoteProviderId,
 } from '../../../shared/awayGuard';
+import { AWAY_GUARD_PREVIEW_MS } from '../awayGuard';
 import {
   coverRemoteDesktopExit,
   registerAwayGuardIpc,
@@ -757,6 +760,8 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     }),
   );
   let enabled = true;
+  let externalRemoteEnabled = false;
+  let externalProviders: ExternalRemoteProviderId[] = [];
   const notifyFailure = vi.fn();
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
@@ -767,17 +772,26 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
+      externalRemoteEnabled: () => externalRemoteEnabled,
+      cindyRemoteActive: () => false,
       screenLocked: () => false,
       seedScreenLocked: () => {},
       msSinceOwnerInput: () => Infinity,
+      probeExternalRemote: async () => [...externalProviders],
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, externalRemoteEnabled }),
       writeEnabled: (next) => { enabled = next; },
       writeDelay: vi.fn(),
+      writeExternalRemote: (next) => {
+        externalRemoteEnabled = next;
+      },
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
     const setEnabled = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
+    const setExternalRemote = vi.mocked(ipcMain.handle).mock.calls.find(
+      ([key]) => key === AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
+    )![1];
     const event = {} as Electron.IpcMainInvokeEvent;
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
     expect(away.shortcutEnabled()).toBe(true);
@@ -795,7 +809,10 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     expect(state.windows.filter((window) => !window.destroyed)).toHaveLength(0);
     away.permission.mockResolvedValue('unknown');
     await expect(readState(event)).resolves.toMatchObject({
-      permission: 'unknown', permissionAppPath: '/Applications/Cindy Personal.app',
+      permission: 'unknown',
+      permissionAppPath: '/Applications/Cindy Personal.app',
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
     });
     expect(await preview(event)).toEqual({ ok: false, reason: 'checkFailed' });
     away.permission.mockResolvedValue('missing');
@@ -882,6 +899,51 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     expect(slow.destroyed).toBe(true);
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
 
+    const beforeExternalWindows = state.windows.length;
+    await expect(setExternalRemote(event, true)).resolves.toMatchObject({
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: true,
+    });
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(state.windows.length).toBeGreaterThan(beforeExternalWindows);
+    expect(state.windows.at(-1)?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
+    await expect(preview(event)).resolves.toEqual({ ok: true });
+    const promotedMask = state.windows.at(-1);
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_MS + 4_000);
+    expect(promotedMask?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
+    state.createFails = true;
+    externalProviders = ['rustdesk'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(readState(event)).resolves.toMatchObject({
+      backgroundFailure: 'unavailable',
+    });
+    state.createFails = false;
+    await expect(preview(event)).resolves.toEqual({ ok: true });
+    await expect(readState(event)).resolves.toMatchObject({
+      backgroundFailure: undefined,
+    });
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
+    await expect(setExternalRemote(event, false)).resolves.toMatchObject({
+      externalRemoteEnabled: false,
+    });
+
     enabled = true;
     await coverRemoteDesktopExit();
     const covered = state.windows.at(-1);
@@ -967,11 +1029,12 @@ it('logs and keeps the Linux cover up without unhandled rejections when disablin
     vi.mocked(ipcMain.handle).mockClear();
     logWarn.mockClear();
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, externalRemoteEnabled: false }),
       writeEnabled: (next) => {
         enabled = next;
       },
       writeDelay: vi.fn(),
+      writeExternalRemote: vi.fn(),
     });
     const setEnabled = vi
       .mocked(ipcMain.handle)

@@ -7,6 +7,8 @@ const state: AwayGuardState = {
   available: true,
   enabled: false,
   delaySeconds: null,
+  externalRemoteAvailable: true,
+  externalRemoteEnabled: false,
   permission: 'missing',
   permissionAppPath: '/Applications/Cindy Personal.app',
 };
@@ -29,6 +31,10 @@ void mountPage({
         },
         setAwayGuardDelay: async (delaySeconds: AwayGuardState['delaySeconds']) => {
           state.delaySeconds = delaySeconds;
+          return { ...state };
+        },
+        setAwayGuardExternalRemote: async (enabled: boolean) => {
+          state.externalRemoteEnabled = enabled;
           return { ...state };
         },
         previewAwayGuard: async () => ({ ok: false, reason: 'permission' }),

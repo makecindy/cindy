@@ -1,9 +1,12 @@
 export type AwayGuardFailure = 'permission' | 'unavailable';
+export type ExternalRemoteProviderId = 'apple-screen-sharing' | 'rustdesk';
 
 export interface AwayGuardState {
   available: boolean;
   enabled: boolean;
   delaySeconds: AwayGuardDelaySeconds | null;
+  externalRemoteAvailable: boolean;
+  externalRemoteEnabled: boolean;
   permission: 'granted' | 'missing' | 'unknown';
   permissionAppPath?: string;
   backgroundFailure?: AwayGuardFailure;
@@ -18,6 +21,7 @@ export function isAwayGuardDelaySeconds(value: unknown): value is AwayGuardDelay
 export const AWAY_GUARD_GET_STATE_CHANNEL = 'away-guard:get-state';
 export const AWAY_GUARD_SET_DELAY_CHANNEL = 'away-guard:set-delay';
 export const AWAY_GUARD_SET_ENABLED_CHANNEL = 'away-guard:set-enabled';
+export const AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL = 'away-guard:set-external-remote';
 export const AWAY_GUARD_PREVIEW_CHANNEL = 'away-guard:preview';
 
 export type AwayGuardPreviewResult = { ok: true } | { ok: false; reason: AwayGuardFailure | 'checkFailed' };

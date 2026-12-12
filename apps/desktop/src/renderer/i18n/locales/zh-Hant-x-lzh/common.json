@@ -2824,6 +2824,10 @@
           "hint": "鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
           "system": "從系統熄屏之時"
         },
+        "externalRemote": {
+          "label": "外控斷聯即啟隱私畫面",
+          "hint": "察覺 Apple 螢幕共享、Apple Remote Desktop 或 RustDesk 既斷，即啟隱私畫面蔽之。餘無系統級會期之器，仍從上設閒時。"
+        },
         "hintWindows": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "hintLinux": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
