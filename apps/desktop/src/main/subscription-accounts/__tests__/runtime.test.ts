@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
   afterPoolWrite: undefined as (() => void) | undefined,
   captureTunnelHttp: undefined as ((http: TunnelHandlers['http']) => void) | undefined,
   owner: 'owner-a:1',
+  codexHome: '/existing-cindy/codex-home',
+  defaultAccountDir: undefined as string | undefined,
   pools: {} as Partial<Record<SubscriptionProvider, SubscriptionPoolConfig>>,
   bindings: new Map<string, { providerId: SubscriptionProvider; accountId: string; via?: string }>(),
   read: vi.fn(),
@@ -247,7 +249,7 @@ vi.mock('../nativeCli.js', () => ({
   loginLegacyCodexProviderAccount: h.importedLogin,
 }));
 vi.mock('../../maker-host/codex-home-path.js', () => ({
-  getCodexHome: () => '/existing-cindy/codex-home',
+  getCodexHome: () => h.codexHome,
 }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ copyProviderDisableOverrides: h.copyOverrides }));
 vi.mock('../../usage/accountUsageStorage.js', () => ({
@@ -303,7 +305,8 @@ vi.mock('../store.js', () => ({
     accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
   }),
   accountDirectory: (p: string, id: string) =>
-    h.pools[p as SubscriptionProvider]?.accounts.find((entry) => entry.id === id)?.linkedLogin?.directory ?? [p, id].join('/'),
+    h.pools[p as SubscriptionProvider]?.accounts.find((entry) => entry.id === id)?.linkedLogin?.directory
+      ?? (p === 'openai' && id === 'default' && h.defaultAccountDir ? h.defaultAccountDir : [p, id].join('/')),
   accountOwnerPrefix: () => h.owner.replaceAll(':', '-'),
   readAccountBinding: (key: string) => h.bindings.get(key),
   readProviderBoundAccountIds: (kind: string, providerId: string) => new Set([...h.bindings.values()]
@@ -465,6 +468,8 @@ beforeEach(() => {
   h.apiHealth = {};
   h.afterPoolWrite = undefined;
   h.owner = 'owner-a:' + ++generation;
+  h.codexHome = '/existing-cindy/codex-home';
+  h.defaultAccountDir = undefined;
   h.bound = true;
   h.shared = true;
   h.pools = { anthropic: { strategy: 'expiring', accounts: [account('default'), account('second')] } };
@@ -10577,6 +10582,52 @@ it('assigns separate private history homes to default and linked external OpenAI
   const claudeDefault = await acquireSubscriptionAccount('anthropic', 'claude-sonnet-4-6', []);
   expect(claudeDefault?.account?.historyDir).toBeUndefined();
   claudeDefault?.release();
+});
+
+it('allocates a distinct managed history home across symlink aliases and omits historyDir without file-backed tokens', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-codex-alias-'));
+  try {
+    const externalHome = path.join(root, 'external-codex');
+    const cindyRoot = path.join(root, 'cindy-data');
+    const aliasedAppHome = path.join(cindyRoot, 'codex-home');
+    mkdirSync(externalHome, { recursive: true });
+    mkdirSync(cindyRoot, { recursive: true });
+    symlinkSync(externalHome, aliasedAppHome, process.platform === 'win32' ? 'junction' : 'dir');
+
+    h.codexHome = aliasedAppHome;
+    h.defaultAccountDir = externalHome;
+    h.pools.openai = {
+      strategy: 'order',
+      accounts: [account('default')],
+    };
+    const aliased = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(aliased?.account?.configDir).toBe(externalHome);
+    const allocatedPath = aliased?.account?.historyDir?.split(path.sep).join('/');
+    expect(allocatedPath).toMatch(/\/cindy-data\/codex-accounts\/[a-f0-9]{64}\/default-history$/);
+    expect(aliased?.account?.historyDir).not.toBe(aliasedAppHome);
+    aliased?.release();
+
+    h.tokens.mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    const keyringOnly = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(keyringOnly?.account?.configDir).toBe(externalHome);
+    expect(keyringOnly?.account?.historyDir).toBeUndefined();
+    keyringOnly?.release();
+
+    let resolveTokens!: (value: { chatgptAccountId: string; canDispatch: () => boolean }) => void;
+    h.tokens.mockImplementationOnce(() => new Promise((resolve) => { resolveTokens = resolve; }));
+    const pending = acquireSubscriptionAccount('openai', 'gpt-6', []);
+    await vi.waitFor(() => { expect(resolveTokens).toBeTypeOf('function'); });
+    h.pools.openai = { strategy: 'order', accounts: [] };
+    resolveTokens({ chatgptAccountId: externalHome, canDispatch: () => true });
+    await expect(pending).rejects.toThrow('Subscription account was disconnected');
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    const afterDisconnect = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(afterDisconnect?.accountId).toBe('default');
+    afterDisconnect?.release();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switching', () => {
