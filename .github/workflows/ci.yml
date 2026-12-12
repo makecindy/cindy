@@ -757,6 +757,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          fetch-depth: ${{ matrix.os == 'ubuntu-latest' && matrix.shard == 2 && 2 || 1 }}
       - name: Keep Windows temp files on the workspace drive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -856,9 +857,44 @@ jobs:
       # Static channel inventory invariants are platform independent: ensure no new
       # IPC registration escapes static analysis and no window-class channel drops
       # out of client mode.
+      - name: Prepare channel comparison and report directory
+        id: channel-base
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 2
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "pull_request_target" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
+            base=$(git rev-parse --verify HEAD^1)
+          else
+            base="$EVENT_BASE"
+            if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+              base=$(git rev-parse HEAD^1)
+            elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$base"
+            fi
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/channel-report"
       - name: Check Host channel coverage invariants
         if: matrix.os == 'ubuntu-latest' && matrix.shard == 2
+        env:
+          HOST_CHANNEL_BASE: ${{ steps.channel-base.outputs.sha }}
+          HOST_CHANNEL_EMIT_DIR: ${{ runner.temp }}/channel-report
         run: pnpm check:host-channels
+      - name: Upload current Host channel inventory
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 2
+        id: channel-report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-channel-coverage-${{ github.sha }}
+          path: ${{ runner.temp }}/channel-report/
+          if-no-files-found: error
+      - name: Link current Host channel inventory
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 2
+        env:
+          ARTIFACT_URL: ${{ steps.channel-report.outputs.artifact-url }}
+        run: echo "[完整通道清单与债务基线]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
 
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。
   verify:
