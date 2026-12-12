@@ -438,7 +438,7 @@ function sendExplicitDirectRemoteClear(
     currentActivity?.phase === 'completed' ? currentActivity.completionToken : undefined;
   const expectedCompletionToken =
     rawToken && !rawToken.startsWith(OPTIMISTIC_MANUAL_UNREAD_PREFIX) ? rawToken : undefined;
-  const settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, intent);
+  let settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, intent);
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
   const priorMark = inflightMarkUnreadPromises.get(rowKey);
@@ -451,6 +451,13 @@ function sendExplicitDirectRemoteClear(
   const promise = priorMark
     ? priorMark.catch(() => undefined).then((confirmedToken) => {
         if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (
+          !expectedCompletionToken &&
+          confirmedToken &&
+          getRemoteSessionActivity(sessionId, deviceId)?.completionToken === confirmedToken
+        ) {
+          settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, intent) ?? settleActivity;
+        }
         return dispatch(expectedCompletionToken ?? confirmedToken);
       })
     : dispatch(expectedCompletionToken);
@@ -498,7 +505,7 @@ function sendRemoteReceipt(
       : retryExpectedCompletionToken;
   let effectiveCompletionToken =
     rawToken && !rawToken.startsWith(OPTIMISTIC_MANUAL_UNREAD_PREFIX) ? rawToken : undefined;
-  const settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent);
+  let settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent);
   const eraAtSend = attentionEraOf(sessionId);
   const attempt = { deviceId, era: eraAtSend, ownsSuppression: settleActivity !== undefined };
   inflightReceiptSessions.set(sessionId, attempt);
@@ -531,6 +538,17 @@ function sendRemoteReceipt(
       return priorMark.catch(() => undefined).then((confirmedToken) => {
         if (!effectiveCompletionToken && confirmedToken) {
           effectiveCompletionToken = confirmedToken;
+          if (
+            isCurrentAttempt() &&
+            getSessionDeviceId(sessionId) === deviceId &&
+            getRemoteSessionActivity(sessionId, deviceId)?.completionToken === confirmedToken
+          ) {
+            settleActivity =
+              acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent) ?? settleActivity;
+            attempt.ownsSuppression = settleActivity !== undefined;
+            attempt.era = attentionEraOf(sessionId);
+            pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId, deviceId));
+          }
         }
         return attemptInvoke(effectiveCompletionToken);
       });
@@ -562,7 +580,7 @@ function sendRemoteReceipt(
         releaseGen: 0,
         transportRetry: {
           deviceId,
-          era: eraAtSend,
+          era: attempt.era,
           ...(effectiveCompletionToken ? { expectedCompletionToken: effectiveCompletionToken } : {}),
         },
       });
@@ -825,8 +843,9 @@ export function markSessionUnread(
               ? (raw as { marked?: unknown; completionToken?: unknown })
               : null;
           if (result?.marked === false) {
-            rollbackOptimisticRemoteSessionActivity(sessionId, deviceId, optimisticToken);
-            manualUnreadHeldRows.delete(rowKey);
+            if (rollbackOptimisticRemoteSessionActivity(sessionId, deviceId, optimisticToken)) {
+              manualUnreadHeldRows.delete(rowKey);
+            }
             return undefined;
           }
           const confirmedToken =
@@ -849,8 +868,9 @@ export function markSessionUnread(
           return confirmedToken;
         } catch {
           if (!isDataOwnerGenerationCurrent(owner)) return undefined;
-          rollbackOptimisticRemoteSessionActivity(sessionId, deviceId, optimisticToken);
-          manualUnreadHeldRows.delete(rowKey);
+          if (rollbackOptimisticRemoteSessionActivity(sessionId, deviceId, optimisticToken)) {
+            manualUnreadHeldRows.delete(rowKey);
+          }
           return undefined;
         }
       })();

@@ -1212,4 +1212,76 @@ describe('markSessionUnread manual unread and active-view hold', () => {
     removeRemoteSessionActivityEntry('mu-pending-indexed', 'dev-a');
     remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', []);
   });
+
+  it('dispatches waiting indexed clear when host pushes mark confirmation before RPC resolves, and scopes remote hold rollback to the failed mark', async () => {
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', [
+      { id: 'mu-push-first', title: 'Push First', updatedAt: '2026-12-12T00:00:00.000Z' } as never,
+    ]);
+    const pendingPushMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') return pendingPushMark.promise;
+      return Promise.resolve(undefined);
+    });
+
+    expect(markSessionUnread('mu-push-first', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-push-first', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+
+    applyRemoteSessionActivity('dev-a', {
+      sessionId: 'mu-push-first',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'manual:pushed-before-reply',
+      completionNotification: 'silent',
+    });
+    expect(getRemoteSessionActivity('mu-push-first', 'dev-a')?.completionToken).toBe(
+      'manual:pushed-before-reply',
+    );
+
+    pendingPushMark.resolve({ marked: true, completionToken: 'manual:pushed-before-reply' });
+    await vi.waitFor(() => {
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-push-first', 'explicit', 'manual:pushed-before-reply'],
+      );
+    });
+    expect(getRemoteSessionActivity('mu-push-first', 'dev-a')?.attention).toBeFalsy();
+    removeRemoteSessionActivityEntry('mu-push-first', 'dev-a');
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', []);
+
+    const leaveRemoteViewed = registerActiveViewedSession('mu-remote-hold-race', 'dev-a');
+    const firstRemoteMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    const secondRemoteMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    let markCall = 0;
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') {
+        markCall += 1;
+        return markCall === 1 ? firstRemoteMark.promise : secondRemoteMark.promise;
+      }
+      return Promise.resolve(undefined);
+    });
+
+    expect(markSessionUnread('mu-remote-hold-race', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-remote-hold-race', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+    expect(markSessionUnread('mu-remote-hold-race', { deviceId: 'dev-a' })).toBe(true);
+    expect(isManualUnreadHeld('mu-remote-hold-race', 'dev-a')).toBe(true);
+
+    firstRemoteMark.resolve({ marked: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(isManualUnreadHeld('mu-remote-hold-race', 'dev-a')).toBe(true);
+    expect(getRemoteSessionActivity('mu-remote-hold-race', 'dev-a')?.attention).toBe(true);
+
+    secondRemoteMark.resolve({ marked: true, completionToken: 'manual:second-remote' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clearSessionAttention('mu-remote-hold-race', { intent: 'passive', deviceId: 'dev-a' })).toBe(false);
+    expect(isManualUnreadHeld('mu-remote-hold-race', 'dev-a')).toBe(true);
+
+    leaveRemoteViewed();
+    removeRemoteSessionActivityEntry('mu-remote-hold-race', 'dev-a');
+  });
 });
