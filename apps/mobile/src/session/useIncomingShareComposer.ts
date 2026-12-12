@@ -11,6 +11,7 @@ import {
   selectIncomingShareUploadCandidates,
   useIncomingShareBatchForDestination,
   type IncomingShareBatch,
+  type useIncomingShareResolverHandoff,
 } from './incomingShare';
 import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import type { NewSessionDeviceOption } from './newSession';
@@ -19,6 +20,7 @@ import { useTranslation } from 'react-i18next';
 export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
+  resolverHandoff?: ReturnType<typeof useIncomingShareResolverHandoff>;
   canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
@@ -57,7 +59,9 @@ export function useIncomingShareComposer(options: {
     const abandoned = pendingBatch.current;
     pendingBatch.current = null;
     if (abandoned && abandoned.destination !== latest.current.canonicalRedirect?.current) {
-      abandonIncomingShareBatch(abandoned.id, abandoned.payloads, abandoned.destination);
+      const handoff = latest.current.resolverHandoff;
+      if (handoff?.resolving) handoff.pending = abandoned;
+      else abandonIncomingShareBatch(abandoned.id, abandoned.payloads, abandoned.destination);
     }
   }, []);
 

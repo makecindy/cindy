@@ -13,7 +13,7 @@ import {
   subscribeRemoteResourceCache,
 } from '@/device-link/remoteResourceCache';
 import { resolveCompanionEntrySessionId } from './companionHomeResolution';
-import { incomingShareDestination, retargetIncomingShareDestination } from './incomingShare';
+import { incomingShareDestination, retargetIncomingShareDestination, useIncomingShareResolverHandoff } from './incomingShare';
 import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
@@ -55,6 +55,7 @@ export interface SessionTaskChrome {
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
   resolvedSessionId?: string;
+  resolverHandoff: ReturnType<typeof useIncomingShareResolverHandoff>;
 }
 
 export function SessionTaskLayout({ children }: {
@@ -184,6 +185,10 @@ export function SessionTaskLayout({ children }: {
       })
     : sessionId;
   const needsCompanionCanonicalLookup = entrySessionId === null;
+  const resolverHandoff = useIncomingShareResolverHandoff(
+    JSON.stringify([authOwner.generation, linkedDeviceId, sessionId, routeResourceCollectionId, routeResourceKind, routeResourceId]),
+    needsCompanionCanonicalLookup,
+  );
   const activeSessionId = entrySessionId ?? sessionId;
   const activeDeviceId = pinnedLegacyHistory ? pinnedLegacyHistoryDeviceId : (companionHomeTarget?.deviceId || deviceId);
   const readyHome = focused && entrySessionId && activeDeviceId ? companionHomeTarget : null;
@@ -480,6 +485,7 @@ export function SessionTaskLayout({ children }: {
               <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
                 prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
             {children({
+              resolverHandoff,
               beforeSessionSwitchRef,
               deferSendNavigationRef,
               newSessionActionRef,

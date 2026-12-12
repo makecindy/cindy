@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ResolvedSharePayload, SharePayload } from 'expo-sharing';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -383,6 +383,24 @@ export function selectIncomingShareDestination(id: string, destination: string, 
   refreshCurrentBatch();
   emit();
   return true;
+}
+
+export function useIncomingShareResolverHandoff(routeKey: string, resolving: boolean) {
+  const handoff = useMemo(() => ({
+    routeKey,
+    resolving: false,
+    pending: null as IncomingShareBatch | null,
+  }), [routeKey]);
+  useLayoutEffect(() => {
+    handoff.resolving = resolving;
+    if (!resolving) handoff.pending = null;
+  }, [handoff, resolving]);
+  useEffect(() => () => {
+    const batch = handoff.pending;
+    handoff.pending = null;
+    if (batch) abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination);
+  }, [handoff]);
+  return handoff;
 }
 
 export function retargetIncomingShareDestination(

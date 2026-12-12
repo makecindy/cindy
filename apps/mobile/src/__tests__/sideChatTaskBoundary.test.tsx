@@ -7,13 +7,14 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SideChatTaskBoundary } from '../session/SideChatTaskBoundary';
-import { SessionTaskLayout } from '../session/SessionTaskLayout';
+import { useIncomingShareComposer } from '../session/useIncomingShareComposer';
+import { SessionTaskLayout, type SessionTaskChrome } from '../session/SessionTaskLayout';
 import { NewSessionLayout } from '../session/NewSessionLayout';
 import type { ComponentProps } from 'react';
 import type { SessionListDrawer } from '../session/SessionListDrawer';
 import type { RemoteSessionListItem } from '../session/sessionList';
 import { collectVisibleHomeSessionItems } from '../session/sessionRemovalNavigation';
-import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import {
   __resetIncomingShareForTest,
@@ -63,7 +64,11 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios' }, Alert: { alert: vi.fn() },
   };
 });
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
+  isAuthenticated: true, user: { id: 'share-owner' }, getAccessToken: async () => 'token',
+}) }));
 vi.mock('expo-router', () => ({
+  useIsFocused: () => state.focused,
   useLocalSearchParams: () => state.route,
   usePathname: () => `/sessions/${state.route.sessionId}`,
   useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused }),
@@ -881,6 +886,66 @@ describe('side chat task lifecycle', () => {
       resourceKind: 'bot',
       resourceId: 'bot-1',
     });
+  });
+
+
+  it.each(['resource', 'task', 'corrected', 'exit', 'switch'])('keeps an assigned share through a mounted composer to resolver transition: %s', outcome => {
+    setMobileAuthOwner('share-owner');
+    try {
+      const ack = vi.fn();
+      const discard = vi.fn();
+      const enqueueUploads = vi.fn();
+      const resource = outcome === 'task' ? undefined : { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+      const dest = (device: string, session: string) => incomingShareDestination(device, session, resource);
+      const batch = stageIncomingShareBatch([
+        { value: 'file:///share/file.pdf', contentUri: 'file:///share/file.pdf', shareType: 'file', contentType: 'file',
+          contentMimeType: 'application/pdf', originalName: 'file.pdf', contentSize: 5 },
+      ], ack, 'assigned-file', { discard, hasNativeId: true })!;
+      expect(selectIncomingShareDestination(batch.id, dest('a', 'old'))).toBe(true);
+      state.source = 'bot';
+      state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
+      let ready = false;
+      function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
+        useIncomingShareComposer({
+          destination: dest(state.companionHomeTarget!.deviceId, chrome.resolvedSessionId ?? state.route.sessionId),
+          resolverHandoff: chrome.resolverHandoff,
+          ready, attachmentCount: 0, getPendingUploadCount: () => 0, onError: vi.fn(), appendText: vi.fn(), enqueueUploads,
+        });
+        return null;
+      }
+      const open = (deviceId: string, sessionId?: string) => {
+        state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
+        act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
+      };
+      open('a', 'old');
+      expect(state.gateCalls).toHaveLength(1);
+      open('b');
+      expect(state.resolverCalls).toHaveLength(1);
+      expect(discard).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+      expect(currentIncomingShareBatch()?.destination).toBe(dest('a', 'old'));
+      if (outcome === 'exit' || outcome === 'switch') {
+        if (outcome === 'exit') act(() => root.render(null));
+        else {
+          state.route = { deviceId: 'c', sessionId: 'unrelated' };
+          open('c', 'unrelated');
+        }
+        expect(discard).toHaveBeenCalledOnce();
+        expect(currentIncomingShareBatch()).toBeNull();
+        expect(enqueueUploads).not.toHaveBeenCalled();
+        return;
+      }
+      ready = true;
+      if (outcome === 'corrected') open('a', 'old');
+      else act(() => state.resolverCalls[0]!.onResolved('new'));
+      expect(discard).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledOnce();
+      expect(enqueueUploads).toHaveBeenCalledOnce();
+      expect(currentIncomingShareBatch()).toBeNull();
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+    }
   });
 
   it.each(['resource', 'task'])('holds a %s share on the source until cloud correction or lookup completion', kind => {
