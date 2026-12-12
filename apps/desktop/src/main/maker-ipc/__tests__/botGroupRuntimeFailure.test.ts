@@ -12,6 +12,7 @@ describe('group runtime failure diagnostics', () => {
     ['overloaded_error', 'UPSTREAM_OVERLOADED'],
     ['the private queue is overloaded', 'RUNTIME_ERROR'],
     ['[PI_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
+    ['[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
     ['[MODEL_NOT_FOUND] private route', 'MODEL_UNAVAILABLE'],
     ['[INVALID_TOKEN] private token', 'AUTH_REQUIRED'],
     ['[RATE_LIMIT_EXCEEDED] private response', 'RATE_LIMITED'],
@@ -31,6 +32,7 @@ describe('group runtime failure diagnostics', () => {
 
   it.each([
     [{ message: '[PI_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
+    [{ message: '[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
     [{ code: 'INVALID_TOKEN', message: 'private response' }, 'AUTH_REQUIRED'],
     [{ reason: 'rate_limit_error', message: 'private response' }, 'RATE_LIMITED'],
     [{ code: 'ECONNRESET', message: 'private endpoint' }, 'NETWORK_ERROR'],

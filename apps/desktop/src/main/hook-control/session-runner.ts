@@ -1,3 +1,5 @@
+import { bindHookWorktree } from './bindHookWorktree.js';
+import { queryRoot, queryTurn } from './projectAccess.js';
 import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
 import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 
@@ -39,7 +41,9 @@ import {
   visibleModelUnion,
 } from '@cindy/model-providers';
 
+import type { ImDefaultResolutionOptions } from '../im/shared/types.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { resolveLenientRoute } from '../maker-host/model-route-guard.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
@@ -132,11 +136,13 @@ import { groupLaneOf } from './groupWindow';
 
 import {
   HOOK_ROUTE_UNAVAILABLE_PREFIX,
+  sessionBusyBeforeDispatchOutcome,
   type HookContinuationWatchRequest,
   type HookRunOutcome,
   type HookRunRequest,
   type HookSessionRunner,
 } from './dispatcher.js';
+import { isSessionRunningError } from '../maker-ipc/compactDispatchReceiptCore.js';
 import { resolveHookSessionConfig, type ResolvedHookSessionConfig } from './defaults.js';
 import { resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
 import { decodeAttachments, sanitizeAttachmentName } from './attachments.js';
@@ -154,6 +160,8 @@ import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
   attachmentRoot(): string;
+  ensureImWorktreeReady?(sessionId: string, workingDir: string): Promise<boolean>;
+  updateQueuedWorkingDir?(sessionId: string, directory: string): void;
   prepareBotSessionForImSend?(sessionId: string, signal?: AbortSignal): Promise<string | null>;
   prepareNewSession?(options: Parameters<ImRuntimePorts['createSession']>[0]): Promise<void>;
   createDraft: typeof import('../maker-host/session-storage.js').desktopSessionStorage.create;
@@ -339,7 +347,7 @@ export function resolveSharedImProjectConfig(
   alias: string,
   log: { warn(msg: string): void },
   providerSnapshot?: ProviderView[],
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ) {
   return resolveNewSessionConfig(ports, { agentKind: null, model: null, effort: null, permissionMode: null },
     log, 'slack', { alias, teamId: null }, providerSnapshot, true, options);
@@ -353,7 +361,7 @@ async function resolveNewSessionConfig(
   workspaceCtx?: HookWorkspaceCtx,
   providerSnapshot?: ProviderView[],
   sharedProject = false,
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
@@ -369,6 +377,7 @@ async function resolveNewSessionConfig(
   const { channel, mergedOverrides, workdirProviderId, workdirRoute, imDefaults } = inputs;
   const activeModelGroupId = workdirRoute?.modelGroup ?? (mergedOverrides.model === null && mergedOverrides.agentKind !== 'acp' ? imDefaults.modelGroup ?? undefined : undefined);
   const groupBridge = activeModelGroupId ? getModelGroupStartBridge() : null;
+  let resolvedModelGroup: ModelGroupResolveResult | null = null;
   if (activeModelGroupId && groupBridge) {
     let route: {
       agentKind: 'cc' | 'codex' | 'pi' | 'acp';
@@ -390,6 +399,7 @@ async function resolveNewSessionConfig(
         ? await groupBridge.prepare(activeModelGroupId, { keptModelName })
         : null;
       route = prepared?.route ?? (resolvedGroup?.outcome === 'routed' ? resolvedGroup.route : null);
+      resolvedModelGroup = prepared?.unavailable ?? resolvedGroup;
       preparedToken = prepared?.token;
     } catch (err) {
       log.warn(`hook model group unavailable; falling back to concrete route: ${err instanceof Error ? err.message : String(err)}`);
@@ -600,6 +610,9 @@ async function resolveNewSessionConfig(
   }
   if (!lenient.model) {
     throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} model disabled in settings${routeReselectHint()}`);
+  }
+  if (options?.newTask && isCreditsExcludedFallback(resolvedModelGroup, { providerId: lenient.providerId })) {
+    throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} ${imText('newChat.modelSelector.source.emptyTitle')}${routeReselectHint()}`);
   }
   if (lenient.degraded) {
     log.warn(
@@ -849,10 +862,138 @@ function refineHookTaskTitle(req: HookRunRequest, subject: string): void {
   });
 }
 
+function createAttachmentWriteReceipts() {
+  return {
+    imageUrls: new Map<number, string>(),
+    mediaFileUrls: new Map<number, string>(),
+    plainFilePaths: new Map<number, string>(),
+  };
+}
+
+async function recordAttachmentWrite(
+  receipts: Map<number, string>,
+  index: number,
+  write: () => Promise<string>,
+): Promise<string> {
+  const recorded = receipts.get(index);
+  if (recorded !== undefined) return recorded;
+  const result = await write();
+  receipts.set(index, result);
+  return result;
+}
+
+async function prepareInboundAttachments(
+  ports: Pick<HookSessionRunnerPorts, 'attachmentRoot' | 'ingestMedia' | 'isCindyMediaMime' | 'resolveCindyMediaUrl'>,
+  sessionId: string,
+  attachments: HookRunRequest['attachments'],
+  log: { warn(msg: string): void },
+  writes = createAttachmentWriteReceipts(),
+) {
+  const decoded =
+    attachments && attachments.length > 0
+      ? decodeAttachments(attachments, log)
+      : { images: [], files: [], skipped: 0 };
+  let inboundAttachmentFailures = decoded.skipped;
+  const readOnlyAttachmentPaths: string[] = [];
+  const imageBlocks: UserContentBlock[] = [];
+  const imageRefs: Array<{ url: string; mimeType: string; originalName: string }> = [];
+  const ingest = async (buffer: Buffer, mimeType: string): Promise<string> => {
+    const { url } = await ports.ingestMedia({
+      buffer,
+      mimeType,
+      refs: [{ refKind: 'session-attachment', refId: sessionId, originSessionId: sessionId, originKind: 'user' }],
+    });
+    return url;
+  };
+  for (const [index, img] of decoded.images.entries()) {
+    try {
+      const url = await recordAttachmentWrite(writes.imageUrls, index, () => ingest(img.bytes, img.mimeType));
+      const { absPath } = ports.resolveCindyMediaUrl(url);
+      imageBlocks.push({ type: 'image', path: absPath, mimeType: img.mimeType });
+      readOnlyAttachmentPaths.push(absPath);
+      imageRefs.push({
+        url,
+        mimeType: img.mimeType,
+        originalName: sanitizeAttachmentName(img.name ?? 'image'),
+      });
+    } catch (err) {
+      inboundAttachmentFailures += 1;
+      log.warn(
+        `hook image ingest failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  const fileBlocks: UserContentBlock[] = [];
+  const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
+  const plainFiles: typeof decoded.files = [];
+  for (const [index, file] of decoded.files.entries()) {
+    const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
+    if (!ports.isCindyMediaMime(mimeType)) {
+      if (/^(?:image|audio|video|model)\//.test(mimeType)) {
+        inboundAttachmentFailures += 1;
+        log.warn(`hook media attachment skipped (unsupported cindy-media MIME ${mimeType})`);
+      } else {
+        plainFiles.push(file);
+      }
+      continue;
+    }
+    try {
+      const url = await recordAttachmentWrite(writes.mediaFileUrls, index, () => ingest(file.bytes, mimeType));
+      const { absPath } = ports.resolveCindyMediaUrl(url);
+      fileBlocks.push({ type: 'file', path: absPath, mimeType });
+      readOnlyAttachmentPaths.push(absPath);
+      const safeName = sanitizeAttachmentName(file.name);
+      fileRefs.push({ name: safeName, path: url, mimeType });
+    } catch (err) {
+      inboundAttachmentFailures += 1;
+      log.warn(
+        `hook media ingest failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  if (plainFiles.length > 0) {
+    const attachRoot = ports.attachmentRoot();
+    const attachDir = path.join(attachRoot, sessionId);
+    if (!attachDir.startsWith(attachRoot + path.sep)) {
+      inboundAttachmentFailures += plainFiles.length;
+      log.warn(
+        `hook attachment dir escapes root (sessionId=${sessionId}), skipping file attachments`,
+      );
+    } else {
+      let directoryReady: ReturnType<typeof fs.mkdir> | undefined;
+      for (const [index, file] of plainFiles.entries()) {
+        const safeName = sanitizeAttachmentName(file.name);
+        try {
+          const absPath = await recordAttachmentWrite(writes.plainFilePaths, index, async () => {
+            await (directoryReady ??= fs.mkdir(attachDir, { recursive: true }));
+            const target = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
+            await fs.writeFile(target, file.bytes);
+            return target;
+          });
+          fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
+          readOnlyAttachmentPaths.push(absPath);
+          fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
+        } catch (err) {
+          inboundAttachmentFailures += 1;
+          log.warn(
+            `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+  }
+  return { inboundAttachmentFailures, readOnlyAttachmentPaths, imageBlocks, imageRefs, fileBlocks, fileRefs };
+}
+
 export function createMakerHookSessionRunner(
   ports: HookSessionRunnerPorts & { log: { info(msg: string): void; warn(msg: string): void } },
 ): HookSessionRunner {
   const { log } = ports;
+  const attachmentWriteReceipts = new WeakMap<object, {
+    sessionId: string;
+    attachments: HookRunRequest['attachments'];
+    writes: ReturnType<typeof createAttachmentWriteReceipts>;
+  }>();
 
   const formatHookFailureMessage = async (
     req: HookRunRequest,
@@ -889,8 +1030,10 @@ export function createMakerHookSessionRunner(
       if (!meta && !row) return null;
       const localTask = !!row && row.remoteHostId == null && row.orcaRole !== 'worker';
       const usable = localTask && row.status !== 'archived' && row.status !== 'deleted';
-      const workingDir = meta?.workDir ?? row?.workingDir ?? null;
-      return { workingDir, usable, companionOwned: row?.source === 'bot' };
+      const storedDir = meta?.workDir ?? row?.workingDir ?? null;
+      const root = queryRoot(sessionId, row);
+      return { workingDir: root ?? storedDir, usable, companionOwned: row?.source === 'bot',
+        ...(root ? { requiresProjectAccess: true } : {}) };
     },
 
     async run(req: HookRunRequest, releaseSendLock = (): void => {}) {
@@ -904,16 +1047,21 @@ export function createMakerHookSessionRunner(
       const startedAt = Date.now();
       const runtime = readImRuntimePorts();
       const maker = runtime.maker();
-      const captured = req.isNew || req.companionBotId || ports.assertCurrent ? captureChannelAccount() : undefined;
+      const captured = req.isNew || req.projectAccess || req.companionBotId || ports.assertCurrent ? captureChannelAccount() : undefined;
       const assertAccount = captured ? () => { ports.assertCurrent?.(); captured(); } : undefined;
       assertAccount?.();
       let initialSessionCreated = !req.isNew;
       const startSession: ImRuntimePorts['createSession'] = async options => {
+        req.projectAccess?.assertCurrent();
         if (!initialSessionCreated && ports.prepareNewSession) {
           await ports.prepareNewSession(options);
           assertAccount?.();
         }
         const created = await runtime.createSession(options);
+        if (req.projectAccess && (created.workDir !== options.workingDir ||
+          Boolean(created.imProjectQuery) !== Boolean(options.imProjectQuery))) {
+          throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+        }
         initialSessionCreated = true;
         return created;
       };
@@ -938,6 +1086,9 @@ export function createMakerHookSessionRunner(
             log,
             req.source?.im,
             { alias: req.workspaceAlias, teamId: req.source?.teamId ?? null },
+            undefined,
+            false,
+            { newTask: true },
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
@@ -963,6 +1114,11 @@ export function createMakerHookSessionRunner(
           maker.getSessionMeta(req.sessionId).catch(() => null),
           getSessionRowSnapshot(req.sessionId),
         ]);
+        if (req.projectAccess && (!row || !meta || row.status !== 'active' || row.worktreePath ||
+          row.remoteHostId || row.workingDir !== meta.workDir ||
+          (queryRoot(req.sessionId, row) ?? row.workingDir) !== req.projectAccess.root)) {
+          throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+        }
         if (meta) {
           workingDir = meta.workDir;
           model = meta.model;
@@ -1021,12 +1177,65 @@ export function createMakerHookSessionRunner(
             ).model;
 
       const providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
+      const access = req.projectAccess;
+      const projectQuery = access && !req.worktreeContinuation && !agentDeviceId &&
+        effectiveAgentKind !== 'acp' ? queryTurn(access.root) : null;
+      let workspaceHandoff = req.worktreeContinuation?.handoff;
+      if (access) {
+        const check = () => {
+          assertAccount?.();
+          access.assertCurrent();
+          if (req.cancelSignal?.aborted || req.isCancelRequested?.()) throw new Error(imText('imBot.text.hook.run.cancelledBeforeRun'));
+        };
+        check();
+        if (!req.isNew && readImRuntimePorts().sessionControl.isSessionInTurn(req.sessionId)) {
+          return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+        }
+        const live = maker.getSession(req.sessionId);
+        if (live && Boolean(live.imProjectQuery) !== Boolean(projectQuery)) {
+          if (await maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed') {
+            return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+          }
+          check();
+        }
+        if (projectQuery) {
+          if (req.isNew) workingDir = await access.scratch();
+          check();
+        } else {
+          if (!req.isNew && workspaceHandoff === undefined) {
+            const history = await listMessagesForAgentHandoff(req.sessionId, 400);
+            if (history.length) workspaceHandoff = buildHandoffText(history, { fromLabel: 'Cindy', toLabel: 'Cindy' });
+          }
+          check();
+          const prepared = await access.prepare();
+          let bound = false;
+          try {
+            check();
+            if (!req.isNew) {
+              await bindHookWorktree(req.sessionId, workingDir, access.root, prepared.path, check);
+              bound = true;
+              check();
+              ports.updateQueuedWorkingDir?.(req.sessionId, prepared.path);
+              runtime.sessionPatched(req.sessionId, { workingDir: prepared.path, worktreePath: prepared.path, sdkSessionId: null });
+            }
+            access.activated(prepared.path);
+            workingDir = prepared.path;
+            resumeSessionId = undefined;
+          } catch (error) {
+            if (!bound) await prepared.cleanup().catch(() => undefined);
+            throw error;
+          }
+        }
+      }
 
       let session: Awaited<ReturnType<ReturnType<ImRuntimePorts['maker']>['createSession']>>;
       const createOpts: Parameters<ReturnType<ImRuntimePorts['maker']>['createSession']>[0] = {
         id: req.sessionId,
         agentKind: effectiveAgentKind,
         workingDir,
+        ...(projectQuery && access ? {
+          readOnlyTools: true as const, imProjectQuery: projectQuery, projectDir: access.root, extraDirs: [access.root],
+        } : {}),
         model: effectiveModel,
         ...(agentDeviceId ? { agentDeviceId } : {}),
         ...(providerId !== null ? { providerId } : {}),
@@ -1275,6 +1484,7 @@ export function createMakerHookSessionRunner(
                 id: req.sessionId,
                 agentKind: effectiveAgentKind,
                 workDir: workingDir,
+                ...(projectQuery && access ? { projectDir: access.root } : {}),
                 title: req.title ?? 'New task',
                 model: admitted.model,
                 ...(agentDeviceId ? { agentDeviceId } : {}),
@@ -1501,7 +1711,7 @@ export function createMakerHookSessionRunner(
       let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
-      let hookUserMessagePersisted = false;
+      let hookUserMessagePersisted = Boolean(req.worktreeContinuation);
       const releaseAttemptResources = (): void => {
         releaseFeishuCards?.();
         releaseFeishuCards = undefined;
@@ -1573,6 +1783,7 @@ export function createMakerHookSessionRunner(
       }
       let turnTerminalNotified = false;
       const notifyTurnTerminalOnce = (): void => {
+        if (projectQuery && session.imProjectQuery?.requested) return;
         if (turnTerminalNotified) return;
         turnTerminalNotified = true;
         try {
@@ -1606,115 +1817,14 @@ export function createMakerHookSessionRunner(
         ...(req.source?.im ? { surface: 'im' as const } : {}),
       } as const;
 
-      const decoded =
-        req.attachments && req.attachments.length > 0
-          ? decodeAttachments(req.attachments, log)
-          : { images: [], files: [], skipped: 0 };
-      let inboundAttachmentFailures = decoded.skipped;
-      const readOnlyAttachmentPaths: string[] = [];
-      const imageBlocks: UserContentBlock[] = [];
-      const imageRefs: Array<{ url: string; mimeType: string; originalName: string }> = [];
-      for (const img of decoded.images) {
-        try {
-          const { url } = await ports.ingestMedia({
-            buffer: img.bytes,
-            mimeType: img.mimeType,
-            refs: [
-              {
-                refKind: 'session-attachment',
-                refId: session.id,
-                originSessionId: session.id,
-                originKind: 'user',
-              },
-            ],
-          });
-          const { absPath } = ports.resolveCindyMediaUrl(url);
-          imageBlocks.push({ type: 'image', path: absPath, mimeType: img.mimeType });
-          readOnlyAttachmentPaths.push(absPath);
-          imageRefs.push({
-            url,
-            mimeType: img.mimeType,
-            originalName: sanitizeAttachmentName(img.name ?? 'image'),
-          });
-        } catch (err) {
-          inboundAttachmentFailures += 1;
-          log.warn(
-            `hook image ingest failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
+      const attachmentKey = req.isNew ? undefined : req.attachmentPreparationKey;
+      let preparation = attachmentKey ? attachmentWriteReceipts.get(attachmentKey) : undefined;
+      if (attachmentKey && (preparation?.sessionId !== session.id || preparation.attachments !== req.attachments)) {
+        preparation = { sessionId: session.id, attachments: req.attachments, writes: createAttachmentWriteReceipts() };
+        attachmentWriteReceipts.set(attachmentKey, preparation);
       }
-      const fileBlocks: UserContentBlock[] = [];
-      const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
-      const plainFiles: typeof decoded.files = [];
-      for (const file of decoded.files) {
-        const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
-        if (!ports.isCindyMediaMime(mimeType)) {
-          if (/^(?:image|audio|video|model)\//.test(mimeType)) {
-            inboundAttachmentFailures += 1;
-            log.warn(`hook media attachment skipped (unsupported cindy-media MIME ${mimeType})`);
-          } else {
-            plainFiles.push(file);
-          }
-          continue;
-        }
-        try {
-          const { url } = await ports.ingestMedia({
-            buffer: file.bytes,
-            mimeType,
-            refs: [
-              {
-                refKind: 'session-attachment',
-                refId: session.id,
-                originSessionId: session.id,
-                originKind: 'user',
-              },
-            ],
-          });
-          const { absPath } = ports.resolveCindyMediaUrl(url);
-          fileBlocks.push({ type: 'file', path: absPath, mimeType });
-          readOnlyAttachmentPaths.push(absPath);
-          const safeName = sanitizeAttachmentName(file.name);
-          fileRefs.push({ name: safeName, path: url, mimeType });
-        } catch (err) {
-          inboundAttachmentFailures += 1;
-          log.warn(
-            `hook media ingest failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-      if (plainFiles.length > 0) {
-        const attachRoot = ports.attachmentRoot();
-        const attachDir = path.join(attachRoot, session.id);
-        if (!attachDir.startsWith(attachRoot + path.sep)) {
-          inboundAttachmentFailures += plainFiles.length;
-          log.warn(
-            `hook attachment dir escapes root (sessionId=${session.id}), skipping file attachments`,
-          );
-        } else
-          try {
-            await fs.mkdir(attachDir, { recursive: true });
-            for (const file of plainFiles) {
-              const safeName = sanitizeAttachmentName(file.name);
-              const absPath = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
-              try {
-                await fs.writeFile(absPath, file.bytes);
-                fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
-                readOnlyAttachmentPaths.push(absPath);
-                fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
-              } catch (err) {
-                inboundAttachmentFailures += 1;
-                log.warn(
-                  `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
-                );
-              }
-            }
-          } catch (err) {
-            inboundAttachmentFailures += plainFiles.length;
-            log.warn(
-              `hook attachment dir create failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-      }
+      const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs, readOnlyAttachmentPaths } =
+        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes);
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });
@@ -1807,19 +1917,25 @@ export function createMakerHookSessionRunner(
               ...contextImageBlocks,
             ]
           : promptWithNote;
-      const sendContent = replacementHandoff
+      const originalContent = replacementHandoff
         ? (prependHandoffToUserMessage(
             { type: 'user', content: sendContentBase },
             replacementHandoff,
           ) as UserMessage).content
         : sendContentBase;
+      if (session.imProjectQuery) session.imProjectQuery.requested = false;
+      const sendContent = projectQuery
+        ? (prependNoteToWireUserMessage({ type: 'user', content: originalContent }, projectQuery.note) as UserMessage).content
+        : workspaceHandoff
+          ? (prependHandoffToUserMessage({ type: 'user', content: originalContent }, workspaceHandoff) as UserMessage).content
+          : originalContent;
       const userText = req.userText ?? req.source?.userText ?? req.prompt;
       const userMessageContent =
         imageRefs.length > 0 || fileRefs.length > 0
           ? { text: userText, images: imageRefs, files: fileRefs }
           : userText;
 
-      const turnChangeAnchorClientId = randomUUID();
+      const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? randomUUID();
       let turnChangeSetStarted = false;
       const trustedChannelOrigin = mainOwnedChannelOrigin(req.source?.im);
       const ownerHookSource = ownerAuthenticatedHookSource(req.source?.im);
@@ -1834,6 +1950,7 @@ export function createMakerHookSessionRunner(
           )
         : undefined;
       const bindAttemptProviderHooks = (): void => {
+        req.projectAccess?.assertCurrent();
         if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
@@ -1868,6 +1985,12 @@ export function createMakerHookSessionRunner(
               || (ownerHookSource === 'slack' && !/^(?:(?:team-)?slack:)?dm:/.test(req.origin.externalKey)) ? 'group' : 'direct',
             requesterIsOwner: true,
             companion: Boolean(req.companionBotId),
+            assertCurrent: () => {
+              assertAccount?.();
+              if (req.isCancelRequested?.() || req.cancelSignal?.aborted === true) {
+                throw new Error('HOOK_TURN_CANCELLED');
+              }
+            },
             ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),
           };
           releaseXCompanionScope = beginChannelToolScope({
@@ -1942,7 +2065,7 @@ export function createMakerHookSessionRunner(
 
       try {
         const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
-        let userMessagePersisted = false;
+        let userMessagePersisted = Boolean(req.worktreeContinuation);
         let pendingStartupFailure: { errorData: unknown; errorReason?: string | null; errorMessage: string } | null = null;
         const buildHookStartupRejectionData = (
           rejectedOutcome: { reason: string; diagnostic?: string; upstreamStatus?: number },
@@ -2093,6 +2216,9 @@ export function createMakerHookSessionRunner(
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
           observer.stop();
+          if (!userMessagePersisted && isSessionRunningError(err)) {
+            return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+          }
           const errMsg = err instanceof Error ? err.message : String(err);
           if (
             readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
@@ -2186,8 +2312,9 @@ export function createMakerHookSessionRunner(
           if (recovery.action === 'stop') {
             return await failTerminally();
           }
-          forceContinuation = forceContinuation || recovery.forceContinuation;
-          const useContinuationPrompt = hadAnyOutput || forceContinuation;
+          const isSafetyModelSwitch = recovery.action === 'switch-model-group' && recovery.excludeCurrentModel === true;
+          forceContinuation = isSafetyModelSwitch ? false : (forceContinuation || recovery.forceContinuation);
+          const useContinuationPrompt = !isSafetyModelSwitch && (hadAnyOutput || forceContinuation);
           releaseAttemptResources();
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
@@ -2208,9 +2335,14 @@ export function createMakerHookSessionRunner(
                   hasImages,
                   ...(!useContinuationPrompt && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
                   ...(recovery.accountUnavailable ? { accountUnavailable: true } : {}),
+                  ...(recovery.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
                   ...(recovery.locationUnavailable ? { locationUnavailable: true } : {}),
                   ...(recovery.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-                  ...(recovery.cause !== 'overload' ? { fallbackReason: recovery.cause } : {}),
+                  ...(recovery.fallbackReason
+                    ? { fallbackReason: recovery.fallbackReason }
+                    : recovery.cause !== 'overload'
+                      ? { fallbackReason: recovery.cause }
+                      : {}),
                   ...(recovery.allowBotFallback ? { allowBotFallback: true } : {}),
                   isCurrent: () =>
                     !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
@@ -2504,6 +2636,15 @@ export function createMakerHookSessionRunner(
         finalizeInteractions();
       }
 
+      if (projectQuery && session.imProjectQuery?.requested && req.projectAccess) {
+        req.projectAccess.assertCurrent();
+        const history = await listMessagesForAgentHandoff(req.sessionId, 400);
+        const current = history.findIndex(row => row.clientId === turnChangeAnchorClientId);
+        const prior = current < 0 ? history : history.slice(0, current);
+        const handoff = prior.length ? buildHandoffText(prior, { fromLabel: 'Cindy', toLabel: 'Cindy' }) : '';
+        return { status: 'ok', finalText: '', errorMessage: null, durationMs: Date.now() - startedAt,
+          requestWorktree: { inputId: turnChangeAnchorClientId, handoff } };
+      }
       const collected = await collectOutboundForFinalText(
         ports,
         session.id,
@@ -2563,6 +2704,7 @@ export function createMakerHookSessionRunner(
         status: 'error', finalText: '', errorMessage: imText('imBot.text.hook.run.cancelledBeforeRun'), durationMs: 0,
       });
       const reportPreDispatchFailure = async (err: unknown): Promise<HookRunOutcome> => {
+        if (isSessionRunningError(err)) return sessionBusyBeforeDispatchOutcome(0);
         const subscriptionNotice = subscriptionAccountErrorNotice(err);
         if (subscriptionNotice) return { status: 'error', finalText: '', errorMessage: subscriptionNotice, durationMs: 0 };
         if (isRemoteAgentFailure(err)) {
@@ -2770,6 +2912,11 @@ export function createMakerHookSessionRunner(
       };
       try {
         if (!isCurrent()) return cancelledOutcome();
+        if (ports.ensureImWorktreeReady && !req.companionBotId &&
+          !await ports.ensureImWorktreeReady(req.sessionId, req.workingDir)) {
+          return { status: 'error', finalText: '', errorMessage: imText('imBot.text.hook.run.liveSessionDirUnmapped'), durationMs: 0 };
+        }
+        if (!isCurrent()) return cancelledOutcome();
         return await runner.run(req, releaseOnce);
       } finally {
         releaseOnce();
@@ -2778,7 +2925,14 @@ export function createMakerHookSessionRunner(
   };
   return { ...lockedRunner, run: req => {
     const scope = readImRuntimePorts().withInputAttempt;
-    return scope ? scope(() => lockedRunner.run(req)) : lockedRunner.run(req);
+    const execute = async (): Promise<HookRunOutcome> => {
+      const first = await lockedRunner.run(req);
+      if (!first.requestWorktree || !req.projectAccess) return first;
+      req.projectAccess.assertCurrent();
+      return lockedRunner.run({ ...req, isNew: false, worktreeContinuation: first.requestWorktree,
+        onProviderAccepted: undefined, replacementOfSessionId: undefined, replacementPrompt: undefined });
+    };
+    return scope ? scope(execute) : execute();
   } };
 }
 

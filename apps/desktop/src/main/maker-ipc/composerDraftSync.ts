@@ -12,8 +12,10 @@ import {
   type ComposerDraftChangedEvent,
   type ComposerDraftMutateResult,
 } from '@cindy/device-link';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import {
   activeOwnerScopeKey,
+  getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
 } from '../appSessionState.js';
 import { ingestChatImageBuffer } from '../cindy-media/chatAttachments.js';
@@ -33,9 +35,10 @@ import {
 } from '../device-link/remoteAttachment.js';
 import { createLogger } from '../logger.js';
 import { createComposerDraftStore } from '../maker-host/composerDraftsCore.js';
-import { createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
+import { cleanupDraftStagedFile, createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
 import { withOutboxMediaLock, assertOutboxMediaAvailable } from '../cindy-media/outboxProtection.js';
-import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { getUserDataDir } from '../userDataPath.js';
+import { activeDataOwnerId, hasCommittedOwner, ownerScopedPath } from '../ownerContext.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { setDesktopComposerDraftLifecycleClearer } from './composerDraftLifecycle.js';
@@ -67,15 +70,6 @@ function isOwnerChatAttachmentsPath(candidate: string): boolean {
   }
 }
 
-function isOwnerDraftAttachmentsPath(candidate: string): boolean {
-  try {
-    const root = path.resolve(path.join(ownerScopedPath('chat-attachments'), 'drafts'));
-    const resolved = path.resolve(candidate);
-    return resolved.startsWith(`${root}${path.sep}`);
-  } catch {
-    return false;
-  }
-}
 
 let composerDraftStoreInstance: ReturnType<typeof createComposerDraftStore> | null = null;
 let desktopRemoteOutboxStoreInstance: ReturnType<typeof createDesktopRemoteOutboxStore> | null = null;
@@ -83,8 +77,12 @@ let desktopRemoteOutboxStoreInstance: ReturnType<typeof createDesktopRemoteOutbo
 function getComposerDraftStore() {
   if (!composerDraftStoreInstance) {
     composerDraftStoreInstance = createComposerDraftStore({
+      withMediaLock: withOutboxMediaLock,
+      assertMediaAvailable: assertOutboxMediaAvailable,
       resolveOwnerScope: activeOwnerScopeKey,
+      resolveProfileRoot: () => activeDataOwnerId() ? getUserDataDir() : os.tmpdir(),
       resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
+      hasDataOwner: hasCommittedOwner,
       isBoundaryPending: isAppSessionBoundaryPending,
       isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
       materializeAttachment: async ({ attachment, assertScopeCurrent }) => {
@@ -144,9 +142,7 @@ function getComposerDraftStore() {
         }
       },
       cleanupMaterializedAttachment: async (attachment) => {
-        if (attachment.stagedPath && isOwnerDraftAttachmentsPath(attachment.stagedPath)) {
-          await fs.unlink(attachment.stagedPath).catch(() => undefined);
-        }
+        cleanupDraftStagedFile(attachment.stagedPath, path.dirname(ownerScopedPath('composer-drafts.json')));
       },
       onChanged: (event, ownerScopeKey) => {
         if (isAppSessionBoundaryPending()) return;
@@ -168,6 +164,7 @@ function getComposerDraftStore() {
 function getDesktopRemoteOutboxStore() {
   if (!desktopRemoteOutboxStoreInstance) {
     desktopRemoteOutboxStoreInstance = createDesktopRemoteOutboxStore({
+      resolveProfileRoot: getUserDataDir,
       resolveOwnerScope: activeOwnerScopeKey,
       resolveFilePath: () => {
         if (!activeDataOwnerId()) throwIpcError('PRECONDITION_FAILED', 'Outbox requires an account');
@@ -226,9 +223,17 @@ export function registerComposerDraftIpc(deps: {
     return getComposerDraftStore().list();
   });
 
-  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, (event, mutation: unknown) => {
+  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, (event, mutation: unknown, owner: unknown) => {
     const context = assertDraftCallerAuthorized(event);
-    return getComposerDraftStore().mutate(mutation, context);
+    if (context.caller === 'remote') return getComposerDraftStore().mutate(mutation, context);
+    const assertCurrent = () => {
+      const current = getActiveDataOwnerPushStamp();
+      if (isAppSessionBoundaryPending() || !current.dataOwnerId || !matchesHostIpcOwnerStamp(owner, current)) {
+        throwIpcError('OWNER_CHANGED', 'Active account changed');
+      }
+    };
+    assertCurrent();
+    return getComposerDraftStore().mutate(mutation, context, assertCurrent);
   });
 
   ipcMain.handle(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL, (event) => {
@@ -265,7 +270,7 @@ export function clearDesktopComposerDraftForLifecycle(
 
 export function getDesktopProtectedComposerMediaUrlsSync(): string[] {
   const urls = new Set<string>();
-  for (const url of getComposerDraftStore().getAllProtectedMediaUrlsSync()) urls.add(url);
+  for (const url of getComposerDraftStore().getAllProtectedMediaUrlsSync({ requireOwner: true })) urls.add(url);
   for (const url of getDesktopRemoteOutboxStore().getAllProtectedMediaUrlsSync()) urls.add(url);
   return [...urls];
 }

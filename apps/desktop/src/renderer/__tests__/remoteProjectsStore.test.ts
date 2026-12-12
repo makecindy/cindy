@@ -10,8 +10,10 @@ import {
   setRemoteSessionBootstrapRetryImpl,
   subscribeRemoteSessionRemoval,
 } from '@/features/device-link/remoteProjectsStore';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { commitRemoteSessionHandoff, previewRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
 import * as remoteRefresh from '@/features/device-link/refreshRemoteSessions';
+import * as offlineInbox from '@/features/device-link/offlineInboxIntentsStore';
 import { clearSessionStarting } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -98,6 +100,40 @@ describe('remoteProjectsStore', () => {
     remoteProjectsStore.applyPatch('host', 'same', { lastActivityAt: '2026-01-02T00:00:00.000Z' });
     expect(freshRead()).toBe(true);
     expect(freshRead.mergeActivity(mk('same')).lastActivityAt).toBe('2026-01-02T00:00:00.000Z');
+  });
+
+  it('refreshes only the matching device when session positions are unchanged and invalidates stale detail reads', () => {
+    const store = remoteProjectsStore;
+    const rows = [mk('hidden', { source: 'cindy-make' }), mk('same'), mk('changed')];
+    store.setDeviceSessions('other', 'Other', [mk('unrelated')]);
+    store.setDeviceSessions('host', 'Host', rows);
+    const prior = store.getVisibleMergedRemoteSessions();
+    const raw = store.getMergedRemoteSessions();
+    const read = store.captureSessionRead('host', 'same');
+    const changed = [rows[0], rows[1], mk('changed', { title: 'new' })];
+    const lookup = vi.spyOn(offlineInbox, 'getOfflineInboxIntent');
+    const notified = vi.fn(() => store.getSessionTitle('changed'));
+    const unsubscribe = store.subscribe(notified);
+    try {
+      store.setDeviceSessions('host', 'Host', changed);
+      expect(lookup).not.toHaveBeenCalledWith('other', 'unrelated');
+    } finally {
+      lookup.mockRestore();
+      unsubscribe();
+    }
+    expect(notified).toHaveBeenCalledTimes(1);
+    expect(notified).toHaveReturnedWith('new');
+    expect(read()).toBe(false);
+    expect(raw[3].title).toBe('changed');
+    expect(store.getMergedRemoteSessions()[2]).not.toBe(raw[2]);
+    const next = store.getVisibleMergedRemoteSessions();
+    expect(next.map(row => row.title)).toEqual(['unrelated', 'same', 'new']);
+    expect(next[0]).toBe(prior[0]);
+    expect(next[1]).toBe(prior[1]);
+    store.setDeviceSessions('host', 'Host', [mk('hidden'), changed[1], changed[2]]);
+    store.applyPatch('host', 'same', { title: 'different' });
+    expect(store.getVisibleMergedRemoteSessions().map(row => row.title))
+      .toEqual(['unrelated', 'hidden', 'different', 'new']);
   });
 
   it('reuses a previously compared visible row without encoding it on the next patch', () => {
@@ -432,6 +468,78 @@ describe('remoteProjectsStore', () => {
   });
 
   describe('applyPatch(push 驱动镜像)', () => {
+    it('publishes a single activity update atomically without projecting unrelated rows', () => {
+      const store = remoteProjectsStore;
+      store.setDeviceSessions('A', 'A', Array.from({ length: 500 }, (_, i) => mk('other-' + i)));
+      store.setDeviceSessions('B', 'B', [mk('hidden', { source: 'cindy-make' }), mk('target'), mk('tail')]);
+      const raw = store.getMergedRemoteSessions();
+      const visible = store.getVisibleMergedRemoteSessions();
+      const local = store.getDeviceSessions('B');
+      const read = store.captureSessionRead('B', 'target');
+      const devices = store.getDeviceList();
+      const notifications: string[][] = [];
+      const unsubscribe = store.subscribe(() => {
+        notifications.push([
+          store.getDeviceSessions('B')[1].title,
+          store.getMergedRemoteSessions()[501].title,
+          store.getVisibleMergedRemoteSessions()[500].title,
+          store.getSessionTitle('target')!,
+        ]);
+      });
+      const lookups = vi.spyOn(offlineInbox, 'getOfflineInboxIntent');
+      const stringify = vi.spyOn(JSON, 'stringify');
+      try {
+        store.applyPatch('B', 'target', { title: 'renamed', preview: 'latest', totalTokenUsage: 33, updatedAt: 1234 });
+        expect(stringify.mock.calls.some(([value]) => value === visible[500])).toBe(false);
+        expect(lookups).toHaveBeenCalledExactlyOnceWith('B', 'target');
+      } finally {
+        stringify.mockRestore();
+        lookups.mockRestore();
+        unsubscribe();
+      }
+      expect(notifications).toEqual([Array(4).fill('renamed')]);
+      expect([raw[501].title, visible[500].title, local[1].title]).toEqual(Array(3).fill('target'));
+      expect(store.getDeviceList()).toBe(devices);
+      expect(store.getVisibleMergedRemoteSessions()[501]).toBe(visible[501]);
+      expect(store.getMergedRemoteSessions()[0]).toBe(raw[0]);
+      expect(read()).toBe(true);
+      expect(read.mergeActivity(mk('target'))).toMatchObject({
+        title: 'renamed', preview: 'latest', totalTokenUsage: 33, updatedAt: new Date(1234).toISOString(),
+      });
+      const unchanged = store.getVisibleMergedRemoteSessions();
+      store.applyPatch('B', 'target', { title: 'renamed' });
+      store.applyPatch('B', 'hidden', { title: 'invisible' });
+      expect(store.getVisibleMergedRemoteSessions()).toBe(unchanged);
+      expect(store.getSessionTitle('hidden')).toBe('invisible');
+      store.applyPatch('B', 'target', { title: '' });
+      expect(store.getSessionTitle('target')).toBeNull();
+    });
+
+    it('tracks positions across replacement, duplicate ownership, deletion and nested patches', () => {
+      const store = remoteProjectsStore;
+      store.setDeviceSessions('A', 'A', [mk('one'), mk('two')]);
+      store.setDeviceSessions('B', 'B', [mk('two'), mk('three')]);
+      store.applyPatch('A', 'two', { userSendAt: '2026-09-01T00:00:00Z', title: 'fresh' });
+      expect(getSessionDeviceId('two')).toBe('A');
+      expect(store.getSessionTitle('two')).toBe('fresh');
+      store.pinSessionOrigin('B', 'two');
+      store.applyPatch('A', 'two', { title: 'old' });
+      expect(store.getSessionTitle('two')).toBe('two');
+      store.removeDevice('A');
+      store.setDeviceSessions('B', 'B', [mk('three'), mk('two')]);
+      const unsubscribe = store.subscribePatches((_device, id) => {
+        if (id === 'two') store.applyPatch('B', 'three', { status: 'deleted' });
+      });
+      try {
+        store.applyPatch('B', 'two', { title: 'after deletion' });
+      } finally {
+        unsubscribe();
+      }
+      expect(store.getVisibleMergedRemoteSessions().map(row => row.title)).toEqual(['after deletion']);
+      expect(store.getMergedRemoteSessions().map(row => row.title)).toEqual(['after deletion']);
+      expect(store.getSessionTitle('two')).toBe('after deletion');
+    });
+
     it('就地幂等合并字段(title / pinnedAt / model)', () => {
       remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { model: 'gpt-5.4' })]);
       remoteProjectsStore.applyPatch('dev-B', 's1', { title: 'New', model: 'opus-4-8' });
@@ -1318,6 +1426,91 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     remoteProjectsStore.removeDevice('dev-A');
     expect(remoteProjectsStore.getDeviceLatestActivityAt()).toEqual({
       'dev-B': Date.parse('2026-11-24T05:00:00.000Z'),
+    });
+  });
+
+  describe('migrated companion origin rebinding and shard ranking', () => {
+    it('releases only the main chat when the verified companion returns to this computer', () => {
+      const main = mk('returning-chat', { source: 'bot' });
+      const history = mk('old-history', { source: 'bot', parentSessionId: main.id });
+      const ordinary = mk('old-task', { source: 'desktop' });
+      const device = 'old-mac';
+      remoteProjectsStore.setDeviceSessions(device, 'Old Mac', [main, history, ordinary]);
+      remoteProjectsStore.markCompanionSessionOrigin(device, main.id);
+      remoteProjectsStore.pinSessionOrigin(device, history.id);
+      remoteProjectsStore.pinSessionOrigin(device, ordinary.id);
+      expect(getStickySessionDeviceId(main.id)).toBe(device);
+      const oldRead = remoteProjectsStore.captureSessionRead(device, main.id);
+
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(main.id);
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(ordinary.id);
+      expect(oldRead()).toBe(false);
+      expect(getStickySessionDeviceId(main.id)).toBeUndefined();
+      expect(getSessionDeviceId(history.id)).toBe(device);
+      expect(getSessionDeviceId(ordinary.id)).toBe(device);
+
+      remoteProjectsStore.removeDevice(device);
+      remoteProjectsStore.hydrateFromCache([{ deviceId: device, deviceName: 'Old Mac', sessions: [main] }]);
+      remoteProjectsStore.setDeviceSessions(device, 'Old Mac', [main]);
+      remoteProjectsStore.addSessionDetail(device, main);
+      expect(remoteProjectsStore.getDeviceSessions(device)).toEqual([]);
+      expect(getStickySessionDeviceId(main.id)).toBeUndefined();
+
+      expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-mac', 'New Mac', main)).toBe(true);
+      expect(getStickySessionDeviceId(main.id)).toBe('new-mac');
+    });
+
+    it('rebinds a migrated bot session from an offline shard or companion pin and blocks late cache resurrection', () => {
+      const staleBot = { ...mk('bot-main', { title: 'Old Mac Bot' }), source: 'bot' as const, updatedAt: '2026-12-08T10:00:00.000Z' };
+      const freshBot = { ...mk('bot-main', { title: 'New Mini Bot' }), source: 'bot' as const, updatedAt: '2026-12-11T08:00:00.000Z' };
+      remoteProjectsStore.hydrateFromCache([{ deviceId: 'old-mac', deviceName: 'Old Mac', sessions: [staleBot] }]);
+      remoteProjectsStore.markDeviceDisconnected('old-mac');
+      remoteProjectsStore.pinSessionOrigin('old-mac', 'bot-main');
+      remoteProjectsStore.markCompanionSessionOrigin('old-mac', 'bot-main');
+
+      expect(remoteProjectsStore.canRebindCompanionSessionOrigin('bot-main', 'new-mini')).toBe(true);
+      expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-mini', 'New Mini', freshBot)).toBe(true);
+      expect(getSessionDeviceId('bot-main')).toBe('new-mini');
+      expect(remoteProjectsStore.getDeviceSessions('old-mac').some((s) => s.id === 'bot-main')).toBe(false);
+      expect(remoteProjectsStore.getDeviceSessions('new-mini').find((s) => s.id === 'bot-main')?.title).toBe('New Mini Bot');
+      expect(remoteProjectsStore.getVisibleMergedRemoteSessions().filter((s) => s.id === 'bot-main')).toHaveLength(1);
+
+      remoteProjectsStore.removeDevice('old-mac');
+      remoteProjectsStore.hydrateFromCache([{ deviceId: 'old-mac', deviceName: 'Old Mac', sessions: [staleBot] }]);
+      expect(remoteProjectsStore.getDeviceSessions('old-mac').some((s) => s.id === 'bot-main')).toBe(false);
+      expect(getSessionDeviceId('bot-main')).toBe('new-mini');
+    });
+
+    it('strictly refuses to rebind non-bot tasks or ordinary pinned sessions', () => {
+      const ordinary = { ...mk('ordinary-1', { title: 'Work Task' }), source: 'desktop' as const };
+      remoteProjectsStore.setDeviceSessions('old-mac', 'Old Mac', [ordinary]);
+      remoteProjectsStore.markDeviceDisconnected('old-mac');
+
+      expect(remoteProjectsStore.canRebindCompanionSessionOrigin('ordinary-1', 'new-mini')).toBe(false);
+      expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-mini', 'New Mini', { ...ordinary, source: 'bot' })).toBe(false);
+      expect(getSessionDeviceId('ordinary-1')).toBe('old-mac');
+      expect(remoteProjectsStore.getDeviceSessions('old-mac').some((s) => s.id === 'ordinary-1')).toBe(true);
+
+      remoteProjectsStore.pinSessionOrigin('old-mac', 'pinned-ordinary');
+      expect(remoteProjectsStore.canRebindCompanionSessionOrigin('pinned-ordinary', 'new-mini')).toBe(false);
+      expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-mini', 'New Mini', { ...mk('pinned-ordinary'), source: 'bot' })).toBe(false);
+      expect(getSessionDeviceId('pinned-ordinary')).toBe('old-mac');
+
+      const bot = { ...mk('bot-only'), source: 'bot' as const };
+      remoteProjectsStore.setDeviceSessions('old-mac', 'Old Mac', [bot]);
+      expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-mini', 'New Mini', { ...bot, source: 'desktop' })).toBe(false);
+      expect(getSessionDeviceId('bot-only')).toBe('old-mac');
+    });
+
+    it('prefers connected and fresher shards over disconnected cached shards for duplicate unpinned session ids', () => {
+      const oldCopy = { ...mk('dup-migrated', { title: 'Old Copy' }), source: 'bot' as const, updatedAt: '2026-12-08T10:00:00.000Z' };
+      const newCopy = { ...mk('dup-migrated', { title: 'New Copy' }), source: 'bot' as const, updatedAt: '2026-12-11T08:00:00.000Z' };
+      remoteProjectsStore.setDeviceSessions('new-mini', 'New Mini', [newCopy]);
+      remoteProjectsStore.hydrateFromCache([{ deviceId: 'old-mac', deviceName: 'Old Mac', sessions: [oldCopy] }]);
+      remoteProjectsStore.markDeviceDisconnected('old-mac');
+
+      expect(getSessionDeviceId('dup-migrated')).toBe('new-mini');
+      expect(remoteProjectsStore.getSessionTitle('dup-migrated')).toBe('New Copy');
     });
   });
 });

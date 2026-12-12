@@ -1,4 +1,4 @@
-import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
@@ -83,6 +83,7 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
 
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
   'maker:create-session',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:send',
   'maker:abort-session',
   'maker:input:enqueue',

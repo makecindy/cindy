@@ -67,6 +67,7 @@ import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { ComposerEffortTrigger, type ComposerEffortShortcut } from './ComposerEffortTrigger';
+import { Select } from '@/components/ui/select';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
   COMPOSER_MENU_ROW,
@@ -483,6 +484,8 @@ function hostRoutedPluginEngineModelName(
   )) return undefined;
   if (hostProviderId.startsWith('byok-')) {
     if (provider.source !== 'organization') return undefined;
+    if (engine.boundByokModels !== undefined) return engine.boundByokModels[hostProviderId]?.includes(modelId)
+      ? provider.byokPluginModels?.find(model => model.id === modelId)?.name : undefined;
     const model = findCatalogModel(provider, modelId, 'claude-code', { exact: true });
     return model && modelProtocolComparison(provider, { 'claude-code': model }).forAgent('claude-code')?.outbound === 'anthropic-messages'
       ? model.name : undefined;
@@ -717,6 +720,7 @@ export interface ModelSelectorBaseProps {
   shortcut?: string;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
+  onPickerIdleClose?: () => void;
   id?: string;
   'aria-describedby'?: string;
   'aria-invalid'?: boolean;
@@ -779,9 +783,11 @@ export interface ModelSelectorBaseProps {
   ultraCompactToolbar?: boolean;
   composerRef?: { readonly current: HTMLElement | null };
   triggerVariant?: 'toolbar' | 'field';
+  engineIconOnly?: boolean;
   visualVariant?: 'default' | 'create-agent';
   useMorphPopover?: boolean;
   showEffortShortcut?: boolean;
+  showEffortField?: boolean;
   restoreFocusTarget?: () => HTMLElement | null;
   popoverSide?: 'top' | 'bottom';
   configurationEnabled?: UnifiedModelPanelProps['configurationEnabled'];
@@ -2004,10 +2010,10 @@ function ModelSelectorContentView({
   const pricePresentationOf = (
     providerId: string | null,
     id: string,
-    agentOverride?: AgentKind,
+    agentOverride?: AgentKind | null,
   ) => {
     if (deviceId) return null;
-    const priceAgentKind = agentOverride ?? currentAgentKind;
+    const priceAgentKind = agentOverride === undefined ? currentAgentKind : agentOverride;
     const effectiveProviderId =
       providerId ??
       (priceAgentKind
@@ -3454,7 +3460,8 @@ function ModelSelectorContentView({
                   favoritesOverride={preferenceStore?.modelGroupFavorites} />
               ),
             } : {})}
-            {...(effectivePluginEngines && effectivePluginEngines.engines.length > 0 ? {
+            {...(effectivePluginEngines && (effectivePluginEngines.engines.length > 0
+              || (!deviceId && providers.some(provider => provider.byokPluginModels?.length))) ? {
               pluginEngines: effectivePluginEngines,
               onPluginEnginePicked: () => onDismiss?.(),
             } : {})}
@@ -4014,6 +4021,7 @@ export function ModelSelector({
   changeCue = 0,
   shortcut,
   onOpenRequestConsumed,
+  onPickerIdleClose,
   pluginModels,
   modelGroups,
   readModelGroupDevices,
@@ -4052,9 +4060,11 @@ export function ModelSelector({
   ultraCompactToolbar = false,
   composerRef,
   triggerVariant = 'toolbar',
+  engineIconOnly = false,
   visualVariant = 'default',
   useMorphPopover = false,
   showEffortShortcut = false,
+  showEffortField = false,
   restoreFocusTarget,
   popoverSide = 'top',
   configurationEnabled = true,
@@ -4202,6 +4212,14 @@ export function ModelSelector({
     handleOpenChange(true);
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, disabled, handleOpenChange, onOpenRequestConsumed]);
+
+  const pickerActive = open || keepOpenForAgentSwitch || switching;
+  const prevPickerActiveRef = useRef(false);
+  useEffect(() => {
+    const wasActive = prevPickerActiveRef.current;
+    prevPickerActiveRef.current = pickerActive;
+    if (wasActive && !pickerActive) onPickerIdleClose?.();
+  }, [pickerActive, onPickerIdleClose]);
 
   const consumedToggleRequest = useRef(0);
   useEffect(() => {
@@ -4793,7 +4811,9 @@ export function ModelSelector({
           engine: engine ?? null,
           providerId: active.providerId,
           modelId: active.modelId,
-          effort: resolvePluginEngineEffort(engine, active.modelId, active.effort),
+          effort: configurationEnabled === true
+            ? resolvePluginEngineEffort(engine, active.modelId, active.effort)
+            : null,
         };
       })();
   const triggerEngineEffortLabel = triggerEngine?.effort
@@ -4812,9 +4832,11 @@ export function ModelSelector({
       : pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
         ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
     : null;
-  const triggerEngineModelLabel = triggerEngine
-    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
-    : null;
+  const showBoundModelRemoved = pluginEngineSession?.bindingRemoved === true && triggerEngine != null
+    && !triggerEngine.pending && !triggerEngineKnownModelName && triggerHostProviderId?.startsWith('byok-');
+  const triggerEngineModelLabel = showBoundModelRemoved
+    ? t('chat.errorBanner.chooseAnotherModel')
+    : triggerEngine ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId) : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
   const triggerTitle = triggerEngine
     ? [
@@ -4886,11 +4908,17 @@ export function ModelSelector({
     `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}|${managedCustomCompactModelName ?? ''}|${shownModelGroupEffortLabel ?? ''}`,
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
+  const engineMarkLabel = engineIconOnly && engineMarkOption
+    ? displayedEngineMarkVendor === 'cc' ? t('newChat.modelSelector.trigger.agent.claudeCode') : engineMarkOption.label
+    : undefined;
   const engineMarkNode = engineMarkOption ? (
     <span
       data-composer-engine-mark={displayedEngineMarkVendor}
       className="flex shrink-0 items-center"
-      aria-hidden="true"
+      aria-hidden={engineMarkLabel ? undefined : true}
+      role={engineMarkLabel ? 'img' : undefined}
+      aria-label={engineMarkLabel}
+      title={engineMarkLabel}
     >
       <engineMarkOption.Mark
         size={isCreateAgentVariant ? 11 : dense ? 11 : 12}
@@ -4905,6 +4933,7 @@ export function ModelSelector({
   ) : null;
   const agentIdentityPrefix =
     agentName &&
+    !engineIconOnly &&
     !isCompactToolbar &&
     !engineMarkOption ? (
       <>
@@ -4929,9 +4958,11 @@ export function ModelSelector({
     ) : null;
   const morphEnabled = useMorphPopover && !isFieldTrigger;
   const isDraftCustomRoute = !!shownModelGroupRow && !isManagedCustomRoute && !modelGroups?.managedMeta?.pendingSwitch;
-  const shortcutAllowed = showEffortShortcut && morphEnabled && configurationEnabled === true &&
+  const effortField = showEffortField && isFieldTrigger;
+  const fieldEngine = effortField && fieldShowsBuiltinModel ? engineMarkOption : null;
+  const shortcutAllowed = (effortField || (showEffortShortcut && morphEnabled)) && configurationEnabled === true &&
     showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
-  const shortcutEfforts = triggerProviderModel?.efforts ?? [];
+  const shortcutEfforts = triggerProviderModel?.efforts ?? (effortField ? efforts : []);
   const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
     (typeof fastModeConfigurable === 'boolean' ? fastModeConfigurable : fastModeConfigurable.includes(currentAgentKind)) &&
     !!(currentAgentKind === 'claude-code' ? cc.capabilities?.hasFastMode
@@ -5144,7 +5175,7 @@ export function ModelSelector({
     }
     if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
     if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
-      !triggerProvider?.connected) return null;
+        (!effortField && !triggerProvider?.connected)) return null;
     const clampedRouteDefault = rawRouteDefaultEffort
       ? resolveModelGroupCandidateEffort({ effort: rawRouteDefaultEffort }, {}, shortcutEfforts)
       : undefined;
@@ -5173,7 +5204,7 @@ export function ModelSelector({
       const row = pluginEngineModelRows(engine, triggerEngine.modelId, session ? 'session' : 'new-task')
         .find((item) => item.id === triggerEngine.modelId);
       const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelect;
-      if (!row || row.efforts.length < 2 || !(session || adjust)) return null;
+      if (!row || row.efforts.length < (effortField ? 1 : 2) || !(session || adjust)) return null;
       const modelId = triggerEngine.modelId;
       return {
         kind: 'engine' as const,
@@ -5241,7 +5272,7 @@ export function ModelSelector({
       };
     }
     if (modelGroups?.managedMeta?.pendingSwitch) return null;
-    if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
+    if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === effort) ||
       !triggerProvider?.connected) return null;
     return {
       kind: 'model' as const,
@@ -5379,6 +5410,9 @@ export function ModelSelector({
     followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
     modelDescription,
   ].filter(Boolean).join('\n');
+  const fieldModelLabel = fieldEngine && !engineIconOnly ? `${fieldEngine.label} · ${modelLabelContent}` : modelLabelContent;
+  const fieldNativeTitle = effortField && !draftModelWarning && !triggerNativeTitle.includes(fieldModelLabel)
+    ? [fieldModelLabel, triggerNativeTitle].filter(Boolean).join('\n') : triggerNativeTitle;
   const useShortcutTip = Boolean(shortcut && morphEnabled);
 
   const triggerButton = (
@@ -5397,13 +5431,14 @@ export function ModelSelector({
       onClick={morphEnabled ? () => handleOpenChange(!openRef.current) : undefined}
       aria-expanded={open && !disabled}
       aria-haspopup="listbox"
-      title={useShortcutTip ? undefined : triggerNativeTitle}
+      title={useShortcutTip ? undefined : fieldNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
         !splitPillChromeActive && 'relative',
         isFieldTrigger
           ? cn(
-              'w-full rounded-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
+              'w-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
+              effortField ? 'overflow-hidden rounded-lg' : 'rounded-full',
               'h-9',
               'hover:bg-[var(--surface-hover-soft)]',
               (error || ariaInvalid === true) &&
@@ -5432,7 +5467,11 @@ export function ModelSelector({
       )}
       {triggerEngine ? (
         <>
-          <span data-plugin-engine-trigger className="flex shrink-0 items-center" aria-hidden="true">
+          <span data-plugin-engine-trigger className="flex shrink-0 items-center"
+            aria-hidden={engineIconOnly ? undefined : true}
+            role={engineIconOnly ? 'img' : undefined}
+            aria-label={engineIconOnly ? triggerEngine.name : undefined}
+            title={engineIconOnly ? triggerEngine.name : undefined}>
             {activeRouteBadgeName && !triggerEngine.pending ? (
               <span
                 className={cn(
@@ -5445,7 +5484,7 @@ export function ModelSelector({
                 <RouteSourceMark markSize={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}>
                   <PluginEngineIcon
                     size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                    iconDataUrl={triggerEngine.engine?.iconDataUrl}
+                    iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine?.iconDataUrl}
                     className="text-current"
                   />
                 </RouteSourceMark>
@@ -5462,14 +5501,14 @@ export function ModelSelector({
               >
                 <PluginEngineIcon
                   size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                  iconDataUrl={triggerEngine.engine.iconDataUrl}
+                  iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine.iconDataUrl}
                   className="text-current"
                 />
               </RemoteSourceMark>
             ) : (
               <PluginEngineIcon
                 size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                iconDataUrl={triggerEngine.engine?.iconDataUrl}
+                iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine?.iconDataUrl}
                 className={cn(
                   'mr-1.5',
                   isCreateAgentVariant
@@ -5479,7 +5518,7 @@ export function ModelSelector({
               />
             )}
           </span>
-          {!isCompactToolbar && !triggerEngineKnownModelName && (
+          {!engineIconOnly && !isCompactToolbar && !triggerEngineKnownModelName && (
             <>
               <span
                 className={cn(
@@ -5555,7 +5594,11 @@ export function ModelSelector({
         </>
       ) : shownModelGroupRow ? (
         <>
-          {(() => {
+          {engineIconOnly ? (
+            <span className="inline-flex shrink-0" role="img" aria-label={shownModelGroupRow.name} title={shownModelGroupRow.name}>
+              <PluginEngineIcon size={14} className="text-current" />
+            </span>
+          ) : (() => {
             if (!modelGroups?.managedMeta?.pendingSwitch || !modelGroups.managedMeta.isSourceRoute) {
               return <ModelGroupIcon size={14} />;
             }
@@ -5708,7 +5751,7 @@ export function ModelSelector({
           {!currentModel && triggerRemoteModelLoadFailed && (
             <CircleAlert size={dense ? 12 : 13} className="shrink-0 text-[var(--error-fg)]" />
           )}
-          {markSourceId && activeRouteBadgeName ? (
+          {fieldEngine && (engineIconOnly || (!activeRouteBadgeName && !agentDevice)) ? engineMarkNode : markSourceId && activeRouteBadgeName ? (
             <span className={cn('mr-1.5 inline-flex', isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : 'text-[var(--model-trigger-text)]')}>
               <RouteSourceMark markSize={14}>
                 <ModelIconMark
@@ -5778,10 +5821,10 @@ export function ModelSelector({
             )}
             style={budgetGradientStyle}
           >
-            {modelLabelContent}
+            {fieldModelLabel}
           </span>
           {followBadge}
-          {showTriggerTailContent && !splitEffortTrigger && engineMarkNode}
+          {showTriggerTailContent && !splitEffortTrigger && !fieldEngine && engineMarkNode}
           {effortLabel && showTriggerTailContent && !splitEffortTrigger && (
             <>
               {!engineMarkOption && (
@@ -6036,7 +6079,7 @@ export function ModelSelector({
     );
   }
 
-  return (
+  const modelField = (
     <ModelSelectorPopover
       open={open || keepOpenForAgentSwitch}
       onOpenChange={handleOpenChange}
@@ -6045,6 +6088,28 @@ export function ModelSelector({
     >
       {content}
     </ModelSelectorPopover>
+  );
+  if (!effortField) return modelField;
+  const effortFieldLabel = t('newChat.modelSelector.effortLabel');
+  return (
+    <div className="flex w-full min-w-0 flex-wrap items-end gap-1.5">
+      <div className="grid min-w-0 max-w-full flex-[1_1_200px] grid-cols-[minmax(0,1fr)] gap-1.5">
+        <span className="text-12 text-[var(--text-secondary)]">{ariaContext ?? t('orca.rolePill.modelLabel')}</span>
+        {modelField}
+      </div>
+      <div className="grid w-[60px] shrink-0 grid-cols-[minmax(0,1fr)] gap-1.5">
+        <span className="break-words text-12 text-[var(--text-secondary)]">{effortFieldLabel}</span>
+        <Select size="compact" label={effortFieldLabel} placeholder={effortShortcut?.label ?? '—'}
+          className="gap-1 px-2"
+          disabled={switching || disabled || !effortShortcut || effortShortcut.efforts.length < 2}
+          value={effortShortcut?.effort || ''}
+          options={effortShortcut?.efforts.map((value) => ({ value, label: effortShortcut.labelOf(value) }))}
+          onValueChange={(value) => {
+            const picked = effortShortcut?.efforts.find((entry) => entry === value);
+            if (picked) void effortShortcut?.onEffortChange(picked);
+          }} />
+      </div>
+    </div>
   );
 }
 

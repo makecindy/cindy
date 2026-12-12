@@ -1,3 +1,4 @@
+import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -22,6 +23,11 @@ import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
+import {
+  canonicalMcpFingerprint,
+  diffMcpFingerprints,
+  extractCodexSessionMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh } from './app-server/account-rate-limits.js';
 
 import {
@@ -251,6 +257,7 @@ import {
   assertCodexRolloutRewriteSupported,
   readCodexRolloutModelProvider,
   sanitizeCodexForkRolloutFileInPlace,
+  bindCodexForkRollout,
 } from './rollout-sanitize.js';
 import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem } from './teammate-runtime-instructions.js';
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
@@ -263,7 +270,7 @@ import {
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -619,6 +626,27 @@ const REVIEW_CREDENTIAL_GLOB_DENIES: Record<string, 'deny'> = Object.fromEntries
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS.map((pattern) => [pattern, 'deny'] as const),
 );
 
+function readonlyReferencesConfig(workingDir: string, writableDirs: readonly string[] = []): Record<string, unknown> {
+  return {
+    [`permissions.${READONLY_REFERENCES_PERMISSION_PROFILE}`]: {
+      filesystem: {
+        ':root': 'read',
+        ':workspace_roots': 'read',
+        ':tmpdir': 'write',
+        ':slash_tmp': 'write',
+        [workingDir]: {
+          '.': 'write',
+          '.git': 'read',
+          '.agents': 'read',
+          '.codex': 'read',
+        },
+        ...Object.fromEntries(writableDirs.map(dir => [dir, 'write'])),
+      },
+      network: { enabled: false },
+    },
+  };
+}
+
 function quoteReviewConfigSegment(value: string): string {
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
@@ -693,6 +721,13 @@ const CODEX_SUBAGENT_NATIVE_USER_INPUT_DENIAL_MESSAGE =
   `[System — not a user answer] ${CODEX_SUBAGENT_ASK_USER_QUESTION_DENIAL_MESSAGE}`;
 const DISABLE_ASK_USER_DYNAMIC_TOOL_FALLBACK = process.env.XDT_CODEX_DISABLE_ASK_USER_DYNAMIC_TOOL === '1';
 const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
+
+const IM_WORKTREE_TOOL: DynamicToolSpec = {
+  type: 'function',
+  name: 'cindy_request_worktree',
+  description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+};
 
 const ASK_USER_DYNAMIC_TOOL: DynamicToolSpec = {
   type: 'function',
@@ -1805,7 +1840,8 @@ export class CodexAgent extends BaseAgent {
 
   private createHostSeqByKey = new Map<string, number>();
 
-  private hostSessionBindingLeases = new Map<string, number>();
+  private readonly idleOperationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private hostSessionBindingLeases = new Map<string, { count: number }>();
 
   private hostCredentialModeSwitches = new Map<string, Promise<void>>();
 
@@ -2100,15 +2136,44 @@ export class CodexAgent extends BaseAgent {
     return next;
   }
 
+  private cancelIdleOperationRetirement(key: string): void {
+    const timer = this.idleOperationTimers.get(key);
+    if (timer) clearTimeout(timer);
+    this.idleOperationTimers.delete(key);
+  }
+
+  private scheduleIdleOperationRetirement(key: string, host: AppServerHost): void {
+    if (key !== hostKey() && !isLocalControlPlaneHostKey(key)
+      && !/^local-account:.*:(?:control-plane|models)(?::external-auth)?$/.test(key)
+      && !this.archiveHostKeys.has(key)) return;
+    if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)) return;
+    this.cancelIdleOperationRetirement(key);
+    const generation = this.hostGenerations.get(key) ?? 0;
+    const timer = setTimeout(() => {
+      if (this.idleOperationTimers.get(key) !== timer) return;
+      this.idleOperationTimers.delete(key);
+      if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)
+        || this.hostPromises.has(key) || this.retiringHosts.has(key)
+        || this.hostCredentialModeSwitches.has(key) || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return;
+      void this.retireHostKey(key, 'idle auxiliary host', {
+        expectedHost: host, expectedGeneration: generation, failIfActive: true, rejectBeforeMutation: true,
+        logPrefix: 'codex auxiliary idle release', throwOnShutdownFailure: true,
+      }).catch(error => this.deps.logger.warn('Codex auxiliary host retirement failed', { error: String(error) }));
+    }, 5 * 60_000);
+    timer.unref?.();
+    this.idleOperationTimers.set(key, timer);
+  }
+
   private acquireHostSessionBindingLease(key: string): () => void {
-    this.hostSessionBindingLeases.set(key, (this.hostSessionBindingLeases.get(key) ?? 0) + 1);
+    this.cancelIdleOperationRetirement(key);
+    const leases = this.hostSessionBindingLeases.get(key) ?? { count: 0 };
+    leases.count++;
+    this.hostSessionBindingLeases.set(key, leases);
     let released = false;
     return () => {
-      if (released) return;
+      if (released || this.hostSessionBindingLeases.get(key) !== leases) return;
       released = true;
-      const next = (this.hostSessionBindingLeases.get(key) ?? 1) - 1;
-      if (next <= 0) this.hostSessionBindingLeases.delete(key);
-      else this.hostSessionBindingLeases.set(key, next);
+      if (--leases.count === 0) this.hostSessionBindingLeases.delete(key);
     };
   }
 
@@ -2119,7 +2184,7 @@ export class CodexAgent extends BaseAgent {
   ): number {
     const bindingLeases = Math.max(
       0,
-      (this.hostSessionBindingLeases.get(key) ?? 0) - (opts.ignoreBindingLeases ?? 0),
+      (this.hostSessionBindingLeases.get(key)?.count ?? 0) - (opts.ignoreBindingLeases ?? 0),
     );
     return host.activeSubscriptions + bindingLeases;
   }
@@ -2222,7 +2287,7 @@ export class CodexAgent extends BaseAgent {
       const host = this.hosts.get(candidate);
       return count + (host
         ? this.hostActiveUseCount(candidate, host)
-        : (this.hostSessionBindingLeases.get(candidate) ?? 0))
+        : (this.hostSessionBindingLeases.get(candidate)?.count ?? 0))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
     const retire = async (assertWritable?: () => void): Promise<void> => {
@@ -2632,7 +2697,9 @@ assertRouteCurrent();
       const generation = this.hostGenerations.get(key);
       const release = this.acquireHostSessionBindingLease(key);
       return { key, host, release: () => {
-        if (this.hostGenerations.get(key) === generation) release();
+        release();
+        if (this.hostGenerations.get(key) !== generation) return;
+        this.scheduleIdleOperationRetirement(key, host);
       } };
     }
   }
@@ -4761,7 +4828,12 @@ assertRouteCurrent();
     };
     let serviceTierMutationGeneration = 0;
     const vo: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+    const imQuery = opts.readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT]
+      && !opts.remoteHostId && !opts.deviceHosted
+      ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
+      ...(imQuery ? [IM_WORKTREE_TOOL] : []),
+      ...(imQuery?.invoke ? [{ type: 'function' as const, ...PROJECT_QUERY_TOOL }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
@@ -5185,9 +5257,15 @@ assertRouteCurrent();
         throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
       };
       assertCurrentSkillDiscoveryHost();
-      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
-      assertCurrentSkillDiscoveryHost();
-      return catalog;
+      const releaseDiscovery = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
+      try {
+        const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
+        assertCurrentSkillDiscoveryHost();
+        return catalog;
+      } finally {
+        releaseDiscovery();
+        this.scheduleIdleOperationRetirement(skillDiscoveryHostKey, skillDiscoveryHost);
+      }
     };
     if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
       try {
@@ -5262,7 +5340,7 @@ assertRouteCurrent();
       }
       return out;
     };
-    const readSessionMcpConfig = (): Record<string, unknown> => {
+    const readSessionMcpConfig = (vendorOptionsOverride?: Record<string, unknown>): Record<string, unknown> => {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client) return {
         [`mcp_servers.${client.mcpName ?? 'client'}.url`]: client.url,
@@ -5272,7 +5350,7 @@ assertRouteCurrent();
       };
       if (hosted) return readHostedMcpConfig();
       const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
-        vendorOptions: vo,
+        vendorOptions: vendorOptionsOverride ?? vo,
         workingDir: opts.workingDir,
       });
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
@@ -5519,25 +5597,6 @@ assertRouteCurrent();
         return decision;
       });
     };
-    const readonlyReferencesConfig = (): Record<string, unknown> => ({
-      [`permissions.${READONLY_REFERENCES_PERMISSION_PROFILE}`]: {
-        filesystem: {
-          ':root': 'read',
-          ':workspace_roots': 'read',
-          ':tmpdir': 'write',
-          ':slash_tmp': 'write',
-          [opts.workingDir]: {
-            '.': 'write',
-            '.git': 'read',
-            '.agents': 'read',
-            '.codex': 'read',
-          },
-          ...Object.fromEntries(mutableWritableDirs.map((dir) => [dir, 'write'])),
-          ...(codexExtraWritableRoots[0] ? { [codexExtraWritableRoots[0]]: 'write' } : {}),
-        },
-        network: { enabled: false },
-      },
-    });
     const reviewPermissionsConfig: Record<string, unknown> = {
       [`permissions.${REVIEW_PERMISSION_PROFILE}`]: {
         filesystem: {
@@ -5598,6 +5657,7 @@ assertRouteCurrent();
     const registerCodexMcpContext = (
       threadId: string,
       mcpCallerKind: 'root' | 'descendant',
+      contextOpts?: { refreshDisabledPolicy?: boolean },
     ): void => {
       if (!textOnlyPolicyCleanups.has(threadId) && !opts.remoteHostId && host.isCodexProxyActive()
         && this.deps.registerCodexTextOnlyPolicy) {
@@ -5617,6 +5677,7 @@ assertRouteCurrent();
           ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
           ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
           vendorOptions: vo,
+          ...(contextOpts?.refreshDisabledPolicy ? { refreshDisabledPolicy: true } : {}),
         });
         log.debug('codex MCP thread context registered', {
           threadId: prefixId(threadId),
@@ -5656,9 +5717,9 @@ assertRouteCurrent();
       }
     };
     const descendantMcpThreadIds = new Set<string>();
-    const registerRootCodexMcpContext = (): void => {
+    const registerRootCodexMcpContext = (contextOpts?: { refreshDisabledPolicy?: boolean }): void => {
       descendantMcpThreadIds.delete(threadId);
-      registerCodexMcpContext(threadId, 'root');
+      registerCodexMcpContext(threadId, 'root', contextOpts);
       registeredRootCodexThreadId = threadId;
     };
     const registerDescendantCodexMcpContext = (descendantThreadId: string): void => {
@@ -6330,7 +6391,7 @@ assertRouteCurrent();
           'memories.use_memories': false,
         } : {}),
         ...(permissionProfile === READONLY_REFERENCES_PERMISSION_PROFILE
-          ? readonlyReferencesConfig()
+          ? readonlyReferencesConfig(opts.workingDir, [...mutableWritableDirs, ...codexExtraWritableRoots])
           : {}),
         ...(hardReadOnly ? reviewPermissionsConfig : {}),
         ...(readonlyReferenceDirsSupported
@@ -6703,7 +6764,46 @@ assertRouteCurrent();
       userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
     };
     const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
+    const computeCodexHostProvidersFingerprint = (): string => {
+      const providers = this.deps.mcpProviders ?? [];
+      const ctx = {
+        agentKind: 'codex' as const,
+        workingDir: opts.workingDir,
+        vendorOptions: vo,
+        sessionId: opts.sessionId,
+      };
+      return canonicalMcpFingerprint(
+        providers.map((provider) => ({
+          name: provider.name,
+          fingerprint: provider.getConfigFingerprint?.(ctx) ?? null,
+          codexConfig: provider.toCodexMcpConfig?.(ctx) ?? null,
+        })),
+      );
+    };
+    const startupHostMcpProvidersFingerprint = computeCodexHostProvidersFingerprint();
+    const normalizeDisabledPluginIds = (value: unknown): string[] | null => (
+      Array.isArray(value)
+        ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))].sort()
+        : null
+    );
+    const resolveLiveDisabledBuiltinPluginIds = (): string[] | null => {
+      if (
+        isolatedBotProfile(opts.botRuntimeProfile)
+        || Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
+        || typeof this.deps.resolveDisabledBuiltinPluginIds !== 'function'
+      ) {
+        return null;
+      }
+      const isOrcaSession = vo.orcaRole === 'lead' || vo.orcaRole === 'worker';
+      return (normalizeDisabledPluginIds(this.deps.resolveDisabledBuiltinPluginIds(opts.workingDir)) ?? []).filter(
+        (id) => !isOrcaSession || id !== 'collab',
+      );
+    };
+    let appliedDisabledBuiltinPluginIds: string[] | null =
+      normalizeDisabledPluginIds(vo.__cindyDisabledBuiltinPluginIds) ?? resolveLiveDisabledBuiltinPluginIds();
+    let appliedSessionMcpFingerprints = new Map<string, string>();
     const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
+      appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(config ?? {});
       const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
         const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
         if (!match || config?.[`mcp_servers.${match[1]}.enabled`] === false) return [];
@@ -7567,6 +7667,7 @@ assertRouteCurrent();
             if (closed || signal?.aborted || resp.thread.id !== threadId) {
               throw new Error('Codex context settings resume was not confirmed');
             }
+            appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(workspaceConfig.config ?? {});
             subscription = host.subscribeThread(threadId, handlers, threadOwner);
             registerRootCodexMcpContext();
             resetAcceptedUsageCursors('context settings refresh');
@@ -9916,7 +10017,9 @@ assertRouteCurrent();
       params: DynamicToolCallParams,
       meta: { requestId: string | number },
     ): Promise<DynamicToolCallResponse> => {
-      if (hardReadOnly && process.platform !== 'win32') {
+      const requestWorktree = imQuery && params.tool === IM_WORKTREE_TOOL.name && params.namespace === null;
+      const projectQuery = imQuery?.invoke && params.tool === PROJECT_QUERY_TOOL.name && params.namespace === null;
+      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) {
         return {
           contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
           success: false,
@@ -9945,6 +10048,23 @@ assertRouteCurrent();
           && !turnInterruptOrigins.has(params.turnId)
           && !resolvedWhileBufferedRequestIds.has(String(meta.requestId));
         if (!readIsActive() || params.namespace) return reviewReadDenied();
+        if (projectQuery && imQuery) {
+          const policy = activeTurnPermissionPolicy;
+          const text = await runProjectQuery(params.arguments, {
+            query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
+            isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
+            context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
+              sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
+            memoryEnabled: makerMemoryEnabled,
+          });
+          return text ? { success: true, contentItems: [{ type: 'inputText', text }] } : reviewReadDenied();
+        }
+        if (requestWorktree && imQuery) {
+          if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
+            || Array.isArray(params.arguments) || Object.keys(params.arguments).length) return reviewReadDenied();
+          imQuery.requested = true;
+          return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
+        }
         const response = await callReviewReadTool(params.tool, params.arguments, opts.workingDir, reviewReadGrants);
         return await gateServerRequestTurn(params.turnId, params.threadId) && readIsActive()
           ? response : reviewReadDenied();
@@ -11600,7 +11720,7 @@ assertRouteCurrent();
         sessionHostForceRetired = true;
         subscriptionInvalidatedByTransport = false;
         resetCodexGenerationTiming(translatorRt);
-        if (!opts.remoteHostId && !hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
+        if (!hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
 
         const hadPendingWork =
           isTurnInFlight
@@ -13713,6 +13833,84 @@ assertRouteCurrent();
         serverName,
       ),
 
+      syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
+        if (closed || hardReadOnly || reviewMode || hosted || opts.remoteHostId || opts[LOCAL_AGENT_CLIENT]) {
+          return { status: 'unsupported' };
+        }
+        if (!isCurrentHost()) {
+          return { status: 'requires-recycle' };
+        }
+        if (computeCodexHostProvidersFingerprint() !== startupHostMcpProvidersFingerprint) {
+          return { status: 'requires-recycle' };
+        }
+        const nextDisabledBuiltinPluginIds = resolveLiveDisabledBuiltinPluginIds();
+        const prevDisabledSet = new Set(appliedDisabledBuiltinPluginIds ?? []);
+        const nextDisabledSet = new Set(nextDisabledBuiltinPluginIds ?? []);
+        const newlyEnabledPluginIds = nextDisabledBuiltinPluginIds !== null
+          ? [...prevDisabledSet].filter((id) => !nextDisabledSet.has(id)).sort()
+          : [];
+        const newlyDisabledPluginIds = nextDisabledBuiltinPluginIds !== null
+          ? [...nextDisabledSet].filter((id) => !prevDisabledSet.has(id)).sort()
+          : [];
+        const disabledPolicyChanged = nextDisabledBuiltinPluginIds !== null
+          && (newlyEnabledPluginIds.length > 0 || newlyDisabledPluginIds.length > 0);
+        const probeVendorOptions = disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null
+          ? { ...vo, __cindyDisabledBuiltinPluginIds: nextDisabledBuiltinPluginIds }
+          : vo;
+        const nextConfig = {
+          ...(hardReadOnly ? {} : readSessionMcpConfig(probeVendorOptions)),
+          ...capabilityRoutingConfig,
+          ...customProviderThreadConfig,
+        };
+        const nextFingerprints = extractCodexSessionMcpFingerprints(nextConfig);
+        const diff = diffMcpFingerprints(appliedSessionMcpFingerprints, nextFingerprints);
+        if (!diff.changed && !disabledPolicyChanged) {
+          return { status: 'unchanged' };
+        }
+        const applyBridgeDisabledPolicy = (): void => {
+          if (!disabledPolicyChanged || nextDisabledBuiltinPluginIds === null) return;
+          vo.__cindyDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+          appliedDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+          registerRootCodexMcpContext({ refreshDisabledPolicy: true });
+          for (const descendantThreadId of descendantMcpThreadIds) {
+            registerCodexMcpContext(descendantThreadId, 'descendant', { refreshDisabledPolicy: true });
+          }
+        };
+        if (!diff.changed) {
+          applyBridgeDisabledPolicy();
+          return {
+            status: 'synced',
+            added: newlyEnabledPluginIds,
+            removed: newlyDisabledPluginIds,
+            updated: [],
+          };
+        }
+        if (manualCompact || !threadMayHaveRollout) {
+          return { status: 'requires-recycle' };
+        }
+        const hadPrevDisabledPolicy = Object.prototype.hasOwnProperty.call(vo, '__cindyDisabledBuiltinPluginIds');
+        const prevDisabledPolicy = vo.__cindyDisabledBuiltinPluginIds;
+        if (disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null) {
+          vo.__cindyDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+        }
+        try {
+          const refresh = ensureContextLimitForNextTurn(syncOpts?.signal, true, false);
+          if (refresh) await refresh;
+        } catch {
+          if (hadPrevDisabledPolicy) vo.__cindyDisabledBuiltinPluginIds = prevDisabledPolicy;
+          else delete vo.__cindyDisabledBuiltinPluginIds;
+          return { status: 'requires-recycle' };
+        }
+        appliedSessionMcpFingerprints = nextFingerprints;
+        applyBridgeDisabledPolicy();
+        return {
+          status: 'synced',
+          added: [...new Set([...diff.added, ...newlyEnabledPluginIds])],
+          removed: [...new Set([...diff.removed, ...newlyDisabledPluginIds])],
+          updated: diff.updated,
+        };
+      },
+
       getUsageSnapshot(): UsageSnapshot {
         return liveUsageSnapshot();
       },
@@ -14306,6 +14504,10 @@ assertRouteCurrent();
   }
 
   async forkSdkSession(opts: ForkSdkSessionOptions): Promise<ForkSdkSessionResult> {
+    const writer = opts.localStripWriter;
+    if (writer && (!opts.stripEncryptedReasoning || opts.hostedGuestHome || opts.remoteHostId || opts.tailTurnsToDrop))
+      throw new Error('Local strip writer requires a local untrimmed fork');
+    writer?.assertCurrent();
     const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const log = this.deps.logger.child('codex/fork');
@@ -14468,12 +14670,23 @@ assertRouteCurrent();
               ...(guestForkConfig ? { config: guestForkConfig } : {}),
             };
             stage = 'thread-fork';
-            const resp = await host.request<ThreadForkResponse>(Method.ThreadFork, params, {
+            const requestFork = (forkParams: ThreadForkParams) => host.request<ThreadForkResponse>(Method.ThreadFork, forkParams, {
               beforeDispatch: () => {
                 forkRouteSignal.throwIfAborted();
                 if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
+                writer?.assertCurrent();
                 forkDispatched = true;
               },
+            });
+            const resp = await requestFork(params).catch((error: unknown) => {
+              if (!opts.workingDir || !supportsCodexReadonlyReferenceDirs(initResp.userAgent)
+                || !(error instanceof AppServerResponseError) || error.code !== -32600
+                || !error.message.includes(`Could not load saved permission profile \`${READONLY_REFERENCES_PERMISSION_PROFILE}\``)
+                || !error.message.includes('default_permissions requires a `[permissions]` table')) throw error;
+              return requestFork({
+                ...params,
+                config: { ...params.config, ...readonlyReferencesConfig(opts.workingDir) },
+              });
             });
             return { host, resp, initResp, usedNativeForkAnchor };
           } catch (error) {
@@ -14492,6 +14705,17 @@ assertRouteCurrent();
         }
       })();
       let newSdkSessionId = resp.thread.id;
+      let owned: Awaited<ReturnType<typeof bindCodexForkRollout>> | undefined;
+      if (writer) {
+        createdThreadIds.add(newSdkSessionId);
+        if (!forkCodexHome || !newSdkSessionId || newSdkSessionId === opts.sourceSdkSessionId)
+          throw new Error('Missing local fork identity');
+        const file = typeof resp.thread.path === 'string' ? resp.thread.path
+          : await this.findRolloutPath(newSdkSessionId, undefined, forkCodexHome);
+        owned = await bindCodexForkRollout(file, newSdkSessionId, forkCodexHome);
+        writer.registerRollout(owned);
+        writer.assertCurrent();
+      }
       if (forkCodexHome && typeof resp.thread.path === 'string') {
         await this.deps.recordCodexThreadLocation?.(newSdkSessionId, forkSqliteHome ?? forkCodexHome, resp.thread.path);
       }
@@ -14524,8 +14748,9 @@ assertRouteCurrent();
         stage = 'host-retire';
         await retireForkHost(true);
         stage = 'child-sanitize';
-        const childRolloutPath = await this.findRolloutPath(newSdkSessionId, undefined, forkCodexHome);
-        const sanitizeStats = await sanitizeCodexForkRolloutFileInPlace(childRolloutPath);
+        const childRolloutPath = owned?.file ?? await this.findRolloutPath(newSdkSessionId, undefined, forkCodexHome);
+        const sanitizeStats = await sanitizeCodexForkRolloutFileInPlace(childRolloutPath,
+          owned && writer ? { localWrite: { child: owned, assertCurrent: writer.assertCurrent } } : undefined);
         log.info('fork child rollout sanitized', {
           newSdkSessionId,
           unsafeLines: sanitizeStats.unsafeLines,
@@ -14622,6 +14847,7 @@ assertRouteCurrent();
     for (const key of this.hosts.keys()) {
       this.hostGenerations.set(key, (this.hostGenerations.get(key) ?? 0) + 1);
     }
+    for (const key of this.idleOperationTimers.keys()) this.cancelIdleOperationRetirement(key);
     this.hosts.clear();
     this.hostPromises.clear();
     this.hostCredentialModes.clear();
@@ -14707,6 +14933,7 @@ assertRouteCurrent();
   }
 
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
+    this.cancelIdleOperationRetirement(key);
     const existing = this.retiringHosts.get(key);
     if (existing?.host === host && existing.promise) return existing.promise;
     const entry = existing?.host === host ? existing : {
@@ -14771,7 +14998,7 @@ assertRouteCurrent();
       const host = this.hosts.get(key);
       const activeUseCount = (host
         ? this.hostActiveUseCount(key, host)
-        : (this.hostSessionBindingLeases.get(key) ?? 0))
+        : (this.hostSessionBindingLeases.get(key)?.count ?? 0))
         + (this.hostPromises.has(key) ? 1 : 0);
       if (activeUseCount > 0) {
         throw new Error(
@@ -14808,7 +15035,7 @@ assertRouteCurrent();
     const host = this.hosts.get(key);
     const activeUseCount = host
       ? this.hostActiveUseCount(key, host)
-      : (this.hostSessionBindingLeases.get(key) ?? 0);
+      : (this.hostSessionBindingLeases.get(key)?.count ?? 0);
     if (opts.failIfActive && activeUseCount > 0) {
       throw new Error(
         `Cannot restart local Codex host while ${activeUseCount} active Codex session(s) are attached`,
@@ -14932,7 +15159,10 @@ assertRouteCurrent();
           }
           return key;
         } finally {
-          if (this.hostGenerations.get(key) === generation) release();
+          release();
+          if (this.hostGenerations.get(key) === generation) {
+            this.scheduleIdleOperationRetirement(key, host);
+          }
         }
       }));
       log.info('setMemory ◀ pushed to app-server, hot-reloaded all live threads');

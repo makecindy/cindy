@@ -62,6 +62,7 @@ import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-mode
 
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
@@ -81,6 +82,8 @@ async function readLocalSubscriptionQuota(
   const ref = resolveSubscriptionPoolProvider(view.id);
   if (ref?.kind !== 'openai' || ref.apiKey) return null;
   const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true });
+  const wholePool = !accountId && pool.accounts.length > 1;
+  const soleAccount = pool.accounts.length === 1 || (!accountId && !pool.configured);
   const members = pool.accounts.filter(account => !accountId || account.id === accountId);
   const eligible = members.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (eligible.length === 0 && (pool.configured || accountId)) return { available: false, credits: false };
@@ -89,7 +92,10 @@ async function readLocalSubscriptionQuota(
     const snapshot = await readCodexAccountUsageSnapshot(view.id);
     if (!snapshot) return null;
     const usage = codexSource(view, snapshot, now, model);
-    return { credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows) };
+    return {
+      credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows),
+      ...(soleAccount ? { soleAccount: true } : {}),
+    };
   };
   if (eligible.length === 0) return readStandalone();
 
@@ -100,15 +106,17 @@ async function readLocalSubscriptionQuota(
     const fact = !account.apiKey && !account.usage && account.id === ref.ownAccount ? await readStandalone() : null;
     const quota = fact ?? {
       windows,
+      ...(soleAccount ? { soleAccount: true as const } : {}),
       credits: !account.apiKey && (credits?.unlimited === true
         || (credits?.hasCredits === true && (!Number.isFinite(balance) || balance > 0))),
     };
     return { quota, state: quotaWindowsScheduleState(quota.windows ?? [], now) };
   }));
-  return (choices.find(choice => !choice.state.limited)
+  const quota = (choices.find(choice => !choice.state.limited)
     ?? choices.find(choice => choice.quota.credits)
     ?? choices.reduce((earliest, choice) =>
       (choice.state.resetAtMs ?? Infinity) < (earliest.state.resetAtMs ?? Infinity) ? choice : earliest)).quota;
+  return wholePool ? { ...quota, credits: false } : quota;
 }
 
 export interface HostModelGroupsPorts {
@@ -151,9 +159,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: sessions.agentKind,
       providerId: sessions.providerId,
       model: sessions.model,
+      effort: sessions.effort,
       fastMode: sessions.fastMode,
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
+      contextTokens: sessions.contextTokens,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row) return null;
     return {
@@ -161,8 +171,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: row.agentKind,
       providerId: row.providerId,
       model: row.model,
+      effort: row.effort,
+      fastMode: row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true,
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
+      contextTokens: row.contextTokens,
     };
   }
 
@@ -179,6 +192,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: sessions.sdkSessionId,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
+      contextWindow: sessions.contextWindow,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
       permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
@@ -195,6 +209,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      contextWindow: row.contextWindow,
       scheduledModelBaseline: row.scheduledModelBaseline,
       permissionMode: row.permissionMode,
     };
@@ -223,6 +238,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
+    taskAccount: readSessionBoundSubscriptionAccount,
     isShared: () => false,
     hasGoal: async () => false,
   });
@@ -251,9 +267,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const handlers = createModelGroupHandlers({
     runtime: () => runtime,
+    isProfileHeld: () => ports.isProfileHeld?.() === true,
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
+    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
@@ -317,6 +335,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         binding,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        includeAlignment: !isDeviceLinkInvoke(),
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -342,6 +362,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
           model: row.model ?? createOpts?.model ?? null,
           agentDeviceId: row.agentDeviceId ?? null,
         },
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
       let projected = project();

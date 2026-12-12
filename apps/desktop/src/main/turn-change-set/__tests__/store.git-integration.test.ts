@@ -472,6 +472,96 @@ describe('turn change-set sidecar store', () => {
     expect(reapply.summary.workspaceState).toBe('applied');
   });
 
+  it('removes only the operation records of details evicted by this save', async () => {
+    const target = path.join(workdir, 'a.ts');
+    await fs.writeFile(target, 'new\n', 'utf8');
+    const diff = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n');
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-evicted', cwd: workdir, diff } });
+    await finalizeTurnChangeSet('session-1', 'turn-evicted', 'complete');
+    const [evicted] = await listTurnChangeSets('session-1');
+    await applyTurnChangeSetAction('session-1', evicted!.id, 'undo');
+    const dir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    const indexPath = path.join(dir, 'index.json');
+    const index = JSON.parse(await fs.readFile(indexPath, 'utf8')) as { detailBytes: Record<string, number> };
+    index.detailBytes[evicted!.id] = 33 * 1024 * 1024;
+    await fs.writeFile(indexPath, JSON.stringify(index), 'utf8');
+    await fs.writeFile(path.join(dir, 'unlisted.json.intent'), '{}', 'utf8');
+
+    await fs.writeFile(target, 'new\n', 'utf8');
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-2', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-next', cwd: workdir, diff } });
+    await finalizeTurnChangeSet('session-1', 'turn-next', 'complete');
+
+    const names = await fs.readdir(dir);
+    expect(names).not.toContain(`${evicted!.id}.json`);
+    expect(names).not.toContain(`${evicted!.id}.json.intent`);
+    expect(names).toContain('unlisted.json.intent');
+  });
+
+  async function saveWhileSessionDirectoryIsReplaced(
+    successorFiles: (evictedId: string, dir: string) => Promise<Record<string, string>>,
+  ) {
+    const target = path.join(workdir, 'a.ts');
+    await fs.writeFile(target, 'new\n', 'utf8');
+    const diff = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n');
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-evicted', cwd: workdir, diff } });
+    await finalizeTurnChangeSet('session-1', 'turn-evicted', 'complete');
+    const [evicted] = await listTurnChangeSets('session-1');
+    const dir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    const indexPath = path.join(dir, 'index.json');
+    const files = await successorFiles(evicted!.id, dir);
+    const index = JSON.parse(await fs.readFile(indexPath, 'utf8')) as { detailBytes: Record<string, number> };
+    index.detailBytes[evicted!.id] = 33 * 1024 * 1024;
+    await fs.writeFile(indexPath, JSON.stringify(index), 'utf8');
+    const readFile = fs.readFile.bind(fs);
+    const swap = vi.spyOn(fs, 'readFile').mockImplementation((async (where: unknown, ...rest: unknown[]) => {
+      const result = await (readFile as (...values: unknown[]) => Promise<unknown>)(where, ...rest);
+      const details = (await fs.readdir(dir)).filter(name => name.endsWith('.json') && name !== 'index.json');
+      if (where === indexPath && details.length > 1) {
+        swap.mockRestore();
+        await fs.rename(dir, dir + '-retired');
+        await fs.mkdir(dir);
+        for (const [name, contents] of Object.entries(files)) await fs.writeFile(path.join(dir, name), contents, 'utf8');
+      }
+      return result;
+    }) as typeof fs.readFile);
+
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-2', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-next', cwd: workdir, diff } });
+    await finalizeTurnChangeSet('session-1', 'turn-next', 'complete').catch(() => undefined);
+    await waitForTurnChangeSetPersistence().catch(() => undefined);
+    swap.mockRestore();
+    return { dir, files, diff };
+  }
+
+  it('keeps a successor directory record when the session directory is replaced during a save', async () => {
+    const { dir, files } = await saveWhileSessionDirectoryIsReplaced(async id => ({ [`${id}.json.intent`]: '{}' }));
+    for (const [name, contents] of Object.entries(files)) expect(await fs.readFile(path.join(dir, name), 'utf8')).toBe(contents);
+  });
+
+  it('keeps successor directory details when the session directory is replaced during a save', async () => {
+    const { dir, files } = await saveWhileSessionDirectoryIsReplaced(async id => ({ [`${id}.json`]: '{}', 'successor-detail.json': '{}' }));
+    for (const [name, contents] of Object.entries(files)) expect(await fs.readFile(path.join(dir, name), 'utf8')).toBe(contents);
+  });
+
+  it('keeps a successor directory index and its details through the replaced save and the next save', async () => {
+    const { dir, files, diff } = await saveWhileSessionDirectoryIsReplaced(async (id, sessionDirectory) => ({
+      'index.json': (await fs.readFile(path.join(sessionDirectory, 'index.json'), 'utf8')).replaceAll(id, 'successor-detail'),
+      'successor-detail.json': (await fs.readFile(path.join(sessionDirectory, `${id}.json`), 'utf8')).replaceAll(id, 'successor-detail'),
+    }));
+    expect(await fs.readFile(path.join(dir, 'index.json'), 'utf8')).toBe(files['index.json']);
+
+    await fs.writeFile(path.join(workdir, 'a.ts'), 'new\n', 'utf8');
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', { type: 'turn_diff', source: 'codex', data: { turnId: 'turn-after', cwd: workdir, diff } });
+    await finalizeTurnChangeSet('session-1', 'turn-after', 'complete');
+
+    expect(await fs.readFile(path.join(dir, 'successor-detail.json'), 'utf8')).toBe(files['successor-detail.json']);
+    expect((await listTurnChangeSets('session-1')).map(entry => entry.id)).toContain('successor-detail');
+  });
+
   it('keeps a zero-context deletion reviewable without offering unsafe actions', async () => {
     const target = path.join(workdir, 'a.ts');
     await fs.writeFile(target, 'head\ntail\n', 'utf8');

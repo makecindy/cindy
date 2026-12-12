@@ -6,6 +6,7 @@ import {
   planUploadImageResize,
 } from '@cindy/maker-shared/upload-image-resize';
 import { createLogger } from '../logger';
+import { getSharp, type SharpModule } from '../utils/lazySharp';
 
 const log = createLogger('device-link:outboundImageCompress');
 
@@ -118,23 +119,19 @@ async function withSoftTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-type SharpModule = (typeof import('sharp'))['default'];
-let sharpInstance: SharpModule | null = null;
-let sharpLoadAttempted = false;
+let sharpWarned = false;
 function loadSharp(): SharpModule | null {
-  if (sharpLoadAttempted) return sharpInstance;
-  sharpLoadAttempted = true;
   try {
-    const req: NodeJS.Require =
-      typeof require !== 'undefined' ? require : (eval('require') as NodeJS.Require);
-    sharpInstance = req('sharp') as SharpModule;
+    return getSharp();
   } catch (err) {
-    log.warn('sharp unavailable, outbound image compression disabled', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    sharpInstance = null;
+    if (!sharpWarned) {
+      sharpWarned = true;
+      log.warn('sharp unavailable, outbound image compression disabled', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return null;
   }
-  return sharpInstance;
 }
 
 async function transformSharp(input: OutboundImageTransformInput): Promise<Buffer | null> {

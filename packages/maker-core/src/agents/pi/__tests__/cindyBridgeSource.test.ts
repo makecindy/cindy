@@ -30,6 +30,58 @@ import {
 } from '../cindy-bridge-source.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
+it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const imWorktreeToken =');
+  const end = source.indexOf("pi.on('before_provider_request'", start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const registerTool = vi.fn();
+  const on = vi.fn();
+  const setActiveTools = vi.fn();
+  const env = { CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_PROJECT_QUERY: '', CINDY_PI_IM_QUERY_TOOLS: '' };
+  const context = {
+    registerCindyPlanTool: vi.fn(), registerCindyQuestionTool: vi.fn(), localHostToolsOnly: false,
+    process: { env }, guestToolGate: null, toolsDisabledForTurn: () => false,
+    currentPermissionState: () => ({ reviewOnly: true }),
+    pi: { on, registerTool, setActiveTools, getActiveTools: () => ['read'] },
+  };
+  runInNewContext(compiled, { ...context });
+  expect(registerTool).not.toHaveBeenCalled();
+  env.CINDY_PI_IM_PROJECT_QUERY = '1';
+  runInNewContext(compiled, { ...context });
+  expect(registerTool).toHaveBeenCalledOnce();
+  on.mock.calls[0]![1]();
+  expect(setActiveTools).toHaveBeenCalledWith(['read', 'cindy_request_worktree']);
+  const tool = registerTool.mock.calls[0]![0];
+  const notify = vi.fn();
+  const call = (args: unknown) => tool.execute('id', args, undefined, undefined, { ui: { notify } });
+  await expect(call({ path: 'extra' })).rejects.toThrow('unavailable');
+  expect(notify).not.toHaveBeenCalled();
+  await call({});
+  expect(notify).toHaveBeenCalledWith('cindy:request-worktree:instance', 'info');
+  env.CINDY_PI_IM_QUERY_TOOLS = '1';
+  runInNewContext(compiled, { ...context });
+  const query = registerTool.mock.calls[1]![0];
+  expect(query.name).toBe('cindy_project_query');
+  const input = vi.fn(async () => JSON.stringify({ text: 'history' }));
+  const args = { operation: 'group_history', arguments_json: '{"query":"update"}' };
+  await expect(query.execute('id', args, undefined, undefined, { ui: { input } })).resolves.toMatchObject({
+    content: [{ type: 'text', text: 'history' }],
+  });
+  expect(input).toHaveBeenCalledWith('cindy:project-query:instance', JSON.stringify(args));
+  expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
+  expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
+  registerTool.mockClear();
+  runInNewContext(compiled, { ...context, currentPermissionState: () => ({ reviewOnly: false }) });
+  expect(registerTool).not.toHaveBeenCalled();
+  expect(context.registerCindyPlanTool).toHaveBeenCalledWith(context.pi);
+  expect(context.registerCindyQuestionTool).toHaveBeenCalledWith(context.pi);
+});
+
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const SECRET_ENV_NAMES =');
@@ -1864,6 +1916,9 @@ describe('cindy-bridge extension source', () => {
     );
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("name = 'memory_review'");
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("name = 'memory_consolidate'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('remove(serverName: string): void');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("request?.operation === 'mcp-sync'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('SECRET_ENV_NAMES.add(key)');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain("name: qualifiedName,\n        label: server.name + ': ' + tool.name");
   });
 
@@ -2599,6 +2654,57 @@ it.each(['list_machines', 'ask_user_question_async', 'manage_user_questions'])('
   expect(direct.resolveHookedCall('read', {})).toBeNull();
 });
 
+it('registers the host ghost_call as mcp__cindy__ghost_call with the gateway identity', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const calls: unknown[] = [];
+  const client = { request: async (method: string, params: unknown, signal?: AbortSignal) => {
+    calls.push({ method, params, signal });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const ghostCall = {
+    name: 'ghost_call',
+    description: 'Call a plugin tool',
+    inputSchema: { type: 'object', properties: { ghost_id: { type: 'string' }, tool: { type: 'string' }, args: { type: 'object' } } },
+  };
+
+  const withoutGhostCall = new context.Gateway();
+  withoutGhostCall.add('cindy', client, [{ name: 'ghost_info', inputSchema: { type: 'object' } }]);
+  const absent: any[] = [];
+  withoutGhostCall.register({ registerTool: (tool: unknown) => absent.push(tool) });
+  expect(absent.map((tool) => tool.name)).not.toContain('mcp__cindy__ghost_call');
+  expect(withoutGhostCall.resolveHookedCall('mcp__cindy__ghost_call', {})).toBeNull();
+
+  const gateway = new context.Gateway();
+  gateway.add('cindy', client, [ghostCall]);
+  const tools: any[] = [];
+  gateway.register({ registerTool: (tool: unknown) => tools.push(tool) });
+  const tool = tools.find((item) => item.name === 'mcp__cindy__ghost_call');
+  expect(tool.description).toBe(ghostCall.description);
+  expect(tool.parameters).toEqual(ghostCall.inputSchema);
+
+  const args = { ghost_id: 'x-manager', namespace: null, tool: 'x_status', args: { probe: true } };
+  const controller = new AbortController();
+  await tool.execute('call-1', args, controller.signal);
+  expect(calls).toEqual([{ method: 'tools/call', params: { name: 'ghost_call', arguments: args }, signal: controller.signal }]);
+
+  const direct = gateway.resolveHookedCall('mcp__cindy__ghost_call', args);
+  const viaGateway = gateway.resolveHookedCall('cindy_mcp_call_tool', { server: 'cindy', tool: 'ghost_call', args });
+  expect(direct.qualifiedName).toBe('mcp__cindy__ghost_call');
+  expect(viaGateway.qualifiedName).toBe(direct.qualifiedName);
+  expect(viaGateway.args).toEqual(direct.args);
+});
+
 it('classifies MCP discovery errors by the registered server before matching the tool (#6926)', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(
@@ -3089,4 +3195,114 @@ it('leaves a direct tool alone when its required name is not the Cindy envelope'
     .rejects.toThrow(/write_file failed/);
   expect(requests).toHaveLength(1);
   expect(requests[0].params).toEqual({ name: 'write_file', arguments: { content: 'text' } });
+});
+
+it('removes hot-unmounted MCP servers from CindyMcpGateway without affecting sibling servers', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const closeSlack = vi.fn(async () => {});
+  const closeHelper = vi.fn(async () => {});
+  const gateway = new context.Gateway();
+  gateway.add('cindy_helper', { close: closeHelper, request: async () => ({ content: [] }) }, [{ name: 'list_tools', inputSchema: { type: 'object', properties: {} } }], 'Helper');
+  gateway.add('cindy_slack', { close: closeSlack, request: async () => ({ content: [] }) }, [{ name: 'read_thread', inputSchema: { type: 'object', properties: {} } }], 'Slack');
+  expect(gateway.size).toBe(2);
+  expect(gateway.resolveCall({ server: 'cindy_slack', tool: 'read_thread', args: {} })).not.toBeNull();
+
+  gateway.remove('cindy_slack');
+  expect(closeSlack).toHaveBeenCalledTimes(1);
+  expect(closeHelper).not.toHaveBeenCalled();
+  expect(gateway.size).toBe(1);
+  expect(gateway.resolveCall({ server: 'cindy_slack', tool: 'read_thread', args: {} })).toBeNull();
+  expect(gateway.resolveCall({ server: 'cindy_helper', tool: 'list_tools', args: {} })).not.toBeNull();
+});
+
+it('retries failed MCP server connects on subsequent mcp-sync instead of caching a failed fingerprint', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const mcpServerFingerprints = new Map<string, string>();');
+  const end = source.indexOf('console.error(\'[cindy-bridge] MCP gateway ready', start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(
+    `async function run(ctx: any) {\n`
+      + `const { mcpGateway, connectServer, safeMcpFailure, pi, cfg, token, servers, SECRET_ENV_NAMES, createHash } = ctx;\n`
+      + `let syncMcpGateway: any = null;\n`
+      + source.slice(start, end)
+      + `\nreturn { syncMcpGateway, mcpServerFingerprints };\n}\n`
+      + `(globalThis as any).run = run;`,
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const sandbox: Record<string, any> = {
+    process: { env: {} },
+    console: { error: () => {} },
+    createHash,
+  };
+  runInNewContext(compiled, sandbox);
+  let slackAttempts = 0;
+  const added: string[] = [];
+  const unavailable: string[] = [];
+  const removed: string[] = [];
+  const mcpGateway = {
+    size: 0,
+    setServerDisplayName: () => {},
+    registerReconnect: () => {},
+    add: (name: string) => { added.push(name); },
+    markUnavailable: (name: string) => { unavailable.push(name); },
+    remove: (name: string) => { removed.push(name); },
+    register: () => {},
+  };
+  const connectServer = async (server: { name: string }) => {
+    if (server.name === 'cindy_slack') {
+      slackAttempts += 1;
+      if (slackAttempts === 1) throw new Error('temporary network outage');
+    }
+    return { client: { close: async () => {} }, tools: [] };
+  };
+  const { syncMcpGateway } = await sandbox.run({
+    mcpGateway,
+    connectServer,
+    safeMcpFailure: (err: unknown) => String(err),
+    pi: {},
+    cfg: { botMemoryFacade: false },
+    token: 'tok-1',
+    servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
+    SECRET_ENV_NAMES: new Set<string>(),
+    createHash,
+  });
+
+  const first = await syncMcpGateway({
+    token: 'tok-1',
+    servers: [
+      { name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' },
+      { name: 'cindy_slack', url: 'http://127.0.0.1:9000/mcp/cindy_slack' },
+    ],
+  }, {});
+  expect(first).toEqual({ failedServers: ['cindy_slack'] });
+  expect(unavailable).toEqual(['cindy_slack']);
+
+  const second = await syncMcpGateway({
+    token: 'tok-1',
+    servers: [
+      { name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' },
+      { name: 'cindy_slack', url: 'http://127.0.0.1:9000/mcp/cindy_slack' },
+    ],
+  }, {});
+  expect(second).toEqual({ failedServers: [] });
+  expect(slackAttempts).toBe(2);
+  expect(added).toContain('cindy_slack');
+
+  await syncMcpGateway({
+    token: 'tok-1',
+    servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
+  }, {});
+  expect(removed).toEqual(['cindy_slack']);
 });

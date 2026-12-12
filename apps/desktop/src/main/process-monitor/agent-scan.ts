@@ -5,6 +5,10 @@ import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { classifyAgentCommandLine } from '../agent-process-priority.js';
+import {
+  listWin32ProcessesNative,
+  type Win32NativeProcessInfo,
+} from '../utils/win32NativeProbe.js';
 import { WINDOWS_PROCESS_SCAN_SCRIPT } from './windowsProcessScanProtocol.js';
 import { runWindowsProcessScanWorker } from './windowsProcessScanWorkerClient.js';
 
@@ -221,24 +225,71 @@ export function scanOsProcesses(): Promise<OsProcessSnapshot> {
   return process.platform === 'win32' ? scanWindows() : scanPosix();
 }
 
-export function scanOsProcessesSync(): OsProcessSnapshot {
-  let stdout: string;
-  if (process.platform === 'win32') {
-    stdout = execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCAN_SCRIPT],
-      {
-        encoding: 'utf8',
-        timeout: 10_000,
-        windowsHide: true,
-        maxBuffer: 8 * 1024 * 1024,
-      },
-    );
-    const rows = parseWindowsProcessTable(stdout);
+export function win32NativeRowsToOsProcessRows(
+  nativeRows: readonly Win32NativeProcessInfo[],
+): OsProcessRow[] {
+  return nativeRows.map((row) => ({
+    pid: row.pid,
+    ppid: row.ppid,
+    state: null,
+    cmdLineLower: (row.commandLine || row.executablePath || row.executableName || '')
+      .replace(/\r|\n/g, ' ')
+      .toLowerCase(),
+    memoryKb: Math.round(row.workingSetBytes / 1024),
+    cpuPercent: null,
+    cpuTimeMs: row.cpuTime100ns !== null ? row.cpuTime100ns / 10_000 : null,
+    startIdentity: row.creationTimeTicks,
+  }));
+}
+
+interface WindowsSyncProcessScannerOptions {
+  listNativeProcesses?: () => Win32NativeProcessInfo[] | null;
+  runPowerShellSync?: () => string;
+}
+
+export function createWindowsSyncProcessScanner(
+  options: WindowsSyncProcessScannerOptions = {},
+): () => OsProcessSnapshot {
+  const listNative =
+    options.listNativeProcesses ??
+    (() =>
+      listWin32ProcessesNative({
+        includeMemory: true,
+        includeCommandLine: true,
+        includeExecutablePath: false,
+      }));
+  const runPowerShellSync =
+    options.runPowerShellSync ??
+    (() =>
+      execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCAN_SCRIPT],
+        {
+          encoding: 'utf8',
+          timeout: 10_000,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024,
+        },
+      ));
+  return () => {
+    const nativeRows = listNative();
+    if (nativeRows !== null) {
+      const rows = win32NativeRowsToOsProcessRows(nativeRows);
+      return { rows, childrenByParent: buildChildrenByParent(rows) };
+    }
+    const rows = parseWindowsProcessTable(runPowerShellSync());
     return { rows, childrenByParent: buildChildrenByParent(rows) };
+  };
+}
+
+const scanWindowsSync = createWindowsSyncProcessScanner();
+
+export function scanOsProcessesSync(): OsProcessSnapshot {
+  if (process.platform === 'win32') {
+    return scanWindowsSync();
   }
 
-  stdout = execFileSync('ps', POSIX_PS_ARGS, {
+  const stdout = execFileSync('ps', POSIX_PS_ARGS, {
     encoding: 'utf8',
     timeout: 5_000,
     maxBuffer: 8 * 1024 * 1024,

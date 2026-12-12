@@ -118,22 +118,28 @@ describe('PendingQueueBubble after a plugin edit', () => {
   });
 });
 
-it('offers retry and delete for an unsent input', async () => {
-  const view = render(createElement(PendingQueueBubble, {
+it('keeps an unsent input and delete visible when only retry is blocked for this route', async () => {
+  const onRetryDelivery = vi.fn();
+  const props: Parameters<typeof PendingQueueBubble>[0] = {
     pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
     entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
     index: 0, count: 0, editingClientId: null, steeringClientIds: [],
     editLocks: [], interactionLocks: [], retainedUnsent: true,
     onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
-    onRetryDelivery: vi.fn(), onDiscardDelivery: vi.fn(),
-  }), {
+    onRetryDelivery, onDiscardDelivery: vi.fn(),
+  };
+  const view = render(createElement(PendingQueueBubble, { ...props, hideRetryDelivery: true }), {
     wrapper: ({ children }: PropsWithChildren) =>
       createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
   });
   await act(async () => {});
   expect(view.getByText('queued text', { exact: true })).toBeTruthy();
-  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeTruthy();
+  expect(view.queryByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeNull();
   expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
+
+  await act(async () => { view.rerender(createElement(PendingQueueBubble, props)); });
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledWith('client-1');
 });
 
 describe('PendingQueueBubble steer action', () => {

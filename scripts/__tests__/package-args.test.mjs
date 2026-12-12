@@ -11,10 +11,12 @@ import {
   VERSIONLESS_VERSION,
   assertPageManualCommitted,
   buildBuildInfo,
+  createWindowsHotfixZip,
   debianArch,
   pageManualBuildInfo,
   parsePackageArgs,
   packageNodeOptions,
+  resolveWindowsSystemTar,
   signedBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 
@@ -41,7 +43,9 @@ test('package Node options add headroom and preserve explicit limits and unrelat
 test('Desktop package and build launch Node with the expected heap, arguments and exit status', (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-forge-heap-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const desktop = path.join(temp, 'desktop with spaces');
+  const desktop = path.join(temp, 'apps', 'desktop with spaces');
+  fs.mkdirSync(path.join(temp, 'scripts/shared'), { recursive: true });
+  fs.copyFileSync(new URL('../shared/local-work-budget.mjs', import.meta.url), path.join(temp, 'scripts/shared/local-work-budget.mjs'));
   for (const rel of ['scripts/forge-cli.mjs', 'scripts/ci/package-lib.mjs']) {
     const dest = path.join(desktop, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -97,9 +101,9 @@ test('Desktop 默认版本与 versionless 打包哨兵一致', () => {
   assert.equal(desktopPackageJson.version, VERSIONLESS_VERSION);
 });
 
-test('PLATFORM_ARCHS: linux 支持 x64 与 arm64', () => {
+test('PLATFORM_ARCHS: linux、win32 与 darwin 均支持 x64 与 arm64', () => {
   assert.deepEqual([...PLATFORM_ARCHS.linux].sort(), ['arm64', 'x64']);
-  assert.deepEqual([...PLATFORM_ARCHS.win32], ['x64']);
+  assert.deepEqual([...PLATFORM_ARCHS.win32].sort(), ['arm64', 'x64']);
   assert.deepEqual([...PLATFORM_ARCHS.darwin].sort(), ['arm64', 'x64']);
 });
 
@@ -242,7 +246,36 @@ test('parsePackageArgs: linux 缺省取宿主 arch，不连打双架构', () => 
   );
 });
 
-test('parsePackageArgs: 拒绝 linux 不支持的 arch', () => {
+test('parsePackageArgs: win32 显式 --arch 指向宿主架构时放行，跨架构被拒绝', () => {
+  for (const arch of ['x64', 'arm64']) {
+    const out = parsePackageArgs(['--platform', 'win32', '--arch', arch], {
+      platform: 'win32',
+      arch,
+    });
+    assert.equal(out.platform, 'win32');
+    assert.deepEqual(out.archs, [arch]);
+    assert.deepEqual(
+      parsePackageArgs([], { platform: 'win32', arch }).archs,
+      [arch],
+    );
+  }
+  assert.throws(
+    () => parsePackageArgs(['--platform', 'win32', '--arch', 'arm64'], {
+      platform: 'win32',
+      arch: 'x64',
+    }),
+    /win32 不支持交叉打包\(当前 x64,目标 arm64\)/,
+  );
+  assert.throws(
+    () => parsePackageArgs(['--platform', 'win32', '--arch', 'x64'], {
+      platform: 'win32',
+      arch: 'arm64',
+    }),
+    /win32 不支持交叉打包\(当前 arm64,目标 x64\)/,
+  );
+});
+
+test('parsePackageArgs: 拒绝 linux 与 win32 不支持的 arch', () => {
   assert.throws(
     () => parsePackageArgs(['--platform', 'linux', '--arch', 'ia32']),
     /不支持 arch: ia32/,
@@ -252,9 +285,140 @@ test('parsePackageArgs: 拒绝 linux 不支持的 arch', () => {
     /不支持 arch: armv7l/,
   );
   assert.throws(
-    () => parsePackageArgs(['--platform', 'win32', '--arch', 'arm64']),
-    /不支持 arch: arm64/,
+    () => parsePackageArgs(['--platform', 'win32', '--arch', 'ia32'], { platform: 'win32', arch: 'ia32' }),
+    /不支持 arch: ia32/,
   );
+  assert.throws(
+    () => parsePackageArgs([], { platform: 'win32', arch: 'ia32' }),
+    /不支持 arch: ia32/,
+  );
+});
+
+test('resolveWindowsSystemTar 优先解析 System32 tar.exe，缺失时返回 null', () => {
+  assert.equal(
+    resolveWindowsSystemTar({ SystemRoot: 'D:\\WINNT' }, (p) => p === 'D:\\WINNT\\System32\\tar.exe'),
+    'D:\\WINNT\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveWindowsSystemTar({ systemroot: 'E:\\Win' }, (p) => p === 'E:\\Win\\System32\\tar.exe'),
+    'E:\\Win\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveWindowsSystemTar({}, (p) => p === 'C:\\Windows\\System32\\tar.exe'),
+    'C:\\Windows\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveWindowsSystemTar({ SystemRoot: 'C:\\Windows' }, () => false),
+    null,
+  );
+});
+
+test('createWindowsHotfixZip 优先使用原生 System32 tar.exe，失败或缺失时清理并回退 PowerShell', () => {
+  const calls = [];
+  const removed = [];
+  const warnings = [];
+
+  const tarResult = createWindowsHotfixZip({
+    packagedDir: "C:\\Cindy's Out\\Cindy-win32-arm64",
+    hotfixZipPath: "C:\\Cindy's Out\\cindy-1.0.0-hotfix.zip",
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSync: (p) => p === 'C:\\Windows\\System32\\tar.exe',
+    readdirSync: () => ['resources', 'Cindy.exe', '-extra.txt'],
+    rmSync: (p) => removed.push(p),
+    execFileSyncImpl: (cmd, args, opts) => calls.push({ cmd, args, opts }),
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.deepEqual(tarResult, { method: 'tar', executable: 'C:\\Windows\\System32\\tar.exe' });
+  assert.equal(warnings.length, 0);
+  assert.deepEqual(removed, ["C:\\Cindy's Out\\cindy-1.0.0-hotfix.zip"]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'C:\\Windows\\System32\\tar.exe');
+  assert.deepEqual(calls[0].args, [
+    '-a',
+    '-cf',
+    "C:\\Cindy's Out\\cindy-1.0.0-hotfix.zip",
+    '-C',
+    "C:\\Cindy's Out\\Cindy-win32-arm64",
+    '--',
+    '-extra.txt',
+    'Cindy.exe',
+    'resources',
+  ]);
+
+  calls.length = 0;
+  removed.length = 0;
+  warnings.length = 0;
+  const fallbackOnError = createWindowsHotfixZip({
+    packagedDir: "C:\\Cindy's Out\\Cindy-win32-arm64",
+    hotfixZipPath: "C:\\Cindy's Out\\cindy-1.0.0-hotfix.zip",
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSync: () => true,
+    readdirSync: () => ['Cindy.exe'],
+    rmSync: (p) => removed.push(p),
+    execFileSyncImpl: (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd.endsWith('tar.exe')) throw new Error('tar exit 1');
+    },
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.deepEqual(fallbackOnError, { method: 'powershell', executable: 'powershell' });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /falling back to PowerShell Compress-Archive/);
+  assert.equal(removed.length, 2);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].cmd, 'powershell');
+  assert.match(calls[1].args[2], /C:\\Cindy''s Out\\Cindy-win32-arm64\\\*/);
+  assert.match(calls[1].args[2], /C:\\Cindy''s Out\\cindy-1\.0\.0-hotfix\.zip/);
+
+  calls.length = 0;
+  const fallbackWhenAbsent = createWindowsHotfixZip({
+    packagedDir: 'C:\\out\\Cindy-win32-arm64',
+    hotfixZipPath: 'C:\\out\\hotfix.zip',
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSync: () => false,
+    readdirSync: () => ['Cindy.exe'],
+    rmSync: () => {},
+    execFileSyncImpl: (cmd, args) => calls.push({ cmd, args }),
+    warn: () => {},
+  });
+  assert.deepEqual(fallbackWhenAbsent, { method: 'powershell', executable: 'powershell' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'powershell');
+
+  assert.throws(
+    () =>
+      createWindowsHotfixZip({
+        packagedDir: 'C:\\out\\empty',
+        hotfixZipPath: 'C:\\out\\hotfix.zip',
+        readdirSync: () => [],
+      }),
+    /packaged directory is empty/,
+  );
+});
+
+test('createWindowsHotfixZip 在 Windows 上用系统 tar.exe 生成无 ./ 前缀的标准 ZIP', { skip: process.platform !== 'win32' }, (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-hotfix-zip-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const packagedDir = path.join(temp, 'Cindy-win32-arm64');
+  const hotfixZipPath = path.join(temp, 'cindy-1.0.0-hotfix.zip');
+  fs.mkdirSync(path.join(packagedDir, 'resources'), { recursive: true });
+  fs.writeFileSync(path.join(packagedDir, 'Cindy.exe'), 'exe-bytes');
+  fs.writeFileSync(path.join(packagedDir, '-dash.txt'), 'dash-bytes');
+  fs.writeFileSync(path.join(packagedDir, 'resources', 'app.json'), '{"ok":true}');
+
+  const result = createWindowsHotfixZip({ packagedDir, hotfixZipPath });
+  assert.equal(result.method, 'tar');
+  assert.ok(fs.existsSync(hotfixZipPath));
+
+  const listed = spawnSync(result.executable, ['-tf', hotfixZipPath], { encoding: 'utf8' });
+  assert.equal(listed.status, 0, listed.stderr);
+  const files = listed.stdout
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\\/g, '/'))
+    .filter((line) => line && !line.endsWith('/'))
+    .sort();
+  assert.deepEqual(files, ['-dash.txt', 'Cindy.exe', 'resources/app.json']);
 });
 
 test('debianArch: deb 架构名与 maker-deb 一致', () => {

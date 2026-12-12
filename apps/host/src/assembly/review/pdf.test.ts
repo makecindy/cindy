@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { promises as fs } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
-import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { createHostReviewPdf } from './pdf.js';
-import { readPdfParserState } from './pdf-process.js';
+import { readPdfParserState, sampleWindowsPdfParser } from './pdf-process.js';
 import { collectRetiredPdfWorkspaces } from './pdf-workspace.js';
 
 const limits = { maxInputBytes: 1024, maxPages: 1, timeoutMs: 5000 };
@@ -20,6 +20,7 @@ const oldEnv = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: proces
 let sessionDir: string;
 let jobs: string;
 let supervisor: string;
+const linkedModules: string[] = [];
 
 function supervisorOptions() {
   return process.env.CINDY_TEST_SLOW_FS === '1' ? {
@@ -31,6 +32,21 @@ function supervisorOptions() {
 
 before(async () => {
   sessionDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'cindy-review-pdf-test-'));
+  if (process.platform === 'win32') {
+    const req = createRequire(import.meta.url);
+    const linkDir = async (name: string, target: string) => {
+      const dest = path.join(sessionDir, 'node_modules', ...name.split('/'));
+      await mkdir(path.dirname(dest), { recursive: true });
+      await symlink(target, dest, 'junction');
+      linkedModules.push(dest);
+    };
+    const koffiDir = path.dirname(req.resolve('koffi'));
+    await linkDir('koffi', koffiDir);
+    const bindingName = `@koromix/koffi-win32-${process.arch}`;
+    const koffiReq = createRequire(path.join(koffiDir, 'package.json'));
+    const bindingDir = path.dirname(koffiReq.resolve(bindingName));
+    await linkDir(bindingName, bindingDir);
+  }
   Object.assign(process.env, { TMPDIR: sessionDir, TEMP: sessionDir, TMP: sessionDir, CINDY_PDF_TEST_SENTINEL: 'not-visible' });
   jobs = path.join(sessionDir, 'cindy-review-pdf-' + (process.getuid?.() ?? 'user'));
   supervisor = path.join(sessionDir, 'review-pdf-supervisor.mjs');
@@ -45,6 +61,9 @@ before(async () => {
 after(async () => {
   for (const [key, value] of Object.entries(oldEnv)) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  for (const link of linkedModules.splice(0)) {
+    await unlink(link).catch(() => {});
   }
   if (sessionDir) await rm(sessionDir, { recursive: true, force: true });
 });
@@ -485,4 +504,17 @@ test('Host shutdown has a deadline even if a filesystem operation never settles'
     syncBuiltinESMExports();
     await first;
   }
+});
+
+test('Windows native PDF parser probe reads creation identity and working set without PowerShell', { skip: process.platform !== 'win32' }, async () => {
+  const state = await readPdfParserState(process.pid);
+  assert.ok(state && state !== 'gone');
+  assert.equal(state.stopped, false);
+  assert.match(state.creationId, /^\d{1,19}$/);
+  const sample = sampleWindowsPdfParser(process.pid);
+  assert.ok(typeof sample === 'object');
+  assert.equal(sample.creationId, state.creationId);
+  assert.ok(Number.isSafeInteger(sample.workingSetBytes) && sample.workingSetBytes > 0);
+  assert.equal(await readPdfParserState(99_999_999), 'gone');
+  assert.equal(sampleWindowsPdfParser(99_999_999), 'exited');
 });

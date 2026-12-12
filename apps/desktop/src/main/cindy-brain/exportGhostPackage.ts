@@ -90,51 +90,56 @@ interface SignedDoc {
   files: Array<{ path: string; sha256: string; bytes: number }>;
 }
 
-async function readSignedDoc(dir: string): Promise<SignedDoc | null> {
+interface PackageReads {
+  directory(path: string): void;
+  read(file: string, maxBytes: number): Promise<{ bytes: Buffer; stat: fs.BigIntStats }>;
+}
+
+async function signedFile(file: string, maxBytes: number, reads?: PackageReads) {
+  if (reads) return reads.read(file, maxBytes);
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (stat.size > BigInt(maxBytes)) throw new Error('Signed file too large');
+    const bytes = await handle.readFile();
+    if (bytes.length > maxBytes || !sameStableFileState(stat, await handle.stat({ bigint: true }))) {
+      throw new Error('Signed file changed');
+    }
+    return { stat, bytes };
+  } finally { await handle.close(); }
+}
+
+async function readSignedDoc(dir: string, reads?: PackageReads): Promise<SignedDoc | null> {
   const sigPath = path.join(dir, GHOST_SIGNATURE_FILE);
-  let fileHandle: fs.promises.FileHandle;
+  let content: Awaited<ReturnType<typeof signedFile>>;
   try {
-    fileHandle = await fs.promises.open(sigPath, 'r');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw err;
+    content = await signedFile(sigPath, MAX_SIGNATURE_FILE_BYTES, reads);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
-  try {
-    const stat = await fileHandle.stat({ bigint: true });
-    if (stat.size > BigInt(MAX_SIGNATURE_FILE_BYTES)) {
-      throw new Error('signature file too large');
+  const { bytes: raw, stat } = content;
+  const doc = JSON.parse(raw.toString('utf8')) as {
+    statement?: { files?: Array<{ path?: unknown; sha256?: unknown; bytes?: unknown }> };
+  };
+  const files = doc?.statement?.files;
+  if (!Array.isArray(files)) throw new Error('invalid signature statement');
+  const parsed: SignedDoc['files'] = [];
+  for (const item of files) {
+    if (
+      typeof item?.path !== 'string' ||
+      typeof item?.sha256 !== 'string' ||
+      typeof item?.bytes !== 'number'
+    ) {
+      throw new Error('invalid signature statement entry');
     }
-    const raw = await fileHandle.readFile();
-    if (raw.byteLength > MAX_SIGNATURE_FILE_BYTES) {
-      throw new Error('signature file too large');
-    }
-    if (!sameStableFileState(stat, await fileHandle.stat({ bigint: true }))) {
-      throw new Error('signature file changed while reading');
-    }
-    const doc = JSON.parse(raw.toString('utf8')) as {
-      statement?: { files?: Array<{ path?: unknown; sha256?: unknown; bytes?: unknown }> };
-    };
-    const files = doc?.statement?.files;
-    if (!Array.isArray(files)) throw new Error('invalid signature statement');
-    const parsed: SignedDoc['files'] = [];
-    for (const item of files) {
-      if (
-        typeof item?.path !== 'string' ||
-        typeof item?.sha256 !== 'string' ||
-        typeof item?.bytes !== 'number'
-      ) {
-        throw new Error('invalid signature statement entry');
-      }
-      parsed.push({ path: item.path, sha256: item.sha256, bytes: item.bytes });
-    }
-    return {
-      raw,
-      unixPermissions: unixRegularFilePermissionsForArchive(stat.mode),
-      files: parsed,
-    };
-  } finally {
-    await fileHandle.close();
+    parsed.push({ path: item.path, sha256: item.sha256, bytes: item.bytes });
   }
+  return {
+    raw,
+    unixPermissions: unixRegularFilePermissionsForArchive(stat.mode),
+    files: parsed,
+  };
 }
 
 function isSafeStatementPath(p: string): boolean {
@@ -142,7 +147,7 @@ function isSafeStatementPath(p: string): boolean {
   return !p.split('/').includes('..');
 }
 
-async function readSignedEntries(dir: string, doc: SignedDoc): Promise<PackageEntry[] | null> {
+async function readSignedEntries(dir: string, doc: SignedDoc, reads?: PackageReads): Promise<PackageEntry[] | null> {
   const out: PackageEntry[] = [
     { rel: GHOST_SIGNATURE_FILE, data: doc.raw, unixPermissions: doc.unixPermissions },
   ];
@@ -151,16 +156,10 @@ async function readSignedEntries(dir: string, doc: SignedDoc): Promise<PackageEn
     let data: Buffer;
     let unixPermissions: number;
     try {
-      const fileHandle = await fs.promises.open(path.join(dir, ...item.path.split('/')), 'r');
-      try {
-        const stat = await fileHandle.stat({ bigint: true });
-        if (stat.size !== BigInt(item.bytes)) return null;
-        data = await fileHandle.readFile();
-        if (!sameStableFileState(stat, await fileHandle.stat({ bigint: true }))) return null;
-        unixPermissions = unixRegularFilePermissionsForArchive(stat.mode);
-      } finally {
-        await fileHandle.close();
-      }
+      const read = await signedFile(path.join(dir, ...item.path.split('/')), item.bytes, reads);
+      if (read.stat.size !== BigInt(item.bytes)) return null;
+      data = read.bytes;
+      unixPermissions = unixRegularFilePermissionsForArchive(read.stat.mode);
     } catch {
       return null;
     }
@@ -199,22 +198,27 @@ async function walkTree(
   dir: string,
   withData: true,
   budget: { entriesLeft: number; bytesLeft: number },
+  reads?: PackageReads,
 ): Promise<TreePass<TreeFile>>;
 async function walkTree(
   dir: string,
   withData: false,
   expect: Map<string, number>,
+  reads?: PackageReads,
 ): Promise<TreePass<TreeMeta>>;
 async function walkTree(
   dir: string,
   withData: boolean,
   limit: { entriesLeft: number; bytesLeft: number } | Map<string, number>,
+  reads?: PackageReads,
 ): Promise<TreePass<TreeFile | TreeMeta>> {
   const items: Array<TreeFile | TreeMeta> = [];
   const emptyDirs: string[] = [];
   const walk = async (cur: string, relBase: string): Promise<boolean> => {
     let hasContent = false;
+    reads?.directory(cur);
     for await (const entry of await fs.promises.opendir(cur)) {
+      reads?.directory(cur);
       if (shouldSkipExportEntry(entry.name, relBase)) continue;
       if (entry.isSymbolicLink()) continue;
       const abs = path.join(cur, entry.name);
@@ -231,11 +235,12 @@ async function walkTree(
       } else if (entry.isFile()) {
         if (withData) {
           const budget = limit as { entriesLeft: number; bytesLeft: number };
-          const stat = await fs.promises.stat(abs);
+          const protectedRead = reads && await reads.read(abs, budget.bytesLeft);
+          const stat = protectedRead?.stat ?? await fs.promises.stat(abs);
           if (stat.size > budget.bytesLeft) throw new ExportTooLargeError();
-          const data = await fs.promises.readFile(abs);
+          const data = protectedRead?.bytes ?? await fs.promises.readFile(abs);
           budget.entriesLeft -= 1;
-          budget.bytesLeft -= Math.max(stat.size, data.byteLength);
+          budget.bytesLeft -= Math.max(Number(stat.size), data.byteLength);
           if (budget.entriesLeft < 0 || budget.bytesLeft < 0) {
             throw new ExportTooLargeError();
           }
@@ -248,12 +253,12 @@ async function walkTree(
         } else {
           const expect = limit as Map<string, number>;
           const expectedSize = expect.get(rel);
-          const stat =
-            expectedSize !== undefined ? await fs.promises.stat(abs) : null;
-          if (expectedSize === undefined || stat!.size !== expectedSize) {
+          const protectedRead = reads && expectedSize !== undefined ? await reads.read(abs, expectedSize) : undefined;
+          const stat = protectedRead?.stat ?? (expectedSize !== undefined ? await fs.promises.stat(abs) : null);
+          if (expectedSize === undefined || Number(stat!.size) !== expectedSize) {
             items.push({ rel, sha256: '', unixPermissions: 0 });
           } else {
-            const data = await fs.promises.readFile(abs);
+            const data = protectedRead?.bytes ?? await fs.promises.readFile(abs);
             items.push({
               rel,
               sha256: sha256hex(data),
@@ -264,6 +269,7 @@ async function walkTree(
         hasContent = true;
       }
     }
+    reads?.directory(cur);
     return hasContent;
   };
   await walk(dir, '');
@@ -275,10 +281,11 @@ async function walkTree(
 async function snapshotUnsignedTree(
   dir: string,
   budget: { entriesLeft: number; bytesLeft: number },
+  reads?: PackageReads,
 ): Promise<{ files: TreeFile[]; emptyDirs: string[] } | null> {
-  const first = await walkTree(dir, true, budget);
+  const first = await walkTree(dir, true, budget, reads);
   const expect = new Map(first.items.map((file) => [file.rel, file.data.byteLength]));
-  const verify = await walkTree(dir, false, expect);
+  const verify = await walkTree(dir, false, expect, reads);
   const filesConsistent =
     first.items.length === verify.items.length &&
     first.items.every(
@@ -313,11 +320,14 @@ async function collectEmptyDirs(
   dir: string,
   keep: (rel: string) => boolean,
   budget: { entriesLeft: number },
+  reads?: PackageReads,
 ): Promise<string[]> {
   const empty: string[] = [];
   const walk = async (cur: string, relBase: string): Promise<boolean> => {
     let hasContent = false;
+    reads?.directory(cur);
     for await (const entry of await fs.promises.opendir(cur)) {
+      reads?.directory(cur);
       if (shouldSkipExportEntry(entry.name, relBase)) continue;
       if (entry.isSymbolicLink()) continue;
       budget.entriesLeft -= 1;
@@ -332,6 +342,7 @@ async function collectEmptyDirs(
         if (keep(rel)) hasContent = true;
       }
     }
+    reads?.directory(cur);
     return hasContent;
   };
   await walk(dir, '');
@@ -341,10 +352,11 @@ async function collectEmptyDirs(
 async function snapshotPackage(
   dir: string,
   limits: SnapshotLimits,
+  reads?: PackageReads,
 ): Promise<PackageSnapshot | 'too_large' | null> {
   for (let attempt = 0; attempt < SNAPSHOT_MAX_ATTEMPTS; attempt++) {
     try {
-      const doc = await readSignedDoc(dir);
+      const doc = await readSignedDoc(dir, reads);
       if (doc) {
         const declaredBytes = doc.files.reduce((sum, file) => sum + file.bytes, 0);
         if (declaredBytes > limits.maxUncompressed || doc.files.length + 1 > limits.maxEntries) {
@@ -352,10 +364,10 @@ async function snapshotPackage(
         }
         const covered = new Set(doc.files.map((file) => file.path));
         const keep = (rel: string) => covered.has(rel);
-        const dirsBefore = await collectEmptyDirs(dir, keep, { entriesLeft: limits.maxEntries });
-        const entries = await readSignedEntries(dir, doc);
+        const dirsBefore = await collectEmptyDirs(dir, keep, { entriesLeft: limits.maxEntries }, reads);
+        const entries = await readSignedEntries(dir, doc, reads);
         if (!entries) continue;
-        const dirsAfter = await collectEmptyDirs(dir, keep, { entriesLeft: limits.maxEntries });
+        const dirsAfter = await collectEmptyDirs(dir, keep, { entriesLeft: limits.maxEntries }, reads);
         const dirsStable =
           dirsBefore.length === dirsAfter.length &&
           [...dirsBefore].sort().every((rel, i) => rel === [...dirsAfter].sort()[i]);
@@ -366,7 +378,7 @@ async function snapshotPackage(
           entriesLeft: limits.maxEntries,
           bytesLeft: limits.maxUncompressed,
         };
-        const tree = await snapshotUnsignedTree(dir, budget);
+        const tree = await snapshotUnsignedTree(dir, budget, reads);
         if (tree) {
           return {
             entries: tree.files.map(({ rel, data, unixPermissions }) => ({
@@ -387,7 +399,7 @@ async function snapshotPackage(
 
 async function readInstalledGhostContent(
   id: unknown,
-  deps: Pick<ExportGhostPackageDeps, 'listInstalled'>,
+  deps: Pick<ExportGhostPackageDeps, 'listInstalled'> & { reads?: PackageReads },
 ): Promise<
   | { status: 'prepared'; ghost: InstalledGhost; snapshot: PackageSnapshot; maxEntries: number; maxArchive: number }
   | Exclude<ExportGhostPackageResult, { status: 'saved' } | { status: 'canceled' }>
@@ -399,6 +411,7 @@ async function readInstalledGhostContent(
   if (!ghost) return { status: 'not_installed' };
 
   try {
+    deps.reads?.directory(ghost.dir);
     const dirStat = await fs.promises.lstat(ghost.dir);
     if (!dirStat.isDirectory()) throw new Error('not a directory');
   } catch {
@@ -411,7 +424,8 @@ async function readInstalledGhostContent(
     maxUncompressed: isNode ? MAX_NODE_UNCOMPRESSED_BYTES : MAX_BASIC_UNCOMPRESSED_BYTES,
   };
   const maxArchive = isNode ? MAX_NODE_CINDY_FILE_BYTES : MAX_BASIC_CINDY_FILE_BYTES;
-  const snapshot = await snapshotPackage(ghost.dir, limits);
+  const snapshot = await snapshotPackage(ghost.dir, limits, deps.reads);
+  deps.reads?.directory(ghost.dir);
   if (snapshot === 'too_large') return { status: 'error', code: 'too_large' };
   if (!snapshot) return { status: 'error', code: 'read_failed' };
   return { status: 'prepared', ghost, snapshot, maxEntries: limits.maxEntries, maxArchive };
@@ -425,7 +439,7 @@ function contentDigest(snapshot: PackageSnapshot): string {
 
 export async function inspectInstalledGhostPackageContent(
   id: unknown,
-  deps: Pick<ExportGhostPackageDeps, 'listInstalled'>,
+  deps: Pick<ExportGhostPackageDeps, 'listInstalled'> & { reads?: PackageReads },
 ) {
   const content = await readInstalledGhostContent(id, deps);
   if (content.status !== 'prepared') return content;
@@ -434,7 +448,7 @@ export async function inspectInstalledGhostPackageContent(
 
 export async function snapshotInstalledGhostPackage(
   id: unknown,
-  deps: Pick<ExportGhostPackageDeps, 'listInstalled'>,
+  deps: Pick<ExportGhostPackageDeps, 'listInstalled'> & { reads?: PackageReads },
 ) {
   const content = await readInstalledGhostContent(id, deps);
   if (content.status !== 'prepared') return content;
@@ -460,6 +474,7 @@ export async function snapshotInstalledGhostPackage(
   } catch {
     return { status: 'error' as const, code: 'compress_failed' as const };
   }
+  deps.reads?.directory(ghost.dir);
   if (buf.byteLength > maxArchive) return { status: 'error' as const, code: 'too_large' as const };
   const contentEntries = snapshot.entries.map(file => [
     file.rel, file.unixPermissions, sha256hex(file.data),

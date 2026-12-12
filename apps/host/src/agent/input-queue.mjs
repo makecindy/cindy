@@ -1,4 +1,10 @@
+import { captureSessionClearCommit } from './session-clear-boundary.js';
+import { resolveClearSessionBoundary } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
+import { QueueInteractionHolders } from './queue-interaction-holders.js';
+import { compactInputOptions } from '../../../desktop/src/main/maker-ipc/sessionControlCore.js';
+import { captureSessionControlLease } from './session-control-admission.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
@@ -18,6 +24,7 @@ import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { notePrivateReviewerStop } from './private-review-run.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { compactHostAcpSession } from '../assembly/session-history-create.js';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
@@ -186,6 +193,8 @@ export function createInputQueue(deps) {
   let runtime = createRuntime();
 
   function createRuntime() {
+    const writerAdmission = deps.sessionControlAdmission;
+    const captureQueueWriter = () => writerAdmission && captureSessionControlLease(writerAdmission);
     const routeStartup = new AbortController();
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
     const states = new Map();
@@ -378,6 +387,14 @@ export function createInputQueue(deps) {
         if (verifyEditCommit) throw new Error('Edited queue is closing');
         return state.writing;
       }
+      const retryingWriter = state.snapshotWriter && (state.snapshot === snapshot || state.persistenceError || state.pendingSnapshotWrites);
+      if (writerAdmission && !retryingWriter) {
+        const lease = writerAdmission.current();
+        state.snapshotWriter = captureSessionControlLease(writerAdmission, lease);
+        state.snapshotLease = lease;
+      }
+      const checkWriter = state.snapshotWriter;
+      state.pendingSnapshotWrites = (state.pendingSnapshotWrites ?? 0) + 1;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
       state.queuePausedByUser = queuePausedByUser;
@@ -387,6 +404,10 @@ export function createInputQueue(deps) {
           return;
         }
         assertCurrent();
+        if (checkWriter) {
+          checkWriter();
+          return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, queuePausedByUser, checkWriter);
+        }
         return queuePausedByUser
           ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
           : orcaReportsStopped
@@ -402,7 +423,11 @@ export function createInputQueue(deps) {
       });
       state.writing = writing;
       const finished = trackWork(id);
-      void writing.then(finished, error => { finished(); persistenceFailed(id, error); });
+      void writing.then(() => { state.pendingSnapshotWrites--; finished(); }, error => {
+        state.pendingSnapshotWrites--;
+        finished();
+        persistenceFailed(id, error);
+      });
       return writing;
     }
     async function flushed(id) {
@@ -734,8 +759,24 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal), options);
     }
+    async function awaitPreviousWriterSnapshot(id, state, admission, recheck) {
+      if (!writerAdmission || !state.snapshotWriter || (!state.pendingSnapshotWrites && !state.persistenceError)
+          || state.snapshotLease === writerAdmission.current()) {
+        return;
+      }
+      await flushed(id);
+      if (recheck) {
+        recheck();
+      } else {
+        assertCurrent();
+        if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+        assertTaskNotBeingRemoved(id);
+      }
+      if (state.persistenceError) throwIpcError('PRECONDITION_FAILED', 'Resume the queue before editing after a writer change');
+    }
     async function mutate(id, fn, boundary, readAfterUnlock = false) {
       return command(id, async (state, admission) => {
+        await awaitPreviousWriterSnapshot(id, state, admission);
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
         const pausedBeforeWrite = pauseForWrite(id);
@@ -765,6 +806,7 @@ export function createInputQueue(deps) {
       assertAuthority?.();
       holdIfHeld(id);
       if (lifecycle !== 'service-shutdown') notePrivateReviewerStop(id);
+      if (!options.keepQueue && !getDeviceLinkInvokeContext()?.sharedTask) panelLockHolders.forget(id);
       coordinator.stop(id, options, lifecycle, stopRuntime);
       await state.aborting;
       await goalPause;
@@ -775,6 +817,7 @@ export function createInputQueue(deps) {
       }
       return project(coordinator.getProjection(id));
     }
+    const sharedClearChains = new Map();
     const pauseGoalForStop = id => profileHold ? undefined : deps.beforeGoalStop?.(id);
     const liveSessionOf = id => {
       try { return deps.getMaker()?.getSession(id) ?? null; } catch { return null; }
@@ -797,7 +840,7 @@ export function createInputQueue(deps) {
         const session = liveSessionOf(id);
         return { session, turn: session?.getTurnGeneration?.() ?? null, interactions: deps.interactions?.captureSessionBinding?.(id) };
       },
-      abortTurn: id => directAbort.around(id, () => coordinatorDeps.abortSession(id)),
+      abortTurn: (id, assertAuthority) => directAbort.around(id, () => coordinatorDeps.abortSession(id, assertAuthority)),
       settlePendingInteractions: (id, boundary) => {
         if (closing || !isCurrent()) return;
         const live = liveSessionOf(id);
@@ -842,6 +885,7 @@ export function createInputQueue(deps) {
         || deps.getMaker().getSession(id)?.isTurnRunning?.() === true
         || (deps.interactions?.pending(id)?.length ?? 0) > 0;
     }
+    const panelLockHolders = new QueueInteractionHolders();
     function setInteractionLock(id, lock, locked, options) {
       const projection = coordinator.setInteractionLock(id, lock, locked, options);
       if (!locked && isCurrent() && mayStartQueuedDispatch(id)
@@ -923,6 +967,14 @@ export function createInputQueue(deps) {
     }
     const withInputAttempt = action => deps.maintenance ? deps.maintenance.withInputAttempt(action) : action();
     const api = {
+      sessionControls() {
+        captureSessionControlLease(writerAdmission);
+        return {
+          setEditLock: api.setEditLock, updateContent: api.updateContent, updateText: api.updateText,
+          setInteractionLock: api.setInteractionLock, setDocumentPanelLock: api.setDocumentPanelLock,
+          cancelUsageLimitWait: api.cancelUsageLimitWait, clearSession: api.clearSession, compactInput: api.compactInput,
+        };
+      },
       withInputAttempt,
       claimQueuedInput: deps.maintenance?.claimQueuedInput,
       captureNewInput: () => deps.maintenance?.captureAdmission(),
@@ -1075,13 +1127,58 @@ export function createInputQueue(deps) {
           return result;
         });
       },
-      compactControl(id, instructions, beforeMutation, beforeDelivery) {
-        return commandWithRouteLock(id, async () => {
+      compactInput(id, createOpts, userName) {
+        const check = captureSessionControlLease(writerAdmission);
+        const options = compactInputOptions(createOpts);
+        const boundary = parseControlBoundary(id);
+        const assertAdmitted = () => {
+          check();
+          assertEditBoundary(id, boundary);
+        };
+        return command(id, async () => {
+          assertAdmitted();
+          return project(await coordinator.compact(id, options, {
+            userName, ownerConfirmed: true, beforeMutation: async () => assertAdmitted(),
+          }));
+        });
+      },
+      compactControl(id, instructions, beforeMutation, beforeDelivery, assertAuthority) {
+        const holdGeneration = profileHoldGeneration;
+        return commandWithRouteLock(id, async (state, admission, signal) => {
           refuseWhileHeld();
           const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation(); };
           const row = await deps.readSession(id);
           await check();
           if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
+          if (row.agentKind === 'acp') {
+            const assertReply = () => {
+              assertCurrent();
+              if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+              assertAuthority?.();
+            };
+            const assertWrite = () => {
+              assertReply();
+              refuseWhileHeld();
+              signal.throwIfAborted();
+              if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host input admission changed');
+              if (profileHoldGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+            };
+            return compactHostAcpSession(id, instructions, {
+              assertWrite, assertReply, pendingHandoff: deps.pendingHandoff,
+              drain: sessionId => executor.autoResumeHistory(sessionId).drain(),
+              publish: event => deps.hub?.publish(event),
+              runtime: {
+                session: () => deps.getMaker()?.getSession(id),
+                binding: () => executor.sessionBinding(id),
+                hasPending: () => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+                restore: observer => executor.restoreSession(id, storedSessionOptions(row), check, observer),
+                close: session => executor.closeRuntime(id, session),
+                beforeMutation: check,
+                beforeDispatch: beforeDelivery ?? check,
+                log,
+              },
+            });
+          }
           const previous = deps.getMaker()?.getSession(id);
           let restored = false;
           try {
@@ -1127,7 +1224,15 @@ export function createInputQueue(deps) {
           }, onQueueOwned, checkNew);
         });
       },
-      cancelUsageLimitWait: id => coordinator.cancelUsageLimitWait(id),
+      cancelUsageLimitWait(id) {
+        if (writerAdmission) {
+          assertCurrent();
+          refuseWhileHeld();
+          if (closing) throw new Error('Session is closed');
+          captureQueueWriter();
+        }
+        return coordinator.cancelUsageLimitWait(id);
+      },
       refreshQueuedRoute: (id, route) => coordinator.refreshQueuedRoute(id, route),
       noteContextRecoveryRebuilt: id => executor.noteRecoveryRebuilt(id),
       wakeSession: (id, reason) => coordinator.wakeSession(id, reason),
@@ -1277,6 +1382,7 @@ export function createInputQueue(deps) {
             assertLive();
             checkNew?.();
             await input.onQueued?.(clientId);
+            await awaitPreviousWriterSnapshot(id, state, admission, assertLive);
             checkNew?.();
             assertLive();
             pausedBeforeWrite = pauseForWrite(id);
@@ -1411,7 +1517,8 @@ export function createInputQueue(deps) {
             acceptedCallbacks.discard(item.clientId);
             continuationNotQueued();
           }
-          return api.projection(id);
+          const projection = api.projection(id);
+          return caller ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
         };
         const enqueue = async (state, routeSignal) => {
           const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
@@ -1472,6 +1579,7 @@ export function createInputQueue(deps) {
             if (!scheduledDeviceAgent) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           assertHostProductTaskSupported(stored.source);
+          await awaitPreviousWriterSnapshot(id, state, admission, check);
           const queued = composeInput(item, stored, handoff, remoteAssignment);
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
@@ -1512,6 +1620,7 @@ export function createInputQueue(deps) {
               });
               check();
             }
+            await awaitPreviousWriterSnapshot(id, state, admission, check);
             checkNew?.();
             state.lastUserActionAt = Date.now();
             let handoffSteerFallbackReason;
@@ -1559,6 +1668,8 @@ export function createInputQueue(deps) {
                 return { ok: false, errorCode: 'PERMISSION_DENIED', message: steerOutcome.message };
               }
               handoffSteerFallbackReason = steerOutcome.steerFallbackReason;
+              await awaitPreviousWriterSnapshot(id, state, admission, check);
+              checkNew?.();
             }
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
@@ -1571,7 +1682,10 @@ export function createInputQueue(deps) {
             }
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
-            coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
+            coordinator.enqueue(id, prepared.item, {
+              resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
+              ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
+            });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
@@ -1676,7 +1790,10 @@ export function createInputQueue(deps) {
       stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
       async resume(id, options) {
         if (stateFor(id).closed) return api.projection(id);
+        const lease = writerAdmission?.current();
+        const checkWriter = writerAdmission && captureSessionControlLease(writerAdmission, lease);
         return command(id, async (state, admission) => {
+          checkWriter?.();
           refuseWhileHeld();
           await state.aborting?.catch(error => { if (executor.isRunning(id)) throw error; });
           await executor.retryPersistence(id);
@@ -1687,9 +1804,33 @@ export function createInputQueue(deps) {
               throwIpcError('PRECONDITION_FAILED', `The previous ${pending.exclusiveKind} turn has not settled`);
             }
           }
-          if (state.persistenceError) await persist(id, state.snapshot, state.orcaReportsStopped);
+          if (state.persistenceError && checkWriter && state.snapshotWriter && state.snapshotLease !== lease) {
+            const previousWrite = state.writing;
+            await previousWrite.catch(() => {});
+            const check = () => {
+              checkWriter();
+              assertCurrent();
+              refuseWhileHeld();
+              if (closing || state.closed || state.admission !== admission || state.writing !== previousWrite || state.pendingSnapshotWrites) {
+                throw new Error('Queue recovery superseded');
+              }
+            };
+            await coordinator.reloadCommittedQueue(id, check, snapshot => {
+              panelLockHolders.forget(id);
+              state.snapshot = Array.isArray(snapshot) ? snapshot : snapshot.items;
+              state.orcaReportsStopped = snapshot.orcaReportsStopped === true;
+              state.queuePausedByUser = snapshot.queuePausedByUser === true;
+              state.snapshotWriter = checkWriter;
+              state.snapshotLease = lease;
+              state.writing = Promise.resolve();
+            });
+          } else if (state.persistenceError) {
+            checkWriter?.();
+            await persist(id, state.snapshot, state.orcaReportsStopped, state.queuePausedByUser);
+          }
           await flushed(id);
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
+          checkWriter?.();
           state.persistenceError = null;
           coordinator.resume(id);
           if (options?.resumeExecution !== false) unpause(id);
@@ -1746,14 +1887,25 @@ export function createInputQueue(deps) {
           const missingRowDelivered = async () => coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)
             || (await deps.getPersistedClientIds?.(id, [item.clientId]))?.has(item.clientId) === true;
           const steersStoredRow = steerOptions.removeFromQueue === true;
+          const assertSteerReady = () => {
+            assertCurrent();
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+            refuseWhileHeld();
+            assertLearnRevisionAvailable(id);
+            assertTaskAcceptsInput(id);
+            assertExpectedClearBoundary(id, expectedClearBoundary);
+          };
+          if (steersStoredRow) {
+            await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+          }
           const row = steersStoredRow ? storedRow() : undefined;
           const rowSteerable = () => storedRow() === row && !coordinator.getProjection(id).queueEditLocks.includes(item.clientId);
           if (steersStoredRow) {
             if (!row) return missingRowDelivered();
             if (!canSteerStoredRow(row) || !rowSteerable()) return false;
             await coordinatorDeps.assertQueuedOrcaAuthority(id, row);
-            assertCurrent();
-            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+            await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+            assertSteerReady();
             if (row.origin?.kind === 'orca') steerOptions.beforeMutation = () => coordinatorDeps.assertQueuedOrcaAuthority(id, row);
           }
           const prepared = steersStoredRow ? { item: composed, ownerId: null } : await prepareAttachments(id, composed, admission);
@@ -1764,7 +1916,10 @@ export function createInputQueue(deps) {
           let accepted = false;
           try {
             await control?.beforeMutation?.();
-            if (steersStoredRow && !rowSteerable()) return storedRow() ? false : await missingRowDelivered();
+            if (steersStoredRow) {
+              await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+              if (!rowSteerable()) return storedRow() ? false : await missingRowDelivered();
+            }
             checkNew?.();
             accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
               expectedTurnSession: control.expectedTurn.session,
@@ -1822,13 +1977,14 @@ export function createInputQueue(deps) {
         if (caller && !caller.assertInputDeliveryAccess)
           throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
         const expectedClearBoundary = readExpectedClearBoundary(options);
-        return command(id, async state => {
+        return command(id, async (state, admission) => {
           if (!clientId.trim() || clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
           refuseWhileHeld();
           const row = await deps.readSession(id, { allowInactive: true });
           if (!supportsInputDelivery(row)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Input delivery cancellation is unavailable for this task');
           caller?.assertInputDeliveryAccess?.();
           await coordinator.ensureQueueRestored(id);
+          await awaitPreviousWriterSnapshot(id, state, admission);
           assertCurrent();
           caller?.assertInputDeliveryAccess?.();
           refuseWhileHeld();
@@ -1851,7 +2007,9 @@ export function createInputQueue(deps) {
           }
         }, { restoreQueue: false });
       },
-      async updateText(id, clientId, text, opts) {
+      async updateText(id, clientId, text, opts, expectedHost = undefined) {
+        const checkWriter = captureQueueWriter();
+        coordinator.assertQueueEditHost(expectedHost);
         if (typeof text !== 'string') throwIpcError('INVALID_PARAMS', 'newText required');
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
@@ -1859,6 +2017,8 @@ export function createInputQueue(deps) {
         const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
         const boundary = parseControlBoundary(id, opts);
         return mutate(id, () => {
+          checkWriter?.();
+          coordinator.assertQueueEditHost(expectedHost);
           assertEditBoundary(id, boundary);
           assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
@@ -1884,16 +2044,21 @@ export function createInputQueue(deps) {
             }, sessionRefDevices);
         }, boundary);
       },
-      updateContent(id, clientId, item) {
+      updateContent(id, clientId, item, expectedHost = undefined) {
+        const checkWriter = captureQueueWriter();
+        coordinator.assertQueueEditHost(expectedHost);
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
           const assertEditAdmitted = () => {
+            checkWriter?.();
+            coordinator.assertQueueEditHost(expectedHost);
             assertEditBoundary(id, boundary);
             if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
           };
+          await awaitPreviousWriterSnapshot(id, state, admission);
           assertEditAdmitted();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
           if (!old) return api.projection(id);
@@ -1906,9 +2071,11 @@ export function createInputQueue(deps) {
           const composed = composeInput(edited, stored);
           const prepared = await prepareAttachments(id, composed, admission, remoteHostId ? { old, remoteHostId } : undefined);
           let accepted = false;
-          const pausedBeforeWrite = pauseForWrite(id);
+          let pausedBeforeWrite;
           try {
+            await awaitPreviousWriterSnapshot(id, state, admission);
             assertEditAdmitted();
+            pausedBeforeWrite = pauseForWrite(id);
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
               const stamped = remote
                 ? stampTrustedDeviceLinkQueuedOrigin(
@@ -1949,13 +2116,15 @@ export function createInputQueue(deps) {
       },
       acquirePendingEdit(id, clientId, holder, expected) {
         if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot) throw new Error('Queue edit persistence unavailable');
-        return command(id, () => {
+        return command(id, async (state, admission) => {
+          await awaitPreviousWriterSnapshot(id, state, admission);
           refuseWhileHeld();
           return coordinator.acquirePendingEdit(id, clientId, holder, expected);
         });
       },
       confirmPendingEdit(id, clientId, handle, savedText) {
-        return command(id, () => {
+        return command(id, async (state, admission) => {
+          await awaitPreviousWriterSnapshot(id, state, admission);
           refuseWhileHeld();
           return coordinator.confirmPendingEdit(id, clientId, handle, savedText);
         });
@@ -1989,12 +2158,31 @@ export function createInputQueue(deps) {
         });
       },
       setExpanded: (id, expanded) => command(id, () => project(coordinator.setExpanded(id, expanded))),
-      setInteractionLock: (id, lock, locked) => command(id, () => {
-        if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
-          throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
-        }
-        return project(setInteractionLock(id, lock, locked));
-      }),
+      setDocumentPanelLock(id, lifetime, locked) {
+        const lease = writerAdmission?.current();
+        const checkWriter = captureSessionControlLease(writerAdmission, lease);
+        const boundary = parseControlBoundary(id);
+        return command(id, () => {
+          checkWriter();
+          assertEditBoundary(id, boundary);
+          const clearedAt = coordinator.getClearBoundaryMs(id);
+          panelLockHolders.change(id, lease, clearedAt, lifetime, locked, () =>
+            !closing && isCurrent() && !stateFor(id).closed && coordinator.getClearBoundaryMs(id) === clearedAt, value => {
+            setInteractionLock(id, 'pending-queue-panel', value);
+          });
+          return project(coordinator.getProjection(id));
+        });
+      },
+      setInteractionLock(id, lock, locked) {
+        const checkWriter = captureQueueWriter();
+        return command(id, () => {
+          checkWriter?.();
+          if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
+            throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
+          }
+          return project(setInteractionLock(id, lock, locked));
+        });
+      },
       setWorktreeProvisioningLock: (id, locked) => {
         setInteractionLock(
           id,
@@ -2005,14 +2193,92 @@ export function createInputQueue(deps) {
       },
       updateQueuedWorkingDir: (id, workingDir) => coordinator.updateQueuedWorkingDir(id, workingDir),
       setEditLock(id, clientId, locked, opts) {
+        const checkWriter = captureQueueWriter();
         const boundary = parseControlBoundary(id, opts);
         return command(id, () => {
           refuseWhileHeld();
           assertControlBoundary(id, boundary);
+          checkWriter?.();
           return project(coordinator.setEditLock(id, clientId, locked));
         });
       },
-      clearSession: id => stop(id, { keepQueue: false }),
+      clearSession(id, clearedAt) {
+        const check = captureQueueWriter();
+        if (!check) return stop(id, { keepQueue: false });
+        const explicitAt = typeof clearedAt === 'string' ? Date.parse(clearedAt) : undefined;
+        if (clearedAt !== undefined && (!Number.isFinite(explicitAt) || explicitAt < 0)) {
+          throwIpcError('INVALID_PARAMS', 'clearedAt must be an ISO timestamp');
+        }
+        const controller = getDeviceLinkInvokeContext();
+        if (controller && !controller.controllerDeviceId) throwIpcError('INVALID_PARAMS', 'Missing clear request controller');
+        const holdGeneration = profileHoldGeneration;
+        const assertClearAuthority = () => {
+          check();
+          assertCurrent();
+          refuseWhileHeld();
+          if (holdGeneration !== profileHoldGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+        };
+        const commit = captureSessionClearCommit(id, assertClearAuthority);
+        if (controller?.sharedTask) {
+          const previous = sharedClearChains.get(id) ?? Promise.resolve();
+          const run = previous.then(async () => {
+            const requested = resolveClearSessionBoundary({ clearedAt, isRemoteInvoke: true });
+            const request = {
+              at: typeof requested === 'number' ? requested : explicitAt,
+              explicitAt, controllerId: controller.controllerDeviceId, liveBoundary: coordinator.getClearBoundaryMs(id),
+            };
+            if (explicitAt !== undefined && !commit(request, 'controller-only').applied) return api.projection(id);
+            return stop(id, { keepQueue: true }, undefined, assertClearAuthority,
+              () => coordinatorDeps.abortSession(id, assertClearAuthority));
+          });
+          const settled = run.then(() => {}, () => {});
+          sharedClearChains.set(id, settled);
+          settled.then(() => { if (sharedClearChains.get(id) === settled) sharedClearChains.delete(id); });
+          return run;
+        }
+        return command(id, async (state, admission) => {
+          await flushed(id);
+          const assertAdmission = () => {
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before clear');
+            assertTaskNotBeingRemoved(id);
+          };
+          assertAdmission();
+          const requested = resolveClearSessionBoundary({ clearedAt, isRemoteInvoke: !!controller });
+          const request = {
+            at: typeof requested === 'number' ? requested : explicitAt,
+            explicitAt, controllerId: controller?.controllerDeviceId, liveBoundary: coordinator.getClearBoundaryMs(id),
+          };
+          const preview = commit(request, 'preview');
+          if (!preview.applied) {
+            coordinator.observeClearBoundary(id, preview.boundary);
+            return api.projection(id);
+          }
+          const pausedBeforeWrite = pauseForWrite(id);
+          try {
+            turnNotificationRegistry.onUserAction(id);
+            await abortSession(id, () => { assertAdmission(); assertClearAuthority(); });
+            await flushed(id);
+            assertAdmission();
+            assertClearAuthority();
+            if (liveSessionOf(id)?.isTurnRunning?.()) {
+              throwIpcError('PRECONDITION_FAILED', 'Session turn has not stopped');
+            }
+            const { applied, boundary } = commit({ ...request, liveBoundary: coordinator.getClearBoundaryMs(id) });
+            if (!applied) {
+              coordinator.observeClearBoundary(id, boundary);
+              return api.projection(id);
+            }
+            panelLockHolders.forget(id);
+            state.admission++;
+            coordinator.clearSession(id, boundary);
+            holdIfHeld(id);
+            await flushed(id);
+            return api.projection(id);
+          } finally {
+            releaseWritePause(id, pausedBeforeWrite, { resume: !state.persistenceError });
+          }
+        });
+      },
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
@@ -2039,6 +2305,7 @@ export function createInputQueue(deps) {
       pauseGoalForExplicitStop: pauseGoalForStop,
       async disposeSession(id, options) {
         assertCurrent();
+        panelLockHolders.forget(id);
         const state = stateFor(id);
         state.closed = true;
         if (options?.deleted) {
@@ -2142,6 +2409,7 @@ export function createInputQueue(deps) {
         }
       },
       async dispose(canRetryPersistence) {
+        panelLockHolders.dispose();
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;
         turnNotificationRegistry.clearAll();

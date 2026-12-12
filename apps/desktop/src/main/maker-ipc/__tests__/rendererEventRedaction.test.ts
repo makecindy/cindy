@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { AgentEvent } from '@cindy/maker-core';
 import { readHostTurn } from '@cindy/maker-shared';
-import { redactEventForRenderer } from '../rendererEventRedaction.js';
+import {
+  HOST_TURN_RUNTIME_CACHE_MAX_ENTRIES,
+  getHostTurnRuntimeCacheSizeForTesting,
+  hostTurnFor,
+  redactEventForRenderer,
+  resetHostTurnRuntimeCacheForTesting,
+} from '../rendererEventRedaction.js';
 
 function turnEvent(patch: Partial<AgentEvent>): AgentEvent {
   return { type: 'status', data: { isRunning: true }, sessionInstanceId: 'instance-1', sessionTurnGeneration: 3, ...patch };
@@ -43,5 +50,41 @@ describe('redactEventForRenderer host turn', () => {
     const forwarded = { runtime: 'forwarded', seq: 9 };
     expect(redactEventForRenderer(turnEvent({ hostTurn: forwarded })).hostTurn).toEqual(local);
     expect('hostTurn' in redactEventForRenderer(turnEvent({ hostTurn: forwarded, turnScope: 'background' }))).toBe(false);
+  });
+});
+
+describe('hostTurnFor LRU digest cache', () => {
+  beforeEach(() => {
+    resetHostTurnRuntimeCacheForTesting();
+  });
+
+  it('matches SHA-256 base64url digest and caches static sessionInstanceId', () => {
+    const instanceId = 'instance-cache-hit';
+    const expected = createHash('sha256').update(instanceId).digest('base64url').slice(0, 22);
+
+    const first = hostTurnFor(turnEvent({ sessionInstanceId: instanceId, sessionTurnGeneration: 1 }));
+    const second = hostTurnFor(turnEvent({ sessionInstanceId: instanceId, sessionTurnGeneration: 2 }));
+
+    expect(first).toEqual({ runtime: expected, seq: 1 });
+    expect(second).toEqual({ runtime: expected, seq: 2 });
+    expect(getHostTurnRuntimeCacheSizeForTesting()).toBe(1);
+  });
+
+  it('bounds cache growth at HOST_TURN_RUNTIME_CACHE_MAX_ENTRIES and preserves deterministic digests after eviction', () => {
+    const firstId = 'instance-0';
+    const expectedFirst = createHash('sha256').update(firstId).digest('base64url').slice(0, 22);
+    expect(hostTurnFor(turnEvent({ sessionInstanceId: firstId }))?.runtime).toBe(expectedFirst);
+
+    const total = HOST_TURN_RUNTIME_CACHE_MAX_ENTRIES + 40;
+    for (let i = 1; i < total; i += 1) {
+      const id = `instance-${i}`;
+      const mark = hostTurnFor(turnEvent({ sessionInstanceId: id, sessionTurnGeneration: i }));
+      expect(mark?.seq).toBe(i);
+      expect(mark?.runtime).toHaveLength(22);
+    }
+
+    expect(getHostTurnRuntimeCacheSizeForTesting()).toBe(HOST_TURN_RUNTIME_CACHE_MAX_ENTRIES);
+    expect(hostTurnFor(turnEvent({ sessionInstanceId: firstId }))?.runtime).toBe(expectedFirst);
+    expect(getHostTurnRuntimeCacheSizeForTesting()).toBe(HOST_TURN_RUNTIME_CACHE_MAX_ENTRIES);
   });
 });

@@ -1,3 +1,4 @@
+import { buildSessionActionMenu } from '../session/swipeRowRegistry';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
@@ -27,6 +28,7 @@ import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecove
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  openLink: vi.fn(async (_deviceId: string) => undefined),
   playHaptic: vi.fn(),
   online: true,
   presenceEpochs: new Map<string, number>(),
@@ -575,7 +577,7 @@ describe('task list mark-read', () => {
 
     const getReadyGeneration = () => offline ? undefined : 'reconnected';
     function ConnectionOnly({ version }: { version: string }) {
-      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, version);
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, version, mocks.openLink);
       return null;
     }
     act(() => root.render(createElement(ConnectionOnly, { version: 'offline' })));
@@ -668,7 +670,7 @@ describe('task list mark-read', () => {
       throw new Error('Unexpected replay write');
     });
     function ConnectionOnly() {
-      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, () => 'reconnected', 'reconnected');
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, () => 'reconnected', 'reconnected', mocks.openLink);
       return null;
     }
     await act(async () => root.render(createElement(ConnectionOnly)));
@@ -778,6 +780,7 @@ describe('task list mark-read', () => {
         mocks.invoke as RemoteInvoke,
         (deviceId) => (unresponsiveDevicesStore.has(deviceId) ? undefined : 'ready'),
         version,
+        mocks.openLink,
       );
       return null;
     }
@@ -837,7 +840,7 @@ describe('task list mark-read', () => {
       unresponsiveDevicesStore.has(deviceId) ? undefined : 'ready'
     );
     function RecoveryOnly() {
-      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, 'stable');
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, 'stable', mocks.openLink);
       return null;
     }
     try {
@@ -967,9 +970,11 @@ it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done',
 it.each([
   { reason: 'pinned', reply: '2026-12-05T08:00:00.000Z' },
   { reason: 'automation', reply: '2026-12-05T08:00:00.000Z' },
+  { reason: 'bound-im', reply: '2026-12-05T08:00:00.000Z' },
   { reason: 'automation', reply: undefined },
 ])('records the handled time for a $reason task on Done (host reply: $reply)', async ({ reason, reply }) => {
   const original = { ...task, id: 'inbox-handled-task', status: 'active', inboxHandledAt: null,
+    imInboxBound: reason === 'bound-im',
     pinnedAt: reason === 'pinned' ? '2026-11-25T00:00:00Z' : null } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
   expect(remoteSessionStore.getSessions().find(s => s.id === original.id)?.inboxHandledAt).toBeNull();
@@ -987,6 +992,11 @@ it.each([
   const row = remoteSessionStore.getSessions().find(s => s.id === original.id);
   expect(row?.status).toBe('active');
   expect(row?.inboxHandledAt).toBe(reply ?? null);
+  if (reason === 'bound-im') {
+    const menu = buildSessionActionMenu(row?.pinnedAt, row?.status, row);
+    expect(menu.map(item => item.action)).toContain('archive');
+    expect(menu.map(item => item.action)).not.toContain('restore');
+  }
   if (reply) expect(Alert.alert).not.toHaveBeenCalled();
   else expect(Alert.alert).toHaveBeenCalledTimes(1);
 });

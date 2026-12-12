@@ -21,6 +21,7 @@ Plugins extend what the agents can do — they add tools the agent can call, pan
 - **GitHub** (`$cindy-github`) / **GitLab** (`$cindy-gitlab`) — repositories, issues, pull / merge requests, reviews, CI. GitLab also supports self-hosted instances.
 - **Gmail**, **Google Drive**, **Google Calendar**, **Google Sheets** — each is a separate plugin and connects its own Google account authorization. Some organization accounts get a single combined **Filo Google** plugin instead.
 - **XD Atlassian** (Jira / Confluence) — an enterprise plugin, only for organizations that provide it.
+- **Slack** (`$slack`) — search, read channels, DMs, and threads, view images, download or upload files, and send messages across workspaces without affecting Slack IM bot binding.
 - **Notion**, plus mail plugins such as **iCloud Mail**, **QQ Mail**, and **163 Mail**.
 - The exact list can vary by account and organization.
 

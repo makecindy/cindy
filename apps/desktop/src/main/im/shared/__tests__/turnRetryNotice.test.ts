@@ -570,6 +570,12 @@ it('keeps unrelated providers, status codes and generic 401s out of subscription
 });
 
 describe('远端电脑与设备互联终态错误本地化', () => {
+  it.each(['', 'LAZY_CREATE_FAILED: '])('keeps ACP resume timeout guidance in the same task (%s)', prefix => {
+    const error = new Error(`${prefix}[PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/load did not answer within 60000 ms`);
+    expect(terminalErrorText(error, { surface: 'official', supportsNewCommand: true }))
+      .toBe('插件引擎未及时响应。请检查网络或 Proxy 设置，然后在此任务中重试。');
+  });
+
   const OFFLINE_RAW =
     '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1';
 

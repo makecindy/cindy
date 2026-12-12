@@ -222,6 +222,7 @@ describe('session control service: leaving smart routing (model_group=null)', ()
     let authorized = true;
     const clear = vi.fn();
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => { throw new Error('unexpected route lookup'); },
       routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
       isDeviceLink: () => false,

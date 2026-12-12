@@ -37,7 +37,7 @@ const DEFAULT_POLICIES: readonly ProviderDefaultPolicy[] = [
     providerId: 'openai',
     accessKind: 'subscription',
     agents: ['codex'],
-    modelIds: ['gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'],
+    modelIds: ['gpt-6.3-astra', 'chatgpt/gpt-6.3-astra', 'gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'],
   },
   {
     providerId: 'anthropic',
@@ -66,6 +66,7 @@ export function isKnownProductDefaultTupleIdentity(args: {
   model: string;
 }): boolean {
   const legacyPolicies: readonly ProviderDefaultPolicy[] = [
+    { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6.1-sol', 'chatgpt/gpt-6.1-sol'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6-sol', 'chatgpt/gpt-6-sol'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6-astra', 'chatgpt/gpt-6-astra'] },

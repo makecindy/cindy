@@ -19,13 +19,13 @@ export default {
     computer: { about: 'A member chooses the computer for their own group Cindy', data: { role: 'member', assistant: 'on', computers: true } },
     'member-invites': { about: 'Owner manages friend invitations; members can still invite their own teammates', data: { role: 'owner', memberInvites: true } },
     'topic-mode': { about: 'Owner enables Topic Mode from replyMode=all via atomic confirmation and configures topicPostPermission', data: { role: 'owner', topicMode: true } },
-    default: { about: 'Owner: 群管理 with 解散, member menus, invite menu with both items', data: { role: 'owner' } },
+    default: { about: 'Owner: streamlined danger card with transfer+leave and dissolve, member menus, invite menu', data: { role: 'owner' } },
     dismissal: { about: 'Scrim and × close, nested layers stay isolated, Escape backs out of subpages, reopening clears route state', data: { role: 'owner' } },
     admin: { about: 'Admin: 群管理 without 解散, cannot manage the owner', data: { role: 'admin' } },
     member: { about: 'Member: no 群管理, read-only 群介绍, 邀请朋友 locked', data: { role: 'member' } },
     'member-active': { about: 'Ordinary member withdrawing own companion with active group requests', data: { role: 'member', activeRemoval: true } },
     'member-no-about': { about: 'Member of a group without 群介绍: the section is hidden', data: { role: 'member', noAbout: true } },
-    alone: { about: 'Only the owner is left: notice, no 退出群聊', data: { role: 'owner', alone: true } },
+    alone: { about: 'Only the owner is left: direct 退出并解散群聊 on main settings', data: { role: 'owner', alone: true } },
     archived: { about: 'Archived group seen by its owner', data: { role: 'owner', archived: true } },
     dissolved: { about: 'Dissolved group: no invite, no personal sections', data: { role: 'member', dissolved: true } },
     'many-teammates': { about: '邀请伙伴 with 30 spare teammates: search and scrolling', data: { role: 'owner', spare: 30 } },
@@ -139,9 +139,10 @@ export default {
       assert.equal(await dialog.count(), 1, 'dismissing the portaled menu must keep settings open');
 
       await manage.click();
-      await (await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'))).click();
+      await (await row(page, await t('archive'))).click();
       const confirmation = page.getByRole('alertdialog');
       await confirmation.waitFor();
+      await settleLayers();
       await clickScrim();
       assert.equal(await confirmation.count(), 1, 'confirmation scrim must not dismiss either layer');
       assert.equal(await page.getByRole('dialog', { includeHidden: true }).count(), 1);
@@ -190,8 +191,9 @@ export default {
       return;
     }
     if (ui.case === 'alone') {
-      await dialog.getByText(await t('soleOwnerHint')).waitFor();
-      assert.equal(await (await row(page, await ui.t('bots.groupChat.lifecycle.leave'))).count(), 0, 'nobody to hand the group to');
+      await (await row(page, await ui.t('bots.groupChat.lifecycle.leaveAndDissolve'))).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: await ui.t('bots.groupChat.lifecycle.leave'), exact: true }).count(), 0);
+      await ui.capture('alone-main');
       return;
     }
     if (ui.case === 'archived') {
@@ -283,11 +285,20 @@ export default {
     await dialog.getByRole('tab', { name: await t('tabSettings') }).click();
 
     const back = dialog.getByRole('button', { name: await t('back'), exact: true });
+    if (role === 'owner') {
+      await (await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'))).waitFor();
+      await (await row(page, await ui.t('bots.groupChat.lifecycle.leave'))).click();
+      await page.getByTestId('chat-group-transfer-leave-dialog').waitFor();
+      await page.mouse.click(4, 4);
+      assert.equal(await page.getByTestId('chat-group-transfer-leave-dialog').isVisible(), true);
+      await ui.capture('transfer-leave-dialog');
+      await page.getByTestId('chat-group-transfer-leave-dialog').getByRole('button', { name: await ui.t('bots.cancel'), exact: true }).click();
+      await page.getByTestId('chat-group-transfer-leave-dialog').waitFor({ state: 'detached' });
+    }
     if (role !== 'member') {
       await manage.click();
       await back.waitFor();
-      const dissolve = await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'));
-      assert.equal(await dissolve.count(), role === 'owner' ? 1 : 0, 'only the owner dissolves');
+      assert.equal(await (await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'))).count(), 0, 'dissolve lives on main settings');
       if (role === 'owner') {
         await dialog.getByRole('switch', { name: await ui.t('bots.groupChat.settings.allowMentionAllBots'), exact: true }).waitFor();
         await dialog.getByText(await ui.t('bots.groupChat.settings.allowMentionAllBotsHint'), { exact: true }).waitFor();

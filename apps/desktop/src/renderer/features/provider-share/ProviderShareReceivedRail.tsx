@@ -314,7 +314,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   else if (catalog.loading) body = t('providerShare.received.modelsLoading');
   else if (models.length === 0) body = t('providerShare.received.modelsEmpty');
 
-  const taskHeader = useProviderTaskHeader(taskUsage, { provider: provider ?? undefined, providerName: share.providerLabel, pluginModels: isPluginEngine ? models : undefined });
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: share.providerLabel });
   return (
     <div ref={taskHeader.rootRef} data-testid="provider-share-received-detail" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <ProviderAccountHeader

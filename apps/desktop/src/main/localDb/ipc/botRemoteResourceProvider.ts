@@ -86,7 +86,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           const item = botRemoteCollectionItemFromSource(source);
           const activity = activities.get(source.id);
           if (activity && activity.phase !== 'idle') {
-            item.display.teammateActivity = { phase: activity.phase };
+            item.display.teammateActivity = { ...item.display.teammateActivity, phase: activity.phase };
             item.revision += `:${activity.phase}`;
           }
           if (activity?.phase === 'running') {

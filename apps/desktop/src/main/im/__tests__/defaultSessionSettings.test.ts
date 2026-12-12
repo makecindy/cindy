@@ -28,6 +28,7 @@ vi.mock('../remoteProviderRoute', () => ({ readImRemoteProviderRoute: mocks.read
 import { projectImDefaultSettings, resolveImSessionDefaults } from '../defaultSessionSettings';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 import type { ImOrchestratorConfig } from '../shared/types';
+import { registerModelGroupStartBridge } from '../../model-groups/startBridge';
 import { setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror';
 
 import { bindImRuntimeFixture } from './bindImRuntimeFixture';
@@ -126,6 +127,57 @@ const customCodexModel = {
 };
 
 describe('resolveImSessionDefaults', () => {
+  it.each([
+    { automatic: false, providerId: 'openai' },
+    { automatic: true, providerId: null },
+    { automatic: false, providerId: null },
+  ])('protects new IM tasks from the excluded account (automatic=$automatic, provider=$providerId)', async ({ automatic, providerId }) => {
+    mocks.listProviders.mockResolvedValue(automatic ? providers.filter(p => p.id === 'openai') : providers);
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'codex',
+      modelGroup: 'fixture',
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        codex: { model: automatic ? '' : 'gpt-5.5', providerId, effort: 'high' },
+      },
+    });
+    const unavailable = {
+      outcome: 'unavailable', groupName: 'Fixture', trace: [],
+      creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+    };
+    const bridge = {
+      prepare: vi.fn().mockResolvedValue({ token: 'fixture', unavailable }),
+      resolve: vi.fn().mockResolvedValue(unavailable),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .rejects.toThrow('no available chat model');
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram'))
+        .resolves.toMatchObject({ providerId: automatic ? 'openai' : providerId });
+
+      mocks.listProviders.mockResolvedValue(providers);
+      mocks.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'codex',
+        modelGroup: 'fixture',
+        agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'codex/gpt-5.5', providerId: 'xd', effort: 'high' } },
+      });
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .resolves.toMatchObject({ providerId: 'xd' });
+
+      bridge.prepare.mockResolvedValue({
+        token: 'routed', route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', agentDeviceId: null },
+      });
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .resolves.toMatchObject({ providerId: 'openai', modelGroupStart: 'routed' });
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
   it.each([false, true])('excludes hidden automatic models, including fallback (custom=%s)', async (custom) => {
     mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
     const provider = { ...providers[1], id: custom ? 'custom' : 'openai',

@@ -16,7 +16,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
 import type { SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
-import { bindModelGroupSession, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
+import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -66,6 +66,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
+  contextWindow?: number | null;
   scheduledModelBaseline?: string | null;
   permissionMode?: string | null;
 }
@@ -144,6 +145,7 @@ const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string
   'source-disabled': 'Source turned off in the route',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
+  alignment: 'Alignment',
 };
 
 export function describeModelGroupTurnSwitchCause(
@@ -151,6 +153,7 @@ export function describeModelGroupTurnSwitchCause(
   cause: ModelGroupTurnDecisionSwitch['cause'],
   detail?: ModelGroupTurnSwitchNoteDetail,
 ): string {
+  if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
@@ -160,9 +163,13 @@ export function describeModelGroupTurnSwitchCause(
   return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'usesCredits'> & {
+  target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
+};
+
 function describeSwitchReason(
   ports: Pick<RunModelGroupBeforeSendPorts, 'describeCause'>,
-  decision: ModelGroupTurnDecisionSwitch,
+  decision: ModelGroupSwitchNote,
 ): string {
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {
@@ -171,6 +178,28 @@ function describeSwitchReason(
     });
   }
   return `${decision.fromLabel} → ${ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause]}`;
+}
+
+export async function writeModelGroupSwitchNote(
+  ports: Pick<RunModelGroupBeforeSendPorts, 'writeSwitchNote' | 'describeCause'>,
+  sessionId: string,
+  decision: ModelGroupSwitchNote,
+): Promise<void> {
+  if (!ports.writeSwitchNote) return;
+  const note: ModelGroupRouteNote = {
+    pluginName: decision.groupName,
+    outcome: 'routed',
+    modelName: decision.toLabel,
+    ...(decision.target.effort ? { effort: decision.target.effort } : {}),
+    reason: describeSwitchReason(ports, decision),
+    source: 'model-group',
+  };
+  await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
+    log.warn('model group mid-task switch note failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgentKind | null {
@@ -249,6 +278,7 @@ export async function runModelGroupBeforeSend(
       sdkSessionId: row.sdkSessionId ?? null,
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
+      contextWindow: row.contextWindow ?? null,
     };
     const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
       ? {
@@ -409,6 +439,8 @@ export async function runModelGroupBeforeSend(
             agentDeviceId: switchDecision.target.agentDeviceId || undefined,
             accountId: switchDecision.target.accountId,
           }),
+          Date.now(),
+          switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : undefined,
         );
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
@@ -516,22 +548,7 @@ export async function runModelGroupBeforeSend(
 
       if (switchDecision.decisionId) ports.commitRoutePick(switchDecision.decisionId);
 
-      if (ports.writeSwitchNote) {
-        const note: ModelGroupRouteNote = {
-          pluginName: switchDecision.groupName,
-          outcome: 'routed',
-          modelName: switchDecision.toLabel,
-          ...(switchDecision.target.effort ? { effort: switchDecision.target.effort } : {}),
-          reason: describeSwitchReason(ports, switchDecision),
-          source: 'model-group',
-        };
-        await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
-          log.warn('model group mid-task switch note failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      }
+      if (!switchDecision.alignment) await writeModelGroupSwitchNote(ports, sessionId, switchDecision);
 
       log.info('model group mid-task switch applied before send', {
         sessionId,
@@ -567,6 +584,24 @@ export async function runModelGroupBeforeSend(
           });
       if (currentDecision.action !== 'switch' || options.signal?.aborted) {
         return { switched: false };
+      }
+      if (currentDecision.alignment) {
+        const alignment = currentDecision.alignment;
+        const release = claimModelGroupAlignment(sessionId, alignment);
+        if (release) {
+          try {
+            const applied = await applySwitchDecision(currentDecision);
+            if (applied.switched) return applied;
+          } catch (error) {
+            log.warn('model group alignment could not be applied', {
+              sessionId, error: error instanceof Error ? error.name : 'unknown',
+            });
+          } finally {
+            release();
+          }
+          clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
+        }
+        continue;
       }
       const canRetryNextCandidate = currentDecision.cause === 'preflight-unavailable'
         || currentDecision.cause === 'source-disabled'

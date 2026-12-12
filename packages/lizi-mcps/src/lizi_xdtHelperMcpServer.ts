@@ -73,6 +73,9 @@ import {
   registerListWorkdirsTool,
   registerHistoryDevicesTool,
   registerListSessionsTool,
+  registerListTasksTool,
+  registerCompleteSessionsTool,
+  registerOpenSessionTool,
   registerListSessionQueueTool,
   registerUpdateSessionQueuedMessageTool,
   registerSteerSessionQueuedMessageTool,
@@ -101,6 +104,8 @@ import type { SetCurrentSessionTitleDeps } from './xdt-helper/set_current_sessio
 import type { TurnNotificationCallbacks } from './xdt-helper/turn_notification.js';
 import type { RenameSessionsDeps } from './xdt-helper/rename_sessions.js';
 import type { ArchiveSessionsDeps, PinSessionsDeps, SnoozeSessionsDeps } from './xdt-helper/archive_sessions.js';
+import type { CompleteSessionsDeps } from './xdt-helper/complete_sessions.js';
+import type { OpenSessionDeps } from './xdt-helper/open_session.js';
 import { registerSessionImportTools, type SessionImportCallbacks } from './xdt-helper/session_import.js';
 import { projectMembershipNote, type SendToRemoteSessionCallback, type SendToSessionCallback, type SendToSessionDeps } from './xdt-helper/send_to_session.js';
 import type {
@@ -192,7 +197,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     'request_phone_diagnostic_logs：向正在查看本任务、发来当前消息的同账号手机请求脱敏诊断日志，由手机用户确认。',
     'list_projects(device)、create_project、get_project_info、update_project_info 支持本机及同账号跨电脑：按名称分配目录、导入 GitHub/GitLab 仓库、读写名称/图标/多个项目目录/消息免打扰（目标 v9 起）；创建与目录授权走任务权限流程。',
     '管理任务与项目：当前任务的原生共享邀请/状态（create_shared_task_invitation / get_shared_task_state）在任务宿主执行，支持手机或同账号另一台电脑控制当前任务，不接受其他任务目标；',
-    '置顶/取消置顶（pin_sessions / unpin_sessions）、归档/取消归档、稍后处理与取回（snooze_sessions：指定时间、无限期或立即取回）、删除（delete_session）、按消息分叉（fork_session）与检查点回退（rewind_session）支持本机与跨电脑（deviceId::sessionId），删除和回退逐次确认；',
+    '置顶/取消置顶（pin_sessions / unpin_sessions）、归档/取消归档、收件箱完成（complete_sessions：普通任务归档，置顶或绑定自动化任务记已处理不归档）、稍后处理与取回（snooze_sessions：指定时间、无限期或立即取回）、在桌面窗口打开任务（open_session，支持本机及跨电脑任务）、删除（delete_session）、按消息分叉（fork_session）与检查点回退（rewind_session）支持本机与跨电脑（deviceId::sessionId），删除和回退逐次确认；',
     '排队消息控制（update/cancel/steer/move_session_queued_message）、插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session：暂停/恢复/重试/压缩）、运行探针与运行设置（get_session_runtime / set_session_runtime，含权限档）支持本机与同账号跨电脑（deviceId::sessionId）；',
     '原生任务包导入（import_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；加密包与未指定目录的项目包交原生向导完成；',
     '改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）与休眠空闲任务托管 worktree 检出目录（hibernate_task_worktree）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
@@ -205,6 +210,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   history: [
     '按话题查找跨渠道聊天，支持伙伴归属（teammate_id）、最近活动时间与真实来源；',
     '不要默认限制当前工作目录或创建日期。',
+    'list_tasks 查看收件箱待处理 / 进行中 / 需关注 / 稍后处理视图及实时状态（可按 teammate_id 查指定伙伴，可跨电脑 device=all）；',
     'list_teammates 枚举伙伴及已保存的任务关系（含隐藏与暂停），list_sessions 包含隐藏任务并返回 hiddenAt。',
     '查询任务、工作目录、聊天记录、任务摘要与输入队列；',
     '任务结果附带可直接引用的 sessionUrl，已知 id 要链接用 get_task_digest。',
@@ -556,6 +562,8 @@ export interface XdtHelperMcpDeps {
   setSessionsPinned?: PinSessionsDeps['setSessionsPinned'];
   setSessionsSnooze?: SnoozeSessionsDeps['setSessionsSnooze'];
   setRemoteSessionsSnooze?: SnoozeSessionsDeps['setRemoteSessionsSnooze'];
+  completeSessions?: CompleteSessionsDeps['completeSessions'];
+  openSession?: OpenSessionDeps['openSession'];
   sessionImport?: SessionImportCallbacks;
   groupChat?: GroupChatToolCallbacks;
 }
@@ -718,6 +726,19 @@ function createXdtHelperCore(
       setRemoteSessionsSnooze: deps.setRemoteSessionsSnooze,
     });
   }
+  if (deps.completeSessions) {
+    registerCompleteSessionsTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      completeSessions: deps.completeSessions,
+    });
+  }
+  if (deps.openSession) {
+    registerOpenSessionTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      history: deps.history,
+      openSession: deps.openSession,
+    });
+  }
   if (deps.deleteSession) registerDeleteSessionTool(registry, {
     getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), deleteSession: deps.deleteSession,
   });
@@ -753,6 +774,7 @@ function createXdtHelperCore(
       ...historyDeps,
       ...(deps.sessionQueue ? { sessionQueue: deps.sessionQueue } : {}),
     });
+    registerListTasksTool(registry, historyDeps);
     registerGetChatHistoryTool(registry, historyDeps);
     registerSharedTaskProgressTool(registry, historyDeps);
     registerSearchChatHistoryTool(registry, historyDeps);
