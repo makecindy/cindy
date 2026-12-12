@@ -8175,4 +8175,32 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       fastMode: false,
     });
   });
+
+  it('filters pluginEngineSwitchIntent derived from agentSwitchIntent push while pluginEngineSwitchIntent write is pending', () => {
+    const optimisticPluginIntent = {
+      providerId: 'acp-plugin:demo',
+      model: 'demo-2',
+      agentDeviceId: null,
+    };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-acp-patch', {
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+      }),
+    ]);
+
+    const release = sessionPendingWrites.track('s-acp-patch', ['pluginEngineSwitchIntent']);
+    remoteSessionStore.applySessionPatch('dev-1', 's-acp-patch', {
+      pluginEngineSwitchIntent: optimisticPluginIntent,
+    });
+
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's-acp-patch',
+      patch: { agentSwitchIntent: null },
+    });
+
+    expect(remoteSessionStore.getSessions().find((item) => item.id === 's-acp-patch')?.pluginEngineSwitchIntent)
+      .toEqual(optimisticPluginIntent);
+    release();
+  });
 });

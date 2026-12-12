@@ -5182,16 +5182,16 @@ export const remoteSessionStore = {
         if (!localRow || sessionPatchAffectsListMembership(patch)) {
           bumpDeviceSessionListMembershipEpoch(deviceId);
         }
+        const expandedPatch = Object.prototype.hasOwnProperty.call(patch, 'agentSwitchIntent')
+          ? { ...patch, ...sessionAgentSwitchIntentPatch(patch.agentSwitchIntent) }
+          : patch;
         const filtered = sessionPendingWrites.filterPatch(
           sessionId,
-          patch,
+          expandedPatch,
           localRow as unknown as Record<string, unknown> | undefined,
         );
         if (Object.keys(filtered).length > 0) {
-          const split = Object.prototype.hasOwnProperty.call(filtered, 'agentSwitchIntent')
-            ? { ...filtered, ...sessionAgentSwitchIntentPatch(filtered.agentSwitchIntent) }
-            : filtered;
-          this.applySessionPatch(deviceId, sessionId, split as Partial<RemoteSession>);
+          this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
         }
       }
       return;

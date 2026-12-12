@@ -10090,14 +10090,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     remoteAgentCatalogs]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
-    const res = await maker.unbindModelGroupSession(sessionId);
-    if (res.unbound) {
-      remoteSessionStore.applySessionPatch(deviceId, sessionId, { modelGroupBinding: null });
-      clearStagedSafetyRefusalModelSwitch();
-      showTransientNotice(t('models.modelGroups.picker.detached'));
-      return true;
+    const writeGuard = sessionMetaWriteGuard.begin(sessionId, ['modelGroupBinding']);
+    remoteSessionStore.noteLocalSessionMutation(deviceId);
+    const releasePending = sessionPendingWrites.track(sessionId, ['modelGroupBinding']);
+    try {
+      const res = await maker.unbindModelGroupSession(sessionId);
+      if (res.unbound) {
+        remoteSessionStore.applySessionPatch(deviceId, sessionId, { modelGroupBinding: null });
+        if (writeGuard.isLatest() && sessionPendingWrites.consumeMaskedPush(sessionId, ['modelGroupBinding'])) {
+          remoteSessionStore.requestReseed(deviceId);
+        }
+        clearStagedSafetyRefusalModelSwitch();
+        showTransientNotice(t('models.modelGroups.picker.detached'));
+        return true;
+      }
+      return false;
+    } finally {
+      releasePending();
     }
-    return false;
   }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, clearStagedSafetyRefusalModelSwitch, showTransientNotice, t]);
   const updatePendingRouteDeferredEffort = useCallback((next: string) => {
     if (!sessionId || !deviceId || !activeSessionModelGroupBinding?.pendingSwitch) return false;
@@ -10112,6 +10122,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ...(next ? { deferredEffort: next, taskEffort: true, taskEffortLevel: next } : {}),
         },
       },
+      { recover: 'refetch', protectModelSelection: true },
     ).then((ok) => {
       if (ok && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
         void maker.getModelGroupSessionBinding(sessionId)
@@ -10292,8 +10303,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
           const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
-          if (!resolvePluginEngineEffort(currentPluginEngine, model, next)) return;
-          void runControlAction(async () => {
+          if (!resolvePluginEngineEffort(currentPluginEngine, model, next)) return false;
+          return runControlAction(async () => {
             const result = await maker.setModel(sessionId, model, undefined, { effort: next, fastMode: false, taskChoice: true });
             if (isModelSetSuperseded(result)) {
               showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
@@ -10324,9 +10335,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
       ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
       hint: t('models.modelGroups.picker.taskEffortHint'),
-      onChange: (next: string) => {
-        void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
-      },
+      onChange: (next: string) =>
+        runControlAction(
+          () => maker.setEffort(sessionId, next, { taskChoice: true }),
+          { effort: next },
+          { recover: 'refetch', protectModelSelection: true },
+        ),
     };
   }, [
     activeSessionModelGroupBinding,
@@ -10376,7 +10390,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return writeSessionAgentSwitchIntent({ ...agentSwitchIntent, fastMode: next });
       }
       if (!pluginEngineTask) {
-        return runControlAction(() => maker.setFastMode(sessionId, next), { fastMode: next });
+        return runControlAction(
+          () => maker.setFastMode(sessionId, next),
+          { fastMode: next },
+          { recover: 'refetch', protectModelSelection: true },
+        );
       }
       return false;
     };
@@ -10477,7 +10495,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (agentSwitchIntent) {
           return writeSessionAgentSwitchIntent({ ...agentSwitchIntent, effort: next });
         }
-        return runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
+        return runControlAction(
+          () => maker.setEffort(sessionId, next, { taskChoice: true }),
+          { effort: next },
+          { recover: 'refetch', protectModelSelection: true },
+        );
       },
       speed: canFastBuiltin
         ? {
@@ -10569,6 +10591,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 ...(config.fast ? { deferredFastMode: config.fast } : {}),
               },
             },
+            { recover: 'refetch', protectModelSelection: true },
           ).then((ok) => {
             if (ok && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
               void maker.getModelGroupSessionBinding(sessionId)
@@ -10585,6 +10608,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return runControlAction(
           () => maker.setFastMode(sessionId, config.fast),
           { fastMode: config.fast },
+          { recover: 'refetch', protectModelSelection: true },
         );
       }
       return switchSessionByModelGroup(routeId, {
@@ -10905,7 +10929,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     if (modelSheetAgentKind === sessionAgentKind) {
-      void runControlAction(() => maker.setEffort(sessionId, effort, { taskChoice: true }), { effort });
+      void runControlAction(
+        () => maker.setEffort(sessionId, effort, { taskChoice: true }),
+        { effort },
+        { recover: 'refetch', protectModelSelection: true },
+      );
     }
   }, [agentSwitchIntent, canConfigureSessionModel, currentPluginEngine, currentSession, maker, modelSheetAgentKind,
     modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind,
@@ -10920,7 +10948,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     if (modelSheetAgentKind === sessionAgentKind && !pluginEngineTask) {
-      void runControlAction(() => maker.setFastMode(sessionId, enabled), { fastMode: enabled });
+      void runControlAction(
+        () => maker.setFastMode(sessionId, enabled),
+        { fastMode: enabled },
+        { recover: 'refetch', protectModelSelection: true },
+      );
     }
   }, [agentSwitchIntent, canConfigureSessionModel, maker, modelSheetAgentKind, modelSelectionUsesWindowIntent,
     orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind, sessionId,
