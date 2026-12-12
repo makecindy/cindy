@@ -7,7 +7,7 @@ import { watchPrivacyInput, type PrivacyInputMonitor } from './privacyInput';
 import { loadWindowsTaskbarNative } from '../windowsTaskbarNative';
 import { scheduleMainAppPresenceRestore } from '../appPresence';
 import { configureMacPrivacyMask } from '../macosDesktopBlur';
-import { setLocalPrivacyScreenActive } from './privacyScreenPresence';
+import { setAwayCoverActive, setLocalPrivacyScreenActive } from './privacyScreenPresence';
 
 const AWAY_MASK_OPACITY = 0.99;
 
@@ -200,6 +200,7 @@ export class PrivacyScreen {
       setLocalPrivacyScreenActive(this, true);
       for (const window of this.windows) this.showMask(window, windowsShell, taskbar);
       this.shown = true;
+      if (this.options.nonActivating) setAwayCoverActive(this, true);
     } catch (error) {
       if (generation === this.generation) this.stop();
       else {
@@ -525,6 +526,7 @@ export class PrivacyScreen {
     const windows = this.windows;
     this.windows = [];
     for (const window of windows) if (!window.isDestroyed()) window.destroy();
+    if (this.options.nonActivating) setAwayCoverActive(this, false);
     setLocalPrivacyScreenActive(this, false);
     this.excluded([]);
     if (windows.length && process.platform === 'darwin')

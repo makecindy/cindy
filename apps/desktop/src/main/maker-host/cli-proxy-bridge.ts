@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { trackMemoryWorker } from '../process-monitor/worker-memory.js';
 
 import { parseOutboundProxyUrl, type OutboundProxyTarget } from '@cindy/anthropic-compat-proxy';
 
@@ -572,6 +573,7 @@ export function ensureCliProxyBridge(
       epoch: resolverEpoch,
     },
   });
+  trackMemoryWorker('cliProxy', w);
   w.unref();
 
   let settled = false;

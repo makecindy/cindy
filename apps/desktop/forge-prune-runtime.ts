@@ -3,6 +3,7 @@ import * as path from 'node:path';
 
 export function prunePackagedRuntime(buildPath: string): void {
   const modules = path.join(buildPath, 'node_modules');
+  fs.rmSync(path.join(modules, '@mixmark-io', 'domino', 'test'), { recursive: true, force: true });
   const sqlite = path.join(modules, 'better-sqlite3');
   for (const relative of [
     'deps',

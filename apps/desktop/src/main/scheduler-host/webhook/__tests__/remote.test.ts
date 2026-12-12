@@ -1307,6 +1307,13 @@ it('recovers omissions before ACK, retries failed recovery, and reduces polling 
     expect(onGithubPrs.mock.calls[0]?.[0]).toEqual([urls[0]]);
     expect(onGithubPrs.mock.calls[0]?.[2]).toEqual({ reason: 'event', notify: [] });
 
+    const workflow = batch('workflow', 0);
+    workflow.events[0]!.event = 'workflow_run';
+    server.push(workflow);
+    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'workflow' }));
+    expect(onGithubPrs.mock.calls.at(-1)?.[0]).toEqual([urls[0]]);
+    expect(onGithubPrs.mock.calls.at(-1)?.[2]).toEqual({ reason: 'event', notify: [] });
+
     onGithubPrs.mockRejectedValueOnce(new Error('offline'));
     server.push(batch('lost', 30));
     await vi.waitFor(() => expect(remote.githubEventsHealthy(urls[0]!)).toBe(false));

@@ -5471,7 +5471,7 @@ export class PiAgent extends BaseAgent {
               },
               source: 'pi',
             });
-            if (!remote) {
+            if (!remote || code !== null || signal !== null) {
               try {
                 closeSessionInstanceOnce();
               } catch (err) {

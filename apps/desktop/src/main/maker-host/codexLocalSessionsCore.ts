@@ -366,31 +366,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     if (!isLikelyThreadId(threadId)) return;
     const currentHome = getDesktopCodexHome();
     const externalHomes = discoverExternalCodexHomesSync();
-    const find = async (home: string): Promise<CodexThreadSummary | null> => {
-      const indexed = findThreadByIdInDatabase(home, threadId);
-      if (indexed) return indexed;
-      const candidates: Array<{ file: string; mtime: number }> = [];
-      const visit = async (dir: string, depth: number): Promise<void> => {
-        if (depth > 6) return;
-        let entries: fs.Dirent[];
-        try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
-        catch { return; }
-        for (const entry of entries) {
-          if (entry.isDirectory()) await visit(path.join(dir, entry.name), depth + 1);
-          else if (entry.isFile() && entry.name.endsWith('.jsonl') &&
-            entry.name.includes('rollout-') && !isCindyRolloutArtifactFileName(entry.name) &&
-            threadIdFromRolloutPath(entry.name) === threadId) {
-            const file = path.join(dir, entry.name);
-            try { candidates.push({ file, mtime: (await fsp.stat(file)).mtimeMs }); }
-            catch { }
-          }
-        }
-      };
-      await visit(path.join(home, 'sessions'), 0);
-      await visit(path.join(home, 'archived_sessions'), 0);
-      candidates.sort((a, b) => b.mtime - a.mtime);
-      return candidates[0] ? normalizeRolloutFile(home, candidates[0].file, readSessionIndex(home)) : null;
-    };
+    const find = async (home: string) =>
+      findThreadByIdInDatabase(home, threadId) ?? await findRolloutAsync(home, threadId);
     const current = await find(currentHome);
     if (current) return archiveStorageForThread(current);
     let best: CodexThreadSummary | null = null;
@@ -725,7 +702,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
 
       const expectedMissingPrivateRollout = targetRollout;
-      const external = findExternalThreadById(threadId);
+      const external = await findExternalThreadAsync(threadId);
       if (external && isNonEmptyRolloutFile(external.rolloutPath, threadId)) {
         try {
           const adopted = await copyExternalRolloutAtomically(
@@ -856,7 +833,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     );
     const currentHomeCanonicalEmpty = currentHomeCanonicalEmptyObservation?.path ?? null;
     const currentHomeCanonicalEmptySnapshot = currentHomeCanonicalEmptyObservation?.snapshot ?? null;
-    const currentHomeThread = findExternalThreadByIdFromRollouts(targetHome, threadId);
+    const currentHomeThread = await findRolloutAsync(targetHome, threadId);
     if (
       currentHomeThread?.rolloutPath
       && isNonEmptyRolloutFile(currentHomeThread.rolloutPath, threadId)
@@ -875,7 +852,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       );
     }
 
-    const found = findExternalThreadById(threadId);
+    const found = await findExternalThreadAsync(threadId);
     let stateBackedLocalHandoffGuard = assertLocalCanonicalPrecursorsUnchanged;
     let stateBackedCanonicalNamespaceGuard: (() => void) | undefined;
     if (
@@ -1165,7 +1142,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'private rollout is not discoverable without state');
     }
 
-    const currentHomeEmpty = collectRolloutFiles(targetHome).find(
+    const currentHomeEmpty = (await rolloutPaths(targetHome, threadId)).find(
       (candidate) => threadIdFromRolloutPath(candidate) === threadId
         && !!readEmptyRolloutSnapshot(candidate),
     );
@@ -1408,9 +1385,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'the selected paginated history has an invalid identity');
     }
     const filesByHome = new Map<string, string[]>();
-    const files = (home: string) => {
+    const files = async (home: string) => {
       let value = filesByHome.get(home);
-      if (!value) { value = collectRolloutFiles(home, samePath(home, targetHome), true); filesByHome.set(home, value); }
+      if (!value) { value = await rolloutPaths(home, undefined, samePath(home, targetHome)); filesByHome.set(home, value); }
       return value;
     };
     let sourceHome: string | undefined;
@@ -1434,7 +1411,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           candidates = discoverExternalCodexHomesSync();
         }
         const homes = (await Promise.all(candidates.filter(home => !samePath(home, targetHome)).map(async home => {
-          for (const file of files(home)) {
+          for (const file of await files(home)) {
             if (uncompressedCodexRolloutName(file) !== uncompressedCodexRolloutName(rolloutPath)
               || !readPrivateNonEmptyRolloutSnapshot(home, file)) continue;
             if (await readFirstLineAsync(file) === rootLine) return home;
@@ -1447,8 +1424,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return sourceHome;
     };
     if (verifyExternalSource) await source();
-    const find = (home: string, id: string) => {
-      const matches = files(home).filter(file => nativeRolloutIdentity(file)?.rolloutId === id.toLowerCase());
+    const find = async (home: string, id: string) => {
+      const matches = (await files(home)).filter(file => nativeRolloutIdentity(file)?.rolloutId === id.toLowerCase());
       const plain = matches.filter(file => !isZstdRollout(file));
       const preferred = plain.length > 0 ? plain : matches;
       if (preferred.some(file => !sameRegularFileIdentity(file, preferred[0]!))) {
@@ -1462,9 +1439,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const id = base.thread_id.toLowerCase();
       if (seen.has(id)) throw resumePreparationBlocked(threadId, 'cyclic paginated history ancestry');
       seen.add(id);
-      const local = find(targetHome, id);
+      const local = await find(targetHome, id);
       if (!local) await source();
-      const external = sourceHome ? find(sourceHome, id) : undefined;
+      const external = sourceHome ? await find(sourceHome, id) : undefined;
       const selected = external ?? local;
       const home = external ? sourceHome! : targetHome;
       if (!selected) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
@@ -1926,7 +1903,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const dbCandidates: string[] = [];
     const desktopDb = findLatestStateDb(getDesktopCodexHome());
     if (desktopDb) dbCandidates.push(desktopDb);
-    const external = findExternalThreadById(threadId);
+    const external = await findExternalThreadAsync(threadId);
     if (external?.sourceDbPath) dbCandidates.push(external.sourceDbPath);
 
     let dump = empty;
@@ -3953,6 +3930,48 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   function isCindyRolloutArtifactFileName(name: string): boolean {
     return name.startsWith('rollout-cindy-')
       || name.startsWith('.cindy-state-less-recovery');
+  }
+
+  async function rolloutPaths(home: string, threadId?: string, includeArtifacts = false): Promise<string[]> {
+    const files: string[] = [];
+    const visit = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 6) return;
+      let entries: fs.Dirent[];
+      try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
+      catch { return; }
+      for (const entry of entries) {
+        if (entry.isDirectory()) await visit(path.join(dir, entry.name), depth + 1);
+        else if (entry.isFile() && entry.name.includes('rollout-')
+          && (entry.name.endsWith('.jsonl') || (!threadId && entry.name.endsWith('.jsonl.zst')))
+          && (includeArtifacts || !isCindyRolloutArtifactFileName(entry.name))
+          && (!threadId || threadIdFromRolloutPath(entry.name) === threadId)) {
+          files.push(path.join(dir, entry.name));
+        }
+      }
+    };
+    await visit(path.join(home, 'sessions'), 0);
+    await visit(path.join(home, 'archived_sessions'), 0);
+    return files;
+  }
+
+  async function findRolloutAsync(home: string, threadId: string): Promise<CodexThreadSummary | null> {
+    let newest: { file: string; mtime: number } | undefined;
+    for (const file of await rolloutPaths(home, threadId)) {
+      try {
+        const mtime = (await fsp.stat(file)).mtimeMs;
+        if (!newest || mtime > newest.mtime) newest = { file, mtime };
+      } catch {}
+    }
+    return newest ? normalizeRolloutFile(home, newest.file, readSessionIndex(home)) : null;
+  }
+
+  async function findExternalThreadAsync(threadId: string): Promise<CodexThreadSummary | null> {
+    let best: CodexThreadSummary | null = null;
+    for (const home of discoverExternalCodexHomesSync()) {
+      const found = findThreadByIdInDatabase(home, threadId) ?? await findRolloutAsync(home, threadId);
+      if (found && (!best || best.updatedAt < found.updatedAt)) best = found;
+    }
+    return best;
   }
 
   function collectRolloutFiles(

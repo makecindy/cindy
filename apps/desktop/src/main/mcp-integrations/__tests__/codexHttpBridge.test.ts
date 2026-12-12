@@ -26,6 +26,7 @@ import { isBotToolsetAvailableOnTarget } from '../../../shared/botRemoteCapabili
 import { resolveBotAllowedBuiltinPluginIds } from '../../maker-host/plugins/types.js';
 import {
   __resetHostMcpPresentationReceiptsForTesting,
+  recordHostMcpPresentationReceipt,
   recoverHostMcpPresentationResult,
 } from '../hostMcpPresentationStore.js';
 
@@ -1536,6 +1537,20 @@ describe('codexHttpBridge', () => {
     expect(bridge.mcpSessionCount()).toBe(1);
   });
 
+  it('does not recreate transports on a late instance-only reconnect after retirement', async () => {
+    const factory = vi.fn(createTestServer);
+    bridge = await startCodexHttpBridge({ serverFactories: { cindy_orca: factory }, logger: noopLogger() });
+    bridge.closeSessionInstance('old');
+    const response = await fetch(withMcpRouteIdentity(bridge.url('cindy_orca'), { sessionInstanceId: 'old' }), {
+      method: 'POST', headers: { authorization: `Bearer ${bridge.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'codex', version: '1' } } }),
+    });
+    expect(response.status).toBe(410);
+    expect(factory).not.toHaveBeenCalled();
+    expect(bridge.mcpSessionCount()).toBe(0);
+  });
+
   it.each(['task', 'instance'] as const)('closes a handshake crossing %s cleanup', async scope => {
     let closeDuringInitialize = true;
     const ctx = { agentKind: 'pi' as const, sessionId: 'pi-session', sessionInstanceId: 'pi-instance', workingDir: '/repo', vendorOptions: {} };
@@ -2200,6 +2215,30 @@ describe('codexHttpBridge', () => {
     } finally {
       recorder.dispose();
       await client.close().catch(() => {});
+    }
+  });
+
+  it('bounds presentation receipts across sessions and stops sweeping after idle expiry', () => {
+    __resetHostMcpPresentationReceiptsForTesting();
+    vi.useFakeTimers();
+    try {
+      const timers = vi.getTimerCount();
+      const fullText = JSON.stringify({ xdt_card_id: 'card', result: 'a'.repeat(190_000) });
+      for (let i = 0; i < 96; i++) {
+        recordHostMcpPresentationReceipt({
+          sessionId: 'session-' + i, toolUseId: 'call', serverName: 'cindy', toolName: 'ghost_call', fullText,
+        });
+      }
+      const recover = (sessionId: string) => recoverHostMcpPresentationResult({ sessionId, toolUseId: 'call', content: '{}' });
+      expect(recover('session-0')).toBeNull();
+      expect(recover('session-95')).toEqual(fullText);
+      expect(vi.getTimerCount()).toBe(timers + 1);
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(vi.getTimerCount()).toBe(timers);
+      expect(recover('session-94')).toBeNull();
+    } finally {
+      __resetHostMcpPresentationReceiptsForTesting();
+      vi.useRealTimers();
     }
   });
 

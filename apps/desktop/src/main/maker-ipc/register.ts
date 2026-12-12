@@ -8536,7 +8536,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           suggestName: worktreeManager.suggestName,
           listBranches: worktreeManager.listBranches,
           resolveCommit: worktreeManager.revParseCommit,
-          createWorktree: (req, opts) => worktreeManager.createWorktree(req, opts),
+          createWorktree: worktreeManager.createWorktreeForHandoff,
           createId: () => sessionId,
           ...handoffSourceResolvers,
         },
@@ -14899,7 +14899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   suggestName: worktreeManager.suggestName,
                   listBranches: worktreeManager.listBranches,
                   resolveCommit: worktreeManager.revParseCommit,
-                  createWorktree: worktreeManager.createWorktree,
+                  createWorktree: worktreeManager.createWorktreeForHandoff,
                   createId: () => randomUUID(),
                   ...handoffSourceResolvers,
                 },
@@ -16286,7 +16286,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           getForSession: worktreeManager.getForSession, listAll: worktreeManager.listAll,
           detectCwd: worktreeManager.detectCwd, suggestName: worktreeManager.suggestName,
           listBranches: worktreeManager.listBranches, resolveCommit: worktreeManager.revParseCommit,
-          createWorktree: worktreeManager.createWorktree, createId: () => id,
+          createWorktree: worktreeManager.createWorktreeForHandoff, createId: () => id,
           ...handoffSourceResolvers,
         }, undefined, directory, baseRef ? { sourceRef: baseRef } : undefined);
         return prepared.ok
@@ -16437,7 +16437,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         getForSession: worktreeManager.getForSession, listAll: worktreeManager.listAll,
         detectCwd: worktreeManager.detectCwd, suggestName: worktreeManager.suggestName,
         listBranches: worktreeManager.listBranches, resolveCommit: worktreeManager.revParseCommit,
-        createWorktree: worktreeManager.createWorktree, createId: () => randomUUID(),
+        createWorktree: worktreeManager.createWorktreeForHandoff, createId: () => randomUUID(),
         ...handoffSourceResolvers,
       }, undefined, projectDir);
       return prepared.ok
@@ -20290,7 +20290,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || pendingCredentialSwitchHolder?.has(id) === true,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
-    now: () => performance.now(),
+    now: Date.now,
     released: (sessionId, idleMs) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -20322,7 +20322,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || pendingCredentialSwitchHolder?.has(id) === true,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
-    now: () => performance.now(),
+    now: Date.now,
     released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -20342,7 +20342,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || pendingCredentialSwitchHolder?.has(id) === true,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
-    now: () => performance.now(),
+    now: Date.now,
     released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });

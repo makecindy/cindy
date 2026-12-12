@@ -261,7 +261,8 @@ export async function ensurePrRefsBackfill(): Promise<void> {
           ),
         ),
       )
-      .orderBy(asc(messages.createdAt));
+      .groupBy(messages.sessionId)
+      .orderBy(sql`min(${messages.createdAt})`);
 
     const touched = new Set(rows.map(row => row.sessionId));
     for (const sessionId of touched) {

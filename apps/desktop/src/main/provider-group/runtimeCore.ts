@@ -201,6 +201,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
     };
     const usage = createProviderGroupUsageReader({
       parseSnapshot: providerGroupUsageSnapshot,
+      cacheLocal: true,
       readLocal: async (providerId) => {
         const pooled = await readPoolQuota(providerId);
         return pooled !== undefined ? pooled?.claudeUsage ?? null : claudeUsageReader?.(providerId) ?? null;

@@ -9,7 +9,8 @@ export function createSourceElectronTree(root) {
   const electron = path.join(desktop, 'node_modules', 'electron');
   fs.mkdirSync(path.join(host, 'node_modules'), { recursive: true });
   fs.mkdirSync(electron, { recursive: true });
-  for (const file of ['package.json', 'apps/host/package.json', 'apps/host/tsconfig.json',
+  fs.mkdirSync(path.join(root, 'scripts', 'shared'), { recursive: true });
+  for (const file of ['package.json', 'scripts/shared/local-work-budget.mjs', 'apps/host/package.json', 'apps/host/tsconfig.json',
     'apps/desktop/package.json', 'apps/desktop/tsconfig.json']) {
     fs.copyFileSync(path.join(repo, file), path.join(root, file));
   }

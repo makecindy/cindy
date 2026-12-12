@@ -66,13 +66,13 @@ afterEach(() => {
 });
 
 describe('cjk TEMP trigger survival (#3841)', () => {
-  it('正确顺序（pragma 先行 → registerCjkSeg）下 TEMP 触发器存活且拦截 INSERT', () => {
+  it.each(['FILE', 'MEMORY'])('正确顺序（temp_store = %s → registerCjkSeg）下 TEMP 触发器存活且拦截 INSERT', mode => {
     const { db, dbPath } = setupRealMessageSchema();
     tempPaths.push(dbPath);
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
     db.pragma('synchronous = NORMAL');
-    db.pragma('temp_store = MEMORY');
+    db.pragma('temp_store = ' + mode);
     db.pragma('mmap_size = 268435456');
     db.pragma('cache_size = -65536');
     db.pragma('busy_timeout = 5000');

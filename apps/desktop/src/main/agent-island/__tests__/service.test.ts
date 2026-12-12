@@ -714,6 +714,30 @@ describe('AgentIslandService native publishing', () => {
     expect(service.getSessionActivitySnapshots()).toEqual([]);
   });
 
+  it('suspends once while away and restores the current island state when uncovered', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const { setAwayCoverActive } = await import('../../remote-desktop/privacyScreenPresence.js');
+    const publish = vi.fn(() => true);
+    const suspend = vi.fn();
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish, suspend } });
+    syncEnabledForTest(service, publish);
+    suspend.mockClear();
+    const owner = {};
+    try {
+      setAwayCoverActive(owner, true);
+      service.refreshCoverVisibility();
+      service.refreshCoverVisibility();
+      expect(suspend).toHaveBeenCalledOnce();
+      expect(publish).not.toHaveBeenCalled();
+      setAwayCoverActive(owner, false);
+      service.refreshCoverVisibility();
+      expect(publish).toHaveBeenCalledOnce();
+    } finally {
+      setAwayCoverActive(owner, false);
+      service.resetRuntimeState();
+    }
+  });
+
   it.each(['completed', 'error'] as const)('keeps a forgotten %s Worker out of notifications after a late close', async phase => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
@@ -2009,7 +2033,7 @@ describe('AgentIslandService native publishing', () => {
 
       expect(publish).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(49);
+      await vi.advanceTimersByTimeAsync(199);
       expect(publish).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);

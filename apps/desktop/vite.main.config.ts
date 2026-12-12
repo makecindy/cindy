@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
@@ -19,8 +20,8 @@ function emitMainI18nLocalesPlugin(desktopRoot: string): Plugin {
         const srcPath = path.join(localesRoot, locale, 'common.json');
         this.emitFile({
           type: 'asset',
-          fileName: `i18n-locales/${locale}.json`,
-          source: fs.readFileSync(srcPath, 'utf8'),
+          fileName: `i18n-locales/${locale}.json.gz`,
+          source: gzipSync(fs.readFileSync(srcPath), { level: 9 }),
         });
       }
     },

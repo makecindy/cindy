@@ -186,6 +186,7 @@ export class QuotaPanelController {
         if (!this.started) return;
         this.panelOpen = command.open;
         if (command.open) {
+          this.publishTaskOverview();
           this.syncHold();
           const now = Date.now();
           const refresh = !this.deps.hoverCard || now - this.openRefreshedAtMs >= HOVER_CARD_REFRESH_MIN_MS;
@@ -277,7 +278,7 @@ export class QuotaPanelController {
     return { remotelyControlled: controllers.length > 0, devices, deviceIcons };
   }
 
-  private taskOverview(gate?: MenubarGate): Pick<MenubarView, 'activities' | 'attentionCount'> {
+  private taskOverview(gate?: MenubarGate): Required<Pick<MenubarView, 'activities' | 'attentionCount'>> {
     const locale = getResolvedMainLocale();
     const activities = gate ? [] : buildMenubarActivities(
       getAgentIslandService()?.getTaskOverview() ?? [], this.overview.settings.privacy,
@@ -289,6 +290,14 @@ export class QuotaPanelController {
   private publishTaskOverview(): void {
     if (!this.started || !this.lastView || this.lastView.gate || isAppSessionBoundaryPending()) return;
     const overview = this.taskOverview();
+    const previousRows = this.lastView.activities ?? [];
+    if (!this.panelOpen && this.lastView.attentionCount === overview.attentionCount
+      && overview.activities.length === previousRows.length
+      && overview.activities.every((row, i) => {
+        const previous = previousRows[i]!;
+        return row.sessionId === previous.sessionId && row.phase === previous.phase && row.attention === previous.attention
+          && (row.phase === 'running' && !row.attention || JSON.stringify(row) === JSON.stringify(previous));
+      })) return;
     if (JSON.stringify(this.lastView.activities) === JSON.stringify(overview.activities)) return;
     this.show({ ...this.lastView, ...overview });
   }

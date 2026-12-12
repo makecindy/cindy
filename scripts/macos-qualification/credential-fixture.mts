@@ -79,7 +79,7 @@ export async function bundleCredentialFixture(outfile: string, omit?: Binding) {
     } }] });
   for (const name of required) assert(seen.has(name), 'Unbound startup port: ' + name);
   const external = Object.values(built.metafile.outputs).flatMap(output => output.imports).filter(dep => dep.external);
-  for (const { path: name } of external) assert(/^node:(assert\/strict|async_hooks|buffer|crypto|string_decoder|events|fs(\/promises)?|http|module|os|path|url|util)$/.test(name),
+  for (const { path: name } of external) assert(/^node:(assert\/strict|async_hooks|buffer|crypto|string_decoder|events|fs(\/promises)?|http|module|os|path|url|util|zlib)$/.test(name),
     'Unapproved fixture dependency: ' + name);
   return built.outputFiles[0].contents;
 }

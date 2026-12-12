@@ -5178,6 +5178,19 @@ it('persists bound results with the final seal, and a failed result lookup canno
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'other', { turnCompleted: true });
 });
 
+it('keeps the persisted size limit when media arrives after the result', async () => {
+  const fullText = 'a'.repeat(32_000);
+  onToolUseEvent(SESSION, { toolUseId: 'large-image', toolName: 'Read', input: {} }, null);
+  const result = onToolResultFullEvent(SESSION, { toolUseId: 'large-image', fullText }, null)!;
+  await persistToolProcessMedia(SESSION, result.persistId, fullText, [{ kind: 'image', data: 'bytes' }]);
+  await drainPersistQueue();
+  const updated = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === result.persistId);
+  const payload = updated![2] as string;
+  expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(8192);
+  expect(JSON.parse(payload)).toMatchObject({ text: expect.stringMatching(/^a+$/),
+    cindy_process_media: [expect.objectContaining({ kind: 'image' })] });
+});
+
 it('persists process media on its accepted result and broadcasts the durable row', async () => {
   onToolUseEvent(SESSION, { toolUseId: 'native-image', toolName: 'Read', input: {} }, null);
   const result = onToolResultFullEvent(SESSION, { toolUseId: 'native-image', fullText: 'read' }, null)!;
