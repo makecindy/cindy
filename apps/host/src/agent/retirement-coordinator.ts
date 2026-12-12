@@ -80,7 +80,7 @@ async function sharedProfileFingerprint(root: string) {
     for (const name of names) {
       const path = join(directory, name);
       if (directory === root && (name === WRITER_ADMISSION_LEDGER_FILE || name === WRITER_ADMISSION_LEDGER_FILE + '-journal' ||
-          name === WRITER_ADMISSION_MARKER_FILE ||
+          name === WRITER_ADMISSION_MARKER_FILE || /^\.writer-admission\.adopted\.json\.\d+-[0-9a-f]{16}\.tmp$/.test(name) ||
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||
           name === '.dev-instances' || /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;

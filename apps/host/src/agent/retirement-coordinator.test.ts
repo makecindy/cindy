@@ -126,6 +126,8 @@ test('only the two legacy maintenance files leave the shared profile reboot witn
   const sidebar = join(root, 'right-sidebar-window-settings.json');
   const pending = join(versions, 'pending.json');
   writeFileSync(sidebar, '{}');
+  const markerTemp = join(root, '.writer-admission.adopted.json.4242-0123456789abcdef.tmp');
+  writeFileSync(markerTemp, '{}');
   const witness = openRebootWitness(root);
   t.after(() => {
     witness.close();
@@ -146,6 +148,7 @@ test('only the two legacy maintenance files leave the shared profile reboot witn
   await assert.rejects(verify(), { code: 'WRITER_RESTART_REQUIRED' });
   cycle++;
   rmSync(sidebar);
+  rmSync(markerTemp);
   writeFileSync(pending, '{"pid":42}');
   await verify();
   for (const file of [
