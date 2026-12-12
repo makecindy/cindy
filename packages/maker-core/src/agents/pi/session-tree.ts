@@ -289,13 +289,19 @@ export function activePiHistoryFromTree(
   const nativeCalls = new Map<string, Set<string>>();
   const entries = rawNodeMap(data, nativeCalls);
   const rejectedCalls = new Set<string>();
+  const executedCalls = new Map<string, Record<string, unknown>>();
   for (const entryId of snapshot.activePathIds) {
     const entry = entries.get(entryId);
     if (!entry || entry.type !== 'message') continue;
     const message = recordOf(entry.message);
-    if (message?.role === 'toolResult' && message.isError === true && typeof message.toolCallId === 'string') {
+    if (message?.role !== 'toolResult' || typeof message.toolCallId !== 'string') continue;
+    if (message.isError === true) {
       rejectedCalls.add(message.toolCallId);
+      continue;
     }
+    const details = recordOf(message.details);
+    if (Array.isArray(details?.cindyTodos)) executedCalls.set(message.toolCallId, { todos: details.cindyTodos });
+    if (Array.isArray(details?.cindyPlan)) executedCalls.set(message.toolCallId, { plan: details.cindyPlan });
   }
   const out: SessionTreeHistoryMessage[] = [];
   let lastCreatedAt = 0;
@@ -358,6 +364,9 @@ export function activePiHistoryFromTree(
           let toolName = rawName;
           if (rejectedCalls.has(block.id) && rawName === 'TodoWrite') toolName = 'pi:todo_write';
           if (rejectedCalls.has(block.id) && rawName === 'update_plan') toolName = 'pi:update_plan';
+          const input = rejectedCalls.has(block.id) || (rawName !== 'TodoWrite' && rawName !== 'update_plan')
+            ? undefined
+            : executedCalls.get(block.id);
           push({
             clientId: `pi-tree-${entryId}-tool-${index}`,
             role: 'tool_use',
@@ -365,7 +374,7 @@ export function activePiHistoryFromTree(
             content: parseMessageToolUse({
               role: 'tool_use',
               toolUseId: block.id,
-              content: { toolName, input: safeToolArguments(block.arguments) },
+              content: { toolName, input: input ?? safeToolArguments(block.arguments) },
             }),
             agentMeta: meta,
           }, baseTs + index);

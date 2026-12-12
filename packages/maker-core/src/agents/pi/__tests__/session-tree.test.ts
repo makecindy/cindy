@@ -171,18 +171,36 @@ describe('pi session tree adapter', () => {
       toolUseId: 'call-1', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'demo', tool: 'show' },
     });
   });
-  it('keeps rejected internal plan calls out of the restored plan surface', () => {
-    for (const [name, neutral] of [['TodoWrite', 'pi:todo_write'], ['update_plan', 'pi:update_plan']]) {
+  it('restores internal plan calls with their rejection and executed result', () => {
+    const cases = [
+      {
+        name: 'TodoWrite', neutral: 'pi:todo_write',
+        arguments: { todos: [{ content: 'Step', status: 'pending' }] },
+        details: { cindyTodos: [{ content: 'Step', status: 'completed' }] },
+        executed: { todos: [{ content: 'Step', status: 'completed' }] },
+      },
+      {
+        name: 'update_plan', neutral: 'pi:update_plan',
+        arguments: { plan: [{ step: 'Step', status: 'pending' }] },
+        details: { cindyPlan: [{ step: 'Step', status: 'completed' }] },
+        executed: { plan: [{ step: 'Step', status: 'completed' }] },
+      },
+    ];
+    for (const { name, neutral, arguments: callArguments, details, executed } of cases) {
       const data = structuredClone(treeData);
       const block = data.tree[0].children[0].entry.message.content[2];
-      Object.assign(block, { name, arguments: { todos: [{ content: 'Step', status: 'pending' }] } });
+      Object.assign(block, { name, arguments: callArguments });
       const result = data.tree[0].children[0].children[0].entry.message;
-      Object.assign(result, { toolName: name, isError: true });
+      Object.assign(result, { toolName: name, isError: true, details });
       const rejected = activePiHistoryFromTree(data, normalizePiSessionTree(data));
-      expect(rejected.find(message => message.role === 'tool_use')?.content).toMatchObject({ toolName: neutral });
+      expect(rejected.find(message => message.role === 'tool_use')?.content).toMatchObject({
+        toolName: neutral, input: callArguments,
+      });
       Object.assign(result, { isError: false });
       const accepted = activePiHistoryFromTree(data, normalizePiSessionTree(data));
-      expect(accepted.find(message => message.role === 'tool_use')?.content).toMatchObject({ toolName: name });
+      expect(accepted.find(message => message.role === 'tool_use')?.content).toMatchObject({
+        toolName: name, input: executed,
+      });
     }
   });
 
