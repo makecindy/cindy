@@ -50,6 +50,9 @@ export class WindowsQuotaPanel {
     isOpenSender: sender => sender === this.owner()?.webContents,
     resolveNativeTitle: () => 'Cindy',
     prewarmWork: false,
+    onOpenWindowInvalidated: win => {
+      if (this.window === win) this.window = null;
+    },
     onBeforeShow: win => this.position(win),
     showWindow: win => withoutWindowAnimation(() => {
       if (this.preview) {
@@ -59,7 +62,7 @@ export class WindowsQuotaPanel {
       else { win.show(); win.focus(); }
     }),
     hideWindow: win => withoutWindowAnimation(() => win.hide()),
-    onActivityChanged: (_win, active) => {
+    onActivityChanged: (win, active) => {
       if (this.active === active) return;
       this.active = active;
       if (active) {
@@ -67,12 +70,17 @@ export class WindowsQuotaPanel {
         this.send(this.panel.view);
         this.panel.handle({ type: 'panel', open: true });
       } else {
-        this.clearHover();
-        this.openAnchor = undefined;
+        if (win === this.window) {
+          this.clearHover();
+          this.openAnchor = undefined;
+        }
         this.panel.handle({ type: 'panel', open: false });
       }
     },
-    onUnavailable: focusMainWindow,
+    onUnavailable: () => {
+      if (this.preview) this.dismiss();
+      else focusMainWindow();
+    },
   });
 
   constructor(
@@ -90,25 +98,32 @@ export class WindowsQuotaPanel {
   setEnabled(enabled: boolean) {
     if (this.panel.settings.enabled !== enabled) {
       this.panel.updateSettings({ enabled });
-      if (this.panel.settings.enabled) this.prewarm();
-      else {
+      if (this.panel.settings.enabled) {
+        if (process.platform === 'linux') this.prewarm();
+        else this.start();
+      } else {
         this.destroyWindow();
-        this.panel.stop();
       }
       this.onEnabledChanged?.(this.panel.settings.enabled);
     }
     return this.state;
   }
 
+  start(): void {
+    if (!this.panel.settings.enabled) return;
+    this.panel.start();
+  }
+
   prewarm(): void {
     if (!this.panel.settings.enabled) return;
     this.controller.prewarm();
-    this.panel.start();
+    this.start();
   }
 
   destroyWindow(): void {
     this.clearHover();
     this.controller.destroyWindow();
+    this.panel.stop();
   }
 
   hover(bounds: Rectangle, position: Electron.Point): void {
@@ -121,7 +136,12 @@ export class WindowsQuotaPanel {
     }, 100);
   }
 
-  cancelPendingHover(): void {
+  leaveTray(): void {
+    this.cancelPendingHover();
+    if (this.preview && !this.window?.isVisible()) this.dismiss();
+  }
+
+  private cancelPendingHover(): void {
     clearTimeout(this.pendingHover);
     this.pendingHover = undefined;
   }
@@ -129,6 +149,7 @@ export class WindowsQuotaPanel {
   private showHover(anchor: Rectangle): void {
     this.preview = true;
     this.present(anchor);
+    if (!this.preview) return;
     let outsideSince = 0;
     this.hoverWatch = setInterval(() => {
       const cursor = screen.getCursorScreenPoint();
@@ -246,6 +267,7 @@ export class WindowsQuotaPanel {
     win.setResizable(false);
     win.on('focus', () => this.clearHover());
     win.on('hide', () => {
+      if (win !== this.window) return;
       this.openAnchor = undefined;
       this.controller.resetPresentation();
     });

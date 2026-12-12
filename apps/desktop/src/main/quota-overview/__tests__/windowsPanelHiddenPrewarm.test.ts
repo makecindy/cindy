@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => {
       ipcListeners.set(channel, listener);
     }),
     handle: vi.fn(),
+    created: vi.fn(),
     getWindow: () => lastWindow,
     setWindow: (next: unknown) => {
       lastWindow = next;
@@ -95,6 +96,7 @@ vi.mock('../../resource-usage-window/window.js', () => ({
         win.emit('closed');
       }),
     });
+    mocks.created();
     mocks.setWindow(win);
     return win;
   },
@@ -104,7 +106,10 @@ import { TRAY_EVENT } from '../../../shared/quotaTray.js';
 import { WindowsQuotaPanel } from '../windowsPanel.js';
 
 type FakeWindow = EventEmitter & {
-  webContents: { isDestroyed: () => boolean };
+  webContents: EventEmitter & { isDestroyed: () => boolean };
+  show: ReturnType<typeof vi.fn>;
+  showInactive: ReturnType<typeof vi.fn>;
+  focus: ReturnType<typeof vi.fn>;
   isVisible: () => boolean;
   isDestroyed: () => boolean;
   destroy: ReturnType<typeof vi.fn>;
@@ -118,6 +123,7 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     mocks.ipcListeners.clear();
     mocks.ipcOn.mockClear();
+    mocks.created.mockClear();
     mocks.setWindow(null);
     const owner = {
       isDestroyed: () => false,
@@ -146,14 +152,114 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
     expect(win.isVisible()).toBe(true);
   });
 
+  it('cancels an in-flight hover on leave and reuses its window for the next hover', () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const ipc = mocks.ipcListeners.get(TRAY_EVENT)!;
+    const bounds = { x: 1690, y: 940, width: 20, height: 20 };
+    const position = { x: 1700, y: 950 };
+    panel.start();
+    panel.hover(bounds, position);
+    panel.hover(bounds, position);
+    expect(mocks.created).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    const win = mocks.getWindow() as FakeWindow;
+    panel.hover(bounds, position);
+    panel.leaveTray();
+    ipc({ sender: win.webContents }, 'ready');
+    ipc({ sender: win.webContents }, 'painted');
+    vi.advanceTimersByTime(5_000);
+    expect(win.isVisible()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    panel.hover(bounds, position);
+    vi.advanceTimersByTime(100);
+    expect(win.isVisible()).toBe(true);
+    panel.leaveTray();
+    expect(win.isVisible()).toBe(true);
+    panel.dismiss();
+    panel.hover(bounds, position);
+    vi.advanceTimersByTime(100);
+    ipc({ sender: win.webContents }, 'painted');
+    expect(win.isVisible()).toBe(true);
+    expect(mocks.created).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each(['did-fail-load', 'ready timeout'])('cold recovery after %s', failure => {
+    function hover() {
+      panel.hover({ x: 1690, y: 940, width: 20, height: 20 }, { x: 1700, y: 950 });
+      vi.advanceTimersByTime(100);
+    }
+
+    function replaceFirstWindow() {
+      const first = mocks.getWindow() as FakeWindow;
+      if (failure === 'ready timeout') vi.advanceTimersByTime(5000);
+      else first.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', true);
+      expect(first.isDestroyed()).toBe(true);
+      expect(mocks.created).toHaveBeenCalledTimes(2);
+      return mocks.getWindow() as FakeWindow;
+    }
+
+    function finishLoading(win: FakeWindow) {
+      const ipc = mocks.ipcListeners.get(TRAY_EVENT)!;
+      ipc({ sender: win.webContents }, 'ready');
+      ipc({ sender: win.webContents }, 'painted');
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      panel.start();
+    });
+
+    it('cancels the replacement on tray leave and allows a later hover', () => {
+      hover();
+      const replacement = replaceFirstWindow();
+      panel.leaveTray();
+      finishLoading(replacement);
+      expect(replacement.show).not.toHaveBeenCalled();
+      expect(replacement.showInactive).not.toHaveBeenCalled();
+      expect(replacement.focus).not.toHaveBeenCalled();
+      hover();
+      expect(replacement.showInactive).toHaveBeenCalledOnce();
+      expect(replacement.focus).not.toHaveBeenCalled();
+    });
+
+    it('shows the replacement without focus while the hover continues', () => {
+      hover();
+      const replacement = replaceFirstWindow();
+      finishLoading(replacement);
+      expect(replacement.showInactive).toHaveBeenCalledOnce();
+      expect(replacement.show).not.toHaveBeenCalled();
+      expect(replacement.focus).not.toHaveBeenCalled();
+    });
+
+    it('shows and focuses the replacement for an explicit open', () => {
+      panel.open();
+      const replacement = replaceFirstWindow();
+      panel.leaveTray();
+      finishLoading(replacement);
+      expect(replacement.show).toHaveBeenCalledOnce();
+      expect(replacement.focus).toHaveBeenCalledOnce();
+      expect(replacement.showInactive).not.toHaveBeenCalled();
+    });
+  });
+
   it('destroys hidden, hovering and visible cards and rebuilds without accumulating timers or IPC listeners', () => {
     vi.useFakeTimers();
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const ipc = mocks.ipcListeners.get(TRAY_EVENT)!;
     const bounds = { x: 1690, y: 940, width: 20, height: 20 };
     const position = { x: 1700, y: 950 };
-    panel.prewarm();
+    panel.start();
+    panel.hover(bounds, position);
+    panel.setEnabled(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(mocks.created).not.toHaveBeenCalled();
+    panel.setEnabled(true);
     for (let cycle = 0; cycle < 10; cycle++) {
+      panel.hover(bounds, position);
+      vi.advanceTimersByTime(100);
       const win = mocks.getWindow() as FakeWindow;
       expect(win.isDestroyed()).toBe(false);
       panel.hover(bounds, position);
@@ -175,11 +281,11 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
       expect(vi.getTimerCount()).toBe(0);
       expect(mocks.getWindow()).toBe(win);
       expect(panel.setEnabled(true).enabled).toBe(true);
+      expect(mocks.getWindow()).toBe(win);
+      panel.toggle(bounds);
       const replacement = mocks.getWindow() as FakeWindow;
       expect(replacement).not.toBe(win);
-      panel.prewarm();
-      expect(mocks.getWindow()).toBe(replacement);
-      panel.toggle(bounds);
+      expect(mocks.created).toHaveBeenCalledTimes(cycle + 2);
       ipc({ sender: win.webContents }, 'painted');
       expect(replacement.isVisible()).toBe(false);
       ipc({ sender: replacement.webContents }, 'painted');
