@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   observe: undefined as ((manifest: Manifest) => void) | undefined,
   unsubscribe: vi.fn(),
   prefetch: vi.fn(),
+  hotUpdate: vi.fn(),
   prepare: vi.fn(),
   getReadyBinaryPath: vi.fn(),
   once: vi.fn(),
@@ -24,7 +25,12 @@ vi.mock('../../manifestService.js', () => ({
     return mocks.unsubscribe;
   },
 }));
-vi.mock('../index.js', () => ({ prefetch: mocks.prefetch, prepare: mocks.prepare, getReadyBinaryPath: mocks.getReadyBinaryPath }));
+vi.mock('../index.js', () => ({
+  prefetch: mocks.prefetch,
+  hotUpdate: mocks.hotUpdate,
+  prepare: mocks.prepare,
+  getReadyBinaryPath: mocks.getReadyBinaryPath,
+}));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from '../background-update';
@@ -38,60 +44,70 @@ describe('binary background update lifecycle', () => {
     mocks.getReadyBinaryPath.mockReset().mockReturnValue('/runtime');
     mocks.prepare.mockReset().mockResolvedValue({ ready: true });
     mocks.prefetch.mockReset().mockResolvedValue(true);
+    mocks.hotUpdate.mockReset().mockResolvedValue({ ready: true, applied: true, changed: false });
     mocks.unsubscribe.mockClear();
     mocks.once.mockClear();
   });
   afterEach(() => { stopBinaryBackgroundUpdates(); vi.useRealTimers(); });
 
-  it('starts once after readiness without blocking startup and uses the cached manifest', async () => {
+  it('starts once after readiness without blocking startup, hot-updates claude/codex, and prefetches pi', async () => {
     expect(startBinaryBackgroundUpdates()).toBeUndefined();
     startBinaryBackgroundUpdates();
     expect(mocks.once).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(9_999);
+    expect(mocks.hotUpdate).not.toHaveBeenCalled();
     expect(mocks.prefetch).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2);
-    expect(mocks.prefetch.mock.calls.map(([kind]) => kind)).toEqual(['claude-code', 'codex', 'pi']);
+    expect(mocks.hotUpdate.mock.calls.map(([kind]) => kind)).toEqual(['claude-code', 'codex']);
+    expect(mocks.hotUpdate.mock.calls[0][1].manifest.app.version).toBe('1.0.0');
+    expect(mocks.prefetch.mock.calls.map(([kind]) => kind)).toEqual(['pi']);
     expect(mocks.prefetch.mock.calls[0][1].manifest.app.version).toBe('1.0.0');
   });
 
-  it('retries failed preparation when the app next fetches fresh metadata, without a separate polling loop', async () => {
+  it('retries failed updates when the app next fetches fresh metadata, without a separate polling loop', async () => {
+    mocks.hotUpdate.mockResolvedValue({ ready: false, applied: false, changed: false });
     mocks.prefetch.mockResolvedValue(false);
     startBinaryBackgroundUpdates();
     await vi.advanceTimersByTimeAsync(10_001);
-    expect(mocks.prefetch).toHaveBeenCalledTimes(3);
+    expect(mocks.hotUpdate).toHaveBeenCalledTimes(2);
+    expect(mocks.prefetch).toHaveBeenCalledTimes(1);
     const manifest = { app: { version: '2.0.0' } };
     mocks.observe?.(manifest);
     await vi.advanceTimersByTimeAsync(1);
-    expect(mocks.prefetch).toHaveBeenCalledTimes(6);
-    expect(mocks.prefetch.mock.calls[3][1].manifest).toBe(manifest);
+    expect(mocks.hotUpdate).toHaveBeenCalledTimes(4);
+    expect(mocks.hotUpdate.mock.calls[2][1].manifest).toBe(manifest);
+    expect(mocks.prefetch).toHaveBeenCalledTimes(2);
+    expect(mocks.prefetch.mock.calls[1][1].manifest).toBe(manifest);
   });
 
-  it('repairs missing engines on a later manifest without replacing ready engines', async () => {
+  it('repairs missing engines via prepare and hot-updates ready claude/codex on later manifests', async () => {
     mocks.getReadyBinaryPath.mockImplementation(kind => kind === 'claude-code' ? undefined : '/runtime');
     startBinaryBackgroundUpdates();
     await vi.advanceTimersByTimeAsync(10_001);
     expect(mocks.prepare).toHaveBeenCalledWith('claude-code', expect.objectContaining({ broadcastProgress: false, broadcastFailure: false }));
-    expect(mocks.prefetch.mock.calls.map(([kind]) => kind)).toEqual(['codex', 'pi']);
+    expect(mocks.hotUpdate.mock.calls.map(([kind]) => kind)).toEqual(['codex']);
+    expect(mocks.prefetch.mock.calls.map(([kind]) => kind)).toEqual(['pi']);
     mocks.getReadyBinaryPath.mockReturnValue('/runtime');
     mocks.observe?.({ app: { version: '2.0.0' } });
     await vi.advanceTimersByTimeAsync(1);
     expect(mocks.prepare).toHaveBeenCalledTimes(1);
-    expect(mocks.prefetch.mock.calls.map(([kind]) => kind)).toContain('claude-code');
+    expect(mocks.hotUpdate.mock.calls.map(([kind]) => kind)).toEqual(['codex', 'claude-code', 'codex']);
   });
 
   it('cancels in-flight work and removes the observer when quitting', async () => {
-    const preparation = Promise.withResolvers<boolean>();
-    mocks.prefetch.mockReturnValueOnce(preparation.promise);
+    const update = Promise.withResolvers<{ ready: boolean; applied: boolean; changed: boolean }>();
+    mocks.hotUpdate.mockReturnValueOnce(update.promise);
     startBinaryBackgroundUpdates();
     await vi.advanceTimersByTimeAsync(10_001);
-    const signal = mocks.prefetch.mock.calls[0][1].signal as AbortSignal;
+    const signal = mocks.hotUpdate.mock.calls[0][1].signal as AbortSignal;
     expect(signal.aborted).toBe(false);
     stopBinaryBackgroundUpdates();
     expect(signal.aborted).toBe(true);
     expect(mocks.unsubscribe).toHaveBeenCalledOnce();
-    preparation.resolve(false);
+    update.resolve({ ready: false, applied: false, changed: false });
     await vi.advanceTimersByTimeAsync(1);
-    expect(mocks.prefetch).toHaveBeenCalledOnce();
+    expect(mocks.hotUpdate).toHaveBeenCalledOnce();
+    expect(mocks.prefetch).not.toHaveBeenCalled();
   });
 
   it.each(['development', 'personal'] as const)('leaves %s builds on their existing update policy', async mode => {
@@ -100,6 +116,7 @@ describe('binary background update lifecycle', () => {
     startBinaryBackgroundUpdates();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(mocks.observe).toBeUndefined();
+    expect(mocks.hotUpdate).not.toHaveBeenCalled();
     expect(mocks.prefetch).not.toHaveBeenCalled();
   });
 });

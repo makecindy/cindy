@@ -1719,6 +1719,7 @@ export class CodexAgent extends BaseAgent {
   private readonly deliveredTeammateInstructions = new Map<string, string>();
 
   private hosts = new Map<string, AppServerHost>();
+  private readonly hostBinaryPaths = new WeakMap<AppServerHost, string>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
   private inFlightMemoryPreps = new Set<Promise<unknown>>();
@@ -2446,6 +2447,10 @@ export class CodexAgent extends BaseAgent {
       await this.assertSupersetRequestedCredentialAvailable(current, requested);
       return true;
     };
+    const hasCompatibleControlPlaneBinary = (host: AppServerHost): boolean =>
+      Boolean(remoteHostId)
+      || opts.hostPurpose !== 'control-plane'
+      || this.hostBinaryPaths.get(host) === this.deps.binaryPath;
     while (true) {
       if (!remoteHostId) await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(key), opts.routeSignal);
       assertRouteCurrent();
@@ -2460,6 +2465,7 @@ export class CodexAgent extends BaseAgent {
         if (opts.reuseExistingUtilityHost) return existing;
         const currentMode = this.hostCredentialModes.get(key);
         const currentEffective = this.hostEffectiveCredentialModes.get(key);
+        const binaryPathCompatible = hasCompatibleControlPlaneBinary(existing);
         const subagentRoutingProfileCompatible = remoteHostId
           || await hasCompatibleSubagentRoutingProfile(
             existing,
@@ -2467,7 +2473,8 @@ export class CodexAgent extends BaseAgent {
           );
         if (
           remoteHostId
-          || (subagentRoutingProfileCompatible
+          || (binaryPathCompatible
+            && subagentRoutingProfileCompatible
             && await canReuseRegistered(existing, currentMode, currentEffective))
         ) {
           if (this.hosts.get(key) !== existing || this.retiringHosts.has(key)
@@ -2482,7 +2489,7 @@ assertRouteCurrent();
           await resolveRequestedEffective(),
           {
             ...opts,
-            forceRestart: !subagentRoutingProfileCompatible,
+            forceRestart: !subagentRoutingProfileCompatible || !binaryPathCompatible,
           },
         );
         continue;
@@ -2521,7 +2528,8 @@ assertRouteCurrent();
           const registeredRaw = this.hostCredentialModes.get(key) ?? inflight.credentialMode;
           const registeredEffective = this.hostEffectiveCredentialModes.get(key);
           if (
-            await hasCompatibleSubagentRoutingProfile(
+            hasCompatibleControlPlaneBinary(inflightHost)
+            && await hasCompatibleSubagentRoutingProfile(
               inflightHost,
               registeredEffective ?? registeredRaw,
             )
@@ -2542,6 +2550,7 @@ assertRouteCurrent();
         inflight.promise.then(
           async (inflightHost) => {
             if (this.hosts.get(key) === inflightHost) {
+              const binaryPathCompatible = hasCompatibleControlPlaneBinary(inflightHost);
               const subagentRoutingProfileCompatible =
                 await hasCompatibleSubagentRoutingProfile(
                   inflightHost,
@@ -2554,7 +2563,7 @@ assertRouteCurrent();
                 requestedEffective,
                 {
                   ...opts,
-                  forceRestart: !subagentRoutingProfileCompatible,
+                  forceRestart: !subagentRoutingProfileCompatible || !binaryPathCompatible,
                 },
               );
               return;
@@ -3128,6 +3137,7 @@ assertRouteCurrent();
     }
 
     let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
+    let localBinaryPath: string | undefined;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3138,6 +3148,7 @@ assertRouteCurrent();
       createTransport = () => provider(remoteHostId);
     } else {
       const binaryPath = this.deps.binaryPath;
+      localBinaryPath = binaryPath;
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         binaryPath,
         env,
@@ -3214,6 +3225,9 @@ assertRouteCurrent();
           .catch(() => undefined);
       },
     });
+    if (localBinaryPath !== undefined) {
+      this.hostBinaryPaths.set(host, localBinaryPath);
+    }
     try {
       assertCurrentGeneration('registration');
     } catch (error) {

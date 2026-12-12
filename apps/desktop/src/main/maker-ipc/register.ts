@@ -40,6 +40,7 @@ import {
   needsSubscriptionAccountHandoff,
   hasRestoredPooledCodexQuota,
   readSubscriptionTaskUsage,
+  refreshSubscriptionPoolCodexModels,
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
@@ -354,7 +355,9 @@ import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget 
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
 import { configureCodexCatalogBinary } from '../agent-binaries/codexCatalogVersion.js';
-import { getCachedBinaryStatus, getReadyBinaryPath } from '../agent-binaries/index.js';
+import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
+import { getCachedBinaryStatus, getReadyBinaryPath, onReadyBinaryChanged } from '../agent-binaries/index.js';
+import { createAgentBinaryHotReloadHandler } from '../maker-host/agentBinaryHotReload.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
@@ -1046,6 +1049,11 @@ import {
   preflightBotRuntimeResources,
   prepareCodexForAuthModeChange,
   prepareCodexForCustomProviderHostChange,
+  refreshSelectableModelsAndBroadcast,
+  requestCodexApiModelBackfill,
+  requestCodexModelBackfill,
+  resetCodexApiModelBackfillState,
+  resetCodexModelBackfillState,
   restartCodexAfterAuthModeChange,
   setBeforeLocalCodexSessionStartHook,
   setRemoteExecBackgroundContinuation,
@@ -1733,6 +1741,7 @@ import {
   configureProviderModelAutoRefresh,
   refreshProviderModelsManually,
   requestProviderModelAutoRefresh,
+  resetProviderModelAutoRefreshCooldowns,
 } from '../maker-host/provider-model-auto-refresh.js';
 import { setProviderUpstreamErrorBroadcaster, setProviderUpstreamHealthCapture, setProviderUpstreamSuccessObserver } from '../maker-host/provider-upstream-error-observer.js';
 import { captureOpenAiGroupApiResponse, captureOpenAiGroupDirectRecovery, isOpenAiGroupApiAccount } from '../provider-group/localOpenAiAccounts.js';
@@ -6331,6 +6340,7 @@ function settlePendingCredentialSwitch(sessionId: string, source: string): void 
   settlePendingCredentialSwitchWith({ pendingCredentialSwitchHolder, log }, sessionId, source);
 }
 let refreshRemoteCodexMcpOnTurnSettledHolder: ((sessionId: string) => void) | null = null;
+let unsubscribeReadyBinaryHotReload: (() => void) | null = null;
 let deferredCodexRestartHolder: DeferredCodexRestartService | null = null;
 let gatewayCodexRestartHolder: GatewayCodexRestartService | null = null;
 let pendingAgentSwitchApplyHolder:
@@ -8345,6 +8355,36 @@ export function registerModelVisibilitySyncIpc(): void {
 
 export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions): void {
   configureCodexCatalogBinary(() => getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath);
+  unsubscribeReadyBinaryHotReload?.();
+  const handleAgentBinaryHotReload = createAgentBinaryHotReloadHandler({
+    ensureCodexCliLauncher,
+    refreshActiveCatalog: () => refreshActiveCatalogFromSource(),
+    resetProviderAutoRefreshCooldown: (providerId) => resetProviderModelAutoRefreshCooldowns(providerId),
+    refreshAnthropicModels: () => refreshAnthropicModelsFromProbe(),
+    refreshSubscriptionPoolCodexModels: () => refreshSubscriptionPoolCodexModels(true),
+    resetCodexModelBackfill: () => resetCodexModelBackfillState(),
+    requestCodexModelBackfill: () => requestCodexModelBackfill(),
+    resetCodexApiModelBackfill: () => resetCodexApiModelBackfillState(),
+    requestCodexApiModelBackfill: () => requestCodexApiModelBackfill(),
+    listAuthenticatedLegacyCodexProviderIds: () =>
+      getActiveCatalog().providers
+        .filter((provider) => isCodexAccountProvider(provider.id) && codexAccountState(provider.id).authenticated)
+        .map((provider) => provider.id),
+    refreshLegacyCodexProviderModels: (providerId) =>
+      maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId }),
+    broadcastProviderChanged: () => refreshSelectableModelsAndBroadcast({}),
+    scheduleDeferredCodexRestart: (reason) => deferredCodexRestartHolder?.schedule(reason),
+    settleDeferredCodexRestart: () => deferredCodexRestartHolder?.onSessionSettled(),
+    log,
+  });
+  unsubscribeReadyBinaryHotReload = onReadyBinaryChanged((event) => {
+    void handleAgentBinaryHotReload(event).catch((error) => {
+      log.warn('agent binary hot-reload listener rejected', {
+        kind: event.kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  });
   const builtinLiveSession = (sessionId: string) => {
     const live = maker.getSession(sessionId);
     return live && hasBuiltinAgentKind(live) ? live : undefined;
