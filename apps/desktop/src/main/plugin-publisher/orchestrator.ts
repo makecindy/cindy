@@ -1,3 +1,4 @@
+import { guardedUploadRequest } from './startInstalledPublishCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -72,12 +73,16 @@ export interface PluginPublisherOrchestratorDeps {
 }
 
 export interface PluginPublisherSourceBinding {
+  network?: Pick<PluginPublisherOrchestratorDeps, 'identity' | 'api' | 'audienceContext'>;
+  assertCurrent?: () => void;
   manifestId: string;
   packageSha256: string;
   onTerminal?: () => void | Promise<void>;
 }
 
 interface TransferRecord {
+  api: PluginPublisherApi;
+  assertCurrent?: () => void;
   transferId: string;
   uploadId: string | null;
   filePath: string;
@@ -205,6 +210,8 @@ export class PluginPublisherOrchestrator {
       stage: 'confirming',
     };
     const record: TransferRecord = {
+      assertCurrent: extras?.sourceBinding?.assertCurrent,
+      api: extras?.sourceBinding?.network?.api ?? this.deps.api,
       transferId,
       uploadId: null,
       filePath,
@@ -342,7 +349,8 @@ export class PluginPublisherOrchestrator {
         this.fail(record, 'INVALID_PARAMS', '只能发布 .cindy 插件包');
         return;
       }
-      const identity = await this.deps.identity();
+      record.assertCurrent?.();
+      const identity = await (sourceBinding?.network ?? this.deps).identity();
       if (signal.aborted || !sameActiveAppSessionOwner(record.owner, this.owner())) {
         this.update(record, { stage: 'cancelled' });
         return;
@@ -359,6 +367,7 @@ export class PluginPublisherOrchestrator {
       await this.inspectGate.acquire(signal);
       let inspected: { ghostId: string; name: string; version: string };
       try {
+        record.assertCurrent?.();
         inspected = await this.deps.inspectPackage(record.filePath);
       } finally {
         this.inspectGate.release();
@@ -391,8 +400,9 @@ export class PluginPublisherOrchestrator {
         orgSlug: identity.orgSlug,
         totalBytes: stat.size,
       });
-      const audienceContext = this.deps.audienceContext
-        ? await this.deps.audienceContext(
+      const audienceLookup = (sourceBinding?.network ?? this.deps).audienceContext;
+      const audienceContext = audienceLookup
+        ? await audienceLookup(
           { ghostId: inspected.ghostId, orgSlug: identity.orgSlug, ...(audienceHint ? { hint: audienceHint } : {}) },
           signal,
         )
@@ -401,6 +411,7 @@ export class PluginPublisherOrchestrator {
         this.update(record, { stage: 'cancelled', message: cancelMessage(false) });
         return;
       }
+      record.assertCurrent?.();
       const decision = await waitForConfirmationOrAbort(
         confirm(
           {
@@ -469,7 +480,8 @@ export class PluginPublisherOrchestrator {
         this.update(record, { stage: 'preparing', totalBytes: digest.sizeBytes });
         let prepared: Awaited<ReturnType<PluginPublisherApi['prepare']>>;
         try {
-          prepared = await this.deps.api.prepare({
+          record.assertCurrent?.();
+          prepared = await record.api.prepare({
             sizeBytes: digest.sizeBytes,
             sha256: digest.sha256,
             ...(visibilityAudience ? { visibilityAudience } : {}),
@@ -491,7 +503,9 @@ export class PluginPublisherOrchestrator {
           if (remainingBudgetMs < PLUGIN_PUBLISHER_MIN_PUT_BUDGET_MS) {
             throw new PluginPublisherPutDeadlineExpiredError();
           }
+          record.assertCurrent?.();
           return putFile(openHandle, {
+            ...(record.assertCurrent && { requestImpl: guardedUploadRequest(record.assertCurrent) }),
             putUrl: prepared.putUrl,
             headers: prepared.headers,
             sizeBytes: digest.sizeBytes,
@@ -573,7 +587,8 @@ export class PluginPublisherOrchestrator {
     let transientRetries = 0;
     while (!signal.aborted) {
       try {
-        const status = await this.deps.api.status(uploadId);
+        record.assertCurrent?.();
+        const status = await record.api.status(uploadId);
         transientRetries = 0;
         this.applyStatus(record, status);
         if (TERMINAL_UPLOAD_STATUSES.has(status.status)) return;
@@ -618,7 +633,7 @@ export class PluginPublisherOrchestrator {
     const uploadId = record.uploadId;
     if (!uploadId) return record.progress;
     try {
-      const status = await this.deps.api.status(uploadId);
+      const status = await record.api.status(uploadId);
       this.applyStatus(record, status);
     } catch {
     }
@@ -633,7 +648,8 @@ export class PluginPublisherOrchestrator {
     let transientRetries = 0;
     while (!signal.aborted) {
       try {
-        return await this.deps.api.commit(uploadId);
+        record.assertCurrent?.();
+        return await record.api.commit(uploadId);
       } catch (error) {
         if (isTransientPublisherApiError(error)) {
           transientRetries += 1;

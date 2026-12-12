@@ -2489,7 +2489,8 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
     expect(boundary.fromAgentDeviceId).toBeNull();
     expect(boundary).not.toHaveProperty('toAgentDeviceId');
     expect(boundary.handoff).toContain('now it is switching back to you');
-    expect(boundary.handoff).toContain('/repo/a.ts');
+    expect(boundary.handoff).not.toContain('/repo/a.ts');
+    expect(boundary.handoffWorkLedgerCount).toBe(0);
     expect(boundary.handoff).not.toContain('最早的问题');
     expect(boundary.handoff).toContain('离开期间的问题');
   });
