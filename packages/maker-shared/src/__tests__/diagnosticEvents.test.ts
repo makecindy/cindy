@@ -139,6 +139,18 @@ function entry(id: string, overrides: Partial<StructuredDiagnosticQueueEntry> = 
 }
 
 describe('diagnostic redaction', () => {
+  it.each(['key:', 'key (sha256):', 'key hash:'])('redacts next-line credentials before removing their labels (%s)', (label) => {
+    const message = `failed /tmp/private-project/customer-file.ts; ${label}\nsynthetic-secret`;
+    const event = sanitizeStructuredDiagnosticEvent({
+      ts: 1, level: 'error', category: 'runtime-error', code: 'RENDERER_ERROR',
+      message, stack: message, meta: { reason: message, line: 12 },
+    })!;
+    expect(JSON.stringify(event)).not.toMatch(/synthetic-secret|private-project|customer-file/);
+    expect(event).toMatchObject({ category: 'runtime-error', code: 'RENDERER_ERROR', meta: { line: 12 } });
+    expect(event.message).toContain('<redacted:path>');
+    expect(sanitizeStructuredDiagnosticEvent(event)).toEqual(event);
+  });
+
   it.each([
     '/Users/sample/private-project/customer-file.ts',
     '/home/sample/private-project/customer-file.ts',
@@ -530,6 +542,24 @@ describe('parseRetryAfterMs', () => {
 });
 
 describe('StructuredDiagnosticsReporter', () => {
+  it.each(['key:', 'key (sha256):', 'key hash:'])('keeps next-line credentials out of persisted and encoded events (%s)', async (label) => {
+    const { reporter, stored, sent } = createHarness();
+    await reporter.start();
+    const message = `failed /tmp/private-project/customer-file.ts; ${label}\nsynthetic-secret`;
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'RENDERER_ERROR', message, stack: message, meta: { reason: message } });
+    await reporter.whenPersisted();
+    const persisted = stored.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    expect(persisted).not.toMatch(/synthetic-secret|private-project|customer-file/);
+    expect(restorePersistedDiagnosticQueue(persisted)[0].event.code).toBe('RENDERER_ERROR');
+    expect(await reporter.flush({ force: true })).toMatchObject({ kind: 'uploaded', count: 1 });
+    const encoded = encodeDiagnosticBatchForSls(sent[0], {
+      target: { region: 'cn', project: 'cindy-logs', logstore: 'client', endpointHost: 'cn-hangzhou.log.aliyuncs.com' },
+      uploadCode: 'CN-ABCD-EFGH', region: 'cn', platform: 'desktop-win32', appVersion: '1', osVersion: '11',
+    })!;
+    expect(encoded.body).not.toMatch(/synthetic-secret|private-project|customer-file/);
+    expect(sent[0].events[0]).toMatchObject({ category: 'runtime-error', code: 'RENDERER_ERROR' });
+  });
+
   it('redacts private-key blocks before removing paths through persistence and upload encoding', async () => {
     const { reporter, stored, sent } = createHarness();
     await reporter.start();

@@ -195,6 +195,9 @@ const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
     pattern: /(\/var\/mobile\/Containers\/Data\/Application\/)[0-9A-Fa-f-]{36}/g,
     replace: (_match, prefix) => `${prefix}<app>`,
   },
+];
+
+const DIAGNOSTIC_PATH_REDACT_RULES: readonly DiagnosticRedactRule[] = [
   {
     pattern: /\bfile:\/\/[^\r\n]+/gi,
     replace: redactDiagnosticPath,
@@ -222,6 +225,9 @@ export function redactDiagnosticText(input: string, maxChars: number): string {
     text = text.replace(new RegExp(rule.pattern.source, rule.pattern.flags), rule.replace as never);
   }
   text = redactSensitiveText(text).replace(/\b(basic)\s+[A-Za-z0-9+/]{2,}={0,2}/gi, '$1 <redacted:credential>');
+  for (const rule of DIAGNOSTIC_PATH_REDACT_RULES) {
+    text = text.replace(new RegExp(rule.pattern.source, rule.pattern.flags), rule.replace as never);
+  }
   return truncateDiagnosticText(text, maxChars);
 }
 
