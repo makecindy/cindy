@@ -5420,6 +5420,135 @@ describe("remote desktop controls", () => {
     ]);
   });
 
+  it("starts virtual keyboard copy sync only after a pending paste gate sends the copy key", async () => {
+    vi.useFakeTimers();
+    const { remotePresentation } = await import(
+      "../../../modules/cindy-remote-presentation/src"
+    );
+    const mutablePresentation = remotePresentation as Record<string, unknown>;
+    let localVersion = "1";
+    let remoteVersion = 1;
+    let releasePaste!: () => void;
+    const copyReads = vi.fn();
+    mutablePresentation.clipboardVersion = vi.fn(async () => localVersion);
+    mutablePresentation.readClipboard = vi.fn(async () =>
+      JSON.stringify({ text: "phone-text" }),
+    );
+    mutablePresentation.syncClipboard = vi.fn(async () => {
+      localVersion = String(Number(localVersion) + 1);
+      return localVersion;
+    });
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const op = args[2][0];
+      if (op.op === "capabilities") {
+        const result = await original(...args);
+        return {
+          ...result,
+          platform: "darwin",
+          clipboardText: true,
+          clipboardContent: true,
+          clipboardSync: true,
+          clipboardInline: true,
+        };
+      }
+      if (op.op === "clipboardSync") return { enabled: true };
+      if (op.op === "clipboardVersion") return { version: String(remoteVersion) };
+      if (op.op === "clipboardContent" && op.action === "paste") {
+        await new Promise<void>((resolve) => {
+          releasePaste = resolve;
+        });
+        remoteVersion++;
+        return { version: String(remoteVersion) };
+      }
+      if (op.op === "clipboardContent" && op.action === "copy") {
+        copyReads();
+        const data = JSON.stringify({ text: "computer-copied" });
+        return { length: data.length, data };
+      }
+      return original(...args);
+    });
+    try {
+      await act(async () => root.render(<RemoteDesktopScreen />));
+      await connect();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => button("keyboard").click());
+      act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+      const keys = fixture.views["remoteDesktop.keys"];
+      act(() =>
+        keys.onLayout({ nativeEvent: { layout: { width: 370, height: 276 } } }),
+      );
+      const at = (id: string, identifier: number) => {
+        const style = Object.assign(
+          {},
+          ...fixture.views[`remoteDesktop.key.${id}`].style
+            .flat(Infinity)
+            .filter(Boolean),
+        );
+        return {
+          nativeEvent: {
+            identifier,
+            locationX: style.left + style.width / 2,
+            locationY: style.top + style.height / 2,
+          },
+        };
+      };
+      fixture.post.mockClear();
+      act(() => keys.onTouchStart(at("MetaLeft.left", 1)));
+      act(() => keys.onTouchStart(at("KeyV", 2)));
+      act(() => keys.onTouchEnd(at("KeyV", 2)));
+      act(() => keys.onTouchStart(at("KeyC", 3)));
+      act(() => keys.onTouchEnd(at("KeyC", 3)));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      const eventsBeforeRelease = sent()
+        .filter((m) => m.type === "events")
+        .flatMap((m: any) => m.events);
+      expect(eventsBeforeRelease.some((e: any) => e.code === "KeyV")).toBe(
+        false,
+      );
+      expect(eventsBeforeRelease.some((e: any) => e.code === "KeyC")).toBe(
+        false,
+      );
+      expect(copyReads).not.toHaveBeenCalled();
+      releasePaste();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const eventsAfterRelease = sent()
+        .filter((m) => m.type === "events")
+        .flatMap((m: any) => m.events);
+      expect(eventsAfterRelease.map((e: any) => `${e.code}:${e.down}`)).toEqual(
+        [
+          "MetaLeft:true",
+          "KeyV:true",
+          "KeyV:false",
+          "KeyC:true",
+          "KeyC:false",
+        ],
+      );
+      remoteVersion++;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(179);
+      });
+      expect(copyReads).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(copyReads).toHaveBeenCalledTimes(1);
+    } finally {
+      delete mutablePresentation.clipboardVersion;
+      delete mutablePresentation.readClipboard;
+      delete mutablePresentation.syncClipboard;
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back to the bar when no system keyboard rises, as with a hardware keyboard", async () => {
     vi.useFakeTimers();
     try {

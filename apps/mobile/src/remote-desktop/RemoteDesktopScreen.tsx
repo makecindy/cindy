@@ -3773,6 +3773,22 @@ export function RemoteDesktopSession({
           }
         }
       }
+      const scheduleCopySync = (
+        expectedEpoch: number,
+        expectedPasteEpoch: number,
+      ) => {
+        if (copySyncTimer.current) clearTimeout(copySyncTimer.current);
+        copySyncTimer.current = setTimeout(() => {
+          copySyncTimer.current = null;
+          if (
+            alive.current &&
+            generation.current === expectedEpoch &&
+            keyPasteEpoch.current === expectedPasteEpoch &&
+            active.current?.controlling
+          )
+            void keySurfaceClipboardRef.current.syncNow("copy");
+        }, 180);
+      };
       if (intent === "paste") {
         const epoch = generation.current;
         const pasteEpoch = keyPasteEpoch.current;
@@ -3801,6 +3817,10 @@ export function RemoteDesktopSession({
         return;
       }
       if (keyPasteGate.current) {
+        if (intent === "copy" && copySyncTimer.current) {
+          clearTimeout(copySyncTimer.current);
+          copySyncTimer.current = null;
+        }
         const epoch = generation.current;
         const pasteEpoch = keyPasteEpoch.current;
         const gate = keyPasteGate.current
@@ -3810,8 +3830,10 @@ export function RemoteDesktopSession({
               generation.current === epoch &&
               keyPasteEpoch.current === pasteEpoch &&
               active.current?.controlling
-            )
+            ) {
               send(message);
+              if (intent === "copy") scheduleCopySync(epoch, pasteEpoch);
+            }
           })
           .finally(() => {
             if (keyPasteGate.current === gate) keyPasteGate.current = null;
@@ -3819,13 +3841,8 @@ export function RemoteDesktopSession({
         keyPasteGate.current = gate;
       } else {
         send(message);
-      }
-      if (intent === "copy") {
-        if (copySyncTimer.current) clearTimeout(copySyncTimer.current);
-        copySyncTimer.current = setTimeout(() => {
-          copySyncTimer.current = null;
-          void keySurfaceClipboardRef.current.syncNow("copy");
-        }, 180);
+        if (intent === "copy")
+          scheduleCopySync(generation.current, keyPasteEpoch.current);
       }
     },
     [resetKeySurfaceState, send],

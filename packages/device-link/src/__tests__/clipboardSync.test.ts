@@ -408,6 +408,26 @@ it("preserves initial paste intent after PASTE_DENIED so retrying after permissi
   expect(h.remote.json).toBe('{"text":"pre-connect"}');
 });
 
+it("retries a non-initial PASTE_DENIED local clipboard on explicit paste intent after permission grant", async () => {
+  const h = fixture();
+  await h.engine.tick();
+  h.remote.version++;
+  h.remote.json = '{"text":"from-computer"}';
+  await h.engine.tick();
+  h.local.version++;
+  h.local.json = '{"text":"copied-on-phone"}';
+  h.local.error = "PASTE_DENIED";
+  await h.engine.tick();
+  expect(h.trace).toHaveBeenLastCalledWith("permission-denied", "PASTE_DENIED");
+  expect(h.remote.json).toBe('{"text":"from-computer"}');
+  h.read.mockClear();
+  await h.engine.tick();
+  expect(h.read).not.toHaveBeenCalled();
+  h.local.error = "";
+  await h.engine.tick("paste");
+  expect(h.remote.json).toBe('{"text":"copied-on-phone"}');
+});
+
 it("records normalized local digest for PNG writes so delayed re-encoded echoes do not bounce back", async () => {
   const h = fixture();
   await h.engine.tick();

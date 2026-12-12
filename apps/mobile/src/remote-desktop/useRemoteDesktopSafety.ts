@@ -68,6 +68,7 @@ export function useRemoteDesktopSafety(
     value: { local: "", remote: "" },
   });
   const hostEnabledLease = useRef<string | null>(null);
+  const localPermissionDenied = useRef(false);
   const manualDepth = useRef(0);
   const inFlightTick = useRef<Promise<void>>(Promise.resolve());
   const triggerSync = useRef<
@@ -78,6 +79,7 @@ export function useRemoteDesktopSafety(
   useEffect(() => {
     if (syncBaseline.current.deviceId !== deviceId)
       syncBaseline.current = { deviceId, value: { local: "", remote: "" } };
+    localPermissionDenied.current = false;
     setClipboardNotice(null);
   }, [deviceId]);
   useEffect(() => {
@@ -184,7 +186,6 @@ export function useRemoteDesktopSafety(
     };
     const guardedRequest = <T>(message: RemoteDesktopRequest) =>
       request<T>(message, check);
-    let permissionDenied = false;
     const engine = new ClipboardSync(
       {
         lease: lease.lease,
@@ -197,16 +198,27 @@ export function useRemoteDesktopSafety(
           if (stage === "content-skipped" && code === "CLIPBOARD_TOO_LONG")
             setClipboardNotice("clipboardSyncTooLarge");
           else if (stage === "permission-denied") {
-            permissionDenied = true;
+            localPermissionDenied.current = true;
             setClipboardNotice("clipboardSyncPermission");
-          }
-          if (
-            stage === "phone-to-computer-complete" ||
+          } else if (stage === "phone-read-complete") {
+            localPermissionDenied.current = false;
+            setClipboardNotice((value) =>
+              value === "clipboardSyncPermission" ? null : value,
+            );
+          } else if (stage === "phone-to-computer-complete") {
+            localPermissionDenied.current = false;
+            setClipboardNotice(null);
+          } else if (
             stage === "computer-to-phone-complete" ||
             stage === "unchanged-content" ||
             stage === "content-empty"
           )
-            setClipboardNotice(null);
+            setClipboardNotice((value) =>
+              value === "clipboardSyncPermission" &&
+              localPermissionDenied.current
+                ? value
+                : null,
+            );
         },
         request: guardedRequest,
         localVersion: () => remotePresentation!.clipboardVersion!(),
@@ -241,12 +253,12 @@ export function useRemoteDesktopSafety(
           check();
           hostEnabledLease.current = lease.lease;
         }
-        permissionDenied = false;
         await engine.tick(intent);
         if (valid())
           setClipboardNotice((value) =>
             value === "clipboardSyncFailed" ||
-            (!permissionDenied && value === "clipboardSyncPermission")
+            (!localPermissionDenied.current &&
+              value === "clipboardSyncPermission")
               ? null
               : value,
           );
@@ -319,6 +331,10 @@ export function useRemoteDesktopSafety(
       try {
         await inFlightTick.current;
         const result = await work();
+        localPermissionDenied.current = false;
+        setClipboardNotice((value) =>
+          value === "clipboardSyncPermission" ? null : value,
+        );
         Object.assign(syncBaseline.current.value, {
           local: "",
           remote: "",
@@ -326,6 +342,7 @@ export function useRemoteDesktopSafety(
           remoteDigest: undefined,
           localWritten: undefined,
           remoteWritten: undefined,
+          localDenied: undefined,
           initial: undefined,
         });
         return result;

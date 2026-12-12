@@ -199,6 +199,7 @@ export class DesktopViewerController {
   private clipboardQueued = 0;
   private clipboardRevision = 0;
   private pasteSync: Promise<void> | null = null;
+  private pasteGate: Promise<void> | null = null;
   private pasteWait = 0;
   private pasteAttempt = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -452,6 +453,7 @@ export class DesktopViewerController {
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
     this.settingsTimer = null;
     this.pasteSync = null;
+    this.pasteGate = null;
     if (this.copyTimer) clearTimeout(this.copyTimer);
     this.copyTimer = null;
     this.pendingSettings = false;
@@ -658,6 +660,7 @@ export class DesktopViewerController {
     this.clipboardRevision++;
     if (!controlling) {
       this.pasteSync = null;
+      this.pasteGate = null;
       if (this.copyTimer) clearTimeout(this.copyTimer);
       this.copyTimer = null;
     }
@@ -1437,11 +1440,24 @@ export class DesktopViewerController {
       !!this.api.clipboardSync;
     if (action === 'copy') {
       if (!wanted) return;
-      if (this.copyTimer) clearTimeout(this.copyTimer);
-      this.copyTimer = setTimeout(() => {
-        this.copyTimer = null;
-        void this.syncClipboard('copy');
-      }, CLIPBOARD_COPY_DELAY_MS);
+      const epoch = this.epoch;
+      const schedule = () => {
+        if (this.disposed || epoch !== this.epoch || !this.state.controlling) return;
+        if (this.copyTimer) clearTimeout(this.copyTimer);
+        this.copyTimer = setTimeout(() => {
+          this.copyTimer = null;
+          void this.syncClipboard('copy');
+        }, CLIPBOARD_COPY_DELAY_MS);
+      };
+      if (this.pasteGate) {
+        if (this.copyTimer) {
+          clearTimeout(this.copyTimer);
+          this.copyTimer = null;
+        }
+        void this.pasteGate.finally(schedule);
+      } else {
+        schedule();
+      }
       return;
     }
     const epoch = this.epoch,
@@ -1460,10 +1476,15 @@ export class DesktopViewerController {
       });
       this.pasteSync = pending;
     }
-    void Promise.race([
+    const gate = Promise.race([
       this.pasteSync,
       new Promise<void>((resolve) => setTimeout(resolve, CLIPBOARD_PASTE_WAIT_MS)),
-    ]).then(release, release);
+    ])
+      .then(release, release)
+      .finally(() => {
+        if (this.pasteGate === gate) this.pasteGate = null;
+      });
+    this.pasteGate = gate;
   }
   private async syncClipboard(intent?: ClipboardSyncIntent): Promise<void> {
     if (!this.state.ready || this.state.closing || !this.api.clipboardSync) return;

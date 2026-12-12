@@ -51,12 +51,14 @@ export class ViewerSafety {
   private retryAt = 0;
   private failures = 0;
   private privacyActive = false;
+  private localPermissionDenied = false;
   invalidate(resetBaseline = false): void {
     this.revision++;
     this.clipboard?.stop?.();
     this.applied.clear();
     this.notices.clear();
     this.privacyActive = false;
+    this.localPermissionDenied = false;
     this.retryAt = 0;
     this.failures = 0;
     if (resetBaseline) {
@@ -77,10 +79,10 @@ export class ViewerSafety {
     };
   }
   private clearClipboardErrorNotice(): void {
+    const current = this.notices.get('clipboardSync');
     if (
-      ['clipboardSyncFailed', 'clipboardSyncPermission'].includes(
-        this.notices.get('clipboardSync') ?? '',
-      )
+      current === 'clipboardSyncFailed' ||
+      (current === 'clipboardSyncPermission' && !this.localPermissionDenied)
     )
       this.notices.delete('clipboardSync');
   }
@@ -183,7 +185,6 @@ export class ViewerSafety {
           ? new Error(VIEWER_CLIPBOARD_UNAVAILABLE)
           : error;
       });
-    let permissionDenied = false;
     const engine = new ClipboardSync(
       {
         lease,
@@ -199,17 +200,24 @@ export class ViewerSafety {
           if (stage === 'content-skipped' && code === 'CLIPBOARD_TOO_LONG') {
             this.notices.set('clipboardSync', 'clipboardSyncTooLarge');
           } else if (stage === 'permission-denied') {
-            permissionDenied = true;
+            this.localPermissionDenied = true;
             this.notices.set('clipboardSync', 'clipboardSyncPermission');
-          } else if (
-            [
-              'phone-to-computer-complete',
-              'computer-to-phone-complete',
-              'unchanged-content',
-              'content-empty',
-            ].includes(stage)
-          )
+          } else if (stage === 'phone-read-complete') {
+            this.localPermissionDenied = false;
+            if (this.notices.get('clipboardSync') === 'clipboardSyncPermission')
+              this.notices.delete('clipboardSync');
+          } else if (stage === 'phone-to-computer-complete') {
+            this.localPermissionDenied = false;
             this.notices.delete('clipboardSync');
+          } else if (
+            ['computer-to-phone-complete', 'unchanged-content', 'content-empty'].includes(stage)
+          ) {
+            if (
+              this.notices.get('clipboardSync') !== 'clipboardSyncPermission' ||
+              !this.localPermissionDenied
+            )
+              this.notices.delete('clipboardSync');
+          }
         },
         digest: (json) => {
           const c = parseClipboardContent(json);
@@ -224,9 +232,7 @@ export class ViewerSafety {
     try {
       await engine.tick(options.intent);
       if (current()) {
-        if (!permissionDenied) this.clearClipboardErrorNotice();
-        else if (this.notices.get('clipboardSync') === 'clipboardSyncFailed')
-          this.notices.delete('clipboardSync');
+        this.clearClipboardErrorNotice();
         this.failures = 0;
       }
     } catch (error) {

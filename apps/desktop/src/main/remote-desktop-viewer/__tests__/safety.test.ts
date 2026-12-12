@@ -435,26 +435,45 @@ it('runs an intent tick after an in-flight poll finishes instead of dropping the
   }
 });
 
-it('preserves clipboardSyncPermission notice when ClipboardSync reports permission-denied without throwing', async () => {
+it('preserves clipboardSyncPermission notice across idle polls and remote sync until a local read succeeds', async () => {
   const { safety, sync } = syncFixture();
-  const local = { version: 1 };
+  const local = { version: 1, denied: true, json: '{"text":"local"}' };
+  const remote = { version: 1, json: '{"text":"remote-1"}' };
   const request = vi.fn(async (message: RemoteDesktopRequest): Promise<unknown> => {
-    if (message.op === 'clipboardVersion') return { version: '1' };
+    if (message.op === 'clipboardVersion') return { version: String(remote.version) };
+    if (message.op === 'clipboardContent' && message.action === 'copy')
+      return { length: remote.json.length, data: remote.json };
+    if (message.op === 'clipboardContent' && message.action === 'paste') {
+      remote.json = message.data;
+      return { version: String(++remote.version) };
+    }
     return { enabled: true };
   });
   const options: Parameters<ViewerSafety['tick']>[0] = {
     ...sync,
+    caps: { ...sync.caps, clipboardInline: true },
     request: request as Parameters<ViewerSafety['tick']>[0]['request'],
     clipboard: {
       version: async () => String(local.version),
       read: async () => {
-        throw new Error('PASTE_DENIED');
+        if (local.denied) throw new Error('PASTE_DENIED');
+        return local.json;
       },
-      write: async () => String(++local.version),
+      write: async (json) => {
+        local.json = json;
+        return String(++local.version);
+      },
     },
   };
   await safety.tick(options);
   local.version++;
-  const result = await safety.tick(options);
-  expect(result.notice).toBe('clipboardSyncPermission');
+  expect((await safety.tick(options)).notice).toBe('clipboardSyncPermission');
+  expect((await safety.tick(options)).notice).toBe('clipboardSyncPermission');
+  remote.version++;
+  remote.json = '{"text":"remote-2"}';
+  expect((await safety.tick(options)).notice).toBe('clipboardSyncPermission');
+  local.denied = false;
+  local.version++;
+  local.json = '{"text":"local-after-grant"}';
+  expect((await safety.tick(options)).notice).toBeNull();
 });

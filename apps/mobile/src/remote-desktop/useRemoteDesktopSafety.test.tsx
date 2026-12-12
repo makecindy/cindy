@@ -330,7 +330,7 @@ it("serializes intent sync calls behind an in-flight tick without overlapping", 
   expect(intents).toEqual(["paste", "copy"]);
 });
 
-it("keeps clipboardSyncPermission notice when ClipboardSync reports permission-denied without throwing", async () => {
+it("keeps clipboardSyncPermission across idle polls and remote writes until a local read succeeds", async () => {
   await act(async () => root.render(createElement(Probe)));
   h.tick.mockImplementationOnce(async () => {
     h.trace("permission-denied", "PASTE_DENIED");
@@ -339,4 +339,23 @@ it("keeps clipboardSyncPermission notice when ClipboardSync reports permission-d
     await vi.advanceTimersByTimeAsync(1000);
   });
   expect(latest.safetyNotice).toBe("clipboardSyncPermission");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(latest.safetyNotice).toBe("clipboardSyncPermission");
+  h.tick.mockImplementationOnce(async () => {
+    h.trace("computer-to-phone-complete");
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(latest.safetyNotice).toBe("clipboardSyncPermission");
+  h.tick.mockImplementationOnce(async () => {
+    h.trace("phone-read-complete");
+    h.trace("phone-to-computer-complete");
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(latest.safetyNotice).toBeNull();
 });

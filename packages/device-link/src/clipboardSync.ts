@@ -88,6 +88,7 @@ export interface ClipboardSyncBaseline {
   remoteDigest?: string;
   localWritten?: RemoteClipboardContent;
   remoteWritten?: RemoteClipboardContent;
+  localDenied?: boolean;
   initial?: boolean;
 }
 
@@ -111,6 +112,7 @@ export class ClipboardSync {
       remoteDigest: undefined,
       localWritten: undefined,
       remoteWritten: undefined,
+      localDenied: false,
       initial: false,
     });
     throw new Error("CLIPBOARD_CONFLICT");
@@ -125,8 +127,8 @@ export class ClipboardSync {
       throw new Error("CLIPBOARD_UNSUPPORTED");
     return version;
   }
-  private async readLocal(version: string) {
-    this.deps.trace?.("phone-read-start");
+  private async readLocal(version: string, trace = true) {
+    if (trace) this.deps.trace?.("phone-read-start");
     const json = await this.deps.readLocal();
     this.check();
     const digest = this.deps.digest(json);
@@ -134,7 +136,7 @@ export class ClipboardSync {
       throw new Error("CLIPBOARD_CHANGED");
     this.check();
     this.rememberLocal(version, digest);
-    this.deps.trace?.("phone-read-complete");
+    if (trace) this.deps.trace?.("phone-read-complete");
     return { json, digest };
   }
   private rememberLocal(version: string, digest: string | undefined) {
@@ -316,8 +318,11 @@ export class ClipboardSync {
         intent === "paste" &&
         (!this.baseline.local ||
           (this.baseline.initial === true && !remoteChanged));
+      const retryDeniedPaste =
+        intent === "paste" && this.baseline.localDenied === true;
       let localChanged =
         initialPaste ||
+        retryDeniedPaste ||
         (this.baseline.local ? local !== this.baseline.local : false);
       if (!localChanged && !remoteChanged) return;
       const skipped =
@@ -398,12 +403,14 @@ export class ClipboardSync {
       )
         throw new Error("CLIPBOARD_CHANGED");
       this.check();
-      if (initialPaste && !localContent && !remoteChanged) {
+      if ((initialPaste || retryDeniedPaste) && !localContent && !remoteChanged) {
         Object.assign(this.baseline, {
           local,
           remote,
           localDigest: undefined,
           remoteDigest: this.baseline.remoteDigest,
+          localWritten: undefined,
+          localDenied: localDenied ? true : false,
           initial: localDenied ? this.baseline.initial : false,
         });
         if (readErrors.local === "CLIPBOARD_TOO_LONG")
@@ -471,6 +478,7 @@ export class ClipboardSync {
           remoteDigest: localContent.digest,
           localWritten: undefined,
           remoteWritten: echoSnapshot(localContent.json),
+          localDenied: false,
           initial: false,
         });
         this.deps.trace?.("phone-to-computer-complete");
@@ -481,7 +489,7 @@ export class ClipboardSync {
         let writtenDigest = remoteContent.digest;
         if (!localSnapshot) {
           try {
-            writtenDigest = (await this.readLocal(written)).digest;
+            writtenDigest = (await this.readLocal(written, false)).digest;
           } catch (error) {
             if (
               !skippableContent(error) &&
@@ -499,6 +507,7 @@ export class ClipboardSync {
           remoteDigest: remoteContent.digest,
           localWritten: localSnapshot,
           remoteWritten: undefined,
+          localDenied: false,
           initial: false,
         });
         this.deps.trace?.("computer-to-phone-complete");
@@ -508,8 +517,14 @@ export class ClipboardSync {
           remote,
           localDigest: cleared || localDenied ? undefined : localDigest,
           remoteDigest: cleared ? undefined : remoteDigest,
-          localWritten: cleared || localDenied ? undefined : this.baseline.localWritten,
+          localWritten:
+            cleared || localDenied ? undefined : this.baseline.localWritten,
           remoteWritten: cleared ? undefined : this.baseline.remoteWritten,
+          localDenied: localDenied
+            ? true
+            : localContent || cleared
+              ? false
+              : this.baseline.localDenied,
           initial: false,
         });
         if (!localDenied) this.deps.trace?.("unchanged-content");
@@ -548,6 +563,10 @@ export class ClipboardSync {
             cleared || remote !== this.baseline.remote
               ? undefined
               : this.baseline.remoteWritten,
+          localDenied:
+            cleared || local !== this.baseline.local
+              ? false
+              : this.baseline.localDenied,
           initial: false,
         });
         const code = clipboardSyncErrorCode(error);

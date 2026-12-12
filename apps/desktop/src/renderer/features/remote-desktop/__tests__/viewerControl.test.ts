@@ -1239,3 +1239,22 @@ it('releases paste gate immediately without calling clipboardSync on legacy host
   expect(gateReleases()).toBe(before + 1);
   expect(clipboardSync).not.toHaveBeenCalled();
 });
+
+it('starts the copy sync timer only after an active paste gate releases', async () => {
+  const paste = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn((_generation: number, intent?: string) =>
+    intent === 'paste' ? paste.promise : Promise.resolve(idle),
+  );
+  await syncOn(clipboardSync);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  expect(clipboardSync).toHaveBeenCalledWith(1, 'paste');
+  paste.resolve(idle);
+  await vi.advanceTimersByTimeAsync(199);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(clipboardSync).toHaveBeenCalledTimes(2);
+  expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
+});
