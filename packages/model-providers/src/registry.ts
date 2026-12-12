@@ -103,6 +103,8 @@ export function buildRegistry(
     return {
       ...p,
       models,
+      ...(p.byokPluginModels ? { byokPluginModels: p.byokPluginModels.map(model =>
+        isModelDisabled(access, p.id, model.id) ? { ...model, disabled: true } : model) } : {}),
       ...mediaOverrides,
       connected: connected[p.id] ?? false,
       ...(suspended ? { suspended: true } : {}),

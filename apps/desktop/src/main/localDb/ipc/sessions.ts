@@ -149,6 +149,7 @@ import {
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissSessionAlerts } from '../sessionAlertActions.js';
+import { resolveInboxCompletionIntent } from '../completeSessionsCore.js';
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 import { broadcastMessageRow, rebroadcastAgentSwitchBoundary } from './messages';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
@@ -253,6 +254,7 @@ export interface SessionRecycleScope {
 }
 
 export interface RegisterSessionIpcOpts {
+  completeInbox?(sessionId: string): Promise<unknown>;
   isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
   readSessionStatuses?: (ids: string[]) => Promise<PluginSessionStatus[]>;
@@ -1491,6 +1493,8 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
+    const completion = resolveInboxCompletionIntent(p, getDeviceLinkInvokeContext(), opts.completeInbox);
+    if (completion) return completion.complete(sid);
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
     const updated = await patchSessionMetaInDb(
       sid,
@@ -1781,7 +1785,10 @@ export async function updateSessionInDb(
       touchRecentWorkdir: (raw, at, platform, client) => moveGuard?.preSend
         ? touchRecentWorkdir(raw, at, platform, client, moveGuard.preSend)
         : touchRecentWorkdir(raw, at, platform, client),
-      broadcastRecentWorkdirsChanged,
+      broadcastRecentWorkdirsChanged: (directory, scope) => {
+        moveGuard?.preSend?.();
+        broadcastRecentWorkdirsChanged(directory, scope);
+      },
     });
     let broadcastStatus = updated.status;
     let broadcastArchivedAt = updated.status === 'archived' ? updated.archivedAt : null;
@@ -1825,6 +1832,7 @@ export async function updateSessionInDb(
       inboxHandled !== undefined
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
+        moveGuard?.preSend?.();
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
@@ -2091,7 +2099,9 @@ export async function patchSessionMetaInDb(
         const { status: _status, archivedAt: _archivedAt, ...nonStatusPatch } = setObj;
         await writeSessionPatch(db, sessionId, nonStatusPatch, undefined, assertRestoreCurrent);
         assertRestoreCurrent();
-        await dbClient.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }) });
+        await dbClient.tx('sessions.setStatus', {
+          sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }),
+        }, undefined, assertRestoreCurrent);
       } else {
         if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);
