@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { HistoryDiskStore, HISTORY_DISK_BUDGET_BYTES, HISTORY_DISK_DOCUMENT_BUDGET_BYTES, HISTORY_DISK_ITEM_BYTES, historyExactValueBytes, historyValueBytes, type HistoryDiskIO } from '../session/historyDiskStore';
+import { HistoryDiskStore, HISTORY_DISK_BUDGET_BYTES, HISTORY_DISK_DOCUMENT_BUDGET_BYTES, HISTORY_DISK_ITEM_BYTES, historyExactValueBytes, historyValueBytes, measureAndDigestUtf8, type HistoryDiskIO } from '../session/historyDiskStore';
 
 function fixture(budget = HISTORY_DISK_BUDGET_BYTES) {
   const files = new Map<string, string>();
@@ -305,6 +305,42 @@ describe('history disk cache', () => {
       expect(await h.cache.read('newer', current)).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+  it('computes exact UTF-8 byte lengths and deduplicates writes after reads across Unicode and unpaired surrogates', async () => {
+    const encoder = new TextEncoder();
+    const samples = [
+      '',
+      'ascii-only-payload',
+      'éñü café',
+      '中文消息内容',
+      'emoji 🚀🎉👨‍👩‍👧‍👦',
+      '\ud800',
+      '\udc00',
+      '\ud800a',
+      '\ud800\ud800\udc00',
+      '\ud83d\ude00\udc00',
+      '\udc00\ud800',
+    ];
+    for (const sample of samples) {
+      expect(measureAndDigestUtf8(sample).bytes).toBe(encoder.encode(sample).byteLength);
+    }
+    const h = fixture();
+    const payload = JSON.stringify({ text: 'Hello 世界 🚀 \ud800' });
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const firstFile = await h.cache.writeWithFile('s-uni', payload, current);
+      expect(firstFile).not.toBeNull();
+      expect(encodeSpy).not.toHaveBeenCalled();
+      const restarted = new HistoryDiskStore(h.io);
+      expect(await restarted.read('s-uni', current)).toBe(payload);
+      vi.mocked(h.io.write).mockClear();
+      const secondFile = await restarted.writeWithFile('s-uni', payload, current);
+      expect(secondFile).toBe(firstFile);
+      expect(h.io.write).not.toHaveBeenCalled();
+      expect(encodeSpy).not.toHaveBeenCalled();
+    } finally {
+      encodeSpy.mockRestore();
     }
   });
 });
