@@ -1,10 +1,11 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import {
   isSessionRightStatusWaitingOrError,
   resolveSessionRightStatus,
 } from '@cindy/maker-shared/session-activity';
 
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland';
+import type { Session } from '@/lib/ccAgent.types';
 
 let activityMap: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
 let actionableActivities: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
@@ -107,8 +108,35 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-export function useAgentIslandActivity(sessionId: string): AgentIslandSessionActivity | null {
-  const getSnapshot = useCallback(() => activityMap.get(sessionId) ?? null, [sessionId]);
+export function useAgentIslandActivity(
+  sessionId: string,
+  phase?: AgentIslandSessionActivity['phase'],
+): AgentIslandSessionActivity | null {
+  const getSnapshot = useCallback(() => {
+    const activity = activityMap.get(sessionId);
+    return activity && (phase === undefined || activity.phase === phase) ? activity : null;
+  }, [sessionId, phase]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function createUnreadPageSelector() {
+  let previous: readonly string[] = [];
+  return (pageIds: readonly string[]) => {
+    const unread = pageIds.filter(id => activityMap.get(id)?.attention);
+    if (unread.length !== previous.length || unread.some((id, index) => id !== previous[index])) {
+      previous = unread;
+    }
+    return previous;
+  };
+}
+
+export function useUnreadPluginPageIds(sessions: readonly Pick<Session, 'id' | 'source'>[]): readonly string[] {
+  const pageIds = useMemo(
+    () => sessions.filter(session => session.source === 'plugin-page').map(session => session.id),
+    [sessions],
+  );
+  const select = useMemo(createUnreadPageSelector, []);
+  const getSnapshot = useCallback(() => select(pageIds), [select, pageIds]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

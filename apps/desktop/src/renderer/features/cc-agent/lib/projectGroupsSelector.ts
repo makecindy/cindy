@@ -5,6 +5,7 @@ import {
   type GroupSessionsOptions,
   type PersistentLocalProject,
   type ProjectGroupsResult,
+  type ProjectNode,
 } from './projectGrouping';
 
 const ROW_ONLY_FIELDS = new Set([
@@ -73,6 +74,39 @@ function sameOptions(a: GroupSessionsOptions, b: GroupSessionsOptions): boolean 
   );
 }
 
+function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((item, index) => Object.is(item, b[index]));
+}
+
+function sameProject(a: ProjectNode, b: ProjectNode): boolean {
+  const keys = Object.keys(a) as (keyof ProjectNode)[];
+  return keys.length === Object.keys(b).length && keys.every(key => {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const before = a[key];
+    const after = b[key];
+    return Object.is(before, after) ||
+      (Array.isArray(before) && Array.isArray(after) && sameItems(before, after));
+  });
+}
+
+function reuseUnchangedGroups(previous: ProjectGroupsResult, next: ProjectGroupsResult): ProjectGroupsResult {
+  const byKey = new Map(previous.projects.map(project => [project.projectKey, project]));
+  const projects = next.projects.map(project => {
+    const old = byKey.get(project.projectKey);
+    return old && sameProject(old, project) ? old : project;
+  });
+  const result = {
+    pinned: sameItems(previous.pinned, next.pinned) ? previous.pinned : next.pinned,
+    dialogues: sameItems(previous.dialogues, next.dialogues) ? previous.dialogues : next.dialogues,
+    unclassified: sameItems(previous.unclassified, next.unclassified) ? previous.unclassified : next.unclassified,
+    projects: sameItems(previous.projects, projects) ? previous.projects : projects,
+  };
+  return result.projects === previous.projects && result.pinned === previous.pinned &&
+    result.dialogues === previous.dialogues && result.unclassified === previous.unclassified
+    ? previous
+    : result;
+}
+
 export function createProjectGroupsSelector() {
   let previous:
     | {
@@ -126,7 +160,10 @@ export function createProjectGroupsSelector() {
               };
       }
     }
-    result ??= groupSessions(sessions, options);
+    if (!result) {
+      const grouped = groupSessions(sessions, options);
+      result = previous ? reuseUnchangedGroups(previous.result, grouped) : grouped;
+    }
     previous = { sessions, options, result };
     return result;
   };

@@ -167,7 +167,8 @@ import {
   useRemoteGroupAssistantSessionKeys,
   useRemoteGroupAssistantSessionSync,
 } from '../remoteGroupAssistantSessions';
-import { collectGroupAssistantSessions } from '../useBotWorkspaceData';
+import * as followScopes from '../botFollowScopes';
+import { collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
 import { TeammatesSection } from '../TeammatesSection';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
@@ -276,6 +277,52 @@ describe('remoteGroupAssistantSessions', () => {
       'dev-host:host-sess-1',
       'dev-third:third-sess',
     ]);
+  });
+
+  it('preserves group precedence, device identity and three passes of child inheritance', () => {
+    const child = (id: string, parent: string) => makeSession({
+      id, deviceLinkDeviceId: 'host', createdBySession: { kind: 'session', sessionId: parent },
+    });
+    const sessions = [
+      child('fourth', 'third'), child('third', 'second'), child('second', 'first'), child('first', 'root'),
+      child('explicit', 'root'), child('under-partner', 'explicit'),
+      makeSession({ id: 'root' }), makeSession({ id: 'root', deviceLinkDeviceId: 'host' }),
+      makeSession({ id: 'removed', status: 'deleted' }),
+      makeSession({ id: 'worker', orcaRole: 'worker' }),
+    ];
+    const grouped = collectGroupAssistantSessions(sessions, [
+      { id: 'group', assistantSessionIds: ['host::root', 'worker', 'removed'] },
+      { id: 'other', assistantSessionIds: ['root', 'host::root'] },
+    ], new Map([[JSON.stringify(['host', 'explicit']), new Set(['partner'])]]));
+    expect(grouped.get('group')).toEqual([sessions[1], sessions[2], sessions[3], sessions[7]]);
+    expect(grouped.get('other')).toEqual([sessions[6]]);
+  });
+
+  it('resolves each task once across multiple partners and preserves shared tasks and exclusions', () => {
+    const a = JSON.stringify([null, 'a']);
+    const b = JSON.stringify([null, 'b']);
+    const index = new Map([
+      [JSON.stringify([null, 'shared']), new Set([a, b])],
+      [JSON.stringify([null, 'own']), new Set([a, b])],
+      [JSON.stringify(['host', 'shared']), new Set([b])],
+    ]);
+    const creators = vi.spyOn(followScopes, 'useTaskCreatorIndex').mockReturnValue(index);
+    const lookup = vi.spyOn(index, 'get');
+    try {
+      state.localSessions = [makeSession({ id: 'shared' }), makeSession({ id: 'own' })];
+      state.remoteSessions = [makeSession({ id: 'shared', deviceLinkDeviceId: 'host' })];
+      const { result } = renderHook(() => useBotNestedTasksMap([
+        { rowKey: 'one', bot: { id: 'a', sessionId: 'own' } },
+        { rowKey: 'two', bot: { id: 'b' } },
+      ], new Set(['host:shared'])));
+      expect(result.current.get('one')?.allTasks.map(task => task.session)).toEqual([state.localSessions[0]]);
+      expect(result.current.get('two')?.allTasks.map(task => task.session)).toEqual(expect.arrayContaining(state.localSessions));
+      expect(result.current.get('two')?.allTasks).toHaveLength(2);
+      expect(lookup.mock.calls).toEqual([[JSON.stringify([null, 'shared'])], [JSON.stringify([null, 'own'])]]);
+    } finally {
+      lookup.mockRestore();
+      creators.mockRestore();
+    }
   });
 
   it('syncs remote group assistant links, refreshes on push, retains offline keys, and clears on revocation or owner switch', async () => {

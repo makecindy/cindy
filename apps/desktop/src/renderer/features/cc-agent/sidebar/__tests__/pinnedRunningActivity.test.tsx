@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -64,6 +64,16 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
 const session = (id: string, deviceLinkDeviceId: string | null = null) =>
   ({ id, deviceLinkDeviceId }) as Session;
 const entry = (s: Session): PinnedSidebarEntry => ({ kind: 'session', id: s.id, session: s });
+type PublishLocal = (activities: { sessionId: string; phase: string; attention: boolean; compactDetail?: string }[]) => void;
+let publishLocal: PublishLocal;
+beforeAll(() => {
+  vi.stubGlobal('electronAPI', {
+    ...window.electronAPI,
+    agentIsland: { onSessionActivity: (listener: PublishLocal) => { publishLocal = listener; } },
+  });
+});
+afterAll(() => { vi.unstubAllGlobals(); });
+
 const props = (entries: PinnedSidebarEntry[], running: string[] = []): PinnedSectionProps => ({
   sortBy: 'manual',
   onSortByChange: vi.fn(),
@@ -81,6 +91,7 @@ const props = (entries: PinnedSidebarEntry[], running: string[] = []): PinnedSec
 });
 afterEach(() => {
   cleanup();
+  publishLocal?.([]);
   renderedRowFlags.length = 0;
   clearRemoteSessionActivity();
   resetSessionStartingStoreForTests();
@@ -143,6 +154,27 @@ describe('pinned section remote starting settlement', () => {
       expect(getStartingSessionIds().has(task.id)).toBe(false);
     },
   );
+});
+
+it('keeps collapsed pins up to date without redrawing them for local or remote progress text', () => {
+  const entries = [entry(session('local')), entry(session('remote', 'A'))];
+  render(<PinnedSection {...props(entries)} />);
+  fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.pinned' }));
+  const local = { sessionId: 'local', phase: 'needs-interaction', attention: false };
+  const remote = { sessionId: 'remote', phase: 'needs-interaction', attention: true };
+  act(() => publishLocal([local]));
+  act(() => applyRemoteSessionActivity('A', remote));
+  expect(screen.getByText('local')).toBeTruthy();
+  expect(screen.getByText('remote')).toBeTruthy();
+  const renders = renderedRowFlags.length;
+  act(() => publishLocal([{ ...local, compactDetail: 'updated' }]));
+  act(() => applyRemoteSessionActivity('A', { ...remote, compactDetail: 'updated' }));
+  expect(renderedRowFlags).toHaveLength(renders);
+  act(() => publishLocal([{ ...local, phase: 'running' }]));
+  expect(screen.queryByText('local')).toBeNull();
+  expect(screen.getByText('remote')).toBeTruthy();
+  act(() => applyRemoteSessionActivity('A', { ...remote, phase: 'running' }));
+  expect(screen.queryByText('remote')).toBeNull();
 });
 
 it('keeps unread pins visible and reacts to remote feedback while collapsed', () => {

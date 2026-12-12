@@ -54,6 +54,60 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     expect(store.isSessionCompletionHeldByAgentIsland('paused', true)).toBe(false);
   });
 
+  it('isolates attention and completed-session consumers from streaming detail updates', async () => {
+    const { renderHook, act } = await import('@testing-library/react');
+    const store = await import('../agentIslandActivity');
+    const pages = ['a', 'b'].map(id => ({ id, source: 'plugin-page' as const }));
+    let renders = 0;
+    const sidebar = renderHook(() => {
+      renders++;
+      return [store.useUnreadPluginPageIds(pages), store.useAgentIslandActivity('a', 'completed')] as const;
+    });
+    const detail = renderHook(() => store.useAgentIslandActivity('a'));
+    const initial = renders;
+    act(() => pushActivity?.([activity('a', 'running')]));
+    act(() => pushActivity?.([{ ...activity('a', 'running'), compactDetail: 'progress' }]));
+    expect(detail.result.current?.compactDetail).toBe('progress');
+    expect(renders).toBe(initial);
+    const done = { ...activity('a', 'completed'), attention: true, completionToken: 'first' };
+    act(() => pushActivity?.([done]));
+    const ids = sidebar.result.current[0];
+    expect([...ids]).toEqual(['a']);
+    expect(sidebar.result.current[1]?.completionToken).toBe('first');
+    act(() => pushActivity?.([{ ...done, completionToken: 'second', lastActivityAtMs: 2 }]));
+    expect(sidebar.result.current[0]).toBe(ids);
+    expect(sidebar.result.current[1]?.completionToken).toBe('second');
+    act(() => pushActivity?.([{ ...activity('b', 'needs-interaction'), attention: true }]));
+    expect([...sidebar.result.current[0]]).toEqual(['b']);
+    expect(sidebar.result.current[1]).toBeNull();
+    act(() => pushActivity?.([]));
+    expect(sidebar.result.current[0]).toHaveLength(0);
+  });
+
+  it('retains unread plugin pages through row replacements and follows changes to source, order and membership', async () => {
+    const { renderHook, act } = await import('@testing-library/react');
+    const store = await import('../agentIslandActivity');
+    const a = { id: 'a', source: 'plugin-page' as const };
+    const b = { id: 'b', source: 'plugin-page' as const };
+    const { result, rerender } = renderHook(
+      (rows: Array<{ id: string; source?: 'plugin-page' }>) => store.useUnreadPluginPageIds(rows),
+      { initialProps: [a, { id: 'b' }] },
+    );
+    act(() => pushActivity?.(['a', 'b'].map(id => ({ ...activity(id, 'completed'), attention: true }))));
+    const first = result.current;
+    expect(first).toEqual(['a']);
+    rerender([{ ...a }, { id: 'b' }]);
+    expect(result.current).toBe(first);
+    rerender([a, b]);
+    expect(result.current).toEqual(['a', 'b']);
+    rerender([b, a]);
+    expect(result.current).toEqual(['b', 'a']);
+    rerender([b]);
+    expect(result.current).toEqual(['b']);
+    act(() => pushActivity?.([activity('b', 'completed')]));
+    expect(result.current).toEqual([]);
+  });
+
   it('keeps actionable waiting/error activity map stable across running updates and updates on waiting/error transitions', async () => {
     const { renderHook, act } = await import('@testing-library/react');
     const store = await import('../agentIslandActivity');
