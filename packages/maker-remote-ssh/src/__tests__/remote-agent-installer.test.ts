@@ -111,6 +111,62 @@ describe('remote agent installer', () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
+  it.each([
+    ['error', 'ENOTEMPTY', 'rename', true],
+    ['ERR!', 'ENOTEMPTY', 'rename', true],
+    ['error', 'ENOTEMPTY', 'unlink', false],
+    ['error', 'EAI_AGAIN', 'rename', false],
+  ] as const)('classifies npm %s %s %s and permits explicit repair', async (prefix, code, syscall, conflict) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-install-'));
+    try {
+      const dir = path.join(root, '.xdt-server', 'v1');
+      const bin = path.join(dir, 'node', 'bin');
+      mkdirSync(bin, { recursive: true });
+      const stub = (name: string, script: string) => {
+        const file = path.join(bin, name);
+        writeFileSync(file, '#!/bin/sh\n' + script + '\n');
+        chmodSync(file, 0o755);
+      };
+      stub('node', 'echo 22.13.0');
+      stub('npm', [
+        'echo run >> "$HOME/calls"',
+        "awk 'BEGIN { for (i=0; i<205; i++) print \"fixture-private-path\" }'",
+        `echo "npm ${prefix} code ${code}" >&2`,
+        `echo "npm ${prefix} syscall ${syscall}" >&2`,
+        'exit 217',
+      ].join('\n'));
+      const host: Pick<RemoteHost, 'exec'> = {
+        async exec(command, opts) {
+          const args = [...command.matchAll(/'([^']*)'/g)].map(match => match[1]);
+          const result = spawnSync(bash, ['-s', '--', ...args], {
+            cwd: root, encoding: 'utf8', windowsHide: true, timeout: 10_000,
+            input: 'export HOME="$PWD"\n' + opts?.input,
+          });
+          if (result.error) throw result.error;
+          return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
+        },
+      };
+      const events: unknown[] = [];
+      const automatic = () => installRemoteAgent(host, 'claude-code', event => events.push(event), undefined,
+        { automaticClaudeInstall: true });
+      const first = await automatic();
+      expect(first.ready).toBe(false);
+      expect(first.error).toContain('npm install failed (exit 217)');
+      expect(first.error?.includes('ENOTEMPTY (rename)')).toBe(conflict);
+      expect((await automatic()).error).toBe(first.error);
+      expect(readFileSync(path.join(root, 'calls'), 'utf8').trim().split(/\r?\n/)).toHaveLength(conflict ? 1 : 2);
+      expect(existsSync(path.join(dir, '.installed-claude-code'))).toBe(false);
+      if (conflict) expect(JSON.stringify(events)).not.toContain('fixture-private-path');
+      stub('npm', `mkdir -p node_modules/.bin
+printf '#!/bin/sh\\necho ${PINNED_CLAUDE_CODE_VERSION}\\n' > node_modules/.bin/claude
+chmod +x node_modules/.bin/claude`);
+      expect((await installRemoteAgent(host, 'claude-code')).ready).toBe(true);
+      expect((await automatic()).ready).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('copies the synthetic login only for the legacy installer (create-only %s)', async missingCodexOnly => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-login-mirror-'));
     try {
