@@ -42,7 +42,7 @@ function renderProject(searchOpen: boolean) {
     simpleScrollInsetProps: inset, usesNativeStackHeader: () => true, headerHeight: 88,
     insets: { left: 0, right: 72 },
     t: (key: string) => key, projectName: 'Project', deviceName: 'Computer', deviceId: 'device',
-    goBackGuarded: vi.fn(), guardedPush: vi.fn(), router: {}, loadSessions: vi.fn(),
+    goBackGuarded: vi.fn(), guardedPush: vi.fn(), router: {}, loadSessions: vi.fn(), refreshSessions: vi.fn(),
     colors: { textSecondary: 'secondary' }, spacing: { xxl: 24 }, disclosure: { controller: {} },
     viewport: null, searchOpen, searchQuery: '', indexedSearch: { activeFilterCount: 0 },
     searchFilterA11y: '', searchFilterMenu: {}, setSearchQuery: vi.fn(), setSearchOpen: vi.fn(),

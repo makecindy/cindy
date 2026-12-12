@@ -324,7 +324,7 @@ describe('sessionList', () => {
     const pageGroups = groups(await loadDeviceSessionScheduleIndex(device, invoke), true);
     expect(pageGroups.map(group => group?.sessionCount)).toEqual([8, 44, 2]);
     expect(pageGroups[0]?.sessionIds.slice().sort()).toEqual(expected);
-    const loadArchive = () => loadDeviceSessionScheduleIndex(device, invoke, undefined, true);
+    const loadArchive = (explicitRefresh = false) => loadDeviceSessionScheduleIndex(device, invoke, undefined, { includeHistory: true, explicitRefresh });
     const assertComplete = (index: Awaited<ReturnType<typeof loadArchive>>) => {
       const archived = groups(index);
       expect(archived).toHaveLength(3);
@@ -333,7 +333,10 @@ describe('sessionList', () => {
     };
     assertComplete(await loadArchive());
     invalidateScheduleIndexForDevice(device);
-    const refreshed = await loadArchive();
+    const reloaded = await loadArchive();
+    assertComplete(reloaded);
+    const refreshed = await loadArchive(true);
+    expect(refreshed).not.toBe(reloaded);
     assertComplete(refreshed);
     const maker = createMobileMakerTransport({ deviceId: device, invoke });
     expect(await loadSharedSessionScheduleIndex(device, maker, undefined, { includeHistory: true })).toBe(refreshed);

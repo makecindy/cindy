@@ -19,8 +19,10 @@ describe('mobile remote session bootstrap', () => {
 
     expect(detailSource).toContain('scheduleEventSnapshot.scheduleListVersion === 0');
     expect(detailSource).toContain('scheduleEventSnapshot.unreadClearVersion === 0');
-    const sharedLoad = 'loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })';
+    const sharedLoad = 'loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex,';
     expect(detailSource.split(sharedLoad)).toHaveLength(3);
+    expect(detailSource).toContain(`${sharedLoad} { includeHistory: includeScheduleHistory })`);
+    expect(detailSource).toMatch(/loadSharedSessionScheduleIndex\(deviceId, maker, canLoadScheduleIndex, \{\s*includeHistory: includeScheduleHistory, explicitRefresh,\s*\}\)/);
     expect(detailSource).not.toContain('{ force: true }');
     expect(eventSource).toContain('projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread');
     expect(eventSource).toContain('noteScheduleEventInIndexCache(deviceId, {');

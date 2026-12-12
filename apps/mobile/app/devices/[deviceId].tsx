@@ -230,6 +230,10 @@ function DeviceDetailScreenContent() {
     [deviceId, requestedListFilter, includeScheduleHistory],
   );
   const listQueryScopeRef = useRef(listQueryScope);
+  const scheduleRefreshRequestRef = useRef<{
+    scope: typeof listQueryScope;
+    owner: ReturnType<typeof getMobileAuthOwner>;
+  } | null>(null);
   listQueryScopeRef.current = listQueryScope;
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
   const [searchOpen, setSearchOpen] = useState(() => readRouteString(params.search) === '1');
@@ -362,7 +366,12 @@ function DeviceDetailScreenContent() {
       remoteSessionStore.setDeviceSessions(deviceId, deviceName, Array.isArray(list) ? list : []);
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
-      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
+      const refreshRequest = scheduleRefreshRequestRef.current;
+      const explicitRefresh = refreshRequest?.scope === listQueryScope && isMobileAuthOwnerCurrent(refreshRequest.owner);
+      scheduleRefreshRequestRef.current = null;
+      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, {
+        includeHistory: includeScheduleHistory, explicitRefresh,
+      })
         .then((nextIndex) => {
           if (!isCurrentQuery() || !canLoadScheduleIndex()) return;
           if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
@@ -378,6 +387,14 @@ function DeviceDetailScreenContent() {
     }
   }, [canLoadScheduleIndex, deviceId, deviceName, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
+  const refreshSessions = useCallback(() => {
+    if (listQueryScopeRef.current !== listQueryScope) return Promise.resolve();
+    const request = { scope: listQueryScope, owner: getMobileAuthOwner() };
+    scheduleRefreshRequestRef.current = request;
+    return loadSessions().finally(() => {
+      if (scheduleRefreshRequestRef.current === request) scheduleRefreshRequestRef.current = null;
+    });
+  }, [listQueryScope, loadSessions]);
 
   useEffect(() => {
     const unregisterReseed = remoteSessionStore.registerReseedHandler(deviceId, () => void loadSessions());
@@ -588,7 +605,7 @@ function DeviceDetailScreenContent() {
             issue={connectionIssue}
             lastSyncedAt={lastSyncedAt}
             loading={loading}
-            onSync={() => void loadSessions()}
+            onSync={() => void refreshSessions()}
             status={status}
           />
         ) : (
@@ -598,7 +615,7 @@ function DeviceDetailScreenContent() {
           {...simpleScrollInsetProps}
           sections={runItems.length > 0 ? [{ key: 'automation-runs', title: '', data: runItems }] : []}
           keyExtractor={(item) => item.session.id}
-          refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
+          refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshSessions} tintColor={colors.textSecondary} />}
           stickySectionHeadersEnabled={false}
           renderSectionHeader={() => null}
           contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
@@ -645,7 +662,7 @@ function DeviceDetailScreenContent() {
         issue={connectionIssue}
         lastSyncedAt={lastSyncedAt}
         loading={loading}
-        onSync={() => void loadSessions()}
+        onSync={() => void refreshSessions()}
         status={status}
       />
     ) : (
@@ -687,7 +704,7 @@ function DeviceDetailScreenContent() {
             sections={displaySections}
             keyExtractor={(item) => item.automationGroup?.key ?? item.session.id}
             removeClippedSubviews={false}
-            refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
+            refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshSessions} tintColor={colors.textSecondary} />}
             stickySectionHeadersEnabled={false}
             renderSectionHeader={() => null}
             contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
