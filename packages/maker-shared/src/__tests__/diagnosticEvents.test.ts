@@ -286,7 +286,11 @@ describe('diagnostic redaction', () => {
   });
 
   it('redacts adversarial stacks in bounded time', () => {
-    const inputs = ['a-', 'token-', 'x', 'a@', 'password=', '?a', 'Bearer '].map((unit) => unit.repeat(Math.ceil(9000 / unit.length)));
+    const pathWithLongNonMatchingDelimiterRun = `failed /Users/sample/project/${'"'.repeat(7680)}x`;
+    const inputs = [
+      ...['a-', 'token-', 'x', 'a@', 'password=', '?a', 'Bearer '].map((unit) => unit.repeat(Math.ceil(9000 / unit.length))),
+      ...Array.from({ length: 20 }, () => pathWithLongNonMatchingDelimiterRun),
+    ];
     const started = performance.now();
     for (const input of inputs) redactDiagnosticText(input, MAX_STACK_CHARS);
     expect(performance.now() - started).toBeLessThan(250);

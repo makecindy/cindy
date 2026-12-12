@@ -115,7 +115,13 @@ interface DiagnosticRedactRule {
 }
 
 function redactDiagnosticPath(match: string): string {
-  return `<redacted:path>${match.match(/["'`)\]}]+$/)?.[0] ?? ''}`;
+  let suffixStart = match.length;
+  while (suffixStart > 0) {
+    const char = match[suffixStart - 1];
+    if (char !== '"' && char !== "'" && char !== '`' && char !== ')' && char !== ']') break;
+    suffixStart--;
+  }
+  return `<redacted:path>${match.slice(suffixStart)}`;
 }
 
 const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
