@@ -49,6 +49,12 @@ const log = createLogger('PrRefsContext');
 const REMOTE_PR_REFS_CHANNEL = 'git-context:pr-refs:list';
 const PR_REMOTE_FAILURE_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_REMOTE_BACKOFF_ENTRIES = 256;
+type RemotePeriodicOp = 'refs' | 'statuses';
+const REMOTE_PERIODIC_OPS: readonly RemotePeriodicOp[] = ['refs', 'statuses'];
+
+function remoteBackoffKey(scopeId: string, op: RemotePeriodicOp): string {
+  return `${scopeId}\0${op}`;
+}
 
 function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_REMOTE_BACKOFF_ENTRIES): void {
   map.delete(key);
@@ -395,7 +401,14 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const remoteSessionPeriodicBackoff = useRef(
     new Map<string, { failures: number; retryAt: number }>(),
   );
-  const remotePeriodicProbeCursor = useRef(new Map<string, number>());
+  const remotePeriodicProbeCursor = useRef(
+    new Map<string, { offset: number; lastTick: number }>(),
+  );
+  const periodicTickRef = useRef(0);
+  const isProviderMountedRef = useRef(true);
+  const waitingForAssignmentRef = useRef(waitingForAssignment);
+  waitingForAssignmentRef.current = waitingForAssignment;
+  const nativeWindowHiddenRef = useRef<boolean | undefined>(getNativeWindowHidden());
   const localRefsInFlight = useRef(new Map<string, number>());
   const localRefsFetchedAt = useRef(new Map<string, number>());
   const hoverStatusInFlight = useRef(new Map<string, number>());
@@ -414,34 +427,98 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const [remoteLanes] = useState(createDeviceLanes);
   const prConsumers = useRef(new Map<string, { deviceId?: string; count: number }>());
 
-  const isRemotePeriodicBackedOff = useRef((deviceId: string, sessionId: string) => {
-    const now = Date.now();
-    const deviceEntry = remoteDevicePeriodicBackoff.current.get(deviceId);
-    if (deviceEntry !== undefined && now < deviceEntry.retryAt) return true;
-    const sessionEntry = remoteSessionPeriodicBackoff.current.get(sessionId);
-    return sessionEntry !== undefined && now < sessionEntry.retryAt;
+  useEffect(() => {
+    isProviderMountedRef.current = true;
+    return () => {
+      isProviderMountedRef.current = false;
+    };
+  }, []);
+
+  const isWindowCurrentlyHidden = useRef(() => {
+    if (
+      typeof document !== 'undefined' &&
+      (document.hidden || document.visibilityState === 'hidden')
+    ) {
+      return true;
+    }
+    return Boolean(nativeWindowHiddenRef.current ?? isWindowHidden());
   }).current;
 
-  const recordRemotePeriodicFailure = useRef((deviceId: string, sessionId: string, error: unknown) => {
-    const targetMap = isDeviceLevelRemoteFailure(error)
-      ? remoteDevicePeriodicBackoff.current
-      : remoteSessionPeriodicBackoff.current;
-    const targetKey = targetMap === remoteDevicePeriodicBackoff.current ? deviceId : sessionId;
-    const prev = targetMap.get(targetKey);
-    const failures = (prev?.failures ?? 0) + 1;
-    const delayMs = Math.min(
-      PR_REMOTE_FAILURE_BACKOFF_MAX_MS,
-      PR_STATUS_REFRESH_INTERVAL_MS * 2 ** Math.min(failures, 4),
-    );
-    setBoundedMapEntry(targetMap, targetKey, {
-      failures,
-      retryAt: Date.now() + delayMs,
-    });
-    if (targetMap === remoteDevicePeriodicBackoff.current) {
-      const nextCursor = (remotePeriodicProbeCursor.current.get(deviceId) ?? 0) + 1;
-      setBoundedMapEntry(remotePeriodicProbeCursor.current, deviceId, nextCursor);
-    }
+  const canRunRemoteRead = useRef((periodic: boolean) => {
+    if (!isProviderMountedRef.current || waitingForAssignmentRef.current) return false;
+    if (isWindowCurrentlyHidden()) return false;
+    if (periodic && typeof document !== 'undefined' && !document.hasFocus()) return false;
+    return true;
   }).current;
+
+  const isRemotePeriodicBackedOff = useRef(
+    (deviceId: string, sessionId: string, op: RemotePeriodicOp) => {
+      const now = Date.now();
+      const deviceEntry = remoteDevicePeriodicBackoff.current.get(remoteBackoffKey(deviceId, op));
+      if (deviceEntry !== undefined && now < deviceEntry.retryAt) return true;
+      const sessionEntry = remoteSessionPeriodicBackoff.current.get(
+        remoteBackoffKey(sessionId, op),
+      );
+      return sessionEntry !== undefined && now < sessionEntry.retryAt;
+    },
+  ).current;
+
+  const clearRemotePeriodicBackoffForOp = useRef(
+    (deviceId: string, sessionId: string, op: RemotePeriodicOp) => {
+      remoteDevicePeriodicBackoff.current.delete(remoteBackoffKey(deviceId, op));
+      remoteSessionPeriodicBackoff.current.delete(remoteBackoffKey(sessionId, op));
+    },
+  ).current;
+
+  const clearRemotePeriodicBackoffForDevice = useRef((deviceId: string) => {
+    let cleared = false;
+    for (const op of REMOTE_PERIODIC_OPS) {
+      if (remoteDevicePeriodicBackoff.current.delete(remoteBackoffKey(deviceId, op))) {
+        cleared = true;
+      }
+    }
+    return cleared;
+  }).current;
+
+  const clearRemotePeriodicBackoffForSession = useRef((sessionId: string) => {
+    let cleared = false;
+    for (const op of REMOTE_PERIODIC_OPS) {
+      if (remoteSessionPeriodicBackoff.current.delete(remoteBackoffKey(sessionId, op))) {
+        cleared = true;
+      }
+    }
+    return cleared;
+  }).current;
+
+  const recordRemotePeriodicFailure = useRef(
+    (deviceId: string, sessionId: string, op: RemotePeriodicOp, error: unknown) => {
+      const isDeviceFailure = isDeviceLevelRemoteFailure(error);
+      const targetMap = isDeviceFailure
+        ? remoteDevicePeriodicBackoff.current
+        : remoteSessionPeriodicBackoff.current;
+      const targetKey = remoteBackoffKey(isDeviceFailure ? deviceId : sessionId, op);
+      const prev = targetMap.get(targetKey);
+      const failures = (prev?.failures ?? 0) + 1;
+      const delayMs = Math.min(
+        PR_REMOTE_FAILURE_BACKOFF_MAX_MS,
+        PR_STATUS_REFRESH_INTERVAL_MS * 2 ** Math.min(failures, 4),
+      );
+      setBoundedMapEntry(targetMap, targetKey, {
+        failures,
+        retryAt: Date.now() + delayMs,
+      });
+      if (isDeviceFailure) {
+        const tick = periodicTickRef.current;
+        const currentCursor = remotePeriodicProbeCursor.current.get(deviceId);
+        if (!currentCursor || currentCursor.lastTick !== tick) {
+          setBoundedMapEntry(remotePeriodicProbeCursor.current, deviceId, {
+            offset: (currentCursor?.offset ?? 0) + 1,
+            lastTick: tick,
+          });
+        }
+      }
+    },
+  ).current;
 
   const prevOwnerRef = useRef<string | null | undefined>(undefined);
 
@@ -617,6 +694,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
       }
       store.setRefreshError(sessionId, 'statuses', false);
+      clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'statuses');
       remoteStatusesFetched.current.set(sessionId, {
         gen,
         deviceId,
@@ -629,9 +707,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         const queries = refsToFetch.map(prStatusQuery);
+        if (deviceId && !canRunRemoteRead(periodic)) return;
         if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) return;
         if (deviceId && unresponsiveDevicesStore.has(deviceId)) return;
-        if (deviceId && periodic && isRemotePeriodicBackedOff(deviceId, sessionId)) return;
+        if (deviceId && periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'statuses')) return;
         if (deviceId) remoteStatusesFetched.current.delete(sessionId);
         for (const key of requestedKeys) {
           const previous = store.getStatus(sessionId, key);
@@ -639,6 +718,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
         const results: PrStatusResult[] = [...cachedRemoteResults];
         const resultReadSeqs: number[] = cachedRemoteResults.map(() => store.getPushSeq());
+        let batchMrStatusFailure: unknown = null;
         for (let i = 0; i < queries.length; i += MAX_STATUS_BATCH) {
           const batch = queries.slice(i, i + MAX_STATUS_BATCH);
           const batchStartSeq = store.getPushSeq();
@@ -647,9 +727,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                 if (
                   gen !== ownerGenRef.current ||
                   !prConsumers.current.has(sessionId) ||
+                  !canRunRemoteRead(periodic) ||
                   isRemoteDeviceMarkedDisconnected(deviceId) ||
                   unresponsiveDevicesStore.has(deviceId) ||
-                  (periodic && isRemotePeriodicBackedOff(deviceId, sessionId))
+                  (periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'statuses'))
                 ) {
                   return;
                 }
@@ -674,16 +755,37 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                   }
                 }
                 if (laneMisses.length === 0) return laneHits;
+                let laneAborted = false;
+                let mrStatusFailure: unknown = null;
                 const fetched = await remotePrStatuses(
                   laneMisses,
                   sessionId,
-                  (channel, args) =>
-                    gen === ownerGenRef.current && prConsumers.current.has(sessionId)
-                      ? window.electronAPI.deviceLink.invoke(deviceId, channel, args)
-                      : Promise.resolve([]),
-                  (error) =>
-                    logRemoteReadFailure('remote MR statuses fetch failed', error, 'git-context:mr-status'),
+                  (channel, args) => {
+                    if (
+                      gen !== ownerGenRef.current ||
+                      !prConsumers.current.has(sessionId) ||
+                      !canRunRemoteRead(periodic) ||
+                      isRemoteDeviceMarkedDisconnected(deviceId) ||
+                      unresponsiveDevicesStore.has(deviceId)
+                    ) {
+                      laneAborted = true;
+                      return Promise.resolve([]);
+                    }
+                    return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
+                  },
+                  (error) => {
+                    if (
+                      !extractRemoteOptionalReadMiss(error, 'git-context:mr-status', {
+                        allowMissingHandler: false,
+                      })
+                    ) {
+                      mrStatusFailure = error;
+                    }
+                    logRemoteReadFailure('remote MR statuses fetch failed', error, 'git-context:mr-status');
+                  },
                 );
+                if (laneAborted) return undefined;
+                if (mrStatusFailure !== null) batchMrStatusFailure = mrStatusFailure;
                 if (gen === ownerGenRef.current && Array.isArray(fetched)) {
                   for (const item of fetched) recordDeviceStatus(deviceId, item, laneNow);
                 }
@@ -706,8 +808,11 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
         store.setRefreshError(sessionId, 'statuses', false);
         if (deviceId) {
-          remoteDevicePeriodicBackoff.current.delete(deviceId);
-          remoteSessionPeriodicBackoff.current.delete(sessionId);
+          if (batchMrStatusFailure !== null) {
+            recordRemotePeriodicFailure(deviceId, sessionId, 'statuses', batchMrStatusFailure);
+          } else {
+            clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'statuses');
+          }
           for (const result of results) {
             if (!cachedRemoteKeys.has(prStatusKey(result))) {
               recordDeviceStatus(deviceId, result, startedAt);
@@ -736,7 +841,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
               allowMissingHandler: false,
             })
           ) {
-            recordRemotePeriodicFailure(deviceId, sessionId, err);
+            recordRemotePeriodicFailure(deviceId, sessionId, 'statuses', err);
           }
         }
         logRemoteReadFailure('pr statuses fetch failed', err, 'git-context:pr-status');
@@ -760,9 +865,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   const fetchRefsForRemoteSession = useRef((sessionId: string, deviceId: string, periodic = false) => {
     remoteDeviceBySession.current.set(sessionId, deviceId);
+    if (!canRunRemoteRead(periodic)) return;
     if (isRemoteDeviceMarkedDisconnected(deviceId)) return;
     if (unresponsiveDevicesStore.has(deviceId)) return;
-    if (periodic && isRemotePeriodicBackedOff(deviceId, sessionId)) return;
+    if (periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'refs')) return;
     const gen = ownerGenRef.current;
     if (remoteRefsInFlight.current.get(sessionId) === gen) return;
     const fetchedAt = remoteRefsFetchedAt.current.get(sessionId);
@@ -776,9 +882,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           if (
             gen !== ownerGenRef.current ||
             !prConsumers.current.has(sessionId) ||
+            !canRunRemoteRead(periodic) ||
             isRemoteDeviceMarkedDisconnected(deviceId) ||
             unresponsiveDevicesStore.has(deviceId) ||
-            (periodic && isRemotePeriodicBackedOff(deviceId, sessionId))
+            (periodic && isRemotePeriodicBackedOff(deviceId, sessionId, 'refs'))
           ) {
             return;
           }
@@ -789,8 +896,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         if (!refs) return;
         if (gen !== ownerGenRef.current) return;
         if (remoteRefsInvalidated.current.has(sessionId)) return;
-        remoteDevicePeriodicBackoff.current.delete(deviceId);
-        remoteSessionPeriodicBackoff.current.delete(sessionId);
+        clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'refs');
         remoteRefsFetchedAt.current.set(sessionId, Date.now());
         store.setRefreshError(sessionId, 'refs', false);
         log.debug('remote pr refs fetched', { sessionId, count: refs.length });
@@ -809,7 +915,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
               allowMissingHandler: false,
             })
           ) {
-            recordRemotePeriodicFailure(deviceId, sessionId, err);
+            recordRemotePeriodicFailure(deviceId, sessionId, 'refs', err);
           }
         }
         logRemoteReadFailure('remote pr refs fetch failed', err, REMOTE_PR_REFS_CHANNEL);
@@ -827,7 +933,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   const invalidateRemotePrRefs = useRef((sessionId: string) => {
     remoteRefsFetchedAt.current.delete(sessionId);
-    remoteSessionPeriodicBackoff.current.delete(sessionId);
+    remoteSessionPeriodicBackoff.current.delete(remoteBackoffKey(sessionId, 'refs'));
     const deviceId = prConsumers.current.get(sessionId)?.deviceId;
     if (!deviceId) {
       if (remoteRefsInFlight.current.get(sessionId) === ownerGenRef.current) {
@@ -835,7 +941,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
-    remoteDevicePeriodicBackoff.current.delete(deviceId);
+    remoteDevicePeriodicBackoff.current.delete(remoteBackoffKey(deviceId, 'refs'));
     remoteRefsInvalidated.current.add(sessionId);
     fetchRefsForRemoteSession(sessionId, deviceId);
   }).current;
@@ -920,6 +1026,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       prConsumers.current.get(sessionId)?.deviceId;
     if (targetDeviceId) {
       if (sessionId === CHAT_LINK_HOVER_SESSION_BUCKET) return release;
+      if (!canRunRemoteRead(false)) return release;
       if (isRemoteDeviceMarkedDisconnected(targetDeviceId)) return release;
       if (unresponsiveDevicesStore.has(targetDeviceId)) return release;
       const sessionOwnsRef = store.getRefs(sessionId).some((item) => prStatusKey(item) === key);
@@ -942,21 +1049,33 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
               if (
                 gen !== ownerGenRef.current ||
                 !watchers.has(cacheKey) ||
+                !canRunRemoteRead(false) ||
                 isRemoteDeviceMarkedDisconnected(targetDeviceId) ||
                 unresponsiveDevicesStore.has(targetDeviceId)
               ) {
                 return undefined;
               }
-              return remotePrStatuses(
+              let laneAborted = false;
+              const fetched = await remotePrStatuses(
                 [query],
                 sessionId,
-                (channel, args) =>
-                  gen === ownerGenRef.current && watchers.has(cacheKey)
-                    ? window.electronAPI.deviceLink.invoke(targetDeviceId, channel, args)
-                    : Promise.resolve([]),
+                (channel, args) => {
+                  if (
+                    gen !== ownerGenRef.current ||
+                    !watchers.has(cacheKey) ||
+                    !canRunRemoteRead(false) ||
+                    isRemoteDeviceMarkedDisconnected(targetDeviceId) ||
+                    unresponsiveDevicesStore.has(targetDeviceId)
+                  ) {
+                    laneAborted = true;
+                    return Promise.resolve([]);
+                  }
+                  return window.electronAPI.deviceLink.invoke(targetDeviceId, channel, args);
+                },
                 (error) =>
                   logRemoteReadFailure('remote hover MR status fetch failed', error, 'git-context:mr-status'),
               );
+              return laneAborted ? undefined : fetched;
             })
           : await window.electronAPI.gitContext.getPrStatuses([query]);
         if (gen !== ownerGenRef.current || !Array.isArray(results)) return;
@@ -993,7 +1112,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       if (cur.count <= 1) {
         const releasedDeviceId = cur.deviceId;
         map.delete(sessionId);
-        remoteSessionPeriodicBackoff.current.delete(sessionId);
+        clearRemotePeriodicBackoffForSession(sessionId);
         if (releasedDeviceId) {
           let deviceStillUsed = false;
           for (const remaining of map.values()) {
@@ -1003,7 +1122,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
             }
           }
           if (!deviceStillUsed) {
-            remoteDevicePeriodicBackoff.current.delete(releasedDeviceId);
+            clearRemotePeriodicBackoffForDevice(releasedDeviceId);
             remotePeriodicProbeCursor.current.delete(releasedDeviceId);
           }
         }
@@ -1015,13 +1134,13 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (waitingForAssignment) return;
-    let nativeWindowHidden: boolean | undefined = getNativeWindowHidden();
+    nativeWindowHiddenRef.current = getNativeWindowHidden();
     let lastRelayStatus: 'stopped' | 'connecting' | 'online' | null = null;
     const presenceOnlineByDevice = new Map<string, boolean>();
     const unresponsiveByDevice = new Set<string>();
     const isForegroundVisible = () =>
       !(typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) &&
-      !(nativeWindowHidden ?? isWindowHidden());
+      !(nativeWindowHiddenRef.current ?? isWindowHidden());
     const unsubscribe = window.electronAPI.gitContext.onGithubConnected?.(() => {
       ownerGenRef.current += 1;
       hoverStatusFetchedAt.current.clear();
@@ -1036,8 +1155,9 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     });
     const refreshAll = (periodic = false) => {
       if (typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) return;
-      if (nativeWindowHidden ?? isWindowHidden()) return;
+      if (nativeWindowHiddenRef.current ?? isWindowHidden()) return;
       if (periodic) {
+        periodicTickRef.current += 1;
         remoteStatusesFetched.current.clear();
         remoteDeviceStatusCache.current.clear();
         const remoteByDevice = new Map<string, string[]>();
@@ -1051,7 +1171,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           }
         }
         for (const [deviceId, sessions] of remoteByDevice) {
-          const offset = (remotePeriodicProbeCursor.current.get(deviceId) ?? 0) % sessions.length;
+          const offset = (remotePeriodicProbeCursor.current.get(deviceId)?.offset ?? 0) % sessions.length;
           for (let i = 0; i < sessions.length; i += 1) {
             refreshConsumer(sessions[(offset + i) % sessions.length], deviceId, true);
           }
@@ -1064,10 +1184,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     };
     const recoverDevice = (deviceId?: string) => {
       if (deviceId) {
-        const hadDeviceBackoff = remoteDevicePeriodicBackoff.current.delete(deviceId);
+        const hadDeviceBackoff = clearRemotePeriodicBackoffForDevice(deviceId);
         let hadSessionBackoff = false;
         for (const [sessionId, entry] of prConsumers.current) {
-          if (entry.deviceId === deviceId && remoteSessionPeriodicBackoff.current.delete(sessionId)) {
+          if (entry.deviceId === deviceId && clearRemotePeriodicBackoffForSession(sessionId)) {
             hadSessionBackoff = true;
           }
         }
@@ -1092,8 +1212,11 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
     };
     const onFocus = () => refreshAll();
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) refreshAll();
+    };
     const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
-      nativeWindowHidden = hidden;
+      nativeWindowHiddenRef.current = hidden;
       if (!hidden) refreshAll();
     });
     const link = window.electronAPI?.deviceLink;
@@ -1136,6 +1259,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       refreshAll(true);
     }, PR_STATUS_REFRESH_INTERVAL_MS);
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       unsubscribe?.();
       offHidden?.();
@@ -1146,6 +1270,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       offResponsiveness?.();
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [refreshConsumer, waitingForAssignment]);
 

@@ -144,7 +144,8 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     };
 
     const isVisible = () =>
-      (typeof document === 'undefined' || document.visibilityState !== 'hidden') &&
+      (typeof document === 'undefined' ||
+        (!document.hidden && document.visibilityState !== 'hidden')) &&
       !(nativeWindowHidden ?? isWindowHidden());
 
     const isRemoteReachable = () => {

@@ -1565,3 +1565,345 @@ it('isolates session-level NOT_FOUND failures and rotates device-level timeout p
     vi.useRealTimers();
   }
 });
+
+it.each(['timeout', 'session-error'] as const)(
+  'preserves pr-status exponential backoff across %s failures even when pr-refs:list keeps succeeding',
+  async (failureKind) => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    mocks.listAllPrRefs.mockResolvedValue([]);
+    const ref = {
+      id: 'pr-status-bo',
+      sessionId: 'status-bo-session',
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 101,
+      url: 'https://github.com/makecindy/cindy/pull/101',
+      firstSeenAt: 1,
+      lastSeenAt: 1,
+    };
+    let statusShouldFail = true;
+    let refsCalls = 0;
+    let statusCalls = 0;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'git-context:pr-refs:list') {
+        refsCalls += 1;
+        return [ref];
+      }
+      if (channel === 'git-context:pr-status') {
+        statusCalls += 1;
+        if (statusShouldFail) {
+          throw new Error(
+            failureKind === 'timeout'
+              ? '[DEVICE_LINK_TIMEOUT] SYNC_FAILED'
+              : '[STATUS_QUERY_ERROR] github api error',
+          );
+        }
+        return [{ ...ref, ok: true, status: 'open' }];
+      }
+      return [];
+    });
+    window.electronAPI = {
+      gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+      deviceLink: { invoke },
+    } as unknown as typeof window.electronAPI;
+
+    function Row() {
+      const { registerPrConsumer } = usePrActions();
+      useEffect(() => registerPrConsumer('status-bo-session', 'status-bo-device'), [registerPrConsumer]);
+      return null;
+    }
+
+    const { unmount } = render(
+      <PrRefsProvider>
+        <Row />
+      </PrRefsProvider>,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(refsCalls).toBe(1);
+      expect(statusCalls).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      expect(refsCalls).toBe(2);
+      expect(statusCalls).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      expect(refsCalls).toBe(3);
+      expect(statusCalls).toBe(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 3);
+      });
+      expect(refsCalls).toBe(6);
+      expect(statusCalls).toBe(2);
+
+      statusShouldFail = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      expect(refsCalls).toBe(7);
+      expect(statusCalls).toBe(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      expect(refsCalls).toBe(8);
+      expect(statusCalls).toBe(4);
+    } finally {
+      unmount();
+      focus.mockRestore();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('preserves pr-refs:list exponential backoff when cached pr-status queries continue to succeed', async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  const ref = {
+    id: 'pr-refs-bo',
+    sessionId: 'refs-bo-session',
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 202,
+    url: 'https://github.com/makecindy/cindy/pull/202',
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+  };
+  let refsShouldFail = false;
+  let refsCalls = 0;
+  let statusCalls = 0;
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'git-context:pr-refs:list') {
+      refsCalls += 1;
+      if (refsShouldFail) throw new Error('[NOT_FOUND] refs unavailable');
+      return [ref];
+    }
+    if (channel === 'git-context:pr-status') {
+      statusCalls += 1;
+      return [{ ...ref, ok: true, status: 'open' }];
+    }
+    return [];
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: { invoke },
+  } as unknown as typeof window.electronAPI;
+
+  function Row() {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => registerPrConsumer('refs-bo-session', 'refs-bo-device'), [registerPrConsumer]);
+    return null;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Row />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(refsCalls).toBe(1);
+    expect(statusCalls).toBe(1);
+
+    refsShouldFail = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(refsCalls).toBe(2);
+    expect(statusCalls).toBe(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(refsCalls).toBe(2);
+    expect(statusCalls).toBe(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(refsCalls).toBe(3);
+    expect(statusCalls).toBe(4);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 3);
+    });
+    expect(refsCalls).toBe(3);
+    expect(statusCalls).toBe(7);
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('aborts queued remote pr-refs and pr-status lane callbacks when window hides mid-refresh and resumes when shown', async () => {
+  vi.useFakeTimers();
+  let isDocHidden = false;
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => isDocHidden);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  let emitHidden: ((value: boolean) => void) | undefined;
+  const makeRef = (sessionId: string, prNumber: number) => ({
+    id: `pr-${sessionId}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber,
+    url: `https://github.com/makecindy/cindy/pull/${prNumber}`,
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+  });
+  let deferNextRefs = false;
+  let deferNextStatus = false;
+  let resolveDeferredRefs: ((value: unknown[]) => void) | null = null;
+  let resolveDeferredStatus: ((value: unknown[]) => void) | null = null;
+  const dispatched: Array<{ channel: string; sessionId: string }> = [];
+  const invoke = vi.fn((_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:pr-refs:list') {
+      const sid = String(args[0]);
+      dispatched.push({ channel, sessionId: sid });
+      const result = [makeRef(sid, sid === 'vis-a' ? 11 : 22)];
+      if (deferNextRefs) {
+        deferNextRefs = false;
+        return new Promise((resolve) => {
+          resolveDeferredRefs = resolve;
+        });
+      }
+      return Promise.resolve(result);
+    }
+    if (channel === 'git-context:pr-status') {
+      const req = args[0] as { sessionId: string; queries: Array<{ owner: string; repo: string; prNumber: number }> };
+      dispatched.push({ channel, sessionId: req.sessionId });
+      const result = req.queries.map((q) => ({ ...q, ok: true, status: 'open' }));
+      if (deferNextStatus) {
+        deferNextStatus = false;
+        return new Promise((resolve) => {
+          resolveDeferredStatus = resolve;
+        });
+      }
+      return Promise.resolve(result);
+    }
+    return Promise.resolve([]);
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    onWindowHiddenChange: (cb: (value: boolean) => void) => {
+      emitHidden = cb;
+      return () => {
+        emitHidden = undefined;
+      };
+    },
+    deviceLink: { invoke },
+  } as unknown as typeof window.electronAPI;
+
+  function Rows() {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => {
+      const offA = registerPrConsumer('vis-a', 'vis-device');
+      const offB = registerPrConsumer('vis-b', 'vis-device');
+      return () => {
+        offA();
+        offB();
+      };
+    }, [registerPrConsumer]);
+    return null;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Rows />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(dispatched).toEqual([
+      { channel: 'git-context:pr-refs:list', sessionId: 'vis-a' },
+      { channel: 'git-context:pr-refs:list', sessionId: 'vis-b' },
+      { channel: 'git-context:pr-status', sessionId: 'vis-a' },
+      { channel: 'git-context:pr-status', sessionId: 'vis-b' },
+    ]);
+    dispatched.length = 0;
+
+    deferNextRefs = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(dispatched).toEqual([{ channel: 'git-context:pr-refs:list', sessionId: 'vis-a' }]);
+
+    await act(async () => {
+      emitHidden?.(true);
+      resolveDeferredRefs?.([makeRef('vis-a', 11)]);
+      resolveDeferredRefs = null;
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(dispatched).toEqual([{ channel: 'git-context:pr-refs:list', sessionId: 'vis-a' }]);
+
+    dispatched.length = 0;
+    await act(async () => {
+      emitHidden?.(false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(dispatched).toEqual([
+      { channel: 'git-context:pr-status', sessionId: 'vis-a' },
+      { channel: 'git-context:pr-refs:list', sessionId: 'vis-b' },
+      { channel: 'git-context:pr-status', sessionId: 'vis-b' },
+    ]);
+
+    dispatched.length = 0;
+    deferNextStatus = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(dispatched).toEqual([
+      { channel: 'git-context:pr-refs:list', sessionId: 'vis-a' },
+      { channel: 'git-context:pr-status', sessionId: 'vis-a' },
+    ]);
+
+    await act(async () => {
+      isDocHidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      resolveDeferredStatus?.([{ owner: 'makecindy', repo: 'cindy', prNumber: 11, ok: true, status: 'open' }]);
+      resolveDeferredStatus = null;
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(dispatched).toEqual([
+      { channel: 'git-context:pr-refs:list', sessionId: 'vis-a' },
+      { channel: 'git-context:pr-status', sessionId: 'vis-a' },
+    ]);
+
+    dispatched.length = 0;
+    await act(async () => {
+      isDocHidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(dispatched).toEqual([
+      { channel: 'git-context:pr-refs:list', sessionId: 'vis-b' },
+      { channel: 'git-context:pr-status', sessionId: 'vis-b' },
+    ]);
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
