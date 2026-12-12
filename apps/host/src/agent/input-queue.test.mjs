@@ -12211,11 +12211,16 @@ test('session controls dispatch one ordinary Claude compact without input proven
 
 test('session controls clear the goal and boundary atomically and preserve a newer goal on replay', async t => {
   const lease = { profile: 'test', assertCurrent() {} };
+  const ownerStamp = { dataOwnerId: 'owner-clear-goal', ownerGeneration: 1 };
   const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    readOwnerStamp: () => ownerStamp,
     persistQueueSnapshot: saveAgentInputQueueSnapshot, loadQueueSnapshot: loadAgentInputQueueSnapshot });
   t.after(() => h.queue.dispose());
   const id = 'clear-goal-with-queue';
   const at = '2025-02-02T03:04:05.000Z';
+  const later = '2025-02-02T03:04:06.000Z';
+  const latest = '2025-02-02T03:04:07.000Z';
+  const goalClears = () => h.events.filter(event => event.type === 'plugin_push' && event.channel === 'maker:goal:status-changed');
   await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
   const addGoal = objective => unitDatabase.exec(
     "INSERT INTO session_goals(session_id,objective,agent_kind,started_at,updated_at) VALUES (?,?,'claude-code',1,1)", [id, objective]);
@@ -12227,14 +12232,18 @@ test('session controls clear the goal and boundary atomically and preserve a new
   await h.queue.enqueue(id, { clientId: 'before-clear', text: 'before clear' });
   await unitDatabase.exec(`CREATE TEMP TRIGGER reject_goal_clear BEFORE DELETE ON session_goals
     WHEN OLD.session_id = 'clear-goal-with-queue' BEGIN SELECT RAISE(ABORT, 'goal is busy'); END`);
-  const clear = () => h.queue.sessionControls().clearSession(id, at);
+  const clear = (timestamp = at) => h.queue.sessionControls().clearSession(id, timestamp);
   try {
     await assert.rejects(clear(), /goal is busy/);
     assert.deepEqual(await state(), { cleared_at: null, goal: 'original' });
     assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(row => row.clientId), ['before-clear']);
+    assert.deepEqual(goalClears(), []);
   } finally { await unitDatabase.exec('DROP TRIGGER reject_goal_clear'); }
   await clear();
   assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: null });
+  assert.deepEqual(goalClears(), [
+    { type: 'plugin_push', channel: 'maker:goal:status-changed', payload: { sessionId: id, goal: null }, ownerStamp },
+  ]);
   const reopened = new Database(unitDatabase.withMemberDatabase(db => db.name), { readonly: true });
   try {
     assert.equal(reopened.prepare('SELECT cleared_at FROM sessions WHERE id = ?').pluck().get(id), Date.parse(at));
@@ -12244,6 +12253,13 @@ test('session controls clear the goal and boundary atomically and preserve a new
   await addGoal('new goal');
   await clear();
   assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: 'new goal' });
+  assert.equal(goalClears().length, 1);
+  await clear(later);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(later), goal: null });
+  assert.equal(goalClears().length, 2);
+  await clear(latest);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(latest), goal: null });
+  assert.equal(goalClears().length, 2);
 });
 
 for (const timing of ['scheduled', 'in-flight']) {

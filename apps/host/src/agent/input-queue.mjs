@@ -1,4 +1,5 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { captureSessionClearCommit } from './session-clear-boundary.js';
 import { resolveClearSessionBoundary } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
 import { QueueInteractionHolders } from './queue-interaction-holders.js';
@@ -2240,12 +2241,16 @@ export function createInputQueue(deps) {
         }
         const controller = getDeviceLinkInvokeContext();
         if (controller && !controller.controllerDeviceId) throwIpcError('INVALID_PARAMS', 'Missing clear request controller');
+        const ownerStamp = deps.readOwnerStamp?.();
         const holdGeneration = profileHoldGeneration;
         const assertClearAuthority = () => {
           check();
           assertCurrent();
           refuseWhileHeld();
           if (holdGeneration !== profileHoldGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+          if (ownerStamp !== undefined && !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), ownerStamp)) {
+            throwIpcError('PRECONDITION_FAILED', 'Host clear owner changed');
+          }
         };
         const commit = captureSessionClearCommit(id, assertClearAuthority);
         if (controller?.sharedTask) {
@@ -2292,7 +2297,7 @@ export function createInputQueue(deps) {
             if (liveSessionOf(id)?.isTurnRunning?.()) {
               throwIpcError('PRECONDITION_FAILED', 'Session turn has not stopped');
             }
-            const { applied, boundary } = commit({ ...request, liveBoundary: coordinator.getClearBoundaryMs(id) });
+            const { applied, boundary, goalCleared } = commit({ ...request, liveBoundary: coordinator.getClearBoundaryMs(id) });
             if (!applied) {
               coordinator.observeClearBoundary(id, boundary);
               return api.projection(id);
@@ -2300,6 +2305,14 @@ export function createInputQueue(deps) {
             panelLockHolders.forget(id);
             state.admission++;
             coordinator.clearSession(id, boundary);
+            if (goalCleared) {
+              deps.hub?.publish({
+                type: 'plugin_push',
+                channel: MAKER_PUSH.GOAL_STATUS_CHANGED,
+                payload: { sessionId: id, goal: null },
+                ...(ownerStamp !== undefined ? { ownerStamp } : {}),
+              });
+            }
             holdIfHeld(id);
             await flushed(id);
             return api.projection(id);
