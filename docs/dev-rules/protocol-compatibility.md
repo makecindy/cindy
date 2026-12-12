@@ -16,6 +16,45 @@
 - 先部署兼容服务端再发布客户端；新客户端连接未声明支持的旧服务端不探测新接口，保留原换证周期与有界展示，旧客户端忽略能力位。仅官方跨区 HTTP 接口增加能力，不改变同区域、Agent-Net、自建 relay 或跨端帧格式。
 - 回归入口为 Desktop `providerShareCrossRegion.test.ts` 与 Server `providerShareCrossRegionRoutes.test.ts`，覆盖超过展示期限后的新名单、旧连接与凭证保持、失败不续期、身份隔离及撤权。
 
+## 本机 Agent API 临时会话
+
+本机应用通过 [v1 客户端](../../scripts/examples/local-agent-client.mjs) 向同一实例的 `/rpc` 请求 `capabilities`。仅当返回结果满足 `features.ephemeralSessions === true` 时，才向 `session/open` 传入 `ephemeral: true`。旧实例可能忽略新字段并创建永久恢复记录。依赖临时会话的客户端遇到缺失或不支持的能力位时应停止打开会话，实例变化后重新探测。
+
+已授权客户端可以这样打开一次审查会话。这里的 `model.id` 取自本次连接的 `models` 结果，`cwd` 为现有目录的绝对路径。
+
+```js
+const capabilities = await client.request('capabilities');
+if (capabilities.features?.ephemeralSessions !== true) throw new Error('需要支持临时会话的 Cindy');
+const { sessionId } = await client.request('session/open', {
+  sessionId: crypto.randomUUID(), cwd, model: model.id,
+  ephemeral: true, toolPolicy: 'client-only', tools: [],
+});
+try {
+  await client.request('send', { sessionId, parts: [{ type: 'text', text: prompt }] });
+  let cursor = 0;
+  for (;;) {
+    const batch = await client.request('events', { sessionId, cursor });
+    cursor = batch.cursor;
+    for (const { event } of batch.events) {
+      if (event.type === 'text') process.stdout.write(event.data);
+    }
+    const end = batch.events.find(({ event }) => event.type === 'turn_end');
+    if (end) {
+      if (end.event.data.status !== 'completed') throw new Error(end.event.data.status);
+      break;
+    }
+  }
+} finally {
+  await client.request('session/close', { sessionId });
+}
+```
+
+- `ephemeral` 可省略，显式传入时必须为布尔值。`true` 与任何 `resume` 字段互斥，含空串或 `null`。参数冲突或类型不符返回 `INVALID_REQUEST`。省略或传 `false` 保留原来的恢复协议，关闭后仍可用返回的 `id` 恢复。
+- 临时打开返回 `{ sessionId, resumed: false }`。连接启用了创建可见任务时仍额外返回 `cindySessionId`，任务和消息按原偏好保存。两个会话编号都不能用作恢复凭据。临时请求不查找、分配、返回或写入本机 API 恢复绑定，已有 4096 条记录也能打开，不淘汰旧记录。打开、发送和回合结束都不因此改写授权文件。
+- 连接授权、账号边界、请求去重、工具策略与 16 个活动会话的总上限不变。客户端仍须在结束或异常时关闭会话。收到 `turn_end` 后也可以继续发送。HTTP 断开不会立即关闭会话，超过 3 分钟没有会话请求时服务端会回收。撤销授权、退出服务时也会关闭运行时。收到 `RUNTIME_CLOSE_UNCONFIRMED` 表示清理尚未确认。
+- 在本机执行且未创建可见任务的临时会话使用独立临时目录，关闭时清理输入文件和使用该目录的 Codex 原生历史。同一活动会话在更新指令或重建引擎时仍可内部接续。此能力不保证崩溃后清除文件，也不控制可见任务、其他引擎、远程执行端或供应商的历史和日志。
+- `client-only` 保持所选模型，只注册调用方提供的应用工具。引擎仍可能提供 MCP 资源查询、提问等协议工具。不要把它视为系统级沙箱。共享执行端须支持 `localApplication`，旧端会返回 `REMOTE_AGENT_PEER_TOO_OLD`。缺少隔离工具目录的 Codex 执行端会拒绝启动。调用方应报告失败，不能自动改用 `native` 或换模型。
+
 ## 本机应用使用远程 ACP 插件引擎
 
 - 远程 ACP 的 Skill 列表和斜杠展开共用启动授权。控制端从伙伴配置推导 `options.acpSkillsAllowed: true`，新宿主仅接受布尔值 `true`。旧控制端缺少此字段时，宿主关闭这两项能力。隔离伙伴首次启动和重连时，若宿主声明 `pluginEngineHostedSkills`，还须声明 `pluginEngineSkillPolicy` 才能开任务。

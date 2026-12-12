@@ -138,6 +138,7 @@ import {
   type WorkerFormFieldsProps,
 } from './WorkerFormFields';
 import { WorkerTeamView, type WorkerTeamViewProps } from './WorkerTeamView';
+import type { WorkerTeamCreationProgress } from './OrcaTeamEnableProgress';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeamMemberFields';
 import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
@@ -145,6 +146,8 @@ import type { TeamEnableMember } from './orcaTeamEnableRun';
 import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
 import {
+  usesCompanionModel,
+  type WorkerTeamCanvas,
   type WorkerTeamDevice,
   type WorkerTeamDraft,
   type WorkerTeamLimits,
@@ -208,6 +211,7 @@ export { leadModelDefaultFromSession, type WorkerLeadModelDefault };
 export interface CreateWorkerPopoverProps {
   leadSessionId?: string;
   open: boolean;
+  openInSingleMode?: boolean;
   onClose: () => void;
   onCreate: (form: CreateWorkerForm) => void | Promise<void>;
   title?: string;
@@ -235,6 +239,7 @@ export interface CreateWorkerPopoverProps {
     initialDraft?: string;
   } | null;
   favoritesContext?: WorkerTeamViewProps['favoritesContext'];
+  teamProgress?: WorkerTeamCreationProgress;
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
@@ -244,7 +249,7 @@ export interface CreateWorkerPopoverProps {
       recheckMembers?: ReadonlySet<string>;
       recheckPermissionDefaults?: boolean;
     };
-    onSubmit: (members: readonly TeamEnableMember[], draft: WorkerTeamDraft) => boolean;
+    onSubmit: (members: readonly TeamEnableMember[], draft: WorkerTeamDraft, canvas: WorkerTeamCanvas) => boolean;
   };
 }
 
@@ -261,7 +266,7 @@ interface PreparedTeamMember {
 }
 
 interface TeamEditorContext {
-  props: Omit<CreateWorkerPopoverProps, 'open' | 'onClose' | 'onCreate' | 'teamEnable'>;
+  props: Omit<CreateWorkerPopoverProps, 'open' | 'onClose' | 'onCreate' | 'teamEnable' | 'teamProgress'>;
   devices: ExecutionDeviceOption[];
   companions: SelectableCompanion[];
   prefs: WorkerCreationPrefs;
@@ -307,6 +312,7 @@ function ControlledLeadWorkerForm(props: CreateWorkerPopoverProps) {
 function CreateWorkerPopoverForm({
   leadSessionId,
   open,
+  openInSingleMode = false,
   onClose,
   onCreate,
   title,
@@ -331,6 +337,7 @@ function CreateWorkerPopoverForm({
   favoritesContext,
   controllerDevices,
   teamEnable,
+  teamProgress,
   teamMember,
 }: CreateWorkerPopoverProps & {
   controllerDevices?: readonly SelectableDevice[];
@@ -353,7 +360,8 @@ function CreateWorkerPopoverForm({
   const [teamLimits, setTeamLimits] = useState<WorkerTeamLimits | null>(null);
   const [preparedMembers, setPreparedMembers] = useState<ReadonlyMap<string, PreparedTeamMember>>(() => new Map());
   const [showPermissionConflicts, setShowPermissionConflicts] = useState(false);
-  const teamAvailable = Boolean(teamEnable && (teamEnable.newTask || (leadSessionId && !leadDeviceId)) && !sshRemote
+  const isNewTaskTeam = Boolean(teamEnable?.newTask);
+  const teamAvailable = Boolean(teamEnable && (isNewTaskTeam || (leadSessionId && !leadDeviceId)) && !sshRemote
     && !isSharedTaskPeer(leadDeviceId ?? '')
     && typeof window !== 'undefined' && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled());
   const showTeam = teamAvailable && teamSelected;
@@ -363,15 +371,14 @@ function CreateWorkerPopoverForm({
     }
     setTeamSelected(team);
   };
-  const visibleSingle = open && !showTeam && !teamMember;
+  const visibleSingle = open && !showTeam && !teamMember && !teamProgress;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
-  const newTaskTeam = !!teamEnable?.newTask;
   const newTaskDraftKey = teamEnable?.newTask?.draftKey;
   const teamDraftScope = useMemo(() => {
     if (!teamAvailable) return null;
-    if (!newTaskTeam) return workerTeamDraftScope(owner, leadSessionId);
-    return leadDeviceId ? null : newTaskWorkerTeamDraftScope(owner, newTaskDraftKey);
-  }, [teamAvailable, newTaskTeam, newTaskDraftKey, owner, leadSessionId, leadDeviceId]);
+    if (!isNewTaskTeam) return workerTeamDraftScope(owner, leadSessionId);
+    return newTaskWorkerTeamDraftScope(owner, newTaskDraftKey, leadDeviceId);
+  }, [teamAvailable, isNewTaskTeam, newTaskDraftKey, owner, leadSessionId, leadDeviceId]);
   const [teamMemory, updateTeamMemory] = useWorkerTeamDraftMemory(teamDraftScope);
   const teamDraft = teamMemory.draft ?? EMPTY_TEAM;
   const setTeamDraft = useCallback((action: SetStateAction<WorkerTeamDraft>) => {
@@ -421,7 +428,7 @@ function CreateWorkerPopoverForm({
     if (open && teamAvailable) {
       const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope);
       if (editDraft) {
-        if (newTaskTeam && teamDraftScope) {
+        if (isNewTaskTeam && teamDraftScope) {
           updateTeamMemory((memory) => {
             if (memory.confirmedDraft === editDraft && memory.draft) return memory;
             return {
@@ -433,8 +440,8 @@ function CreateWorkerPopoverForm({
           });
         } else setTeamDraft(editDraft);
       }
-      if (newTaskTeam && !editDraft) return;
-      setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.unsavedDraft?.length || restored?.favoriteDrafts?.size));
+      const hasDraft = restored && Boolean(restored.draft?.members.length || restored.unsavedDraft?.length || restored.favoriteDrafts?.size);
+      setTeamSelected(Boolean(editDraft || (!openInSingleMode && hasDraft)));
       setShowPermissionConflicts(false);
     } else {
       setTeamSelected(false);
@@ -442,7 +449,7 @@ function CreateWorkerPopoverForm({
       setPreparedMembers(new Map());
       setShowPermissionConflicts(false);
     }
-  }, [editDraft, open, teamAvailable, newTaskTeam, owner, teamDraftScope, setTeamDraft, updateTeamMemory]);
+  }, [editDraft, open, openInSingleMode, teamAvailable, isNewTaskTeam, owner, teamDraftScope, setTeamDraft, updateTeamMemory]);
   useEffect(() => {
     if (!open || !teamDraftScope) return;
     return () => {
@@ -708,7 +715,7 @@ function CreateWorkerPopoverForm({
   const activeCapabilitiesState = agent === 'codex' ? codexCaps : agent === 'pi' ? piCaps : ccCaps;
   const activeCaps = activeCapabilitiesState.capabilities;
   const hostCaps = useAgentCapabilities(leadDeviceId ? 'claude-code' : null, leadDeviceId);
-  const newLocalTeam = Boolean(teamEnable && !leadSessionId && !leadDeviceId && !sshRemote && !isSidebarWindow());
+  const newLocalTeam = Boolean(teamEnable?.newTask && !leadSessionId && !leadDeviceId && !sshRemote && !isSidebarWindow());
   const newLocalTeamCapabilities = useCachedLocalWorkerHostCapabilities(open && showTeam && newLocalTeam);
   const linkedDevices = useDeviceLinkDeviceList();
   const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId, 'push');
@@ -2308,7 +2315,7 @@ function CreateWorkerPopoverForm({
   const teamLeadComputer = leadDeviceId ? leadComputer : linkedDevices?.find(device => device.isSelf);
   const teamLeadName = teamLeadComputer?.isSelf ? selfDeviceName(teamLeadComputer) : teamLeadComputer?.name;
   const teamLeadModelLabel = (() => {
-    if (!showTeam || !leadModel) return undefined;
+    if ((!showTeam && !teamProgress) || !leadModel) return undefined;
     const { agent, model, providerId } = leadModel;
     if (agent === 'acp') return displayNameOfStoredModelId(model);
     const leadProviders = leadAgentDeviceId || leadDeviceId ? providers : localProviders.providers;
@@ -2317,6 +2324,20 @@ function CreateWorkerPopoverForm({
       || leadProviders.map((provider) => getModel(provider, model, agent)?.name).find(Boolean)
       || displayNameOfStoredModelId(model);
   })();
+  const teamLead = {
+    name: teamEnable?.leadName ?? leadSessionId ?? '',
+    agent: leadModel?.agent,
+    engineName: leadModel?.agent === 'acp'
+      ? pickerPluginEngines.engines.find(({ providerId, deviceId }) => providerId === leadModel.providerId
+        && (deviceId ?? null) === (leadAgentDeviceId ?? null))?.name
+      : undefined,
+    modelLabel: teamLeadModelLabel,
+    computer: {
+      name: teamLeadName || leadComputerLabel,
+      platform: teamLeadComputer?.platform ?? (!leadDeviceId ? window.electronAPI?.platform ?? null : null),
+      isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId,
+    },
+  };
   const teamEditorContext: TeamEditorContext | null = showTeam ? {
     props: {
       leadSessionId, deviceId: leadDeviceId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
@@ -2334,7 +2355,7 @@ function CreateWorkerPopoverForm({
       }
     },
     firstMemberId: teamDraft.members[0]?.id,
-    newTaskHostDialogueSupported: !newTaskTeam ? undefined : leadDeviceId
+    newTaskHostDialogueSupported: !isNewTaskTeam ? undefined : leadDeviceId
       ? !hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerDialogue === true
       : newLocalTeamCapabilities?.supportsOrcaWorkerDialogue === true,
     recheckMembers: teamEnable?.newTask?.recheckMembers,
@@ -2355,7 +2376,7 @@ function CreateWorkerPopoverForm({
       />
     )}
     {!teamMember && <Dialog.Root open={visibleSingle} onOpenChange={(next) => { if (!next) handleClose(); }}>
-      {(visibleSingle || (!open && animateDismissal)) && <Dialog.Portal>
+      {(visibleSingle || (!open && !teamProgress && animateDismissal)) && <Dialog.Portal>
       <Dialog.Overlay
         className={cn('modal-scrim fixed inset-0 z-modal flex items-center justify-center', className)}
         style={WINDOW_NO_DRAG_STYLE}
@@ -2459,31 +2480,19 @@ function CreateWorkerPopoverForm({
       </Dialog.Overlay>
       </Dialog.Portal>}
     </Dialog.Root>}
-    {open && teamEnable && (newTaskTeam ? teamEditorContext : teamAvailable) && (
+    {(teamProgress || (open && teamAvailable)) && (
       <TeamEditorContext.Provider value={teamEditorContext}>
         <WorkerTeamView
-          open={showTeam}
+          open={showTeam || !!teamProgress}
           onClose={handleClose}
-          lead={{
-            name: t('orca.teamView.lead', { name: leadSessionId ? teamEnable.leadName : t('ccAgent.common.newSession') }),
-            agent: leadModel?.agent,
-            engineName: leadModel?.agent === 'acp'
-              ? pickerPluginEngines.engines.find(({ providerId, deviceId }) => providerId === leadModel.providerId
-                && (deviceId ?? null) === (leadAgentDeviceId ?? null))?.name
-              : undefined,
-            modelLabel: teamLeadModelLabel,
-            computer: {
-              name: teamLeadName || leadComputerLabel,
-              platform: teamLeadComputer?.platform ?? (!leadDeviceId ? window.electronAPI?.platform ?? null : null),
-              isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId,
-            },
-          }}
-          draft={teamDraft}
+          lead={teamProgress?.canvas?.lead ?? teamLead}
+          draft={teamProgress?.draft ?? teamDraft}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
-          devices={teamDevices}
+          devices={teamProgress?.canvas?.devices ?? teamDevices}
           roles={listedRoles}
           companions={eligibleCompanions}
+          progress={teamProgress}
           limits={teamLimits}
           favoritesContext={favoritesContext ?? (newLocalTeam
             ? { leadIsOnCurrentComputer: true, capabilities: newLocalTeamCapabilities }
@@ -2492,18 +2501,29 @@ function CreateWorkerPopoverForm({
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
-          memberNotice={id => teamEnable.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
+          memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           engineName={(id) => preparedMembers.get(id)?.pluginEngineName}
           Editor={TeamWorkerEditor}
           prepareAllMembers
-          autoOpenAddMember
-          title={resolvedTitle}
-          submitLabel={teamEnable.newTask ? t('orca.newTaskTeam.writeToLead') : undefined}
-          submitHint={teamEnable.newTask ? t('orca.newTaskTeam.createTogether') : undefined}
-          headerControls={(afterVoice) => <OrcaTeamModeSwitch team onChange={(next) => afterVoice(() => chooseTeamMode(next))} />}
+          autoOpenAddMember={teamDraft.members.length === 0}
+          title={isNewTaskTeam ? t('orca.newTaskTeam.plannerTitle') : resolvedTitle}
+          submitLabel={teamEnable?.newTask ? t('orca.newTaskTeam.writeToLead') : undefined}
+          submitHint={teamEnable?.newTask ? t('orca.newTaskTeam.createTogether') : undefined}
+          headerControls={(afterVoice) => <OrcaTeamModeSwitch
+            team
+            disabled={teamProgress?.running}
+            disabledReason={teamProgress?.running ? t('orca.teamMode.creatingHint') : undefined}
+            onChange={(next) => afterVoice(() => {
+              if (teamProgress) {
+                if (!next && !teamProgress.running) teamProgress.onSwitchToSingle();
+                return;
+              }
+              chooseTeamMode(next);
+            })}
+          />}
           onSubmit={(members, displayNames) => {
-            if (!isOrcaTeamModeEnabled() || !isDataOwnerGenerationCurrent(owner) || submittingRef.current) return;
+            if (!teamEnable || !isOrcaTeamModeEnabled() || !isDataOwnerGenerationCurrent(owner) || submittingRef.current) return;
             if (permissionConflicts.size > 0) {
               setShowPermissionConflicts(true);
               return;
@@ -2524,9 +2544,32 @@ function CreateWorkerPopoverForm({
                   ? { ...request, workerPermissionMode: sharedDefaultPermission } : request,
               };
             });
+            const canvas: WorkerTeamCanvas = {
+              lead: teamLead,
+              devices: teamDevices.map(({ deviceId, name, platform, protocol, online, supported }) => ({
+                deviceId, name, platform, protocol, online, supported,
+              })),
+              members: Object.fromEntries(queued.map(({ id, form }, index) => {
+                const { values, entry } = prepared[index];
+                const companion = eligibleCompanions.find(item => item.key === values.selectedBotKey);
+                const followsCompanionModel = usesCompanionModel(form);
+                return [id, {
+                  name: displayNames[index],
+                  engineName: entry?.pluginEngineName,
+                  model: followsCompanionModel ? undefined : entry?.modelLabel,
+                  followsCompanionModel,
+                  avatar: companion ? {
+                    name: companion.bot.name,
+                    avatar: companion.bot.avatar,
+                    avatarColor: companion.bot.avatarColor,
+                    deviceId: companion.deviceId ?? undefined,
+                  } : undefined,
+                }];
+              })),
+            };
             const confirmedDraft = { ...teamDraft, members };
-            if (teamEnable.onSubmit(queued, confirmedDraft)) {
-              if (newTaskTeam && teamDraftScope) updateTeamMemory(memory => ({
+            if (teamEnable.onSubmit(queued, confirmedDraft, canvas)) {
+              if (isNewTaskTeam && teamDraftScope) updateTeamMemory(memory => ({
                 ...memory, draft: confirmedDraft, confirmedDraft,
               }));
               for (const { entry, values } of prepared) entry?.remember(values.initialTask);

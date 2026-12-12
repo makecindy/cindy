@@ -16,6 +16,11 @@ function isCachedChatPage(value: unknown): value is CachedChatPage {
     && Array.isArray((value as CachedChatPage).page.messages);
 }
 
+function isCachedChatThreadIndex(value: unknown): value is CachedChatThreadIndex {
+  return !!value && typeof value === 'object' && 'result' in value && !!(value as CachedChatThreadIndex).result
+    && typeof (value as CachedChatThreadIndex).roomId === 'string';
+}
+
 function shrinkChatValueForDisk(value: unknown): unknown {
   if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return value;
   if (!isCachedChatPage(value)) return value;
@@ -44,22 +49,110 @@ function shrinkChatValueForDisk(value: unknown): unknown {
 }
 
 let owner = getMobileAuthOwner();
+let ownerEpoch = 0;
+export const MAX_CHAT_PAGE_MEMORY_ENTRIES = 16;
+export const MAX_CHAT_REVISIONS = 128;
 const memory = new Map<string, CachedChatPage>();
 const threadIndexMemory = new Map<string, CachedChatThreadIndex>();
-const revisions = new Map<string, number>();
+let revisions = new Map<string, number>();
+let activeReads = new Map<string, number>();
+let revisionCounter = 0;
+let writeToken = 0;
 const invalidated = new Set<(roomId: string) => void>();
 const DISK_WRITE_DELAY_MS = 400;
 type Authority = ReturnType<typeof historyDiskAuthority>;
-const queued = new Map<string, { value: unknown; authority: Authority; settle: Array<(saved: boolean) => void>; timer: ReturnType<typeof setTimeout> }>();
+const queued = new Map<string, { value: unknown; cached: CachedChatPage | CachedChatThreadIndex; authority: Authority; settle: Array<(saved: boolean) => void>; timer: ReturnType<typeof setTimeout> }>();
+let pendingWriteValues = new Map<string, { value: CachedChatPage | CachedChatThreadIndex; authority: Authority; token: number }>();
 const inFlightWrites = new Set<Promise<unknown>>();
+export const __testing = {
+  revisionCount: () => revisions.size,
+  activeReadCount: () => activeReads.size,
+  queuedCount: () => queued.size,
+  pendingWriteCount: () => pendingWriteValues.size,
+};
+function pruneRevisions(): void {
+  if (revisions.size <= MAX_CHAT_REVISIONS) return;
+  for (const key of revisions.keys()) {
+    if (revisions.size <= MAX_CHAT_REVISIONS) break;
+    if (
+      memory.has(key)
+      || threadIndexMemory.has(key)
+      || queued.has(key)
+      || pendingWriteValues.has(key)
+      || activeReads.has(key)
+    ) {
+      continue;
+    }
+    revisions.delete(key);
+  }
+}
+function readRevision(key: string): number {
+  const rev = revisions.get(key) ?? 0;
+  revisions.delete(key);
+  revisions.set(key, rev);
+  pruneRevisions();
+  return rev;
+}
+function bumpRevision(key: string): void {
+  revisionCounter += 1;
+  revisions.delete(key);
+  revisions.set(key, revisionCounter);
+  pruneRevisions();
+}
+function beginActiveRead(key: string): () => void {
+  const epoch = ownerEpoch;
+  const reads = activeReads;
+  reads.set(key, (reads.get(key) ?? 0) + 1);
+  return () => {
+    const remaining = (reads.get(key) ?? 1) - 1;
+    if (remaining <= 0) reads.delete(key);
+    else reads.set(key, remaining);
+    if (epoch === ownerEpoch) pruneRevisions();
+  };
+}
+function readPendingChatPage(key: string): CachedChatPage | null {
+  const waiting = queued.get(key);
+  if (waiting && waiting.authority.current() && isCachedChatPage(waiting.cached)) return waiting.cached;
+  const pending = pendingWriteValues.get(key);
+  if (pending && pending.authority.current() && isCachedChatPage(pending.value)) return pending.value;
+  return null;
+}
+function readPendingThreadIndex(key: string): CachedChatThreadIndex | null {
+  const waiting = queued.get(key);
+  if (waiting && waiting.authority.current() && isCachedChatThreadIndex(waiting.cached)) return waiting.cached;
+  const pending = pendingWriteValues.get(key);
+  if (pending && pending.authority.current() && isCachedChatThreadIndex(pending.value)) return pending.value;
+  return null;
+}
+function rememberChatPage(key: string, value: CachedChatPage): void {
+  memory.delete(key);
+  memory.set(key, value);
+  while (memory.size > MAX_CHAT_PAGE_MEMORY_ENTRIES) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
+    if (queued.has(oldest)) void writeQueued(oldest);
+  }
+  pruneRevisions();
+}
 function writeQueued(key: string): Promise<boolean> {
   const entry = queued.get(key);
   if (!entry) return Promise.resolve(false);
   queued.delete(key); clearTimeout(entry.timer);
+  const epoch = ownerEpoch;
+  const pendingMap = pendingWriteValues;
+  const token = ++writeToken;
+  if (entry.authority.current()) {
+    pendingMap.set(key, { value: entry.cached, authority: entry.authority, token });
+  }
   const write = writeConversationDisk(entry.authority, shrinkChatValueForDisk(entry.value)).catch(() => false)
     .then(saved => { for (const settle of entry.settle) settle(saved); return saved; });
   inFlightWrites.add(write);
-  void write.finally(() => { inFlightWrites.delete(write); });
+  void write.finally(() => {
+    inFlightWrites.delete(write);
+    if (pendingMap.get(key)?.token === token) pendingMap.delete(key);
+    if (epoch === ownerEpoch) pruneRevisions();
+  });
   return write;
 }
 export async function flushChatMessageCache(): Promise<void> {
@@ -76,7 +169,16 @@ export function subscribeChatInvalidation(listener: (roomId: string) => void) {
   invalidated.add(listener); return () => { invalidated.delete(listener); };
 }
 function own() {
-  if (!isMobileAuthOwnerCurrent(owner)) { owner = getMobileAuthOwner(); memory.clear(); threadIndexMemory.clear(); revisions.clear(); }
+  if (!isMobileAuthOwnerCurrent(owner)) {
+    owner = getMobileAuthOwner();
+    ownerEpoch += 1;
+    memory.clear();
+    threadIndexMemory.clear();
+    revisions = new Map();
+    activeReads = new Map();
+    pendingWriteValues = new Map();
+    revisionCounter = 0;
+  }
 }
 const keyFor = (roomId: string, threadRootId?: string) => JSON.stringify([roomId, threadRootId ?? null]);
 export function chatMessageCacheAuthority(roomId: string, threadRootId?: string) {
@@ -97,54 +199,68 @@ function rememberThreadIndex(key: string, value: CachedChatThreadIndex): void {
     const oldest = threadIndexMemory.keys().next().value;
     if (oldest === undefined) break;
     threadIndexMemory.delete(oldest);
+    if (queued.has(oldest)) void writeQueued(oldest);
   }
+  pruneRevisions();
 }
 export function peekChatThreadIndex(roomId: string): CachedChatThreadIndex | null {
   own();
   if (!owner.accountId) return null;
   const key = threadIndexKeyFor(roomId);
   const value = threadIndexMemory.get(key) ?? null;
-  if (value) rememberThreadIndex(key, value);
-  return value;
+  if (value) {
+    rememberThreadIndex(key, value);
+    return value;
+  }
+  return readPendingThreadIndex(key);
 }
 export async function readChatThreadIndex(roomId: string): Promise<CachedChatThreadIndex | null> {
   own();
   const key = threadIndexKeyFor(roomId);
-  if (threadIndexMemory.has(key)) return peekChatThreadIndex(roomId);
-  const rev = revisions.get(key) ?? 0; revisions.set(key, rev);
-  const authority = historyDiskAuthority(device, key);
-  const v = await readConversationDisk(authority, validThreadIndex);
-  if (!authority.current() || rev !== (revisions.get(key) ?? 0)) return null;
-  if (v && v.roomId === roomId) {
-    rememberThreadIndex(key, {
-      version: 1, roomId: v.roomId, cursor: v.cursor, ...(v.revision !== undefined ? { revision: v.revision } : {}), mentionVersion: v.mentionVersion,
-      result: { messages: v.messages, roots: v.roots, retryRoots: v.retryRoots, pendingEdits: new Set(v.pendingEdits) },
-    });
+  const immediate = peekChatThreadIndex(roomId);
+  if (immediate) return immediate;
+  const epoch = ownerEpoch;
+  const endRead = beginActiveRead(key);
+  try {
+    const rev = readRevision(key);
+    const authority = historyDiskAuthority(device, key);
+    const v = await readConversationDisk(authority, validThreadIndex);
+    if (epoch !== ownerEpoch || !authority.current() || rev !== (revisions.get(key) ?? 0)) return null;
+    if (v && v.roomId === roomId) {
+      rememberThreadIndex(key, {
+        version: 1, roomId: v.roomId, cursor: v.cursor, ...(v.revision !== undefined ? { revision: v.revision } : {}), mentionVersion: v.mentionVersion,
+        result: { messages: v.messages, roots: v.roots, retryRoots: v.retryRoots, pendingEdits: new Set(v.pendingEdits) },
+      });
+    }
+    return peekChatThreadIndex(roomId);
+  } finally {
+    endRead();
   }
-  return peekChatThreadIndex(roomId);
 }
 export function cacheChatThreadIndex(roomId: string, value: CachedChatThreadIndex): void {
   own();
   const key = threadIndexKeyFor(roomId);
   const authority = historyDiskAuthority(device, key);
   if (!authority.current()) return;
-  revisions.set(key, (revisions.get(key) ?? 0) + 1);
+  bumpRevision(key);
   rememberThreadIndex(key, value);
   const serialized: SerializedChatThreadIndex = {
     version: 1, roomId: value.roomId, cursor: value.cursor, ...(value.revision !== undefined ? { revision: value.revision } : {}), mentionVersion: value.mentionVersion,
     messages: value.result.messages, roots: value.result.roots, retryRoots: value.result.retryRoots, pendingEdits: [...value.result.pendingEdits],
   };
   const waiting = queued.get(key);
-  if (waiting) { waiting.value = serialized; waiting.authority = authority; }
-  else queued.set(key, { value: serialized, authority, settle: [], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
+  if (waiting) { waiting.value = serialized; waiting.cached = value; waiting.authority = authority; }
+  else queued.set(key, { value: serialized, cached: value, authority, settle: [], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
 }
 export function forgetChatThreadIndex(roomId: string): void {
   own();
   const key = threadIndexKeyFor(roomId);
-  revisions.set(key, (revisions.get(key) ?? 0) + 1);
+  bumpRevision(key);
   threadIndexMemory.delete(key);
+  pendingWriteValues.delete(key);
   const waiting = queued.get(key);
   if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }
+  pruneRevisions();
 }
 function valid(value: unknown): value is CachedChatPage {
   const entry = value as CachedChatPage | null;
@@ -160,31 +276,47 @@ function valid(value: unknown): value is CachedChatPage {
       && Array.isArray(message.content) && message.content.every(block => block && typeof block.type === 'string'));
 }
 export function peekChatMessages(roomId: string, threadRootId?: string): CachedChatPage | null {
-  own(); return owner.accountId ? memory.get(keyFor(roomId, threadRootId)) ?? null : null;
+  own();
+  if (!owner.accountId) return null;
+  const key = keyFor(roomId, threadRootId);
+  const value = memory.get(key) ?? null;
+  if (value) {
+    rememberChatPage(key, value);
+    return value;
+  }
+  return readPendingChatPage(key);
 }
 export async function readChatMessages(roomId: string, threadRootId?: string): Promise<CachedChatPage | null> {
   own();
   const key = keyFor(roomId, threadRootId);
-  if (memory.has(key)) return memory.get(key)!;
-  const revision = revisions.get(key) ?? 0;
-  revisions.set(key, revision);
-  const authority = historyDiskAuthority(device, key);
-  const value = await readConversationDisk(authority, valid);
-  if (!authority.current() || revision !== (revisions.get(key) ?? 0)) return null;
-  if (value && value.page.snapshot.room.id === roomId && value.page.threadRootId === threadRootId) memory.set(key, value);
-  return peekChatMessages(roomId, threadRootId);
+  const immediate = peekChatMessages(roomId, threadRootId);
+  if (immediate) return immediate;
+  const epoch = ownerEpoch;
+  const endRead = beginActiveRead(key);
+  try {
+    const revision = readRevision(key);
+    const authority = historyDiskAuthority(device, key);
+    const value = await readConversationDisk(authority, valid);
+    if (epoch !== ownerEpoch || !authority.current() || revision !== (revisions.get(key) ?? 0)) return null;
+    if (value && value.page.snapshot.room.id === roomId && value.page.threadRootId === threadRootId) {
+      rememberChatPage(key, value);
+    }
+    return peekChatMessages(roomId, threadRootId);
+  } finally {
+    endRead();
+  }
 }
 export async function cacheChatMessages(roomId: string, value: CachedChatPage, afterPaint = false): Promise<boolean> {
   own();
   const key = keyFor(roomId, value.page.threadRootId);
   const authority = chatMessageCacheAuthority(roomId, value.page.threadRootId);
   if (!authority.current()) return false;
-  revisions.set(key, (revisions.get(key) ?? 0) + 1);
-  memory.set(key, value);
+  bumpRevision(key);
+  rememberChatPage(key, value);
   return new Promise<boolean>(resolve => {
     const waiting = queued.get(key);
-    if (waiting) { waiting.value = value; waiting.authority = authority; waiting.settle.push(resolve); }
-    else queued.set(key, { value, authority, settle: [resolve], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
+    if (waiting) { waiting.value = value; waiting.cached = value; waiting.authority = authority; waiting.settle.push(resolve); }
+    else queued.set(key, { value, cached: value, authority, settle: [resolve], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
     if (!afterPaint) writeQueued(key);
   });
 }
@@ -192,13 +324,23 @@ export async function forgetChatMessages(roomId: string): Promise<void> {
   own();
   forgetChatServerMediaRoom(roomId);
   forgetChatThreadIndex(roomId);
-  const keys = new Set([...memory.keys(), ...revisions.keys(), keyFor(roomId)]);
+  const keys = new Set([
+    ...memory.keys(),
+    ...revisions.keys(),
+    ...activeReads.keys(),
+    ...queued.keys(),
+    ...pendingWriteValues.keys(),
+    keyFor(roomId),
+  ]);
   for (const key of keys) {
     if (JSON.parse(key)[0] !== roomId) continue;
-    revisions.set(key, (revisions.get(key) ?? 0) + 1); memory.delete(key);
+    bumpRevision(key);
+    memory.delete(key);
+    pendingWriteValues.delete(key);
     const waiting = queued.get(key);
     if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }
   }
+  pruneRevisions();
   invalidated.forEach(listener => listener(roomId));
   await clearConversationDisk(roomId);
 }
