@@ -310,16 +310,18 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     expect(await registry.readUsage(key)).toEqual(good);
+    const onWorkerFailure = vi.fn();
     now += 30 * 60_000;
-    expect(await registry.readUsage(key)).toEqual(good);
+    expect(await registry.readUsage(key, undefined, { onWorkerFailure })).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
     now += 4 * 60_000;
     await expect(registry.readUsage(key, undefined, { reportWorkerFailure: true }))
       .rejects.toThrow('Plugin usage worker unavailable');
-    expect(await registry.readUsage(key)).toEqual(good);
+    expect(await registry.readUsage(key, undefined, { onWorkerFailure })).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
+    expect(onWorkerFailure).toHaveBeenCalledTimes(2);
     now += 60_000;
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(3);
@@ -407,13 +409,15 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     const preLoginRead = registry.readUsage(key);
+    const forcedRead = registry.readUsage(key, undefined, { force: true });
+    expect(read).toHaveBeenCalledTimes(1);
     await registry.loginAccount(key, undefined, 'api-key', 'sk-new-account');
 
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
 
     releaseOld(oldUsage);
-    expect(await preLoginRead).toBeNull();
+    expect(await Promise.all([preLoginRead, forcedRead])).toEqual([null, null]);
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
   });

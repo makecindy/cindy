@@ -20,6 +20,11 @@ import type {
   SubagentTranscriptEntry,
   SubagentTranscriptPageResponse,
 } from '@cindy/maker-shared/subagent-workspace';
+import {
+  readWindowsProcessCommandLine,
+  readWindowsProcessStartTimeSec,
+  readWindowsRecoveryProcessInventory,
+} from './windows-process-probe.js';
 
 const RUN_DIR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_STATUS_BYTES = 2 * 1024 * 1024;
@@ -682,6 +687,10 @@ function readProcessCommandLine(pid: number): CommandLineProbe {
     const fromProc = readLinuxCmdline(pid);
     if (fromProc) return fromProc;
   }
+  if (process.platform === 'win32') {
+    const fromWin32 = readWindowsProcessCommandLine(pid);
+    if (fromWin32 !== undefined) return fromWin32;
+  }
   try {
     const probe = process.platform === 'win32'
       ? spawnSync(
@@ -711,6 +720,10 @@ async function readProcessCommandLineAsync(pid: number): Promise<CommandLineProb
   if (process.platform === 'linux') {
     const fromProc = readLinuxCmdline(pid);
     if (fromProc) return fromProc;
+  }
+  if (process.platform === 'win32') {
+    const fromWin32 = readWindowsProcessCommandLine(pid);
+    if (fromWin32 !== undefined) return fromWin32;
   }
   try {
     const { stdout } = process.platform === 'win32'
@@ -911,6 +924,8 @@ function parseElapsedSeconds(text: string): number | null {
 function probeProcessStartTimeSec(pid: number, now: number): number | null {
   try {
     if (process.platform === 'win32') {
+      const fromWin32 = readWindowsProcessStartTimeSec(pid);
+      if (fromWin32 !== undefined) return fromWin32;
       const probe = spawnSync(
         'powershell.exe',
         [
@@ -941,6 +956,10 @@ type ProcessStartTimeMemo = Map<number, number | null>;
 const pendingProcessStartTimes = new Map<number, Promise<number | null>>();
 
 function readProcessStartTimeSecAsync(pid: number): Promise<number | null> {
+  if (process.platform === 'win32') {
+    const fromWin32 = readWindowsProcessStartTimeSec(pid);
+    if (fromWin32 !== undefined) return Promise.resolve(fromWin32);
+  }
   const pending = pendingProcessStartTimes.get(pid);
   if (pending) return pending;
   const probe = (async (): Promise<number | null> => {
@@ -2901,6 +2920,8 @@ async function readRecoveryProcessInventory(deadline: number): Promise<string[] 
     const remaining = Math.floor(deadline - Date.now());
     if (remaining <= 0) return null;
     if (process.platform === 'win32') {
+      const fromWin32 = readWindowsRecoveryProcessInventory(deadline);
+      if (fromWin32 !== undefined) return fromWin32;
       const script = [
         "$ErrorActionPreference = 'Stop'",
         "Add-Type -TypeDefinition @'",

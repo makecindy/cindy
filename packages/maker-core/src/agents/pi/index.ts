@@ -83,6 +83,7 @@ import {
 } from '../base-agent.js';
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
+  CINDY_PI_PLAN_CALL_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -252,6 +253,7 @@ import {
   isFailedOrAbortedPiCompaction,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  pushPiTerminal,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
   rollbackPiHostAbortRequest,
@@ -3757,6 +3759,7 @@ export class PiAgent extends BaseAgent {
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
+    const announcedPlanCalls = new Set<string>();
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -5315,6 +5318,19 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
+              const id = event.statusText;
+              if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
+                announcedPlanCalls.add(id);
+              }
+              return;
+            }
+            if (event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
+              if (!closed && !accountBoundaryTeardown && !hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && planModeExtAvailable) {
+                translatePiEvent(event, queue, ctx);
+              }
+              return;
+            }
             if (event.method === 'input' &&
                 (event.title === 'cindy:provider-refresh' || event.title === 'cindy:provider-refresh-ack')) {
               const requestId = typeof event.id === 'string' ? event.id : '';
@@ -5494,6 +5510,15 @@ export class PiAgent extends BaseAgent {
               dismissPending: true,
             });
           }
+          if (event.type === 'tool_execution_start') {
+            const cindyPlanCall = typeof event.toolCallId === 'string' && announcedPlanCalls.delete(event.toolCallId);
+            if (event.toolName === 'update_plan') {
+              event = { ...event, cindyPlanCall };
+            }
+          } else if (event.type === 'agent_start' || event.type === 'agent_settled'
+              || event.type === 'turn_end' || event.type === 'auto_retry_start') {
+            announcedPlanCalls.clear();
+          }
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
@@ -5523,7 +5548,7 @@ export class PiAgent extends BaseAgent {
           const pendingNewTurn = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null;
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
-            queue.push(isCurrentTurnHostAbortRequested(ctx, true) ? {
+            pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
               type: 'done', data: { status: 'cancelled', usage }, source: 'pi',
             } : {
               type: 'error',
@@ -5556,7 +5581,7 @@ export class PiAgent extends BaseAgent {
           publishRuntimeCapabilities(undefined);
           runtimeCapabilityListeners.clear();
           if (!closed) {
-            if (!rpcDisconnected) queue.push(hostAbortRequested ? {
+            if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
               data: { status: 'cancelled', usage },
               source: 'pi',

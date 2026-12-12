@@ -1380,6 +1380,10 @@ export function runtimePluginDefaultTargets(
   })).filter((target) => target.points.length > 0);
 }
 
+export function normalizedOidcTokenHosts(hosts: readonly string[] | undefined): string[] {
+  return [...new Set((hosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean))].sort();
+}
+
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   const items: GhostPermissionItem[] = [];
   items.push(...ghostHostUiPermissionItems(manifest));
