@@ -3207,8 +3207,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         } else if (live) {
           assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
         }
-        if (schedule.targetSessionId && this.deps.prepareModelPreferences) {
-          await this.deps.prepareModelPreferences(sessionId, hasScheduledModelOverride(schedule, routingBaseline.agentKind));
+        if (schedule.targetSessionId && (this.deps.prepareModelPreferences || schedule.modelGroup)) {
+          await this.deps.prepareModelPreferences?.(sessionId, hasScheduledModelOverride(schedule, routingBaseline.agentKind));
           const meta = await this.deps.maker.getSessionMeta(sessionId);
           const rowSnapshot = !meta || getSessionProvider(sessionId) === undefined
             || routingBaseline.agentDeviceId !== undefined

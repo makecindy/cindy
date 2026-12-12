@@ -3094,7 +3094,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.listenerCount()).toBe(0);
   });
 
-  it('prepares and accepts the Pi route after a grouped queued input first prepared Codex', async () => {
+  it.each(['Desktop', 'Host'] as const)('%s prepares the selected Pi provider and model after queued Codex preparation', async entry => {
     const codex = createSessionHarness(async () => ({ accepted: true }));
     const pi = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(codex.session, { agentKind: 'codex', model: 'first' });
@@ -3102,10 +3102,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const queue = createQueueHarness({ busy: true });
     const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async () => ({ kind: 'pass' }));
     const opts = {
-      metaModel: 'first', checkModelRoute, prepareModelPreferences: vi.fn(async () => {}),
+      metaModel: 'first', checkModelRoute, prepareModelPreferences: entry === 'Desktop' ? vi.fn(async () => {}) : undefined,
       modelGroupStart: { prepare: async () => null, canRoute: async () => true, exists: async () => true },
     };
     const { runner, replaceLiveSession } = createRunnerHarness(codex.session, queue.deps, opts);
+    mocks.getSessionProvider.mockReturnValue('primary-provider');
     const fire = runner.fire(heartbeatSchedule({ modelGroup: 'daily', modelAgentKind: 'codex', model: 'saved-default' }), createFireContext());
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     const request = queue.enqueueCalls[0]!;
@@ -3115,7 +3116,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     opts.metaModel = 'second';
     mocks.getSessionProvider.mockReturnValue('backup-provider');
     await queue.acceptRaw();
-    expect(opts.prepareModelPreferences).toHaveBeenCalledTimes(2);
+    if (opts.prepareModelPreferences) expect(opts.prepareModelPreferences).toHaveBeenCalledTimes(2);
     expect(checkModelRoute).toHaveBeenCalledWith('pi', 'second', 'backup-provider');
     pi.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
