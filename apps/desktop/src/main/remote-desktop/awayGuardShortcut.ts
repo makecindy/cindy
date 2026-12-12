@@ -22,7 +22,6 @@ const ID = 'away-guard';
 type TakeRegistration = (accelerator: string, onPress: () => void) => (() => void) | undefined;
 let takeRegistration: TakeRegistration | undefined;
 
-// Transfer the live Electron callback without releasing the OS key between owners.
 export function takeAwayGuardShortcut(accelerator: string, onPress: () => void) {
   return takeRegistration?.(accelerator, onPress);
 }
