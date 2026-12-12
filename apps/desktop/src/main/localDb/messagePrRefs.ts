@@ -1,4 +1,4 @@
-import { recomputePrRefsForSession, recordPrRefsForMessage } from '../git-context/prRefsStore';
+import { guardedPrRefsScope, recomputePrRefsForSession, recordPrRefsForMessage } from '../git-context/prRefsStore';
 import type { DbClient } from './client/DbClient';
 import { createLogger } from '../logger';
 
@@ -50,8 +50,9 @@ export async function reconcileCorrectedMessagePrRefs(
   }
 }
 
-export async function reconcileUpdatedToolResultCards(row: PrRefsMessage): Promise<void> {
-  await recordPrRefsForMessage(row);
+export async function reconcileUpdatedToolResultCards(row: PrRefsMessage, request?: { client: DbClient; guard(): void }): Promise<void> {
+  if (request) await recordPrRefsForMessage(row, guardedPrRefsScope(request.client, request.guard));
+  else await recordPrRefsForMessage(row);
 }
 
 export async function reconcileUpdatedMessagePrRefs(
@@ -59,7 +60,9 @@ export async function reconcileUpdatedMessagePrRefs(
   sessionId: string,
   rowId: string,
   isCurrent: () => boolean,
+  guard?: () => void,
 ): Promise<void> {
   await pendingPrRefWrites.get(dbClient)?.get(rowId);
-  if (isCurrent()) await recomputePrRefsForSession(sessionId, { dbClient, isCurrent });
+  guard?.();
+  if (isCurrent()) await recomputePrRefsForSession(sessionId, guard ? guardedPrRefsScope(dbClient, guard) : { dbClient, isCurrent });
 }

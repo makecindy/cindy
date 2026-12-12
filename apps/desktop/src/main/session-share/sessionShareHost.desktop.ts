@@ -4,11 +4,12 @@ import { clearSessionAttention } from '../appBadgeService.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { notifyGhostSessionEvent } from '../cindy-brain/index.js';
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { getDbClient, tryGetDbClient } from '../localDb/client/current.js';
 import { compactSessionToolResultsBestEffort } from '../localDb/toolResultCompaction.js';
 import { broadcastSessionPatched, captureSessionRecycleScope, requestSessionWorktreeRecycle,
   recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
-import { cleanupReplacedSessionMediaRefs, commitShareImport, type CommitShareImportOptions,
+import { cleanupReplacedSessionMediaRefs, commitShareImport, createShareImportExecutors, type CommitShareImportOptions,
   type CommitShareImportResult } from './sessionShareImport.js';
 import { SHARE_FILE_EXT } from './xdtshareFormat.pure.js';
 
@@ -29,7 +30,8 @@ export async function chooseSessionShareExportPath(sessionId: string): Promise<s
 }
 
 export async function commitSessionShareOnHost(options: CommitShareImportOptions,
-  assertCallerCurrent: () => void = () => {}): Promise<CommitShareImportResult> {
+  assertCallerCurrent: () => void = () => {},
+  onSubmitting?: (receipt: CommitShareImportResult) => void): Promise<CommitShareImportResult> {
   const ownerScopeKey = activeOwnerScopeKey();
   const importDbClient = getDbClient();
   const recycleScope = captureSessionRecycleScope(importDbClient);
@@ -41,19 +43,37 @@ export async function commitSessionShareOnHost(options: CommitShareImportOptions
     refCompensationScope.assertStillValid();
   };
   assertStillValid();
+  const guard = onSubmitting ? assertStillValid : undefined;
+  const mediaDb = drizzleForWrite(importDbClient, guard);
+  const compactionClient = guard ? {
+    ...importDbClient,
+    tx: <R>(name: string, args: unknown) => importDbClient.tx<R>(name, args, undefined, guard),
+  } : importDbClient;
   const result = await commitShareImport(options, {
-    dbClient: importDbClient, assertStillValid, refCompensationScope,
-    requestWorktreeRecycle: sessionId => requestSessionWorktreeRecycle(importDbClient.drizzle, sessionId),
+    dbClient: importDbClient, assertStillValid, refCompensationScope, onSubmitting,
+    requestWorktreeRecycle: sessionId => requestSessionWorktreeRecycle(mediaDb, sessionId, guard),
   });
   for (const replaced of result.replacedSessions) {
     if (!isStillCurrent()) break;
+    guard?.();
     clearSessionAttention(replaced.id, 'explicit');
     broadcastSessionPatched(replaced.id, { status: 'deleted' }, recycleScope.ownerScope);
-    void compactSessionToolResultsBestEffort({ client: importDbClient, sessionId: replaced.id });
-    await recycleSessionWorktreeForStatusChange(replaced.id, 'deleted', recycleScope);
+    void compactSessionToolResultsBestEffort({ client: compactionClient, sessionId: replaced.id });
+    await recycleSessionWorktreeForStatusChange(replaced.id, 'deleted', guard ? { ...recycleScope, guard } : recycleScope);
   }
-  if (isStillCurrent()) await cleanupReplacedSessionMediaRefs(result.replacedSessions, importDbClient.drizzle);
+  if (isStillCurrent()) await cleanupReplacedSessionMediaRefs(result.replacedSessions, mediaDb, guard);
   assertStillValid();
   notifyGhostSessionEvent('created', { sessionId: result.sessionId });
   return { sessionId: result.sessionId, fidelity: result.fidelity, notes: result.notes, orcaWorkers: result.orcaWorkers };
+}
+
+export function createDesktopShareImportExecutors(db: ReturnType<typeof getDbClient>) {
+  return createShareImportExecutors(db, (options, guard, submitting) => {
+    const check = () => {
+      guard();
+      if (tryGetDbClient() !== db) throw new Error('Original share database retired');
+    };
+    check();
+    return commitSessionShareOnHost(options, check, submitting);
+  });
 }

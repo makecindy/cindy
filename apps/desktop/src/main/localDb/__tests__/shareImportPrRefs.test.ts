@@ -5,11 +5,20 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
+import { patchSessionMetaInDb, setSessionWorktreeRecycle } from '../ipc/sessions.js';
+import { queueSessionWorktreeRecycle } from '../../worktree/recycleQueue.js';
+import { removeSessionRefsIfDeleted } from '../../cindy-media/ledger.js';
+import { bindProjectAliasOwner, listProjectAliases, upsertProjectAlias } from '../ipc/projectAliasesCore.js';
+import { createBotProjectNamer, prepareBotProjectWorkspace } from '../../maker-ipc/botProjectMode.js';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../client/DbClient';
+import * as currentDb from '../client/current.js';
+import { reconcileUpdatedMessagePrRefs } from '../messagePrRefs';
 import { tx } from '../worker/opHandlers/tx';
-import { ghostCards, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions } from '../schema';
-import { commitShareImport, inspectShareFile } from '../../session-share/sessionShareImport';
+import { ghostCards, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests } from '../schema';
+import { createShareDraftAuthority } from '../../session-share/shareDraftAuthorityCore';
+import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../client/DbTransport';
+import { commitShareImport, createShareImportExecutors, inspectShareFile } from '../../session-share/sessionShareImport';
 import { buildPlainFile } from '../../session-share/xdtshareCrypto';
 import {
   ensurePrRefsBackfill, listPrRefs, managePrRefs, recordPrRefsForImportedMessages,
@@ -19,11 +28,21 @@ import {
 const h = vi.hoisted(() => ({
   client: null as unknown,
   afterCommit: null as (() => void) | null,
-  changed: vi.fn(),
+  changed: vi.fn(), close: vi.fn(async (_id: string) => {}), recycle: vi.fn(async () => {}),
 }));
 vi.mock('../client/current', () => ({
   getDbClient: () => h.client,
+  getCurrentDbClientSnapshot: () => null,
+  tryGetDbClient: () => h.client,
   getCurrentDbClientUserId: () => 'share-fixture',
+}));
+vi.mock('../../maker-ipc/register.js', () => ({ getHandoffProvisioningService: () => undefined }));
+vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => ({ closeSession: h.close }) }));
+vi.mock('../../device-link/sharedTaskRuntime.js', () => ({ closeSharedTaskForTask: async () => {} }));
+vi.mock('../../cindy-make/manager.js', () => ({ cindyMakeManager: { settleTasksForSession: async () => {} } }));
+vi.mock('../../worktree/sessionRemovalRecycle.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../worktree/sessionRemovalRecycle.js')>(),
+  hasRegisteredWorktreeForSession: () => false, recycleWorktreeForRemovedSession: h.recycle,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({
@@ -41,13 +60,14 @@ vi.mock('../dialogueWorkspace.js', () => ({ ensureDialogueWorkspaceDir: vi.fn() 
 const root = mkdtempSync(path.join(os.tmpdir(), 'share-pr-refs-'));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
 }
 sqlite.exec(
   'CREATE UNIQUE INDEX pr_identity ON session_pr_refs(session_id,provider,host,owner,repo,pr_number)',
 );
+sqlite.exec('CREATE UNIQUE INDEX shared_identity ON shared_task_events(shared_task_id,kind,revision)');
 sqlite.exec('CREATE UNIQUE INDEX message_identity ON messages(session_id,client_id)');
 const client = {
   drizzle: db,
@@ -137,6 +157,52 @@ describe('share import PR associations', () => {
     expect(db.select().from(sessions).all()).toHaveLength(2);
   });
 
+  it('reconciles an acknowledged-by-SQLite import with its original document and never imports twice', async ({ onTestFinished }) => {
+    const { draftId } = await bundle();
+    const submit = vi.fn<Parameters<typeof createShareImportExecutors>[1]>((options, guard, onSubmitting) =>
+      commitShareImport({ ...options, projectsRootOverride: path.join(root, 'claude'),
+        sharedMediaRootOverride: path.join(root, 'media') }, { ...scope, assertStillValid: guard, onSubmitting }));
+    const authority = createShareDraftAuthority(createShareImportExecutors(client, submit), () => Date.now());
+    const issuer = { document: {}, origin: 'document' as const, read: assertStillValid, write: assertStillValid };
+    authority.bindInspected(draftId, issuer);
+    const clock = vi.spyOn(Date, 'now');
+    onTestFinished(() => clock.mockRestore());
+    const afterTimeout = Date.now() + 11 * 60_000;
+    h.afterCommit = () => {
+      clock.mockReturnValue(afterTimeout);
+      throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+    };
+    const choices = { workingDir: root };
+    await expect(authority.commit(issuer, draftId, choices)).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+    clock.mockReturnValue(afterTimeout + 10 * 60_000 - 1);
+    await expect(authority.commit({ ...issuer, document: {} }, draftId, choices)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(authority.commit(issuer, draftId, { workingDir: null })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    const receipt = await authority.commit(issuer, draftId, choices);
+    expect(receipt.orcaWorkers).toBe(1);
+    expect(db.select().from(sessions).all().map(row => row.id)).toContain(receipt.sessionId);
+    expect(db.select().from(sessions).all()).toHaveLength(2);
+    await expect(authority.commit(issuer, draftId, choices)).resolves.toEqual(receipt);
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks the lease at SQLite dispatch when pruning obsolete message references', async () => {
+    const { sessionId } = await commit((await bundle()).draftId);
+    sqlite.prepare("UPDATE messages SET content = 'edited' WHERE session_id = ?").run(sessionId);
+    const before = await numbers(sessionId);
+    let admitted = true;
+    const calls: string[] = [];
+    const guardedClient: DbClient = { ...client, async exec(sql, params = [], preSend) {
+      calls.push(sql);
+      admitted = false;
+      preSend?.();
+      return sqlite.prepare(sql).run(...params);
+    } };
+    const guard = () => { if (!admitted) throw Error('lease retired'); };
+    await expect(reconcileUpdatedMessagePrRefs(guardedClient, sessionId, 'edited', () => true, guard)).rejects.toThrow('lease retired');
+    expect(calls).toHaveLength(1);
+    expect(await numbers(sessionId)).toEqual(before);
+  });
+
   it('keeps manual removals hidden and repeated import reconciliation idempotent', async () => {
     const result = await commit((await bundle()).draftId);
     const [ref] = await listPrRefs(result.sessionId);
@@ -169,4 +235,64 @@ describe('share import PR associations', () => {
     h.client = client;
     await expect(commit(draft.draftId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
+});
+
+it('binds project rename and first project setup to the original SQLite alias transaction', async ({ onTestFinished }) => {
+  const other = new Database(':memory:');
+  other.exec('CREATE TABLE project_aliases(project_key TEXT PRIMARY KEY, alias TEXT, updated_at INTEGER)');
+  const makeClient = (handle: Database.Database, beforeSend: () => void) => ({
+    drizzle: drizzle(handle),
+    tx: async (name: string, args: unknown, _transfer: unknown, guard?: () => void) => {
+      beforeSend(); guard?.(); return tx(handle, { name, args });
+    },
+  }) as unknown as DbClient;
+  const b = makeClient(other, () => {});
+  const snapshot = vi.spyOn(currentDb, 'getCurrentDbClientSnapshot');
+  onTestFinished(() => snapshot.mockRestore());
+  try {
+    for (const [mode, switchAt] of [['rename', 'list'], ['first', 'list'], ['rename', 'dispatch'], ['first', 'dispatch']]) {
+      const a = makeClient(sqlite, () => { if (switchAt === 'dispatch') h.client = b; });
+      h.client = a;
+      const first = { client: a, userId: 'A', clientEpoch: 1 }, second = { client: b, userId: 'B', clientEpoch: 2 };
+      snapshot.mockImplementation(() => h.client === a ? first : second);
+      const owner = bindProjectAliasOwner({ client: a, assertCurrent() {} });
+      const name = createBotProjectNamer({
+        list: async bound => {
+          const rows = await listProjectAliases(bound);
+          if (switchAt === 'list') h.client = b;
+          return rows;
+        },
+        upsert: upsertProjectAlias,
+      });
+      const changed = mode === 'rename' ? name('buddy', root, 'New', 'Old', owner) :
+        prepareBotProjectWorkspace({ botId: 'buddy', displayName: 'New', ownerRoot: root,
+          assertWritable: owner.assertCurrent, aliasScope: owner }, name);
+      await expect(changed).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(h.client).toBe(b);
+      for (const handle of [sqlite, other]) expect(handle.prepare('SELECT * FROM project_aliases').all()).toEqual([]);
+    }
+  } finally { h.client = client; other.close(); }
+});
+
+it('archives through a guarded writer and closes, releases media and recycles only while admitted', async ({ onTestFinished }) => {
+  setSessionWorktreeRecycle(async () => {});
+  onTestFinished(() => setSessionWorktreeRecycle(null));
+  const media = vi.mocked(removeSessionRefsIfDeleted).mockResolvedValue(0);
+  const guarded = { ...client, drizzleWithPreSend: () => drizzle(sqlite) };
+  h.client = guarded;
+  for (const revoke of [false, true]) {
+    const id = revoke ? 'retired' : 'active-lease';
+    db.insert(sessions).values({ id, title: id, workspaceKind: 'dialogue', status: 'active', createdAt: 1, updatedAt: 1 }).run();
+    let admitted = true;
+    const beforeWrite = () => { if (!admitted) throw Error('lease retired'); };
+    const blocked = Promise.withResolvers<void>();
+    const preceding = queueSessionWorktreeRecycle(() => blocked.promise);
+    h.close.mockClear(); media.mockClear(); h.recycle.mockClear();
+    try {
+      await patchSessionMetaInDb(id, { status: 'archived' }, { beforeWrite });
+      if (revoke) admitted = false;
+    } finally { blocked.resolve(); await preceding; await queueSessionWorktreeRecycle(async () => {}); }
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(id)).toBe('archived');
+    for (const effect of [h.close, media, h.recycle]) expect(effect).toHaveBeenCalledTimes(revoke ? 0 : 1);
+  }
 });
