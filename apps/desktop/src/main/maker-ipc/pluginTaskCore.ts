@@ -261,9 +261,13 @@ function lookupGatewayCostDiscount(
 ): number | undefined {
   const normalized = model.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
   if (!normalized) return undefined;
-  const fromPricing = getModelPriceQuote(gatewayPricing, 'xd', normalized)?.costDiscount;
-  if (typeof fromPricing === 'number' && Number.isFinite(fromPricing) && fromPricing > 0 && fromPricing < 1) {
-    return fromPricing;
+  const liveQuote = getModelPriceQuote(gatewayPricing, 'xd', normalized);
+  if (liveQuote) {
+    // 实时价格表命中该模型时以它为准：未带折扣就是全价，不能再回落到目录折扣。
+    const fromPricing = liveQuote.costDiscount;
+    return typeof fromPricing === 'number' && Number.isFinite(fromPricing) && fromPricing > 0 && fromPricing < 1
+      ? fromPricing
+      : undefined;
   }
   for (const candidate of modelPriceQuoteCandidates('xd', normalized)) {
     const discount = catalogDiscounts.get(candidate);
@@ -310,7 +314,7 @@ function supplementalMissingPerModelMoney(
   if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return none;
   // 带空模型名的行是无法归属到具体模型的差额，可能已含子代理费用；此时补算会重复计费，保守跳过。
   if (!costRows.every(entry => entry.model.trim().length > 0)) return none;
-  const { entries } = extractTurnTokenEntries(details);
+  const { entries, complete } = extractTurnTokenEntries(details);
   if (entries.length <= 1) return none;
   const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
   const missingEntries = entries.filter(entry =>
@@ -319,6 +323,8 @@ function supplementalMissingPerModelMoney(
     !coveredKeys.has(catalogReferenceModelKey(entry.model, registry)),
   );
   if (missingEntries.length === 0) return none;
+  // 分模型用量合计与整轮用量对不上时，补算金额不可信，整轮按未定价处理。
+  if (!complete) return { rows: [], unpriced: true };
   return referenceMoneyForTurnTokenEntries(
     missingEntries,
     entries,
