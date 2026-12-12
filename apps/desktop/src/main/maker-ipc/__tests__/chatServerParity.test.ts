@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -451,6 +451,118 @@ describe('server group feature parity', () => {
     expect(writableRead.ok).toBe(true);
     expect(readCalls).toHaveBeenCalledWith(roomId);
     expect(writeCalls).toHaveBeenCalledWith(roomId);
+  });
+  it('preserves the persisted thread index and its historyRevision during room-scoped or mid-flight read-only detail reads', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-chat-thread-index-guard-'));
+    fixture.realFsPrefix = root;
+    configureUserDataDir(root);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'parity-thread-index-owner', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => root,
+    });
+    const historyState = new Map<string, unknown>();
+    try {
+      service.dispose();
+      deps = {
+        ...deps,
+        chatHistoryStore: (_endpoint: string, _human: string, _reader: string, storeCurrent: () => boolean) => ({
+          async read(targetRoom: string) {
+            if (!storeCurrent()) throw new Error('OWNER_CHANGED');
+            return (historyState.get(targetRoom) as never) ?? null;
+          },
+          async write(targetRoom: string, state: unknown) {
+            if (!storeCurrent()) throw new Error('OWNER_CHANGED');
+            historyState.set(targetRoom, state);
+          },
+        }),
+      } as unknown as BotGroupChatServiceDeps;
+      service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      const otherId = '30000000-0000-4000-8000-000000000012';
+      const rootMessageId = '50000000-0000-4000-8000-000000000012';
+      const replyMessageId = '50000000-0000-4000-8000-000000000013';
+      const threadMessages = [
+        {
+          id: rootMessageId, seq: '1', authorId: otherId, author: { kind: 'human', name: 'Peer' },
+          createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null, replyCount: 1,
+          content: [{ type: 'text', text: 'thread root' }],
+        },
+        {
+          id: replyMessageId, seq: '2', authorId: selfId, author: { kind: 'human', name: 'Me' },
+          createdAt: '2026-10-03T00:00:01Z', deleted: false, threadRootId: rootMessageId,
+          content: [{ type: 'text', text: 'thread reply' }],
+        },
+      ];
+      let liftOnMessages = false;
+      let dynamicWritable = true;
+      fixture.handle.mockImplementation((route: string) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId),
+              members: [
+                { id: selfId, kind: 'human', name: 'Me', state: 'joined' },
+                { id: otherId, kind: 'human', name: 'Peer', state: 'joined' },
+              ],
+              messages: threadMessages,
+              reads: [{ thread_key: 'main', read_seq: '2' }],
+              cursor: '2',
+            },
+          };
+        }
+        if (route.includes('/messages?')) {
+          if (liftOnMessages) dynamicWritable = true;
+          return { body: [threadMessages[0]] };
+        }
+        return response(route);
+      });
+
+      const flushDiskIo = async () => {
+        await vi.advanceTimersByTimeAsync(500);
+        vi.useRealTimers();
+        try {
+          await new Promise<void>(resolve => setTimeout(resolve, 50));
+        } finally {
+          vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
+        }
+      };
+
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      await flushDiskIo();
+      const indexDir = ownerScopedUserDataPath(
+        'chat-thread-index',
+        createHash('sha256').update(`http://127.0.0.1:3018\0${selfId}`).digest('hex'),
+      );
+      const indexFile = path.join(indexDir, `${createHash('sha256').update(roomId).digest('hex')}.json`);
+      expect(existsSync(indexFile)).toBe(true);
+      const originalRaw = readFileSync(indexFile, 'utf8');
+      const originalParsed = JSON.parse(originalRaw) as { historyRevision?: string };
+      expect(typeof originalParsed.historyRevision).toBe('string');
+      expect(originalParsed.historyRevision?.length).toBeGreaterThan(0);
+
+      const roomScopedReadOnly = {
+        assertReadable() {},
+        assertWritable(target?: string) { if (target === roomId) throw new Error('room write held'); },
+      };
+      expect((await withChatRoomAuthority(roomScopedReadOnly, undefined, () => service.getGroup(roomId))).ok).toBe(true);
+      await flushDiskIo();
+      expect(existsSync(indexFile)).toBe(true);
+      expect(readFileSync(indexFile, 'utf8')).toBe(originalRaw);
+
+      dynamicWritable = false;
+      liftOnMessages = true;
+      const liftingAuthority = {
+        assertReadable() {},
+        assertWritable() { if (!dynamicWritable) throw new Error('write held'); },
+      };
+      const liftingResult = await withChatRoomAuthority(liftingAuthority, roomId, () => service.getGroup(roomId));
+      expect(liftingResult).toMatchObject({ ok: true });
+      await flushDiskIo();
+      expect(existsSync(indexFile)).toBe(true);
+      expect(readFileSync(indexFile, 'utf8')).toBe(originalRaw);
+    } finally {
+      fixture.realFsPrefix = '';
+      rmSync(root, { recursive: true, force: true });
+    }
   });
   it('republishes group attention and onChanged when a revoked optimistic read is dropped', async () => {
     const attention = vi.fn();

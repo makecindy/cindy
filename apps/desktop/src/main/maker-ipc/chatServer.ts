@@ -2585,11 +2585,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (o.beforeSequence) query.set('before', String(o.beforeSequence));
     if (o.afterSequence !== undefined) query.set('after', o.afterSequence);
     const direct = o.conversationKind === 'direct';
-    if (!direct && othersRead.stale(roomId, OTHERS_READ_RECHECK_MS)) writableHistory(roomId)?.invalidate(roomId, true);
+    const useHistory = Boolean(deps.chatHistoryStore && canWriteRoom(roomId));
+    const detailHistory = () => (useHistory ? writableHistory(roomId) : undefined);
+    if (!direct && othersRead.stale(roomId, OTHERS_READ_RECHECK_MS)) detailHistory()?.invalidate(roomId, true);
     let cacheGeneration: string | undefined;
-    const snapshotRead = deps.chatHistoryStore && canWriteRoom(roomId) ? (async () => {
+    const snapshotRead = useHistory ? (async () => {
       await ensureRegistered();
-      const roomCache = writableHistory(roomId);
+      const roomCache = detailHistory();
       if (!roomCache) return direct ? directSnapshot(roomId) : groupSnapshot(roomId);
       const value = await roomCache.snapshot<Snapshot>(roomId);
       if (canWriteRoom(roomId)) optimisticReads.reconcileReads(roomId, value.reads);
@@ -2604,9 +2606,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const initialSnapshot = (!rooms.has(roomId) || Date.now() < snapshotRetryAt) ? await snapshotRead : undefined;
     const knownInactive = Boolean(initialSnapshot && isInactiveRoom(initialSnapshot.room));
     const latestPage = !o.beforeSequence && o.afterSequence === undefined;
-    const threadIndexRead = direct || summaryOnly || !latestPage ? Promise.resolve(null) : threadIndexCache.load(roomId);
+    const threadIndexRead = direct || summaryOnly || !latestPage || !canWriteRoom(roomId) ? Promise.resolve(null) : threadIndexCache.load(roomId);
     const previous = !direct && !summaryOnly ? incompleteDetails.get(roomId) : undefined;
-    const readMessages = () => writableHistory(roomId)?.page<Message>(roomId, query) ?? readChatMessages(api, roomId, query);
+    const readMessages = () => detailHistory()?.page<Message>(roomId, query) ?? readChatMessages(api, roomId, query);
     const messagesRead = summaryOnly || previous?.page ? undefined : readMessages();
     const request = summaryOnly ? backgroundApi : api;
     const readExecutions = () => request<RoomExecution[]>(`/conversations/${roomId}/executions`);
@@ -2679,7 +2681,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     for (const e of executions.filter(e => ['queued', 'running', 'needs_input', 'stopping'].includes(e.status))) {
       if (isBotGroupAssistantWaitPrivate(waitInput(e), selfId)) continue;
       if (!e.plan_id && !summaryOnly && !sourceMessages.has(e.source_message_id)) {
-        const source = await (writableHistory(roomId)?.message<Message>(roomId, e.source_message_id) ?? readMessage(roomId, e.source_message_id)).catch(error => {
+        const source = await (detailHistory()?.message<Message>(roomId, e.source_message_id) ?? readMessage(roomId, e.source_message_id)).catch(error => {
           if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) return undefined;
           throw error;
         });
@@ -2712,7 +2714,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const deciding = planning.get(roomId);
     if (deciding) speakers.push({ botId: deciding.botId, sessionId: null, activity: 'planning', isSelfRequested: true, sourceMessageId: deciding.sourceMessageId, threadRootId: null, timelineAt: deciding.timelineAt, ...speakerRequesterName(deciding.botId, selfId) });
     const messages = summaryOnly ? [] : await messageViews(roomId, page, s.members, ownerMembers, s.room.assistant_device_id ?? null);
-    const projection = !summaryOnly ? await writableHistory(roomId)?.projection<Message>(roomId, o.sourceMessageIds ?? []) : undefined;
+    const projection = !summaryOnly ? await detailHistory()?.projection<Message>(roomId, o.sourceMessageIds ?? []) : undefined;
     const messageUpdates = projection ? await messageViews(roomId, shownMessages(projection.messages, s.members, s.room.assistant_device_id ?? null), s.members, ownerMembers, s.room.assistant_device_id ?? null) : undefined;
     const positions = readPositions(roomId, s, [...page, ...(projection?.messages ?? [])]);
     for (const views of [messages, messageUpdates ?? []]) markReadByOthers(views, positions);
@@ -2726,7 +2728,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       mainChat = fullPage;
     } else if (!direct) {
       const row = await mainChatForRow(roomId, s, cacheGeneration, () => readBotGroupListMessagePage(
-        query => writableHistory(roomId)?.page<Message>(roomId, query) ?? readChatMessages(backgroundApi, roomId, query),
+        query => detailHistory()?.page<Message>(roomId, query) ?? readChatMessages(backgroundApi, roomId, query),
       ));
       mainChat = latestMainPage ? [...fullPage, ...row] : row;
     }
@@ -2742,18 +2744,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const readSnapshot = withOptimisticReads(roomId, s);
     const reads = threadReads(s);
     if (reads) for (const view of [...messages, ...(messageUpdates ?? [])]) if (!view.threadRootId && (view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, s.mentionReadIds);
+    const threadWritable = canWriteRoom(roomId) && (!deps.chatHistoryStore || !!cacheGeneration);
     const prevThreadRevision = threadIndexRevisions.get(roomId);
     const historyRevisionChanged = !!cacheGeneration && !!prevThreadRevision && prevThreadRevision !== cacheGeneration;
-    const cachedRevisionMismatch = !!loadedThreadIndex && (loadedThreadIndex.historyRevision ?? undefined) !== cacheGeneration;
-    if (historyRevisionChanged || cachedRevisionMismatch) {
+    const cachedRevisionMismatch = !!loadedThreadIndex && (!threadWritable || (loadedThreadIndex.historyRevision ?? undefined) !== cacheGeneration);
+    if (threadWritable && (historyRevisionChanged || cachedRevisionMismatch)) {
       forgetRoomThreadIndex(roomId);
     }
-    if (cacheGeneration && canWriteRoom(roomId)) threadIndexRevisions.set(roomId, cacheGeneration);
+    if (cacheGeneration && threadWritable) threadIndexRevisions.set(roomId, cacheGeneration);
     const cachedThreadIndex = historyRevisionChanged || cachedRevisionMismatch ? null : loadedThreadIndex;
     const hydrateHistorical = !direct && !summaryOnly && !supportsGroupThreadIndex && o.includeHistoricalThreads === true;
-    if (hydrateHistorical && latestPage && canWriteRoom(roomId)) startThreadHistoryBackfill(roomId, s, rawSnapshot.messages, fullPage, cachedThreadIndex);
+    if (hydrateHistorical && latestPage && threadWritable) startThreadHistoryBackfill(roomId, s, rawSnapshot.messages, fullPage, cachedThreadIndex);
     const threadResult = reads && !direct
-      ? threadSummaries(roomId, s, page, rawSnapshot.messages, fullPage, reads, hydrateHistorical, cachedThreadIndex, !summaryOnly && latestPage, cacheGeneration)
+      ? threadSummaries(roomId, s, page, rawSnapshot.messages, fullPage, reads, hydrateHistorical, cachedThreadIndex, !summaryOnly && latestPage && threadWritable, cacheGeneration)
       : undefined;
     const threadList = threadResult?.summaries;
     const threadsSyncing = hydrateHistorical && (threadBackfillState.get(roomId)?.status === 'running' || threads.hasPending(roomId));
