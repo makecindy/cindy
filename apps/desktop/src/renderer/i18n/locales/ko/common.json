@@ -10037,9 +10037,14 @@
         "pluginNameLabel": "플러그인",
         "pluginIdLabel": "플러그인 id",
         "hostsLabel": "조직 ID 요청 호스트",
+        "debugTitle": "Cindy 디버그 ID 확인",
+        "debugDescription": "설치 후 이 개발용 사본은 아래 도메인으로 요청을 보낼 때 현재 개인 ID로 발급된 디버그 토큰을 함께 보냅니다. 방금 빌드한 플러그인이 맞는지 확인하세요. 확인하지 않아도 설치는 진행되며, 디버그 ID만 사용하지 않습니다.",
+        "debugHostsLabel": "디버그 토큰을 받는 도메인",
         "typedIdLabel": "확인하려면 플러그인 id <strong>{{id}}</strong> 입력",
         "confirm": "설치 및 테스트 허용",
-        "cancel": "취소"
+        "cancel": "취소",
+        "debugConfirm": "설치하고 디버그 ID 사용",
+        "debugCancel": "설치만 하기"
       },
       "installConsent": {
         "purposeTitle": "설치 후 할 수 있는 일",
@@ -10349,6 +10354,9 @@
         "networkSecretGhCliDetail": "호스트는 필요할 때만 로컬 gh 로그인 토큰을 읽어 GitHub API 요청에만 주입합니다. 플러그인 코드는 토큰을 읽거나 저장할 수 없습니다. gh를 사용할 수 없으면 플러그인 설정에서 예비 Personal Access Token을 구성할 수 있습니다.",
         "networkSecretOrganizationIdentity": "Cindy 조직 사용자 신원을 자격 증명 \"{{name}}\"(으)로 사용합니다",
         "networkSecretOrganizationIdentityDetail": "Cindy가 필요할 때 단기 신원 어설션을 발급하며, 호스트만 명시된 서비스 호스트로 전송합니다. 플러그인 코드는 토큰을 읽거나 저장할 수 없습니다.",
+        "networkSecretPublicIdentity": "Cindy 신원 사용: 플러그인 백엔드에 이 플러그인 전용 고정 ID를 제공합니다(이메일, 전화번호 등 연락처 정보는 포함되지 않음)",
+        "identityUseTitle": "Cindy 신원 사용",
+        "identityUsePersonal": "개인 신원에서는 자동으로 제공됩니다: 플러그인 전용 ID이며 이메일, 전화번호 등 연락처 정보는 포함되지 않습니다",
         "networkSecretOauth": "{{host}}에서 OAuth 또는 연결된 계정으로 {{name}} 사용",
         "networkSecretOauthDetail": "로그인과 토큰은 Cindy가 관리합니다. 새로 인증하거나 호환되는 연결된 계정을 선택할 수 있습니다. 아래 권한 범위를 확인하세요. 연결된 계정은 기존 권한을 사용합니다.",
         "networkConnections": "내가 추가한 {{label}}에 연결 가능",
@@ -14994,7 +15002,10 @@
       "portrait": "프로필 사진 {{number}}",
       "upload": "이미지 업로드",
       "generateAvatar": "프로필 사진 생성",
-      "useAvatar": "이 사진 사용"
+      "useAvatar": "이 사진 사용",
+      "liveAvatars": "라이브 아바타",
+      "liveBlackCat": "미니멀 검은 고양이",
+      "liveBlackCatHint": "대화 상태에 따라 실시간 반응"
     },
     "import": {
       "title": "동반자 가져오기",

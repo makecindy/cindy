@@ -6785,7 +6785,7 @@ describe('session-agent-switch handoff injection', () => {
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
     const id = 'empty-chain-task-choice';
     const row = { id, status: 'active', source: 'bot', agentKind: 'pi', sdkSessionId: 'native-history',
-      model: 'old', providerId: 'source', contextTokens: 0, fastMode: false, effort: 'high' };
+      model: 'old', providerId: 'source', contextTokens: 0, lastTurnEndedAt: Date.now(), fastMode: false, effort: 'high' };
     const target = { id: 'target', connected: true, agents: ['pi'], routing: { pi: {} },
       models: { pi: [{ id: 'next', efforts: ['high'], defaultEffort: 'high', contextWindow: 128000, contextWindowVerified: true }] } };
     const runtime = { ...createSession({ id, agentKind: 'pi' }), model: row.model,
@@ -6810,7 +6810,9 @@ describe('session-agent-switch handoff injection', () => {
       assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
-      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => 128000,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: (_catalog: unknown, _kind: string, _provider: string, model: string) =>
+        model === 'next' ? target.models.pi[0]!.contextWindow : 128000,
       getDesktopProviderService: () => ({ listProviders: async () => [target] }),
       localModelWindowSwitchErrorCode: (code: string) => code,
       clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
@@ -6837,6 +6839,13 @@ describe('session-agent-switch handoff injection', () => {
     setCurrentDbClient(db as never, 'fixture-owner');
     setSessionProvider(id, row.providerId);
     try {
+      target.models.pi[0]!.contextWindow = 24_000;
+      await expect(selector(id, 'next', 'target', undefined, undefined, {
+        source: 'user', applyingUserSelectionOnSend: true,
+      })).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+      expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
+      expect(runtime.setModel).not.toHaveBeenCalled();
+      target.models.pi[0]!.contextWindow = 128000;
       target.connected = false;
       await expect(pick()).rejects.toThrow('unavailable');
       expect(pending.get(id)).toBeUndefined();
