@@ -300,6 +300,26 @@ it('classifies clone errors and sanitizes credentials in diagnostics', () => {
   ).toBe('network_error');
   expect(
     classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: 'ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.',
+      }),
+    ).reason,
+  ).toBe('network_error');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: 'ssh: connect to host git.internal port 22: Connection refused\nfatal: Could not read from remote repository.',
+      }),
+    ).reason,
+  ).toBe('network_error');
+  expect(
+    classifyCloneError(
       new GitRunError({ args: ['clone'], exitCode: 128, stdout: '', stderr: 'fatal: write error: No space left on device' }),
     ).reason,
   ).toBe('disk_full');

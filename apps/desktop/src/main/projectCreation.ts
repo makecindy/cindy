@@ -77,18 +77,18 @@ export function classifyCloneError(error: unknown): {
       return { reason: 'directory_not_empty', detail };
     }
     if (
+      /could not resolve host|failed to connect|connection refused|connection timed out|connection reset|connection closed by remote host|ssh: connect to host|kex_exchange_identification|network is unreachable|no route to host|temporary failure in name resolution|name or service not known|broken pipe|unable to access|rpc failed|early eof|unexpected disconnect|ssl|tls|gnutls|schannel|recv failure|operation timed out/.test(
+        text,
+      )
+    ) {
+      return { reason: 'network_error', detail };
+    }
+    if (
       /repository\s+(?:.*\s+)?not found|does not appear to be a git repository|could not read from remote repository|returned error: 404/.test(
         text,
       )
     ) {
       return { reason: 'not_found', detail };
-    }
-    if (
-      /could not resolve host|failed to connect|connection refused|connection timed out|connection reset|unable to access|rpc failed|early eof|unexpected disconnect|ssl|tls|gnutls|schannel|recv failure|operation timed out/.test(
-        text,
-      )
-    ) {
-      return { reason: 'network_error', detail };
     }
     return { reason: 'unknown', detail };
   }
