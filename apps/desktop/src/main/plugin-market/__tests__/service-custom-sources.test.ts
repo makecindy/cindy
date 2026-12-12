@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { runMarketOperation } from '../stage5MarketCatalogCore.js';
+import { discoveredPackageReads } from '../sources/discover.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1334,6 +1336,52 @@ describe('PluginMarketService 自定义市场图标', () => {
         fs.renameSync(backupPath, iconPath);
       }
     }
+  });
+
+  it('loads a protected icon through a saved source alias and keeps its original directory binding', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-market-icon-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/alpha', id: 'alpha', icon: 'icon.png', iconBytes: 'ALPHA' },
+    ]);
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const alias = path.join(root, 'alias');
+    fs.symlinkSync(dir, alias, linkType);
+    const h = harness([], [{ name: 'team-lib', dir: alias }]);
+    const run = <T>(fn: () => Promise<T>) => runMarketOperation({ assertCurrent() {}, scope: () => ({
+      owner: 'owner', holdGeneration: 1, serverRoot: 'https://fixture.invalid', document: 'fixture', realm: 'global',
+    }) }, fn);
+    const item = (await run(() => h.service.snapshot({ customSourcesOnly: true }))).items[0]!;
+    expect(item.customIconKey).toBeTruthy();
+    const request = { pluginId: item.pluginId, expectedIconKey: item.customIconKey! };
+    const original = MarketSourceManager.prototype.withDiscoveredSource;
+    let replace = false;
+    let calls = 0;
+    const discovery = vi.spyOn(MarketSourceManager.prototype, 'withDiscoveredSource')
+      .mockImplementation(function (this: MarketSourceManager, name, visitor, options) {
+        return original.call(this, name, async entry => {
+          if (!entry.result.ok) throw new Error('expected fixture');
+          const plugin = entry.result.marketplace.plugins[0]!;
+          const reads = discoveredPackageReads.get(plugin)!;
+          const read = reads.read.bind(reads);
+          reads.read = async (file, limit) => {
+            calls++;
+            if (replace) {
+              fs.renameSync(plugin.dir, plugin.dir + '-original');
+              fs.symlinkSync(fs.realpathSync(plugin.dir + '-original'), plugin.dir, linkType);
+            }
+            return read(file, limit);
+          };
+          return visitor(entry);
+        }, options);
+      });
+    try {
+      expect(await run(() => h.service.localIcons([request]))).toMatchObject([{ status: 'loaded', dataUrl: 'data:image/png;base64,QUxQSEE=' }]);
+      replace = true;
+      const result = await run(() => h.service.localIcons([request]));
+      expect(result[0]?.status).not.toBe('loaded');
+      expect(calls).toBe(2);
+    } finally { discovery.mockRestore(); }
   });
 
   it('treats missing, oversized and invalid-extension icons as deterministic absence', async () => {

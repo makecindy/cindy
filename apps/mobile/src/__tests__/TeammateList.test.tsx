@@ -18,6 +18,7 @@ vi.mock('react-native', () => ({
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: async () => ({ blocks: [] }) }) }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   subscribe: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
+  subscribeHomeStatus: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
   getSessionLiveActivity: (id: string) => h.awaiting.has(id) ? { phase: 'needs-interaction' } : null,
   getPendingInteractions: () => [],
 } }));

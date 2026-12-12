@@ -17,20 +17,26 @@ import { resolveGhostContentPath } from './ghostContentTree.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
+interface PackageReads {
+  directory(path: string): void;
+  read(path: string, limit: number): Promise<{ bytes: Buffer }>;
+}
+
 export async function readGhostReadmeFromDir(
   dir: string,
   manifest: GhostManifest,
   locale: string | null | undefined,
+  reads?: PackageReads,
 ): Promise<GhostReadmeContent | null> {
   const readmePath = ghostReadmePathFor(manifest, locale);
   if (!readmePath) return null;
   let root: string;
   try {
-    root = await fs.promises.realpath(dir);
+    root = reads ? dir : await fs.promises.realpath(dir);
   } catch {
     return null;
   }
-  const markdownBytes = await readPackageFile(dir, root, readmePath, GHOST_README_MAX_BYTES);
+  const markdownBytes = await readPackageFile(dir, root, readmePath, GHOST_README_MAX_BYTES, reads);
   if (!markdownBytes) return null;
   let markdown: string;
   try {
@@ -47,12 +53,13 @@ export async function readGhostReadmeFromDir(
     if (count >= GHOST_README_MAX_IMAGES) break;
     const mime = ghostIconMimeType(imagePath);
     if (!mime) continue;
-    const bytes = await readPackageFile(dir, root, imagePath, GHOST_README_IMAGE_MAX_BYTES);
+    const bytes = await readPackageFile(dir, root, imagePath, GHOST_README_IMAGE_MAX_BYTES, reads);
     if (!bytes || totalBytes + bytes.length > GHOST_README_IMAGES_MAX_TOTAL_BYTES) continue;
     images[imagePath] = `data:${mime};base64,${bytes.toString('base64')}`;
     count += 1;
     totalBytes += bytes.length;
   }
+  reads?.directory(root);
   return { path: readmePath, markdown, images };
 }
 
@@ -61,8 +68,18 @@ async function readPackageFile(
   root: string,
   relPath: string,
   maxBytes: number,
+  reads?: PackageReads,
 ): Promise<Buffer | null> {
   try {
+    if (reads) {
+      const target = path.resolve(dir, relPath);
+      const relative = path.relative(root, target);
+      if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
+      reads.directory(root);
+      const { bytes } = await reads.read(target, maxBytes);
+      reads.directory(root);
+      return bytes;
+    }
     const absPath = await resolveGhostContentPath(dir, relPath, {
       expect: 'file',
       label: 'ghost readme',

@@ -252,6 +252,49 @@ describe('RsbWebviewAutomation act', () => {
     expect(harness.sendCommand).not.toHaveBeenCalled();
   });
 
+  it('scrolls the page by the resolved delta and reports the landing position', async () => {
+    const expressions: string[] = [];
+    const harness = debuggerHarness(async (method, params) => {
+      if (method === 'Runtime.evaluate') {
+        expressions.push(String(params?.expression));
+        return { result: { value: { scrolled: true, target: 'page', scroll: { x: 0, y: 900, movedY: -300, atTop: false } } } };
+      }
+      return {};
+    });
+
+    const result = await automation().act('tab-1', harness.wc, {
+      kind: 'scroll',
+      direction: 'up',
+      pixels: 300,
+    });
+
+    expect(result).toMatchObject({
+      tabId: 'tab-1',
+      kind: 'scroll',
+      direction: 'up',
+      deltaX: 0,
+      deltaY: -300,
+      scrolled: true,
+      target: 'page',
+      scroll: { y: 900, movedY: -300 },
+    });
+    expect(expressions).toHaveLength(1);
+    expect(expressions[0]).toContain('(null, null, 0, -300)');
+  });
+
+  it('surfaces page scroll exceptions instead of reporting success', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Runtime.evaluate') {
+        return { exceptionDetails: { text: 'Uncaught', exception: { description: 'Error: blocked' } } };
+      }
+      return {};
+    });
+
+    await expect(
+      automation().act('tab-1', harness.wc, { kind: 'scroll', deltaY: 200 }),
+    ).rejects.toThrow('Error: blocked');
+  });
+
   it('uses native keyboard input for browser-default navigation keys', async () => {
     const harness = debuggerHarness(async () => {
       throw new Error('unexpected debugger command');

@@ -406,6 +406,7 @@ export function AuthProvider({
 
     return () => {
       disposed = true;
+      loginOperationRef.current++;
       unsubscribe();
     };
   }, [applyIncomingState]);
@@ -556,6 +557,9 @@ export function AuthProvider({
     if (operation === loginOperationRef.current) setLoginState(null);
   }, []);
 
+  const nativeLocalMode = !!window.electronAPI && (window.electronAPI.hostConnection?.client === undefined ||
+    window.electronAPI.hostConnection.client === 'desktop');
+
   const enterLocalMode = useCallback(async () => {
     const operation = ++loginOperationRef.current;
     try {
@@ -581,9 +585,21 @@ export function AuthProvider({
   }, [applyIncomingState, runDataOwnerBoundary]);
 
   const exitLocalMode = useCallback(async () => {
-    const state = await runDataOwnerBoundary(() => authServiceRef.current!.exitLocalMode());
+    const delegated = window.electronAPI?.hostClientMode === true;
+    const operation = delegated ? ++loginOperationRef.current : undefined;
+    const generation = activeDataOwnerGenerationRef.current;
+    const service = authServiceRef.current;
+    if (!service || !nativeLocalMode) throw new Error('Native window required');
+    const state = await runDataOwnerBoundary(async () => {
+      const reply = await service.exitLocalMode();
+      if (service !== authServiceRef.current ||
+          (delegated && (operation !== loginOperationRef.current || reply.mode !== 'signed-out' || reply.dataOwnerId !== null || reply.ownerBoundaryPending ||
+          reply.ownerGeneration <= generation || reply.ownerGeneration < activeDataOwnerGenerationRef.current)))
+        throw new Error('Local mode exit was not confirmed');
+      return reply;
+    });
     applyIncomingState(state);
-  }, [applyIncomingState, runDataOwnerBoundary]);
+  }, [applyIncomingState, runDataOwnerBoundary, nativeLocalMode]);
 
   const getAccountDeletionAvailability = useCallback(
     () => authServiceRef.current!.getAccountDeletionAvailability(),
@@ -643,7 +659,7 @@ export function AuthProvider({
       switchAccount,
       beginAddAccount,
       cancelAddAccount,
-      enterLocalMode: window.electronAPI?.hostConnection?.client === 'browser' ? null : enterLocalMode,
+      enterLocalMode: nativeLocalMode ? enterLocalMode : null,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
@@ -679,6 +695,7 @@ export function AuthProvider({
       beginAddAccount,
       cancelAddAccount,
       enterLocalMode,
+      nativeLocalMode,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,

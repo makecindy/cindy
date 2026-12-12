@@ -37,7 +37,9 @@ import {
   type RegionScreenshotHit,
 } from '../../shared/regionScreenshot';
 import { hideScreenshotOverlay, showScreenshotOverlay, type OverlayPool, type OverlayWindow } from './overlays';
-import type { SnapshotHelper, SnapshotWindow } from './snapshotHost';
+import { x11CoordinateMapping, type SnapshotHelper, type SnapshotWindow, type X11CoordinateMapping } from './snapshotHost';
+
+export { x11CoordinateMapping, type X11CoordinateMapping };
 
 const log = createLogger('region-screenshot:session');
 
@@ -78,25 +80,6 @@ export interface RegionScreenshotSessionDeps {
   openRecording?: (bytes: Uint8Array<ArrayBuffer>, format: RegionRecordingFormat, display: Display) => boolean;
   onClosed: () => void;
   onRevealed?: () => void;
-}
-
-export interface X11CoordinateMapping {
-  scale: number;
-  x: number;
-  y: number;
-}
-
-export function x11CoordinateMapping(
-  displays: readonly Pick<Display, 'scaleFactor' | 'bounds'>[],
-): X11CoordinateMapping | null {
-  const scale = displays[0]?.scaleFactor;
-  if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
-  if (displays.some((display) => display.scaleFactor !== scale)) return null;
-  return {
-    scale,
-    x: Math.min(...displays.map(({ bounds }) => bounds.x)),
-    y: Math.min(...displays.map(({ bounds }) => bounds.y)),
-  };
 }
 
 function toGlobalDip(

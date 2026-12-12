@@ -1351,7 +1351,14 @@ function acceptSessionStateSource(
     clearSourcedSessionState(sessionId, sources);
     emit();
   }
-  sources.set(sessionId, deviceId);
+  if (previous !== deviceId) {
+    sources.set(sessionId, deviceId);
+    if (sources === sessionInteractionSources
+      ? pendingInteractions.has(sessionId)
+      : sessionLiveActivity.has(sessionId) || sessionRunning.has(sessionId)) {
+      bumpHomeStatusVersion();
+    }
+  }
   return true;
 }
 
@@ -1967,6 +1974,20 @@ function recomputeSessions(): void {
   const previousRetention = new Map(
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
   );
+  const previousStatusOwnership = new Map<string, { indexed?: string; canonical?: string }>();
+  for (const sessionId of pendingInteractions.keys()) {
+    previousStatusOwnership.set(sessionId, {
+      indexed: sessionDeviceIndex.get(sessionId),
+      canonical: mergedSessionById.get(sessionId)?.canonicalDeviceId,
+    });
+  }
+  for (const sessionId of sessionLiveActivity.keys()) {
+    if (previousStatusOwnership.has(sessionId)) continue;
+    previousStatusOwnership.set(sessionId, {
+      indexed: sessionDeviceIndex.get(sessionId),
+      canonical: mergedSessionById.get(sessionId)?.canonicalDeviceId,
+    });
+  }
   sessionDeviceIndex.clear();
   const identity = deviceList
     ? buildDeviceIdentity(deviceList, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
@@ -2015,6 +2036,13 @@ function recomputeSessions(): void {
   reconcileVisibleSessions();
   mergedSessionById.clear();
   for (const session of mergedSessions) mergedSessionById.set(session.id, session);
+  for (const [sessionId, previous] of previousStatusOwnership) {
+    if (sessionDeviceIndex.get(sessionId) !== previous.indexed
+      || mergedSessionById.get(sessionId)?.canonicalDeviceId !== previous.canonical) {
+      bumpHomeStatusVersion();
+      break;
+    }
+  }
   for (const sources of [sessionRuntimeSources, sessionInteractionSources]) {
     for (const [sessionId, deviceId] of sources) {
       if (sessionDeviceIndex.has(sessionId) && !sessionStateWriteAllowed(sessionId, deviceId)) {
@@ -4716,7 +4744,7 @@ export const remoteSessionStore = {
     pendingInteractionsAuthoritative.add(sessionId);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
-      if (streamingChanged || authorityChanged) emit();
+      if (streamingChanged || authorityChanged || homeStatusNotifyPending) emit();
       return;
     }
     setPendingInteractionState(sessionId, next);

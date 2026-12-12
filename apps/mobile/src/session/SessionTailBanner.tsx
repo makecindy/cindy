@@ -1,4 +1,5 @@
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
+import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { resolveMobileErrorExplain } from './chatErrorExplain';
 import { NoticeExplainButton } from './NoticeExplainSheet';
@@ -20,6 +21,8 @@ export interface SessionTailBannerProps {
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   providerGroupSwitchOffer?: { label: string; onPress(): void } | null;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
   onContinue(): void;
   onDismiss(): void;
 }
@@ -35,6 +38,8 @@ export function SessionTailBanner({
   onDiagnose,
   modelGroupSwitchOffer,
   providerGroupSwitchOffer,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal,
 }: SessionTailBannerProps) {
   const { t } = useTranslation();
   const isInterrupted =
@@ -64,8 +69,17 @@ export function SessionTailBanner({
           t,
         )
       : null;
-  const showContinue = state.kind === 'interrupted' || state.retryable;
-  const switchOffer = providerGroupSwitchOffer ?? modelGroupSwitchOffer;
+  const isProviderSafetyRefusal =
+    state.kind === 'error-tail'
+    && state.continueKind === 'error'
+    && isProviderSafetyRefusalError(state.rawError ?? '', state.reason ?? undefined);
+  const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
+  const showContinue =
+    state.kind === 'interrupted'
+    || (isProviderSafetyRefusal ? Boolean(modelSwitchedSinceRefusal) : state.retryable);
+  const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
+  const effectiveProviderGroupSwitchOffer = isProviderSafetyRefusal ? null : providerGroupSwitchOffer;
+  const switchOffer = effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer;
   const actions = (
     <>
       {switchOffer ? (
@@ -75,7 +89,17 @@ export function SessionTailBanner({
           busy={busy}
           label={switchOffer.label}
           onPress={switchOffer.onPress}
-          testID={providerGroupSwitchOffer ? "session.tailBanner.providerGroupSwitch" : "session.tailBanner.modelGroupSwitch"}
+          testID={effectiveProviderGroupSwitchOffer ? "session.tailBanner.providerGroupSwitch" : "session.tailBanner.modelGroupSwitch"}
+        />
+      ) : null}
+      {showSwitchModelAndRetry && onSwitchModelAndRetry ? (
+        <ErrorNoticeAction
+          primary={!switchOffer}
+          disabled={busy}
+          busy={busy}
+          label={t('session.tail.switchModelAndRetry')}
+          onPress={onSwitchModelAndRetry}
+          testID="session.tailBanner.switchModelAndRetry"
         />
       ) : null}
       {showContinue ? (

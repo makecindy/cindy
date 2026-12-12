@@ -1,11 +1,41 @@
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export interface LocalDirectoryIdentity {
   path: string;
   dev: bigint;
   ino: bigint;
+}
+
+export interface PrepareWindowsVolumeCheckOptions {
+  preferPowerShell?: boolean;
+}
+
+type NativeCall = (...args: unknown[]) => unknown;
+
+interface NativeLibrary {
+  func(signature: string): NativeCall;
+}
+
+interface KoffiBinding {
+  load(name: string): NativeLibrary;
+}
+
+interface WindowsVolumeApi {
+  getDriveTypeW: (rootPath: string) => number;
+  getVolumeInformationW: (
+    rootPath: string,
+    volumeName: Buffer | null,
+    volumeNameSize: number,
+    serialNumber: Buffer,
+    maxComponentLength: Buffer | null,
+    fileSystemFlags: Buffer | null,
+    fileSystemName: Buffer,
+    fileSystemNameSize: number,
+  ) => number;
 }
 
 const DARWIN_HFS_TYPE = 25n;
@@ -14,6 +44,82 @@ const DARWIN_LOCAL_FILESYSTEMS = new Set([DARWIN_HFS_TYPE, DARWIN_APFS_TYPE]);
 const LINUX_LOCAL_FILESYSTEMS = new Map([
   ['ext4', 0xef53n], ['xfs', 0x58465342n], ['btrfs', 0x9123683en], ['tmpfs', 0x01021994n],
 ]);
+const WINDOWS_LOCAL_DRIVE_TYPES = new Set([2, 3]);
+const WINDOWS_LOCAL_FILESYSTEMS = new Set(['NTFS', 'ReFS']);
+
+let cachedWindowsVolumeApi: WindowsVolumeApi | null | undefined;
+
+function loadWindowsVolumeApi(): WindowsVolumeApi | null {
+  if (cachedWindowsVolumeApi !== undefined) return cachedWindowsVolumeApi;
+  if (process.platform !== 'win32') {
+    cachedWindowsVolumeApi = null;
+    return null;
+  }
+  const anchors: string[] = [];
+  const push = (candidate: string | undefined): void => {
+    if (candidate && !anchors.includes(candidate)) anchors.push(candidate);
+  };
+  try {
+    push(fileURLToPath(import.meta.url));
+  } catch {
+  }
+  push(path.join(path.dirname(process.execPath), '..', 'package.json'));
+  push(path.join(path.dirname(process.execPath), 'resources', 'app', 'package.json'));
+  push(path.join(process.cwd(), 'package.json'));
+  let koffi: KoffiBinding | null = null;
+  for (const anchor of anchors) {
+    try {
+      koffi = createRequire(anchor)('koffi') as KoffiBinding;
+      break;
+    } catch {
+    }
+  }
+  if (!koffi) {
+    cachedWindowsVolumeApi = null;
+    return null;
+  }
+  try {
+    const kernel32 = koffi.load('kernel32.dll');
+    cachedWindowsVolumeApi = {
+      getDriveTypeW: kernel32.func('uint32_t GetDriveTypeW(str16)') as WindowsVolumeApi['getDriveTypeW'],
+      getVolumeInformationW: kernel32.func(
+        'int GetVolumeInformationW(str16, void *, uint32_t, void *, void *, void *, void *, uint32_t)',
+      ) as WindowsVolumeApi['getVolumeInformationW'],
+    };
+    return cachedWindowsVolumeApi;
+  } catch {
+    cachedWindowsVolumeApi = null;
+    return null;
+  }
+}
+
+function verifyWindowsVolumesNative(roots: ReadonlyMap<string, bigint>): Map<string, bigint> | undefined {
+  if (process.platform !== 'win32') return undefined;
+  const api = loadWindowsVolumeApi();
+  if (!api) return undefined;
+  const verified = new Map<string, bigint>();
+  for (const [drive, expectedSerial] of roots) {
+    const rootPath = `${drive}\\`;
+    const driveType = api.getDriveTypeW(rootPath);
+    if (!WINDOWS_LOCAL_DRIVE_TYPES.has(driveType)) throw new Error('Unsupported volume');
+    const serialBuffer = Buffer.alloc(4);
+    const fileSystemBuffer = Buffer.alloc(128);
+    if (!api.getVolumeInformationW(rootPath, null, 0, serialBuffer, null, null, fileSystemBuffer, 64)) {
+      throw new Error('Unverified Windows volume');
+    }
+    const rawFileSystem = fileSystemBuffer.toString('utf16le');
+    const nullIndex = rawFileSystem.indexOf('\0');
+    const fileSystem = nullIndex >= 0 ? rawFileSystem.slice(0, nullIndex) : rawFileSystem;
+    if (!WINDOWS_LOCAL_FILESYSTEMS.has(fileSystem)) throw new Error('Unsupported volume');
+    const serial = BigInt(serialBuffer.readUInt32LE(0));
+    if (serial === 0n || expectedSerial !== serial || verified.has(drive)) {
+      throw new Error('Unverified volume serial');
+    }
+    verified.set(drive, serial);
+  }
+  if (verified.size !== roots.size) throw new Error('Incomplete volume metadata');
+  return verified;
+}
 
 function mountPath(field: string): string {
   return field.replace(/\\([0-7]{3})/g, (_match, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)));
@@ -61,9 +167,21 @@ function windowsDriveRoots(chains: DirectoryChains) {
   return roots.size ? roots : null;
 }
 
-export async function prepareWindowsVolumeCheck(chains: DirectoryChains) {
+export async function prepareWindowsVolumeCheck(
+  chains: DirectoryChains,
+  options?: PrepareWindowsVolumeCheckOptions,
+) {
   const roots = windowsDriveRoots(chains);
   if (!roots) throw new Error('Unverified Windows drive roots');
+  if (!options?.preferPowerShell) {
+    const nativeVerified = verifyWindowsVolumesNative(roots);
+    if (nativeVerified !== undefined) {
+      return (current: DirectoryChains) => {
+        const drives = windowsDriveRoots(current);
+        return drives !== null && [...drives].every(([drive, serial]) => nativeVerified.get(drive) === serial);
+      };
+    }
+  }
   const powershell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = "$ErrorActionPreference = 'Stop'; "
     + 'foreach ($drive in (ConvertFrom-Json -InputObject $env:CINDY_SSH_PROBE_DRIVES)) { '

@@ -176,7 +176,8 @@ describe('device-link auto-title wiring', () => {
     expect(start).toBeGreaterThan(-1);
     const body = registerSource.slice(start, registerSource.indexOf('\n  };', start));
     expect(body).toMatch(/if \(!isDeviceLinkInvoke\(\)\) return noop;/);
-    expect(body).toMatch(/eligible = true;/);
+    expect(body).toMatch(/createAsyncAutoTitleCommitter\(/);
+    expect(body).toMatch(/isSessionAutoTitleEligible\(sid\)/);
   });
 });
 
