@@ -4,6 +4,8 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
+  - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
@@ -37,7 +39,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-11
+verified: 2026-12-12
 verifiedRevision: da718ece5701c3a190d6f6ef979b9e0e992618fe
 ---
 
@@ -57,6 +59,10 @@ verifiedRevision: da718ece5701c3a190d6f6ef979b9e0e992618fe
 ## 让项目和任务更容易区分
 
 在桌面侧栏，打开任务列表标题旁的显示设置，勾选 **加强层级**。项目/分组与对话任务会以更清晰的缩进树状结构呈现（当有已连接的远程设备且开启按设备分组时，顶部会展示电脑分组形成三级树；收件箱模式下则按各收件箱分组缩进），项目行在已配置或自动识别到图标时直接展示对应图标，任务行（含开启时显示的行首模型图标）清晰归属在对应分组下；开启后还可在 **树形引导线** 中自定义选择 **无 / 柔和 / 明显**。这个选项默认关闭，任务列表和收件箱分别记住你的选择。
+
+## 在同一任务里切换模型
+
+在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
 
 ## 恢复已归档任务的 worktree
 

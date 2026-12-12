@@ -39,7 +39,7 @@ import {
   __ingestGhostBadgeForTest,
   __resetGhostUnreadForTest,
 } from '@/cindy-brain/ghostUnreadStore';
-import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { toGhostPluginListItem, type GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import {
   __resetPluginInstallProgressForTest,
   beginPluginInstallProgress,
@@ -144,6 +144,28 @@ const marketPlugin: PluginMarketItem = {
 
 describe('GhostPluginCard', () => {
   afterEach(() => __resetGhostUnreadForTest());
+
+  it('distinguishes managed engine-only plugins from team plugins with model tools', () => {
+    const manifest = {
+      schemaVersion: 3 as const, id: 'fixture-engine', name: 'BYOK engine', version: '1.0.2', entry: 'main.js',
+      kind: 'chip' as const, harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp' as const, entry: 'engine.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' as const } }],
+    };
+    const ghost = { manifest, dir: 'fixture-engine', namespace: 'acme', namespaceState: 'confirmed' as const,
+      enabled: true, approval: { state: 'approved' as const, revision: 'fixture' } };
+    const card = (item: GhostPluginListItem) => <GhostPluginCard item={item} onPrimary={vi.fn()} onManage={vi.fn()} />;
+    const view = render(card(toGhostPluginListItem({ ...ghost, byokManagedBy: [] })));
+    expect(screen.getByText('newChat.pluginEngines.byokEnterpriseManaged').closest('.sr-only')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
+
+    view.rerender(card(toGhostPluginListItem({ ...ghost, manifest: { ...manifest,
+      tools: [{ name: 'lookup', description: 'Look up a record.' }],
+    } })));
+    expect(screen.queryByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeNull();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+  });
 
   it('opens plugin details from the whole card for a command plugin', () => {
     const onPrimary = vi.fn();

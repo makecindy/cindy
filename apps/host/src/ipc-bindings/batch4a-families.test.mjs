@@ -1194,6 +1194,30 @@ test('P2-6: Account A MCP harness refresh never invalidates Account B Pi runtime
   h.assertNoResultMismatch();
 });
 
+test('P2-6b: Host MCP harness refresh triggers live session MCP hot-mount sync only for the current owner', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const syncedReasons = [];
+  const runtime = { invalidatePiEnvironment: () => {} };
+  const isOwnerCurrent = ingress => {
+    const now = getActiveDataOwnerPushStamp();
+    return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+  };
+  const refreshMcpHarnesses = createHostMcpHarnessRefresher({
+    getCodexRefresher: () => async () => {},
+    getMcpRuntime: () => runtime,
+    syncLiveSessionsMcp: async reason => { syncedReasons.push(reason); },
+    isOwnerCurrent,
+  });
+
+  const h = await createBatch4aHarness(t, {
+    isOwnerCurrent,
+    refreshMcpHarnesses,
+  });
+
+  await h.invoke('maker:mcp:custom:refresh');
+  assert.deepEqual(syncedReasons, ['custom-mcp']);
+  h.assertNoResultMismatch();
+});
+
 test('P2-7: legacy valid custom MCP config with >64 headers and long URL edits cleanly via Host IPC', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createBatch4aHarness(t);
   const headers = Object.fromEntries(

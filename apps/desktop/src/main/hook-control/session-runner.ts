@@ -39,7 +39,9 @@ import {
   visibleModelUnion,
 } from '@cindy/model-providers';
 
+import type { ImDefaultResolutionOptions } from '../im/shared/types.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { resolveLenientRoute } from '../maker-host/model-route-guard.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
@@ -341,7 +343,7 @@ export function resolveSharedImProjectConfig(
   alias: string,
   log: { warn(msg: string): void },
   providerSnapshot?: ProviderView[],
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ) {
   return resolveNewSessionConfig(ports, { agentKind: null, model: null, effort: null, permissionMode: null },
     log, 'slack', { alias, teamId: null }, providerSnapshot, true, options);
@@ -355,7 +357,7 @@ async function resolveNewSessionConfig(
   workspaceCtx?: HookWorkspaceCtx,
   providerSnapshot?: ProviderView[],
   sharedProject = false,
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
@@ -371,6 +373,7 @@ async function resolveNewSessionConfig(
   const { channel, mergedOverrides, workdirProviderId, workdirRoute, imDefaults } = inputs;
   const activeModelGroupId = workdirRoute?.modelGroup ?? (mergedOverrides.model === null && mergedOverrides.agentKind !== 'acp' ? imDefaults.modelGroup ?? undefined : undefined);
   const groupBridge = activeModelGroupId ? getModelGroupStartBridge() : null;
+  let resolvedModelGroup: ModelGroupResolveResult | null = null;
   if (activeModelGroupId && groupBridge) {
     let route: {
       agentKind: 'cc' | 'codex' | 'pi' | 'acp';
@@ -392,6 +395,7 @@ async function resolveNewSessionConfig(
         ? await groupBridge.prepare(activeModelGroupId, { keptModelName })
         : null;
       route = prepared?.route ?? (resolvedGroup?.outcome === 'routed' ? resolvedGroup.route : null);
+      resolvedModelGroup = prepared?.unavailable ?? resolvedGroup;
       preparedToken = prepared?.token;
     } catch (err) {
       log.warn(`hook model group unavailable; falling back to concrete route: ${err instanceof Error ? err.message : String(err)}`);
@@ -602,6 +606,9 @@ async function resolveNewSessionConfig(
   }
   if (!lenient.model) {
     throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} model disabled in settings${routeReselectHint()}`);
+  }
+  if (options?.newTask && isCreditsExcludedFallback(resolvedModelGroup, { providerId: lenient.providerId })) {
+    throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} ${imText('newChat.modelSelector.source.emptyTitle')}${routeReselectHint()}`);
   }
   if (lenient.degraded) {
     log.warn(
@@ -1068,6 +1075,9 @@ export function createMakerHookSessionRunner(
             log,
             req.source?.im,
             { alias: req.workspaceAlias, teamId: req.source?.teamId ?? null },
+            undefined,
+            false,
+            { newTask: true },
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
@@ -2218,8 +2228,9 @@ export function createMakerHookSessionRunner(
           if (recovery.action === 'stop') {
             return await failTerminally();
           }
-          forceContinuation = forceContinuation || recovery.forceContinuation;
-          const useContinuationPrompt = hadAnyOutput || forceContinuation;
+          const isSafetyModelSwitch = recovery.action === 'switch-model-group' && recovery.excludeCurrentModel === true;
+          forceContinuation = isSafetyModelSwitch ? false : (forceContinuation || recovery.forceContinuation);
+          const useContinuationPrompt = !isSafetyModelSwitch && (hadAnyOutput || forceContinuation);
           releaseAttemptResources();
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
@@ -2240,9 +2251,14 @@ export function createMakerHookSessionRunner(
                   hasImages,
                   ...(!useContinuationPrompt && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
                   ...(recovery.accountUnavailable ? { accountUnavailable: true } : {}),
+                  ...(recovery.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
                   ...(recovery.locationUnavailable ? { locationUnavailable: true } : {}),
                   ...(recovery.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-                  ...(recovery.cause !== 'overload' ? { fallbackReason: recovery.cause } : {}),
+                  ...(recovery.fallbackReason
+                    ? { fallbackReason: recovery.fallbackReason }
+                    : recovery.cause !== 'overload'
+                      ? { fallbackReason: recovery.cause }
+                      : {}),
                   ...(recovery.allowBotFallback ? { allowBotFallback: true } : {}),
                   isCurrent: () =>
                     !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,

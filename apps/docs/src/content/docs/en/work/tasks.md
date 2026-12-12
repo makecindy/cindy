@@ -4,6 +4,8 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
+  - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
@@ -37,7 +39,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-11
+verified: 2026-12-12
 verifiedRevision: da718ece5701c3a190d6f6ef979b9e0e992618fe
 ---
 
@@ -57,6 +59,10 @@ If your phone says the selected computer has no available engine, install an eng
 ## Make projects and tasks easier to tell apart
 
 On desktop, open the display settings beside the sidebar task list heading and turn on **Stronger hierarchy**. Projects/groups and tasks separate into a clearer indented tree (adding a top-level device header for a three-level tree when linked remote devices are available and grouped by device; in Inbox, sections and tasks indent under each section), project rows show their configured or automatically detected icons when available, and tasks (including leading model icons when shown) indent under each group. You can also adjust **Tree guide lines** (**None**, **Subtle**, or **Clear**) once Stronger hierarchy is on. The option is off by default. Tasks and Inbox remember your choice separately.
+
+## Switch models within a task
+
+Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
 
 ## Restore an archived task’s worktree
 
