@@ -2001,4 +2001,57 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       vi.useRealTimers();
     }
   });
+
+  it('survives a single slow first verification ping when a follow-up sample is fast, and falls back on noteDirectStall', async () => {
+    let clock = 1_000;
+    let pingIndex = 0;
+    const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 5 });
+    const origCreate = pair.initiatorRuntime.create;
+    pair.initiatorRuntime.create = (id, events) => {
+      const session = origCreate(id, events);
+      const origSend = session.send.bind(session);
+      session.send = (frame) => {
+        if (frame[0] === 0x01) {
+          pingIndex += 1;
+          clock += pingIndex === 1 ? 220 : 25;
+        }
+        return origSend(frame);
+      };
+      return session;
+    };
+    const initiator = new AgentNetWebRtcOverlay({
+      runtime: pair.initiatorRuntime,
+      role: 'initiator',
+      rttHysteresisMs: 15,
+      retryBaseMs: 60_000,
+      now: () => clock,
+    });
+    const responder = new AgentNetWebRtcOverlay({
+      runtime: pair.responderRuntime,
+      role: 'responder',
+      now: () => clock,
+    });
+    try {
+      initiator.attachPeer('peer-jitter', {
+        sendControl: (m) => responder.onControl('peer-jitter', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 50,
+      });
+      responder.attachPeer('peer-jitter', {
+        sendControl: (m) => initiator.onControl('peer-jitter', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 50,
+      });
+      await vi.waitFor(() => {
+        expect(initiator.isActive('peer-jitter')).toBe(true);
+      });
+      expect(pingIndex).toBe(2);
+      expect(initiator.rttMs('peer-jitter')).toBe(25);
+      expect(initiator.noteDirectStall('peer-jitter')).toBe(true);
+      expect(initiator.isActive('peer-jitter')).toBe(false);
+    } finally {
+      initiator.close();
+      responder.close();
+    }
+  });
 });

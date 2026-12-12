@@ -634,4 +634,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     this.crossAccount?.scrubUnauthorizedPending();
     this.legacy?.scrubUnauthorizedPending();
   }
+
+  override retireSupersededInboundPeer(dst: string): void {
+    super.retireSupersededInboundPeer(dst);
+    this.crossAccount?.retireSupersededInboundPeer(dst);
+    this.legacy?.retireSupersededInboundPeer(dst);
+    for (const connection of this.extraScopedConnections()) connection.retireSupersededInboundPeer(dst);
+  }
 }

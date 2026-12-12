@@ -199,19 +199,29 @@ public final class CindyAgentNetModule: Module {
       let flags = current.pointee.ifa_flags
       guard (flags & UInt32(IFF_UP)) != 0, (flags & UInt32(IFF_LOOPBACK)) == 0,
             let sa = current.pointee.ifa_addr else { continue }
+      let ifName = current.pointee.ifa_name.map { String(cString: $0).lowercased() } ?? ""
+      guard !isIgnoredLocalInterface(ifName) else { continue }
       let family = Int32(sa.pointee.sa_family)
       guard family == AF_INET || family == AF_INET6 else { continue }
       var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
       guard getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
       let raw = String(cString: host)
       let ip = raw.split(separator: "%", maxSplits: 1).first.map(String.init) ?? raw
-      guard isUsableLocalCandidate(ip, ipv6: family == AF_INET6), seen.insert(ip).inserted else { continue }
+      guard isUsableLocalCandidate(ip, ipv6: family == AF_INET6, ifName: ifName), seen.insert(ip).inserted else { continue }
       results.append(ip)
       if results.count >= 16 { break }
     }
     return results
   }
-  private static func isUsableLocalCandidate(_ ip: String, ipv6: Bool) -> Bool {
+  private static func isIgnoredLocalInterface(_ name: String) -> Bool {
+    name.hasPrefix("awdl") || name.hasPrefix("llw") || name.hasPrefix("anpi") || name.hasPrefix("anri")
+  }
+  private static func isIpv6Ula(_ lower: String) -> Bool {
+    guard lower.count >= 3 else { return false }
+    let first = lower.split(separator: ":", maxSplits: 1).first ?? ""
+    return first.count == 4 && (first.hasPrefix("fc") || first.hasPrefix("fd"))
+  }
+  private static func isUsableLocalCandidate(_ ip: String, ipv6: Bool, ifName: String) -> Bool {
     if ip.isEmpty { return false }
     if !ipv6 {
       return ip != "0.0.0.0" && !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.")
@@ -219,6 +229,7 @@ public final class CindyAgentNetModule: Module {
     let lower = ip.lowercased()
     if lower == "::" || lower == "::1" || lower.hasPrefix("::ffff:") || lower.hasPrefix("ff") { return false }
     if lower.hasPrefix("fe8") || lower.hasPrefix("fe9") || lower.hasPrefix("fea") || lower.hasPrefix("feb") { return false }
+    if (ifName.hasPrefix("utun") || ifName.hasPrefix("tun") || ifName.hasPrefix("ipsec")) && isIpv6Ula(lower) { return false }
     return true
   }
   private static func resolveIpv4Host(_ host: String) -> String? {

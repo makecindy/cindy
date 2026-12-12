@@ -120,8 +120,8 @@ import { getMobileAgentNetPreferences, useMobileAgentNetPreferences, waitForMobi
   mobileAgentNetAllowsLegacy, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
 import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldUseLegacyPeer,
   mobileAgentNetShouldProbeLegacyPeer, mobileAgentNetPrefersPrimary, verifyMobileAgentNetTransportProof,
-  connectMobileAgentNetSessionPeer, mobileAgentNetPeerConnectedAt, mobileAgentNetPeerRoute, mobileAgentNetPeerState, mobileAgentNetRelayStalled,
-  mobileAgentNetSession, notifyMobileAgentNetNetworkChanged, useMobileAgentNetSessions,
+  connectMobileAgentNetSessionPeer, mobileAgentNetPeerConnectedAt, mobileAgentNetPeerRoute, mobileAgentNetPeerState, mobileAgentNetRelayStalled, mobileAgentNetDirectStalled,
+  mobileAgentNetSession, notifyMobileAgentNetNetworkChanged, resetMobileAgentNetAfterSuspend, useMobileAgentNetSessions,
   clearMobileAgentNetIdentityRefusal, isMobileAgentNetDirectoryPending, subscribeMobileAgentNetDirectory } from './agentNetRuntime';
 import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
@@ -300,26 +300,57 @@ import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLink
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
+import { createReadInvokeDeduplicator, isDeduplicatedReadInvoke, type ReadInvokeDeduplicator } from './readInvokeDeduplicator';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
 import { ensureOnlineForRequest } from '@/device-link/connectReady';
 
 const UNKNOWN_IP_CHECK_MIN_INTERVAL_MS = 1_000;
+const IPV6_ULA_RE = /^f[cd][0-9a-f]{2}:/i;
+const BENCHMARK_VPN_IPV4_RE = /^198\.1[89]\./;
 
-function normalizeLocalIpSignature(raw: readonly string[] | null | undefined): string | null {
+function normalizeIpv6Prefix64(ip: string): string | null {
+  const lower = ip.toLowerCase();
+  if (lower.includes('.')) return null;
+  const halves = lower.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const groups = [...left, ...Array.from({ length: missing }, () => '0'), ...right];
+  if (groups.length !== 8 || !groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null;
+  return groups.slice(0, 4).map((group) => group.padStart(4, '0')).join(':');
+}
+
+export function normalizeLocalIpSignature(raw: readonly string[] | null | undefined): string | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
-  const seen = new Set<string>();
+  const ipv4 = new Set<string>();
+  const ipv6Prefixes = new Set<string>();
   for (const item of raw) {
     const ip = typeof item === 'string' ? item.trim().split('%')[0] : '';
-    if (!ip || seen.has(ip)) continue;
+    if (!ip) continue;
     if (isIpv4Literal(ip)) {
       if (ip === '0.0.0.0' || ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
-      seen.add(ip);
-    } else if (ip.includes(':') && isUsableIpv6Candidate(ip)) {
-      seen.add(ip);
+      ipv4.add(ip);
+    } else if (ip.includes(':') && isUsableIpv6Candidate(ip) && !IPV6_ULA_RE.test(ip)) {
+      const prefix = normalizeIpv6Prefix64(ip);
+      if (prefix) ipv6Prefixes.add(prefix);
     }
   }
-  return seen.size > 0 ? [...seen].sort().join(',') : null;
+  if (ipv4.size > 0) return [...ipv4].sort().join(',');
+  return ipv6Prefixes.size > 0 ? [...ipv6Prefixes].sort().join(',') : null;
+}
+
+export function isLocalIpRouteReplaced(previousSignature: string, nextSignature: string): boolean {
+  if (previousSignature === nextSignature) return false;
+  const prevAll = previousSignature.split(',').filter(Boolean);
+  const nextAll = nextSignature.split(',').filter(Boolean);
+  const prevPrimary = prevAll.filter((ip) => !BENCHMARK_VPN_IPV4_RE.test(ip));
+  const nextPrimary = nextAll.filter((ip) => !BENCHMARK_VPN_IPV4_RE.test(ip));
+  const prevSet = prevPrimary.length > 0 || nextPrimary.length > 0 ? prevPrimary : prevAll;
+  const nextSet = new Set(prevPrimary.length > 0 || nextPrimary.length > 0 ? nextPrimary : nextAll);
+  return !prevSet.some((ip) => nextSet.has(ip));
 }
 
 export interface DeviceLinkConnectionState {
@@ -404,6 +435,15 @@ function lowPriorityReadGateFor(client: PeerLinks): LowPriorityReadGate {
     lowPriorityReadGates.set(client, gate);
   }
   return gate;
+}
+const readInvokeDeduplicators = new WeakMap<PeerLinks, ReadInvokeDeduplicator>();
+function readInvokeDeduplicatorFor(client: PeerLinks): ReadInvokeDeduplicator {
+  let dedup = readInvokeDeduplicators.get(client);
+  if (!dedup) {
+    dedup = createReadInvokeDeduplicator();
+    readInvokeDeduplicators.set(client, dedup);
+  }
+  return dedup;
 }
 
 const CONTROLLER_CAPABILITIES = [
@@ -1640,6 +1680,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     let facade: PeerLinks | null = null;
     let recoverPeerOnNewSession: ((deviceId: string) => void) | null = null;
     let sessionUpgrade: MobileAgentNetSessionUpgradeController | null = null;
+    let lastSuspendResetAt = Number.NEGATIVE_INFINITY;
+    const resetAfterSuspendOnce = () => {
+      if (!agentNetEnabled) return;
+      const now = Date.now();
+      if (now - lastSuspendResetAt < 2_000) return;
+      lastSuspendResetAt = now;
+      resetMobileAgentNetAfterSuspend();
+    };
     const sessionLinks: AgentNetSessionLinks | null = !agentNetEnabled ? null : new AgentNetSessionLinks({
       session: mobileAgentNetSession,
       connectionEpoch: (deviceId): number => (facade ?? routed).connectionFor(deviceId).getConnectionEpoch(),
@@ -1649,6 +1697,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       transferCodec: connectionOptions.transferCodec,
       path: (deviceId) => mobileAgentNetPeerRoute(deviceId).path,
       onRelayStall: mobileAgentNetRelayStalled,
+      onDirectStall: mobileAgentNetDirectStalled,
+      onSuspendWakeDetected: resetAfterSuspendOnce,
       rttMs: (deviceId) => mobileAgentNetPeerRoute(deviceId).rttMs,
       connectedAt: mobileAgentNetPeerConnectedAt,
       reopenLink: (deviceId) => recoverPeerOnNewSession?.(deviceId),
@@ -1832,11 +1882,25 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (disposed || revision !== localIpCheckRevision) return;
         const signature = normalizeLocalIpSignature(ips);
         if (!signature) return;
-        const changed = lastLocalIpSignature !== undefined && lastLocalIpSignature !== signature;
+        const previousSignature = lastLocalIpSignature;
+        const changed = previousSignature !== undefined && previousSignature !== signature;
         lastLocalIpSignature = signature;
         if (!changed || !shouldRecover) return;
-        networkPathChanged = true;
         const effectiveAppState = getEffectiveAppState();
+        const replaced = isLocalIpRouteReplaced(previousSignature, signature);
+        if (!replaced && client.getStatus() === 'online') {
+          mobileDebugLog('debug', 'device-link', 'local ip changed with retained address; probing connection', {
+            appState: AppState.currentState,
+            ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
+            addresses: ips?.length ?? 0,
+          });
+          if (effectiveAppState === 'active') {
+            if (agentNetEnabled) notifyMobileAgentNetNetworkChanged({ routeChanged: false });
+            client.notifyNetworkChanged({ urgent: true });
+          }
+          return;
+        }
+        networkPathChanged = true;
         mobileDebugLog('info', 'device-link', 'network route changed via local ip', {
           appState: AppState.currentState,
           ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
@@ -1861,6 +1925,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     ])].filter((deviceId) => routed.connectionFor(deviceId) === connection);
     const invalidatePeerWithoutRoute = (deviceId: string) => {
       forgetMobilePrReadSupportForDevice(deviceId);
+      readInvokeDeduplicatorFor(client).invalidate(deviceId);
       sessionUpgrade?.cancelPeer(deviceId);
       catalogRefresh.suspend(deviceId);
       invalidatePeerLinkState(deviceId, openLinkInFlightRef.current,
@@ -1951,6 +2016,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       networkPathChanged = false;
       clearPendingLocalIpCheck();
+      readInvokeDeduplicatorFor(client).invalidate();
       lastLocalIpSignature = undefined;
       inspectLocalIpRoute({ triggerRecovery: false, force: true });
       const staleUnavailableDeviceIds = resetPresenceAvailabilityForConnection(
@@ -2189,7 +2255,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (updatedLatestPresence) queuePresencePublish({ bumpPresence: true });
       };
     };
-    const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
+    const offFrame = client.onFrame((env) => {
+      if (env.kind === 'push' && env.src && (env.payload as { channel?: unknown } | undefined)?.channel === 'maker:new-maker-draft:changed') {
+        readInvokeDeduplicatorFor(client).invalidate(env.src, 'maker:get-new-maker-defaults');
+      }
+      return routeFrameMeasured(env, {
       connectionEpochFor,
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
@@ -2285,7 +2355,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       onControlledPluginEnginesChanged: (deviceId, sourceDeviceId) => {
         invalidateControlledPluginEnginesCache(deviceId, sourceDeviceId);
       },
-    }));
+    });
+    });
     const offBeforeLink = client.onReliableFrameBeforeLink((deviceId) => {
       invalidatePeerLinkState(
         deviceId,
@@ -2383,7 +2454,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       graceMs: BACKGROUND_STOP_GRACE_MS,
       releaseWaitMs: BACKGROUND_FINAL_UNSUBSCRIBE_WAIT_MS,
       suspendMs: BACKGROUND_SUSPEND_SUSPECT_MS,
-      report: (event) => mobileDebugLog('debug', 'device-link', 'background lifecycle', event),
+      report: (event) => {
+        mobileDebugLog('debug', 'device-link', 'background lifecycle', event);
+        if (event.phase === 'stop' && event.reason === 'suspended') {
+          resetAfterSuspendOnce();
+        }
+      },
     });
     backgroundConnectionRef.current = backgroundConnection;
     const initialAppState = getEffectiveAppState();
@@ -2834,12 +2910,21 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }) as T;
       }
       assertMobilePrReadAllowed(deviceId, channel);
+      if (channel === 'maker:apply-new-maker-draft-pref' || channel === 'maker:apply-new-maker-worktree-pref' || channel === 'maker:set-session-model-pref') {
+        readInvokeDeduplicatorFor(client).invalidate(deviceId, 'maker:get-new-maker-defaults');
+      }
+      const lowPriority = isLowPriorityRead(channel, args);
       const execute = () => runMobilePrReadWithSupportCache(deviceId, channel, send);
-      const result = isLowPriorityRead(channel, args)
-        ? await lowPriorityReadGateFor(client).run(
-          opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), execute,
+      const canCoalesce = !(opts?.preSend || opts?.onRequestWritten || opts?.onNotSent);
+      const runGated = () => lowPriority
+        ? lowPriorityReadGateFor(client).run(
+          canCoalesce ? JSON.stringify([deviceId, channel, args, opts?.background ?? null]) : null,
+          execute,
         )
-        : await execute();
+        : execute();
+      const result = canCoalesce && isDeduplicatedReadInvoke(channel)
+        ? await readInvokeDeduplicatorFor(client).run(deviceId, channel, args, runGated, { noResultCache: opts?.noResultCache })
+        : await runGated();
       if (channel === 'local-db:sessions:list') {
         refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
       }

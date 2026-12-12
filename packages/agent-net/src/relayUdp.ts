@@ -14,6 +14,7 @@ const KEEPALIVE_MS = 15_000;
 const ACTIVE_REFRESH_MS = 2_000;
 const ACTIVE_WINDOW_MS = 5_000;
 const UNACKED_DOWN_MS = 4_000;
+const UNACKED_DOWN_MAX_MS = 8_000;
 const ACK_FRESH_MS = 40_000;
 const RESOLVE_REFRESH_MS = 5 * 60_000;
 const RESOLVE_RETRY_FIRST_MS = 2_000;
@@ -159,10 +160,16 @@ export class RelayUdpPath {
     return this.credentials?.probe === true;
   }
 
+  private unackedDownMs(): number {
+    const rtt = this.recentRttMs;
+    if (rtt === null) return UNACKED_DOWN_MS;
+    return Math.min(UNACKED_DOWN_MAX_MS, Math.max(UNACKED_DOWN_MS, Math.round(rtt * 8)));
+  }
+
   get up(): boolean {
     const now = performance.now();
     return this.server !== null && this.credentials !== null && this.credentials === this.options.credentials()
-      && now - this.ackedAt < ACK_FRESH_MS && (this.unackedSince === null || now - this.unackedSince < UNACKED_DOWN_MS)
+      && now - this.ackedAt < ACK_FRESH_MS && (this.unackedSince === null || now - this.unackedSince < this.unackedDownMs())
       && now >= this.suspendedUntil
       && (!this.probeSupported || this.probeVerified);
   }
@@ -294,7 +301,7 @@ export class RelayUdpPath {
   private acknowledge(counter: bigint, proven: boolean, cookie: Buffer): void {
     const now = performance.now();
     const sent = this.pending.get(counter);
-    if (!sent || now - sent.at >= UNACKED_DOWN_MS) return;
+    if (!sent || now - sent.at >= this.unackedDownMs()) return;
     const wasUp = this.up;
     let oldest: number | null = null;
     for (const [pendingCounter, registration] of this.pending) {
@@ -392,7 +399,7 @@ export class RelayUdpPath {
           : await resolveUdpHosts(host);
       if (this.closed) return;
       const now = performance.now();
-      const unackedDown = this.unackedSince !== null && now - this.unackedSince >= UNACKED_DOWN_MS;
+      const unackedDown = this.unackedSince !== null && now - this.unackedSince >= this.unackedDownMs();
       const preferAlt = this.preferAlternateServer || unackedDown;
       const address = selectRelayServerAddress(this.server?.port === port ? this.server.address : null, candidates, preferAlt);
       if (!address) throw new Error(`NO_UDP_HOST_ADDRESS: ${host}`);

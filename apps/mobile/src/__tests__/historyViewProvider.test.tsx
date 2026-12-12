@@ -25,7 +25,7 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
-import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
+import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
 import { createPluginManagementController } from '../plugins/pluginManagementController';
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
@@ -2485,6 +2485,59 @@ describe('Provider network recovery priority', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(700); });
       expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
       expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+    } finally {
+      supportsSpy.mockRestore();
+      ipsSpy.mockRestore();
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('normalizes local IP signatures to ignore ULA and IPv6 privacy churn and probes when a primary IPv4 stays active', async () => {
+    expect(normalizeLocalIpSignature([
+      '192.168.1.50',
+      'fd7a:115c:a1e0::1',
+      '240e:390:1234:5678:aaaa:bbbb:cccc:1111',
+    ])).toBe('192.168.1.50');
+    expect(normalizeLocalIpSignature([
+      '192.168.1.50',
+      'fd7a:115c:a1e0::2',
+      '240e:390:1234:5678:9999:8888:7777:2222',
+    ])).toBe('192.168.1.50');
+    expect(normalizeLocalIpSignature([
+      'fd00::1',
+      '240e:390:1234:5678:aaaa:bbbb:cccc:1111',
+    ])).toBe(normalizeLocalIpSignature([
+      'fc00::2',
+      '240e:390:1234:5678:1111:2222:3333:4444',
+    ]));
+    expect(isLocalIpRouteReplaced('192.168.1.50,198.18.0.1', '10.22.33.44,198.18.0.1')).toBe(true);
+    expect(isLocalIpRouteReplaced('192.168.1.50,198.18.0.1', '10.0.0.2,192.168.1.50,198.18.0.1')).toBe(false);
+
+    vi.useFakeTimers();
+    const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
+    let currentIps: string[] = ['192.168.1.50', '198.18.0.1'];
+    const ipsSpy = vi.spyOn(MobileAgentNetEngine, 'localIpAddresses').mockImplementation(async () => currentIps);
+    try {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+      const client = transport.clients.at(-1)!;
+      await act(async () => {
+        client.status = 'online';
+        client.statusChanged('online');
+      });
+      agentNetNetworkChanged.mockClear();
+      client.restartConnection.mockClear();
+      client.notifyNetworkChanged.mockClear();
+      const unknownConnected: NetworkState = { type: 'UNKNOWN', isConnected: true, isInternetReachable: true };
+
+      await act(async () => { networkEvents.network(unknownConnected); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      currentIps = ['192.168.1.50', '10.0.0.2', '198.18.0.1'];
+      await act(async () => { networkEvents.network(unknownConnected); });
+
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: false });
+      expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
     } finally {
       supportsSpy.mockRestore();
       ipsSpy.mockRestore();

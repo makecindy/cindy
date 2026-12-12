@@ -2295,3 +2295,158 @@ it.each(['retry-succeeds', 'retry-fails'] as const)(
     }
   },
 );
+
+it('suppresses duplicate hello-ack frames when the relay uplink drops and reconnects with unchanged capabilities', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('ios-phone');
+  const { bootstrap } = createPrivateNetwork('Hello ack dedup', local);
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [] as DeviceView[],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  const uplinks = [makeUplink(), makeUplink()];
+  let connectIndex = 0;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplinks[Math.min(connectIndex++, uplinks.length - 1)]!,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: async () => { throw new Error('unused'); },
+        relayRoute: () => ({ via: 'websocket', rttMs: null }),
+        close: async () => undefined,
+      }),
+    },
+  });
+  const helloAcks: Array<{ capabilities?: string[] }> = [];
+  socket.on('message', (raw) => {
+    const frame = JSON.parse(raw.toString()) as { kind: string; payload?: { capabilities?: string[] } };
+    if (frame.kind === 'hello-ack') helloAcks.push(frame.payload ?? {});
+  });
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'iPhone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false },
+    }));
+    expect(helloAcks).toHaveLength(1);
+
+    uplinks[0]!.emit('close');
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(connectIndex).toBe(2);
+    expect(helloAcks).toHaveLength(1);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});
+
+it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the relay uplink', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('ios-phone');
+  const remote = generateIdentity('mac-studio');
+  const { root, bootstrap } = createPrivateNetwork('Suspend reset', local);
+  const remoteView: DeviceView = {
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+    name: 'Mac Studio',
+    online: true,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  let uplinkCloses = 0;
+  let uplinkConnects = 0;
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [remoteView],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() { uplinkCloses += 1; },
+  });
+  let channelCloses = 0;
+  const makeChannel = (): PeerChannel => {
+    const events = new ChannelEvents();
+    return {
+      remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+      send() {},
+      onData(handler) { events.onData(handler); },
+      onClose(handler) { events.onClose(handler); },
+      close() { channelCloses += 1; events.close(); },
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+    };
+  };
+  const pathChanges: Array<[string, 'direct' | 'relay' | null]> = [];
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => { uplinkConnects += 1; return makeUplink(); },
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    onPathChanged: (id, path) => { pathChanges.push([id, path]); },
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: async () => makeChannel(),
+        relayRoute: () => ({ via: 'websocket', rttMs: null }),
+        close: async () => undefined,
+      }),
+    },
+  });
+  socket.useSessions({
+    laneFor: () => 'normal',
+    handlers: () => ({}),
+  });
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'iPhone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const session = socket.session(remote.deviceId);
+    expect(session).not.toBeNull();
+    expect(session!.closedReason).toBeNull();
+
+    pathChanges.length = 0;
+    socket.resetSessionsAfterSuspend();
+    expect(session!.closedReason).toBe('DEVICE_OFFLINE');
+    expect(socket.session(remote.deviceId)).toBeNull();
+    expect(channelCloses).toBe(1);
+    expect(uplinkCloses).toBe(1);
+    expect(pathChanges).toContainEqual([remote.deviceId, null]);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(uplinkConnects).toBeGreaterThanOrEqual(2);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});

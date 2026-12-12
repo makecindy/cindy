@@ -14,6 +14,10 @@ export const AUTO_RELAY_MAX_DELTA_MS = 50;
 export const AUTO_RELAY_RATIO_MARGIN = 0.25;
 export const AUTO_DIRECT_RECOVER_DELTA_MS = 15;
 export const AUTO_SWITCH_COOLDOWN_MS = 30_000;
+export const AUTO_SWITCH_COOLDOWN_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000] as const;
+export const AUTO_SWITCH_STREAK_RESET_MS = 600_000;
+export const PEER_AUTO_RELAY_REEVALUATE_COOLDOWN_MS = 30_000;
+export const PEER_AUTO_RELAY_STALE_MS = 120_000;
 export const AUTO_EMERGENCY_RATIO = 2;
 export const AUTO_EMERGENCY_DELTA_MS = 100;
 export const AUTO_RELAY_RATIO = 1 + AUTO_RELAY_RATIO_MARGIN;
@@ -32,6 +36,7 @@ export const AUTO_CONFIRM_MS = 5_000;
 export const RETURN_TO_RELAY_WAITS_MS = [30_000, 60_000, 120_000, 300_000, 600_000] as const;
 export const RETURN_TO_RELAY_RESET_MS = 120_000;
 export const RELAY_LEG_STABLE_MS = 30_000;
+export const DIRECT_STALL_RELAY_HOLD_MS = 30_000;
 const RTT_SAMPLE_MIN_GAP_MS = 1_000;
 
 export function autoRelaySwitchMarginMs(relayRttMs: number): number {
@@ -46,20 +51,22 @@ export function decideAutoPreferRelay(input: {
   directRttMs: number | null;
   relayRttMs: number | null;
   msSinceLastSwitch: number;
+  cooldownMs?: number;
 }): boolean {
   const { currentPreferRelay, directRttMs, relayRttMs, msSinceLastSwitch } = input;
+  const cooldownMs = input.cooldownMs ?? AUTO_SWITCH_COOLDOWN_MS;
   if (directRttMs === null || relayRttMs === null) return currentPreferRelay;
   if (!currentPreferRelay) {
     const severe =
       directRttMs >= relayRttMs * AUTO_EMERGENCY_RATIO &&
       directRttMs - relayRttMs >= AUTO_EMERGENCY_DELTA_MS;
-    if (!severe && msSinceLastSwitch < AUTO_SWITCH_COOLDOWN_MS) return false;
+    if (!severe && msSinceLastSwitch < cooldownMs) return false;
     return directRttMs - relayRttMs >= autoRelaySwitchMarginMs(relayRttMs);
   }
   const severe =
     relayRttMs >= directRttMs * AUTO_EMERGENCY_RATIO &&
     relayRttMs - directRttMs >= AUTO_EMERGENCY_DELTA_MS;
-  if (!severe && msSinceLastSwitch < AUTO_SWITCH_COOLDOWN_MS) return true;
+  if (!severe && msSinceLastSwitch < cooldownMs) return true;
   return !(directRttMs <= relayRttMs + AUTO_DIRECT_RECOVER_DELTA_MS);
 }
 
@@ -116,7 +123,12 @@ export class PathRouter<R> {
   private peerPreference: PathPreference = 'auto';
   private autoPreferRelay = false;
   private peerAutoPreferRelay = false;
+  private peerAutoPreferRelayAt = Number.NEGATIVE_INFINITY;
+  private peerReevaluateRequestedAt = Number.NEGATIVE_INFINITY;
+  private lastPeerReevaluateMeasureAt = Number.NEGATIVE_INFINITY;
+  private pendingPeerReleaseSince: number | null = null;
   private lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+  private autoSwitchStreak = 0;
   private announcedRelayVia: RelayRoute['via'] | null = null;
   private peerRelayVia: PeerRelayVia | null = null;
   private reprobe: ReturnType<typeof setTimeout> | null = null;
@@ -143,6 +155,7 @@ export class PathRouter<R> {
   private onRelaySince: number | null = null;
   private returnAttempts = 0;
   private relayLegChangedAt = Number.NEGATIVE_INFINITY;
+  private directStallUntil = Number.NEGATIVE_INFINITY;
 
   constructor(
     private readonly port: PathRoutePort<R>,
@@ -228,6 +241,11 @@ export class PathRouter<R> {
       if (!this.running || this.port.closed()) return;
       this.reprobing = true;
       try {
+        const now = this.now();
+        if (this.directStallUntil > Number.NEGATIVE_INFINITY && now >= this.directStallUntil) {
+          this.directStallUntil = Number.NEGATIVE_INFINITY;
+          this.applyRoutePreference(true);
+        }
         const probedOnDegrade = this.announceRelayVia();
         const autoSwitchedToDirect = this.localPreference === 'auto' && this.evaluateAutoRoute(true) && !this.effectivePreferRelay();
         const current = this.port.path();
@@ -288,6 +306,7 @@ export class PathRouter<R> {
     if (this.port.closed()) return false;
     this.reprobeStep = 0;
     this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+    this.autoSwitchStreak = 0;
     if (this.running) this.scheduleReprobe();
     if (this.port.path() !== 'relay') return false;
     const now = this.now();
@@ -320,11 +339,23 @@ export class PathRouter<R> {
     else this.probeCandidates();
   }
 
-  onPeerPreference(message: { pathPreference?: unknown; autoRelay?: unknown }): void {
-    if (!isPathPreference(message.pathPreference) && typeof message.autoRelay !== 'boolean') return;
-    if (isPathPreference(message.pathPreference)) this.peerPreference = message.pathPreference;
-    if (typeof message.autoRelay === 'boolean') this.peerAutoPreferRelay = message.autoRelay;
-    this.applyRoutePreference(true);
+  onPeerPreference(message: { pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown }): void {
+    const hasPref = isPathPreference(message.pathPreference);
+    const hasAuto = typeof message.autoRelay === 'boolean';
+    const askReevaluate = message.reevaluateAuto === true;
+    if (!hasPref && !hasAuto && !askReevaluate) return;
+    const now = this.now();
+    if (hasPref) this.peerPreference = message.pathPreference as PathPreference;
+    if (hasAuto) {
+      this.peerAutoPreferRelay = message.autoRelay as boolean;
+      this.peerAutoPreferRelayAt = this.peerAutoPreferRelay ? now : Number.NEGATIVE_INFINITY;
+      this.pendingPeerReleaseSince = null;
+    }
+    if (hasPref || hasAuto) this.applyRoutePreference(true);
+    if (askReevaluate && this.localPreference === 'auto' && this.autoPreferRelay && now - this.lastPeerReevaluateMeasureAt >= this.reprobeMs) {
+      this.lastPeerReevaluateMeasureAt = now;
+      this.measureStandbyPath();
+    }
   }
 
   onPeerRelayVia(message: { relayVia?: unknown }): void {
@@ -347,15 +378,32 @@ export class PathRouter<R> {
     return false;
   }
 
-  private announcePathPreference(): void {
+  private announcePathPreference(reevaluateAuto = false): void {
     if (this.port.closed()) return;
-    this.port.writeControl(`${JSON.stringify({ pathPreference: this.localPreference, autoRelay: this.autoPreferRelay })}\n`);
+    const payload = reevaluateAuto
+      ? { pathPreference: this.localPreference, autoRelay: this.autoPreferRelay, reevaluateAuto: true }
+      : { pathPreference: this.localPreference, autoRelay: this.autoPreferRelay };
+    this.port.writeControl(`${JSON.stringify(payload)}\n`);
   }
 
   effectivePreferRelay(): boolean {
     if (this.localPreference !== 'auto') return this.localPreference === 'relay';
     if (this.peerPreference !== 'auto') return this.peerPreference === 'relay';
-    return this.autoPreferRelay || this.peerAutoPreferRelay;
+    return this.now() < this.directStallUntil || this.autoPreferRelay || this.peerAutoPreferRelay;
+  }
+
+  onDirectStalled(): boolean {
+    if (this.port.closed() || this.port.path() !== 'direct') return false;
+    if (this.effectivePreferDirect()) return false;
+    const relay = this.port.relayAddress();
+    if (!relay) return false;
+    this.directStallUntil = Math.max(this.directStallUntil, this.now() + DIRECT_STALL_RELAY_HOLD_MS);
+    this.cancelFallbackReprobe();
+    this.reprobeStep = 0;
+    if (this.running) this.scheduleReprobe();
+    this.port.setPreferRelay(true);
+    this.port.probe(relay);
+    return true;
   }
 
   effectivePreferDirect(): boolean {
@@ -474,9 +522,12 @@ export class PathRouter<R> {
     if (this.port.closed()) return;
     this.localPreference = preference;
     this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+    this.autoSwitchStreak = 0;
     this.pendingAutoFlip = null;
+    this.pendingPeerReleaseSince = null;
     this.returnAttempts = 0;
     this.offRelaySince = null;
+    this.directStallUntil = Number.NEGATIVE_INFINITY;
     if (preference !== 'auto') {
       this.autoPreferRelay = false;
     } else {
@@ -489,13 +540,16 @@ export class PathRouter<R> {
   onLocalNetworkChanged(): void {
     if (this.port.closed()) return;
     this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+    this.autoSwitchStreak = 0;
     this.measuredDirectRttMs = null;
     this.measuredDirectAt = 0;
     this.samples.direct = [];
     this.autoDecided = false;
     this.pendingAutoFlip = null;
+    this.pendingPeerReleaseSince = null;
     this.returnAttempts = 0;
     this.offRelaySince = null;
+    this.directStallUntil = Number.NEGATIVE_INFINITY;
     this.nextCandidate = 0;
     this.resetRelayDiagnostics();
     this.reprobeStep = 0;
@@ -542,17 +596,20 @@ export class PathRouter<R> {
     if (this.localPreference !== 'auto') return false;
     const { directRttMs, relayRttMs } = this.decisionRtts();
     const now = this.now();
+    const cooldownMs = AUTO_SWITCH_COOLDOWN_BACKOFF_MS[Math.min(this.autoSwitchStreak, AUTO_SWITCH_COOLDOWN_BACKOFF_MS.length - 1)];
     const next = decideAutoPreferRelay({
       currentPreferRelay: this.autoPreferRelay,
       directRttMs,
       relayRttMs,
       msSinceLastSwitch: now - this.lastAutoSwitchAt,
+      cooldownMs,
     });
     if (next === this.autoPreferRelay) {
       this.pendingAutoFlip = null;
       if (directRttMs !== null && relayRttMs !== null) this.autoDecided = true;
-      return false;
+      return this.maybeReevaluatePeerAutoRelay(applyAndNotify, now, directRttMs, relayRttMs);
     }
+    this.pendingPeerReleaseSince = null;
     if (this.busy && this.autoDecided && !immediate) {
       this.pendingAutoFlip = null;
       return false;
@@ -568,12 +625,59 @@ export class PathRouter<R> {
     this.pendingAutoFlip = null;
     this.autoDecided = true;
     this.autoPreferRelay = next;
+    if (now - this.lastAutoSwitchAt >= AUTO_SWITCH_STREAK_RESET_MS) this.autoSwitchStreak = 0;
+    else this.autoSwitchStreak = Math.min(this.autoSwitchStreak + 1, AUTO_SWITCH_COOLDOWN_BACKOFF_MS.length - 1);
     this.lastAutoSwitchAt = now;
     this.port.onRouteEvent?.({ kind: 'auto-switch', to: next ? 'relay' : 'direct', directRttMs, relayRttMs });
     if (applyAndNotify) {
       this.announcePathPreference();
       this.applyRoutePreference(true);
     }
+    return true;
+  }
+
+  private maybeReevaluatePeerAutoRelay(
+    applyAndNotify: boolean,
+    now: number,
+    directRttMs: number | null,
+    relayRttMs: number | null,
+  ): boolean {
+    if (
+      !applyAndNotify
+      || this.autoPreferRelay
+      || !this.peerAutoPreferRelay
+      || this.peerPreference !== 'auto'
+      || this.busy
+      || now < this.directStallUntil
+      || directRttMs === null
+      || relayRttMs === null
+    ) {
+      this.pendingPeerReleaseSince = null;
+      return false;
+    }
+    const directClearlyFaster = relayRttMs - directRttMs >= autoRelaySwitchMarginMs(directRttMs);
+    if (!directClearlyFaster) {
+      this.pendingPeerReleaseSince = null;
+      return false;
+    }
+    if (now - this.peerReevaluateRequestedAt >= PEER_AUTO_RELAY_REEVALUATE_COOLDOWN_MS) {
+      this.peerReevaluateRequestedAt = now;
+      this.announcePathPreference(true);
+    }
+    if (now - this.peerAutoPreferRelayAt < PEER_AUTO_RELAY_STALE_MS) {
+      this.pendingPeerReleaseSince = null;
+      return false;
+    }
+    if (this.pendingPeerReleaseSince === null) {
+      this.pendingPeerReleaseSince = now;
+      return false;
+    }
+    if (now - this.pendingPeerReleaseSince < AUTO_CONFIRM_MS) return false;
+    this.pendingPeerReleaseSince = null;
+    this.peerAutoPreferRelay = false;
+    this.peerAutoPreferRelayAt = Number.NEGATIVE_INFINITY;
+    this.announcePathPreference(true);
+    this.applyRoutePreference(true);
     return true;
   }
 

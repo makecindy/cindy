@@ -1304,3 +1304,151 @@ it('keeps a healthy multi-IP relay UDP address across DNS round-robin and rotate
   }
   expect(packets.at(-1)?.address).toBe('47.102.146.103');
 });
+
+it('switches stalled direct connections back to relay temporarily and restores direct after cooldown', () => {
+  fakeTimers();
+  let currentPath: 'direct' | 'relay' = 'direct';
+  const direct = { address: '198.51.100.1', port: 41000 };
+  const probes: Array<DirectAddress | string> = [];
+  const preferRelayCalls: boolean[] = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? direct : null),
+    activeRttMs: () => (currentPath === 'relay' ? 200 : null),
+    relayAddress: () => 'relay-link',
+    probe: (address) => { probes.push(address); },
+    measure: () => undefined,
+    setPreferRelay: (prefer) => { preferRelayCalls.push(prefer); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([direct]);
+
+  expect(router.onDirectStalled()).toBe(true);
+  expect(router.effectivePreferRelay()).toBe(true);
+  expect(preferRelayCalls.at(-1)).toBe(true);
+  expect(probes).toContain('relay-link');
+
+  currentPath = 'relay';
+  vi.advanceTimersByTime(30_000);
+  expect(router.effectivePreferRelay()).toBe(false);
+  expect(preferRelayCalls.at(-1)).toBe(false);
+  router.stop();
+});
+
+it('breaks sticky peer auto-prefer-relay when local direct measurements are clearly faster than relay', () => {
+  fakeTimers();
+  const direct = { address: '198.51.100.2', port: 41000 };
+  const controls: string[] = [];
+  const probes: Array<DirectAddress | string> = [];
+  const measures: Array<DirectAddress | string> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => 'relay',
+    directAddress: () => null,
+    activeRttMs: () => 520,
+    relayAddress: () => 'relay-link',
+    probe: (address) => { probes.push(address); },
+    measure: (address) => { measures.push(address); },
+    setPreferRelay: () => undefined,
+    writeControl: (line) => { controls.push(line); },
+    localRelayVia: () => 'udp',
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([direct]);
+  router.onPeerPreference({ pathPreference: 'auto', autoRelay: true });
+  expect(router.effectivePreferRelay()).toBe(true);
+
+  router.onProbeRtt('relay-link', true, 520_000);
+  router.onProbeRtt(direct, false, 280_000);
+  expect(controls.some((line) => line.includes('"reevaluateAuto":true'))).toBe(true);
+
+  vi.advanceTimersByTime(125_000);
+  router.onProbeRtt('relay-link', true, 520_000);
+  router.onProbeRtt(direct, false, 280_000);
+  vi.advanceTimersByTime(6_000);
+  router.onProbeRtt(direct, false, 280_000);
+  expect(router.effectivePreferRelay()).toBe(false);
+  expect(probes).toContainEqual(direct);
+  router.stop();
+});
+
+it('triggers standby measurement on peer reevaluateAuto hint and escalates auto-switch cooldown on repeated flips', () => {
+  fakeTimers();
+  const direct = { address: '198.51.100.3', port: 41000 };
+  let relayRtt = 250;
+  let directRtt = 310;
+  const measures: Array<DirectAddress | string> = [];
+  const events: string[] = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => 'relay',
+    directAddress: () => null,
+    activeRttMs: () => relayRtt,
+    relayAddress: () => 'relay-link',
+    probe: () => undefined,
+    measure: (address) => { measures.push(address); },
+    setPreferRelay: () => undefined,
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+    onRouteEvent: (event) => { if (event.kind === 'auto-switch') events.push(event.to); },
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([direct]);
+  router.onProbeRtt(direct, false, directRtt * 1_000);
+  expect(events).toEqual(['relay']);
+
+  const beforeHint = measures.length;
+  router.onPeerPreference({ reevaluateAuto: true });
+  expect(measures.length).toBeGreaterThan(beforeHint);
+
+  vi.advanceTimersByTime(31_000);
+  directRtt = 240;
+  router.onProbeRtt(direct, false, directRtt * 1_000);
+  vi.advanceTimersByTime(6_000);
+  router.onProbeRtt(direct, false, directRtt * 1_000);
+  expect(events).toEqual(['relay', 'direct']);
+
+  vi.advanceTimersByTime(35_000);
+  directRtt = 310;
+  router.onProbeRtt(direct, false, directRtt * 1_000);
+  vi.advanceTimersByTime(6_000);
+  router.onProbeRtt(direct, false, directRtt * 1_000);
+  expect(events).toEqual(['relay', 'direct']);
+
+  vi.advanceTimersByTime(30_000);
+  router.onProbeRtt(direct, false, directRtt * 1_000);
+  vi.advanceTimersByTime(6_000);
+  router.onProbeRtt(direct, false, directRtt * 1_000);
+  expect(events).toEqual(['relay', 'direct', 'relay']);
+  router.stop();
+});
+
+it('scales relay UDP unacked tolerance under high RTT to avoid transient 4s drops', async () => {
+  fakeTimers();
+  const credentials = { session: new Uint8Array(8).fill(61), key: new Uint8Array(32).fill(62) };
+  const { path, sent } = open(credentials);
+  await vi.advanceTimersByTimeAsync(0);
+  const firstReg = verifyUdpRegister(sent[0]!, credentials.key)!;
+  vi.advanceTimersByTime(750);
+  path.intercept(encodeUdpRegisterAck(credentials, firstReg.counter, true, COOKIE));
+  expect(path.up).toBe(true);
+  expect(path.rttMs).toBe(750);
+  expect(sent.length).toBeGreaterThanOrEqual(2);
+  const secondReg = verifyUdpRegister(sent[1]!, credentials.key)!;
+  vi.advanceTimersByTime(750);
+  path.intercept(encodeUdpRegisterAck(credentials, secondReg.counter, true, COOKIE));
+
+  const beforeKeepalive = sent.length;
+  vi.advanceTimersByTime(15_000);
+  expect(sent.length).toBeGreaterThan(beforeKeepalive);
+  vi.advanceTimersByTime(4_500);
+  expect(path.up).toBe(true);
+  vi.advanceTimersByTime(2_000);
+  expect(path.up).toBe(false);
+});

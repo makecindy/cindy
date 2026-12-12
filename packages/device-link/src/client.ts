@@ -1746,6 +1746,22 @@ export class DeviceLinkClient {
     this.notifyLinkClosed(dst, reason);
   }
 
+  retireSupersededInboundPeer(dst: string): void {
+    const peer = this.peerTransport.get(dst);
+    if (!peer || !peer.linkAcceptedInbound || this.hasPendingRequestsTo(dst)) return;
+    this.cancelTimeoutCloseNotify(dst);
+    this.pendingInboundLinkOffers.delete(dst);
+    this.clearStalledPeerRecovery(peer);
+    this.cancelPendingLinkConfirmation(dst, peer, true);
+    peer.linkAcceptedInbound = false;
+    peer.reliable = false;
+    peer.remoteStreamId = null;
+    peer.remoteBaseSeq = 1;
+    peer.receive.clear();
+    this.markPeerLinkDown(peer);
+    this.abandonReliablePending(dst, 'superseded by Agent-Net session');
+  }
+
   private notifyLinkClosed(dst: string, reason: LinkCloseReason, sendGuard?: OutboundSendGuard): void {
     if (this.status !== 'online') return;
     try {
@@ -2335,7 +2351,13 @@ export class DeviceLinkClient {
           }
         }
         if (retired && transportSnapshot) transportSnapshot.retired = retired;
-        logFinished('timeout', undefined, undefined, transportSnapshot);
+        if (cancelled) {
+          this.log.debug(
+            `device-link request cancelled ${requestDescription} elapsed=${Math.max(0, Math.round(this.monotonicNow() - startedMonotonicAt))}ms`,
+          );
+        } else {
+          logFinished('timeout', undefined, undefined, transportSnapshot);
+        }
         const BeforeWriteError = retired && !cancelled ? RetiredUnwrittenRequest : DeviceLinkError;
         const err = firstWriteAt === undefined
           ? new BeforeWriteError('BACKPRESSURE', `request expired before socket write within ${sendWaitMs}ms`)
@@ -2343,7 +2365,7 @@ export class DeviceLinkClient {
         err.inFlight = firstWriteAt !== undefined;
         reject(err);
       };
-      let timer = setTimeout(expire, sendWaitMs);
+      let timer = setTimeout(() => expire(false), sendWaitMs);
 
       const pendingRequest: PendingRequest = {
         expireIfOverdue: () => {
@@ -2375,7 +2397,7 @@ export class DeviceLinkClient {
           deadlineMonotonicAt = Math.min(firstWriteAt + timeout, startedMonotonicAt + sendWaitMs + timeout);
           deadlineWallAt = Math.min(Date.now() + timeout, startedAt + sendWaitMs + timeout);
           clearTimeout(timer);
-          timer = setTimeout(expire, Math.max(0, Math.min(
+          timer = setTimeout(() => expire(false), Math.max(0, Math.min(
             deadlineMonotonicAt - this.monotonicNow(), deadlineWallAt - Date.now(),
           )));
           pendingRequest.timer = timer;

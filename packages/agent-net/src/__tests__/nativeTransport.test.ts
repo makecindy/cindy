@@ -5743,3 +5743,97 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
     }
   },
 );
+
+it('fires Session V2 sessionWire onDrain when session lanes drain without legacy data stream writes', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('native-drain'), remote = generateIdentity('remote-drain');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let nextStream = 0;
+  let coreHold = true;
+  const coreBuffered = new Map<number, number>();
+  let inbound: { events: unknown[]; data: Array<{ stream: number; data: string }> } = {
+    events: [{ kind: 'open', stream: 71 }],
+    data: [{
+      stream: 71,
+      data: Buffer.from([0x43, ...Buffer.from(JSON.stringify({ session: ['agent-net-session-v1', 'agent-net-session-v2'] }) + '\n')]).toString('base64url'),
+    }],
+  };
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      let value: unknown;
+      if (command.op === 'identity') {
+        value = {
+          deviceId: local.deviceId,
+          transportKey: local.transportKey,
+          udpPort: null,
+          features: ['stream-levels', 'stream-retired', 'probe-grants'],
+        };
+      }
+      if (command.op === 'poll') {
+        value = {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: remote.transportKey,
+            ...inbound,
+            buffered: coreHold ? [...coreBuffered.entries()] : [],
+            rttUs: 0,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        };
+        inbound = { events: [], data: [] };
+      }
+      if (command.op === 'openStream') value = ++nextStream;
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        const stream = command.stream as number;
+        if (bytes.length >= 64) coreBuffered.set(stream, (coreBuffered.get(stream) ?? 0) + bytes.length);
+        value = bytes.length;
+      }
+      return value as T;
+    },
+    async destroy() {},
+  };
+  const channels: PeerChannel[] = [];
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      onIncoming: (channel) => { channels.push(channel); },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    const channel = channels[0]!;
+    const wire = channel.sessionWire!()!;
+    const legacyDrained = vi.fn();
+    const sessionDrained = vi.fn();
+    channel.onDrain!(legacyDrained);
+    wire.onDrain!(sessionDrained);
+
+    wire.write('normal', new Uint8Array(256).fill(0x61));
+    expect(channel.bufferedAmount).toBe(0);
+    expect(wire.bufferedAmount).toBeGreaterThanOrEqual(256);
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(wire.bufferedAmount).toBeGreaterThanOrEqual(256);
+    expect(sessionDrained.mock.calls.length).toBeGreaterThanOrEqual(1);
+    const drainsBeforeAck = sessionDrained.mock.calls.length;
+    expect(legacyDrained).not.toHaveBeenCalled();
+
+    coreHold = false;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(wire.bufferedAmount).toBe(0);
+    expect(sessionDrained.mock.calls.length).toBeGreaterThan(drainsBeforeAck);
+    expect(legacyDrained).not.toHaveBeenCalled();
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
