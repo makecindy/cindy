@@ -2173,7 +2173,8 @@ export class McpAppsHost {
       } catch { }
       const sameOwner = view.owner === this.deps.owner();
       const serverChanged = !config || this.serverRevision(config) !== view.serverRevision;
-      if (!sameOwner || serverChanged || !view.suspended && Date.now() - view.lastUsed > 60_000) {
+      const generationChanged = !config || (config.generation ?? 0) !== view.serverGeneration;
+      if (!sameOwner || serverChanged || generationChanged || !view.suspended && Date.now() - view.lastUsed > 60_000) {
         const pluginRevoked = sameOwner && serverChanged && view.connection.config.plugin;
         await this.disposeView(id, view, pluginRevoked ? 'MCP_PLUGIN_UNAVAILABLE' : true);
       }
