@@ -10084,9 +10084,14 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "ID Plugin",
         "hostsLabel": "Host permintaan identitas organisasi",
+        "debugTitle": "Konfirmasi identitas debug Cindy",
+        "debugDescription": "Setelah dipasang, salinan pengembangan ini akan menyertakan token debug yang diterbitkan dengan identitas pribadi kamu saat ini setiap kali mengirim permintaan ke host berikut. Pastikan ini Plugin yang baru kamu buat. Kalau tidak dikonfirmasi, Plugin tetap dipasang, hanya tanpa identitas debug.",
+        "debugHostsLabel": "Host penerima token debug",
         "typedIdLabel": "Masukkan id Plugin <strong>{{id}}</strong> untuk konfirmasi",
         "confirm": "Pasang dan izinkan uji",
-        "cancel": "Batal"
+        "cancel": "Batal",
+        "debugConfirm": "Pasang dan pakai identitas debug",
+        "debugCancel": "Pasang saja"
       },
       "installConsent": {
         "purposeTitle": "Fungsi Plugin ini",
@@ -10396,6 +10401,9 @@
         "networkSecretGhCliDetail": "Host membaca token login gh lokal sesuai kebutuhan dan hanya menyuntikkannya ke permintaan GitHub API; kode Plugin tidak dapat membaca atau menyimpan token. Jika gh tidak tersedia, kamu dapat mengatur Personal Access Token cadangan di pengaturan Plugin.",
         "networkSecretOrganizationIdentity": "Akan menggunakan identitas organisasi Cindy-mu sebagai kredensial “{{name}}”",
         "networkSecretOrganizationIdentityDetail": "Cindy menerbitkan assertion identitas berdurasi singkat sesuai kebutuhan, dan host hanya mengirimkannya ke domain layanan yang tercantum eksplisit; kode Plugin tidak dapat membaca atau menyimpan token.",
+        "networkSecretPublicIdentity": "Menggunakan identitas Cindy: memberi backend plugin ID tetap khusus plugin ini (tanpa info kontak seperti email atau nomor telepon)",
+        "identityUseTitle": "Menggunakan identitas Cindy",
+        "identityUsePersonal": "Diberikan otomatis dengan identitas pribadi: ID khusus plugin tanpa info kontak seperti email atau nomor telepon",
         "networkSecretOauth": "Memakai {{name}} ({{host}}) lewat OAuth atau akun yang sudah terhubung",
         "networkSecretOauthDetail": "Login dan token dikelola Cindy. Kamu bisa memberi otorisasi baru atau memilih akun layanan yang sama yang sudah terhubung. Periksa cakupan di bawah; akun yang dipakai ulang tetap memakai izin yang sudah ada.",
         "networkConnections": "Dapat terhubung ke {{label}} yang kamu tambahkan",
@@ -15053,7 +15061,10 @@
       "portrait": "Avatar {{number}}",
       "upload": "Unggah gambar",
       "generateAvatar": "Buat avatar",
-      "useAvatar": "Pakai ini"
+      "useAvatar": "Pakai ini",
+      "liveAvatars": "Avatar langsung",
+      "liveBlackCat": "Kucing Hitam Minimalis",
+      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan"
     },
     "import": {
       "title": "Impor Rekan",
