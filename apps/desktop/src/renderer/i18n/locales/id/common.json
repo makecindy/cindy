@@ -24176,7 +24176,7 @@
       "firstMessageSent": "Pesan pertama telah dikirim ke Lead."
     },
     "teamProgress": {
-      "configurationUnavailable": "Model yang dipilih atau pengaturan kolaborasi tidak tersedia.",
+      "configurationUnavailable": "Model atau pengaturan anggota tidak lagi tersedia. Pilih kembali.",
       "title": "Progres pembuatan",
       "summary": "{{created}} / {{total}} siap",
       "headingCreating": "Membuat {{created}} / {{total}}",
@@ -24221,8 +24221,8 @@
       "partial": "Sebagian tim sudah siap",
       "incomplete": "Pembuatan tim belum selesai",
       "count": "{{ready}} / {{total}} siap",
-      "readyWaiting": "Siap · Menunggu",
-      "readyWorking": "Siap · Mulai bekerja",
+      "readyWaiting": "Siap · Menunggu tugas",
+      "readyWorking": "Siap · Tugas pertama sudah dikirim",
       "readyQueued": "Siap · Tugas pertama masuk antrean",
       "failed": "Gagal dibuat: {{reason}}",
       "unconfirmed": "Belum dikonfirmasi: {{reason}}",
@@ -24232,7 +24232,13 @@
       "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
       "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
-      "taskComputer": "Komputer yang menjalankan tugas"
+      "taskComputer": "Komputer yang menjalankan tugas",
+      "append": {
+        "creating": "Menambahkan anggota",
+        "finished": "Anggota ditambahkan",
+        "partial": "Sebagian anggota ditambahkan",
+        "incomplete": "Penambahan anggota belum selesai"
+      }
     },
     "teamView": {
       "appendTitle": "Tambahkan anggota tim",

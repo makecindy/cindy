@@ -24491,7 +24491,7 @@
       "teamCount_other": "Equipo · {{count}} miembros"
     },
     "teamProgress": {
-      "configurationUnavailable": "El modelo seleccionado o la configuración de colaboración no están disponibles.",
+      "configurationUnavailable": "El modelo o la configuración del miembro ya no están disponibles. Vuelve a elegirlos.",
       "title": "Progreso de creación",
       "summary": "{{created}} / {{total}} listos",
       "headingCreating": "Creando {{created}} / {{total}}",
@@ -24536,8 +24536,8 @@
       "partial": "Parte del equipo está lista",
       "incomplete": "Creación del equipo incompleta",
       "count": "{{ready}} / {{total}} listos",
-      "readyWaiting": "Listo · En espera",
-      "readyWorking": "Listo · Ya está trabajando",
+      "readyWaiting": "Listo · En espera de una tarea",
+      "readyWorking": "Listo · Primera tarea enviada",
       "readyQueued": "Listo · Primera tarea en cola",
       "failed": "No se creó: {{reason}}",
       "unconfirmed": "Sin confirmar: {{reason}}",
@@ -24547,7 +24547,13 @@
       "leadMemberUpdates": "El Lead recibirá avisos sobre los cambios en el equipo y podrá consultar la lista completa de miembros",
       "viewProgress": "Ver progreso",
       "retryFailed": "Reintentar con los miembros que no se crearon",
-      "taskComputer": "Equipo donde se ejecuta la tarea"
+      "taskComputer": "Equipo donde se ejecuta la tarea",
+      "append": {
+        "creating": "Añadiendo miembros",
+        "finished": "Miembros añadidos",
+        "partial": "Se añadieron algunos miembros",
+        "incomplete": "No se terminó de añadir a los miembros"
+      }
     },
     "teamView": {
       "appendTitle": "Añadir miembros al equipo",

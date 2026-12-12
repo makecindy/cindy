@@ -24076,7 +24076,7 @@
       "firstMessageSent": "最初のメッセージを Lead に送信しました。"
     },
     "teamProgress": {
-      "configurationUnavailable": "選択したモデルまたはコラボレーション設定を利用できません。",
+      "configurationUnavailable": "モデルまたはメンバーの設定は利用できません。選び直してください。",
       "title": "作成の進捗",
       "summary": "{{created}} / {{total}} 準備完了",
       "headingCreating": "作成中 {{created}} / {{total}}",
@@ -24087,7 +24087,7 @@
       "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
       "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
       "retry": "再試行",
-      "retryFailed": "作成できなかったメンバーを再試行",
+      "retryFailed": "作成に失敗したメンバーを再試行",
       "reconcile": "メンバー一覧を確認",
       "edit": "チームを編集",
       "background": "バックグラウンドで続行",
@@ -24099,8 +24099,8 @@
       "status": {
         "pending": "待機中",
         "creating": "作成中",
-        "created": "作成済み",
-        "not-created": "未作成",
+        "created": "準備完了",
+        "not-created": "作成失敗",
         "uncertain": "確認待ち",
         "not-started": "未開始"
       },
@@ -24121,18 +24121,24 @@
       "partial": "チームの一部が準備完了",
       "incomplete": "チームの作成が未完了",
       "count": "{{ready}} / {{total}} 人が準備完了",
-      "readyWaiting": "準備完了 · 待機中",
-      "readyWorking": "準備完了 · 作業を開始",
+      "readyWaiting": "準備完了 · タスクの割り当て待ち",
+      "readyWorking": "準備完了 · 最初のタスクを送信済み",
       "readyQueued": "準備完了 · 最初のタスクは順番待ち",
-      "failed": "作成できませんでした：{{reason}}",
+      "failed": "作成失敗：{{reason}}",
       "unconfirmed": "未確認：{{reason}}",
       "notStarted": "未開始：{{reason}}",
       "branchUnavailable": "ブランチを利用できません",
       "companionModel": "仲間のモデル",
       "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
       "viewProgress": "進捗を表示",
-      "retryFailed": "作成できなかったメンバーを再試行",
-      "taskComputer": "タスクを実行するコンピューター"
+      "retryFailed": "作成に失敗したメンバーを再試行",
+      "taskComputer": "タスクを実行するコンピューター",
+      "append": {
+        "creating": "メンバーを追加中",
+        "finished": "メンバーを追加しました",
+        "partial": "一部のメンバーを追加しました",
+        "incomplete": "メンバーの追加が完了しませんでした"
+      }
     },
     "teamView": {
       "appendTitle": "チームメンバーを追加",

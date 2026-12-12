@@ -24215,7 +24215,7 @@
       "teamCount_other": "Team · {{count}} Mitglieder"
     },
     "teamProgress": {
-      "configurationUnavailable": "Das ausgewählte Modell oder die Einstellungen für die Zusammenarbeit sind nicht verfügbar.",
+      "configurationUnavailable": "Modell oder Mitgliedseinstellungen sind nicht mehr verfügbar. Wähle sie erneut aus.",
       "title": "Erstellungsfortschritt",
       "summary": "{{created}} / {{total}} bereit",
       "headingCreating": "Wird erstellt {{created}} / {{total}}",
@@ -24260,8 +24260,8 @@
       "partial": "Ein Teil des Teams ist bereit",
       "incomplete": "Teamerstellung unvollständig",
       "count": "{{ready}} / {{total}} bereit",
-      "readyWaiting": "Bereit · Wartet",
-      "readyWorking": "Bereit · Arbeit begonnen",
+      "readyWaiting": "Bereit · Wartet auf eine Aufgabe",
+      "readyWorking": "Bereit · Erste Aufgabe gesendet",
       "readyQueued": "Bereit · Erste Aufgabe in der Warteschlange",
       "failed": "Nicht erstellt: {{reason}}",
       "unconfirmed": "Nicht bestätigt: {{reason}}",
@@ -24271,7 +24271,13 @@
       "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
       "viewProgress": "Fortschritt ansehen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
-      "taskComputer": "Computer, auf dem die Aufgabe läuft"
+      "taskComputer": "Computer, auf dem die Aufgabe läuft",
+      "append": {
+        "creating": "Mitglieder werden hinzugefügt",
+        "finished": "Mitglieder hinzugefügt",
+        "partial": "Einige Mitglieder wurden hinzugefügt",
+        "incomplete": "Hinzufügen der Mitglieder nicht abgeschlossen"
+      }
     },
     "teamView": {
       "appendTitle": "Mitglieder hinzufügen",

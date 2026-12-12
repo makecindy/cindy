@@ -24076,7 +24076,7 @@
       "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
-      "configurationUnavailable": "所选模型或协同设定已不可用。",
+      "configurationUnavailable": "模型或成员之设已不可用，请另择。",
       "title": "创建进度",
       "summary": "{{created}} / {{total}} 已就绪",
       "headingCreating": "正建 {{created}} / {{total}}",
@@ -24121,8 +24121,8 @@
       "partial": "团队已置数员",
       "incomplete": "团队未置毕",
       "count": "{{ready}} / {{total}} 员已置",
-      "readyWaiting": "已置 · 候命",
-      "readyWorking": "已置 · 已任事",
+      "readyWaiting": "已置 · 待授事",
+      "readyWorking": "已置 · 首务已发",
       "readyQueued": "已置 · 首务已列次",
       "failed": "未置：{{reason}}",
       "unconfirmed": "待核：{{reason}}",
@@ -24132,7 +24132,13 @@
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
       "retryFailed": "再试未置之员",
-      "taskComputer": "任务所在之机"
+      "taskComputer": "任务所在之机",
+      "append": {
+        "creating": "方增员",
+        "finished": "员已增",
+        "partial": "部分员已增",
+        "incomplete": "增员未毕"
+      }
     },
     "teamView": {
       "appendTitle": "为团队增员",
