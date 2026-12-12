@@ -394,7 +394,7 @@ describe('ssh_exec', () => {
   });
 
   it.each([
-    ['SSH_CONNECT_TIMEOUT', 'SSH connection to 203.0.113.10:2222 timed out before the TCP connection was established', 'fail2ban'],
+    ['SSH_CONNECT_TIMEOUT', 'SSH connection to 203.0.113.10:2222 timed out before the TCP connection was established', '防火墙'],
     ['SSH_HANDSHAKE_TIMEOUT', 'SSH handshake with 203.0.113.10:2222 timed out after the TCP connection opened', 'sshd'],
     ['SSH_AUTH_TIMEOUT', 'SSH authentication with 203.0.113.10:2222 timed out after the handshake completed', 'ssh-agent'],
   ])('ensureReady %s keeps the dial stage and target in the hint', async (code, detail, marker) => {
