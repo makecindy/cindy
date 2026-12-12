@@ -37,7 +37,7 @@ import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb
 import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../../../desktop/src/main/localDb/contextRebuildQueries.ts';
 import { COMPANION_SESSION_IDS_LIMIT } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
-import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { listMessagesForAgentHandoff, readAgentHandoffHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { findPendingAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffPendingQueries.ts';
 import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.ts';
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../../desktop/src/shared/modelContextLimit.ts';
@@ -125,7 +125,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     resolveVerifiedWindow: host.resolveVerifiedWindow,
     resolveHandoffWindow: host.resolveHandoffWindow,
     listMessages: sessionId => listMessagesForAgentHandoff(sessionId, 400) as ReturnType<ContextOverflowRolloverDeps['listMessages']>,
-    listReplayMessages: sessionId => listMessagesForAgentHandoff(sessionId, null, undefined, 'replay'),
+    listReplayMessages: sessionId => readAgentHandoffHistoryPage(sessionId, { limit: null, role: 'replay' }),
     findLatestUser: sessionId => findLatestUserMessageForRebuild(sessionId) as ReturnType<NonNullable<ContextOverflowRolloverDeps['findLatestUser']>>,
     findLatestRebuildMeta: findLatestContextRebuildMeta,
     getLiveSession: sessionId => host.getMaker().getSession(sessionId),

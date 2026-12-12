@@ -30,7 +30,7 @@ export interface MessageDeleteHandlerDeps {
     sessionId: string,
     clientId: string,
   ): Promise<MessageDeletionTarget | null>;
-  listMessagesForContext(sessionId: string): Promise<ContextSourceMessage[]>;
+  listMessagesForContext(sessionId: string): Promise<{ messages: ContextSourceMessage[]; complete: boolean }>;
   resolveHandoffWindow?(sessionId: string): Promise<number | null>;
   getLiveSession(sessionId: string): { isTurnRunning(): boolean } | null | undefined;
   hasBackgroundActivity(sessionId: string): boolean;
@@ -111,9 +111,10 @@ export async function performMessageDeletion(
       throwIpcError('NOT_FOUND', 'Message 不存在或不可删除');
     }
     const deletedClientIds = new Set(target.deletedClientIds);
-    const remaining = source.filter((message) => !deletedClientIds.has(message.clientId));
+    const remaining = source.messages.filter((message) => !deletedClientIds.has(message.clientId));
     const label = engineLabel(sessionRow.agentKind);
     const { handoff, handoffCoverage } = buildHandoff(remaining, {
+      sqlTruncated: !source.complete,
       fromLabel: label,
       toLabel: label,
       sessionId,

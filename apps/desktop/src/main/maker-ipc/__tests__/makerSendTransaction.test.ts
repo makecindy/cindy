@@ -7663,7 +7663,7 @@ describe('shared ownership rejection during lazy send', () => {
     const recovery: SharedSessionResumeRecoveryDeps = {
       assertCurrent: () => {}, readGeneration: id => pending.readGeneration(id),
       getSessionRow: async () => ({ ...row }),
-      listMessages: async () => [{ role: 'user', content: 'Original task requirements', createdAt: 1 }],
+      listMessages: async () => ({ messages: [{ role: 'user', content: 'Original task requirements', createdAt: 1 }], complete: true }),
       commit: vi.fn(async (_id, handoff, meta) => {
         expect(row.sdkSessionId).toBe(meta.expectedSdkSessionId);
         row.sdkSessionId = null;

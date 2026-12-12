@@ -508,11 +508,11 @@ describe('createContextOverflowRollover', () => {
       ...deps,
       getRuntimeSession: () => undefined,
       needsSharedAccountIndexRebuild: () => true,
-      listReplayMessages: async () => [
+      listReplayMessages: async () => ({ complete: true, messages: [
         msg('user', 'Earlier turn', 'u1'),
         msg('assistant', 'Earlier reply', 'a1'),
         msg('user', 'Later message that must not be copied', 'u-later'),
-      ],
+      ] }),
     });
     await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
     await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE);
@@ -1457,6 +1457,20 @@ describe('createContextOverflowRollover', () => {
     };
     return { replayPorts, restoredIntent };
   }
+
+  it.each([[11, true], [10, false], [9, false]] as const)(
+    'checks the full replay boundary for a same-millisecond source with rowid %i', async (rowid, allowed) => {
+      const messages = [{ ...msg('user', 'Retained request.', 'receipt'), createdAt: 20, rowid }];
+      const deps = makeDeps(messages);
+      const rollover = createContextOverflowRollover({ ...deps, listReplayMessages: async () => ({
+        messages, complete: false, overflowCursor: { createdAt: 20, rowid: 10 },
+      }) });
+      expect(rollover.claim('s1')).toBe('claimed');
+      expect(await rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).toBe(allowed);
+      expect(deps.commitRebuild).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(deps.replayUserMessage).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
 
   it('replays surviving text once after a cached history image has been cleaned', async () => {
     const url = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
