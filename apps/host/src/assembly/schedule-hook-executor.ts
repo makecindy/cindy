@@ -23,7 +23,8 @@ export function createScheduleHookExecutor<Document>(ports: {
     const directory = body.workingDir == null ? null : requireString(body.workingDir, 'workingDir');
     const hook = ports.capture(document, session, directory, command);
     if (!hook) throwIpcError('PERMISSION_DENIED', 'Hook test is unavailable');
-    const check = () => { signal.throwIfAborted(); hook.assertCurrent(); lease(); };
+    const assertScope = () => { hook.assertCurrent(); lease(); };
+    const check = () => { signal.throwIfAborted(); assertScope(); };
     check();
     return executePreRunHook({
       command: hook.command, cwd: hook.workingDir, signal, assertCurrent: check,
@@ -32,6 +33,23 @@ export function createScheduleHookExecutor<Document>(ports: {
       stdinPayload: { event: 'schedule-pre-run', scheduleId: 'test', runId: 'test',
         scheduleName: typeof body.scheduleName === 'string' ? body.scheduleName : 'test',
         firedAt: Date.now(), workingDir: hook.workingDir },
-    }).then(result => { check(); return result; });
+    }).then(result => {
+      assertScope();
+      if (result.status === 'aborted' || result.aborted || signal.aborted) {
+        return {
+          status: 'aborted' as const,
+          decision: 'block' as const,
+          exitCode: null,
+          durationMs: result.durationMs,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: true,
+        };
+      }
+      return result;
+    });
   };
 }

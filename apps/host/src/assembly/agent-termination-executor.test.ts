@@ -7,8 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createAgentTerminationExecutor } from './agent-termination-executor.js';
-import { registerAgentProcess, resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
-import { killProcessTree } from '../../../desktop/src/main/claude-orphan-reaper.js';
+import {
+  normalizeProcessExecutable,
+  registerAgentProcess,
+  resolveAgentProcessRegistration,
+} from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
+import { buildPinnedWindowsKillScript, killProcessTree } from '../../../desktop/src/main/claude-orphan-reaper.js';
 import { classifyMonitoredAgentCommandLine, isElectronNodeUtilityCommandLine, scanOsProcessesSync } from '../../../desktop/src/main/process-monitor/agent-scan.js';
 import type { createAgentProcessTermination } from '../../../desktop/src/main/process-monitor/terminateAgentCore.js';
 
@@ -26,15 +30,19 @@ test('registered child receives signals only with its original identity, documen
     assert.ok(reg.osIdentity?.start);
     const doc = {};
     const request = { pid, processInstanceId: reg.instanceId };
-    for (const change of ['old-registration', 'start', 'executable', 'command', 'lease', 'document', 'pid-reused', 'none'] as const) {
+    for (const change of ['old-registration', 'missing-os-identity', 'start', 'executable', 'command', 'lease', 'document', 'pid-reused', 'none'] as const) {
       let held = false;
       const signals: string[] = [];
       const backend: Parameters<typeof createAgentProcessTermination>[0] = {
-        selfPid: process.pid, platform: change === 'pid-reused' ? 'win32' : process.platform,
+        selfPid: process.pid, platform: change === 'pid-reused' || change === 'missing-os-identity' ? 'win32' : process.platform,
         classify: classifyMonitoredAgentCommandLine, isAcpHarnessCmd: isElectronNodeUtilityCommandLine,
         resolveAgentRegistration(target) {
           assert.equal(target, pid);
           const registration = resolveAgentProcessRegistration(pid)!;
+          if (change === 'missing-os-identity') {
+            const { osIdentity: _omitted, ...withoutIdentity } = registration;
+            return withoutIdentity;
+          }
           const original = registration.osIdentity!;
           if (change === 'old-registration') registration.instanceId = 'retired';
           if (change === 'start') original.start += '0';
@@ -95,7 +103,20 @@ test('registered child receives signals only with its original identity, documen
   }
 });
 
-test('Windows pinned termination rejects a different creation time for a live child', {
+test('Windows pinned termination script checks CIM executable and commandHash with bounded waits', () => {
+  const script = buildPinnedWindowsKillScript(4321);
+  assert.ok(script.includes('Win32_Process'));
+  assert.ok(script.includes('CINDY_EXPECTED_EXECUTABLE'));
+  assert.ok(script.includes('CINDY_EXPECTED_COMMAND_HASH'));
+  assert.equal(script.includes('MainModule'), false);
+  assert.equal(script.includes('$worker.WaitForExit()'), false);
+  assert.equal(
+    normalizeProcessExecutable('\\\\?\\C:\\Program Files\\NodeJS\\Node.EXE', 'win32'),
+    normalizeProcessExecutable('c:\\program files\\nodejs\\node.exe', 'win32'),
+  );
+});
+
+test('Windows pinned termination rejects mismatched creation time or commandHash for a live child', {
   skip: process.platform !== 'win32' && 'requires a native Windows process handle',
 }, async () => {
   const child = spawn(process.execPath, ['-e', "process.stdout.write('ready');setInterval(()=>{},10000)", 'apps/codex-bin/m10-fixture'],
@@ -109,7 +130,10 @@ test('Windows pinned termination rejects a different creation time for a live ch
     const identity = resolveAgentProcessRegistration(pid)!.osIdentity!;
     assert.ok(identity);
     assert.equal(killProcessTree(pid, new Map(), { ...identity, start: String(BigInt(identity.start) - 1n) }), false);
+    assert.equal(killProcessTree(pid, new Map(), { ...identity, commandHash: '0'.repeat(64) }), false);
     assert.equal(child.exitCode, null);
+    assert.equal(killProcessTree(pid, new Map(), { ...identity, executable: identity.executable.toUpperCase() }), true);
+    await exited;
   } finally {
     dispose?.();
     if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');

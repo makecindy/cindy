@@ -1,6 +1,12 @@
 import type { TerminateAgentProcessResult } from '../../shared/processMonitor.js';
 import type { MonitoredAgentKind, OsProcessSnapshot } from './agent-scan.js';
-import { readRegisteredProcessIdentity, type RegisteredProcessIdentity, type AgentProcessRegistration } from './codex-process-registry.js';
+import {
+  normalizeProcessExecutable,
+  readRegisteredProcessIdentity,
+  resolveAgentProcessRegistration,
+  type RegisteredProcessIdentity,
+  type AgentProcessRegistration,
+} from './codex-process-registry.js';
 import { terminateSafePosixProcessTree } from './safe-posix-process-tree.js';
 import {
   requireNonNegativeInt,
@@ -59,13 +65,20 @@ export function createAgentProcessTermination({
       throwIpcError('NOT_FOUND', 'process is not an agent process owned by this app');
     }
     const original = registration.osIdentity;
+    const requireOsIdentity =
+      Boolean(assertCurrent) || resolveAgentRegistration === resolveAgentProcessRegistration || original !== undefined;
     const check = () => {
       if (resolveAgentRegistration(pid)?.instanceId !== processInstanceId)
         throwIpcError('NOT_FOUND', 'Agent registration changed');
-      if (assertCurrent || original !== undefined) {
+      if (requireOsIdentity) {
         const current = original && readRegisteredProcessIdentity(pid);
-        if (!current || !original || current.start !== original.start || current.executable !== original.executable
-          || current.commandHash !== original.commandHash)
+        if (
+          !current ||
+          !original ||
+          current.start !== original.start ||
+          normalizeProcessExecutable(current.executable, platform) !== normalizeProcessExecutable(original.executable, platform) ||
+          current.commandHash !== original.commandHash
+        )
           throwIpcError('NOT_FOUND', 'Agent process identity changed');
       }
       assertCurrent?.();

@@ -27,13 +27,25 @@ export function createDeviceCommandExecutor(ports: {
       controller();
       lease();
     };
-    let directory: ReturnType<typeof captureExecutionPath>;
+    let directory: Awaited<ReturnType<typeof captureExecutionPath>>;
     return runDeviceCommand(raw, check, async cwd => {
-      directory = captureExecutionPath(expandLocalHomeWorkingDir(cwd), 'directory');
-      return checkRemoteWorkingDir(cwd);
+      const allowed = await checkRemoteWorkingDir(cwd);
+      if (!allowed.allowed) return allowed;
+      directory = await captureExecutionPath(
+        allowed.workingDir ?? expandLocalHomeWorkingDir(cwd),
+        'directory',
+        { signal },
+      );
+      return allowed;
     }, command => runShellCommand({
       cmdLine: command.cmdLine, cwd: directory.physical,
-      assertBeforeSpawn: () => { check(); directory.assertCurrent(); },
+      assertBeforeSpawn: async () => {
+        await directory.assertCurrent(signal);
+      },
+      assertAtSpawn: () => {
+        check();
+        directory.assertCurrentSync();
+      },
     }));
   };
 }

@@ -399,18 +399,38 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const pins = input.executionPaths;
   if (pins && (!input.cwd || pins.cwd !== input.cwd || !input.assertCurrent))
     throw new Error('Hook execution scope is unavailable');
-  const paths: ReturnType<typeof captureExecutionPath>[] = [];
-  if (pins) {
-    paths.push(captureExecutionPath(pins.cwd, 'directory'));
-    const scripts = new Set(pins.scripts.map(script => path.resolve(pins.cwd, script)));
-    if (nodeScript) scripts.add(path.resolve(pins.cwd, nodeScript));
-    for (const script of scripts) paths.push(captureExecutionPath(script, 'file'));
-  }
-  const beforeSpawn = () => {
-    input.assertCurrent?.();
-    for (const item of paths) item.assertCurrent();
+  const paths: Awaited<ReturnType<typeof captureExecutionPath>>[] = [];
+  const executionPathTimeoutMs = (): number | undefined => {
+    const remaining = currentRemainingMs();
+    return remaining === undefined ? undefined : Math.min(5_000, Math.max(1, remaining));
   };
-  if (pins) beforeSpawn();
+  if (pins) {
+    try {
+      paths.push(await captureExecutionPath(pins.cwd, 'directory', {
+        signal: input.signal,
+        timeoutMs: executionPathTimeoutMs(),
+      }));
+      const scripts = new Set(pins.scripts.map(script => path.resolve(pins.cwd, script)));
+      if (nodeScript) scripts.add(path.resolve(pins.cwd, nodeScript));
+      for (const script of scripts) {
+        paths.push(await captureExecutionPath(script, 'file', {
+          signal: input.signal,
+          timeoutMs: executionPathTimeoutMs(),
+        }));
+      }
+    } catch (error) {
+      if (input.signal?.aborted) return abortedResult();
+      throw error;
+    }
+    if (input.signal?.aborted) return abortedResult();
+    input.assertCurrent?.();
+  }
+  const verifyPathsBeforeSpawn = pins
+    ? async () => {
+        const verifyTimeout = executionPathTimeoutMs();
+        for (const item of paths) await item.assertCurrent(input.signal, verifyTimeout);
+      }
+    : undefined;
   const syntaxError = nodeScript
     ? undefined
     : await findShellSyntaxError(resolved, {
@@ -486,21 +506,25 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
                 ? 'skipped'
                 : 'failed';
       const now = Date.now();
-      const diagnosis = status === 'failed' && !stdoutTruncated ? parsePrCheckOutput(stdout) : undefined;
-      const nextCheckAt = status === 'skipped' && !stdoutTruncated ? parseNextCheckAt(stdout, now) : undefined;
+      const safeStdout = status === 'aborted' ? '' : stdout;
+      const safeStderr = status === 'aborted' ? '' : stderr;
+      const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
+      const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
+      const diagnosis = status === 'failed' && !safeStdoutTruncated ? parsePrCheckOutput(safeStdout) : undefined;
+      const nextCheckAt = status === 'skipped' && !safeStdoutTruncated ? parseNextCheckAt(safeStdout, now) : undefined;
       resolve({
         status,
         ...(diagnosis && { prCheckDiagnosis: diagnosis }),
         ...(nextCheckAt !== undefined && { nextCheckAt }),
-        ...((status === 'passed' || status === 'skipped') && !stdoutTruncated
-          && stdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
+        ...((status === 'passed' || status === 'skipped') && !safeStdoutTruncated
+          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
         durationMs: now - startedAt,
-        stdout,
-        stderr,
-        stdoutTruncated,
-        stderrTruncated,
+        stdout: safeStdout,
+        stderr: safeStderr,
+        stdoutTruncated: safeStdoutTruncated,
+        stderrTruncated: safeStderrTruncated,
         timedOut,
         aborted,
         spawnError: partial.spawnError,
@@ -552,11 +576,13 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     const explicitCwd = input.cwd?.trim() ? input.cwd : undefined;
     const effectiveCwd = explicitCwd ?? os.homedir();
     let spawnErrorPending = false;
-    const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+    const launchChild = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       try {
-        beforeSpawn();
+        input.assertCurrent?.();
+        for (const item of paths) item.assertCurrentSync();
       } catch (error) {
+        if (settled || aborted) return;
         settled = true;
         cancelTimeout();
         input.signal?.removeEventListener('abort', onAbort);
@@ -629,6 +655,23 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         child.stdin?.end();
       } catch {
       }
+    };
+    const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+      if (settled || aborted || timedOut) return;
+      if (!verifyPathsBeforeSpawn) {
+        launchChild(resolvedEnv);
+        return;
+      }
+      void verifyPathsBeforeSpawn().then(
+        () => launchChild(resolvedEnv),
+        (error) => {
+          if (settled || aborted) return;
+          settled = true;
+          cancelTimeout();
+          input.signal?.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
     };
     const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;

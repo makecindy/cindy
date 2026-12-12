@@ -1,25 +1,97 @@
 import { spawn } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpath, realpathSync } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 
-export function captureExecutionPath(target: string, kind: 'directory' | 'file') {
-  const inspect = () => {
-    if (!path.isAbsolute(target)) throw new Error('Execution path must be absolute');
-    const physical = realpathSync.native(target);
-    const entry = statSync(physical, { bigint: true });
-    if (entry.ino === 0n || !(kind === 'file' ? entry.isFile() : entry.isDirectory()))
-      throw new Error('Execution path is unavailable');
-    const identity = [entry.dev, entry.ino, entry.birthtimeNs];
-    if (kind === 'file') identity.push(entry.ctimeNs, entry.mtimeNs, entry.size);
-    return { physical, identity: identity.join(':') };
+const EXECUTION_PATH_PROBE_TIMEOUT_MS = 5_000;
+const realpathNativeAsync = promisify(realpath.native);
+
+export interface ExecutionPathProbeOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  inspect?: (target: string, kind: 'directory' | 'file') => Promise<{ physical: string; identity: string }>;
+}
+
+function buildExecutionPathIdentity(
+  entry: { dev: bigint; ino: bigint; birthtimeNs: bigint; ctimeNs: bigint; mtimeNs: bigint; size: bigint; isFile(): boolean; isDirectory(): boolean },
+  kind: 'directory' | 'file',
+): string {
+  if (entry.ino === 0n || !(kind === 'file' ? entry.isFile() : entry.isDirectory()))
+    throw new Error('Execution path is unavailable');
+  const identity = [entry.dev, entry.ino, entry.birthtimeNs];
+  if (kind === 'file') identity.push(entry.ctimeNs, entry.mtimeNs, entry.size);
+  return identity.join(':');
+}
+
+function inspectExecutionPathSync(target: string, kind: 'directory' | 'file'): { physical: string; identity: string } {
+  if (!path.isAbsolute(target)) throw new Error('Execution path must be absolute');
+  const physical = realpathSync.native(target);
+  const entry = lstatSync(physical, { bigint: true });
+  return { physical, identity: buildExecutionPathIdentity(entry, kind) };
+}
+
+async function inspectExecutionPath(
+  target: string,
+  kind: 'directory' | 'file',
+  options?: ExecutionPathProbeOptions,
+): Promise<{ physical: string; identity: string }> {
+  if (!path.isAbsolute(target)) throw new Error('Execution path must be absolute');
+  options?.signal?.throwIfAborted();
+  const timeoutMs = options?.timeoutMs ?? EXECUTION_PATH_PROBE_TIMEOUT_MS;
+  const runProbe = async () => {
+    if (options?.inspect) return options.inspect(target, kind);
+    const physical = await realpathNativeAsync(target);
+    const entry = await lstat(physical, { bigint: true });
+    return { physical, identity: buildExecutionPathIdentity(entry, kind) };
   };
-  const original = inspect();
+  const work = runBoundedWorkdirOperation(target, Symbol(`execution-path:${kind}`), timeoutMs, runProbe);
+  const signal = options?.signal;
+  if (!signal) return work;
+  return new Promise<{ physical: string; identity: string }>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('Execution path check aborted'));
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export async function captureExecutionPath(
+  target: string,
+  kind: 'directory' | 'file',
+  options?: ExecutionPathProbeOptions,
+) {
+  const original = await inspectExecutionPath(target, kind, options);
+  const assertMatches = (now: { physical: string; identity: string }) => {
+    if (path.relative(original.physical, now.physical) || original.identity !== now.identity)
+      throw new Error('Execution path changed');
+  };
   return {
     physical: original.physical,
-    assertCurrent() {
-      const now = inspect();
-      if (path.relative(original.physical, now.physical) || original.identity !== now.identity)
-        throw new Error('Execution path changed');
+    async assertCurrent(signal?: AbortSignal, timeoutMs?: number) {
+      assertMatches(await inspectExecutionPath(target, kind, {
+        ...options,
+        signal: signal ?? options?.signal,
+        timeoutMs: timeoutMs ?? options?.timeoutMs,
+      }));
+    },
+    assertCurrentSync() {
+      assertMatches(inspectExecutionPathSync(target, kind));
     },
   };
 }
@@ -42,7 +114,8 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 interface RunCmdOptions {
   cmdLine: string;
   cwd: string;
-  assertBeforeSpawn?: () => void;
+  assertBeforeSpawn?: () => void | Promise<void>;
+  assertAtSpawn?: () => void;
 }
 
 function wrapCmdLineForPlatform(cmdLine: string): string {
@@ -71,6 +144,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
   const { cmdLine, cwd } = opts;
   const startedAt = Date.now();
   const wrappedCmdLine = wrapCmdLineForPlatform(cmdLine);
+  await opts.assertBeforeSpawn?.();
 
   return new Promise<CmdExecutionResult>((resolve) => {
     const stdoutChunks: Buffer[] = [];
@@ -109,7 +183,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
 
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     let graceHandle: ReturnType<typeof setTimeout> | undefined;
-    opts.assertBeforeSpawn?.();
+    opts.assertAtSpawn?.();
     let child;
     try {
       child = spawn(wrappedCmdLine, {

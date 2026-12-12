@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { withDeviceOperation } from '../../../desktop/src/main/commands/remoteTaskCommandsCore.js';
+import { captureExecutionPath } from '../../../desktop/src/main/commands/shellCommandExecutor.js';
 import { createDeviceCommandExecutor } from './device-command-executor.js';
 
 test('paired command requires its original directory, device and lease at spawn', async () => {
@@ -16,7 +17,7 @@ test('paired command requires its original directory, device and lease at spawn'
   const countSpawn = () => { count++; };
   spawns.subscribe(countSpawn);
   try {
-    for (const change of ['none', 'directory', 'controller', 'lease', 'no-peer', 'other-channel', 'no-connection', 'reconnected'] as const) {
+    for (const change of ['none', 'directory', 'directory-at-spawn', 'controller', 'lease', 'no-peer', 'other-channel', 'no-connection', 'reconnected'] as const) {
       count = 0;
       const cwd = path.join(root, change);
       await fs.mkdir(cwd);
@@ -35,6 +36,10 @@ test('paired command requires its original directory, device and lease at spawn'
             mkdirSync(cwd);
           }
           if (checks === 2 && change === 'reconnected') activeLink = {};
+          if (checks === 3 && change === 'directory-at-spawn') {
+            renameSync(cwd, cwd + '-old');
+            mkdirSync(cwd);
+          }
           if (checks === 3 && change === 'controller') throw new Error('controller retired');
           if (checks === 3 && change === 'lease') admitted = false;
         } : null,
@@ -58,6 +63,51 @@ test('paired command requires its original directory, device and lease at spawn'
     }
   } finally {
     spawns.unsubscribe(countSpawn);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('execution path capture stays bounded on stalled probes and honors cancellation', async () => {
+  const root = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'command-path-bounded-')));
+  try {
+    let releaseStalled: (() => void) | undefined;
+    const stalledInspect = () => new Promise<{ physical: string; identity: string }>((resolve) => {
+      releaseStalled = () => resolve({ physical: root, identity: '1:1:1' });
+    });
+    const controller = new AbortController();
+    let timerRan = false;
+    setTimeout(() => {
+      timerRan = true;
+      controller.abort(new Error('cancelled-by-caller'));
+    }, 25);
+    await assert.rejects(
+      () => captureExecutionPath(root, 'directory', {
+        timeoutMs: 500,
+        signal: controller.signal,
+        inspect: stalledInspect,
+      }),
+      /cancelled-by-caller/,
+    );
+    assert.equal(timerRan, true);
+    releaseStalled?.();
+
+    let releaseTimeout: (() => void) | undefined;
+    const keepAlive = setInterval(() => {}, 20);
+    try {
+      await assert.rejects(
+        () => captureExecutionPath(root, 'directory', {
+          timeoutMs: 40,
+          inspect: () => new Promise<{ physical: string; identity: string }>((resolve) => {
+            releaseTimeout = () => resolve({ physical: root, identity: '1:1:1' });
+          }),
+        }),
+        /timed out/i,
+      );
+    } finally {
+      clearInterval(keepAlive);
+      releaseTimeout?.();
+    }
+  } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
