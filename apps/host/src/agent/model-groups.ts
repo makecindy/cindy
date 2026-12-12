@@ -44,9 +44,11 @@ import {
   bindModelGroupSession,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
+  readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
@@ -453,6 +455,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     runtime.resolver.commit(decisionId);
   }
 
+  function resolveBoundScheduleModelGroup(request: BoundScheduleModelGroupRequest) {
+    return runtime.resolveBoundScheduleModelGroup(
+      request,
+      async (sessionId, permanentTarget) =>
+        (await readActiveModelGroupBindingForDispatch(sessionId, permanentTarget))?.selection ?? null,
+    );
+  }
+
   return {
     handlers,
     sessionStart,
@@ -462,6 +472,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readFallbackCandidate,
     readBeforeSendSessionRow,
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    resolveBoundScheduleModelGroup,
     pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
     commitTurnRoutePick,

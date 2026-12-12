@@ -9,6 +9,12 @@ import { createLogger } from '../logger.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import { recordModelGroupDecision } from './decisionLog.js';
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
+import {
+  resolveBoundScheduleModelGroup as resolveBoundScheduleModelGroupCore,
+  type BoundScheduleModelGroupPorts,
+  type BoundScheduleModelGroupRequest,
+  type BoundScheduleModelGroupResolution,
+} from './boundScheduleRouting.js';
 import type { ModelGroupInnerQuota } from './pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupResolveLimits, type ModelGroupResolverDeps } from './resolver.js';
 import { readModelGroupBindingForDispatch, readModelGroupSessionBinding } from './sessionBindings.js';
@@ -371,6 +377,37 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return first;
   }
 
+  async function resolveBoundScheduleModelGroup(
+    request: BoundScheduleModelGroupRequest,
+    readPermanentBinding: BoundScheduleModelGroupPorts['readPermanentBinding'],
+  ): Promise<BoundScheduleModelGroupResolution> {
+    let waitedForRemote = false;
+    const runResolve = (forceWaitRemote = false) => resolveBoundScheduleModelGroupCore(
+      {
+        readPermanentBinding,
+        ...(ports.taskAccount ? { readTaskAccount: ports.taskAccount } : {}),
+        config: async () => {
+          const scope = ports.scope();
+          waitedForRemote = forceWaitRemote || Boolean(
+            ports.locations && (ports.remoteViews || ports.remotePluginEngines)
+            && (!remoteCatalogs || remoteCatalogs.scope !== scope || remoteCatalogs.provisional || !Number.isFinite(remoteCatalogs.at)),
+          );
+          await refreshAutoModelGroupRoutes({ waitRemote: waitedForRemote });
+          return readModelGroupsConfigForSelected();
+        },
+        candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
+        resolve: (resolveRequest, limits) => resolver.resolve(resolveRequest, limits),
+        now,
+      },
+      request,
+    );
+    const first = await runResolve();
+    if (first.kind === 'missing' && !waitedForRemote) {
+      return runResolve(true);
+    }
+    return first;
+  }
+
   async function pickModelGroupRoute(
     groupId: string,
     options: ModelGroupResolveLimits & { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; context?: ModelGroupResolveRequest['context'] },
@@ -428,6 +465,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     refreshAutoModelGroupRoutes,
     readModelGroupRecoveryOffer,
     evaluateTurnRouting,
+    resolveBoundScheduleModelGroup,
     pickModelGroupRoute,
     dispose,
   };

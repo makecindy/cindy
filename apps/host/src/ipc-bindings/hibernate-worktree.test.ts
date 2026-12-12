@@ -216,6 +216,8 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
       canRoute: async () => true,
       exists: async () => true,
     },
+    resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
+    commitBoundModelGroupDecision: () => {},
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
     readAutoReviewHistory: async () => [],
     scriptBroker: {

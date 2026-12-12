@@ -6359,6 +6359,26 @@ export async function recoverScheduledBoundModelGroup(
 ): Promise<boolean> {
   return await recoverScheduledBoundModelGroupHolder?.(sessionId, modelGroupId, signal) ?? false;
 }
+let readSessionPermanentModelGroupSelectionHolder:
+  ((sessionId: string, target: {
+    source?: string | null;
+    agentKind?: string | null;
+    model?: string | null;
+    providerId?: string | null;
+    agentDeviceId?: string | null;
+  }) => Promise<ModelGroupSelection | null>) | null = null;
+export async function readSessionPermanentModelGroupSelection(
+  sessionId: string,
+  target: {
+    source?: string | null;
+    agentKind?: string | null;
+    model?: string | null;
+    providerId?: string | null;
+    agentDeviceId?: string | null;
+  },
+): Promise<ModelGroupSelection | null> {
+  return await readSessionPermanentModelGroupSelectionHolder?.(sessionId, target) ?? null;
+}
 type ScheduledBillingFallback = (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
 let scheduledBillingFallback: ScheduledBillingFallback | undefined;
 export const resolveScheduledBillingFallback: ScheduledBillingFallback = async (...args) =>
@@ -13568,7 +13588,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
-      if (row?.status === 'active' && row.agentKind === 'acp' && row.source === 'bot') {
+      const permanentBaseline = parseScheduledModelBaseline(row?.scheduledModelBaseline);
+      const permanentAgentKind = permanentBaseline && !permanentBaseline.pendingBotProfileVersion
+        ? makerToDbEngineKind(permanentBaseline.agentKind)
+        : row?.agentKind;
+      if (row?.status === 'active' && isPluginEngineKind(permanentAgentKind) && row.source === 'bot') {
         throwIpcError('UNSUPPORTED_CAPABILITY', '插件引擎伙伴不支持自动任务临时指定其他模型');
       }
       return row ? {
@@ -21025,6 +21049,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return result.switched;
     });
+  readSessionPermanentModelGroupSelectionHolder = async (sessionId, target) =>
+    (await activeModelGroupBinding(sessionId, target))?.selection ?? null;
 
   const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({
     maker,

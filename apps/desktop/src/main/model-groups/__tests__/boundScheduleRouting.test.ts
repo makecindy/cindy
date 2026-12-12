@@ -1,0 +1,565 @@
+import { describe, expect, it, vi } from 'vitest';
+import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import type { ProviderView } from '@cindy/model-providers';
+import {
+  MODEL_GROUP_REVISIT_IDLE_MS,
+  type ModelGroupCandidate,
+  type ModelGroupResolveResult,
+  type ModelGroupRoute,
+  type ModelGroupsConfig,
+} from '../../../shared/modelGroups.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
+import {
+  resolveBoundScheduleModelGroup,
+  type BoundScheduleModelGroupPorts,
+  type BoundScheduleTargetSnapshot,
+} from '../boundScheduleRouting.js';
+import type { ModelGroupCandidateFacts } from '../pick.js';
+import { createModelGroupResolver } from '../resolver.js';
+
+const NOW = 1_700_000_000_000;
+
+function workerRoute(candidates?: ModelGroupCandidate[]): ModelGroupRoute {
+  return {
+    id: 'worker',
+    name: 'Worker',
+    strategy: 'order',
+    candidates: candidates ?? [
+      { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+    ],
+  };
+}
+
+function makePorts(options: {
+  config?: ModelGroupsConfig;
+  now?: number;
+  permanentBinding?: { type: 'route'; id: string; deviceId?: string } | null;
+  taskAccount?: string;
+  facts?: ModelGroupCandidateFacts[];
+  resolveResult?: ModelGroupResolveResult;
+} = {}) {
+  const config: ModelGroupsConfig = options.config ?? { routes: [workerRoute()] };
+  const readPermanentBinding = vi.fn<BoundScheduleModelGroupPorts['readPermanentBinding']>(
+    async () => options.permanentBinding ?? null,
+  );
+  const candidateFacts = vi.fn<BoundScheduleModelGroupPorts['candidateFacts']>(
+    async (route) => options.facts ?? route.candidates.map(() => ({
+      available: true,
+      modelName: 'gpt-6.2-sol',
+      sourceName: 'OpenAI A',
+      providerType: 'openai',
+      contextWindow: 200_000,
+      windows: null,
+    })),
+  );
+  const resolve = vi.fn<BoundScheduleModelGroupPorts['resolve']>(
+    async () => options.resolveResult ?? {
+      outcome: 'routed',
+      groupName: 'Worker',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        effort: 'medium',
+        fastMode: true,
+      },
+      modelName: 'gpt-6.2-sol',
+      sourceName: 'OpenAI A',
+      why: 'order',
+      quota: null,
+      trace: [],
+      decisionId: 'dec-worker-1',
+    },
+  );
+  const ports: BoundScheduleModelGroupPorts = {
+    config: () => config,
+    now: () => options.now ?? NOW,
+    readPermanentBinding,
+    ...(options.taskAccount ? { readTaskAccount: () => options.taskAccount } : {}),
+    candidateFacts,
+    resolve,
+  };
+  return { ports, readPermanentBinding, candidateFacts, resolve };
+}
+
+describe('resolveBoundScheduleModelGroup', () => {
+  it('resolves the schedule modelGroup live when the bound task permanently uses a different modelGroup', async () => {
+    const { ports, resolve } = makePorts({
+      permanentBinding: { type: 'route', id: 'expert' },
+    });
+    const target: BoundScheduleTargetSnapshot = {
+      source: 'user',
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      agentDeviceId: null,
+    };
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-expert',
+      groupId: 'worker',
+      target,
+      localOnly: false,
+      effort: 'medium',
+      fastMode: true,
+    });
+
+    expect(result).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        effort: 'medium',
+        fastMode: true,
+        agentDeviceId: null,
+      },
+      decisionId: 'dec-worker-1',
+    });
+    expect(resolve).toHaveBeenCalledWith(
+      {
+        selection: { type: 'route', id: 'worker' },
+        context: { scheduled: true, effort: 'medium', fastMode: true },
+      },
+      undefined,
+    );
+  });
+
+  it('resolves the schedule modelGroup live when the bound task has no permanent modelGroup binding', async () => {
+    const { ports, resolve } = makePorts({ permanentBinding: null });
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-manual',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6.3-astra',
+        agentDeviceId: null,
+      },
+      localOnly: false,
+    });
+
+    expect(result).toMatchObject({
+      kind: 'route',
+      route: { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol' },
+      decisionId: 'dec-worker-1',
+    });
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows the target when its permanent binding already matches the schedule modelGroup', async () => {
+    const { ports, resolve, candidateFacts } = makePorts({
+      permanentBinding: { type: 'route', id: 'worker' },
+    });
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-persistent',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+      },
+      localOnly: false,
+    });
+
+    expect(result).toEqual({ kind: 'follow-target' });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(candidateFacts).not.toHaveBeenCalled();
+  });
+
+  it('uses scheduledModelBaseline as the permanent target when checking whether the task owns the same modelGroup', async () => {
+    const { ports, readPermanentBinding, resolve } = makePorts({
+      permanentBinding: { type: 'route', id: 'worker' },
+    });
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-1',
+    });
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-overridden',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-temp',
+        agentDeviceId: null,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    });
+
+    expect(readPermanentBinding).toHaveBeenCalledWith('sess-overridden', {
+      source: 'user',
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      agentDeviceId: null,
+    });
+    expect(result).toEqual({ kind: 'follow-target' });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('keeps the warm candidate from the schedule modelGroup on round 2 without re-resolving', async () => {
+    const { ports, candidateFacts, resolve } = makePorts({
+      permanentBinding: { type: 'route', id: 'expert' },
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI A',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          effort: 'high',
+          windows: null,
+        },
+        {
+          available: true,
+          modelName: 'claude-sonnet-4-6',
+          sourceName: 'Anthropic',
+          providerType: 'anthropic',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+    });
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-round-1',
+    });
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-pr',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-warm',
+        lastTurnEndedAt: NOW - 60_000,
+        contextTokens: 40_000,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+      effort: 'high',
+    });
+
+    expect(result).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        agentDeviceId: null,
+      },
+    });
+    expect(candidateFacts).toHaveBeenCalledTimes(1);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('fails over via resolve on round 2 when the warm candidate becomes rate-limited', async () => {
+    const { ports, resolve } = makePorts({
+      permanentBinding: { type: 'route', id: 'expert' },
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI A',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: [{ usedPercent: 100, resetAtMs: NOW + 600_000, windowMs: 18_000_000 }],
+        },
+        {
+          available: true,
+          modelName: 'claude-sonnet-4-6',
+          sourceName: 'Anthropic',
+          providerType: 'anthropic',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+      resolveResult: {
+        outcome: 'routed',
+        groupName: 'Worker',
+        route: {
+          agentKind: 'cc',
+          providerId: 'anthropic',
+          model: 'claude-sonnet-4-6',
+        },
+        modelName: 'claude-sonnet-4-6',
+        sourceName: 'Anthropic',
+        why: 'order',
+        quota: null,
+        trace: [],
+        decisionId: 'dec-failover-2',
+      },
+    });
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-pr',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-warm',
+        lastTurnEndedAt: NOW - 30_000,
+        contextTokens: 20_000,
+      },
+      localOnly: false,
+    });
+
+    expect(result).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+      },
+      decisionId: 'dec-failover-2',
+    });
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-resolves when the warm candidate is stale and heavy', async () => {
+    const { ports, resolve } = makePorts({
+      permanentBinding: { type: 'route', id: 'expert' },
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI A',
+          providerType: 'openai',
+          contextWindow: 100_000,
+          windows: null,
+        },
+        {
+          available: true,
+          modelName: 'claude-sonnet-4-6',
+          sourceName: 'Anthropic',
+          providerType: 'anthropic',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+    });
+
+    const result = await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-stale',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-stale',
+        lastTurnEndedAt: NOW - MODEL_GROUP_REVISIT_IDLE_MS - 60_000,
+        contextTokens: 65_000,
+      },
+      localOnly: false,
+    });
+
+    expect(result).toMatchObject({ kind: 'route', decisionId: 'dec-worker-1' });
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps ACP companions on their own model while the group exists, and resolves built-in companions temporarily on ACP', async () => {
+    const acpCompanion = makePorts();
+    expect(await resolveBoundScheduleModelGroup(acpCompanion.ports, {
+      sessionId: 'bot-acp',
+      groupId: 'worker',
+      target: {
+        source: 'bot',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:demo:engine',
+        model: 'default',
+        agentDeviceId: null,
+      },
+      localOnly: false,
+    })).toEqual({ kind: 'follow-target' });
+    expect(acpCompanion.resolve).not.toHaveBeenCalled();
+
+    const builtinCompanionTemporarilyAcp = makePorts();
+    const baseline = JSON.stringify({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: null,
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-bot-1',
+    });
+    const result = await resolveBoundScheduleModelGroup(builtinCompanionTemporarilyAcp.ports, {
+      sessionId: 'bot-builtin',
+      groupId: 'worker',
+      target: {
+        source: 'bot',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:demo:engine',
+        model: 'gemini-4-neon',
+        agentDeviceId: null,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    });
+    expect(result).toMatchObject({ kind: 'route', decisionId: 'dec-worker-1' });
+    expect(builtinCompanionTemporarilyAcp.resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('constrains SSH targets to local execution, the SSH host, and the current builtin harness', async () => {
+    const { ports, resolve } = makePorts();
+    await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-ssh',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-opus-5-5',
+        remoteHostId: 'ssh-devbox',
+        agentDeviceId: null,
+      },
+      localOnly: false,
+    });
+
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const [req, limits] = resolve.mock.calls[0];
+    expect(req).toEqual({
+      selection: { type: 'route', id: 'worker' },
+      context: { scheduled: true },
+      location: { agentDeviceId: null },
+      sshHostId: 'ssh-devbox',
+    });
+    expect(limits?.acceptLocalModel?.({} as ProviderView, 'claude-code', 'claude-sonnet-4-6')).toBe(true);
+    expect(limits?.acceptLocalModel?.({} as ProviderView, 'codex', 'gpt-6.2-sol')).toBe(false);
+  });
+
+  it('returns missing when the group is deleted and unavailable when no candidate can run', async () => {
+    const missing = makePorts({ config: { routes: [] } });
+    expect(await resolveBoundScheduleModelGroup(missing.ports, {
+      sessionId: 'sess-1',
+      groupId: 'deleted-group',
+      target: { source: 'user', agentKind: 'codex', providerId: 'openai', model: 'gpt-6.3-astra' },
+      localOnly: false,
+    })).toEqual({ kind: 'missing' });
+
+    const unavailable = makePorts({
+      resolveResult: {
+        outcome: 'unavailable',
+        groupName: 'Worker',
+        trace: [
+          {
+            agentKind: 'codex',
+            providerId: 'openai-a',
+            model: 'gpt-6.2-sol',
+            modelName: 'gpt-6.2-sol',
+            sourceName: 'OpenAI A',
+            state: 'skipped',
+            why: 'limited',
+            quota: null,
+          },
+        ],
+      },
+    });
+    expect(await resolveBoundScheduleModelGroup(unavailable.ports, {
+      sessionId: 'sess-1',
+      groupId: 'worker',
+      target: { source: 'user', agentKind: 'codex', providerId: 'openai', model: 'gpt-6.3-astra' },
+      localOnly: false,
+    })).toMatchObject({
+      kind: 'unavailable',
+      groupName: 'Worker',
+      message: expect.stringContaining('Worker'),
+    });
+  });
+});
+
+describe('createModelGroupResolver scheduled ACP admission', () => {
+  it('skips disallowed shared-task and provider-share ACP locations for scheduled runs', async () => {
+    const sharedPeer = sharedTaskGuestPeer('task-1', 'member-1', 'peer-1');
+    const providerSharePeer = providerShareGuestPeer('share-1', 'member-1', 'peer-2');
+    const engine: PluginEngineView = {
+      key: 'demo:engine',
+      providerId: 'acp-plugin:demo:engine',
+      ghostId: 'demo',
+      harnessId: 'engine',
+      name: 'Demo ACP',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [{ id: 'default', displayName: 'Default' }],
+      defaultPermissionMode: 'default',
+      remoteUse: { supported: true, enabled: true },
+    };
+    const config: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'worker',
+          name: 'Worker',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'acp', providerId: engine.providerId, model: 'gemini-4-neon', agentDeviceId: sharedPeer },
+            { agentKind: 'acp', providerId: engine.providerId, model: 'gemini-4-neon', agentDeviceId: providerSharePeer },
+            { agentKind: 'acp', providerId: engine.providerId, model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+    };
+    const resolver = createModelGroupResolver({
+      config: () => config,
+      scope: () => 'test-scope',
+      views: async () => [],
+      pluginEngines: () => [engine],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      locations: async () => ({
+        status: 'complete',
+        locations: [
+          { agentDeviceId: sharedPeer },
+          { agentDeviceId: providerSharePeer },
+        ],
+      }),
+      remotePluginEngines: async () => [engine],
+      now: () => NOW,
+    });
+
+    const scheduledResult = await resolver.resolve({
+      selection: { type: 'route', id: 'worker' },
+      context: { scheduled: true },
+    });
+    expect(scheduledResult).toMatchObject({
+      outcome: 'routed',
+      route: {
+        agentKind: 'acp',
+        providerId: engine.providerId,
+        model: 'gemini-4-neon',
+      },
+    });
+    if (scheduledResult.outcome === 'routed') {
+      expect(scheduledResult.route.agentDeviceId).toBeUndefined();
+    }
+  });
+});

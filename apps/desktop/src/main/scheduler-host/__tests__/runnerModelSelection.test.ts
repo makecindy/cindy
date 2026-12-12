@@ -273,6 +273,8 @@ function createRunnerHarness(
     getSessionMeta?: () => Promise<typeof meta>;
     admitPluginEngine?: ConstructorParameters<typeof MakerScheduleRunner>[0]['admitPluginEngine'];
     modelGroupStart?: ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart'];
+    resolveBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup'];
+    commitBoundModelGroupDecision?: ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision'];
     recoverBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['recoverBoundModelGroup'];
     schedulerQueue?: ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue'];
   } = {},
@@ -315,6 +317,8 @@ function createRunnerHarness(
     resolveDefaultModelRoute: opts.resolveDefaultModelRoute,
     ...(opts.admitPluginEngine ? { admitPluginEngine: opts.admitPluginEngine } : {}),
     ...(opts.modelGroupStart ? { modelGroupStart: opts.modelGroupStart } : {}),
+    ...(opts.resolveBoundModelGroup ? { resolveBoundModelGroup: opts.resolveBoundModelGroup } : {}),
+    ...(opts.commitBoundModelGroupDecision ? { commitBoundModelGroupDecision: opts.commitBoundModelGroupDecision } : {}),
     ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
     ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
   });
@@ -533,6 +537,318 @@ describe('MakerScheduleRunner model selection', () => {
       expect(resolveModelSelection).not.toHaveBeenCalled();
       exists.mockResolvedValue(false);
       await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('Inactive fallback unavailable');
+    });
+
+    it('switches a bound task to the live candidate resolved by resolveBoundModelGroup and commits decisionId on dispatch', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = picked();
+      const resolveBoundModelGroup = vi.fn(async () => ({
+        kind: 'route' as const,
+        route: {
+          agentKind: 'codex' as const,
+          model: 'gpt-worker',
+          providerId: 'openai-worker',
+          effort: 'medium',
+          fastMode: 'ultrafast' as const,
+          agentDeviceId: null,
+        },
+        decisionId: 'dec-bound-1',
+      }));
+      const commitBoundModelGroupDecision = vi.fn();
+      const selections: unknown[] = [];
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        source: 'user',
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-opus-5-5',
+        agentDeviceId: null,
+      });
+      const harness = createRunnerHarness(h, { agentKind: 'claude-code', model: 'claude-opus-5-5', workDir: '/work' }, {
+        modelGroupStart,
+        resolveBoundModelGroup,
+        commitBoundModelGroupDecision,
+        sessionAlive: true,
+        resolveModelSelection: async (choice) => choice,
+        acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+          selections.push(selection);
+          return selection ? { release: () => {}, selection } : () => {};
+        },
+      });
+
+      await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-stale-fallback',
+        providerId: 'openai-old',
+        effort: 'medium',
+        fastMode: 'ultrafast',
+        modelGroup: 'worker',
+        targetSessionId: h.session.id,
+      }));
+
+      expect(modelGroupStart.prepare).not.toHaveBeenCalled();
+      expect(resolveBoundModelGroup).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: h.session.id,
+        groupId: 'worker',
+        localOnly: false,
+        effort: 'medium',
+        fastMode: 'ultrafast',
+      }));
+      expect(selections).toContainEqual(expect.objectContaining({
+        agentKind: 'codex',
+        model: 'gpt-worker',
+        providerId: 'openai-worker',
+        effort: 'medium',
+        fastMode: 'ultrafast',
+        agentDeviceId: null,
+      }));
+      expect(commitBoundModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-bound-1');
+    });
+
+    it('does not resolve bound modelGroup when preRunHook skips the run', async () => {
+      const h = createSessionHarness();
+      const resolveBoundModelGroup = vi.fn(async () => ({ kind: 'follow-target' as const }));
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6.3-astra',
+        agentDeviceId: null,
+      });
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.3-astra', workDir: '/tmp' }, {
+        modelGroupStart: picked(),
+        resolveBoundModelGroup,
+        sessionAlive: true,
+      });
+
+      const result = await harness.runner.fire(
+        baseSchedule({
+          workingDir: '/tmp',
+          agentKind: 'codex',
+          modelAgentKind: 'codex',
+          model: 'gpt-worker',
+          modelGroup: 'worker',
+          targetSessionId: h.session.id,
+          preRunHook: { command: 'exit 2' },
+        }),
+        { runId: 'run-skip', firedAt: Date.now(), signal: new AbortController().signal },
+      );
+
+      expect(result.skipped).toBe(true);
+      expect(resolveBoundModelGroup).not.toHaveBeenCalled();
+    });
+
+    it('does not commit bound modelGroup decisionId when dispatch is deferred because the target session is busy', async () => {
+      const h = createSessionHarness();
+      const resolveBoundModelGroup = vi.fn(async () => ({
+        kind: 'route' as const,
+        route: {
+          agentKind: 'codex' as const,
+          model: 'gpt-worker',
+          providerId: 'openai-worker',
+          agentDeviceId: null,
+        },
+        decisionId: 'dec-deferred',
+      }));
+      const commitBoundModelGroupDecision = vi.fn();
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        source: 'user',
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-opus-5-5',
+        agentDeviceId: null,
+      });
+      const harness = createRunnerHarness(h, { agentKind: 'claude-code', model: 'claude-opus-5-5', workDir: '/work' }, {
+        modelGroupStart: picked(),
+        resolveBoundModelGroup,
+        commitBoundModelGroupDecision,
+        sessionAlive: true,
+        schedulerQueue: {
+          isSessionBusy: () => true,
+          hasQueuedPrompt: () => false,
+          enqueuePrompt: vi.fn(),
+          removeQueuedPrompt: vi.fn(),
+          isPromptTracked: () => false,
+        },
+      });
+
+      const result = await harness.runner.fire(
+        baseSchedule({
+          recurring: true,
+          agentKind: 'codex',
+          modelAgentKind: 'codex',
+          model: 'gpt-fallback',
+          modelGroup: 'worker',
+          targetSessionId: h.session.id,
+        }),
+        { runId: 'run-busy', firedAt: Date.now(), signal: new AbortController().signal, timed: true },
+      );
+
+      expect(result.deferred).toBe(true);
+      expect(commitBoundModelGroupDecision).not.toHaveBeenCalled();
+    });
+
+    it('clears saved fallback fields when resolveBoundModelGroup returns follow-target and falls back on missing or unavailable', async () => {
+      const runCase = async (
+        resolution:
+          | { kind: 'follow-target' }
+          | { kind: 'missing' }
+          | { kind: 'unavailable'; groupName: string; message: string },
+        withSavedFallback: boolean,
+      ) => {
+        const h = createSessionHarness();
+        const selections: unknown[] = [];
+        mocks.getSessionRowSnapshot.mockResolvedValue({
+          status: 'active',
+          source: 'user',
+          agentKind: 'codex',
+          providerId: 'openai',
+          model: 'gpt-current',
+          agentDeviceId: null,
+        });
+        const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-current', workDir: '/work' }, {
+          modelGroupStart: picked(),
+          resolveBoundModelGroup: vi.fn(async () => resolution),
+          sessionAlive: true,
+          resolveModelSelection: async (choice) => choice,
+          acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+            selections.push(selection);
+            return selection ? { release: () => {}, selection } : () => {};
+          },
+        });
+        const schedule = baseSchedule({
+          agentKind: 'codex',
+          ...(withSavedFallback
+            ? { modelAgentKind: 'codex' as const, model: 'gpt-fallback', providerId: 'openai', fastMode: 'ultrafast' as const }
+            : {}),
+          modelGroup: 'worker',
+          targetSessionId: h.session.id,
+        });
+        if (resolution.kind === 'unavailable' && !withSavedFallback) {
+          await harness.runner.fire(schedule, createFireContext());
+          return selections;
+        }
+        await fireToCompletion(harness, h, schedule);
+        return selections;
+      };
+
+      expect(await runCase({ kind: 'follow-target' }, true)).toEqual([undefined]);
+      expect(await runCase({ kind: 'missing' }, true)).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+      expect(await runCase({ kind: 'unavailable', groupName: 'Worker', message: 'Worker unavailable' }, true))
+        .toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+      await expect(runCase({ kind: 'unavailable', groupName: 'Worker', message: 'Worker unavailable' }, false))
+        .rejects.toThrow('schedule route unavailable: Worker unavailable');
+    });
+
+    it('allows a bound grouped schedule on an SSH target when saved fallback is ACP but live resolution picks the target harness', async () => {
+      const h = createSessionHarness();
+      const selections: unknown[] = [];
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-6.3-astra',
+        remoteHostId: 'ssh-devbox',
+        agentDeviceId: null,
+      });
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.3-astra', workDir: '/work' }, {
+        modelGroupStart: picked(),
+        resolveBoundModelGroup: vi.fn(async () => ({
+          kind: 'route' as const,
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai',
+            agentDeviceId: null,
+          },
+          decisionId: 'dec-ssh-1',
+        })),
+        sessionAlive: true,
+        resolveModelSelection: async (choice) => choice,
+        acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+          selections.push(selection);
+          return selection ? { release: () => {}, selection } : () => {};
+        },
+      });
+
+      await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        providerId: 'acp-plugin:demo:engine',
+        model: 'gemini-4-neon',
+        modelGroup: 'worker',
+        targetSessionId: h.session.id,
+      }));
+
+      expect(selections).toContainEqual(expect.objectContaining({
+        agentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai',
+      }));
+    });
+
+    it('prepares modelGroup for the replacement session when a persistent bound task disappears mid-flight', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = picked();
+      const commitBoundModelGroupDecision = vi.fn();
+      const activeRow = {
+        status: 'active',
+        source: 'user',
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-opus-5-5',
+        agentDeviceId: null,
+      };
+      const deletedRow = { ...activeRow, status: 'deleted' };
+      let snapshotCalls = 0;
+      mocks.getSessionRowSnapshot.mockImplementation(async () => {
+        snapshotCalls += 1;
+        return snapshotCalls <= 3 ? activeRow : deletedRow;
+      });
+      const harness = createRunnerHarness(h, { agentKind: 'claude-code', model: 'claude-opus-5-5', workDir: '/work' }, {
+        modelGroupStart,
+        resolveBoundModelGroup: vi.fn(async () => ({
+          kind: 'route' as const,
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-bound',
+            providerId: 'openai-bound',
+            agentDeviceId: null,
+          },
+          decisionId: 'dec-stale-bound',
+        })),
+        commitBoundModelGroupDecision,
+        sessionAlive: true,
+        resolveModelSelection: async (choice) => choice,
+        acquirePendingAgentSwitch: async (_id, _signal, selection) =>
+          selection ? { release: () => {}, selection } : () => {},
+      });
+      harness.runner.attachScheduler({
+        update: vi.fn(async () => null),
+        pause: vi.fn(async () => null),
+        isRunSilenced: () => false,
+      } as never);
+
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        persistentSession: true,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-saved',
+        modelGroup: 'worker',
+        targetSessionId: 'gone-session',
+      })) as { model: string; modelGroupStart?: string };
+
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('worker', expect.objectContaining({
+        scheduled: true,
+        keptModelName: 'gpt-saved',
+      }));
+      expect(opts.model).toBe('gpt-picked');
+      expect(opts.modelGroupStart).toBe('tok-1');
+      expect(commitBoundModelGroupDecision).not.toHaveBeenCalled();
     });
   });
 
