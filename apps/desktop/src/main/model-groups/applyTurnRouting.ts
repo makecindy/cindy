@@ -163,9 +163,13 @@ export function describeModelGroupTurnSwitchCause(
   return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'usesCredits'> & {
+  target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
+};
+
 function describeSwitchReason(
   ports: Pick<RunModelGroupBeforeSendPorts, 'describeCause'>,
-  decision: ModelGroupTurnDecisionSwitch,
+  decision: ModelGroupSwitchNote,
 ): string {
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {
@@ -174,6 +178,28 @@ function describeSwitchReason(
     });
   }
   return `${decision.fromLabel} → ${ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause]}`;
+}
+
+export async function writeModelGroupSwitchNote(
+  ports: Pick<RunModelGroupBeforeSendPorts, 'writeSwitchNote' | 'describeCause'>,
+  sessionId: string,
+  decision: ModelGroupSwitchNote,
+): Promise<void> {
+  if (!ports.writeSwitchNote) return;
+  const note: ModelGroupRouteNote = {
+    pluginName: decision.groupName,
+    outcome: 'routed',
+    modelName: decision.toLabel,
+    ...(decision.target.effort ? { effort: decision.target.effort } : {}),
+    reason: describeSwitchReason(ports, decision),
+    source: 'model-group',
+  };
+  await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
+    log.warn('model group mid-task switch note failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgentKind | null {
@@ -522,22 +548,7 @@ export async function runModelGroupBeforeSend(
 
       if (switchDecision.decisionId) ports.commitRoutePick(switchDecision.decisionId);
 
-      if (ports.writeSwitchNote && !switchDecision.alignment) {
-        const note: ModelGroupRouteNote = {
-          pluginName: switchDecision.groupName,
-          outcome: 'routed',
-          modelName: switchDecision.toLabel,
-          ...(switchDecision.target.effort ? { effort: switchDecision.target.effort } : {}),
-          reason: describeSwitchReason(ports, switchDecision),
-          source: 'model-group',
-        };
-        await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
-          log.warn('model group mid-task switch note failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      }
+      if (!switchDecision.alignment) await writeModelGroupSwitchNote(ports, sessionId, switchDecision);
 
       log.info('model group mid-task switch applied before send', {
         sessionId,

@@ -140,6 +140,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
   let settingsKey: string | null = null;
   let lastCleanup: SshAccessSessionCleanup | null = null;
   let queue: Promise<unknown> = Promise.resolve();
+  const listeners = new Set<() => void>();
 
   const membership = new AgentNetMembership({
     readDeviceLinkDeviceIds: () => ports.readDeviceDirectory(),
@@ -203,6 +204,9 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
 
   function changed(): void {
     try { ports.onChanged?.(); } catch { }
+    for (const listener of [...listeners]) {
+      try { listener(); } catch { }
+    }
   }
 
   function scheduleRetry(): void {
@@ -518,7 +522,14 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
       authorized: authorizedFor(controller),
       revision: state.revision,
       endpoint: state.endpoint,
+      ...(state.endpoint ? { transports: ['tunnel' as const] } : {}),
     };
+  }
+
+  function tunnelAllowed(controller: string): boolean {
+    const settings = ports.readSettings();
+    return active && scope !== null && ports.ownerScope() === scope && isSshAccessDeviceId(controller) && enabledFor(settings)
+      && deviceAllowed(controller, settings) && authorizedFor(controller) && !!publicState?.endpoint;
   }
 
   function noteReplied(controller: string, status: SshAccessStatus): void {
@@ -683,6 +694,19 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     },
     handleRemote(controller: string, raw: unknown): Promise<SshAccessStatus> {
       return serial(() => handleRemoteRequest(controller, raw));
+    },
+    tunnelPort(controller: string): Promise<number | null> {
+      return serial(async () => {
+        if (!isSshAccessDeviceId(controller)) return null;
+        await ensureReady();
+        const state = await refreshPublic();
+        return tunnelAllowed(controller) && state.endpoint ? state.endpoint.port : null;
+      }).catch(() => null);
+    },
+    tunnelAllowed,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
     readLocal(): Promise<SshAccessLocalState> {
       return serial(async () => { await ensureReady(); return localState(); });
