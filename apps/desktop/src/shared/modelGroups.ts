@@ -97,6 +97,8 @@ export interface ModelGroupAlignmentTaskView {
 
 export interface ModelGroupAlignmentDetails {
   older: number;
+  otherComputers?: number;
+  retiringSources?: { key: string; count: number }[];
   actualRatio: number[];
   targetRatio: number[];
   pending: (ModelGroupAlignmentTaskView & { planId: string })[];

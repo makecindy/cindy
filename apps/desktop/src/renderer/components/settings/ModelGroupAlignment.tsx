@@ -102,8 +102,21 @@ function AlignmentEntry({ routeId, revision, sourceLabels, taskRouteIndex }: {
       if (isDataOwnerGenerationCurrent(owner)) void refresh();
     }
   };
-  if (!plan || !details || (!open && !isPending && plan.aligned !== false)) return null;
+  const retiring = details?.retiringSources ?? [];
+  const retiredTaskCount = retiring.reduce((count, source) => count + source.count, 0);
+  const hasDeviation = plan?.aligned === false || retiredTaskCount > 0;
+  if (!plan || !details || (!open && !isPending && !hasDeviation)) return null;
   const items = isPending ? pending : details.proposed;
+  const retiredSource = retiring.map(source => sourceLabels.get(source.key) ?? t(`${key}.sourceUnknown`))
+    .join(t('commonUi.listSeparator'));
+  const current = retiredTaskCount ? t(`${key}.retiring`, { source: retiredSource, count: retiredTaskCount })
+    : t(`${key}.actual`, { ratio: ratio(details.actualRatio) });
+  const target = t(`${key}.target`, { ratio: ratio(details.targetRatio) });
+  const action = retiredTaskCount ? t(`${key}.retireAction`) : target;
+  const title = retiredTaskCount ? t(`${key}.retireTitle`, { source: retiredSource }) : target;
+  const description = t(`${key}.description`, { count: plan.total, moves: plan.moves.length });
+  const otherComputers = details.otherComputers
+    ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const renderTask = (task: ModelGroupAlignmentTaskView) => {
     const destination = task.destination;
     const { modelName, engine } = describeProviderTaskTarget(index, index.local, null, { ...task, providerId: task.providerId ?? null });
@@ -117,23 +130,24 @@ function AlignmentEntry({ routeId, revision, sourceLabels, taskRouteIndex }: {
   };
 
   return <>
-    {(isPending || plan.aligned === false) && <Button ref={returnFocus} type="button" variant="secondary" size="sm"
-      aria-haspopup="dialog" data-model-group-alignment-entry={isPending ? 'pending' : 'deviation'}
+    {(isPending || hasDeviation) && <Button ref={returnFocus} type="button" variant="secondary" size="sm"
+      title={isPending ? undefined : `${current} · ${action}`}
+      aria-haspopup="dialog" data-model-group-alignment-entry={isPending ? 'pending' : retiredTaskCount ? 'retiring' : 'deviation'}
       data-settings-search-action="Opens a preview of task distribution; changes no setting"
       className="min-w-0 max-w-[70%] shrink-0 px-3 text-12 tabular-nums"
       onClick={() => { setError(false); setOpen(true); void refresh(); }}>
       {isPending ? <span className="truncate">{t(`${key}.pendingEntry`, { count: pending.length })}</span> : <>
         <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--warning-accent)]">
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
-          <span className="truncate">{t(`${key}.actual`, { ratio: ratio(details.actualRatio) })}</span>
+          <span className="truncate">{current}</span>
         </span>
-        <span aria-hidden>·</span><span>{t(`${key}.action`)}</span>
+        <span aria-hidden>·</span><span className="shrink-0">{action}</span>
       </>}
     </Button>}
     {open && <ProviderTaskListPanel returnFocus={returnFocus} onClose={close}
-      title={isPending ? t(`${key}.pendingTitle`) : t(`${key}.title`, { ratio: ratio(details.targetRatio) })}
+      title={isPending ? t(`${key}.pendingTitle`) : title}
       description={isPending ? t(`${key}.pendingDescription`, { count: pending.length })
-        : t(`${key}.description`, { count: plan.total, moves: plan.moves.length })}
+        : [description, otherComputers].filter(Boolean).join(' · ')}
       footer={<div className="flex flex-wrap justify-end gap-2 px-5 py-3">
         {error && <p role="alert" className="basis-full text-12 text-[var(--text-danger)]">{t(`${key}.error`)}</p>}
         {isPending && <Button data-settings-search-action="Cancels this route's pending task moves without changing route settings" size="sm" variant="secondary" disabled={busy || loading} onClick={() => void mutate()}>{t(`${key}.undo`)}</Button>}

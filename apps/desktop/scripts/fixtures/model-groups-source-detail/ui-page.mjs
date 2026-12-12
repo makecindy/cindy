@@ -23,19 +23,37 @@ export default {
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
     'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
+    'alignment-retiring': { about: 'Disabled source still has tasks and takes precedence over a ratio deviation', data: { mode: 'alignment', alignmentState: 'retiring' } },
+    'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'alignment-note') {
+      await page.getByText(/按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅/).waitFor();
+      await ui.capture('switch-note');
+      return;
+    }
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
       await entry.waitFor();
-      if (ui.case === 'alignment-preview') await ui.capture('entry');
+      const retiring = ui.case === 'alignment-retiring';
+      if (retiring) {
+        assert.equal(await entry.getAttribute('data-model-group-alignment-entry'), 'retiring');
+        assert.match(await entry.textContent(), /关掉的 .+ 上还有 2 个任务.*换走/);
+      }
+      if (ui.case === 'alignment-preview' || retiring) await ui.capture('entry');
       await entry.click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { ratio: '1 : 3' }) }).waitFor();
+      await dialog.getByRole('heading', { name: retiring ? /换走关掉的 .+ 上的任务/
+        : await ui.t('modelGroups.alignment.target', { ratio: '1 : 3' }) }).waitFor();
+      await dialog.getByText(/不含其他电脑上的 2 个任务/).waitFor();
+      if (retiring) {
+        await ui.capture('confirmation');
+        return;
+      }
       if (ui.case === 'alignment-blocked') {
         await dialog.locator('[data-alignment-blocked]').waitFor();
         assert.equal(await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).isDisabled(), true);

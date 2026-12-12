@@ -27388,8 +27388,13 @@
       "pendingEntry_one": "{{count}} session waiting to switch · View",
       "pendingEntry_other": "{{count}} sessions waiting to switch · View",
       "actual": "Actual {{ratio}}",
-      "action": "Align",
-      "title": "Align to {{ratio}}",
+      "target": "Change to {{ratio}}",
+      "otherComputers_other": "Excludes {{count}} tasks on other computers",
+      "otherComputers_one": "Excludes {{count}} task on another computer",
+      "retiring_other": "Disabled source {{source}} still has {{count}} tasks",
+      "retireAction": "Move away",
+      "retireTitle": "Move tasks off disabled source {{source}}",
+      "retiring_one": "Disabled source {{source}} still has {{count}} task",
       "pendingTitle": "Pending source changes",
       "pendingDescription_one": "{{count}} session waiting to switch · It switches on its next message",
       "pendingDescription_other": "{{count}} sessions waiting to switch · Each switches on its next message",
@@ -27751,6 +27756,7 @@
       "deviceLoading": "Reading that computer’s settings…"
     },
     "turnSwitch": {
+      "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
       "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",

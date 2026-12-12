@@ -27233,8 +27233,11 @@
     "alignment": {
       "pendingEntry_other": "{{count}} 事待換 · 閱",
       "actual": "實用 {{ratio}}",
-      "action": "調齊",
-      "title": "調為 {{ratio}}",
+      "target": "調為 {{ratio}}",
+      "otherComputers_other": "不計他機之 {{count}} 事",
+      "retiring_other": "已閉之 {{source}} 尚餘 {{count}} 事",
+      "retireAction": "移出",
+      "retireTitle": "移出已閉之 {{source}} 上諸事",
       "pendingTitle": "待換諸事",
       "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
       "description_other": "據一日內所用 {{count}} 事 · 移 {{moves}} 事 · 各於次訊乃換",
@@ -27589,6 +27592,7 @@
       "deviceLoading": "方讀彼機之設…"
     },
     "turnSwitch": {
+      "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
       "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",

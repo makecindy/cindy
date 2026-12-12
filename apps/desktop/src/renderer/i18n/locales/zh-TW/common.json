@@ -27233,8 +27233,11 @@
     "alignment": {
       "pendingEntry_other": "{{count}} 個任務待換 · 查看",
       "actual": "實際 {{ratio}}",
-      "action": "對齊",
-      "title": "對齊到 {{ratio}}",
+      "target": "調成 {{ratio}}",
+      "otherComputers_other": "不含其他電腦上的 {{count}} 個任務",
+      "retiring_other": "關掉的 {{source}} 上還有 {{count}} 個任務",
+      "retireAction": "換走",
+      "retireTitle": "換走關掉的 {{source}} 上的任務",
       "pendingTitle": "待換任務",
       "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
       "description_other": "按最近 24 小時用過的 {{count}} 個任務計算 · 移動 {{moves}} 個 · 每個任務下一則訊息時才換",
@@ -27584,6 +27587,7 @@
       "deviceLoading": "正在讀取那台電腦的設定…"
     },
     "turnSwitch": {
+      "alignment": "按路由比例調整，從 {{from}} 換到 {{to}}",
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
       "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",

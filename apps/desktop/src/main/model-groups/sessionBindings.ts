@@ -340,22 +340,30 @@ export function claimModelGroupAlignment(sessionId: string, expected: ModelGroup
   return () => { applyingAlignments.delete(key); };
 }
 
-export function clearModelGroupAlignments(routeId: string, id: string, sessionId?: string): number {
+function clearAlignments(routeId: string, matches: (sessionId: string, id: string) => boolean): string[] {
   const file = filePath();
-  if (!file) return 0;
+  if (!file) return [];
   const state = readFrom(file, { repair: false });
   const cleared: string[] = [];
   for (const [key, entry] of state.bindings) {
-    if ((sessionId && key !== sessionId) || entry.alignment?.routeId !== routeId || entry.alignment.id !== id
-      || applyingAlignments.get(alignmentClaimKey(file, key))?.id === id) continue;
-    const { alignment: _cleared, ...next } = entry;
-    state.bindings.set(key, { ...next, undoneAlignmentId: id });
+    const { alignment, ...next } = entry;
+    if (alignment?.routeId !== routeId || !matches(key, alignment.id)
+      || applyingAlignments.get(alignmentClaimKey(file, key))?.id === alignment.id) continue;
+    state.bindings.set(key, { ...next, undoneAlignmentId: alignment.id });
     cleared.push(key);
   }
-  if (!cleared.length) return 0;
-  if (!writeTo(file, state)) return 0;
+  if (!cleared.length || !writeTo(file, state)) return [];
   for (const key of cleared) notifyBindingChanged(key);
-  return cleared.length;
+  return cleared;
+}
+
+export function clearModelGroupAlignments(routeId: string, id: string, sessionId?: string): number {
+  return clearAlignments(routeId, (key, planId) => planId === id && (!sessionId || key === sessionId)).length;
+}
+
+export function expireModelGroupAlignments(routeId: string, expired: ReadonlyMap<string, string>): string[] {
+  if (!expired.size) return [];
+  return clearAlignments(routeId, (key, planId) => expired.get(key) === planId);
 }
 
 export function cancelPendingModelGroupAlignment(sessionId: string): void {
