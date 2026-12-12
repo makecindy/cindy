@@ -475,6 +475,8 @@ it.each([
   await ensureBackgroundCheckoutReady(name);
   expect(metadata.get(name)).toBeDefined();
   expect(metadata.get(name)?.backgroundCheckoutPending).toBeUndefined();
+  const indexPath = (await git(created.meta.path, 'rev-parse', '--git-path', 'index')).stdout.trimEnd();
+  expect((await fs.stat(path.resolve(created.meta.path, indexPath))).isFile()).toBe(true);
   expect((await git(created.meta.path, 'ls-files', '-z')).stdout.split('\0').filter(Boolean)).toEqual(files);
   for (const file of files) expect(await fs.readFile(path.join(created.meta.path, file), 'utf8')).toBe(file);
 }, 30_000);

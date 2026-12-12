@@ -581,6 +581,7 @@ const STAGE_CHECKOUT_PATHS = [
 ];
 
 const BACKGROUND_CHECKOUT_EXCLUDED_PATHS = ['.claude', '.sivi'];
+const WRITE_WORKTREE_INDEX_ARGS = ['update-index', '--force-write-index'];
 
 async function hasInheritedSparseCheckout(
   baseRepo: string,
@@ -669,14 +670,19 @@ async function stageCheckout(
   }
 
   throwIfCreateAborted(signal);
-  if (!hasBackgroundCheckoutPaths) return { fullCheckoutPromise: Promise.resolve() };
+  if (!hasBackgroundCheckoutPaths && existingPaths.length > 0) {
+    return { fullCheckoutPromise: Promise.resolve() };
+  }
 
   const bgT0 = Date.now();
-  const fullCheckoutPromise = withCheckoutQueue(() => gitExec(
-    [
+  const checkoutArgs = hasBackgroundCheckoutPaths
+    ? [
       'checkout', '--no-recurse-submodules', 'HEAD', '--', '.',
       ...BACKGROUND_CHECKOUT_EXCLUDED_PATHS.map((entry) => `:(exclude)${entry}`),
-    ],
+    ]
+    : WRITE_WORKTREE_INDEX_ARGS;
+  const fullCheckoutPromise = withCheckoutQueue(() => gitExec(
+    checkoutArgs,
     worktreePath,
     {
       disableAutoMaintenance: true,
@@ -1657,9 +1663,10 @@ async function createWorktreeInner(
                 await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {
                 const { stdout } = await gitExec(['cat-file', '-s', 'HEAD^{tree}'], worktreePath, gitOptions);
-                if (stdout.trim() !== '0') {
-                  await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'], worktreePath, gitOptions);
-                }
+                const checkoutArgs = stdout.trim() === '0'
+                  ? WRITE_WORKTREE_INDEX_ARGS
+                  : ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'];
+                await gitExec(checkoutArgs, worktreePath, gitOptions);
                 snap.checkoutIncomplete = false;
               }
             }, signal));
