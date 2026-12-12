@@ -1,0 +1,356 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { fastModeToStorage } from '@cindy/maker-shared';
+import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import {
+  extractToolResultDiagnostics,
+  projectToolResultPresentation,
+  sanitizeToolResultDiagnostics,
+} from '@cindy/maker-shared/tool-result-compaction';
+
+import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
+import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
+import { compactToolCardResultWithProjection } from '../../../../shared/toolResultPersistCap.js';
+import { assertMemberFence, memberFenceVersion } from '../../../device-link/memberWriteFence.js';
+import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
+import {
+  REVIEW_SOURCE_LEASE_CLIENT_ID,
+  reviewSourceLeaseToken,
+} from '../../../reviewer/reviewSourceLease.js';
+import { IDLE_ARCHIVE_GUARD_SQL } from '../../../task-management/eligibility.js';
+import { buildDbWorkerBundle, createMigratedSmokeDb } from '../../__tests__/dbWorkerTestUtils.js';
+import { batchAutoReviewProjection, readAutoReviewProjection } from '../../autoReviewProjection.js';
+import { installDeletedTaskVectorCleanup } from '../../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../../historySessionWrites.js';
+import { applyManualAcpRebuild, pendingAcpRebuild } from '../../manualAcpRebuild.js';
+import {
+  ACTIVE_REMOTE_WORKER_PROXY_SQL,
+  activeRemoteWorkerArchiveError,
+} from '../../orcaRemoteWorkerArchiveGuard.js';
+import { PROJECT_ARCHIVE_GUARD_SQL } from '../../projectArchiveGuard.js';
+import {
+  assertSessionDeleteTarget,
+  COMMITTED_SIDE_CHAT_WORKER_SQL,
+  ORCA_WORKER_LINK_TEAM_SQL,
+  SIDE_CHAT_CLOSE_TARGET_SQL,
+} from '../../sessionDeleteTarget.js';
+import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../../sharedTaskClosureSql.js';
+import { runGoalEditTransaction } from '../../worker/opHandlers/goalEditTx.js';
+import {
+  assertViewStateCard,
+  deleteDeletedSessionViewStates,
+  saveMcpAppViewState,
+  viewStateCardSql,
+} from '../../worker/opHandlers/mcpAppViewState.js';
+import { recordMediaSpend } from '../../worker/opHandlers/mediaSpendTx.js';
+import { planMessageDelete } from '../../worker/opHandlers/messageDeletePlan.js';
+import { writeModelUsage } from '../../worker/opHandlers/modelUsageTx.js';
+import {
+  markOrcaMemberRole,
+  promoteOrcaSideChatLead,
+  updateOrcaIdentity,
+} from '../../worker/opHandlers/orcaMemberTx.js';
+import { recordPiUsage } from '../../worker/opHandlers/piUsageTx.js';
+import {
+  registerPluginPage,
+  updatePluginPage,
+} from '../../worker/opHandlers/pluginPageRegistration.js';
+import { runPluginUsageTransaction } from '../../worker/opHandlers/pluginUsageTx.js';
+import { runReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
+import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx.js';
+import { runTaskTagsTransaction } from '../../worker/opHandlers/taskTagsTx.js';
+import { scanWorktreeReferenceFiles } from '../../worker/worktreeReferences.js';
+import { admitWorkerTransaction, startDbRequest, type LogEvent } from '../DbTransport.js';
+import * as inlineDbWorkerCode from '../inlineDbWorkerCode.js';
+import { createCorruptDbUnavailableError, isSqliteCorruption } from '../sqliteCorruption.js';
+import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
+
+const cachedAfterModuleImport = inlineDbWorkerCode.isInlineDbWorkerCodeCached();
+
+const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]> = [
+  ['pendingAcpRebuild', pendingAcpRebuild],
+  ['applyManualAcpRebuild', applyManualAcpRebuild],
+  ['updateOrcaIdentity', updateOrcaIdentity],
+  ['markOrcaMemberRole', markOrcaMemberRole],
+  ['promoteOrcaSideChatLead', promoteOrcaSideChatLead],
+  ['runGoalEditTransaction', runGoalEditTransaction],
+  ['commitGoalEdit', commitGoalEdit],
+  ['runReviewStartTransaction', runReviewStartTransaction],
+  ['reviewSourceLeaseToken', reviewSourceLeaseToken],
+  ['readReviewRunOwner', readReviewRunOwner],
+  ['planMessageDelete', planMessageDelete],
+  ['scanWorktreeReferenceFiles', scanWorktreeReferenceFiles],
+  ['admitWorkerTransaction', admitWorkerTransaction],
+  ['memberFenceVersion', memberFenceVersion],
+  ['assertMemberFence', assertMemberFence],
+  ['startDbRequest', startDbRequest],
+  ['registerPluginPage', registerPluginPage],
+  ['updatePluginPage', updatePluginPage],
+  ['installDeletedTaskVectorCleanup', installDeletedTaskVectorCleanup],
+  ['installHistorySessionWriteCounters', installHistorySessionWriteCounters],
+  ['isSqliteCorruption', isSqliteCorruption],
+  ['createCorruptDbUnavailableError', createCorruptDbUnavailableError],
+  ['viewStateCardSql', viewStateCardSql],
+  ['assertViewStateCard', assertViewStateCard],
+  ['saveMcpAppViewState', saveMcpAppViewState],
+  ['deleteDeletedSessionViewStates', deleteDeletedSessionViewStates],
+  ['sanitizeToolResultDiagnostics', sanitizeToolResultDiagnostics],
+  ['extractToolResultDiagnostics', extractToolResultDiagnostics],
+  ['projectToolResultPresentation', projectToolResultPresentation],
+  ['compactToolCardResultWithProjection', compactToolCardResultWithProjection],
+  ['createAutoReviewIntentProjection', createAutoReviewIntentProjection],
+  ['readAutoReviewProjection', readAutoReviewProjection],
+  ['batchAutoReviewProjection', batchAutoReviewProjection],
+  ['assertSessionDeleteTarget', assertSessionDeleteTarget],
+  ['activeRemoteWorkerArchiveError', activeRemoteWorkerArchiveError],
+  ['runPluginUsageTransaction', runPluginUsageTransaction],
+  ['runSessionImportTransaction', runSessionImportTransaction],
+  ['runTaskTagsTransaction', runTaskTagsTransaction],
+  ['recordMediaSpend', recordMediaSpend],
+  ['writeModelUsage', writeModelUsage],
+  ['recordPiUsage', recordPiUsage],
+  ['fastModeToStorage', fastModeToStorage],
+];
+
+const EMBEDDED_JSON_CONSTANTS: ReadonlyArray<[string, unknown]> = [
+  ['REVIEW_SOURCE_LEASE_CLIENT_ID', REVIEW_SOURCE_LEASE_CLIENT_ID],
+  ['CLOSE_SHARED_TASKS_FOR_SESSION_SQL', CLOSE_SHARED_TASKS_FOR_SESSION_SQL],
+  ['PROJECT_ARCHIVE_GUARD_SQL', PROJECT_ARCHIVE_GUARD_SQL],
+  ['IDLE_ARCHIVE_GUARD_SQL', IDLE_ARCHIVE_GUARD_SQL],
+  ['COMMITTED_SIDE_CHAT_WORKER_SQL', COMMITTED_SIDE_CHAT_WORKER_SQL],
+  ['ORCA_WORKER_LINK_TEAM_SQL', ORCA_WORKER_LINK_TEAM_SQL],
+  ['SIDE_CHAT_CLOSE_TARGET_SQL', SIDE_CHAT_CLOSE_TARGET_SQL],
+  ['ACTIVE_REMOTE_WORKER_PROXY_SQL', ACTIVE_REMOTE_WORKER_PROXY_SQL],
+  ['UI_ACTION_TRIGGER_PREFIX', UI_ACTION_TRIGGER_PREFIX],
+  ['ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX', ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX],
+];
+
+const EMBEDDED_FUNCTION_SET = new Set<unknown>(EMBEDDED_FUNCTIONS.map(([, fn]) => fn));
+
+function trackEmbeddedToStringCalls() {
+  let count = 0;
+  const originalToString = Function.prototype.toString;
+  const spy = vi.spyOn(Function.prototype, 'toString').mockImplementation(function (this: unknown) {
+    if (EMBEDDED_FUNCTION_SET.has(this)) {
+      count += 1;
+    }
+    return originalToString.call(this);
+  });
+  return {
+    getCount: () => count,
+    resetCount: () => {
+      count = 0;
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
+function writeSmokeDrizzleDir(drizzleDir: string): void {
+  fs.mkdirSync(drizzleDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(drizzleDir, '0000_init.sql'),
+    [
+      'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);',
+      'CREATE TABLE worker_smoke (id INTEGER PRIMARY KEY, name TEXT NOT NULL);',
+    ].join('\n'),
+    'utf-8',
+  );
+}
+
+describe('inlineDbWorkerCode lazy loading', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    inlineDbWorkerCode.resetInlineDbWorkerCodeCacheForTest();
+  });
+
+  it('does not build inline worker code on module import or default bundle mode startup', async () => {
+    expect(cachedAfterModuleImport).toBe(false);
+    expect(inlineDbWorkerCode.isInlineDbWorkerCodeCached()).toBe(false);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-lazy-inline-bundle-'));
+    const toStringTracker = trackEmbeddedToStringCalls();
+    const getCodeSpy = vi.spyOn(inlineDbWorkerCode, 'getInlineDbWorkerCode');
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      const drizzleDir = path.join(dir, 'drizzle');
+      const dbPath = path.join(dir, 'xdt-maker-test-user.db');
+      const workerScriptPath = await buildDbWorkerBundle(path.join(dir, 'build'));
+      writeSmokeDrizzleDir(drizzleDir);
+      createMigratedSmokeDb(dbPath, { smokeName: 'bundle-lazy' });
+
+      expect(
+        () =>
+          new WorkerThreadTransport({
+            workerScriptPath: path.join(dir, 'missing-db-worker.js'),
+          }),
+      ).toThrow(/db worker script not found/i);
+
+      transport = new WorkerThreadTransport({
+        userId: 'test-user',
+        dbPath,
+        drizzleDir,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+        workerScriptPath,
+      });
+
+      const first = await transport.send('query', {
+        sql: 'SELECT name FROM worker_smoke WHERE id = ?',
+        params: [1],
+      });
+      const second = await transport.send('query', {
+        sql: 'SELECT name FROM worker_smoke WHERE id = ?',
+        params: [1],
+      });
+      const rawRow = await transport.send('rawGet', {
+        sql: 'SELECT id, name FROM worker_smoke WHERE id = ?',
+        params: [1],
+      });
+
+      expect(first).toEqual([{ name: 'bundle-lazy' }]);
+      expect(second).toEqual([{ name: 'bundle-lazy' }]);
+      expect(rawRow).toEqual([1, 'bundle-lazy']);
+      expect(getCodeSpy).not.toHaveBeenCalled();
+      expect(inlineDbWorkerCode.isInlineDbWorkerCodeCached()).toBe(false);
+      expect(toStringTracker.getCount()).toBe(0);
+    } finally {
+      toStringTracker.restore();
+      if (transport) await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds once and reuses cached code across useInlineWorker and XDT_DB_WORKER_INLINE=true', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-lazy-inline-fallback-'));
+    const previousInlineEnv = process.env.XDT_DB_WORKER_INLINE;
+    const toStringTracker = trackEmbeddedToStringCalls();
+    const getCodeSpy = vi.spyOn(inlineDbWorkerCode, 'getInlineDbWorkerCode');
+    let explicitTransport: WorkerThreadTransport | undefined;
+    let envTransport: WorkerThreadTransport | undefined;
+    let unmigratedTransport: WorkerThreadTransport | undefined;
+    try {
+      const drizzleDir = path.join(dir, 'drizzle');
+      const dbPath = path.join(dir, 'xdt-maker-inline.db');
+      const unmigratedDbPath = path.join(dir, 'xdt-maker-unmigrated.db');
+      writeSmokeDrizzleDir(drizzleDir);
+      createMigratedSmokeDb(dbPath, { smokeName: 'inline-initial' });
+
+      expect(inlineDbWorkerCode.isInlineDbWorkerCodeCached()).toBe(false);
+
+      explicitTransport = new WorkerThreadTransport({
+        userId: 'test-user',
+        dbPath,
+        drizzleDir,
+        useInlineWorker: true,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      const explicitLogs: LogEvent[] = [];
+      explicitTransport.on('log', (event) => explicitLogs.push(event));
+
+      expect(inlineDbWorkerCode.isInlineDbWorkerCodeCached()).toBe(true);
+      expect(getCodeSpy).toHaveBeenCalledTimes(1);
+      expect(toStringTracker.getCount()).toBe(EMBEDDED_FUNCTIONS.length);
+      const firstResult = getCodeSpy.mock.results[0]?.value;
+      expect(typeof firstResult).toBe('string');
+
+      await explicitTransport.send('run', {
+        sql: 'INSERT INTO worker_smoke (name) VALUES (?)',
+        params: ['inline-added'],
+      });
+      await expect(
+        explicitTransport.send('query', {
+          sql: 'SELECT name FROM worker_smoke ORDER BY id ASC',
+        }),
+      ).resolves.toEqual([{ name: 'inline-initial' }, { name: 'inline-added' }]);
+      await expect(
+        explicitTransport.send('rawAll', {
+          sql: 'SELECT id, name FROM worker_smoke ORDER BY id ASC',
+        }),
+      ).resolves.toEqual([
+        [1, 'inline-initial'],
+        [2, 'inline-added'],
+      ]);
+      expect(explicitLogs.map((event) => event.payload)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ event: 'dbWorker.schemaDrift', status: 'clean' }),
+        ]),
+      );
+      await explicitTransport.close();
+      explicitTransport = undefined;
+
+      toStringTracker.resetCount();
+      process.env.XDT_DB_WORKER_INLINE = 'true';
+      envTransport = new WorkerThreadTransport({
+        userId: 'test-user',
+        dbPath,
+        drizzleDir,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+
+      expect(getCodeSpy).toHaveBeenCalledTimes(2);
+      expect(toStringTracker.getCount()).toBe(0);
+      expect(Object.is(firstResult, getCodeSpy.mock.results[1]?.value)).toBe(true);
+      await expect(
+        envTransport.send('queryOne', {
+          sql: 'SELECT COUNT(*) AS count FROM worker_smoke',
+        }),
+      ).resolves.toEqual({ count: 2 });
+      await envTransport.close();
+      envTransport = undefined;
+
+      unmigratedTransport = new WorkerThreadTransport({
+        userId: 'test-user',
+        dbPath: unmigratedDbPath,
+        drizzleDir,
+        useInlineWorker: true,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      expect(getCodeSpy).toHaveBeenCalledTimes(3);
+      expect(toStringTracker.getCount()).toBe(0);
+      await expect(
+        unmigratedTransport.send('query', {
+          sql: 'SELECT name FROM worker_smoke',
+        }),
+      ).rejects.toMatchObject({ code: 'MIGRATION_REQUIRED' });
+    } finally {
+      toStringTracker.restore();
+      if (previousInlineEnv === undefined) {
+        delete process.env.XDT_DB_WORKER_INLINE;
+      } else {
+        process.env.XDT_DB_WORKER_INLINE = previousInlineEnv;
+      }
+      if (explicitTransport) await explicitTransport.close();
+      if (envTransport) await envTransport.close();
+      if (unmigratedTransport) await unmigratedTransport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('produces identical cached worker source with all embedded handlers and valid syntax', () => {
+    expect(EMBEDDED_FUNCTIONS).toHaveLength(42);
+    expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(10);
+
+    const code = inlineDbWorkerCode.getInlineDbWorkerCode();
+    const cached = inlineDbWorkerCode.getInlineDbWorkerCode();
+
+    expect(Object.is(code, cached)).toBe(true);
+    expect(
+      code.startsWith(
+        '\nconst __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });\n',
+      ),
+    ).toBe(true);
+    expect(code.endsWith("  }\n});\n")).toBe(true);
+
+    for (const [name, fn] of EMBEDDED_FUNCTIONS) {
+      expect(code).toContain(`const ${name} = ${fn.toString()};`);
+    }
+    for (const [name, value] of EMBEDDED_JSON_CONSTANTS) {
+      expect(code).toContain(`const ${name} = ${JSON.stringify(value)};`);
+    }
+
+    expect(() => new Function(code)).not.toThrow();
+  });
+});
