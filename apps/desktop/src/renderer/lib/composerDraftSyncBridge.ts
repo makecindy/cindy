@@ -74,6 +74,7 @@ export type DraftSyncTarget =
   | { kind: 'remote'; deviceId: string; sessionKey: string };
 
 export interface DraftSyncAdapter {
+  confirmLocalAttachment?: (file: AttachedFile) => void;
   getActiveOwnerId: () => string | null;
   getOwnerPrefix: () => string;
   getDraftSnapshot: (localKey: string) => {
@@ -1739,6 +1740,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             return;
           }
           if (!res?.applied) return;
+          if (target.kind === 'local') adapter.confirmLocalAttachment?.(file);
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
           map.set(file.id, upload.signature);
           syncedAttachmentIdsByKey.set(key, map);

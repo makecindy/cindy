@@ -44,6 +44,7 @@ export function createDraftImageBudget(ports: {
   }
 
   async function drain() {
+    const failed = new WeakSet<AttachedFile>();
     try {
       do {
         changed = false;
@@ -55,20 +56,26 @@ export function createDraftImageBudget(ports: {
           if (sessionId === undefined) continue;
           for (const file of ports.attachments(key)) {
             if (bytes <= INLINE_IMAGE_BUDGET || changed || ports.sessionId(key) !== sessionId) break;
-            if (!isInlineImage(file)) continue;
-            const buffer = decodeInlineImage(file.base64);
-            const cached = await window.electronAPI.cacheImageFromBuffer({
-              sessionId, buffer, mimeType: file.mimeType, suggestedName: file.originalName ?? file.name,
-            });
-            if (!cached?.url) throw new Error('No cached image reference');
+            if (!isInlineImage(file) || failed.has(file)) continue;
+            let url: string;
+            try {
+              const buffer = decodeInlineImage(file.base64);
+              const cached = await window.electronAPI.cacheImageFromBuffer({
+                sessionId, buffer, mimeType: file.mimeType, suggestedName: file.originalName ?? file.name,
+              });
+              if (!cached?.url) throw new Error('No cached image reference');
+              url = cached.url;
+            } catch {
+              failed.add(file);
+              log.warn('Could not cache inactive draft image; retaining inline payload');
+              continue;
+            }
             if (ports.sessionId(key) !== sessionId || !ports.attachments(key).includes(file)) break;
-            ports.replace(key, file, cached.url);
+            ports.replace(key, file, url);
             bytes -= file.base64.length;
           }
         }
       } while (changed && total > INLINE_IMAGE_BUDGET);
-    } catch {
-      log.warn('Could not cache inactive draft image; retaining inline payload');
     } finally {
       scheduled = false;
     }

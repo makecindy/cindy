@@ -53,6 +53,21 @@ it('spills the least recently accessed inactive image without changing text or s
   } finally { release(); }
 });
 
+it('skips a permanently failing oldest image and continues the same drain', async () => {
+  const writes: string[] = [];
+  installCache(async ({ sessionId }) => {
+    writes.push(sessionId);
+    if (sessionId === 'budget-first') throw new Error('image rejected');
+    return { url };
+  });
+  const failed = saveImage('budget-first', inline.repeat(3));
+  saveImage('budget-second');
+  await turn();
+  expect(writes).toEqual(['budget-first', 'budget-second']);
+  expect(getDraft('budget-first')?.attachments).toEqual([failed]);
+  expect(getDraft('budget-second')?.attachments[0]).toMatchObject({ url, id: 'budget-second' });
+});
+
 it('retains the only copy on disk failure and retries on another change', async () => {
   const write = vi.fn().mockRejectedValueOnce(new Error('disk full')).mockResolvedValue({ url });
   installCache(write);

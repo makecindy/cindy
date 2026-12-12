@@ -208,6 +208,7 @@ interface RemoteOptimisticRecoveryState {
 }
 
 const drafts = new Map<string, ComposerDraft>();
+const unconfirmedSpills = new WeakSet<AttachedFile>();
 const imageBudget = createDraftImageBudget({
   sessionId: (key) => key.startsWith(ownerPrefix()) && !listeners.has(key) && !draftFlushers.has(key)
     ? key.slice(ownerPrefix().length) : undefined,
@@ -215,7 +216,9 @@ const imageBudget = createDraftImageBudget({
   replace: (key, file, url) => {
     const draft = drafts.get(key)!;
     const { base64: _payload, ...metadata } = file;
-    const attachments = draft.attachments.map((item) => item === file ? { ...metadata, url } : item);
+    const spilled = { ...metadata, url };
+    unconfirmedSpills.add(spilled);
+    const attachments = draft.attachments.map((item) => item === file ? spilled : item);
     drafts.set(key, { ...draft, attachments });
     imageBudget.update(key, attachments, false);
     syncDraftUrlsToMain();
@@ -291,6 +294,7 @@ export function mergeIncomingAttachments(
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
     const prev = existingById.get(item.id);
+    if (!targetDeviceId && prev?.url && prev.url === item.url) unconfirmedSpills.delete(prev);
     if (!prev || prev.category !== 'image' || item.category !== 'image') return item;
     const keepLocalInlineImage = !targetDeviceId && !prev.remoteTargetDeviceId && !item.remoteTargetDeviceId
       && prev.base64 && !prev.url && !item.base64 && !item.url
@@ -327,6 +331,7 @@ export function mergeIncomingAttachments(
   const incomingIds = new Set(incoming.map((item) => item.id));
   const localOnly = existing.filter((item) => {
     if (incomingIds.has(item.id)) return false;
+    if (!targetDeviceId && unconfirmedSpills.has(item)) return true;
     if (targetDeviceId && item.remoteTargetDeviceId === targetDeviceId) return false;
     if (!targetDeviceId && item.url?.startsWith('cindy-media://blobs/')) return false;
     if (!targetDeviceId && item.path && !item.path.startsWith('clipboard://')) return false;
@@ -336,6 +341,7 @@ export function mergeIncomingAttachments(
 }
 
 const syncBridge = createComposerDraftSyncBridge({
+  confirmLocalAttachment: (file) => { unconfirmedSpills.delete(file); },
   getActiveOwnerId: () => activeDataOwnerId,
   getOwnerPrefix: ownerPrefix,
   getDraftSnapshot: (localKey) => {
