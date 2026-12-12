@@ -1746,6 +1746,56 @@ describe('uploadLocalFile — presignPut 与本地读盘并行及 exactArrayBuff
     expect(slowSource.closed || slowSource.destroyed).toBe(true);
   });
 
+  it('无 maxBytes 时 presign 失败会等待进行中的 readFile 结束再返回', async () => {
+    statMock.mockResolvedValue({ isFile: () => true, size: 100 });
+    const failPresign = Promise.withResolvers<{ putUrl: string; key: string; expiresAt: string }>();
+    apiFetch.mockImplementation(async (path: string) => {
+      if (path === PUT_PATH) return failPresign.promise;
+      return { deleted: true };
+    });
+
+    const readStarted = Promise.withResolvers<void>();
+    const readAborted = Promise.withResolvers<void>();
+    const allowReadClose = Promise.withResolvers<void>();
+    let readClosed = false;
+    readFileMock.mockImplementationOnce(async (_path: string, options?: { signal?: AbortSignal }) => {
+      readStarted.resolve();
+      await new Promise<void>((resolve) => {
+        if (options?.signal?.aborted) resolve();
+        else options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      readAborted.resolve();
+      await allowReadClose.promise;
+      readClosed = true;
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    });
+
+    let uploadSettled = false;
+    const outcome = uploadLocalFile('/fixture/abort-readfile.png').then(
+      () => {
+        uploadSettled = true;
+        return { ok: true as const };
+      },
+      (err) => {
+        uploadSettled = true;
+        return { ok: false as const, err };
+      },
+    );
+
+    await readStarted.promise;
+    failPresign.reject(new Error('presign down'));
+    await readAborted.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(uploadSettled).toBe(false);
+    expect(readClosed).toBe(false);
+
+    allowReadClose.resolve();
+    const result = await outcome;
+    expect(readClosed).toBe(true);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(String(result.err)).toContain('presign down');
+  });
+
   it('exactArrayBuffer 对完整独占 Buffer 零拷贝直返，对切片视图安全拷贝', () => {
     const owned = Buffer.alloc(32, 0x5a);
     expect(__testing.exactArrayBuffer(owned)).toBe(owned.buffer);

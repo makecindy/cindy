@@ -714,7 +714,7 @@ async function uploadLocalFile(
     } catch (error) {
       parallelFailed = true;
       readController.abort();
-      await Promise.all(sourcesClosed);
+      await Promise.all([readAndHashPromise.catch(() => undefined), ...sourcesClosed]);
       if (presignedKey) {
         const removing = discardPresigned(presignedKey);
         if (!opts.signal?.aborted) await removing;
