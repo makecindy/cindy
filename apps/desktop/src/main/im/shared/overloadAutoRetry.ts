@@ -395,7 +395,7 @@ export function isPreDispatchFallbackCandidateError(
   if (isChannelOverloadError(errorData, errorReason)) return true;
   if (signals.reason === 'provider-rejected-before-dispatch' && signals.errorStatus === 429) return true;
   const scope = modelGroupFailureScope(signals);
-  return scope !== null && scope !== 'transient';
+  return scope !== null && scope !== 'transient' && scope !== 'safety-refusal';
 }
 
 function isChannelAccountLimit(signals: InterruptedTurnErrorSignals): boolean {
@@ -476,9 +476,11 @@ export type ChannelFallbackRecoveryDecision =
       delayMs: 0;
       maxTotalAttempts: number;
       accountUnavailable: boolean;
+      excludeCurrentModel?: boolean;
       locationUnavailable: boolean;
       providerGroupExhausted: boolean;
       cause: ModelGroupSwitchCause;
+      fallbackReason?: string;
       allowBotFallback: boolean;
       forceContinuation: boolean;
     };
@@ -553,6 +555,21 @@ export function decideChannelFallbackRecovery(input: {
   if (!catalogRecovery && input.modelGroupAutoSwitch === true) {
     const scope = modelGroupFailureScope(signals);
     if (scope === null) return { action: 'stop' };
+    if (scope === 'safety-refusal') {
+      return {
+        action: 'switch-model-group',
+        delayMs: 0,
+        maxTotalAttempts,
+        accountUnavailable: false,
+        excludeCurrentModel: true,
+        locationUnavailable: false,
+        providerGroupExhausted: false,
+        cause: 'failed',
+        fallbackReason: 'provider_safety_refusal',
+        allowBotFallback: false,
+        forceContinuation: false,
+      };
+    }
     const maxSameSource = input.maxSameSourceAttempts ?? MODEL_GROUP_SAME_SOURCE_RETRIES;
     if (!input.fromStartupFailure && scope === 'transient' && input.sameSourceAttempt < maxSameSource) {
       const attempt = input.sameSourceAttempt + 1;

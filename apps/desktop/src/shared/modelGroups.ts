@@ -13,6 +13,10 @@ export const MODEL_GROUPS_IPC = {
   SWITCH_OFFER: 'model-groups:switch-offer',
   APPLY_SWITCH_OFFER: 'model-groups:apply-switch-offer',
   ROUTE_NOTE: 'model-groups:route-note',
+  ALIGNMENT_PLAN: 'model-groups:alignment-plan',
+  ALIGNMENT_APPLY: 'model-groups:alignment-apply',
+  ALIGNMENT_UNDO: 'model-groups:alignment-undo',
+  ALIGNMENT_PENDING: 'model-groups:alignment-pending',
 } as const;
 
 export const MODEL_GROUPS_REMOTE_CHANNELS = [
@@ -56,11 +60,28 @@ export interface ModelGroupSessionBindingView {
   isSourceRoute?: boolean;
   autoSwitch: boolean;
   pendingSwitch?: boolean;
+  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
   currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
+}
+
+export interface ModelGroupAlignmentPlanView {
+  planId: string;
+  total: number;
+  unassigned: number;
+  sources: { key: string; actual: number; target: number | null; projected: number }[];
+  aligned: boolean | null;
+  moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
+  blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'recently-aligned' | 'pending')[];
+}
+
+export interface ModelGroupAlignmentPendingView {
+  sessionId: string;
+  planId: string;
+  targetKey: string;
 }
 
 export const DEFAULT_PROMPT_CACHE_TTL_MS = 5 * 60_000;

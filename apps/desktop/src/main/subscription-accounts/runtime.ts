@@ -389,8 +389,10 @@ function isCurrentRuntime(state: OwnerRuntime): boolean {
   return state === runtime && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
 }
 
-function clearSlotCapacity(provider: SubscriptionProvider, id: string): void {
-  const cleared = provider === 'anthropic' ? clearClaudeAccountCapacity(id) : clearCodexAccountCapacity(id);
+function clearSlotCapacity(provider: SubscriptionProvider, id: string, reason: string): void {
+  const cleared = provider === 'anthropic'
+    ? clearClaudeAccountCapacity(id, undefined, reason)
+    : clearCodexAccountCapacity(id, undefined, reason);
   if (cleared) flushSubscriptionCapacityStore();
 }
 
@@ -1193,7 +1195,7 @@ async function snapshot(
           current = afterRestore !== beforeRestore ? afterRestore ?? restored : restored;
         }
         if (fingerprint && previousFingerprint !== fingerprint
-          && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id);
+          && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id, 'account-identity-changed');
         const sameAccount = (previous: AccountSnapshot | undefined) => previous?.auth.identity === auth.identity
           && (provider !== 'openai' || (!!accountKey && previous?.accountKey === accountKey));
         const claudeThrottle = provider === 'anthropic' && auth.authenticated
@@ -3723,7 +3725,7 @@ export async function runSubscriptionAccountCommand(
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
     assertOwner(state);
-    for (const removedId of managed) clearSlotCapacity(provider, removedId);
+    for (const removedId of managed) clearSlotCapacity(provider, removedId, 'account-removed');
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {
         provider,

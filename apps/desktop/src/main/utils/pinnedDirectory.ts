@@ -1,0 +1,139 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+interface WindowsPins {
+  open(directory: string, leaf: boolean, parent?: object): object;
+  verify(pin: object, device: bigint, inode: bigint): void;
+  replaceSibling(source: string, name: string, inode: bigint, replaceIfExists?: boolean): void;
+  close(pin: object): void;
+}
+
+let windowsPinBinary: string | undefined;
+let windowsPins: WindowsPins | undefined;
+export function configureWindowsDirectoryPin(binary: string): void {
+  windowsPinBinary = binary;
+  windowsPins = undefined;
+}
+
+function nativePins(): WindowsPins {
+  if (!windowsPins) {
+    const moduleFile = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    const filename = windowsPinBinary ?? path.resolve(path.dirname(moduleFile), '../../../resources/tools/windows-directory-pin/directory_pin.node');
+    windowsPins = createRequire(moduleFile)(filename) as WindowsPins;
+  }
+  return windowsPins;
+}
+
+export function replacePinnedSibling(source: string, destination: string, inode: bigint, synchronous: boolean): void | Promise<void> {
+  if (path.dirname(source) !== path.dirname(destination)) changed();
+  if (process.platform === 'win32') {
+    return nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), inode);
+  }
+  if (synchronous) return fs.renameSync(source, destination);
+  return fs.promises.rename(source, destination);
+}
+
+export async function publishPinnedSibling(source: string, destination: string, inode: bigint): Promise<void> {
+  if (path.dirname(source) !== path.dirname(destination)) changed();
+  if (process.platform === 'win32') {
+    nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), inode, false);
+    return;
+  }
+  await fs.promises.link(source, destination);
+}
+
+function changed(): never {
+  throw Object.assign(new Error('Physical directory changed'), { code: 'PRECONDITION_FAILED' });
+}
+
+function sameFile(a: fs.BigIntStats, b: fs.BigIntStats) {
+  return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+}
+
+function pinWindowsDirectory(directory: string) {
+  const volume = path.parse(directory).root;
+  const segments = path.relative(volume, directory).split(path.sep).filter(Boolean);
+  const pins = nativePins();
+  const chain: { name: string; pin: object }[] = [];
+  const close = () => { while (chain.length) pins.close(chain.pop()!.pin); };
+  try {
+    let current = volume;
+    for (const [index, segment] of segments.entries()) {
+      current = path.join(current, segment);
+      const parent = chain.at(-1);
+      const leaf = index === segments.length - 1;
+      const pin = parent ? pins.open(segment, leaf, parent.pin) : pins.open(path.toNamespacedPath(current), leaf);
+      chain.push({ name: current, pin });
+    }
+    let stat: fs.BigIntStats | undefined;
+    for (const entry of chain) {
+      stat = fs.lstatSync(entry.name, { bigint: true });
+      if (!stat.isDirectory()) changed();
+      pins.verify(entry.pin, stat.dev, stat.ino);
+    }
+    if (!stat) changed();
+    return { path: directory, stat, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export function pinDirectory(root: string, directory: string) {
+  const relative = path.relative(root, directory);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) changed();
+  if (process.platform === 'win32') return pinWindowsDirectory(directory);
+  if (process.platform !== 'linux' && process.platform !== 'darwin') changed();
+  const descriptors: number[] = [];
+  const close = () => { while (descriptors.length) fs.closeSync(descriptors.pop()!); };
+  try {
+    const physicalRoot = path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
+    let pinned = physicalRoot;
+    function openDirectory(name: string) {
+      const entry = fs.lstatSync(name, { bigint: true });
+      if (!entry.isDirectory()) changed();
+      const flags = fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
+      const fd = fs.openSync(name, fs.constants.O_RDONLY | flags);
+      descriptors.push(fd);
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (!stat.isDirectory() || !sameFile(entry, stat) || !sameFile(fs.lstatSync(name, { bigint: true }), stat)) changed();
+      const anchor = process.platform === 'darwin' ? `/.vol/${stat.dev}/${stat.ino}` : `/proc/self/fd/${fd}`;
+      if (!sameFile(fs.statSync(anchor, { bigint: true }), stat)) changed();
+      return anchor;
+    }
+    pinned = openDirectory(physicalRoot);
+    for (const segment of relative.split(path.sep).filter(Boolean)) pinned = openDirectory(path.join(pinned, segment));
+    if (!descriptors.length) changed();
+    return { path: pinned, stat: fs.fstatSync(descriptors[descriptors.length - 1], { bigint: true }), close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export async function readPinnedFile(root: string, file: string, limit: number) {
+  const parent = pinDirectory(root, path.dirname(file));
+  try {
+    const name = path.join(parent.path, path.basename(file));
+    const before = fs.lstatSync(name, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(limit)) changed();
+    const handle = await fs.promises.open(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+      const stat = await handle.stat({ bigint: true });
+      if (!sameFile(before, stat) || !stat.isFile() || before.size !== stat.size) changed();
+      const bytes = Buffer.alloc(Number(stat.size));
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) changed();
+        offset += bytesRead;
+      }
+      const after = await handle.stat({ bigint: true });
+      const current = fs.lstatSync(name, { bigint: true });
+      if (after.nlink !== 1n || after.ctimeNs !== stat.ctimeNs || !current.isFile() || !sameFile(current, stat)) changed();
+      return bytes;
+    } finally { await handle.close(); }
+  } finally { parent.close(); }
+}

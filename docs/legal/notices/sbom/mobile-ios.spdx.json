@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/69d17042fd4c68fafdf7a68a1bc47dd56b328c842d40f0cbd426cb0baa2a7dd4",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/291a5e7d4838d6620565ea6b35be0287e260d750420a242dab8add14bd46dc6e",
   "creationInfo": {
-    "created": "2026-12-11T01:05:57Z",
+    "created": "2026-12-11T22:37:00Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -5900,8 +5900,8 @@
     },
     {
       "name": "glob",
-      "SPDXID": "SPDXRef-Package-c214157324ec02b4",
-      "versionInfo": "13.0.6",
+      "SPDXID": "SPDXRef-Package-ab2c1f348522536f",
+      "versionInfo": "13.0.7",
       "downloadLocation": "https://github.com/isaacs/node-glob",
       "filesAnalyzed": false,
       "licenseConcluded": "BlueOak-1.0.0",
@@ -5911,7 +5911,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/glob@13.0.6"
+          "referenceLocator": "pkg:npm/glob@13.0.7"
         }
       ]
     },
@@ -12107,7 +12107,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c214157324ec02b4"
+      "relatedSpdxElement": "SPDXRef-Package-ab2c1f348522536f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

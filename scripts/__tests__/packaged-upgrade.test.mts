@@ -351,6 +351,10 @@ test('update manifest and download refer to the same pinned payload in a strictl
   const bytes = await (await fetch(service.baseUrl + '/' + manifest.app.hotfix.file)).arrayBuffer();
   assert.deepEqual(Buffer.from(bytes), body);
   assert.deepEqual(await service.receipt(), { manifests: 1, downloads: 1, ...pin });
+  await writeFile(file, body);
+  const linux = await serveUpgradePayload(dir, file, { ...pair.next, target: 'linux-x64' }, pin, 'installer');
+  try { assert.deepEqual((await (await fetch(linux.baseUrl + '/manifest-linux-x64.json')).json()).app.installer, { file: 'cindy-update.deb', ...pin });
+    assert.deepEqual(Buffer.from(await (await fetch(linux.baseUrl + '/cindy-update.deb')).arrayBuffer()), body); } finally { await linux.close(); }
 });
 
 test('native swap evidence is scoped to fresh log bytes, the installation and the original process', async t => {
