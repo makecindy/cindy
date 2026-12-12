@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { gatewayPricingCatalog } from '../../../shared/modelPriceQuote.js';
 import { assertPluginTaskResult } from '../pluginTaskService.js';
 import {
   resolvePluginSessionCostUsage,
@@ -230,5 +231,276 @@ describe('collaboration results across the plugin task pipe', () => {
     }], { registry: BUNDLED_CATALOG.modelRegistry });
     expect(summary.tokens).toBe(220_000);
     expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBeNull();
+  });
+
+  it('restores discounted gateway rows to undiscounted USD and keeps tiered or fast gateway multipliers', () => {
+    const at = Date.parse('2026-12-10T00:00:00Z');
+    const gatewayPricing = gatewayPricingCatalog([
+      {
+        id: 'anthropic/claude-opus-5-5',
+        currency: 'CNY',
+        inputCostPerToken: 0.000028,
+        outputCostPerToken: 0.00014,
+        cacheReadInputTokenCost: 0.0000014,
+        cacheCreationInputTokenCost: 0.000035,
+        costDiscount: 0.2,
+      },
+      {
+        id: 'x-ai-grok/grok-4.7',
+        currency: 'CNY',
+        inputCostPerToken: 0.000014,
+        outputCostPerToken: 0.000042,
+        cacheReadInputTokenCost: 0.0000035,
+        inputCostPerTokenAbove200kTokens: 0.000028,
+        outputCostPerTokenAbove200kTokens: 0.000084,
+        costDiscount: 0.9,
+      },
+    ], 'CNY');
+
+    const flatGateway = summarizePluginSessionMessages([{
+      sessionId: 'gw-flat',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 22.4, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: {
+          providerId: 'xd',
+          billingSource: 'cindy-ai',
+          model: 'anthropic/claude-opus-5-5',
+          inputTokens: 1_000_000,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_000_000,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7, gatewayPricing });
+    expect(resolvePluginSessionCostUsage(null, flatGateway, 7)).toEqual({
+      costUSD: 4,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+
+    const fastGateway = summarizePluginSessionMessages([{
+      sessionId: 'gw-fast',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 44.8, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: {
+          providerId: 'xd',
+          billingSource: 'cindy-ai',
+          model: 'anthropic/claude-opus-5-5',
+          inputTokens: 1_000_000,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_000_000,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7, gatewayPricing });
+    expect(resolvePluginSessionCostUsage(null, fastGateway, 7)).toEqual({
+      costUSD: 8,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+
+    const multiStepDiscountedGrok = summarizePluginSessionMessages([{
+      sessionId: 'gw-grok',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 0.7, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: {
+          providerId: 'xd',
+          billingSource: 'cindy-ai',
+          model: 'x-ai-grok/grok-4.7',
+          inputTokens: 300_000,
+          outputTokens: 50_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 350_000,
+          perModelCost: [{
+            model: 'x-ai-grok/grok-4.7',
+            providerId: 'xd',
+            billingSource: 'cindy-ai',
+            money: { amount: 0.7, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+          }],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7, gatewayPricing });
+    expect(resolvePluginSessionCostUsage(null, multiStepDiscountedGrok, 7)).toEqual({
+      costUSD: 1,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+  });
+
+  it('leaves a mixed-model gateway turn unpriced when part of its charge has no model', () => {
+    const at = Date.parse('2026-12-10T00:00:00Z');
+    const gatewayPricing = gatewayPricingCatalog([
+      {
+        id: 'anthropic/claude-opus-5-5',
+        currency: 'CNY',
+        inputCostPerToken: 0.000028,
+        outputCostPerToken: 0.00014,
+        costDiscount: 0.2,
+      },
+    ], 'CNY');
+    const mixed = summarizePluginSessionMessages([{
+      sessionId: 'gw-mixed',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 30, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: {
+          providerId: 'xd',
+          billingSource: 'cindy-ai',
+          model: 'anthropic/claude-opus-5-5',
+          inputTokens: 1_100_000,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_100_000,
+          perModelTokens: [
+            { model: 'anthropic/claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'vendor/subagent', inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'anthropic/claude-opus-5-5', providerId: 'xd', billingSource: 'cindy-ai', money: { amount: 22.4, currency: 'CNY', approximate: false, kind: 'actual-cost' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7, gatewayPricing });
+    expect(resolvePluginSessionCostUsage(null, mixed, 7).costUSD).toBeNull();
+  });
+
+  it('prices prefixed historical turns and leaves banded or uncovered subagent usage unpriced', () => {
+    const at = Date.parse('2026-12-10T00:00:00Z');
+    const prefixedCodex = summarizePluginSessionMessages([{
+      sessionId: 'codex-prefixed',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'openai-codex/gpt-6.2-sol',
+          inputTokens: 100_000,
+          outputTokens: 10_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 110_000,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, prefixedCodex)).toEqual({
+      costUSD: 0.3,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+
+    const unprovenSingleRequestHighTier = summarizePluginSessionMessages([{
+      sessionId: 'codex-single',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'openai-codex/gpt-6.2-sol',
+          inputTokens: 300_000,
+          outputTokens: 10_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 310_000,
+          steps: 1,
+          trace: { requests: 1 },
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, unprovenSingleRequestHighTier).costUSD).toBeNull();
+
+    const aliasedBanded = summarizePluginSessionMessages([{
+      sessionId: 'codex-alias-band',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          inputTokens: 300_000,
+          perModelTokens: ['openai-codex/gpt-6.2-sol', 'openai/gpt-6.2-sol'].map(model => ({
+            model, inputTokens: 150_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+          })),
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, aliasedBanded).costUSD).toBeNull();
+
+    const multiStepBoundedCodex = summarizePluginSessionMessages([{
+      sessionId: 'codex-bounded',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'openai-codex/gpt-6.2-sol',
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_100_000,
+          maxRequestInputTokens: 120_000,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, multiStepBoundedCodex)).toEqual({
+      costUSD: 3,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+
+    const multiStepOverBandCodex = summarizePluginSessionMessages([{
+      sessionId: 'codex-over-band',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'openai-codex/gpt-6.2-sol',
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_100_000,
+          maxRequestInputTokens: 280_000,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, multiStepOverBandCodex).costUSD).toBeNull();
+
+    const uncoveredSubagentModel = summarizePluginSessionMessages([{
+      sessionId: 'claude-subagent',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          inputTokens: 1_010_000,
+          outputTokens: 20_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_030_000,
+          perModelTokens: [
+            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'claude-haiku-5-5', inputTokens: 10_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'claude-opus-5-5', money: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, uncoveredSubagentModel).costUSD).toBeNull();
   });
 });

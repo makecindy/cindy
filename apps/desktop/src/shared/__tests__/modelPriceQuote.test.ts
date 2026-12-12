@@ -3,9 +3,12 @@ import { BUNDLED_CATALOG, type ModelRegistry } from '@cindy/model-providers';
 
 import type { ModelAccessGatewayModel } from '../modelAccess.js';
 import {
+  catalogReferenceModelKey,
   gatewayPricingCatalog,
+  getModelPriceQuote,
   providerReferencePriceQuote,
   registryPricingCatalog,
+  resolveCatalogModelReferencePrice,
 } from '../modelPriceQuote.js';
 
 function model(
@@ -307,4 +310,41 @@ it('quotes explicit Anthropic Batch caches and preserves the standard tariff', (
     .toBeUndefined();
   expect(providerReferencePriceQuote('anthropic', 'claude-opus-5-5', registry, { at: '2026-10-22', variant: 'batch' }))
     .toMatchObject({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10 });
+});
+
+describe('vendor prefix resolution for gateway quotes and catalog reference prices', () => {
+  it('keeps xd gateway SKU lookups exact without aliasing codex budget or x-ai tiers', () => {
+    const pricing = gatewayPricingCatalog(
+      [
+        model('openai/gpt-6.2-sol', { currency: 'CNY', inputCostPerToken: 0.000014, outputCostPerToken: 0.00007, costDiscount: 0.4 }),
+        model('x-ai-grok/grok-4.7', { currency: 'CNY', inputCostPerToken: 0.000014, outputCostPerToken: 0.000042, costDiscount: 0.9 }),
+      ],
+      'CNY',
+    );
+    expect(getModelPriceQuote(pricing, 'xd', 'openai/gpt-6.2-sol')?.modelId).toBe('openai/gpt-6.2-sol');
+    expect(getModelPriceQuote(pricing, 'xd', 'openai-codex/gpt-6.2-sol')).toBeUndefined();
+    expect(getModelPriceQuote(pricing, 'xd', 'x-ai-grok/grok-4.7')?.costDiscount).toBe(0.9);
+    expect(getModelPriceQuote(pricing, 'xd', 'x-ai/grok-4.7')).toBeUndefined();
+  });
+
+  it('normalizes vendor prefixes for catalog reference lookup and leaves banded input above the base tier unpriced', () => {
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const at = new Date('2026-12-10T00:00:00Z');
+    expect(catalogReferenceModelKey('openai-codex/gpt-6.2-sol', registry)).toBe('openai/gpt-6.2-sol');
+    expect(catalogReferenceModelKey('byok-openai-codex/gpt-6.2-sol', registry)).toBe('openai/gpt-6.2-sol');
+    expect(catalogReferenceModelKey('x-ai-grok/grok-4.7', registry)).toBe('xai/grok-4.7');
+    expect(catalogReferenceModelKey('x-ai/grok-4.7', registry)).toBe('xai/grok-4.7');
+    expect(catalogReferenceModelKey('anthropic-claude/claude-opus-5-5', registry)).toBe('anthropic/claude-opus-5-5');
+
+    expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
+      at, aggregateInputTokens: 100_000,
+    })).toMatchObject({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10 });
+    expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
+      at, aggregateInputTokens: 300_000,
+    })).toBeUndefined();
+    expect(catalogReferenceModelKey('deepseek-ai/gpt-6.2-sol', registry)).toBe('deepseek-ai/gpt-6.2-sol');
+    expect(resolveCatalogModelReferencePrice('gemini-3.1-pro-preview', registry, {
+      at, aggregateInputTokens: 250_000,
+    })).toBeUndefined();
+  });
 });
