@@ -10,6 +10,7 @@ export interface DeviceInformationNativeListProps {
   onOpenRemoteTerminal?: (() => void) | null;
   onImportSessions: (() => void) | null;
   onOpenProviderShares: (() => void) | null;
+  onOpenMcpServers?: (() => void) | null;
   update: {
     entry: PeerUpdateEntry | undefined;
     feedback: string | null;

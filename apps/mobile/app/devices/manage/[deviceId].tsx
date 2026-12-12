@@ -310,6 +310,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     });
   }, [deviceId, deviceName, push]);
   const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
+  const openMcpServers = () => push({ pathname: '/settings/mcp', params: { deviceId } });
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
     void monitoring.checkUpdate();
@@ -378,6 +379,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           onOpenRemoteTerminal={canOpen ? openRemoteTerminal : null}
           onImportSessions={canOpen ? openImportSessions : null}
           onOpenProviderShares={canOpen ? openProviderShares : null}
+          onOpenMcpServers={canOpen ? openMcpServers : null}
           update={monitoring.updateEligible ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
@@ -547,6 +549,16 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 label={t('providerShare.manage.list.title')}
                 onPress={openProviderShares}
                 testID="deviceInformation.providerShares"
+              />
+            ) : null}
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('settings.mcp.title')}
+                chevron
+                disabled={busy}
+                label={t('settings.mcp.title')}
+                onPress={openMcpServers}
+                testID="deviceInformation.mcpServers"
               />
             ) : null}
             <ActionInfoRow

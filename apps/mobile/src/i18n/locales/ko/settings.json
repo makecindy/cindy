@@ -733,5 +733,88 @@
       "disabled": "먼저 충돌 및 오류 진단 자동 전송을 켜세요.",
       "failed": "전송하지 못했습니다. 잠시 후 다시 시도하세요."
     }
+  },
+  "mcp": {
+    "title": "MCP 서버",
+    "description": "온라인 Cindy 데스크톱 컴퓨터의 사용자 지정 HTTP / SSE MCP 서버를 원격으로 관리합니다.",
+    "refresh": "새로고침",
+    "retry": "다시 시도",
+    "loading": "MCP 서버 불러오는 중…",
+    "deviceOffline": "이 컴퓨터가 오프라인입니다.",
+    "emptyDevices": "사용 가능한 컴퓨터가 없습니다.",
+    "emptyServers": "설정된 사용자 지정 MCP 서버가 없습니다.",
+    "badges": {
+      "token": "토큰 설정됨",
+      "headers": "헤더 {{count}}개"
+    },
+    "actions": {
+      "addServer": "사용자 지정 MCP 서버 추가",
+      "add": "추가",
+      "save": "저장",
+      "edit": "서버 편집",
+      "setToken": "Bearer 토큰 설정",
+      "replaceToken": "Bearer 토큰 변경",
+      "removeToken": "Bearer 토큰 제거",
+      "addHeader": "헤더 추가 또는 수정",
+      "removeHeader": "헤더 제거",
+      "removeNamedHeader": "헤더 제거: {{header}}",
+      "delete": "서버 삭제"
+    },
+    "editor": {
+      "addTitle": "MCP 서버 추가",
+      "editTitle": "MCP 서버 편집",
+      "tokenTitle": "Bearer 토큰",
+      "headerTitle": "사용자 지정 헤더"
+    },
+    "fields": {
+      "url": "서버 URL",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "이름",
+      "namePlaceholder": "내 MCP 서버",
+      "transport": "전송 방식",
+      "token": "Bearer 토큰",
+      "tokenPlaceholder": "Bearer 토큰 붙여넣기",
+      "headerName": "헤더 이름",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "헤더 값",
+      "headerValuePlaceholder": "값 입력"
+    },
+    "confirm": {
+      "endpointChangeTitle": "서버 URL을 변경할까요?",
+      "endpointChangeBody": "URL을 변경하면 이 MCP 서버가 새 주소로 다시 연결됩니다.",
+      "removeTokenTitle": "Bearer 토큰을 제거할까요?",
+      "removeTokenBody": "\"{{name}}\"의 저장된 Bearer 토큰을 제거할까요?",
+      "removeHeaderTitle": "헤더를 제거할까요?",
+      "removeHeaderBody": "\"{{name}}\"에서 \"{{header}}\" 헤더를 제거할까요?",
+      "deleteTitle": "MCP 서버를 삭제할까요?",
+      "deleteBody": "이 컴퓨터에서 \"{{name}}\"을(를) 삭제할까요?"
+    },
+    "feedback": {
+      "added": "MCP 서버를 추가했습니다.",
+      "saved": "MCP 서버를 업데이트했습니다.",
+      "tokenSaved": "Bearer 토큰을 업데이트했습니다.",
+      "tokenRemoved": "Bearer 토큰을 제거했습니다.",
+      "headerSaved": "헤더를 저장했습니다.",
+      "headerRemoved": "헤더를 제거했습니다.",
+      "deleted": "MCP 서버를 삭제했습니다."
+    },
+    "errors": {
+      "loadDevicesFailed": "컴퓨터 목록을 불러올 수 없습니다.",
+      "hostUnsupported": "헤드리스 Host 기기에서는 사용자 지정 MCP 원격 관리를 지원하지 않습니다.",
+      "updateRequired": "MCP 서버를 원격 관리하려면 이 컴퓨터의 Cindy를 업데이트하세요.",
+      "revoked": "이 컴퓨터의 원격 제어가 비활성화되었거나 권한이 취소되었습니다.",
+      "unavailable": "이 컴퓨터에서 MCP 서버를 불러올 수 없습니다.",
+      "changed": "이 컴퓨터의 MCP 설정이 변경되었습니다. 목록을 새로고침했으니 확인 후 다시 시도하세요.",
+      "expired": "화면이 만료되었습니다. 목록을 새로고침했으니 다시 시도하세요.",
+      "clearCredentialsFirst": "서버 URL을 변경하기 전에 Bearer 토큰과 사용자 지정 헤더를 먼저 제거하세요.",
+      "invalidInput": "입력이 올바르지 않습니다. 확인 후 다시 시도하세요.",
+      "invalidUrl": "계정 정보나 #이 없는 올바른 http:// 또는 https:// URL을 입력하세요.",
+      "nameRequired": "서버 이름을 입력하세요.",
+      "tokenRequired": "Bearer 토큰을 입력하세요.",
+      "invalidHeaderName": "올바른 HTTP 헤더 이름을 입력하세요.",
+      "headerValueRequired": "헤더 값을 입력하세요.",
+      "unknownOutcome": "확인 전에 연결이 끊어졌습니다. 최신 상태를 확인하도록 목록을 새로고침했습니다.",
+      "actionFailed": "MCP 서버를 업데이트하지 못했습니다. 다시 시도하세요."
+    }
   }
 }
