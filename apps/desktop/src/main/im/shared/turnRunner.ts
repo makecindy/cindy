@@ -5968,7 +5968,9 @@ export function createTurnRunner(
       if (hasCleanBody) {
         try {
           if (snapshotHandle) await snapshotHandle.finalize(cleanBody);
-          else await output.im.sendText(turn.userId, cleanBody, { threadTs: turn.scopeKey });
+          else if (taskImageReferences(cleanBody).length > 0) {
+            await output.im.sendMarkdownText(turn.userId, cleanBody, { threadTs: turn.scopeKey });
+          } else await output.im.sendText(turn.userId, cleanBody, { threadTs: turn.scopeKey });
         } catch (err) {
           log.warn(
             `finalizeActiveStream: finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,

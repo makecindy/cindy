@@ -8811,6 +8811,58 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
+    it('uses Markdown delivery for a materialized image when stream creation fails', async () => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const source = 'Preview: ![preview](/Users/alice/private/preview.png)';
+      const managed = 'Preview: ![preview](xdt-image://preview.png)';
+      const previousPorts = readImRuntimePorts();
+      const restore = bindImRuntimeFixture({ ...previousPorts,
+        materializeTaskImageText: async (_sessionId, text) => text.replace(source, managed),
+      });
+      const dmIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => { throw new Error('offline'); }),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'image-permission-card' })),
+      };
+      const localRunner = createTurnRunner({
+        ...fakeAdapter,
+        channel: 'telegram',
+        im: dmIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+      }, fakeRepo, fakeCards);
+      mocks.buildPermissionCard.mockReturnValue({
+        title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }],
+      });
+      try {
+        const dispatched = await localRunner.dispatchAgentTurn({
+          botContextId: 'tg-bot', userId: '111', userMessageId: '111:14', text: 'preview', attachments: [],
+          queueMode: 'external', beforeProviderStart: async () => undefined,
+        });
+        if (dispatched.kind !== 'accepted') throw new Error('expected accepted dispatch');
+        h.emit({ type: 'text', data: { text: source, isFinal: true } });
+        await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledOnce());
+        const permission = h.dispatchInteraction({
+          kind: 'permission', requestId: 'image-stream-start-failed', toolName: 'Read', input: { path: 'report.txt' },
+        });
+        await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledOnce());
+
+        expect(dmIm.sendMarkdownText).toHaveBeenCalledExactlyOnceWith('111', managed, { threadTs: undefined });
+        expect(dmIm.sendMarkdownText).toHaveBeenCalledBefore(dmIm.sendInteractiveCard);
+        expect(dmIm.sendText).not.toHaveBeenCalledWith('111', managed, expect.anything());
+        expect(JSON.stringify(dmIm.sendMarkdownText.mock.calls)).not.toContain('/Users/alice/private');
+
+        const decide = mocks.registerPendingExternal.mock.calls.at(-1)?.[3];
+        decide?.({ kind: 'permission', behavior: 'allow' });
+        await permission;
+        h.emit({ type: 'done', data: {} });
+        await dispatched.terminal;
+      } finally {
+        await localRunner.disposeAllSessions();
+        restore();
+        bindImRuntimeFixture(previousPorts);
+      }
+    });
+
     it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed', 'continued-done-disposed', 'continued-error-disposed', 'continued-done-runtime-close', 'continued-error-runtime-close', 'continued-done-explicit-close', 'continued-error-explicit-close'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
