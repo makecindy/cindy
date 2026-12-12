@@ -32,6 +32,8 @@ export interface AgentIslandSessionSnapshot {
   groupChat?: { avatars: AgentIslandCompanionSnapshot[]; mentionLabel?: string };
   completionToken?: string;
   completionNotification?: 'silent';
+  recovered?: boolean;
+  recoveredFromActive?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   sessionId: string;
   title: string;
@@ -916,6 +918,7 @@ export interface AgentIslandRemoteSessionInput {
   summaryFormat?: 'plain-text';
   completionToken?: string;
   completionNotification?: 'pending' | 'teammate' | 'silent';
+  recovered?: boolean;
   sessionId: string;
   deviceId: string;
   deviceName: string | null;
@@ -928,6 +931,7 @@ export interface AgentIslandRemoteSessionInput {
   detail: string;
   workingPhase?: string;
   interactionKind?: AgentIslandInteractionKind;
+  errorExpiresAtMs?: number;
   companion?: AgentIslandRemoteCompanionInput;
   sidebarHidden?: boolean;
 }
@@ -989,10 +993,13 @@ export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteS
       phase: phase as AgentIslandSessionPhase,
       ...(record.completionNotification === 'pending' || record.completionNotification === 'teammate' || record.completionNotification === 'silent'
         ? { completionNotification: record.completionNotification } : {}),
+      ...(record.recovered === true ? { recovered: true } : {}),
       detail: readBoundedString(record.detail, AGENT_ISLAND_REMOTE_TEXT_MAX_LENGTH) ?? '',
       ...(record.summaryFormat === 'plain-text' ? { summaryFormat: 'plain-text' as const } : {}),
       ...(workingPhase ? { workingPhase } : {}),
       ...(interactionKind ? { interactionKind } : {}),
+      ...(typeof record.errorExpiresAtMs === 'number' && Number.isFinite(record.errorExpiresAtMs) && record.errorExpiresAtMs > 0
+        ? { errorExpiresAtMs: record.errorExpiresAtMs } : {}),
       ...(companion ? { companion } : {}),
       ...(record.sidebarHidden === true ? { sidebarHidden: true } : {}),
     });

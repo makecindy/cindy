@@ -4946,6 +4946,31 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('reports the held running phase to activity consumers during a silenced run settle', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    try {
+      syncEnabledForTest(service, publish);
+      const meta = { sessionId: 's-quiet-probe', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-probe', runId: 'run-probe', sessionId: meta.sessionId });
+      service.handleUserPrompt(meta, 'Quiet check');
+      service.handleAgentEvent(meta, doneEvent());
+
+      const snapshot = service.getSessionActivitySnapshots()
+        .find((item) => item.sessionId === meta.sessionId);
+      expect(snapshot).toMatchObject({ phase: 'running', attention: false });
+      const probeRow = service.getLocalTaskActivitySnapshots()
+        .find((item) => item.sessionId === meta.sessionId);
+      expect(probeRow).toMatchObject({ phase: 'running', attention: false });
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
   it('keeps a silenced run quiet across intermediate agent dones without scheduler completed', async () => {
     vi.useFakeTimers();
     try {
@@ -5480,6 +5505,37 @@ describe('AgentIslandService native publishing', () => {
     } finally {
       service.resetRuntimeState();
       mocks.tapWindowBroadcast.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports the held relay run so the phase probe can still list it after the maker process closed', async () => {
+    vi.useFakeTimers();
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
+      void state;
+      void frameOrFrames;
+      return true;
+    });
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    try {
+      syncEnabledForTest(service, publish);
+      const meta = { sessionId: 's-quiet-held', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-held', runId: 'run-held', sessionId: meta.sessionId });
+      service.handleUserPrompt(meta, 'Quiet check');
+      service.handleAgentEvent(meta, doneEvent());
+      service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+
+      const held = service.getHeldLocalTaskActivities();
+      expect(held.map((activity) => [activity.sessionId, activity.phase])).toEqual([[meta.sessionId, 'running']]);
+
+      service.handleSessionStatusChanged(meta.sessionId, 'archived');
+      expect(service.getHeldLocalTaskActivities()).toEqual([]);
+    } finally {
+      service.resetRuntimeState();
       vi.useRealTimers();
     }
   });
@@ -7982,6 +8038,99 @@ describe('Agent Island device sessions', () => {
       SESSION_ACTIVITY_CHANNEL,
       expect.objectContaining({ sessionId: 'remote-1' }),
     );
+  });
+
+  it('keeps recovered remote completions off the completion sound', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([deviceSession('running')]);
+    expect(playSound).not.toHaveBeenCalled();
+
+    service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    expect(playSound).not.toHaveBeenCalled();
+  });
+
+  it('keeps a first-seen recovered completion off the completion sound', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    expect(playSound).not.toHaveBeenCalled();
+
+    service.setDeviceSessions([deviceSession('completed')]);
+    expect(playSound).not.toHaveBeenCalled();
+  });
+
+  it('alerts once when an authoritative completion replaces a recovered one', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([deviceSession('running')]);
+    service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    expect(playSound).not.toHaveBeenCalled();
+
+    service.setDeviceSessions([deviceSession('completed')]);
+
+    expect(playSound).toHaveBeenCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete);
+  });
+
+  it('re-arms the completion card when an authoritative completion replaces a recovered one', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound: () => true },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([deviceSession('running')]);
+    service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    const session = () => (service as unknown as {
+      state: { sessions: Map<string, { revealUntil: number | null; completedUntil: number | null }> };
+    }).state.sessions.get('remote-1')!;
+    expect(session().revealUntil).toBeNull();
+
+    service.setDeviceSessions([deviceSession('completed')]);
+
+    expect(session().revealUntil).toBeGreaterThan(Date.now());
+    expect(session().completedUntil).toBeGreaterThan(Date.now());
+  });
+
+  it('refreshes the error detail when an authoritative error replaces a recovered one', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound: () => true },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([deviceSession('running')]);
+    service.setDeviceSessions([{ ...deviceSession('error'), recovered: true }]);
+    service.setDeviceSessions([{ ...deviceSession('error'), detail: '命令失败：exit 1' }]);
+
+    const display = publish.mock.calls.at(-1)![0];
+    const session = display.sessions.find((entry) => entry.sessionId === 'remote-1');
+    expect(session?.detail).toBe('命令失败：exit 1');
   });
 
   it('本机同 id 任务被静音时不吞掉其它设备投影来的任务', async () => {

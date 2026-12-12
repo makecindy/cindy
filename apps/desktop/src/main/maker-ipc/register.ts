@@ -1401,6 +1401,7 @@ import {
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService } from '../agent-island/service.js';
+import { heldSessionProbeRows } from '../agent-island/silencedRelayHold.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
 import { createOrcaTeamEnd } from './orcaTeamEnd.js';
 import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
@@ -26639,6 +26640,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(prov.stage ? { worktreeProvisioningStage: prov.stage } : {}),
         worktreeProvisioningStartedAt: prov.startedAt,
         ...(prov.error ? { worktreeProvisioningError: prov.error } : {}),
+      });
+    }
+    for (const row of heldSessionProbeRows(activityService?.getHeldLocalTaskActivities() ?? [])) {
+      if (activeIds.has(row.sessionId) || provisioningById.has(row.sessionId)) continue;
+      sessionsList.push(row);
+    }
+    for (const sessionId of inputCoordinator.listPreparingSessionIds()) {
+      if (activeIds.has(sessionId) || provisioningById.has(sessionId)) continue;
+      const activity = activityById.get(sessionId);
+      if (activity?.phase !== 'running') continue;
+      sessionsList.push({
+        sessionId,
+        agentKind: 'claude-code',
+        workDir: '',
+        capabilities: undefined,
+        isTurnRunning: false,
+        activityPhase: 'running',
+        activityAttention: false,
+        ...(typeof activity.startedAt === 'number' ? { activityStartedAtMs: activity.startedAt } : {}),
+        ...(typeof activity.lastActivityAt === 'number' ? { activityLastActivityAtMs: activity.lastActivityAt } : {}),
       });
     }
     if (options && typeof options === 'object' && !Array.isArray(options)

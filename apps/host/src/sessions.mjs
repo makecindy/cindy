@@ -20,7 +20,7 @@ export async function listActiveSessions(storage) {
     }));
 }
 
-export function listRunningSessions(maker, options, getSessionActivityMap, listProvisioningSnapshots) {
+export function listRunningSessions(maker, options, getSessionActivityMap, listProvisioningSnapshots, listHeldProbeRows) {
   const activityMap = getSessionActivityMap ? getSessionActivityMap() : null;
   const provisioningList = listProvisioningSnapshots ? listProvisioningSnapshots() : [];
   const provisioningById = new Map(provisioningList.map((snap) => [snap.sessionId, snap]));
@@ -40,6 +40,7 @@ export function listRunningSessions(maker, options, getSessionActivityMap, listP
           ? (prov.status === 'provisioning' ? 'running' : 'error')
           : (activity?.phase ?? 'idle'),
         activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
+        ...(!prov && typeof activity?.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
         ...(!prov && activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
         ...(!prov && typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
@@ -67,6 +68,11 @@ export function listRunningSessions(maker, options, getSessionActivityMap, listP
       worktreeProvisioningStartedAt: prov.startedAt,
       ...(prov.error ? { worktreeProvisioningError: prov.error } : {}),
     });
+  }
+  for (const row of listHeldProbeRows ? listHeldProbeRows() : []) {
+    if (!row || typeof row !== 'object') continue;
+    if (activeIds.has(row.sessionId) || provisioningById.has(row.sessionId)) continue;
+    sessions.push(row);
   }
   return options?.summary === true && options?.snapshotVersion === 2
     ? { format: 'active-sessions-v2', sessions }

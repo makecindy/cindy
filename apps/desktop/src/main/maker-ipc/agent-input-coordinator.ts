@@ -1591,6 +1591,16 @@ export class AgentInputCoordinator {
     };
   }
 
+  listPreparingSessionIds(): string[] {
+    const ids: string[] = [];
+    for (const [sessionId, state] of this.states) {
+      const active = state.activeTurn;
+      if (!active || active.dispatchLifecycle === 'dispatched') continue;
+      ids.push(sessionId);
+    }
+    return ids;
+  }
+
   getQueueInspection(sessionId: string): SessionQueueInspectionEntry[] {
     const state = this.getState(sessionId);
     return this.projectQueueInspection(state);

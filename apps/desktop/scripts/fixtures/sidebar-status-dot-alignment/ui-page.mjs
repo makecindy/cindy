@@ -47,6 +47,8 @@ export default {
     list: { about: 'List mode: collapsed groups, project, automation group and list task card dots share one vertical column' },
     devices: { about: 'Device grouping (text mode): each device header leads with its hardware icon (Mac Studio / Mac mini / MacBook); remote task rows end with the same icon; collapsed device dots align with nested group/project/task dots and swap on hover' },
     'remote-rows': { about: 'Flat list with the remote icon enabled: remote task rows end with their own device icon (Mac mini / MacBook) instead of a generic monitor; hovering the icon opens the same device card as the session title bar' },
+    'remote-stale-running': { about: 'Remote row whose activity mirror still says "running" after the host finished the turn: the row keeps spinning (#16374)' },
+    'remote-reconciled': { about: 'Same remote row after the host phase reconcile drops the stale "running" mirror entry: the row falls back to the time (#16374)' },
     'devices-list': { about: 'Device grouping (list mode): collapsed device dots align with list cards and folder rows' },
   },
   async ready(page) {
@@ -127,6 +129,17 @@ export default {
       await ui.capture('hover-dialogue');
       await page.mouse.move(4, 4);
       await page.waitForTimeout(180);
+    }
+
+    if (ui.case === 'remote-stale-running' || ui.case === 'remote-reconciled') {
+      const running = page
+        .locator('[data-session-id="remote-open-proj"]')
+        .locator('[data-sidebar-right-status="running"]');
+      if (ui.case === 'remote-stale-running') {
+        await running.waitFor({ state: 'visible' });
+      } else {
+        await running.waitFor({ state: 'detached' });
+      }
     }
 
     if (ui.case === 'remote-rows') {

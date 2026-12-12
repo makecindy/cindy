@@ -17,7 +17,14 @@ import { createLogger } from '@/lib/logger';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from '@/lib/sessionBatchRead';
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
-import { reconcileRemoteLegacyErrorTurn, removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
+import {
+  hasRemoteSessionActivityToReconcile,
+  reconcileRemoteLegacyErrorTurn,
+  reconcileRemoteSessionActivityWithHostPhase,
+  removeRemoteSessionActivityEntry,
+  snapshotRemoteSessionActivityPushSeqs,
+  type RemoteHostActivityPhase,
+} from './remoteSessionActivityStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 
@@ -589,6 +596,68 @@ async function probeMissingSessionStatuses(
   }
 }
 
+const phaseReadSeqByDevice = new Map<string, number>();
+
+const EMPTY_SESSION_IDS: ReadonlySet<string> = new Set();
+
+async function reconcileRemoteSessionActivity(
+  deviceId: string,
+  isCurrent: () => boolean,
+  visibleSessionIds?: ReadonlySet<string>,
+): Promise<void> {
+  if (!hasRemoteSessionActivityToReconcile(deviceId)) return;
+  const readSeq = (phaseReadSeqByDevice.get(deviceId) ?? 0) + 1;
+  phaseReadSeqByDevice.set(deviceId, readSeq);
+  const stillLatest = () => isCurrent() && phaseReadSeqByDevice.get(deviceId) === readSeq;
+  const pushSeqsAtRequest = snapshotRemoteSessionActivityPushSeqs(deviceId);
+  let rows: unknown;
+  try {
+    rows = await window.electronAPI.deviceLink.invoke(
+      deviceId,
+      'maker:list-active',
+      [{ summary: true, snapshotVersion: 2 }],
+      { background: true },
+    );
+  } catch (error) {
+    if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+    return;
+  }
+  if (!stillLatest()) return;
+  const sessions = Array.isArray(rows)
+    ? rows
+    : rows && typeof rows === 'object' && Array.isArray((rows as { sessions?: unknown }).sessions)
+      ? (rows as { sessions: unknown[] }).sessions
+      : [];
+  const completeSnapshot = !Array.isArray(rows)
+    && rows !== null
+    && typeof rows === 'object'
+    && (rows as { format?: unknown }).format === 'active-sessions-v2'
+    && Array.isArray((rows as { sessions?: unknown }).sessions);
+  const hostActivity = new Map<string, RemoteHostActivityPhase | undefined>();
+  let phasedRows = 0;
+  for (const row of sessions) {
+    if (!row || typeof row !== 'object') continue;
+    const item = row as Record<string, unknown>;
+    if (typeof item.sessionId !== 'string' || !item.sessionId) continue;
+    if (typeof item.activityPhase !== 'string') {
+      hostActivity.set(item.sessionId, undefined);
+      continue;
+    }
+    phasedRows += 1;
+    hostActivity.set(item.sessionId, {
+      phase: item.activityPhase,
+      attention: item.activityAttention === true,
+      lastActivityAtMs: typeof item.activityLastActivityAtMs === 'number' ? item.activityLastActivityAtMs : undefined,
+      startedAtMs: typeof item.activityStartedAtMs === 'number' ? item.activityStartedAtMs : undefined,
+    });
+  }
+  const absentMeansInactive = completeSnapshot && (hostActivity.size === 0 || phasedRows > 0);
+  if (hostActivity.size === 0 && !absentMeansInactive) return;
+  reconcileRemoteSessionActivityWithHostPhase(
+    deviceId, hostActivity, pushSeqsAtRequest, absentMeansInactive, visibleSessionIds,
+  );
+}
+
 async function runRefreshRemoteDeviceSessions(
   deviceId: string,
   name?: string,
@@ -659,6 +728,11 @@ async function runRefreshRemoteDeviceSessions(
           remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
+        await reconcileRemoteSessionActivity(
+          deviceId,
+          () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status),
+          status === 'active' ? new Set(ordinary.map((session) => session.id)) : EMPTY_SESSION_IDS,
+        );
       }
       return remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)
         ? 'ok'

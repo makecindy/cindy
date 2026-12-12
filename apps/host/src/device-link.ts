@@ -2101,6 +2101,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         activityPhase: activity?.phase ?? 'idle',
         activityAttention: activity?.attention ?? false,
         ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+        ...(typeof activity?.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
         ...(typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
       };
@@ -2754,6 +2755,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getHeldSessionProbeRows: () => (current() ? activityTracker.getHeldSessionProbeRows() : []),
     getSessionActivitySnapshot: (sessionId: string) => {
       if (!current()) return null;
       const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);

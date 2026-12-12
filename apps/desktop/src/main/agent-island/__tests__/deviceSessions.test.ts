@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_ERROR_ATTENTION_TTL_MS } from '@cindy/maker-shared/session-activity';
 
 import {
   parseAgentIslandRemoteSessions,
@@ -333,6 +334,24 @@ describe('Agent Island device sessions', () => {
     expect(result.events).toEqual([]);
     expect(state.sessions.get('remote-1')?.phase).toBe('running');
   });
+
+  it('keeps a remote error on the host deadline and reopens the window for a newer round', () => {
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(
+      state,
+      [remote('error', { recovered: true, errorExpiresAtMs: 100 + SESSION_ERROR_ATTENTION_TTL_MS })],
+      1_000,
+    );
+    expect(state.sessions.get('remote-1')).toMatchObject({ phase: 'error', errorOccurredAt: 100 });
+
+    const result = syncAgentIslandDeviceSessions(
+      state,
+      [remote('error', { recovered: true, errorExpiresAtMs: 5_000 + SESSION_ERROR_ATTENTION_TTL_MS })],
+      5_000,
+    );
+    expect(result.events).toEqual([]);
+    expect(state.sessions.get('remote-1')).toMatchObject({ phase: 'error', errorOccurredAt: 5_000 });
+  });
 });
 
 describe('parseAgentIslandRemoteSessions', () => {
@@ -354,5 +373,15 @@ describe('parseAgentIslandRemoteSessions', () => {
     expect(
       parseAgentIslandRemoteSessions(Array.from({ length: 501 }, () => remote('running'))),
     ).toBeNull();
+  });
+
+  it('keeps the host error deadline and drops invalid ones', () => {
+    expect(parseAgentIslandRemoteSessions([
+      remote('error', { errorExpiresAtMs: 12_345 }),
+      remote('error', { sessionId: 'remote-2', errorExpiresAtMs: 0 }),
+    ])).toEqual([
+      remote('error', { errorExpiresAtMs: 12_345 }),
+      remote('error', { sessionId: 'remote-2' }),
+    ]);
   });
 });

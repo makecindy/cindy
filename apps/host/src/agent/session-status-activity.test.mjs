@@ -75,6 +75,29 @@ test('Host session activity tracker emits running, interaction, completed, and r
   }
 });
 
+test('Host session activity summary carries the turn timestamps so the controller can tell completion turns apart', () => {
+  let now = 3_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: () => {},
+    minIntervalMs: 0,
+    now: () => now,
+  });
+
+  try {
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's1', patch: { title: 'Build feature', workingDir: '/repo', agentKind: 'cc' } });
+    tracker.handleEvent({ sessionId: 's1', event: { type: 'status', data: { isRunning: true } } });
+    now += 500;
+    tracker.handleEvent({ sessionId: 's1', event: { type: 'done', data: {} } });
+
+    const summary = tracker.getSessionActivityMap().get('s1');
+    assert.equal(summary?.phase, 'completed');
+    assert.equal(summary?.startedAtMs, 3_000);
+    assert.equal(typeof summary?.lastActivityAtMs, 'number');
+  } finally {
+    tracker.dispose();
+  }
+});
+
 test('Host session activity tracker clears interrupted runs without unread completion and removes deleted sessions', async () => {
   const emitted = [];
   let now = 2_000;
@@ -484,6 +507,54 @@ test('Host session activity tracker suppresses silenced completions and holds re
   }
 });
 
+test('Host phase probe reports the held relay phase and the held session rows so the controller keeps its running mirror', () => {
+  const emitted = [];
+  let now = 80_000;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const runTimers = (maxAt = Infinity) => {
+    while (true) {
+      const due = [...timers.entries()].filter(([, entry]) => entry.at <= maxAt).sort((a, b) => a[1].at - b[1].at);
+      if (!due.length) break;
+      const [id, entry] = due[0];
+      timers.delete(id);
+      entry.fn();
+    }
+  };
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimer: id => { timers.delete(id); },
+  });
+
+  try {
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-quiet' } });
+    tracker.handleEvent({ type: 'session_changed', action: 'create', sessionId: 's-quiet' });
+    tracker.handleEvent({ sessionId: 's-quiet', event: { type: 'status', data: { isRunning: true } } });
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-quiet', event: { type: 'done', data: { result: 'quiet' } } });
+
+    const replayedDuringSettle = [];
+    tracker.replay(payload => replayedDuringSettle.push(payload), 's-quiet');
+    assert.equal(replayedDuringSettle.at(-1)?.phase, 'running');
+    assert.equal(tracker.getSessionActivityMap().get('s-quiet')?.phase, 'running');
+    assert.deepEqual(tracker.getHeldSessionProbeRows().map((row) => [row.sessionId, row.activityPhase]), [['s-quiet', 'running']]);
+
+    now += 50;
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's-quiet', patch: { status: 'archived' } });
+    assert.deepEqual(tracker.getHeldSessionProbeRows(), []);
+  } finally {
+    tracker.dispose();
+  }
+});
+
 test('Host session activity tracker projects post-turn background work as running and settles silently', () => {
   const emitted = [];
   let now = 80_000;
@@ -589,6 +660,7 @@ test('Host session activity expires unread error attention after 4 hours and bro
       attention: true,
       currentActionSummary: '运行出错',
       lastActivityAtMs: now,
+      startedAtMs: 1_000_000,
     });
     assert.equal(emitted.at(-1)?.phase, 'error');
     assert.equal(emitted.at(-1)?.attention, true);
@@ -604,6 +676,7 @@ test('Host session activity expires unread error attention after 4 hours and bro
       attention: true,
       currentActionSummary: '运行出错',
       lastActivityAtMs: failedAt,
+      startedAtMs: 1_000_000,
     });
     const replayed = [];
     tracker.replay(payload => replayed.push(payload));
