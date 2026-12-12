@@ -15,6 +15,7 @@ import {
   MAX_NODE_UNCOMPRESSED_BYTES,
   MAX_NODE_ZIP_ENTRIES,
 } from './GhostManager.js';
+import { pinDirectory } from '../utils/pinnedDirectory.js';
 import { sameStableFileState } from './ghostContentTree.js';
 import { GHOST_SIGNATURE_FILE, MAX_SIGNATURE_FILE_BYTES } from './ghostSignature.js';
 import { unixRegularFilePermissionsForArchive } from './ghostZipPermissions.js';
@@ -95,25 +96,61 @@ interface PackageReads {
   read(file: string, maxBytes: number): Promise<{ bytes: Buffer; stat: fs.BigIntStats }>;
 }
 
-async function signedFile(file: string, maxBytes: number, reads?: PackageReads) {
-  if (reads) return reads.read(file, maxBytes);
-  const handle = await fs.promises.open(file, 'r');
-  try {
-    const stat = await handle.stat({ bigint: true });
-    if (stat.size > BigInt(maxBytes)) throw new Error('Signed file too large');
-    const bytes = await handle.readFile();
-    if (bytes.length > maxBytes || !sameStableFileState(stat, await handle.stat({ bigint: true }))) {
-      throw new Error('Signed file changed');
+function pinnedPackage(root: string, extra?: PackageReads) {
+  const pins = new Map<string, ReturnType<typeof pinDirectory>>();
+  const changed = () => { throw new Error('Installed plugin directory changed'); };
+  function directory(dir: string): string {
+    const rel = path.relative(root, dir);
+    if (rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel)) return changed();
+    const name = dir === root ? root : path.join(directory(path.dirname(dir)), path.basename(dir));
+    let pin = pins.get(dir);
+    if (!pin) {
+      pin = pinDirectory(root, dir);
+      pins.set(dir, pin);
     }
-    return { stat, bytes };
-  } finally { await handle.close(); }
+    extra?.directory(dir);
+    const stat = fs.lstatSync(name, { bigint: true });
+    if (!stat.isDirectory() || stat.dev !== pin.stat.dev || stat.ino !== pin.stat.ino ||
+        stat.ctimeNs !== pin.stat.ctimeNs || stat.mtimeNs !== pin.stat.mtimeNs) return changed();
+    return pin.path;
+  }
+  return {
+    directory,
+    async read(file: string, limit: number, verifySize = false) {
+      const parent = path.dirname(file);
+      const name = path.join(directory(parent), path.basename(file));
+      const named = fs.lstatSync(name, { bigint: true });
+      if (!named.isFile() || named.nlink !== 1n) return changed();
+      if (verifySize && named.size !== BigInt(limit)) return changed();
+      if (named.size > BigInt(limit)) throw new ExportTooLargeError();
+      const handle = await fs.promises.open(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+      try {
+        const stat = await handle.stat({ bigint: true });
+        if (!sameStableFileState(named, stat)) return changed();
+        directory(parent);
+        const bytes = await handle.readFile();
+        if (extra) {
+          const verification = Buffer.alloc(bytes.length);
+          const { bytesRead } = await handle.read(verification, 0, bytes.length, 0);
+          if (bytesRead !== bytes.length || !bytes.equals(verification)) return changed();
+        }
+        if (bytes.length !== Number(stat.size) || !sameStableFileState(stat, await handle.stat({ bigint: true }))) return changed();
+        directory(parent);
+        if (!sameStableFileState(stat, fs.lstatSync(name, { bigint: true }))) return changed();
+        return { bytes, stat };
+      } finally { await handle.close(); }
+    },
+    verify() { for (const dir of pins.keys()) directory(dir); },
+    close() { for (const pin of [...pins.values()].reverse()) pin.close(); },
+  };
 }
+type PinnedReads = ReturnType<typeof pinnedPackage>;
 
-async function readSignedDoc(dir: string, reads?: PackageReads): Promise<SignedDoc | null> {
+async function readSignedDoc(dir: string, reads: PinnedReads): Promise<SignedDoc | null> {
   const sigPath = path.join(dir, GHOST_SIGNATURE_FILE);
-  let content: Awaited<ReturnType<typeof signedFile>>;
+  let content: Awaited<ReturnType<PinnedReads['read']>>;
   try {
-    content = await signedFile(sigPath, MAX_SIGNATURE_FILE_BYTES, reads);
+    content = await reads.read(sigPath, MAX_SIGNATURE_FILE_BYTES);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -147,7 +184,7 @@ function isSafeStatementPath(p: string): boolean {
   return !p.split('/').includes('..');
 }
 
-async function readSignedEntries(dir: string, doc: SignedDoc, reads?: PackageReads): Promise<PackageEntry[] | null> {
+async function readSignedEntries(dir: string, doc: SignedDoc, reads: PinnedReads): Promise<PackageEntry[] | null> {
   const out: PackageEntry[] = [
     { rel: GHOST_SIGNATURE_FILE, data: doc.raw, unixPermissions: doc.unixPermissions },
   ];
@@ -156,7 +193,7 @@ async function readSignedEntries(dir: string, doc: SignedDoc, reads?: PackageRea
     let data: Buffer;
     let unixPermissions: number;
     try {
-      const read = await signedFile(path.join(dir, ...item.path.split('/')), item.bytes, reads);
+      const read = await reads.read(path.join(dir, ...item.path.split('/')), item.bytes);
       if (read.stat.size !== BigInt(item.bytes)) return null;
       data = read.bytes;
       unixPermissions = unixRegularFilePermissionsForArchive(read.stat.mode);
@@ -198,27 +235,26 @@ async function walkTree(
   dir: string,
   withData: true,
   budget: { entriesLeft: number; bytesLeft: number },
-  reads?: PackageReads,
+  reads: PinnedReads,
 ): Promise<TreePass<TreeFile>>;
 async function walkTree(
   dir: string,
   withData: false,
   expect: Map<string, number>,
-  reads?: PackageReads,
+  reads: PinnedReads,
 ): Promise<TreePass<TreeMeta>>;
 async function walkTree(
   dir: string,
   withData: boolean,
   limit: { entriesLeft: number; bytesLeft: number } | Map<string, number>,
-  reads?: PackageReads,
+  reads: PinnedReads,
 ): Promise<TreePass<TreeFile | TreeMeta>> {
   const items: Array<TreeFile | TreeMeta> = [];
   const emptyDirs: string[] = [];
   const walk = async (cur: string, relBase: string): Promise<boolean> => {
     let hasContent = false;
-    reads?.directory(cur);
-    for await (const entry of await fs.promises.opendir(cur)) {
-      reads?.directory(cur);
+    for await (const entry of await fs.promises.opendir(reads.directory(cur))) {
+      reads.directory(cur);
       if (shouldSkipExportEntry(entry.name, relBase)) continue;
       if (entry.isSymbolicLink()) continue;
       const abs = path.join(cur, entry.name);
@@ -235,10 +271,7 @@ async function walkTree(
       } else if (entry.isFile()) {
         if (withData) {
           const budget = limit as { entriesLeft: number; bytesLeft: number };
-          const protectedRead = reads && await reads.read(abs, budget.bytesLeft);
-          const stat = protectedRead?.stat ?? await fs.promises.stat(abs);
-          if (stat.size > budget.bytesLeft) throw new ExportTooLargeError();
-          const data = protectedRead?.bytes ?? await fs.promises.readFile(abs);
+          const { bytes: data, stat } = await reads.read(abs, budget.bytesLeft);
           budget.entriesLeft -= 1;
           budget.bytesLeft -= Math.max(Number(stat.size), data.byteLength);
           if (budget.entriesLeft < 0 || budget.bytesLeft < 0) {
@@ -253,23 +286,22 @@ async function walkTree(
         } else {
           const expect = limit as Map<string, number>;
           const expectedSize = expect.get(rel);
-          const protectedRead = reads && expectedSize !== undefined ? await reads.read(abs, expectedSize) : undefined;
-          const stat = protectedRead?.stat ?? (expectedSize !== undefined ? await fs.promises.stat(abs) : null);
-          if (expectedSize === undefined || Number(stat!.size) !== expectedSize) {
+          const protectedRead = expectedSize !== undefined ? await reads.read(abs, expectedSize, true) : undefined;
+          if (!protectedRead || Number(protectedRead.stat.size) !== expectedSize) {
             items.push({ rel, sha256: '', unixPermissions: 0 });
           } else {
-            const data = protectedRead?.bytes ?? await fs.promises.readFile(abs);
+            const { bytes: data, stat } = protectedRead;
             items.push({
               rel,
               sha256: sha256hex(data),
-              unixPermissions: unixRegularFilePermissionsForArchive(stat!.mode),
+              unixPermissions: unixRegularFilePermissionsForArchive(stat.mode),
             });
           }
         }
         hasContent = true;
       }
     }
-    reads?.directory(cur);
+    reads.directory(cur);
     return hasContent;
   };
   await walk(dir, '');
@@ -281,7 +313,7 @@ async function walkTree(
 async function snapshotUnsignedTree(
   dir: string,
   budget: { entriesLeft: number; bytesLeft: number },
-  reads?: PackageReads,
+  reads: PinnedReads,
 ): Promise<{ files: TreeFile[]; emptyDirs: string[] } | null> {
   const first = await walkTree(dir, true, budget, reads);
   const expect = new Map(first.items.map((file) => [file.rel, file.data.byteLength]));
@@ -320,14 +352,13 @@ async function collectEmptyDirs(
   dir: string,
   keep: (rel: string) => boolean,
   budget: { entriesLeft: number },
-  reads?: PackageReads,
+  reads: PinnedReads,
 ): Promise<string[]> {
   const empty: string[] = [];
   const walk = async (cur: string, relBase: string): Promise<boolean> => {
     let hasContent = false;
-    reads?.directory(cur);
-    for await (const entry of await fs.promises.opendir(cur)) {
-      reads?.directory(cur);
+    for await (const entry of await fs.promises.opendir(reads.directory(cur))) {
+      reads.directory(cur);
       if (shouldSkipExportEntry(entry.name, relBase)) continue;
       if (entry.isSymbolicLink()) continue;
       budget.entriesLeft -= 1;
@@ -342,7 +373,7 @@ async function collectEmptyDirs(
         if (keep(rel)) hasContent = true;
       }
     }
-    reads?.directory(cur);
+    reads.directory(cur);
     return hasContent;
   };
   await walk(dir, '');
@@ -352,7 +383,7 @@ async function collectEmptyDirs(
 async function snapshotPackage(
   dir: string,
   limits: SnapshotLimits,
-  reads?: PackageReads,
+  reads: PinnedReads,
 ): Promise<PackageSnapshot | 'too_large' | null> {
   for (let attempt = 0; attempt < SNAPSHOT_MAX_ATTEMPTS; attempt++) {
     try {
@@ -397,38 +428,36 @@ async function snapshotPackage(
   return null;
 }
 
-async function readInstalledGhostContent(
+type Content = { ghost: InstalledGhost; snapshot: PackageSnapshot; maxEntries: number; maxArchive: number };
+async function withInstalledGhostContent<T>(
   id: unknown,
   deps: Pick<ExportGhostPackageDeps, 'listInstalled'> & { reads?: PackageReads },
-): Promise<
-  | { status: 'prepared'; ghost: InstalledGhost; snapshot: PackageSnapshot; maxEntries: number; maxArchive: number }
-  | Exclude<ExportGhostPackageResult, { status: 'saved' } | { status: 'canceled' }>
-> {
+  consume: (content: Content) => T | Promise<T>,
+): Promise<T | Exclude<ExportGhostPackageResult, { status: 'saved' } | { status: 'canceled' }>> {
   if (typeof id !== 'string' || !isGhostInstanceId(id)) {
     return { status: 'invalid_id' };
   }
   const ghost = findInstalledGhostByInstanceId(deps.listInstalled(), id);
   if (!ghost) return { status: 'not_installed' };
 
+  const reads = pinnedPackage(ghost.dir, deps.reads);
   try {
-    deps.reads?.directory(ghost.dir);
-    const dirStat = await fs.promises.lstat(ghost.dir);
-    if (!dirStat.isDirectory()) throw new Error('not a directory');
+    reads.directory(ghost.dir);
+    const isNode = Boolean(ghost.manifest.node);
+    const limits: SnapshotLimits = {
+      maxEntries: isNode ? MAX_NODE_ZIP_ENTRIES : MAX_BASIC_ZIP_ENTRIES,
+      maxUncompressed: isNode ? MAX_NODE_UNCOMPRESSED_BYTES : MAX_BASIC_UNCOMPRESSED_BYTES,
+    };
+    const maxArchive = isNode ? MAX_NODE_CINDY_FILE_BYTES : MAX_BASIC_CINDY_FILE_BYTES;
+    const snapshot = await snapshotPackage(ghost.dir, limits, reads);
+    if (snapshot === 'too_large') return { status: 'error', code: 'too_large' };
+    if (!snapshot) return { status: 'error', code: 'read_failed' };
+    const result = await consume({ ghost, snapshot, maxEntries: limits.maxEntries, maxArchive });
+    reads.verify();
+    return result;
   } catch {
     return { status: 'error', code: 'read_failed' };
-  }
-
-  const isNode = Boolean(ghost.manifest.node);
-  const limits: SnapshotLimits = {
-    maxEntries: isNode ? MAX_NODE_ZIP_ENTRIES : MAX_BASIC_ZIP_ENTRIES,
-    maxUncompressed: isNode ? MAX_NODE_UNCOMPRESSED_BYTES : MAX_BASIC_UNCOMPRESSED_BYTES,
-  };
-  const maxArchive = isNode ? MAX_NODE_CINDY_FILE_BYTES : MAX_BASIC_CINDY_FILE_BYTES;
-  const snapshot = await snapshotPackage(ghost.dir, limits, deps.reads);
-  deps.reads?.directory(ghost.dir);
-  if (snapshot === 'too_large') return { status: 'error', code: 'too_large' };
-  if (!snapshot) return { status: 'error', code: 'read_failed' };
-  return { status: 'prepared', ghost, snapshot, maxEntries: limits.maxEntries, maxArchive };
+  } finally { reads.close(); }
 }
 
 function contentDigest(snapshot: PackageSnapshot): string {
@@ -441,18 +470,19 @@ export async function inspectInstalledGhostPackageContent(
   id: unknown,
   deps: Pick<ExportGhostPackageDeps, 'listInstalled'> & { reads?: PackageReads },
 ) {
-  const content = await readInstalledGhostContent(id, deps);
-  if (content.status !== 'prepared') return content;
-  return { status: 'prepared' as const, ghost: content.ghost, contentSha256: contentDigest(content.snapshot) };
+  return withInstalledGhostContent(id, deps, ({ ghost, snapshot }) => ({
+    status: 'prepared' as const, ghost, contentSha256: contentDigest(snapshot),
+  }));
 }
 
 export async function snapshotInstalledGhostPackage(
   id: unknown,
   deps: Pick<ExportGhostPackageDeps, 'listInstalled'> & { reads?: PackageReads },
 ) {
-  const content = await readInstalledGhostContent(id, deps);
-  if (content.status !== 'prepared') return content;
-  const { ghost, snapshot, maxEntries, maxArchive } = content;
+  return withInstalledGhostContent(id, deps, compressInstalledGhost);
+}
+
+async function compressInstalledGhost({ ghost, snapshot, maxEntries, maxArchive }: Content) {
 
   const zip = new JSZip();
   for (const rel of snapshot.emptyDirs) {
@@ -474,7 +504,6 @@ export async function snapshotInstalledGhostPackage(
   } catch {
     return { status: 'error' as const, code: 'compress_failed' as const };
   }
-  deps.reads?.directory(ghost.dir);
   if (buf.byteLength > maxArchive) return { status: 'error' as const, code: 'too_large' as const };
   const contentEntries = snapshot.entries.map(file => [
     file.rel, file.unixPermissions, sha256hex(file.data),

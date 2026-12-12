@@ -1,7 +1,11 @@
 import { createContributionJournal, admitContributionSubmit, submissionView, executeContributionSubmit, type Submission } from './contributionSubmitCore.js';
 import { prepareContributionWithPorts, type ContributionRequestScope } from './contributionPrepareCore.js';
 import crypto from 'node:crypto';
-import { app } from 'electron';
+import { app, net } from 'electron';
+import * as auth from '../authManager.js';
+import { getResolvedMainLocale } from '../i18n.desktop.js';
+import { createLogger } from '../logger.js';
+import { createContributionQueryCore } from './contributionQueryCore.js';
 import * as wire from '../../shared/pluginContributionContract.js';
 import type {
   ContributionInstallationBinding,
@@ -45,6 +49,7 @@ import {
   readContributionInstallation,
 } from './prepared.js';
 
+const preparedDocuments = new WeakMap<PreparedEntry, ContributionRequestScope>();
 const submissions = new Map<string, Submission>();
 let hooked = false;
 
@@ -96,12 +101,14 @@ export async function prepareContribution(
 ) {
   assertWritableInstance();
   const api = new ContributionApi(undefined, scope);
-  return prepareContributionWithPorts({
+  const result = await prepareContributionWithPorts({
     api, installation: readContributionInstallation, entry: getPreparedContribution,
     prepare: (id, kind, binding) => prepareInstalledContribution(id, kind, binding, scope?.assertCurrent),
     verify: assertPreparedInstallation, release: releasePreparedContribution,
     assertCurrent: () => { scope?.assertCurrent(); assertContributionOwner(api.owner); },
   }, instanceId, source, expected);
+  if (scope) preparedDocuments.set(getPreparedContribution(result.preparedId), scope);
+  return result;
 }
 
 export async function discardContribution(preparedId: string): Promise<void> {
@@ -115,6 +122,12 @@ export async function submitContribution(
   assertCaller?: () => Promise<void>,
   scope?: ContributionRequestScope,
 ): Promise<ContributionTransferView> {
+  scope?.assertCurrent();
+  const original = preparedDocuments.get(getPreparedContribution(preparedId));
+  if (original) {
+    const current = scope;
+    scope = { ...current, assertCurrent() { original.assertCurrent(); current?.assertCurrent(); } };
+  }
   return admitContributionSubmit(preparedId, {
     submissions, assertWritableInstance, getPreparedContribution, assertPreparedInstallation,
     assertPreparedContent, releasePreparedContribution, safeCode, track: trackSubmissions,
@@ -255,82 +268,65 @@ function pluginView(
   };
 }
 
+function queries(scope?: ContributionRequestScope, assertCaller?: () => Promise<void>) {
+  const api = new ContributionApi(undefined, scope);
+  return createContributionQueryCore({
+    authorize: renew => api.authorize(renew),
+    assertCurrent: api.assertCurrent,
+    assertWritableInstance,
+    intentDirectory: () => ownerScopedUserDataPath('plugin-contributions', 'cancel-review'),
+    installation: localPluginInstallation,
+    clientVersion: app.getVersion(),
+    transport: {
+      auth, locale: getResolvedMainLocale, log: createLogger('plugin-contributions'),
+      async outboundFetch(url, init, beforeDispatch) {
+        if (init?.method === 'POST') await assertCaller?.();
+        beforeDispatch();
+        return net.fetch(url instanceof URL ? url.href : url, init);
+      },
+    },
+  });
+}
+
 export async function listMyPlugins(input: {
   query: string;
   filter: MyPluginFilter;
   cursor?: string;
-}): Promise<MyPluginPageView> {
-  const result = await new ContributionApi().list({
-    ...input,
-    filter:
-      ({ needs_action: 'action_required', published: 'listed' } as Record<string, string>)[
-        input.filter
-      ] ?? input.filter,
-  });
-  return {
-    queriedAt: result.queriedAt,
-    plugins: result.plugins.map((item) => ({ ...pluginView(item), description: item.description })),
-    nextCursor: result.nextCursor,
-  };
+}, scope?: ContributionRequestScope): Promise<MyPluginPageView> {
+  return queries(scope).listMyPlugins(input);
 }
 export async function myPluginDetail(
-  pluginId: string,
-  cursor?: string,
+  pluginId: string, cursor?: string, scope?: ContributionRequestScope,
 ): Promise<MyPluginDetailView> {
-  const api = new ContributionApi();
-  const result = await api.detail(pluginId);
-  const history = cursor ? await api.history(pluginId, cursor) : null;
-  return {
-    plugin: pluginView(result.plugin, result.latestSubmissionContent),
-    queriedAt: result.queriedAt,
-    history: history?.events ?? result.history.events,
-    nextCursor: history?.nextCursor ?? (history ? null : result.history.nextCursor),
-  };
+  return queries(scope).myPluginDetail(pluginId, cursor);
 }
 
-export async function setPluginAnonymity(pluginId: string, anonymous: boolean): Promise<MyPluginDetailView> {
+export async function setPluginAnonymity(pluginId: string, anonymous: boolean, scope?: ContributionRequestScope): Promise<MyPluginDetailView> {
   assertWritableInstance();
-  const result = await new ContributionApi().setAnonymity(pluginId, anonymous);
+  const result = await new ContributionApi(undefined, { ...scope, assertCurrent() { scope?.assertCurrent(); assertWritableInstance(); } }).setAnonymity(pluginId, anonymous);
   return { plugin: pluginView(result.plugin, result.latestSubmissionContent), queriedAt: result.queriedAt,
     history: result.history.events, nextCursor: result.history.nextCursor };
 }
 
 export async function myPluginSubmission(
-  pluginId: string,
-  submissionId: string,
+  pluginId: string, submissionId: string, scope?: ContributionRequestScope,
 ): Promise<ContributionReleaseView> {
-  const result = await new ContributionApi().submission(pluginId, submissionId);
-  return {
-    ...releaseView(result.submission, result.content),
-    uploadedSha256: result.receipt.uploadedPackage.sha256,
-    uploadedSizeBytes: result.receipt.uploadedPackage.sizeBytes,
-  };
+  return queries(scope).myPluginSubmission(pluginId, submissionId);
 }
 
 export async function myPluginReleases(
-  pluginId: string,
-  cursor?: string,
+  pluginId: string, cursor?: string, scope?: ContributionRequestScope,
 ): Promise<MyPluginReleasePageView> {
-  const result = await new ContributionApi().releases(pluginId, undefined, cursor);
-  return {
-    releases: result.releases.map((release) => releaseView(release, null)),
-    queriedAt: result.queriedAt,
-    nextCursor: result.nextCursor,
-  };
+  return queries(scope).myPluginReleases(pluginId, cursor);
 }
 
 export async function cancelPluginReview(
   pluginId: string,
   release: { releaseId: string; sha256: string; revision: string },
   assertCaller?: () => Promise<void>,
+  scope?: ContributionRequestScope,
 ): Promise<ContributionReleaseView> {
-  assertWritableInstance();
-  const result = await new ContributionApi(assertCaller).cancelReview(pluginId, {
-    releaseId: release.releaseId,
-    sha256: release.sha256,
-    displayUpdatedAt: release.revision,
-  });
-  return releaseView(result.submission, null);
+  return queries(scope, assertCaller).cancelPluginReview(pluginId, release);
 }
 
 export async function myPluginReviewTarget(pluginId: string, releaseId: string) {

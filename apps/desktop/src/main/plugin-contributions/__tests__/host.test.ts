@@ -46,7 +46,10 @@ const harness = vi.hoisted(() => ({
   orgReviewReads: vi.fn(),
   orgMarkReviewReads: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
+vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'en' }));
+vi.mock('electron', () => ({
+  net: { fetch: async (url: string) => Response.json({ subject, ...await (new URL(url).pathname.endsWith('/plugins') ? harness.list() : harness.detail()) }) },
+  app: { getVersion: () => 'test', getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => harness.pluginEndpoint }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => harness.owner,
@@ -112,6 +115,8 @@ vi.mock('../api', () => ({
   ContributionApi: class {
     constructor(private readonly guard?: () => Promise<void>) {}
     readonly owner = harness.owner;
+    assertCurrent = () => { if (this.owner !== harness.owner) throw Error('changed'); };
+    authorize = async () => ({ subject, token: 'test', baseUrl: harness.pluginEndpoint });
     preflight = harness.preflight;
     prepare = async (...args: unknown[]) => { await this.guard?.(); return harness.prepare(...args); };
     operation = harness.operation;
@@ -194,8 +199,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function ownPlugin() {
-  return { pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
-    updatedAt: at, market: { available: false, unavailableReason: 'not_listed', currentRelease: null },
+  return { scope: 'public', description: null, pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
+    updatedAt: at, market: { pluginStatus: 'active', available: false, unavailableReason: 'not_listed', currentRelease: null },
     latestSubmission: null, actions: { canSubmit: true, canViewMarket: false } };
 }
 function ownDetail() {
@@ -450,10 +455,11 @@ describe('community submission', () => {
     await prepareAgain();
     await host.submitContribution('prepared-2');
     expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
-    expect(calls).toEqual(['get', 'commit']);
+    expect(calls).toEqual(['get']);
+    expect(harness.operation.mock.calls).toEqual([['operation-1'], ['operation-1']]);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    expect(harness.commit).toHaveBeenCalledTimes(2);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
   });
   it.each(['revoked', 'official'] as const)('refuses another write when the pending target becomes %s', async condition => {
     harness.preflight.mockResolvedValue({ ...(await harness.preflight()), target: {
@@ -898,7 +904,7 @@ describe('author installation projection', () => {
   it('shows page permissions in a stored submission with a historical height hint', async () => {
     harness.detail.mockResolvedValue({
       ...ownDetail(), plugin: { ...ownPlugin(), latestSubmission: submission() },
-      latestSubmissionContent: { manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
+      latestSubmissionContent: { icon: null, manifestView: {}, manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
         id: 'hello', name: 'Hello', version: '1.0.0', entry: 'main.js',
         tools: [{ name: 'open', description: 'Open' }],
         mcpApps: { ui: { resources: [{ uri: 'ui://form', file: 'form.html', initialHeight: '240' }],
@@ -920,7 +926,7 @@ describe('author installation projection', () => {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
     const [legacy] = (await host.listMyPlugins({ query: '', filter: 'all' })).plugins;
     expect(legacy.market.reason).toBeNull();
-    expect(legacy.description).toBeUndefined();
+    expect(legacy.description).toBeNull();
   });
   async function localView() {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });

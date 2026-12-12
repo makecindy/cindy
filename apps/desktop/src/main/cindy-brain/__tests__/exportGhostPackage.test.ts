@@ -356,9 +356,11 @@ describe('exportGhostPackage', () => {
 
   it('遍历期间目录被改写时整体重读,导出与最终状态一致的包', async () => {
     const realOpendir = fs.promises.opendir;
+    const root = fs.statSync(ghostDir, { bigint: true });
     let rootReads = 0;
     const spy = vi.spyOn(fs.promises, 'opendir').mockImplementation(async (p: any) => {
-      if (String(p) === ghostDir) {
+      const opened = fs.statSync(p, { bigint: true });
+      if (opened.dev === root.dev && opened.ino === root.ino) {
         rootReads += 1;
         if (rootReads === 2) {
           await fs.promises.writeFile(

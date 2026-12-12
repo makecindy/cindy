@@ -1,3 +1,4 @@
+import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,8 +43,8 @@ type TeamApi = Pick<PluginAuthorApi, 'changes' | 'listPages' | 'reviewReads' | '
 export interface ReviewReadPorts {
   ownerKey(): string;
   assertOwner(owner: string): void;
-  publicApi(): PublicApi;
-  teamApi(): TeamApi;
+  publicApi(scope?: ContributionRequestScope): PublicApi;
+  teamApi(scope?: ContributionRequestScope): TeamApi;
   organizationScope(): { id: string; lease: string } | null;
   passive(): boolean;
   file(): string;
@@ -75,9 +76,9 @@ export function createReviewReadStateCore(ports: ReviewReadPorts) {
   return {
     reviewUpdates: personal.reviewUpdates,
     async organizationReviewUpdates() { return organizationReviews().organizationReviewUpdates(); },
-    async markReviewRead(id: string, key: string) {
+    async markReviewRead(id: string, key: string, scope?: ContributionRequestScope) {
       const core = id.startsWith(ORGANIZATION_REVIEW_ID_PREFIX) ? organizationReviews() : personal;
-      return core.markReviewRead(id, key);
+      return core.markReviewRead(id, key, scope);
     },
   };
 }
@@ -109,10 +110,12 @@ function createScopedReviews(ports: ReviewReadPorts) {
       throw error;
     }
   }
-  function writeMarkers(file: string, read: Record<string, string>): void {
+  function writeMarkers(file: string, read: Record<string, string>, check: () => void): void {
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
     try {
+      check();
       fs.writeFileSync(temporary, JSON.stringify({ version: 1, read }), { mode: 0o600, flag: 'wx' });
+      check();
       fs.renameSync(temporary, file);
     } finally { fs.rmSync(temporary, { force: true }); }
   }
@@ -129,7 +132,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
       check();
       const fresh = readMarkers(file);
       for (const entry of entries) fresh[entry.pluginId] = entry.key;
-      writeMarkers(file, fresh);
+      writeMarkers(file, fresh, check);
     });
     check();
   }
@@ -251,6 +254,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
     tokenReadUpdatedAt: string | null | undefined,
     decisions: readonly Decision[],
     transport: {
+      check?: () => void;
       fetch?: () => Promise<ServerReadsResponse>;
       push?: (reads: ContributionReviewReadInput[]) => Promise<ServerReadsResponse>;
       onTokenUpdated?: (readUpdatedAt: string | null) => void;
@@ -299,6 +303,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
         const batch = missing.slice(index, index + MAX_REVIEW_READ_BATCH);
         try {
           assertWritable(owner);
+          transport.check?.();
           const pushed = await transport.push(batch);
           assertContributionOwner(owner);
           serverCache = {
@@ -320,7 +325,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
     if (!isPassiveSharedUserDataInstance()) {
       assertContributionOwner(owner);
       const missing = decisions.filter(item => serverReads[item.pluginId] === item.key && localMarkers[item.pluginId] !== item.key);
-      if (missing.length) await mergeMarkers(file, owner, missing);
+      if (missing.length) await mergeMarkers(file, owner, missing, transport.check);
       assertContributionOwner(owner);
     }
 
@@ -337,8 +342,9 @@ function createScopedReviews(ports: ReviewReadPorts) {
     }));
   }
 
-  async function reviewUpdates(): Promise<PluginReviewUpdate[]> {
-    const api = ports.publicApi();
+  async function reviewUpdates(scope?: ContributionRequestScope): Promise<PluginReviewUpdate[]> {
+    scope?.assertCurrent();
+    const api = ports.publicApi(scope);
     if (inFlight?.owner === api.owner) {
       const updates = await inFlight.task;
       assertContributionOwner(api.owner);
@@ -347,9 +353,11 @@ function createScopedReviews(ports: ReviewReadPorts) {
     const owner = api.owner;
     const task = (async () => {
       const held = await refreshPublic(api);
+      scope?.assertCurrent();
       const decisions = [...held.entries.values()].flatMap(value => value ? [value] : []);
       assertContributionOwner(owner);
       const serverReads = await syncServerReads('public', owner, held.token.readUpdatedAt, decisions, {
+        check: scope?.assertCurrent,
         fetch: typeof api.reviewReads === 'function' ? () => api.reviewReads() : undefined,
         push: typeof api.markReviewReads === 'function' ? (reads) => api.markReviewReads(reads) : undefined,
         onTokenUpdated: (readUpdatedAt) => {
@@ -390,8 +398,9 @@ function createScopedReviews(ports: ReviewReadPorts) {
     finally { if (teamInFlight?.task === task) teamInFlight = null; }
   }
 
-  async function markReviewRead(pluginId: string, key: string): Promise<void> {
-    const api = ports.publicApi();
+  async function markReviewRead(pluginId: string, key: string, scope?: ContributionRequestScope): Promise<void> {
+    scope?.assertCurrent();
+    const api = ports.publicApi(scope);
     const owner = api.owner;
     assertContributionOwner(owner);
     if (isPassiveSharedUserDataInstance()) throwIpcError('PRECONDITION_FAILED', 'Use the active Cindy instance');
@@ -402,6 +411,7 @@ function createScopedReviews(ports: ReviewReadPorts) {
         ? cache.entries.get(pluginId) ?? null
         : null;
     const requireDecision = () => {
+      scope?.assertCurrent();
       const current = decisionForKey();
       if (!current) throwIpcError('PRECONDITION_FAILED', 'Refresh the review result before marking it read');
       return current;
@@ -418,7 +428,8 @@ function createScopedReviews(ports: ReviewReadPorts) {
     if (readUpdatedAt === undefined) return;
     const reads = [{ pluginId: rawPluginId(slice, pluginId), key, decidedAt: current.decidedAt }];
     if (isTeam) {
-      const authorApi = createPluginAuthorApi();
+      const authorApi = createPluginAuthorApi(scope);
+      scope?.assertCurrent();
       if (typeof authorApi.markReviewReads === 'function') {
         void authorApi.markReviewReads(reads).catch(() => undefined);
       }

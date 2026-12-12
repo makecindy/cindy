@@ -2,7 +2,7 @@ import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import { app, net } from 'electron';
 import type { z } from 'zod';
 import * as wire from '../../shared/pluginContributionContract.js';
-import { getAccessToken, getActiveAuthRealm, getAuthState, refresh } from '../authManager.js';
+import { getAccessToken, getActiveAuthRealm, getAuthState } from '../authManager.js';
 import { getClientEndpoint, getClientEndpointForRealm } from '../clientEndpointsService.js';
 import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -37,6 +37,23 @@ export class ContributionApi {
   private readonly authEndpoint = getClientEndpointForRealm(getActiveAuthRealm(), 'authApiBaseUrl');
   private subject: wire.ContributionSubject | null = null;
 
+  readonly assertCurrent = () => {
+    this.scope?.assertCurrent();
+    assertContributionOwner(this.owner);
+  };
+
+  async authorize(renew = false) {
+    this.assertCurrent();
+    if (renew) {
+      if (!this.scope?.refresh || !await this.scope.refresh())
+        throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Refresh the login session and retry');
+      this.assertCurrent();
+    }
+    const token = await this.token();
+    this.assertCurrent();
+    return { token, baseUrl: this.endpoint, subject: this.subject! };
+  }
+
   private async token(): Promise<string> {
     assertContributionOwner(this.owner);
     const token = getAccessToken();
@@ -69,17 +86,18 @@ export class ContributionApi {
     headers?: Record<string, string>,
     expectedErrors?: Array<{ status: number; code?: string }>,
   ): Promise<z.infer<S>> {
-    const run = async () => {
+    const run = async (renew = false) => {
       this.scope?.assertCurrent();
-      const token = await this.token();
+      const { token } = await this.authorize(renew);
       this.scope?.assertCurrent();
       assertContributionOwner(this.owner);
       await this.assertCaller?.();
-      assertContributionOwner(this.owner);
+      this.assertCurrent();
       const value = await serverApiFetch<unknown>(`/api/plugin-contributions${route}`, {
         baseUrl: this.endpoint,
         token,
-        beforeHop: this.scope?.assertCurrent,
+        beforeHop: this.assertCurrent,
+        redirect: 'error',
         method,
         body,
         headers: { ...headers, 'x-cindy-version': app.getVersion() },
@@ -121,16 +139,7 @@ export class ContributionApi {
         error.statusCode === 401 &&
         ['UNAUTHORIZED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(error.code)
       ) {
-        if (this.scope) {
-          this.scope.assertCurrent();
-          if (!this.scope.refresh || !await this.scope.refresh())
-            throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Refresh the login session and retry');
-          this.scope.assertCurrent();
-        } else {
-          await refresh();
-        }
-        assertContributionOwner(this.owner);
-        return run();
+        return run(true);
       }
       throw error;
     }
