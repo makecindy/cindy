@@ -5626,6 +5626,20 @@ assertRouteCurrent();
           vendorOptions: vo,
           ...(contextOpts?.refreshDisabledPolicy ? { refreshDisabledPolicy: true } : {}),
         });
+        if (mcpCallerKind === 'descendant' && !opts.remoteHostId && opts.sessionInstanceId) {
+          this.deps.registerCodexDescendantMcpProbe?.({
+            threadId,
+            sessionInstanceId: opts.sessionInstanceId,
+            workingDir: opts.workingDir,
+            probe: async () => {
+              const report = await readCodexThreadMcpServerTools(
+                (method, params, requestOpts) => host.request(method, params, requestOpts),
+                threadId, 'cindy', 1_000,
+              );
+              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+            },
+          });
+        }
         log.debug('codex MCP thread context registered', {
           threadId: prefixId(threadId),
           sessionId: prefixId(sid),

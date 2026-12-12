@@ -10,6 +10,10 @@ import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createResponsesChatHandler, translateResponsesRequest } from '@cindy/responses-chat-bridge';
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
+
+vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({ hasAttestedCodexDescendantMcpContext: () => false, canCodexDescendantCallGhost: async () => false, getAttestedCodexDescendantWorkingDir: () => undefined }));
+vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ isAgentPluginToolAvailableByInstance: () => false }));
+vi.mock('../../maker-ipc/botAuthorizationHost.js', () => ({ isBotAuthorizationSession: async () => false }));
 import { createPiProviderFetch, handlePiProviderRequest } from '../pi-provider-transport.js';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 

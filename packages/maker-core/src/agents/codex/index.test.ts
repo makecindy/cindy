@@ -6980,6 +6980,28 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('grandchild-thread-id');
   });
 
+  it('probes the Cindy gateway for the registered descendant thread and instance', async () => {
+    const registerCodexDescendantMcpProbe = vi.fn();
+    const agent = new CodexAgent(createDeps({ systemPrompt: 'HOST PRODUCT PROMPT' }, {
+      registerCodexMcpThreadContext: vi.fn(), registerCodexDescendantMcpProbe,
+    }));
+    const host = installFakeHost(agent, undefined, { codexProxyActive: true });
+    const handle = await agent.startSession({
+      sessionId: 'probe-session', sessionInstanceId: 'probe-instance', model: 'gpt-5.4', workingDir: '/repo',
+    });
+    host.getThreadHandlers()?.descendantThreadStarted?.({ thread: { id: 'future-child', parentThreadId: 'start-thread-id' } });
+    expect(registerCodexDescendantMcpProbe).toHaveBeenCalledOnce();
+    const input = registerCodexDescendantMcpProbe.mock.calls[0]![0] as { threadId: string; sessionInstanceId: string; probe: () => Promise<boolean> };
+    expect(input).toMatchObject({ threadId: 'future-child', sessionInstanceId: 'probe-instance' });
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_call: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(true);
+    expect(host.request).toHaveBeenLastCalledWith(Method.McpServerStatusList,
+      expect.objectContaining({ threadId: 'future-child', serverName: 'cindy', detail: 'toolsAndAuthOnly' }), expect.anything());
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(false);
+    await handle.close();
+  });
+
   it('keeps thread/start developerInstructions on the websocket provider and registers child route context', async () => {
     const registerCodexSystemPromptForThread = vi.fn();
     const agent = new CodexAgent(createDeps(

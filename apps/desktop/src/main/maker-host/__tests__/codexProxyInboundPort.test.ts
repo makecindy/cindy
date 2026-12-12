@@ -111,6 +111,74 @@ it('proves the registered Codex root thread before allowing companion payload sc
 });
 
 
+it('runs the model request policy for registered collab children without granting companion scope', async () => {
+  const seen: Array<{ sessionId: string; eligible: boolean }> = [];
+  const policy: NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']> = (decision, identity) => {
+    seen.push({ sessionId: identity.sessionId!, eligible: identity.companionEligible!() });
+    return decision;
+  };
+  const host = createCodexProxyHost({ ...ports(), withRuntimeModelRequestPolicy: policy });
+  current.kind = 'collab-payload-policy';
+  host.registerComposed('collab-session', 'collab-root', '');
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (threadId: string, kind: string, parent: string) => route({ model: 'gpt-5', input: 'body' }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: {
+        'thread-id': threadId, 'x-openai-subagent': kind, 'x-codex-parent-thread-id': parent,
+      },
+    });
+    await send('collab-child', 'collab_spawn', 'collab-root');
+    await send('unknown-child', 'collab_spawn', 'unknown-root');
+    await send('review-child', 'review', 'collab-root');
+    await send('guardian-child', 'guardian', 'collab-root');
+    expect(seen).toEqual([{ sessionId: 'collab-session', eligible: false }]);
+  } finally {
+    host.unregister('collab-session');
+    await host.disposeCodexProxy();
+  }
+});
+
+it('gates other child types on attested context and gateway availability', async () => {
+  const calls: string[] = [];
+  const identities: Array<Parameters<NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']>>[1]> = [];
+  let allowed = true;
+  const host = createCodexProxyHost({ ...ports(),
+    hasAttestedCodexDescendantMcpContext: (thread, root, session) => allowed && thread === 'verified-child' && root === 'verified-root' && session === 'verified-session',
+    canCodexDescendantCallGhost: async () => allowed,
+    canCodexDescendantReadback: async (_thread, _root, _session, instance, tool) => allowed && instance === 'folder' && tool === 'read_original',
+    isCodexDescendantReadbackCurrent: (_thread, _root, _session, instance, tool) => allowed && instance === 'folder' && tool === 'read_original',
+    withRuntimeModelRequestPolicy: (decision, identity) => { calls.push(identity.sessionId!); identities.push(identity); return decision; },
+  });
+  current.kind = 'verified-unknown-policy';
+  host.registerComposed('verified-session', 'verified-root', '');
+  host.registerChildThread('verified-root', 'verified-child');
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (thread: string, kind: string, tools: unknown[]) => route({ model: 'gpt-5', input: [], tools }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: {
+        'thread-id': thread, 'x-openai-subagent': kind, 'x-codex-parent-thread-id': 'verified-root',
+      },
+    });
+    const tools = [{ type: 'function', name: 'mcp__cindy__ghost_call' }];
+    await send('verified-child', 'future-kind', tools);
+    await send('verified-child', 'guardian', tools);
+    await send('verified-child', 'future-kind', []);
+    expect(await identities[2]!.isReadbackAvailable!('other-folder', 'read_original')).toBe(false);
+    expect(await identities[2]!.isReadbackAvailable!('folder', 'read_original')).toBe(true);
+    expect(identities[2]!.requestEligible!()).toBe(true);
+    await send('other-child', 'future-kind', tools);
+    allowed = false;
+    expect(identities[2]!.requestEligible!()).toBe(false);
+    await send('verified-child', 'future-kind', tools);
+    expect(calls).toEqual(['verified-session', 'verified-session', 'verified-session']);
+  } finally {
+    host.unregister('verified-session');
+    await host.disposeCodexProxy();
+  }
+});
+
 it.each(['codex', 'claude-code'] as const)('passes the selected provider to image compression for %s without Pi headers', async engine => {
   const recovery = createAttachmentRecoveryService({
     getUserDataDir: () => { throw new Error('Provider-only test must not touch storage'); },
@@ -156,6 +224,42 @@ it.each(['codex', 'claude-code'] as const)('passes the selected provider to imag
     codex?.unregister(sessionId);
     await codex?.disposeCodexProxy();
     await claude?.disposeAnthropicCompatProxy();
+  }
+});
+
+it('runs the WebSocket model request policy for collab children and excludes review', async () => {
+  const seen: Array<{ sessionId: string; eligible: boolean }> = [];
+  const host = createCodexProxyHost({ ...ports(), transformWebSocketModelRequest: async (request, _parsed, identity) => {
+    seen.push({ sessionId: identity.sessionId!, eligible: identity.companionEligible!() });
+    return request;
+  } });
+  current.kind = 'collab-websocket-policy';
+  host.registerComposed('collab-ws-session', 'collab-ws-root', '');
+  try {
+    await host.ensureCodexProxyReady();
+    const options = captured.find(entry => entry.kind === current.kind)!.options as unknown as {
+      webSocketTransforms: (context: { url: string; headers: Record<string, string> }) => { outbound: Transform };
+    };
+    const send = async (thread: string, kind: string, parent: string) => {
+      const payload = Buffer.from(JSON.stringify({ type: 'response.create', model: 'gpt-5', input: [] }));
+      const header = Buffer.alloc(6);
+      header[0] = 129; header[1] = 128 | payload.length;
+      const { outbound } = options.webSocketTransforms({ url: '/backend-api/codex/responses', headers: {
+        'thread-id': thread, 'x-openai-subagent': kind, 'x-codex-parent-thread-id': parent,
+      } });
+      outbound.resume();
+      const ended = once(outbound, 'end');
+      outbound.end(Buffer.concat([header, payload]));
+      await ended;
+    };
+    await send('collab-ws-child', 'collab_spawn', 'collab-ws-root');
+    await send('unknown-ws-child', 'collab_spawn', 'unknown-ws-root');
+    await send('review-ws-child', 'review', 'collab-ws-root');
+    await send('guardian-ws-child', 'guardian', 'collab-ws-root');
+    expect(seen).toEqual([{ sessionId: 'collab-ws-session', eligible: false }]);
+  } finally {
+    host.unregister('collab-ws-session');
+    await host.disposeCodexProxy();
   }
 });
 
