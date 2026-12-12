@@ -151,18 +151,51 @@ for (let i = 0; i < entries.length; i++) {
 }
 info(`step 2/6 ok — _journal.json entries 与 sql 文件、snapshot 全部对齐，snapshot 链 id/prevId 连续`);
 
-info(`step 3/6 running — drizzle-kit check ...`);
-const isWin = process.platform === 'win32';
-const checkResult = spawnSync(
-  isWin ? 'pnpm.cmd' : 'pnpm',
-  ['exec', 'drizzle-kit', 'check'],
-  {
+function resolveDrizzleKitBin() {
+  for (const baseDir of [DESKTOP_ROOT, REPO_ROOT]) {
+    const pkgPath = path.join(baseDir, 'node_modules', 'drizzle-kit', 'package.json');
+    if (!fs.existsSync(pkgPath)) continue;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      const binEntry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.['drizzle-kit'];
+      if (typeof binEntry === 'string') {
+        const candidate = path.resolve(path.dirname(pkgPath), binEntry);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function runDrizzleKitCheck() {
+  const options = {
     cwd: DESKTOP_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
-    shell: isWin,
-  },
-);
+  };
+  const drizzleKitBin = resolveDrizzleKitBin();
+  if (drizzleKitBin) {
+    return spawnSync(process.execPath, [drizzleKitBin, 'check'], options);
+  }
+  const npmExecPath = process.env.npm_execpath;
+  if (npmExecPath && fs.existsSync(npmExecPath)) {
+    if (/\.(?:cjs|mjs|js)$/i.test(npmExecPath)) {
+      return spawnSync(process.execPath, [npmExecPath, 'exec', 'drizzle-kit', 'check'], options);
+    }
+    if (process.platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(npmExecPath)) {
+      return spawnSync(npmExecPath, ['exec', 'drizzle-kit', 'check'], options);
+    }
+  }
+  return spawnSync('pnpm', ['exec', 'drizzle-kit', 'check'], {
+    ...options,
+    shell: process.platform === 'win32',
+  });
+}
+
+info(`step 3/6 running — drizzle-kit check ...`);
+const checkResult = runDrizzleKitCheck();
 
 if (checkResult.status !== 0) {
   const stderrOut = (checkResult.stderr || '').toString().trim();
@@ -170,7 +203,7 @@ if (checkResult.status !== 0) {
   console.error('[db:validate] drizzle-kit check failed. stdout:');
   console.error(stdoutOut || '(empty)');
   console.error('[db:validate] drizzle-kit check failed. stderr:');
-  console.error(stderrOut || '(empty)');
+  console.error(stderrOut || (checkResult.error ? checkResult.error.message : '(empty)'));
   fail(
     `drizzle-kit check 返回 ${checkResult.status}；通常意味着 schema.ts 改动后忘了跑 pnpm db:generate`,
   );
