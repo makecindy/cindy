@@ -47,6 +47,7 @@ import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { capabilitiesWithModelChain, createBuddyModelSaveQueue, displayedModelChain, followsDefaultModel } from './botModelChainPatch';
 import { BotRosterView } from './BotRosterView';
 import { BotAvatar } from './BotAvatar';
+import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
 import { BotBasicProfileFields } from './BotBasicProfileFields';
 import { normalizeBotName } from '../../../shared/botCreation';
 import {
@@ -464,7 +465,9 @@ export function BotSettings({
     try {
       await autosave.flush();
       if (autosave.isDirty()) return;
-      const next = await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
+      const next = isLiveBlackCatAvatar(portrait)
+        ? await target.profile.update(bot.id, { avatar: LIVE_BLACK_CAT_AVATAR })
+        : await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
       if (!next) return;
       setAvatar(next.avatar);
       setAvatarColor(next.avatarColor);
@@ -478,6 +481,8 @@ export function BotSettings({
 
   const avatarPicker = (
     <BotPortraitPicker
+      allowLiveAvatar
+      value={isLiveBlackCatAvatar(avatar) ? LIVE_BLACK_CAT_AVATAR : undefined}
       disabled={avatarBusy}
       onChange={portrait => void handleChooseAvatar(portrait)}
       trigger={
@@ -810,7 +815,8 @@ export function BotSettings({
                     {t('bots.homeFolder.open')}
                   </Button>
                 </SettingsBlock>
-              ) : null}
+              ) : null}
+
               {!isRemote && folderError ? (
                 <SettingsBlock className="px-5 py-3">
                   <p className="text-12 text-[var(--text-danger)]" role="alert">
