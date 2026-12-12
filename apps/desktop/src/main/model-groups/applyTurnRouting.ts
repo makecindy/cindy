@@ -8,6 +8,7 @@ import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKind
 import {
   isExpandedModelGroupId,
   modelGroupCandidateKey,
+  modelGroupCandidateAccountId,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupAgentKind,
@@ -131,6 +132,7 @@ export interface RunModelGroupBeforeSendPorts {
     accountChanges?: boolean;
     commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
+  usesLocalSubscriptionAccounts?(providerId: string): boolean;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
   releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
@@ -417,7 +419,17 @@ export async function runModelGroupBeforeSend(
           && (switchDecision.target.accountId ?? null) !== (rowAccountId ?? null)
           && Boolean(switchDecision.target.accountId || rowAccountId))
         : switchDecision.crossAccount === true;
-      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount;
+      const target = switchDecision.target;
+      const localSubscriptionTarget = target.agentKind !== 'acp' && !target.agentDeviceId && !row.remoteHostId
+        && (ports.usesLocalSubscriptionAccounts?.(target.providerId)
+          || (!current.agentDeviceId && ports.usesLocalSubscriptionAccounts?.(current.providerId)));
+      const previousBinding = localSubscriptionTarget && !effectiveCrossLocation && !effectiveCrossAccount && !target.accountId
+        ? await readModelGroupBindingForDispatch(sessionId) : null;
+      const leavesExplicitAccount = previousBinding && targetMatchesPickedKey(previousBinding.pickedKey, current)
+        && modelGroupCandidateAccountId(previousBinding.pickedKey) !== undefined;
+      const localSourceChanges = localSubscriptionTarget &&
+        (effectiveCrossLocation || effectiveCrossAccount || row.providerId !== target.providerId || !!leavesExplicitAccount);
+      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || localSourceChanges;
       const modelChoiceCommit = deferred && stored ? {
         expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
         binding: { selection: switchDecision.selection, pickedKey: modelGroupCandidateKey(switchDecision.target), options: deferredBindingOptions },
@@ -445,7 +457,7 @@ export async function runModelGroupBeforeSend(
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
-        ...(effectiveCrossAccount ? { accountChanges: true } : {}),
+        ...(effectiveCrossAccount || localSourceChanges ? { accountChanges: true } : {}),
         ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
       };
       const fallbackEffort = recoveringScheduledBaseline

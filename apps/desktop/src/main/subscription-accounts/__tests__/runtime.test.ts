@@ -309,6 +309,19 @@ vi.mock('../store.js', () => ({
     .filter(binding => binding.providerId === kind && (binding.via ?? kind) === providerId).map(binding => binding.accountId)),
   readBoundSubscriptionAccountIds: (kind: string) => new Set([...h.bindings.values()]
     .filter(binding => binding.providerId === kind).map(binding => binding.accountId)),
+  replaceTaskAccountBinding: async (sessionId: string, target: { providerId: SubscriptionProvider; accountId: string; via?: string } | undefined,
+    assertCurrent: () => void) => {
+    assertCurrent();
+    const key = `task:${sessionId}`;
+    const old = h.bindings.get(key);
+    if (target) h.bindings.set(key, target);
+    else h.bindings.delete(key);
+    return async () => {
+      assertCurrent();
+      if (old) h.bindings.set(key, old);
+      else h.bindings.delete(key);
+    };
+  },
   writeAccountBindings: async (
     keys: string[],
     providerId: SubscriptionProvider,
@@ -334,6 +347,8 @@ vi.mock('../store.js', () => ({
 }));
 import {
   SUBSCRIPTION_ACCOUNTS_FULL_ERROR,
+  resetRoutedTaskSubscriptionAccount,
+  validateRoutedSubscriptionAccount,
   acquireSubscriptionAccount,
   codexPoolResetAccountGone,
   codexResetProviderIdForAccount,
@@ -10789,5 +10804,62 @@ describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switchin
       } as StartSessionOptions),
     ).rejects.toThrow('codex not authenticated');
     expect(failAll).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('subscription bindings at smart route source changes', () => {
+  it.each([true, false])('sends from both sources repeatedly with a configured subscription pool=%s', async configured => {
+    const sessionId = 'routed-roundtrip';
+    const model = 'gpt-6';
+    const connectionId = 'openai-route-key';
+    const apiId = 'api-route-account';
+    if (configured) h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    h.apiMembers = [{ ...account(apiId), providerId: connectionId, connectionId }];
+    h.bindings.set(`task:${sessionId}`, { providerId: 'openai', accountId: apiId });
+    h.bindings.set('native:previous-thread', { providerId: 'openai', accountId: apiId });
+    const starts = vi.fn<BaseAgent['startSession']>(async opts => ({
+      id: 'thread-' + opts.providerId, send: vi.fn(async () => {}), close: async () => {},
+    } as unknown as AgentSessionHandle));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: starts } as unknown as BaseAgent);
+    for (const [providerId, accountId] of [[connectionId, apiId], ['openai', 'default'], [connectionId, apiId], ['openai', 'default']] as const) {
+      await resetRoutedTaskSubscriptionAccount(sessionId, providerId);
+      const handle = await agent.startSession({ sessionId, model, providerId, workingDir: '/' });
+      await handle.send({ type: 'user', content: 'ping' });
+      expect(starts.mock.lastCall?.[0].providerId).toBe(providerId);
+      expect(h.bindings.get(`task:${sessionId}`)?.accountId).toBe(configured ? accountId : undefined);
+      expect(h.bindings.get('native:previous-thread')?.accountId).toBe(apiId);
+      await handle.close();
+    }
+  });
+
+  it('rejects unavailable explicit sources before changing a task binding and restores it when the route fails to commit', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), { ...account('paused'), paused: true }] };
+    const previous = { providerId: 'openai', accountId: 'old-key', via: 'openai' } as const;
+    h.bindings.set('task:manual-route', previous);
+    const switchSource = (accountId?: string) => resetRoutedTaskSubscriptionAccount('manual-route', 'openai', accountId);
+    for (const invalid of ['missing', 'paused']) {
+      expect(validateRoutedSubscriptionAccount('openai', invalid)).toBe(false);
+      await expect(switchSource(invalid)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      expect(h.bindings.get('task:manual-route')).toEqual(previous);
+    }
+    const restore = await switchSource('default');
+    expect(h.bindings.get('task:manual-route')?.accountId).toBe('default');
+    await restore();
+    expect(h.bindings.get('task:manual-route')).toEqual(previous);
+  });
+
+  it('preserves an existing native thread when starting again on its original account', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('other')] };
+    h.bindings.set('task:same-source-resume', { providerId: 'openai', accountId: 'other' });
+    h.bindings.set('native:same-source-thread', { providerId: 'openai', accountId: 'other' });
+    const startSession = vi.fn<BaseAgent['startSession']>(async () => ({
+      id: 'same-source-thread', close: async () => {},
+    } as unknown as AgentSessionHandle));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent);
+    const handle = await agent.startSession({ sessionId: 'same-source-resume', providerId: 'openai', model: 'gpt-6',
+      resumeSessionId: 'same-source-thread', workingDir: '/' });
+    expect(startSession.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/other');
+    expect(h.bindings.get('task:same-source-resume')?.accountId).toBe('other');
+    await handle.close();
   });
 });

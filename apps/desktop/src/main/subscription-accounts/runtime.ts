@@ -73,6 +73,7 @@ import {
   readBoundSubscriptionAccountIds,
   updatePool as updateStoredPool,
   writeAccountBindings,
+  replaceTaskAccountBinding,
 } from './store.js';
 import { legacyCodexAccountCanRun, subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
@@ -1607,6 +1608,39 @@ export function readCachedSubscriptionPoolUsage(
 }
 
 export { readSessionBoundSubscriptionAccount } from './taskAccount.js';
+
+export function validateRoutedSubscriptionAccount(providerId: string, accountId: string): boolean {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  const api = apiKeyPoolMember(accountId);
+  const pool = ref && readPool(ref.kind);
+  if (!pool && ref && ref.providerId === ref.kind && accountId === 'default' && defaultAccountBound(ref.kind)) {
+    return true;
+  }
+  const native = ref && pool && providerAccounts(ref.kind, pool.accounts, providerId).find(account => account.id === accountId);
+  const cached = native && currentRuntime().cache.get(keyOf(ref.kind, accountId));
+  const status = api?.providerId === providerId ? (api.paused ? 'unavailable' : null)
+    : !native ? 'not-in-target-pool'
+      : cached?.unavailable ? 'account-read-failed'
+        : native.paused || disconnectedFor(pool, ref.kind, accountId) || cached?.auth.authenticated === false
+          ? 'unavailable' : null;
+  if (status) log.warn('subscription route account could not be selected', { reason: status });
+  return status === null;
+}
+
+export async function resetRoutedTaskSubscriptionAccount(
+  sessionId: string, providerId: string, accountId?: string,
+): Promise<() => Promise<void>> {
+  const state = currentRuntime();
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  const standaloneKey = ref?.apiKey ? apiKeyMemberForConnection(providerId) : undefined;
+  const target = accountId ?? (standaloneKey?.providerId === providerId ? standaloneKey.id : undefined);
+  if (target && !validateRoutedSubscriptionAccount(providerId, target)) {
+    throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+  }
+  return replaceTaskAccountBinding(sessionId, target && ref && readPool(ref.kind) ? {
+    providerId: ref.kind, accountId: target, ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
+  } : undefined, () => assertOwner(state));
+}
 
 export async function bindSessionSubscriptionAccount(
   sessionId: string,
@@ -3296,8 +3330,12 @@ export async function acquireSubscriptionAccount(
         }
         throw new Error('No subscription account is available');
       }
-      if (!member || member.unavailable || !member.auth || member.auth.errorReason === 'codex_provider_managed_auth')
+      if (!member || member.unavailable || !member.auth || member.auth.errorReason === 'codex_provider_managed_auth') {
+        if (!member || (member.unavailable && !member.isApiKey)) {
+          log.warn('subscription account admission failed', { reason: !member ? 'not-in-target-pool' : 'account-read-failed' });
+        }
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      }
       if (member.loggingIn)
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       if (!member.auth.authenticated

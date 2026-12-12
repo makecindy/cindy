@@ -37,6 +37,8 @@ import { createSessionContextWindowBudgetReconcile } from './sessionContextWindo
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
 import {
   bindSessionSubscriptionAccount,
+  resetRoutedTaskSubscriptionAccount,
+  validateRoutedSubscriptionAccount,
   readSessionBoundSubscriptionAccount,
   needsSubscriptionAccountHandoff,
   hasRestoredPooledCodexQuota,
@@ -6803,10 +6805,23 @@ function routedLocalAccountStep(
 ) {
   const bound = accountId ? readDesktopModelGroupTaskAccount(sessionId, providerId) : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
+  const subscription = !pluginEngineKeyFromProviderId(providerId);
   return {
     changes: moves,
+    ...(subscription && accountId ? { validate: () => {
+      if (!validateRoutedSubscriptionAccount(providerId, accountId)) {
+        throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected subscription account is unavailable');
+      }
+    } } : {}),
+    ...(subscription && moves ? {
+      prepare: () => resetRoutedTaskSubscriptionAccount(sessionId, providerId, accountId),
+    } : {}),
     commit: async () => {
-      await pinRoutedLocalSource(sessionId, providerId, accountId, moves);
+      if (subscription && moves) {
+        await releaseRoutedLocalProviderGroup(sessionId, providerId);
+      } else {
+        await pinRoutedLocalSource(sessionId, providerId, accountId, moves);
+      }
       commitRoute?.();
     },
   };
@@ -21022,6 +21037,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true, commitLocalRoute),
             } : {}),
           }),
+        usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProviderRef(providerId),
         pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalAccount(sid, providerId, accountId),
         releaseLocalProviderGroup: releaseRoutedLocalProviderGroup,
         releaseForeignProviderGroup,
@@ -21087,7 +21103,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || offer.selection.type !== recovery.manualOffer.selection.type
         || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
       if (!offer) return { candidate: null };
-      const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
+      const localSubscriptionSourceChanges = offer.agentKind !== 'acp' && !row.remoteHostId && !offer.agentDeviceId
+        && (!!resolveSubscriptionPoolProviderRef(offer.providerId)
+          || (!current.agentDeviceId && !!resolveSubscriptionPoolProviderRef(currentProviderId)))
+        && (!!current.agentDeviceId || currentProviderId !== offer.providerId);
+      const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(
+        sessionId, offer.providerId, offer.accountId, localSubscriptionSourceChanges,
+      );
       const groupBinding = readProviderGroupBinding(sessionId);
       const detachingForeignProviderGroup = Boolean(
         recovery.providerGroupMemberBlocked
