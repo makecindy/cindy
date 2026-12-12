@@ -8,7 +8,7 @@ vi.mock('../linuxClipboardNative', () => ({
     return { formats: ['text/plain'], content: { text: h.text } };
   },
 }));
-import { linuxClipboardVersion } from '../linuxClipboard';
+import { linuxClipboardVersion, linuxSelection } from '../linuxClipboard';
 beforeEach(() => {
   h.text = 'text';
   h.read.mockClear();
@@ -71,4 +71,8 @@ it('feeds the existing cross-device sync engine in both directions without chang
 it('bounds content and returns no sampled text in an error', async () => {
   h.text = 'private'.repeat(100000);
   await expect(linuxClipboardVersion()).rejects.toThrow('CLIPBOARD_TOO_LONG');
+});
+it('rejects oversized primary selections with CLIPBOARD_TOO_LONG', async () => {
+  h.text = 'a'.repeat(16385);
+  await expect(linuxSelection()).rejects.toThrow('CLIPBOARD_TOO_LONG');
 });

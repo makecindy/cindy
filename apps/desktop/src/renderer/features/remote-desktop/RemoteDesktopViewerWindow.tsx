@@ -132,6 +132,17 @@ export function RemoteDesktopViewerWindow() {
   }, [clipboardNotice, clipboardNoticeVersion, t]);
   const clipboardAttempt = useRef(0);
   const handoffView = !!state?.target?.handoff;
+  const showClipboardPanel =
+    handoffView ||
+    Boolean(
+      state?.ready &&
+        state.caps &&
+        !state.caps.clipboardSync &&
+        (state.caps.clipboardText || state.caps.clipboardContent),
+    );
+  useEffect(() => {
+    if (!showClipboardPanel && settings === 'clipboard') setSettings(null);
+  }, [showClipboardPanel, settings]);
   const pasteFailure = state?.pasteFailure;
   useEffect(() => {
     if (pasteFailure) setNotice(t(clipboardFailureKey(new Error(pasteFailure.code), 'paste')));
@@ -377,7 +388,7 @@ export function RemoteDesktopViewerWindow() {
   const exitHintKey = coversOnExit
     ? 'remoteDesktop.lockOnExitHintPrivacy'
     : 'remoteDesktop.lockOnExitHint';
-  const preference = (key: 'privacyScreen' | 'hostMute' | 'clipboardSync' | 'lockOnExit') =>
+  const preference = (key: 'privacyScreen' | 'hostMute' | 'lockOnExit') =>
     state && (
       <div className="remote-viewer-preference" key={key}>
         <label htmlFor={`viewer-${key}`}>
@@ -780,51 +791,53 @@ export function RemoteDesktopViewerWindow() {
               {network}
             </div>
           </ViewerPanel>
-          <ViewerPanel
-            label={t('remoteDesktop.viewer.clipboardPanel')}
-            icon={<Clipboard size={16} />}
-            open={settings === 'clipboard'}
-            restoreFocus={() => activePanel.current === null}
-            onOpenChange={(open) => openPanel('clipboard', open)}
-          >
-            {!handoffView && preference('clipboardSync')}
-            {state && (
-              <>
-                {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
-                  <div className="flex gap-2">
-                    {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map((action) => (
-                      <Button
-                        key={action}
-                        variant="secondary"
-                        disabled={!state.controlling || state.closing}
-                        onClick={() => {
-                          const attempt = ++clipboardAttempt.current;
-                          setNotice(null);
-                          void controller.current?.clipboard(action).catch((error) => {
-                            if (
-                              attempt === clipboardAttempt.current &&
-                              !(error instanceof Error && error.message === 'DESKTOP_STOPPED')
-                            )
-                              setNotice(t(clipboardFailureKey(error, action)));
-                          });
-                        }}
-                      >
-                        {t(`remoteDesktop.${action}`)}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-                {state.safety.clipboardProgress !== null && (
-                  <progress
-                    aria-label={t('remoteDesktop.clipboardSync')}
-                    max={1}
-                    value={state.safety.clipboardProgress}
-                  />
-                )}
-              </>
-            )}
-            {!handoffView && <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>}
-          </ViewerPanel>
+          {showClipboardPanel && (
+            <ViewerPanel
+              label={t('remoteDesktop.viewer.clipboardPanel')}
+              icon={<Clipboard size={16} />}
+              open={settings === 'clipboard'}
+              restoreFocus={() => activePanel.current === null}
+              onOpenChange={(open) => openPanel('clipboard', open)}
+            >
+              {state && (
+                <>
+                  {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
+                    <div className="flex gap-2">
+                      {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map(
+                        (action) => (
+                          <Button
+                            key={action}
+                            variant="secondary"
+                            disabled={!state.controlling || state.closing}
+                            onClick={() => {
+                              const attempt = ++clipboardAttempt.current;
+                              setNotice(null);
+                              void controller.current?.clipboard(action).catch((error) => {
+                                if (
+                                  attempt === clipboardAttempt.current &&
+                                  !(error instanceof Error && error.message === 'DESKTOP_STOPPED')
+                                )
+                                  setNotice(t(clipboardFailureKey(error, action)));
+                              });
+                            }}
+                          >
+                            {t(`remoteDesktop.${action}`)}
+                          </Button>
+                        ),
+                      )}
+                    </div>
+                  )}
+                  {state.safety.clipboardProgress !== null && (
+                    <progress
+                      aria-label={t('remoteDesktop.clipboardSync')}
+                      max={1}
+                      value={state.safety.clipboardProgress}
+                    />
+                  )}
+                </>
+              )}
+            </ViewerPanel>
+          )}
           <ViewerPanel
             label={t('remoteDesktop.viewer.securityPanel')}
             icon={<Shield size={16} />}

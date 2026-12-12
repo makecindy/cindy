@@ -17,7 +17,6 @@ import {
 import { LockKeyhole, ScanFace } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
-import { MainWindowActionButton } from "@/components/MobilePrimitives";
 import { NativeSwitch } from "@/platform/chrome/NativeSwitch";
 import {
   biometricVerificationLabelKey,
@@ -55,10 +54,6 @@ export interface RemoteDesktopSecuritySettingsProps {
   privacyActive?: boolean;
   privacyAvailable?: boolean;
   onPrivacy?(value: boolean): void;
-  clipboardSync?: boolean;
-  clipboardSyncAvailable?: boolean;
-  onClipboardSync?(value: boolean): void;
-  onClipboardSyncRetry?(): void;
   hostMute?: boolean;
   hostMuteAvailable?: boolean;
   onHostMute?(value: boolean): void;
@@ -344,13 +339,6 @@ export function RemoteDesktopSecuritySettings(
             hint: props.privacyActive ? "privacyActive" : "privacyScreenHint",
           },
           {
-            key: "clipboardSync",
-            value: props.clipboardSync,
-            available: props.clipboardSyncAvailable,
-            change: props.onClipboardSync,
-            hint: "clipboardSyncHint",
-          },
-          {
             key: "hostMute",
             value: props.hostMute,
             available: props.hostMuteAvailable,
@@ -402,15 +390,6 @@ export function RemoteDesktopSecuritySettings(
           {t(`remoteDesktop.${props.safetyNotice}`)}
         </Text>
       )}
-      {props.clipboardSync &&
-        props.safetyNotice?.startsWith("clipboardSync") && (
-          <MainWindowActionButton
-            action={{
-              label: t("remoteDesktop.clipboardSyncRetry"),
-              onPress: props.onClipboardSyncRetry,
-            }}
-          />
-        )}
     </View>
   );
 }

@@ -57,6 +57,17 @@ function incomingPng(encoded: string): Buffer {
   return bytes;
 }
 
+async function tryReadDesktopSelection(portable = false): Promise<string> {
+  try {
+    return await readDesktopSelection(portable);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'DESKTOP_CLIPBOARD_PROTECTED')
+      throw new Error('DESKTOP_CLIPBOARD_COPY_FAILED');
+    if (error instanceof Error && error.message === 'CLIPBOARD_TOO_LONG') throw error;
+    return '';
+  }
+}
+
 export async function transferDesktopClipboard(
   action: 'copy' | 'paste',
   text: string | undefined,
@@ -70,7 +81,7 @@ export async function transferDesktopClipboard(
   check();
   input([{ kind: 'release' }]);
   if (action === 'copy') {
-    const selected = await readDesktopSelection();
+    const selected = await tryReadDesktopSelection();
     check();
     if (selected) {
       if (supportsLinuxClipboard()) await writeLinuxClipboard({ text: selected }, isCurrent);
@@ -155,7 +166,7 @@ export async function transferDesktopClipboardContent(
   check();
   if (!options?.sync) input([{ kind: 'release' }]);
   if (action === 'copy') {
-    const selected = options?.sync ? null : await readDesktopSelection(true);
+    const selected = options?.sync ? null : await tryReadDesktopSelection(true);
     check();
     if (selected) return { text: selected };
     const before = await readDesktopClipboardVersion(true);

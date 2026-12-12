@@ -101,7 +101,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     preferences: (generation, patch) =>
       ipcRenderer.invoke(REMOTE_VIEWER.PREFERENCES, generation, patch),
     safety: (generation, retry) => ipcRenderer.invoke(REMOTE_VIEWER.SAFETY, generation, retry),
-    clipboardSync: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation),
+    clipboardSync: (generation, intent) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation, intent),
     resolution: (generation, displayId, value) =>
       ipcRenderer.invoke(REMOTE_VIEWER.RESOLUTION, generation, displayId, value),
     onChannelRequest: (cb) => onPayload(REMOTE_VIEWER.CHANNEL_REQUEST, cb),
