@@ -19,6 +19,7 @@ const h = vi.hoisted(() => {
     matcherOpts: [] as Array<Record<string, unknown>>,
     failNext: 0,
     gate: null as Promise<void> | null,
+    warn: vi.fn(),
     watchSpy: vi.fn((dir: string, _opts: unknown, cb: FsWatchCallback) => {
       const watcher: FakeWatcher = { on: vi.fn(), close: vi.fn() };
       const record = { dir, watcher, closed: false, cb };
@@ -42,7 +43,7 @@ vi.mock('@cindy/file-browser-core', async (importOriginal) => {
     createEventIgnoreMatcher: actual.createEventIgnoreMatcher,
     WATCH_ALWAYS_IGNORE: actual.WATCH_ALWAYS_IGNORE,
     XDT_TMP_SUFFIX: actual.XDT_TMP_SUFFIX,
-    scopedLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+    scopedLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
     loadIgnoreMatcher: vi.fn(async (_workdir: string, opts: Record<string, unknown>) => {
       h.matcherOpts.push(opts);
       if (h.failNext > 0) {
@@ -326,6 +327,31 @@ describe('WorkdirWatchManager 过滤开关', () => {
       h.failNext = 0;
       await vi.advanceTimersByTimeAsync(9_000);
       expect(h.created.at(-1)?.closed).toBe(false);
+      manager.stopAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('退避计数封顶后的「固定频率重试」告警只打一次', async () => {
+    vi.useFakeTimers();
+    try {
+      h.warn.mockClear();
+      const manager = new WorkdirWatchManager(() => {});
+      await manager.start('/repo', { showIgnoredDirs: true }, 'desktop-tree');
+      expect(h.created).toHaveLength(1);
+
+      h.failNext = Number.MAX_SAFE_INTEGER;
+      const onSpy = h.created[0].watcher.on as unknown as ReturnType<typeof vi.fn>;
+      const handler = onSpy.mock.calls.find(([evt]) => evt === 'error')?.[1] as (err: Error) => void;
+      handler(new Error('boom'));
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const messages = h.warn.mock.calls.map(([msg]) => String(msg));
+      expect(messages.filter((msg) => msg === 'watch reconcile retry failed').length).toBeGreaterThanOrEqual(8);
+      expect(
+        messages.filter((msg) => msg === 'watch reconcile still failing, retrying at capped backoff'),
+      ).toHaveLength(1);
       manager.stopAll();
     } finally {
       vi.useRealTimers();
