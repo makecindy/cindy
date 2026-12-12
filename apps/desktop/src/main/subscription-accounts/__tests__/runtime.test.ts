@@ -2203,6 +2203,29 @@ it.each(['anthropic', 'openai'].flatMap(provider => ['remove', 'remove-provider'
   expect(h.storedUsage.get(`${provider}:default`)).toEqual(sentinel);
 });
 describe('owner-only subscription identity', () => {
+  it('reads persistent support only from the selected Codex account and its current workspace', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.tokens.mockResolvedValue({ chatgptAccountId: 'workspace-a', canDispatch: () => true });
+    const model = 'gpt-6.3-astra';
+    h.rpc.mockResolvedValue({ data: [{
+      id: model, supportedReasoningEfforts: ['high', 'persistent'].map(reasoningEffort => ({ reasoningEffort })),
+    }] });
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+    const lease = await acquireSubscriptionAccount('openai', model, [], false, { accountId: 'second' });
+    try {
+      expect(lease!.account.readCodexModelEfforts?.(model)).toEqual(['high', 'persistent']);
+      expect(lease!.account.readCodexModelEfforts?.(`chatgpt/${model}`)).toEqual(['high', 'persistent']);
+      expect(lease!.account.readCodexModelEfforts?.('other')).toBeUndefined();
+      h.tokens.mockResolvedValue({ chatgptAccountId: 'workspace-b', canDispatch: () => true });
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+      try {
+        await refreshSubscriptionPool('openai');
+        expect(lease!.account.readCodexModelEfforts?.(model)).toBeUndefined();
+      } finally { clock.mockRestore(); }
+    } finally { lease?.release(); }
+  });
+
   it('does not reuse models across same-email workspace changes', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('second')] };
     h.tokens.mockResolvedValue({ chatgptAccountId: 'workspace-a', canDispatch: () => true });

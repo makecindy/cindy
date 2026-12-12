@@ -4918,6 +4918,11 @@ describe('codex proxy host', () => {
     { route: 'smart', supported: true, native: 'disabled', expected: 'disabled' },
     { route: 'smart', supported: true, native: 'high', expected: 'high' },
     { route: 'smart', supported: false, native: 'disabled', expected: 'high' },
+    { route: 'pooled', supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'pooled', supported: false, native: 'disabled', expected: null },
+    { route: 'pooled-smart', supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'pooled-smart', supported: true, native: 'high', expected: 'high' },
+    { route: 'pooled-smart', supported: false, native: 'disabled', expected: 'high' },
   ])('reconciles native $native on a $route route with persistent support $supported', async ({ route, supported, native, expected }) => {
     const host = await freshCodexProxyHost();
     const { setDiscoveredCodexModels } = await import('../active-catalog.js');
@@ -4932,19 +4937,34 @@ describe('codex proxy host', () => {
     const model = 'gpt-6.3-astra';
     const session = 'smart-persistent';
     const headers: Record<string, string> = {};
+    const pooled = route === 'pooled' || route === 'pooled-smart';
+    const globalSupport = pooled ? !supported : supported;
+    const accountEfforts = supported ? ['high', 'persistent'] as const : ['high'] as const;
+    let release: (() => void) | undefined;
     try {
-      setDiscoveredCodexModels(mapCodexModelsToCatalog({ models: [{
+      setDiscoveredCodexModels(route === 'pooled-smart' ? [] : mapCodexModelsToCatalog({ models: [{
         slug: model, visibility: 'list', supported_in_api: true,
-        supported_reasoning_levels: (supported ? ['high', 'persistent'] : ['high']).map(effort => ({ effort })),
+        supported_reasoning_levels: (globalSupport ? ['high', 'persistent'] : ['high']).map(effort => ({ effort })),
       }] }));
-      if (route === 'smart') {
-        setSessionProvider(session, 'openai');
+      if (pooled) {
+        const { registerSessionSubscriptionAccount } = await import('../../subscription-accounts/session.js');
+        const account = {
+          id: 'selected', configDir: '/unused', assertCurrent: () => {}, readState: async () => ({ authenticated: true }),
+          readCodexModelEfforts: (id: string) => id === model ? accountEfforts : undefined,
+        };
+        release = registerSessionSubscriptionAccount(session, account);
+        headers['thread-id'] = 'parent';
+      }
+      if (route !== 'direct') setSessionProvider(session, 'openai');
+      if (route === 'smart' || route === 'pooled-smart') {
         host.registerComposed(session, 'parent', 'PRODUCT_PROMPT', {
           smartSubagentRoutes: withParentReasoningEffort([{ providerId: 'openai', catalogModel: model }], 'persistent'),
         });
         headers['thread-id'] = 'child';
         headers['x-openai-subagent'] = 'collab_spawn';
         headers['x-codex-parent-thread-id'] = 'parent';
+      } else if (pooled) {
+        host.registerComposed(session, 'parent', 'PRODUCT_PROMPT');
       }
       const ctx = { reqId: 1, method: 'POST', url: '/responses', headers, upstreamBase: 'https://chatgpt.com/backend-api/codex' };
       let body: unknown = { model, input: [], reasoning: { effort: native, context: 'all_turns' } };
@@ -4953,6 +4973,7 @@ describe('codex proxy host', () => {
       }
       expect(body).toHaveProperty('reasoning', { context: 'all_turns', ...(expected ? { effort: expected } : {}) });
     } finally {
+      release?.();
       host.unregister(session);
       clearSessionProvider(session);
       setDiscoveredCodexModels([]);

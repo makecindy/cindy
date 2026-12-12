@@ -1148,14 +1148,21 @@ function applyReasoningEffortOverride(
   return next;
 }
 
+function codexRouteEfforts(providerId: string, modelId: string, sessionId?: string): readonly Effort[] {
+  const selected = sessionId && providerId === 'openai'
+    ? getSessionSubscriptionAccount(sessionId)?.readCodexModelEfforts?.(modelId)
+    : undefined;
+  return selected ?? getActiveCatalog().providers.find(provider => provider.id === providerId)
+    ?.models.codex?.find(candidate => candidate.id === modelId)?.efforts ?? [];
+}
+
 function reconcileProviderReasoningEffort(
   body: Record<string, unknown>,
   providerId: string,
   modelId: string,
+  sessionId?: string,
 ): Record<string, unknown> {
-  const model = getActiveCatalog().providers.find(provider => provider.id === providerId)
-    ?.models.codex?.find(candidate => candidate.id === modelId);
-  return reconcileResponsesReasoningEffort(body, model?.efforts ?? []);
+  return reconcileResponsesReasoningEffort(body, codexRouteEfforts(providerId, modelId, sessionId));
 }
 
 function reconcileResponsesReasoningEffort(
@@ -1170,11 +1177,11 @@ function reconcileResponsesReasoningEffort(
 
 function httpEffortForRoute(
   route: CodexSubagentRouteSnapshot,
+  sessionId?: string,
 ): CodexSubagentRouteSnapshot['reasoningEffort'] | undefined {
   if (route.reasoningEffort === undefined) return undefined;
-  const model = getActiveCatalog().providers.find(provider => provider.id === route.providerId)
-    ?.models.codex?.find(candidate => candidate.id === route.catalogModel);
-  const efforts = model?.efforts ?? [];
+  const accountSession = route.reasoningEffort === 'persistent' ? sessionId : undefined;
+  const efforts = codexRouteEfforts(route.providerId, route.catalogModel, accountSession);
   const resolved = efforts.length === 0
     ? route.reasoningEffort
     : reconcileOutboundReasoningEffort(route.reasoningEffort, efforts) ?? null;
@@ -1223,7 +1230,7 @@ function getObservedCodexSubagentIdentity(
 function createForcedSubagentRequestTransform(): RequestTransform {
   return (body, ctx) => {
     if (!isPlainObject(body)) return null;
-    sessionIdFromHeaders(ctx.headers);
+    const sessionId = sessionIdFromHeaders(ctx.headers);
     const requestedModel = typeof body.model === 'string' ? body.model : '';
     const route = subagentRouteFromHeaders(ctx.headers)
       ?? smartSubagentRouteFromHeaders(ctx.headers, requestedModel);
@@ -1232,7 +1239,7 @@ function createForcedSubagentRequestTransform(): RequestTransform {
       ...body,
       model: route.catalogModel,
     };
-    return applyReasoningEffortOverride(next, httpEffortForRoute(route));
+    return applyReasoningEffortOverride(next, httpEffortForRoute(route, sessionId));
   };
 }
 
@@ -2429,7 +2436,7 @@ function responsesCompatibilityRoute(
     providerId = defaultProviderId;
   }
 
-  return { routing, providerId, catalogModel: providerContext.catalogModel };
+  return { ...providerContext, routing, providerId };
 }
 
 function responsesCompatibilityRouting(
@@ -2646,7 +2653,11 @@ function createProviderModelRewriteTransform(
     if (isPlainObject(body) && typeof body.model === 'string') {
       const route = responsesCompatibilityRoute(body, ctx, frozenAuthInjection);
       if (route.providerId) {
-        normalized = reconcileProviderReasoningEffort(body, route.providerId, route.catalogModel);
+        const useSelectedAccount = observedReasoningEffort(body) === 'disabled'
+          || route.subagentRoute?.reasoningEffort === 'persistent';
+        normalized = reconcileProviderReasoningEffort(
+          body, route.providerId, route.catalogModel, useSelectedAccount ? route.sessionId : undefined,
+        );
       }
     }
     body = normalized;
