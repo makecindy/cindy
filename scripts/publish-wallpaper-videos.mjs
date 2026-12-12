@@ -35,45 +35,66 @@ const manifest = JSON.parse(
   ),
 );
 const assets = [];
+const seenHashes = new Set();
 for (const [id, entry] of Object.entries(manifest)) {
   if (!["bundled", "cdn"].includes(entry.delivery))
     throw new Error("Unknown wallpaper delivery: " + id);
-  for (const [asset, ext, mime] of [
-    [entry.sha256 ? entry : null, ".mp4", "video/mp4"],
-    [entry.image, ".webp", "image/webp"],
-  ]) {
+  const items = [
+    [entry.sha256 ? entry : null, ".mp4", "video/mp4", id, null],
+    [entry.image, ".webp", "image/webp", id, null],
+    ...(entry.parallax?.layers ?? []).map((layer, index) => [
+      layer,
+      ".webp",
+      "image/webp",
+      `${id}-parallax-L${index + 1}`,
+      path.join("parallax", id, `L${index + 1}.webp`),
+    ]),
+  ];
+  for (const [asset, ext, mime, label, parallaxRel] of items) {
     if (!asset) continue;
+    const hashKey = asset.sha256 + ext;
+    if (seenHashes.has(hashKey)) continue;
+    seenHashes.add(hashKey);
     if (checkCdn) {
-      if (entry.delivery === "cdn") assets.push({ id, ...asset, ext, mime });
+      if (entry.delivery === "cdn") assets.push({ id: label, ...asset, ext, mime });
       continue;
     }
-    let file = path.resolve(source, id + ext);
-    if (directory) {
-      const candidates = [file, path.resolve(source, asset.sha256 + ext)];
-      if (ext === ".mp4") candidates.push(path.resolve(source, id + "-hd.mp4"));
-      file = undefined;
-      for (const candidate of candidates) {
-        if (
-          await fs.stat(candidate).then(
-            (s) => s.isFile(),
-            () => false,
-          )
-        ) {
-          file = candidate;
-          break;
-        }
+    let file;
+    const candidates = parallaxRel
+      ? [
+          path.resolve(source, parallaxRel),
+          path.resolve(source, "wallpapers", asset.sha256 + ext),
+          path.resolve(source, asset.sha256 + ext),
+        ]
+      : [
+          path.resolve(source, id + ext),
+          ...(directory ? [path.resolve(source, asset.sha256 + ext)] : []),
+          ...(directory && ext === ".mp4" ? [path.resolve(source, id + "-hd.mp4")] : []),
+        ];
+    for (const candidate of candidates) {
+      if (
+        await fs.stat(candidate).then(
+          (s) => s.isFile(),
+          () => false,
+        )
+      ) {
+        file = candidate;
+        break;
       }
-      if (!file) throw new Error("Missing wallpaper source: " + id + ext);
+    }
+    if (!file) {
+      if (parallaxRel && !directory) continue;
+      throw new Error("Missing wallpaper source: " + label + ext);
     }
     const bytes = await fs.readFile(file);
     if (
       bytes.length !== asset.bytes ||
       createHash("sha256").update(bytes).digest("hex") !== asset.sha256
     )
-      throw new Error("Asset differs from reviewed manifest: " + id + ext);
+      throw new Error("Asset differs from reviewed manifest: " + label + ext);
     if (entry.delivery === "cdn")
-      assets.push({ id, file, ...asset, ext, mime });
-    console.log(id + ext + ": " + asset.bytes + " bytes");
+      assets.push({ id: label, file, ...asset, ext, mime });
+    console.log(label + ext + ": " + asset.bytes + " bytes");
   }
 }
 console.log(

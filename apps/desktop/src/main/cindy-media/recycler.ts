@@ -8,7 +8,10 @@ export type { ReconcileReport } from './storageReadCore';
 
 const log = createLogger('cindy-media-recycler');
 
-export async function recycleClientWallpapers(keepUrls: string[], ext: '.webp' | '.mp4'): Promise<void> {
+export async function recycleClientWallpapers(
+  keepUrls: string[],
+  ext: '.webp' | '.mp4' | '.json',
+): Promise<void> {
   const keep = new Set(keepUrls.map((url) => blobStore.parseClientWallpaperUrl(url)?.hash).filter(Boolean));
   const { entries } = await blobStore.listBlobFiles('client-wallpaper');
   for (const entry of entries) {

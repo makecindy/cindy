@@ -1,12 +1,26 @@
+import {
+  extractParallaxSceneWebpUrls,
+  PARALLAX_WALLPAPER_MAX_SCENE_BYTES,
+  parseParallaxWallpaperScene,
+} from '@cindy/maker-shared/parallax-wallpaper';
 import { referencedPlaylistMedia } from './wallpaper-playlist-store.js';
 import { app } from 'electron';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { normalizeCustomWallpaperUrl } from '../shared/appearanceSettings.js';
+import {
+  isCustomWallpaperParallax,
+  normalizeCustomWallpaperUrl,
+} from '../shared/appearanceSettings.js';
 import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
 import { createLogger } from './logger.js';
 import manifest from '../shared/wallpaper-video-manifest.json';
-import { blobUrl } from './cindy-media/blobStore.desktop.js';
+import {
+  blobUrl,
+  hasContainedBlobSync,
+  parseClientWallpaperUrl,
+  resolveHashRef,
+} from './cindy-media/blobStore.desktop.js';
 import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 import { parsePluginAppearanceSource, type PluginAppearanceSource } from '../shared/pluginAppearance.js';
 import { readReferencedCompanionWallpaperUrls } from './companion-wallpaper-settings.js';
@@ -63,7 +77,7 @@ export function readReferencedClientWallpaperUrls(): string[] {
     fallbackUrl = normalizeCustomWallpaperUrl(fallback);
     if (fallback !== undefined && fallback !== '' && !fallbackUrl) throw new Error('Invalid client wallpaper fallback');
   }
-  return [
+  const directUrls = [
     customUrl,
     fallbackUrl,
     ...referencedPlaylistMedia(),
@@ -74,6 +88,59 @@ export function readReferencedClientWallpaperUrls(): string[] {
       .flatMap((item) => [
         ...('sha256' in item ? [blobUrl(item.sha256, '.mp4', 'client-wallpaper')] : []),
         ...(item.image ? [blobUrl(item.image.sha256, '.webp', 'client-wallpaper')] : []),
+        ...('parallax' in item && item.parallax
+          ? (() => {
+              const layerUrls = item.parallax.layers.map((layer) =>
+                blobUrl(layer.sha256, '.webp', 'client-wallpaper'),
+              );
+              const parsedScene = parseParallaxWallpaperScene(
+                {
+                  version: 1,
+                  width: item.parallax.width,
+                  height: item.parallax.height,
+                  focus: item.parallax.focus,
+                  focalLength: item.parallax.focalLength,
+                  baseZoom: item.parallax.baseZoom,
+                  camera: item.parallax.camera,
+                  layers: item.parallax.layers.map((layer, index) => ({
+                    file: layerUrls[index]!,
+                    z: layer.z,
+                    ...('blur' in layer && typeof layer.blur === 'number'
+                      ? { blur: layer.blur }
+                      : {}),
+                    ...('opacity' in layer && typeof layer.opacity === 'number'
+                      ? { opacity: layer.opacity }
+                      : {}),
+                    ...('motion' in layer && layer.motion ? { motion: layer.motion } : {}),
+                  })),
+                },
+                { fileMode: 'cindy-media' },
+              );
+              if (!parsedScene) return layerUrls;
+              const sceneHash = createHash('sha256')
+                .update(Buffer.from(JSON.stringify(parsedScene), 'utf8'))
+                .digest('hex');
+              return [...layerUrls, blobUrl(sceneHash, '.json', 'client-wallpaper')];
+            })()
+          : []),
       ]),
   ].filter(Boolean);
+  const expanded = new Set<string>(directUrls);
+  for (const url of directUrls) {
+    if (!isCustomWallpaperParallax(url)) continue;
+    const parsed = parseClientWallpaperUrl(url);
+    if (!parsed || !hasContainedBlobSync(parsed.hash, parsed.ext, 'client-wallpaper')) continue;
+    const { absPath } = resolveHashRef(parsed.hash, parsed.ext, 'client-wallpaper');
+    const bytes = readBoundedFileNoFollowSync(absPath, PARALLAX_WALLPAPER_MAX_SCENE_BYTES);
+    if (!bytes) continue;
+    try {
+      const scene = parseParallaxWallpaperScene(JSON.parse(bytes.toString('utf8')), {
+        fileMode: 'cindy-media',
+      });
+      if (!scene) continue;
+      for (const layerUrl of extractParallaxSceneWebpUrls(scene)) expanded.add(layerUrl);
+    } catch {
+    }
+  }
+  return [...expanded];
 }

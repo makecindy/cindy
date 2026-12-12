@@ -14,12 +14,14 @@ import {
   DEFAULT_APPEARANCE_SETTINGS,
   clampAppearanceWallpaperVisibility,
   clampAppearanceWallpaperBlur,
+  clampAppearanceWallpaperParallaxIntensity,
   normalizeAppearanceSettings,
   type AppearanceSettings,
   type WallpaperId,
   type WallpaperMotion,
   normalizeCustomWallpaperUrl,
-  isCustomWallpaperVideo,
+  isCustomWallpaperAnimated,
+  isCustomWallpaperParallax,
   getBackgroundVisibility,
 } from '@/../shared/appearanceSettings';
 import {
@@ -32,9 +34,14 @@ import {
   type CompanionWallpaperSettings,
 } from '@/../shared/companionWallpapers';
 
-import { getBuiltinWallpaperBackground } from '@/lib/wallpaper';
+import {
+  getBuiltinWallpaperBackground,
+  hasBuiltinParallaxWallpaper,
+  isSceneWallpaper,
+} from '@/lib/wallpaper';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { WallpaperVideo } from '@/components/layout/WallpaperVideo';
+import { WallpaperParallax } from '@/components/layout/WallpaperParallax';
 import { useWallpaperAsset } from './useWallpaperAsset';
 import { useWallpaperBackground } from './useWallpaperBackground';
 import { useReducedMotion } from './useReducedMotion';
@@ -51,6 +58,7 @@ export interface WallpaperSettings {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion: WallpaperMotion;
+  wallpaperParallaxIntensity?: number | null;
   customWallpaperUrl?: string;
   customWallpaperFallbackUrl?: string;
 }
@@ -64,11 +72,14 @@ export interface WallpaperSettingsContextValue extends WallpaperSettings {
   retryDownload: () => void;
   visibility: number;
   lastBlur: number;
+  parallaxIntensity: number;
   setWallpaper: (id: WallpaperId) => void;
   setVisibility: (value: number) => void;
   previewVisibility: (value: number | null) => void;
   setBlur: (value: number) => void;
   previewBlur: (value: number | null) => void;
+  setParallaxIntensity: (value: number) => void;
+  previewParallaxIntensity: (value: number | null) => void;
   setMotion: (value: WallpaperMotion) => void;
   resetWallpaper: () => void;
 }
@@ -88,6 +99,7 @@ interface CompanionWallpaperActionsContextValue {
   patchCompanion: (key: string, patch: CompanionWallpaperPatch, reset?: boolean) => void;
   previewCompanionVisibility: (key: string, value: number | null) => void;
   previewCompanionBlur: (key: string, value: number | null) => void;
+  previewCompanionParallaxIntensity: (key: string, value: number | null) => void;
   importCompanionWallpaper: (key: string) => Promise<boolean>;
   removeCompanionWallpaper: (key: string) => Promise<void>;
 }
@@ -99,6 +111,7 @@ interface CompanionWallpaperRuntimeContextValue {
   isDark: boolean;
   blurPreview: number | null;
   visibilityPreview: number | null;
+  parallaxIntensityPreview: number | null;
   lastBlur: number;
   playbackFailed: boolean;
   downloadPending: boolean;
@@ -148,6 +161,7 @@ function pickWallpaperSettings(settings: AppearanceSettings): WallpaperSettings 
     desktopVisibility: settings.desktopVisibility,
     wallpaperBlur: settings.wallpaperBlur,
     wallpaperMotion: settings.wallpaperMotion,
+    wallpaperParallaxIntensity: settings.wallpaperParallaxIntensity,
     customWallpaperUrl: settings.customWallpaperUrl,
     customWallpaperFallbackUrl: settings.customWallpaperFallbackUrl,
   };
@@ -177,6 +191,7 @@ function companionEntryToWallpaperSettings(
     desktopVisibility: entry?.desktopVisibility ?? null,
     wallpaperBlur: entry?.wallpaperBlur ?? null,
     wallpaperMotion: entry?.wallpaperMotion ?? DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion,
+    wallpaperParallaxIntensity: entry?.wallpaperParallaxIntensity ?? null,
     customWallpaperUrl: entry?.customWallpaperUrl ?? '',
   };
 }
@@ -200,11 +215,13 @@ export function WallpaperSettingsProvider({
 
   const [blurPreview, setBlurPreview] = useState<number | null>(null);
   const [visibilityPreview, setVisibilityPreview] = useState<number | null>(null);
+  const [parallaxIntensityPreview, setParallaxIntensityPreview] = useState<number | null>(null);
   const [failedUrl, setFailedUrl] = useState('');
 
   useEffect(() => {
     setBlurPreview(null);
     setVisibilityPreview(null);
+    setParallaxIntensityPreview(null);
   }, [activeCompanionKey]);
 
   const activeCompanionEntry = activeCompanionKey
@@ -237,23 +254,45 @@ export function WallpaperSettingsProvider({
   const videoAsset = useWallpaperAsset(
     effectiveSettings.wallpaperId,
     'video',
-    effectiveVisibility > 0 && effectiveSettings.wallpaperMotion === 'dynamic' && !reducedMotion,
+    effectiveVisibility > 0 &&
+      effectiveSettings.wallpaperMotion === 'dynamic' &&
+      isSceneWallpaper(effectiveSettings.wallpaperId) &&
+      !reducedMotion,
   );
-  const downloadPending = imageAsset.loading || videoAsset.loading;
-  const downloadFailed = imageAsset.failed || videoAsset.failed;
-  const downloadBytes = imageAsset.total + videoAsset.total;
+  const builtinParallaxActive =
+    effectiveVisibility > 0 &&
+    effectiveSettings.wallpaperId !== 'none' &&
+    effectiveSettings.wallpaperId !== 'custom' &&
+    hasBuiltinParallaxWallpaper(effectiveSettings.wallpaperId) &&
+    (effectiveSettings.wallpaperMotion === 'parallax' ||
+      (effectiveSettings.wallpaperMotion === 'dynamic' &&
+        !isSceneWallpaper(effectiveSettings.wallpaperId)));
+  const parallaxAsset = useWallpaperAsset(
+    effectiveSettings.wallpaperId,
+    'parallax',
+    builtinParallaxActive && !reducedMotion,
+  );
+  const downloadPending = imageAsset.loading || videoAsset.loading || parallaxAsset.loading;
+  const downloadFailed = imageAsset.failed || videoAsset.failed || parallaxAsset.failed;
+  const downloadBytes = imageAsset.total + videoAsset.total + parallaxAsset.total;
   const downloadProgress =
-    downloadBytes > 0 ? (imageAsset.loaded + videoAsset.loaded) / downloadBytes : 0;
-  const downloadRetryReason = imageAsset.retryReason ?? videoAsset.retryReason;
+    downloadBytes > 0
+      ? (imageAsset.loaded + videoAsset.loaded + parallaxAsset.loaded) / downloadBytes
+      : 0;
+  const downloadRetryReason =
+    imageAsset.retryReason ?? videoAsset.retryReason ?? parallaxAsset.retryReason;
   const retryDownload = useCallback(() => {
     imageAsset.retry();
     videoAsset.retry();
-  }, [imageAsset.retry, videoAsset.retry]);
+    parallaxAsset.retry();
+  }, [imageAsset.retry, videoAsset.retry, parallaxAsset.retry]);
   const customUrl = normalizeCustomWallpaperUrl(effectiveSettings.customWallpaperUrl);
+  const customAnimated = isCustomWallpaperAnimated(customUrl);
+  const customParallax = isCustomWallpaperParallax(customUrl);
   const background =
     effectiveSettings.wallpaperId === 'custom'
       ? customUrl
-        ? isCustomWallpaperVideo(customUrl)
+        ? customAnimated
           ? effectiveSettings.customWallpaperFallbackUrl
             ? `url("${normalizeCustomWallpaperUrl(effectiveSettings.customWallpaperFallbackUrl)}")`
             : 'none'
@@ -270,7 +309,7 @@ export function WallpaperSettingsProvider({
     blur: blurPreview ?? effectiveSettings.wallpaperBlur ?? 0,
     reducedMotion,
     decodeUrl:
-      effectiveSettings.wallpaperId === 'custom' && !isCustomWallpaperVideo(customUrl)
+      effectiveSettings.wallpaperId === 'custom' && !customAnimated
         ? customUrl || undefined
         : undefined,
   });
@@ -534,9 +573,23 @@ export function WallpaperSettingsProvider({
     const blur = value === null ? null : clampAppearanceWallpaperBlur(value);
     setBlurPreview(blur === (settingsRef.current.wallpaperBlur ?? 0) ? null : blur);
   }, []);
+  const setParallaxIntensity = useCallback(
+    (value: number) => {
+      setParallaxIntensityPreview(null);
+      patch({ wallpaperParallaxIntensity: clampAppearanceWallpaperParallaxIntensity(value) });
+    },
+    [patch],
+  );
+  const previewParallaxIntensity = useCallback((value: number | null) => {
+    const next = value === null ? null : clampAppearanceWallpaperParallaxIntensity(value);
+    setParallaxIntensityPreview(
+      next === (settingsRef.current.wallpaperParallaxIntensity ?? 1) ? null : next,
+    );
+  }, []);
   const resetWallpaper = useCallback(() => {
     setBlurPreview(null);
     setVisibilityPreview(null);
+    setParallaxIntensityPreview(null);
     const preview: Partial<WallpaperSettings> = {
       wallpaperId: DEFAULT_APPEARANCE_SETTINGS.wallpaperId,
       wallpaperOverlay: DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay,
@@ -544,6 +597,7 @@ export function WallpaperSettingsProvider({
       desktopVisibility: null,
       wallpaperBlur: null,
       wallpaperMotion: DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion,
+      wallpaperParallaxIntensity: null,
     };
     if (getBridge() && settingsRef.current.customizedKeys)
       patch({}, ['wallpaper', 'desktopVisibility']);
@@ -566,10 +620,24 @@ export function WallpaperSettingsProvider({
     setBlurPreview(blur === currentBlur ? null : blur);
   }, []);
 
+  const previewCompanionParallaxIntensity = useCallback((key: string, value: number | null) => {
+    if (activeCompanionKeyRef.current !== key) return;
+    const next = value === null ? null : clampAppearanceWallpaperParallaxIntensity(value);
+    const currentIntensity = companionMapRef.current[key]?.wallpaperParallaxIntensity ?? 1;
+    setParallaxIntensityPreview(next === currentIntensity ? null : next);
+  }, []);
+
   const companionOverrideActive = hasCompanionWallpaperOverride(activeCompanionEntry);
   const appVisibility = companionOverrideActive
     ? getBackgroundVisibility(settings, isDark)
     : effectiveVisibility;
+  const appParallaxIntensity = companionOverrideActive
+    ? clampAppearanceWallpaperParallaxIntensity(settings.wallpaperParallaxIntensity ?? 1)
+    : (parallaxIntensityPreview ??
+      clampAppearanceWallpaperParallaxIntensity(settings.wallpaperParallaxIntensity ?? 1));
+  const effectiveParallaxIntensity =
+    parallaxIntensityPreview ??
+    clampAppearanceWallpaperParallaxIntensity(effectiveSettings.wallpaperParallaxIntensity ?? 1);
 
   const value = useMemo<WallpaperSettingsContextValue>(
     () => ({
@@ -579,6 +647,7 @@ export function WallpaperSettingsProvider({
         : (blurPreview ?? settings.wallpaperBlur),
       visibility: appVisibility,
       lastBlur: lastBlurRef.current,
+      parallaxIntensity: appParallaxIntensity,
       playbackFailed:
         !companionOverrideActive && !!failedUrl && failedUrl === settings.customWallpaperUrl,
       downloadPending: companionOverrideActive ? false : downloadPending,
@@ -591,6 +660,8 @@ export function WallpaperSettingsProvider({
       previewVisibility,
       setBlur,
       previewBlur,
+      setParallaxIntensity,
+      previewParallaxIntensity,
       setMotion,
       resetWallpaper,
     }),
@@ -601,7 +672,10 @@ export function WallpaperSettingsProvider({
       previewVisibility,
       setBlur,
       previewBlur,
+      setParallaxIntensity,
+      previewParallaxIntensity,
       blurPreview,
+      appParallaxIntensity,
       setWallpaper,
       settings,
       companionOverrideActive,
@@ -622,6 +696,7 @@ export function WallpaperSettingsProvider({
       patchCompanion,
       previewCompanionVisibility,
       previewCompanionBlur,
+      previewCompanionParallaxIntensity,
       importCompanionWallpaper,
       removeCompanionWallpaper,
     }),
@@ -629,6 +704,7 @@ export function WallpaperSettingsProvider({
       patchCompanion,
       previewCompanionVisibility,
       previewCompanionBlur,
+      previewCompanionParallaxIntensity,
       importCompanionWallpaper,
       removeCompanionWallpaper,
     ],
@@ -642,6 +718,7 @@ export function WallpaperSettingsProvider({
       isDark,
       blurPreview,
       visibilityPreview,
+      parallaxIntensityPreview,
       lastBlur: lastBlurRef.current,
       playbackFailed: !!failedUrl && failedUrl === effectiveSettings.customWallpaperUrl,
       downloadPending,
@@ -657,6 +734,7 @@ export function WallpaperSettingsProvider({
       isDark,
       blurPreview,
       visibilityPreview,
+      parallaxIntensityPreview,
       failedUrl,
       effectiveSettings.customWallpaperUrl,
       downloadPending,
@@ -667,21 +745,39 @@ export function WallpaperSettingsProvider({
     ],
   );
 
+  const activeBuiltinParallaxUrl = builtinParallaxActive ? parallaxAsset.url : null;
+
   return (
     <AppearanceMotionContext.Provider value={reducedMotion}>
       <CompanionWallpaperActionsContext.Provider value={companionActions}>
         <CompanionWallpaperRuntimeContext.Provider value={companionRuntime}>
           <WallpaperSettingsContext.Provider value={value}>
-            {effectiveVisibility > 0 && (
-              <WallpaperVideo
-                wallpaperId={effectiveSettings.wallpaperId}
-                motion={effectiveSettings.wallpaperMotion}
-                customWallpaperUrl={effectiveSettings.customWallpaperUrl}
-                officialVideoUrl={videoAsset.url}
-                onFailure={onPlaybackFailure}
-                onReady={onPlaybackReady}
-              />
-            )}
+            {effectiveVisibility > 0 &&
+              (effectiveSettings.wallpaperId === 'custom' && customParallax ? (
+                <WallpaperParallax
+                  sceneUrl={customUrl}
+                  motion={effectiveSettings.wallpaperMotion}
+                  intensity={effectiveParallaxIntensity}
+                  onFailure={onPlaybackFailure}
+                  onReady={onPlaybackReady}
+                />
+              ) : activeBuiltinParallaxUrl ? (
+                <WallpaperParallax
+                  sceneUrl={activeBuiltinParallaxUrl}
+                  motion="parallax"
+                  intensity={effectiveParallaxIntensity}
+                  onReady={onPlaybackReady}
+                />
+              ) : (
+                <WallpaperVideo
+                  wallpaperId={effectiveSettings.wallpaperId}
+                  motion={effectiveSettings.wallpaperMotion}
+                  customWallpaperUrl={effectiveSettings.customWallpaperUrl}
+                  officialVideoUrl={videoAsset.url}
+                  onFailure={onPlaybackFailure}
+                  onReady={onPlaybackReady}
+                />
+              ))}
             {children}
           </WallpaperSettingsContext.Provider>
         </CompanionWallpaperRuntimeContext.Provider>
@@ -756,6 +852,7 @@ export function useCompanionWallpaperSettings(
   const followApp = useCallback(() => {
     actions.previewCompanionBlur(companionKey, null);
     actions.previewCompanionVisibility(companionKey, null);
+    actions.previewCompanionParallaxIntensity(companionKey, null);
     actions.patchCompanion(companionKey, { wallpaperId: null }, true);
   }, [actions, companionKey]);
   const setVisibility = useCallback(
@@ -784,6 +881,19 @@ export function useCompanionWallpaperSettings(
     (value: number | null) => actions.previewCompanionBlur(companionKey, value),
     [actions, companionKey],
   );
+  const setParallaxIntensity = useCallback(
+    (value: number) => {
+      actions.previewCompanionParallaxIntensity(companionKey, null);
+      actions.patchCompanion(companionKey, {
+        wallpaperParallaxIntensity: clampAppearanceWallpaperParallaxIntensity(value),
+      });
+    },
+    [actions, companionKey],
+  );
+  const previewParallaxIntensity = useCallback(
+    (value: number | null) => actions.previewCompanionParallaxIntensity(companionKey, value),
+    [actions, companionKey],
+  );
   const setMotion = useCallback(
     (value: WallpaperMotion) => actions.patchCompanion(companionKey, { wallpaperMotion: value }),
     [actions, companionKey],
@@ -803,6 +913,10 @@ export function useCompanionWallpaperSettings(
   const wallpaperBlur = isActive
     ? (runtime.blurPreview ?? normalized.wallpaperBlur)
     : normalized.wallpaperBlur;
+  const parallaxIntensity = isActive
+    ? (runtime.parallaxIntensityPreview ??
+      clampAppearanceWallpaperParallaxIntensity(normalized.wallpaperParallaxIntensity ?? 1))
+    : clampAppearanceWallpaperParallaxIntensity(normalized.wallpaperParallaxIntensity ?? 1);
 
   return useMemo<CompanionWallpaperControllerValue>(
     () => ({
@@ -810,6 +924,7 @@ export function useCompanionWallpaperSettings(
       wallpaperBlur,
       visibility,
       lastBlur: runtime.lastBlur,
+      parallaxIntensity,
       playbackFailed: isActive && runtime.playbackFailed,
       downloadPending: isActive && runtime.downloadPending,
       downloadFailed: isActive && runtime.downloadFailed,
@@ -821,6 +936,8 @@ export function useCompanionWallpaperSettings(
       previewVisibility,
       setBlur,
       previewBlur,
+      setParallaxIntensity,
+      previewParallaxIntensity,
       setMotion,
       resetWallpaper: followApp,
       isFollowingApp,
@@ -834,6 +951,7 @@ export function useCompanionWallpaperSettings(
       normalized,
       wallpaperBlur,
       visibility,
+      parallaxIntensity,
       runtime.lastBlur,
       isActive,
       runtime.playbackFailed,
@@ -847,6 +965,8 @@ export function useCompanionWallpaperSettings(
       previewVisibility,
       setBlur,
       previewBlur,
+      setParallaxIntensity,
+      previewParallaxIntensity,
       setMotion,
       followApp,
       isFollowingApp,

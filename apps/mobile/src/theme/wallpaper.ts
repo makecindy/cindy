@@ -1,6 +1,30 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import type { ImageSourcePropType } from 'react-native';
+import type { ParallaxWallpaperScene } from '@cindy/maker-shared/parallax-wallpaper';
 import type { ThemeColors, ThemeMode } from './tokens';
 import type { ImagePickerAsset } from 'expo-image-picker';
+
+export interface MobileParallaxLayerAsset {
+  source: ImageSourcePropType;
+  z: number;
+  blur?: number;
+  opacity?: number;
+}
+
+export interface MobileParallaxSceneAsset {
+  scene: ParallaxWallpaperScene;
+  layers: readonly MobileParallaxLayerAsset[];
+}
+
+export type WallpaperMotionMode = 'static' | 'parallax' | 'dynamic';
+
+export interface WallpaperSceneSource {
+  focus: number;
+  image: () => ImageSourcePropType;
+  video: () => number;
+  tile: () => ImageSourcePropType;
+  parallax?: () => MobileParallaxSceneAsset;
+}
 
 export function supportsAppWallpaper(platform: string) {
   return platform === 'ios' || platform === 'android';
@@ -10,7 +34,10 @@ export function supportsCompanionWallpaper(platform: string) {
   return platform === 'ios';
 }
 
-export const wallpaperSources = {
+export const wallpaperSources: Record<
+  'cindy-whisper' | 'cindy-night-glance' | 'cindy-scarlet-stroll' | 'cindy-neon' | 'cindy-prism',
+  WallpaperSceneSource
+> = {
   'cindy-whisper': {
     focus: 0.67,
     image: () => require('../../assets/wallpapers/cindy-whisper.jpg'),
@@ -46,23 +73,63 @@ export const wallpaperSources = {
 export type SceneId = keyof typeof wallpaperSources;
 export type WallpaperId = 'none' | 'custom' | SceneId;
 export type CustomWallpaperFile = {
-  id: string; width: number; height: number; video: 'mp4' | 'mov' | 'm4v' | null;
+  id: string;
+  width: number;
+  height: number;
+  video: 'mp4' | 'mov' | 'm4v' | null;
+  parallax?: boolean;
 };
-export type CustomWallpaper = CustomWallpaperFile & { imageUri: string; videoUri: string | null };
+export type CustomWallpaper = CustomWallpaperFile & {
+  imageUri: string;
+  videoUri: string | null;
+  parallaxScene?: MobileParallaxSceneAsset | null;
+};
+
+export function hasCustomWallpaperMotion(custom: CustomWallpaper | null | undefined): boolean {
+  return Boolean(custom?.video || custom?.parallaxScene);
+}
 export type WallpaperAppearance = {
   visibility: number | null;
   blur: number;
+  parallaxIntensity?: number;
 };
-export const defaultWallpaperAppearance: WallpaperAppearance = { visibility: null, blur: 0 };
+export const defaultWallpaperAppearance: WallpaperAppearance = {
+  visibility: null,
+  blur: 0,
+};
+
+export function wallpaperParallaxIntensity(intensity?: number | null): number {
+  if (typeof intensity === 'number' && Number.isFinite(intensity)) {
+    return Math.max(0, Math.min(200, Math.round(intensity)));
+  }
+  return 100;
+}
+
+export function resolveWallpaperMotionMode(choice: {
+  dynamic: boolean;
+  motion?: WallpaperMotionMode;
+}): WallpaperMotionMode {
+  if (choice.motion === 'parallax' || choice.motion === 'dynamic' || choice.motion === 'static') {
+    return choice.motion;
+  }
+  return choice.dynamic ? 'dynamic' : 'static';
+}
 
 export function wallpaperVisibility(visibility: number | null, mode: ThemeMode) {
   return visibility ?? (mode === 'dark' ? 16 : 22);
 }
 
-export type WallpaperChoice = { appearance?: WallpaperAppearance; selected: WallpaperId; dynamic: boolean; custom: CustomWallpaper | null };
+export type WallpaperChoice = {
+  appearance?: WallpaperAppearance;
+  selected: WallpaperId;
+  dynamic: boolean;
+  motion?: WallpaperMotionMode;
+  custom: CustomWallpaper | null;
+};
 export type CompanionWallpaperEntry = {
   selected: WallpaperId | null;
   dynamic: boolean;
+  motion?: WallpaperMotionMode;
   custom: CustomWallpaper | null;
 };
 export type CompanionWallpaperMap = Record<string, CompanionWallpaperEntry>;
@@ -104,22 +171,33 @@ export function resolveEffectiveWallpaperChoice(
 ): WallpaperChoice {
   if (!hasCompanionWallpaperOverride(entry)) return appChoice;
   const selected = entry!.selected!;
+  const mode = resolveWallpaperMotionMode(entry!);
   if (selected === 'custom') {
+    const canMove = hasCustomWallpaperMotion(entry!.custom);
+    const effectiveMode: WallpaperMotionMode = canMove ? mode : 'static';
     return {
       selected: 'custom',
-      dynamic: !!entry!.custom?.video && entry!.dynamic,
+      dynamic: effectiveMode === 'dynamic',
+      ...(effectiveMode === 'parallax' ? { motion: 'parallax' } : {}),
       custom: entry!.custom,
+      appearance: appChoice.appearance,
     };
   }
   if (selected === 'none') {
-    return { selected: 'none', dynamic: false, custom: entry!.custom };
+    return { selected: 'none', dynamic: false, custom: entry!.custom, appearance: appChoice.appearance };
   }
-  return { selected, dynamic: entry!.dynamic, custom: entry!.custom };
+  return {
+    selected,
+    dynamic: mode === 'dynamic',
+    ...(mode === 'parallax' ? { motion: 'parallax' } : {}),
+    custom: entry!.custom,
+    appearance: appChoice.appearance,
+  };
 }
 
 export interface WallpaperContextValue extends WallpaperChoice {
   setAppearance: (change: Partial<WallpaperAppearance>) => Promise<void>;
-  select: (id: WallpaperId, dynamic?: boolean) => Promise<void>;
+  select: (id: WallpaperId, motion?: boolean | WallpaperMotionMode) => Promise<void>;
   importCustom: (asset: ImagePickerAsset) => Promise<void>;
   removeCustom: () => Promise<void>;
 }
@@ -146,7 +224,7 @@ export interface CompanionWallpaperStateValue {
 export interface CompanionWallpaperActionsValue {
   pushActiveCompanion: (token: symbol, key: string) => void;
   removeActiveCompanion: (token: symbol) => void;
-  selectCompanion: (key: string, id: WallpaperId, dynamic?: boolean) => Promise<void>;
+  selectCompanion: (key: string, id: WallpaperId, motion?: boolean | WallpaperMotionMode) => Promise<void>;
   followAppCompanion: (key: string) => Promise<void>;
   importCompanionCustom: (key: string, asset: ImagePickerAsset) => Promise<void>;
   removeCompanionCustom: (key: string) => Promise<void>;
@@ -194,8 +272,8 @@ export function useCompanionWallpaper(companionKey: string | null) {
     [appChoice, entry],
   );
   const select = useCallback(
-    (id: WallpaperId, dynamic?: boolean) =>
-      companionKey ? actions.selectCompanion(companionKey, id, dynamic) : Promise.resolve(),
+    (id: WallpaperId, motion?: boolean | WallpaperMotionMode) =>
+      companionKey ? actions.selectCompanion(companionKey, id, motion) : Promise.resolve(),
     [actions, companionKey],
   );
   const followApp = useCallback(
@@ -217,6 +295,7 @@ export function useCompanionWallpaper(companionKey: string | null) {
       appChoice,
       selected: entry.selected,
       dynamic: entry.dynamic,
+      motion: resolveWallpaperMotionMode(entry),
       custom: entry.custom,
       effectiveChoice,
       select,
@@ -224,7 +303,7 @@ export function useCompanionWallpaper(companionKey: string | null) {
       importCustom,
       removeCustom,
     }),
-    [isFollowingApp, appChoice, entry.selected, entry.dynamic, entry.custom, effectiveChoice, select, followApp, importCustom, removeCustom],
+    [isFollowingApp, appChoice, entry, effectiveChoice, select, followApp, importCustom, removeCustom],
   );
 }
 

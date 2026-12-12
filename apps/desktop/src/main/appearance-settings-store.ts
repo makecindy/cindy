@@ -104,7 +104,7 @@ export const __testing = {
 
 const portableAppearance = portableOverrideSettings(store, {
   omitKeys: ['customWallpaperUrl', 'customWallpaperFallbackUrl', 'uiFontResource', 'codeFontResource', 'bodyFontResource', 'terminalFontResource'],
-  optionalKeys: ['wallpaperBlur', 'wallpaperVisibility', 'desktopVisibility'],
+  optionalKeys: ['wallpaperBlur', 'wallpaperVisibility', 'desktopVisibility', 'wallpaperParallaxIntensity'],
   filter: (values) => {
     if (values.wallpaperId !== 'custom') return values;
     const rest = { ...values };

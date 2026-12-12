@@ -180,7 +180,8 @@
     "./host-ssh-window": "./src/hostSshWindow.ts",
     "./host-platform-rpc": "./src/hostPlatformRpc.ts",
     "./settings-tabs": "./src/settingsTabs.ts",
-    "./settings-navigation": "./src/settingsNavigation.ts"
+    "./settings-navigation": "./src/settingsNavigation.ts",
+    "./parallax-wallpaper": "./src/parallaxWallpaper.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

@@ -57,6 +57,7 @@ vi.mock('../companion-wallpaper-settings.js', () => ({
 vi.mock('../wallpaper-video.js', () => ({
   ensureWallpaperVideo: mocks.ensureVideo,
   ensureWallpaperImage: mocks.ensureVideo,
+  ensureWallpaperParallax: mocks.ensureVideo,
 }));
 
 vi.mock('electron', () => ({
@@ -312,7 +313,18 @@ describe('appearance settings IPC authorization', () => {
     expect(__testing.parsePatch({ wallpaperMotion: 'static' })).toEqual({
       wallpaperMotion: 'static',
     });
+    expect(__testing.parsePatch({ wallpaperMotion: 'parallax', wallpaperParallaxIntensity: 1.5 })).toEqual({
+      wallpaperMotion: 'parallax',
+      wallpaperParallaxIntensity: 1.5,
+    });
+    expect(__testing.parsePatch({ wallpaperParallaxIntensity: 9 })).toEqual({
+      wallpaperParallaxIntensity: 2,
+    });
+    expect(__testing.parsePatch({ wallpaperParallaxIntensity: null })).toEqual({
+      wallpaperParallaxIntensity: null,
+    });
     expect(() => __testing.parsePatch({ wallpaperMotion: 'auto' })).toThrow();
+    expect(() => __testing.parsePatch({ wallpaperParallaxIntensity: 'fast' })).toThrow();
   });
   beforeAll(() => {
     registerAppearanceSettingsIpc();

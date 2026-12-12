@@ -87,7 +87,9 @@
       },
       "followApp": "Suivre l'app",
       "followAppHint": "S'applique à toute l'application avec cet ami. Suit actuellement le fond d'écran de l'application : {{name}}.",
-      "companionHint": "S'applique à toute l'application avec cet ami. Choisissez Suivre l'app pour revenir au fond d'écran de l'application."
+      "companionHint": "S'applique à toute l'application avec cet ami. Choisissez Suivre l'app pour revenir au fond d'écran de l'application.",
+      "parallax": "Parallaxe",
+      "parallaxIntensityLabel": "Amplitude de mouvement"
     },
     "userBubble": {
       "title": "Couleur de mes bulles",

@@ -11,6 +11,8 @@ export function createWallpaperAssetsBridge() {
       ipcRenderer.invoke('appearance-settings:ensure-wallpaper-image', id),
     ensureWallpaperVideo: (id: WallpaperId): Promise<string | null> =>
       ipcRenderer.invoke('appearance-settings:ensure-wallpaper-video', id),
+    ensureWallpaperParallax: (id: WallpaperId): Promise<string | null> =>
+      ipcRenderer.invoke('appearance-settings:ensure-wallpaper-parallax', id),
     onWallpaperDownloadProgress: (callback: (progress: WallpaperDownloadProgress) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, progress: WallpaperDownloadProgress) =>
         callback(progress);

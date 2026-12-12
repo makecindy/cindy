@@ -21,19 +21,20 @@ export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
+  wallpaperParallaxIntensity?: number | null;
   appIcon?: AppIcon;
 }
 
 export { APP_ICONS, isAppIcon, type AppIcon };
 
-export type WallpaperMotion = 'static' | 'dynamic';
+export type WallpaperMotion = 'static' | 'dynamic' | 'parallax';
 
 export const WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL =
   'appearance-settings:wallpaper-download-progress';
 
 export interface WallpaperDownloadProgress {
   wallpaperId: WallpaperId;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'parallax';
   loaded: number;
   total: number;
   download?: DownloadProgress;
@@ -58,6 +59,7 @@ export interface AppearanceSettings extends PluginAppearanceSettingsFields {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion: WallpaperMotion;
+  wallpaperParallaxIntensity?: number | null;
   appIcon: AppIcon;
   customWallpaperUrl?: string;
   customWallpaperFallbackUrl?: string;
@@ -91,6 +93,7 @@ export const APPEARANCE_LIMITS = {
   wallpaperOverlay: { min: 0, max: 1, step: 0.05 },
   wallpaperVisibility: { min: 0, max: 1, step: 0.01 },
   wallpaperBlur: { min: 0, max: 20, step: 1 },
+  wallpaperParallaxIntensity: { min: 0, max: 2, step: 0.05 },
 } as const;
 
 export const SELECTABLE_WALLPAPER_IDS = [
@@ -117,13 +120,21 @@ export type WallpaperId = (typeof WALLPAPER_IDS)[number];
 
 export function normalizeCustomWallpaperUrl(value: unknown): string {
   return typeof value === 'string' &&
-    /^cindy-media:\/\/client-wallpaper\/[0-9a-f]{64}\.(webp|mp4)$/.test(value)
+    /^cindy-media:\/\/client-wallpaper\/[0-9a-f]{64}\.(webp|mp4|json)$/.test(value)
     ? value
     : '';
 }
 
 export function isCustomWallpaperVideo(value: unknown): boolean {
   return normalizeCustomWallpaperUrl(value).endsWith('.mp4');
+}
+
+export function isCustomWallpaperParallax(value: unknown): boolean {
+  return normalizeCustomWallpaperUrl(value).endsWith('.json');
+}
+
+export function isCustomWallpaperAnimated(value: unknown): boolean {
+  return isCustomWallpaperVideo(value) || isCustomWallpaperParallax(value);
 }
 
 export function getWallpaperVeil(overlay: number, isDark: boolean): number {
@@ -145,6 +156,26 @@ export function clampAppearanceWallpaperBlur(value: number): number {
     APPEARANCE_LIMITS.wallpaperBlur.max,
     0,
   );
+}
+
+export function clampAppearanceWallpaperParallaxIntensity(
+  value: number,
+  fallback = 1,
+): number {
+  if (!Number.isFinite(value)) return fallback;
+  const step = APPEARANCE_LIMITS.wallpaperParallaxIntensity.step;
+  const stepped = Math.round(value / step) * step;
+  return roundDecimal(
+    Math.min(
+      APPEARANCE_LIMITS.wallpaperParallaxIntensity.max,
+      Math.max(APPEARANCE_LIMITS.wallpaperParallaxIntensity.min, stepped),
+    ),
+    2,
+  );
+}
+
+export function normalizeWallpaperMotion(value: unknown): WallpaperMotion {
+  return value === 'dynamic' || value === 'parallax' ? value : 'static';
 }
 
 export function getWallpaperVisibility(
@@ -197,8 +228,13 @@ export function isValidAppearanceSetting(key: string, value: unknown): value is 
       && !/[\x00-\x1f]/.test(value);
   }
   if (key === 'wallpaperId') return (WALLPAPER_IDS as readonly unknown[]).includes(value);
-  if (key === 'wallpaperMotion') return value === 'static' || value === 'dynamic';
-  if (key === 'wallpaperOverlay' || key === 'wallpaperVisibility' || key === 'wallpaperBlur') {
+  if (key === 'wallpaperMotion') return value === 'static' || value === 'dynamic' || value === 'parallax';
+  if (
+    key === 'wallpaperOverlay' ||
+    key === 'wallpaperVisibility' ||
+    key === 'wallpaperBlur' ||
+    key === 'wallpaperParallaxIntensity'
+  ) {
     const limits = APPEARANCE_LIMITS[key];
     return typeof value === 'number' && Number.isFinite(value) && value >= limits.min && value <= limits.max;
   }
@@ -290,10 +326,18 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
       typeof value.wallpaperOverlay === 'number'
         ? clampAppearanceWallpaperOverlay(value.wallpaperOverlay)
         : DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay,
-    wallpaperMotion: value.wallpaperMotion === 'dynamic' ? 'dynamic' : 'static',
+    wallpaperMotion: normalizeWallpaperMotion(value.wallpaperMotion),
     appIcon: isAppIcon(value.appIcon) ? value.appIcon : DEFAULT_APPEARANCE_SETTINGS.appIcon,
     ...(typeof value.wallpaperBlur === 'number' && Number.isFinite(value.wallpaperBlur)
       ? { wallpaperBlur: clampAppearanceWallpaperBlur(value.wallpaperBlur) }
+      : {}),
+    ...(typeof value.wallpaperParallaxIntensity === 'number' &&
+    Number.isFinite(value.wallpaperParallaxIntensity)
+      ? {
+          wallpaperParallaxIntensity: clampAppearanceWallpaperParallaxIntensity(
+            value.wallpaperParallaxIntensity,
+          ),
+        }
       : {}),
     ...(typeof value.wallpaperVisibility === 'number' && Number.isFinite(value.wallpaperVisibility)
       ? { wallpaperVisibility: clampAppearanceWallpaperVisibility(value.wallpaperVisibility) }

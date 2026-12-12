@@ -12,7 +12,11 @@ type AssetState = {
   retryReason?: DownloadRetryReason;
 };
 
-export function useWallpaperAsset(id: WallpaperId, kind: 'image' | 'video', enabled: boolean) {
+export function useWallpaperAsset(
+  id: WallpaperId,
+  kind: 'image' | 'video' | 'parallax',
+  enabled: boolean,
+) {
   const key = `${id}:${kind}`;
   const [state, setState] = useState<AssetState | null>(null);
   const readyUrls = useRef(new Map<string, string>());
@@ -20,19 +24,33 @@ export function useWallpaperAsset(id: WallpaperId, kind: 'image' | 'video', enab
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const entry = isCdnWallpaper(id) ? manifest[id] : null;
   const videoBytes = entry && 'bytes' in entry && typeof entry.bytes === 'number' ? entry.bytes : 0;
-  const total = kind === 'image' ? (entry?.image.bytes ?? 0) : videoBytes;
+  const parallaxBytes =
+    entry && 'parallax' in entry && entry.parallax && typeof entry.parallax.bytes === 'number'
+      ? entry.parallax.bytes
+      : 0;
+  const total =
+    kind === 'image' ? (entry?.image.bytes ?? 0) : kind === 'video' ? videoBytes : parallaxBytes;
   const active = enabled && total > 0;
   const url = readyUrls.current.get(key) ?? (state?.key === key ? state.url : null);
   const failed = active && !url && state?.key === key && state.status === 'failed';
   const bridge = window.electronAPI?.appearanceSettings;
   const canEnsure = Boolean(
-    kind === 'image' ? bridge?.ensureWallpaperImage : bridge?.ensureWallpaperVideo,
+    kind === 'image'
+      ? bridge?.ensureWallpaperImage
+      : kind === 'video'
+        ? bridge?.ensureWallpaperVideo
+        : bridge?.ensureWallpaperParallax,
   );
 
   useEffect(() => {
     if (!active || url) return;
     const bridge = window.electronAPI?.appearanceSettings;
-    const ensure = kind === 'image' ? bridge?.ensureWallpaperImage : bridge?.ensureWallpaperVideo;
+    const ensure =
+      kind === 'image'
+        ? bridge?.ensureWallpaperImage
+        : kind === 'video'
+          ? bridge?.ensureWallpaperVideo
+          : bridge?.ensureWallpaperParallax;
     if (!ensure) return;
     let current = true;
     let running = false;

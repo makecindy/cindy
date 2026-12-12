@@ -87,7 +87,9 @@
       },
       "followApp": "跟随应用",
       "followAppHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；当前跟随应用壁纸：{{name}}。",
-      "companionHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；选择「跟随应用」可恢复应用壁纸。"
+      "companionHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；选择「跟随应用」可恢复应用壁纸。",
+      "parallax": "视差",
+      "parallaxIntensityLabel": "移动幅度"
     },
     "userBubble": {
       "title": "我的消息气泡颜色",

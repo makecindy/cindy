@@ -2,7 +2,7 @@ import { WallpaperPlaylistCard } from './WallpaperPlaylistCard';
 import { appearanceSettings } from './AppearanceSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { useTranslation } from 'react-i18next';
-import { RotateCcw, ImagePlus, Film } from 'lucide-react';
+import { RotateCcw, ImagePlus, Film, Layers } from 'lucide-react';
 import { useEffect, useCallback, useId, useRef, useState } from 'react';
 import { extractIpcError } from '@/utils/ipcError';
 import { downloadPercentLabel } from '@/components/ui/download-meter';
@@ -17,14 +17,22 @@ import {
   useWallpaperSettings,
   type WallpaperSettingsContextValue,
 } from '@/hooks/useWallpaperSettings';
-import { getBuiltinWallpaperPreview, isCdnWallpaper, isSceneWallpaper } from '@/lib/wallpaper';
+import {
+  getBuiltinWallpaperPreview,
+  hasBuiltinParallaxWallpaper,
+  isCdnWallpaper,
+  isSceneWallpaper,
+} from '@/lib/wallpaper';
 import {
   APPEARANCE_LIMITS,
   DEFAULT_APPEARANCE_SETTINGS,
+  isCustomWallpaperParallax,
   isCustomWallpaperVideo,
+  normalizeCustomWallpaperUrl,
   RETIRED_WALLPAPER_IDS,
   SELECTABLE_WALLPAPER_IDS,
   type WallpaperId,
+  type WallpaperMotion,
 } from '@/../shared/appearanceSettings';
 import {
   SETTINGS_HINT,
@@ -87,6 +95,7 @@ export function WallpaperPickerCard({
     lastBlur,
     visibility,
     wallpaperMotion,
+    parallaxIntensity,
     customWallpaperUrl,
     playbackFailed,
     downloadPending,
@@ -99,6 +108,8 @@ export function WallpaperPickerCard({
     previewVisibility,
     setBlur,
     previewBlur,
+    setParallaxIntensity,
+    previewParallaxIntensity,
     setMotion,
   } = controller;
 
@@ -123,26 +134,72 @@ export function WallpaperPickerCard({
   const cancelVisibilityPreview = useCallback(() => {
     queueMicrotask(() => previewVisibility(null));
   }, [previewVisibility]);
+  const cancelParallaxIntensityPreview = useCallback(() => {
+    queueMicrotask(() => previewParallaxIntensity(null));
+  }, [previewParallaxIntensity]);
   useEffect(() => {
     const cancelPreviews = () => {
       cancelBlurPreview();
       cancelVisibilityPreview();
+      cancelParallaxIntensityPreview();
     };
     window.addEventListener('blur', cancelPreviews);
     return () => {
       window.removeEventListener('blur', cancelPreviews);
       previewBlur(null);
       previewVisibility(null);
+      previewParallaxIntensity(null);
     };
-  }, [cancelBlurPreview, cancelVisibilityPreview, previewBlur, previewVisibility]);
+  }, [
+    cancelBlurPreview,
+    cancelVisibilityPreview,
+    cancelParallaxIntensityPreview,
+    previewBlur,
+    previewVisibility,
+    previewParallaxIntensity,
+  ]);
   useEffect(() => {
-    if (visibility === 0) previewBlur(null);
-  }, [visibility, previewBlur]);
+    if (visibility === 0) {
+      previewBlur(null);
+      previewParallaxIntensity(null);
+    }
+  }, [visibility, previewBlur, previewParallaxIntensity]);
 
   const desktopBlurSwitch =
     !isFollowingApp && wallpaperId === 'none' && window.electronAPI?.platform === 'win32';
-  const customVideo = isCustomWallpaperVideo(customWallpaperUrl);
+  const supportsVideo =
+    isSceneWallpaper(wallpaperId) ||
+    (wallpaperId === 'custom' && isCustomWallpaperVideo(customWallpaperUrl));
+  const supportsParallax =
+    (wallpaperId !== 'none' &&
+      wallpaperId !== 'custom' &&
+      hasBuiltinParallaxWallpaper(wallpaperId)) ||
+    (wallpaperId === 'custom' && isCustomWallpaperParallax(customWallpaperUrl));
+  const motionOptions: ReadonlyArray<{ value: WallpaperMotion; label: string }> = [
+    { value: 'static', label: t('settings.appearance.wallpaper.motionStatic') },
+    ...(supportsParallax
+      ? [{ value: 'parallax' as const, label: t('settings.appearance.wallpaper.motionParallax') }]
+      : []),
+    ...(supportsVideo
+      ? [{ value: 'dynamic' as const, label: t('settings.appearance.wallpaper.motionDynamic') }]
+      : []),
+  ];
+  const activeMotion: WallpaperMotion =
+    wallpaperMotion === 'parallax'
+      ? supportsParallax
+        ? 'parallax'
+        : 'static'
+      : wallpaperMotion === 'dynamic'
+        ? supportsVideo
+          ? 'dynamic'
+          : supportsParallax
+            ? 'parallax'
+            : 'static'
+        : 'static';
+  const parallaxSelected = supportsParallax && activeMotion === 'parallax';
+  const customFallbackUrl = normalizeCustomWallpaperUrl(controller.customWallpaperFallbackUrl);
   const appCustomVideo = isCustomWallpaperVideo(followAppOption?.appCustomWallpaperUrl);
+  const appCustomParallax = isCustomWallpaperParallax(followAppOption?.appCustomWallpaperUrl);
   const downloading = !isFollowingApp && isCdnWallpaper(wallpaperId) && downloadPending;
   const retryable = !isFollowingApp && isCdnWallpaper(wallpaperId) && downloadFailed && !downloadPending;
   const entryId = focusedTileId ?? (retryable ? wallpaperId : activeTileId) ?? pickerIds[0];
@@ -183,6 +240,7 @@ export function WallpaperPickerCard({
 
   const visibilityHintId = `${idPrefix}-visibility-hint`;
   const blurHintId = `${idPrefix}-blur-hint`;
+  const parallaxIntensityHintId = `${idPrefix}-parallax-intensity-hint`;
 
   return (
     <SettingsCard>
@@ -205,11 +263,18 @@ export function WallpaperPickerCard({
             const background = isFollowTile
               ? followAppOption!.appWallpaperId === 'custom' &&
                 followAppOption!.appCustomWallpaperUrl &&
-                !appCustomVideo
+                !appCustomVideo &&
+                !appCustomParallax
                 ? `url("${followAppOption!.appCustomWallpaperUrl}")`
                 : getBuiltinWallpaperPreview(followAppOption!.appWallpaperId)
-              : id === 'custom' && pickerUrl && !isCustomWallpaperVideo(pickerUrl)
-                ? `url("${pickerUrl}")`
+              : id === 'custom' && pickerUrl
+                ? isCustomWallpaperParallax(pickerUrl)
+                  ? customFallbackUrl
+                    ? `url("${customFallbackUrl}")`
+                    : undefined
+                  : !isCustomWallpaperVideo(pickerUrl)
+                    ? `url("${pickerUrl}")`
+                    : undefined
                 : getBuiltinWallpaperPreview(id);
             return (
               <Tip
@@ -329,6 +394,11 @@ export function WallpaperPickerCard({
                         <Film size={22} aria-hidden="true" />
                       </span>
                     ) : null}
+                    {isFollowTile && followAppOption!.appWallpaperId === 'custom' && appCustomParallax ? (
+                      <span className="absolute inset-0 flex items-center justify-center text-[var(--settings-section-sublabel)]">
+                        <Layers size={22} aria-hidden="true" />
+                      </span>
+                    ) : null}
                     {isFollowTile && followAppOption!.appWallpaperId === 'none' ? (
                       <span className="absolute inset-0 flex items-center justify-center px-1.5 text-center text-12 text-[var(--settings-section-sublabel)]">
                         {followAppOption!.label}
@@ -337,6 +407,11 @@ export function WallpaperPickerCard({
                     {id === 'custom' && isCustomWallpaperVideo(pickerUrl) ? (
                       <span className="absolute inset-0 flex items-center justify-center text-[var(--settings-section-sublabel)]">
                         <Film size={22} aria-hidden="true" />
+                      </span>
+                    ) : null}
+                    {id === 'custom' && isCustomWallpaperParallax(pickerUrl) && !customFallbackUrl ? (
+                      <span className="absolute inset-0 flex items-center justify-center text-[var(--settings-section-sublabel)]">
+                        <Layers size={22} aria-hidden="true" />
                       </span>
                     ) : null}
                     {id === 'custom' && !pickerUrl ? (
@@ -432,7 +507,7 @@ export function WallpaperPickerCard({
         </SettingsBlock>
       ) : (
         <>
-          {(isSceneWallpaper(wallpaperId) || (wallpaperId === 'custom' && customVideo)) && (
+          {(supportsVideo || supportsParallax) && (
             <SettingsRow
               title={t('settings.appearance.wallpaper.motionLabel')}
               hint={t('settings.appearance.wallpaper.motionHint')}
@@ -440,14 +515,46 @@ export function WallpaperPickerCard({
                 <SegmentedControl
                   data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
                   aria-label={t('settings.appearance.wallpaper.motionLabel')}
-                  value={wallpaperMotion}
+                  value={activeMotion}
                   onValueChange={setMotion}
-                  options={appearanceSettings.wallpaperCustomChoose.options.map(
-                    ({ value, labelKey }) => ({ value, label: t(labelKey) }),
-                  )}
+                  options={motionOptions}
                 />
               }
             />
+          )}
+
+          {parallaxSelected && (
+            <SettingsBlock className="flex flex-col gap-2">
+              <div className="flex items-center gap-3">
+                <span className="shrink-0 text-12 text-[var(--settings-section-sublabel)]">
+                  {t('settings.appearance.wallpaper.parallaxIntensityLabel')}
+                </span>
+                <Slider
+                  data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
+                  min={APPEARANCE_LIMITS.wallpaperParallaxIntensity.min}
+                  max={APPEARANCE_LIMITS.wallpaperParallaxIntensity.max}
+                  step={APPEARANCE_LIMITS.wallpaperParallaxIntensity.step}
+                  value={[parallaxIntensity]}
+                  disabled={visibility === 0}
+                  onValueChange={([value]) => {
+                    if (typeof value === 'number') previewParallaxIntensity(value);
+                  }}
+                  onValueCommit={([value]) => {
+                    if (typeof value === 'number') setParallaxIntensity(value);
+                  }}
+                  onPointerCancel={cancelParallaxIntensityPreview}
+                  onLostPointerCapture={cancelParallaxIntensityPreview}
+                  aria-label={t('settings.appearance.wallpaper.parallaxIntensityLabel')}
+                  aria-describedby={parallaxIntensityHintId}
+                />
+                <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
+                  {Math.round(parallaxIntensity * 100)}%
+                </span>
+              </div>
+              <p id={parallaxIntensityHintId} className={SETTINGS_HINT}>
+                {t('settings.appearance.wallpaper.parallaxIntensityHint')}
+              </p>
+            </SettingsBlock>
           )}
 
           <SettingsBlock className="flex flex-col gap-3">
@@ -571,6 +678,7 @@ export function WallpaperSection() {
     wallpaperVisibility,
     wallpaperBlur,
     wallpaperMotion,
+    wallpaperParallaxIntensity,
     setWallpaper,
     resetWallpaper,
   } = controller;
@@ -609,7 +717,8 @@ export function WallpaperSection() {
                 wallpaperOverlay === DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay &&
                 wallpaperVisibility == null &&
                 wallpaperBlur == null &&
-                wallpaperMotion === DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion))
+                wallpaperMotion === DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion &&
+                wallpaperParallaxIntensity == null))
           }
         >
           <RotateCcw size={14} aria-hidden />

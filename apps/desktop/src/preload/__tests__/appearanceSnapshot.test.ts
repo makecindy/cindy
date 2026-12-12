@@ -37,6 +37,7 @@ describe.each(['sidebar', 'resource'])('%s appearance startup', (kind) => {
     getSync(): AppearanceSettings | null;
     onChanged(callback: (settings: AppearanceSettings) => void): () => void;
     ensureWallpaperImage?: (id: string) => Promise<string | null>;
+    ensureWallpaperParallax?: (id: string) => Promise<string | null>;
     ensureWallpaperVideo?: (id: string) => Promise<string | null>;
     onWallpaperDownloadProgress: (
       callback: (progress: WallpaperDownloadProgress) => void,
@@ -64,6 +65,7 @@ describe.each(['sidebar', 'resource'])('%s appearance startup', (kind) => {
     expect(bridge.getSync()).toEqual(latest);
     expect(Object.keys(bridge).sort()).toEqual([
       'ensureWallpaperImage',
+      'ensureWallpaperParallax',
       'ensureWallpaperVideo',
       'getSync',
       'loadPluginFont',
@@ -74,9 +76,11 @@ describe.each(['sidebar', 'resource'])('%s appearance startup', (kind) => {
 
   it('exposes only fixed official-media requests to wallpaper-capable hosts', async () => {
     await expect(bridge.ensureWallpaperImage!('cindy-window')).resolves.toBe('cached-media-url');
+    await expect(bridge.ensureWallpaperParallax!('planet-dawn')).resolves.toBe('cached-media-url');
     await expect(bridge.ensureWallpaperVideo!('cindy-dream')).resolves.toBe('cached-media-url');
     expect(mocks.invoke.mock.calls).toEqual([
       ['appearance-settings:ensure-wallpaper-image', 'cindy-window'],
+      ['appearance-settings:ensure-wallpaper-parallax', 'planet-dawn'],
       ['appearance-settings:ensure-wallpaper-video', 'cindy-dream'],
     ]);
   });

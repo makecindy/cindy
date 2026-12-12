@@ -10,7 +10,7 @@ const resetKeys: Record<string, readonly (keyof AppearanceOverrides)[]> = {
   codeFont: ['codeFamily', 'codeSize', 'codeFontResource', 'codeFontTraits'],
   bodyFont: ['bodyFont', 'bodyFontResource'],
   terminalFont: ['terminalFamily', 'terminalSize', 'terminalFontResource'],
-  wallpaper: ['wallpaperId', 'wallpaperOverlay', 'wallpaperMotion', 'wallpaperVisibility', 'wallpaperBlur'],
+  wallpaper: ['wallpaperId', 'wallpaperOverlay', 'wallpaperMotion', 'wallpaperVisibility', 'wallpaperBlur', 'wallpaperParallaxIntensity'],
   theme: ['themeColors'], reading: ['reading'], contentStyle: ['contentStyle'], density: ['density'], motion: ['motion'],
 };
 export const APPEARANCE_RESET_FIELDS = [...new Set([...Object.keys(resetKeys), ...Object.values(resetKeys).flat(), 'desktopVisibility'])];

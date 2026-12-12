@@ -3,8 +3,10 @@ import {
   WALLPAPER_IDS,
   clampAppearanceWallpaperBlur,
   clampAppearanceWallpaperOverlay,
+  clampAppearanceWallpaperParallaxIntensity,
   clampAppearanceWallpaperVisibility,
   normalizeCustomWallpaperUrl,
+  normalizeWallpaperMotion,
   type WallpaperId,
   type WallpaperMotion,
 } from './appearanceSettings';
@@ -23,6 +25,7 @@ export interface CompanionWallpaperSettings {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
+  wallpaperParallaxIntensity?: number | null;
   customWallpaperUrl?: string;
 }
 
@@ -33,6 +36,7 @@ export interface CompanionWallpaperPatch {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
+  wallpaperParallaxIntensity?: number | null;
 }
 
 export type CompanionWallpaperMap = Record<string, CompanionWallpaperSettings>;
@@ -46,6 +50,7 @@ export interface ResolvedWallpaperState {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion: WallpaperMotion;
+  wallpaperParallaxIntensity?: number | null;
   customWallpaperUrl?: string;
   customWallpaperFallbackUrl?: string;
 }
@@ -87,7 +92,7 @@ export function normalizeCompanionWallpaperEntry(raw: unknown): CompanionWallpap
       typeof value.wallpaperOverlay === 'number'
         ? clampAppearanceWallpaperOverlay(value.wallpaperOverlay)
         : DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay;
-    entry.wallpaperMotion = value.wallpaperMotion === 'dynamic' ? 'dynamic' : 'static';
+    entry.wallpaperMotion = normalizeWallpaperMotion(value.wallpaperMotion);
     if (typeof value.wallpaperVisibility === 'number' && Number.isFinite(value.wallpaperVisibility)) {
       entry.wallpaperVisibility = clampAppearanceWallpaperVisibility(value.wallpaperVisibility);
     }
@@ -96,6 +101,14 @@ export function normalizeCompanionWallpaperEntry(raw: unknown): CompanionWallpap
     }
     if (typeof value.wallpaperBlur === 'number' && Number.isFinite(value.wallpaperBlur)) {
       entry.wallpaperBlur = clampAppearanceWallpaperBlur(value.wallpaperBlur);
+    }
+    if (
+      typeof value.wallpaperParallaxIntensity === 'number' &&
+      Number.isFinite(value.wallpaperParallaxIntensity)
+    ) {
+      entry.wallpaperParallaxIntensity = clampAppearanceWallpaperParallaxIntensity(
+        value.wallpaperParallaxIntensity,
+      );
     }
   }
   if (customWallpaperUrl) {
@@ -132,6 +145,7 @@ export function applyCompanionWallpaperPatch(
       delete next.desktopVisibility;
       delete next.wallpaperBlur;
       delete next.wallpaperMotion;
+      delete next.wallpaperParallaxIntensity;
     } else {
       next.wallpaperId = patch.wallpaperId;
     }
@@ -163,6 +177,13 @@ export function applyCompanionWallpaperPatch(
   if ('wallpaperMotion' in patch && patch.wallpaperMotion !== undefined) {
     next.wallpaperMotion = patch.wallpaperMotion;
   }
+  if ('wallpaperParallaxIntensity' in patch) {
+    if (patch.wallpaperParallaxIntensity === null || patch.wallpaperParallaxIntensity === undefined) {
+      delete next.wallpaperParallaxIntensity;
+    } else {
+      next.wallpaperParallaxIntensity = patch.wallpaperParallaxIntensity;
+    }
+  }
   return normalizeCompanionWallpaperEntry(next);
 }
 
@@ -185,6 +206,7 @@ export function resolveEffectiveWallpaper(
     desktopVisibility: entry.desktopVisibility ?? null,
     wallpaperBlur: entry.wallpaperBlur ?? null,
     wallpaperMotion: entry.wallpaperMotion ?? DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion,
+    wallpaperParallaxIntensity: entry.wallpaperParallaxIntensity ?? null,
     customWallpaperUrl,
   };
 }
