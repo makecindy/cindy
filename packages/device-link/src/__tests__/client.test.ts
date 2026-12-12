@@ -18015,4 +18015,113 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  it('never reuses pre-serialized wire text when live scopeSupport differs from preSerialized scope and sameAsRaw is false', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ reliablePeerTransport: () => true, timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+
+      const ws = h.current();
+      const rawSent: string[] = [];
+      const origSend = ws.send.bind(ws);
+      ws.send = (data: string) => {
+        rawSent.push(data);
+        origSend(data);
+      };
+
+      const sendEnvelope = (h.client as unknown as {
+        sendEnvelope: (
+          env: Envelope,
+          allowAuthenticationQueue?: boolean,
+          sendGuard?: unknown,
+          preSerialized?: {
+            scope: { sharedTask: boolean; providerShare: boolean };
+            sameAsRaw: boolean;
+            text: string;
+            bytes: number;
+          },
+        ) => boolean;
+      }).sendEnvelope.bind(h.client);
+
+      sendEnvelope(
+        {
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          id: 'scope-guard-1',
+          dst: 'plain-peer',
+          payload: { channel: 'device-link:test', args: [] },
+        },
+        true,
+        undefined,
+        {
+          scope: { sharedTask: true, providerShare: true },
+          sameAsRaw: false,
+          text: '{"stale":"must-not-be-sent"}',
+          bytes: 29,
+        },
+      );
+
+      expect(rawSent).toHaveLength(1);
+      expect(rawSent[0]).not.toContain('must-not-be-sent');
+      expect(JSON.parse(rawSent[0]!)).toMatchObject({
+        kind: 'push',
+        id: 'scope-guard-1',
+        dst: 'plain-peer',
+      });
+
+      const sharedPeer = sharedTaskHostPeer('task-scope-live', 'host-1');
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-shared-scope',
+        src: 'host-1',
+        sharedTask: { sharedTaskId: 'task-scope-live', source: { role: 'host' }, target: { role: 'guest', memberId: 'm1' } },
+        payload: {
+          controllerName: 'Host',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      });
+      h.client.sendLinkAccept(sharedPeer, 'open-shared-scope', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      });
+      rawSent.length = 0;
+      h.client.sendInvokeResult(sharedPeer, 'req-shared-live', { ok: true, result: { ok: 1 } });
+      expect(rawSent.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.parse(rawSent[0]!)).toMatchObject({
+        dst: 'host-1',
+        sharedTask: { sharedTaskId: 'task-scope-live', target: { role: 'host' } },
+      });
+
+      const providerPeer = providerShareHostPeer('share-unsupported', 'host-1');
+      expect(() =>
+        sendEnvelope(
+          {
+            v: PROTOCOL_VERSION,
+            kind: 'push',
+            id: 'scope-guard-2',
+            dst: providerPeer,
+            payload: { channel: 'device-link:test', args: [] },
+          },
+          true,
+          undefined,
+          {
+            scope: { sharedTask: true, providerShare: true },
+            sameAsRaw: false,
+            text: '{"stale":"must-not-be-sent"}',
+            bytes: 29,
+          },
+        ),
+      ).toThrow(/provider share routing requires/);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });

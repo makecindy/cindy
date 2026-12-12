@@ -998,4 +998,56 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(edgeManager.edge).not.toBeNull();
     expect(relay.authHeaders.at(-1)).toBe('CindyRelay cred-newest');
   });
+
+  it('stops active edge and remote desktop immediately on revoke while agent-net renewal holds config lock', async () => {
+    const now = Date.now();
+    const rootKey = crypto.generateKeyPairSync('ed25519').privateKey;
+    const relayUrl = 'https://fixture.example.test';
+    const initial = createSignedAgentNetConfig({ relayUrl, rootKey, now: now - 5_000 });
+    const renewed = createSignedAgentNetConfig({ relayUrl, rootKey, now, identity: initial });
+    let releaseReplace: (() => void) | null = null;
+    const socket = Object.assign(new EventEmitter(), {
+      close: vi.fn(),
+      replaceClient: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseReplace = resolve;
+          }),
+      ),
+    });
+    const credStore = createMemoryCredentialStore();
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-revoke-during-renewal'),
+      version: '0.1.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    const stopDesktopSpy = vi.spyOn(daemon.remoteDesktop, 'stop');
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon,
+      credentialStore: credStore.store,
+      openAgentNetSocket: async () => socket as never,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    await edgeManager.applyConfig(initial);
+    const liveEdge = edgeManager.edge;
+    await vi.waitFor(() => expect(liveEdge?.getActiveAgentNetSocket()).toBe(socket));
+
+    const renewalPromise = edgeManager.applyConfig(renewed);
+    await vi.waitFor(() => expect(releaseReplace).not.toBeNull());
+
+    const revokePromise = edgeManager.revoke('logout');
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+    expect(stopDesktopSpy).toHaveBeenCalledWith(undefined, undefined, 'host-stop');
+    expect(socket.close).toHaveBeenCalled();
+
+    releaseReplace!();
+    await Promise.all([renewalPromise, revokePromise]);
+    expect(credStore.stored).toBeNull();
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+  });
 });

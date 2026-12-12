@@ -563,6 +563,7 @@ interface SerializedReliableFrames {
   totalBytes: number;
   frameBytes: number[];
   texts: string[];
+  encodedUnchanged: boolean[];
 }
 
 interface InitialReliableSend {
@@ -574,6 +575,7 @@ interface InitialReliableSend {
 
 interface PreSerializedWireFrame {
   scope: ScopeSupport;
+  sameAsRaw: boolean;
   text: string;
   bytes: number;
 }
@@ -4863,6 +4865,7 @@ export class DeviceLinkClient {
         const frameBytes = serialized.frameBytes[i]!;
         this.sendRoutedEnvelope(frame, peer.linkGeneration, true, frameSendGuard, {
           scope: ALL_SCOPES,
+          sameAsRaw: serialized.encodedUnchanged[i]!,
           text: serialized.texts[i]!,
           bytes: frameBytes,
         });
@@ -4959,13 +4962,12 @@ export class DeviceLinkClient {
     if (!this.ensureReliableFirstWritePreSend(dst, pending, opts)) {
       return 0;
     }
-    const directMatchesScoped = !isScopedPeer(dst);
     let sent = 0;
     for (let i = 0; i < frames.length; i++) {
       const frame = frames[i]!;
       try {
         this.assertTransportAllowed();
-        channel.send(directMatchesScoped ? serialized.texts[i]! : JSON.stringify(frame));
+        channel.send(serialized.encodedUnchanged[i] ? serialized.texts[i]! : JSON.stringify(frame));
       } catch (err) {
         this.log.debug(`device-link direct send failed dst=${shortDeviceRef(dst)} seq=${pending.seq} frames=${sent}`, err);
         break;
@@ -5196,15 +5198,19 @@ export class DeviceLinkClient {
   private serializeReliableFrames(frames: readonly Envelope[]): SerializedReliableFrames {
     const texts: string[] = new Array(frames.length);
     const frameBytes: number[] = new Array(frames.length);
+    const encodedUnchanged: boolean[] = new Array(frames.length);
     let totalBytes = 0;
     for (let i = 0; i < frames.length; i++) {
-      const text = JSON.stringify(encodeScopedEnvelope(frames[i]!, ALL_SCOPES));
+      const frame = frames[i]!;
+      const wire = encodeScopedEnvelope(frame, ALL_SCOPES);
+      const text = JSON.stringify(wire);
       const bytes = byteLength(text);
       texts[i] = text;
       frameBytes[i] = bytes;
+      encodedUnchanged[i] = wire === frame;
       totalBytes += bytes;
     }
-    return { totalBytes, frameBytes, texts };
+    return { totalBytes, frameBytes, texts, encodedUnchanged };
   }
 
   private measureReliableFrames(frames: readonly Envelope[]): number {
@@ -5755,9 +5761,11 @@ export class DeviceLinkClient {
     let canReusePreSerialized = Boolean(
       preSerialized
       && !envReplaced
-      && (!isScopedPeer(env.dst ?? '')
+      && (
+        (wire === env && preSerialized.sameAsRaw)
         || (preSerialized.scope.sharedTask === support.sharedTask
-          && preSerialized.scope.providerShare === support.providerShare)),
+          && preSerialized.scope.providerShare === support.providerShare)
+      ),
     );
     let frameAuthForReplacement: DeviceLinkFrameAuth | null | undefined;
     if (wire.dst && ROUTED_KINDS.has(wire.kind)) {

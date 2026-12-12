@@ -361,14 +361,22 @@ export class RemoteDaemonEdgeManager {
     } catch (error) {
       if (raw?.mode === 'agent-net' && !raw.fallbackWsUrl) {
         const invalidGeneration = ++this.configGeneration;
+        const shouldRevokeNow = Boolean(
+          this.activeConfig &&
+            (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl),
+        );
+        if (shouldRevokeNow) {
+          this.deactivateActiveEdgeImmediate('disabled');
+        }
         return this.withConfigLock(async () => {
           if (
             !this.disposed &&
             this.configGeneration === invalidGeneration &&
-            this.activeConfig &&
-            (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)
+            (shouldRevokeNow ||
+              (this.activeConfig &&
+                (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)))
           ) {
-            await this.revokeLocked('disabled');
+            await this.revokeLocked('disabled', invalidGeneration);
           }
           throw error;
         });
@@ -703,19 +711,31 @@ export class RemoteDaemonEdgeManager {
     };
   }
 
-  revoke(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-    this.configGeneration += 1;
-    return this.withConfigLock(() => this.revokeLocked(reason));
-  }
-
-  private async revokeLocked(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-    if (this.disposed) return;
+  private deactivateActiveEdgeImmediate(reason: RemoteDaemonEdgeRevokeReason): void {
     this.stopCurrentEdge();
     this.activeConfig = null;
     this.activeIssue = reason === 'device-removed' ? 'device-removed' : null;
+    this.legacyIssue = null;
     this.daemon.setEdgeAuthMode(null);
     this.daemon.setEdgeIssue(this.activeIssue);
     this.daemon.remoteDesktop.stop(undefined, undefined, 'host-stop');
+  }
+
+  revoke(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    const revokeGeneration = ++this.configGeneration;
+    this.deactivateActiveEdgeImmediate(reason);
+    return this.withConfigLock(() => this.revokeLocked(reason, revokeGeneration));
+  }
+
+  private async revokeLocked(
+    reason: RemoteDaemonEdgeRevokeReason,
+    revokeGeneration: number,
+  ): Promise<void> {
+    if (this.disposed) return;
+    if (this.configGeneration === revokeGeneration) {
+      this.deactivateActiveEdgeImmediate(reason);
+    }
     if (this.credentialStore) {
       await this.credentialStore.clear().catch(() => {});
     }

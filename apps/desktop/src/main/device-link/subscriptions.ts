@@ -67,6 +67,16 @@ export function onRememberedControllersExpired(
   };
 }
 
+function purgeRememberedControllerState(deviceId: string): boolean {
+  let removed = false;
+  if (disconnectedAtByController.delete(deviceId)) removed = true;
+  if (foldedAcrossLink.delete(deviceId)) removed = true;
+  if (knownControllerIds.delete(deviceId)) removed = true;
+  if (rememberedTopicsByController.delete(deviceId)) removed = true;
+  if (rememberedCapabilitiesByController.delete(deviceId)) removed = true;
+  return removed;
+}
+
 export function pruneExpiredRememberedControllers(now = Date.now()): string[] {
   const cutoff = now - REMEMBERED_OFFLINE_CONTROLLER_TTL_MS;
   const expired: string[] = [];
@@ -75,11 +85,7 @@ export function pruneExpiredRememberedControllers(now = Date.now()): string[] {
     expired.push(deviceId);
   }
   for (const deviceId of expired) {
-    disconnectedAtByController.delete(deviceId);
-    foldedAcrossLink.delete(deviceId);
-    knownControllerIds.delete(deviceId);
-    rememberedTopicsByController.delete(deviceId);
-    rememberedCapabilitiesByController.delete(deviceId);
+    purgeRememberedControllerState(deviceId);
   }
   scheduleRememberedOfflineSweep();
   notifyRememberedExpired(expired);
@@ -100,11 +106,7 @@ function markControllerOfflineRemembered(deviceId: string): void {
   while (disconnectedAtByController.size > MAX_REMEMBERED_OFFLINE_CONTROLLERS) {
     const oldestId = disconnectedAtByController.keys().next().value as string | undefined;
     if (!oldestId) break;
-    disconnectedAtByController.delete(oldestId);
-    foldedAcrossLink.delete(oldestId);
-    knownControllerIds.delete(oldestId);
-    rememberedTopicsByController.delete(oldestId);
-    rememberedCapabilitiesByController.delete(oldestId);
+    purgeRememberedControllerState(oldestId);
     evicted.push(oldestId);
   }
   scheduleRememberedOfflineSweep();
@@ -325,40 +327,44 @@ export function unsubscribe(deviceId: string, topics: readonly string[]): void {
   if (e) {
     for (const t of topics) e.topics.delete(t as StoredTopic);
   }
+  let forgotRemembered = false;
   if (remembered) {
     for (const t of topics) remembered.delete(t as StoredTopic);
     if (remembered.size === 0) {
-      rememberedTopicsByController.delete(deviceId);
-      knownControllerIds.delete(deviceId);
-      rememberedCapabilitiesByController.delete(deviceId);
-      if (disconnectedAtByController.delete(deviceId)) scheduleRememberedOfflineSweep();
+      const hadOfflineTimer = disconnectedAtByController.has(deviceId);
+      forgotRemembered = purgeRememberedControllerState(deviceId);
+      if (hadOfflineTimer) scheduleRememberedOfflineSweep();
     }
   }
   if (e?.topics.size === 0) registry.delete(deviceId);
   notifyReleased(topics.filter((t) => !topicStillHeld(t as StoredTopic)));
+  if (forgotRemembered) notifyRememberedExpired([deviceId]);
 }
 
-export function clearController(deviceId: string): boolean {
+function clearActiveController(deviceId: string, markOffline: boolean): boolean {
   clearHistoryViews(deviceId);
   const e = registry.get(deviceId);
   if (!e) {
-    if (!disconnectedAtByController.has(deviceId)) markControllerOfflineRemembered(deviceId);
+    if (markOffline && !disconnectedAtByController.has(deviceId)) markControllerOfflineRemembered(deviceId);
     return false;
   }
   const held = [...e.topics];
   registry.delete(deviceId);
-  markControllerOfflineRemembered(deviceId);
+  if (markOffline) markControllerOfflineRemembered(deviceId);
   notifyReleased(held.filter((t) => t !== LEGACY_TOPIC && !topicStillHeld(t)));
   return true;
 }
 
+export function clearController(deviceId: string): boolean {
+  return clearActiveController(deviceId, true);
+}
+
 export function forgetKnownController(deviceId: string): void {
-  clearController(deviceId);
-  if (disconnectedAtByController.delete(deviceId)) scheduleRememberedOfflineSweep();
-  foldedAcrossLink.delete(deviceId);
-  knownControllerIds.delete(deviceId);
-  rememberedTopicsByController.delete(deviceId);
-  rememberedCapabilitiesByController.delete(deviceId);
+  clearActiveController(deviceId, false);
+  const hadOfflineTimer = disconnectedAtByController.has(deviceId);
+  const removedRemembered = purgeRememberedControllerState(deviceId);
+  if (hadOfflineTimer) scheduleRememberedOfflineSweep();
+  if (removedRemembered) notifyRememberedExpired([deviceId]);
 }
 
 export function clearAll(): void {

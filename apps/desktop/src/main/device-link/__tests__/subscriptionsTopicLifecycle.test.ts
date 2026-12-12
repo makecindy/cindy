@@ -188,4 +188,45 @@ describe('subscriptions topic lifecycle listeners', () => {
       vi.useRealTimers();
     }
   });
+
+  it('notifies expired listeners when unsubscribe drops last remembered topic or forgetKnownController runs', () => {
+    const expired: Array<{ ids: string[]; empty: boolean; hasRemembered: boolean }> = [];
+    const off = subscriptions.onRememberedControllersExpired((ids) => {
+      expired.push({
+        ids: [...ids],
+        empty: subscriptions.isEmpty(),
+        hasRemembered: subscriptions.hasRememberedTopics(),
+      });
+    });
+    try {
+      subscriptions.subscribe('c-unsub-offline', ['fs-watch:/repo'], 'Phone', ['cap-1']);
+      subscriptions.clearController('c-unsub-offline');
+      subscriptions.unsubscribe('c-unsub-offline', ['fs-watch:/repo']);
+      expect(expired).toEqual([
+        { ids: ['c-unsub-offline'], empty: true, hasRemembered: false },
+      ]);
+
+      expired.length = 0;
+      subscriptions.subscribe('c-forget-offline', ['session:s2'], 'Phone', ['cap-2']);
+      subscriptions.clearController('c-forget-offline');
+      subscriptions.forgetKnownController('c-forget-offline');
+      expect(expired).toEqual([
+        { ids: ['c-forget-offline'], empty: true, hasRemembered: false },
+      ]);
+
+      expired.length = 0;
+      for (let i = 0; i < 64; i++) {
+        subscriptions.subscribe(`c-off-${i}`, ['sessions'], `Phone-${i}`);
+        subscriptions.clearController(`c-off-${i}`);
+      }
+      subscriptions.subscribe('c-online-forget', ['sessions'], 'Online');
+      subscriptions.forgetKnownController('c-online-forget');
+      expect(expired).toEqual([
+        { ids: ['c-online-forget'], empty: true, hasRemembered: true },
+      ]);
+      expect(subscriptions.getKnownControllerIds()).toContain('c-off-0');
+    } finally {
+      off();
+    }
+  });
 });
