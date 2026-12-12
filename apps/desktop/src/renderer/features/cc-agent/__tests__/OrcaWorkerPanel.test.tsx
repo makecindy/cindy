@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { OrcaWorkerPanel } from '../OrcaWorkerPanel';
-import { requestNewWorkerFromShortcut } from '../lib/newWorkerShortcut';
+import { requestNewWorkerFromShortcut, requestNewWorkerWhenPanelVisible } from '../lib/newWorkerShortcut';
 import { OrcaWorkersTabBody } from '../../right-sidebar/plugins/orca-workers/OrcaWorkersTabBody';
 
 const mocks = vi.hoisted(() => ({
@@ -185,6 +185,41 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
     await expect(requestNewWorkerFromShortcut()).resolves.toBe(true);
     expect(mocks.refreshCreationState).toHaveBeenCalledOnce();
     expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
+  });
+
+  it('does not open a visible panel for a different Lead', async () => {
+    mocks.refreshCreationState.mockResolvedValue({ status: 'applied', workers: [], hardLimit: 2 });
+    render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+
+    await expect(requestNewWorkerFromShortcut('lead-2')).resolves.toBe(false);
+    expect(mocks.refreshCreationState).not.toHaveBeenCalled();
+    await expect(requestNewWorkerFromShortcut('lead-1')).resolves.toBe(true);
+    expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
+  });
+
+  it('opens the requested Lead form when its collapsed panel becomes visible', async () => {
+    mocks.refreshCreationState.mockResolvedValue({ status: 'applied', workers: [], hardLimit: 2 });
+    const panel = render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible={false} />);
+    const request = requestNewWorkerWhenPanelVisible('lead-1', () => true);
+    panel.rerender(<OrcaWorkerPanel leadSessionId="lead-2" viewVisible />);
+    expect(mocks.setCreateOpen).not.toHaveBeenCalled();
+    panel.rerender(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+
+    await expect(request).resolves.toBe(true);
+    expect(mocks.refreshCreationState).toHaveBeenCalledOnce();
+    expect(mocks.setCreateOpen).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('drops the deferred form request when its source is no longer current', async () => {
+    const panel = render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible={false} />);
+    let current = true;
+    const request = requestNewWorkerWhenPanelVisible('lead-1', () => current);
+    current = false;
+    panel.rerender(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+
+    await expect(request).resolves.toBe(false);
+    expect(mocks.refreshCreationState).not.toHaveBeenCalled();
+    expect(mocks.setCreateOpen).not.toHaveBeenCalled();
   });
 
   it('consumes the shortcut without opening when the refreshed team is at the hard limit', async () => {
