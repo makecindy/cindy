@@ -312,6 +312,7 @@ export function createHostToolService(options: Options) {
                 }
               }
             : undefined,
+          getUserDataDir: () => ownerScopedPath(options.profileDir, options.ownerId),
         },
       }),
       ...(options.files ? { files: createFileToolExecutor(options.files, getPluginHostToolCaller) } : {}),
