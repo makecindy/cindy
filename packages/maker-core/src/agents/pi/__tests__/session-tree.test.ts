@@ -171,6 +171,21 @@ describe('pi session tree adapter', () => {
       toolUseId: 'call-1', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'demo', tool: 'show' },
     });
   });
+  it('keeps rejected internal plan calls out of the restored plan surface', () => {
+    for (const [name, neutral] of [['TodoWrite', 'pi:todo_write'], ['update_plan', 'pi:update_plan']]) {
+      const data = structuredClone(treeData);
+      const block = data.tree[0].children[0].entry.message.content[2];
+      Object.assign(block, { name, arguments: { todos: [{ content: 'Step', status: 'pending' }] } });
+      const result = data.tree[0].children[0].children[0].entry.message;
+      Object.assign(result, { toolName: name, isError: true });
+      const rejected = activePiHistoryFromTree(data, normalizePiSessionTree(data));
+      expect(rejected.find(message => message.role === 'tool_use')?.content).toMatchObject({ toolName: neutral });
+      Object.assign(result, { isError: false });
+      const accepted = activePiHistoryFromTree(data, normalizePiSessionTree(data));
+      expect(accepted.find(message => message.role === 'tool_use')?.content).toMatchObject({ toolName: name });
+    }
+  });
+
   it('normalizes branches and derives the active root-to-leaf path', () => {
     const snapshot = normalizePiSessionTree(treeData);
     expect(snapshot.leafId).toBe('tool-result');

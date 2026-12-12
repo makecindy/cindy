@@ -288,6 +288,15 @@ export function activePiHistoryFromTree(
 ): SessionTreeHistoryMessage[] {
   const nativeCalls = new Map<string, Set<string>>();
   const entries = rawNodeMap(data, nativeCalls);
+  const rejectedCalls = new Set<string>();
+  for (const entryId of snapshot.activePathIds) {
+    const entry = entries.get(entryId);
+    if (!entry || entry.type !== 'message') continue;
+    const message = recordOf(entry.message);
+    if (message?.role === 'toolResult' && message.isError === true && typeof message.toolCallId === 'string') {
+      rejectedCalls.add(message.toolCallId);
+    }
+  }
   const out: SessionTreeHistoryMessage[] = [];
   let lastCreatedAt = 0;
   const push = (message: Omit<SessionTreeHistoryMessage, 'createdAt'>, timestamp: number): void => {
@@ -343,9 +352,12 @@ export function activePiHistoryFromTree(
             agentMeta: meta,
           }, baseTs + index);
         } else if (block.type === 'toolCall' && typeof block.id === 'string') {
-          const toolName = block.name === PI_SUBAGENT_TOOL_NAME && nativeCalls.get(entryId)?.has(block.id)
+          const rawName = block.name === PI_SUBAGENT_TOOL_NAME && nativeCalls.get(entryId)?.has(block.id)
             ? PI_NATIVE_SUBAGENT_DISPLAY_NAME
             : typeof block.name === 'string' ? block.name : 'tool';
+          let toolName = rawName;
+          if (rejectedCalls.has(block.id) && rawName === 'TodoWrite') toolName = 'pi:todo_write';
+          if (rejectedCalls.has(block.id) && rawName === 'update_plan') toolName = 'pi:update_plan';
           push({
             clientId: `pi-tree-${entryId}-tool-${index}`,
             role: 'tool_use',
