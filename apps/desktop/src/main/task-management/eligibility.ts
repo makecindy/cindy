@@ -83,7 +83,8 @@ export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS 
     AND NOT EXISTS(SELECT 1 FROM shared_task_events newer WHERE newer.shared_task_id = t.shared_task_id
       AND ((newer.kind = 'authority' AND newer.revision > t.revision) OR (newer.kind = 'local-close' AND newer.terminal = 1)))) AS shared,
   EXISTS(SELECT 1 FROM agent_input_queue_snapshots q WHERE q.session_id = s.id AND q.payload != '[]') AS queued,
-  EXISTS(SELECT 1 FROM im_bindings b WHERE b.target_session_id = s.id) AS attached
+  (NULLIF(TRIM(s.im_channel), '') IS NOT NULL OR
+    EXISTS(SELECT 1 FROM im_bindings b WHERE b.target_session_id = s.id)) AS attached
   FROM sessions s`;
 
 export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${ARCHIVE_CANDIDATE_SELECT})

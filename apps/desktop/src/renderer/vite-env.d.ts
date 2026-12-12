@@ -5852,7 +5852,7 @@ interface ElectronAPI {
           notificationsMuted?: boolean;
     snoozedUntil?: string | null;
           /** 收件箱「完成」一个保持打开的任务：被控端写入处理时间 inboxHandledAt。 */
-          inboxHandled?: string | null;
+          inboxHandled?: string | null | { reopen: string };
           status?: import('@/lib/ccAgent.types').SessionStatus;
           orcaRole?: import('@/lib/ccAgent.types').OrcaRole | null;
           /** 附加只读引用目录覆盖列表 (绝对路径)。 */

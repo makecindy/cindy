@@ -1,3 +1,4 @@
+import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -699,6 +700,13 @@ const CODEX_SUBAGENT_NATIVE_USER_INPUT_DENIAL_MESSAGE =
   `[System — not a user answer] ${CODEX_SUBAGENT_ASK_USER_QUESTION_DENIAL_MESSAGE}`;
 const DISABLE_ASK_USER_DYNAMIC_TOOL_FALLBACK = process.env.XDT_CODEX_DISABLE_ASK_USER_DYNAMIC_TOOL === '1';
 const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
+
+const IM_WORKTREE_TOOL: DynamicToolSpec = {
+  type: 'function',
+  name: 'cindy_request_worktree',
+  description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+};
 
 const ASK_USER_DYNAMIC_TOOL: DynamicToolSpec = {
   type: 'function',
@@ -4767,7 +4775,12 @@ assertRouteCurrent();
     };
     let serviceTierMutationGeneration = 0;
     const vo: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+    const imQuery = opts.readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT]
+      && !opts.remoteHostId && !opts.deviceHosted
+      ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
+      ...(imQuery ? [IM_WORKTREE_TOOL] : []),
+      ...(imQuery?.invoke ? [{ type: 'function' as const, ...PROJECT_QUERY_TOOL }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
@@ -9964,7 +9977,9 @@ assertRouteCurrent();
       params: DynamicToolCallParams,
       meta: { requestId: string | number },
     ): Promise<DynamicToolCallResponse> => {
-      if (hardReadOnly && process.platform !== 'win32') {
+      const requestWorktree = imQuery && params.tool === IM_WORKTREE_TOOL.name && params.namespace === null;
+      const projectQuery = imQuery?.invoke && params.tool === PROJECT_QUERY_TOOL.name && params.namespace === null;
+      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) {
         return {
           contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
           success: false,
@@ -9993,6 +10008,23 @@ assertRouteCurrent();
           && !turnInterruptOrigins.has(params.turnId)
           && !resolvedWhileBufferedRequestIds.has(String(meta.requestId));
         if (!readIsActive() || params.namespace) return reviewReadDenied();
+        if (projectQuery && imQuery) {
+          const policy = activeTurnPermissionPolicy;
+          const text = await runProjectQuery(params.arguments, {
+            query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
+            isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
+            context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
+              sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
+            memoryEnabled: makerMemoryEnabled,
+          });
+          return text ? { success: true, contentItems: [{ type: 'inputText', text }] } : reviewReadDenied();
+        }
+        if (requestWorktree && imQuery) {
+          if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
+            || Array.isArray(params.arguments) || Object.keys(params.arguments).length) return reviewReadDenied();
+          imQuery.requested = true;
+          return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
+        }
         const response = await callReviewReadTool(params.tool, params.arguments, opts.workingDir, reviewReadGrants);
         return await gateServerRequestTurn(params.turnId, params.threadId) && readIsActive()
           ? response : reviewReadDenied();

@@ -24,16 +24,21 @@ export interface WorktreeMaintenanceResources {
   policyChanged(): void;
 }
 
+export function worktreeMaintenancePolicyStore(profileDir: string) {
+  const policyFile = new ProfileJsonStore(path.join(profileDir, 'worktree-cleanup-policy.json'), true, { repairReads: false });
+  const policy = {
+    get: () => policyFile.getValue('overrides', {}) as WorktreeAutoCleanupPolicyPatch,
+    set: (key: string, value: WorktreeAutoCleanupPolicyPatch) => policyFile.setValue(key, value),
+  };
+  return policy;
+}
+
 export function createWorktreeMaintenanceCore(admission: DomainAdmission | undefined, resources: WorktreeMaintenanceResources) {
   const ledger = createRemotePrecreatedLedger(resources.ownerId, () => {
     const store = new ProfileJsonStore(path.join(resources.ownerRoot(), 'remote-precreated-worktree-ledger', 'remote-precreated-worktree-ledger.json'), false, { repairReads: false });
     return { get: (key, fallback) => store.getValue(key, fallback), set: (key, value) => store.setValue(key, value) };
   });
-  const policyFile = new ProfileJsonStore(path.join(resources.profileDir, 'worktree-cleanup-policy.json'), true, { repairReads: false });
-  const policy = {
-    get: () => policyFile.getValue('overrides', {}) as WorktreeAutoCleanupPolicyPatch,
-    set: (key: string, value: WorktreeAutoCleanupPolicyPatch) => policyFile.setValue(key, value),
-  };
+  const policy = worktreeMaintenancePolicyStore(resources.profileDir);
   return {
     'remote-precreated-worktree-ledger:list': admittedOperation(admission, 'remote-precreated-worktree-ledger:list', async () =>
       ledger.listRemotePrecreatedWorktreeLedger({ persist: false })),

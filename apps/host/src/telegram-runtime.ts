@@ -5,7 +5,7 @@ import { bindFeishuCardInput } from '../../desktop/src/main/im/feishu/taskCards.
 import path from 'node:path';
 import fs from 'node:fs';
 import { and, eq, isNull } from 'drizzle-orm';
-import { dataOwnerStorageKey, getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.js';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.js';
 import type { Maker } from '@cindy/maker-core';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { captureDataOwnerBroadcastScope } from '../../desktop/src/main/device-link/broadcast-tap.js';
@@ -66,7 +66,7 @@ import { createHostOfficialTelegramRuntime } from './official-telegram-runtime.j
 import { createLogger } from '../../desktop/src/main/logger.js';
 
 type OfficialTelegramPorts = Omit<Parameters<typeof createHostOfficialTelegramRuntime>[0],
-  'owner' | 'ownerRoot' | 'input' | 'accountFingerprint' | 'createMessage' |
+  'owner' | 'ownerRoot' | 'input' | 'createMessage' |
   'emitSessionCreated' | 'assertWritable' | 'publish' | 'agents'>;
 
 interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
@@ -292,7 +292,6 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         ...ports,
         ...ports.official,
         resolveCompanionTarget: feishuRoutes?.official,
-        accountFingerprint: dataOwnerStorageKey(ports.ownerId),
         agents: maker.listAvailableAgents(),
         emitSessionCreated: ports.sessionCreated,
       });
@@ -470,6 +469,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         }
         return telegram.control(input, scope);
       },
+      officialInboxScope: () => official?.inboxScope() ?? null,
       officialStatus() {
         return ports.official?.isCurrent() ? official?.status() : undefined;
       },

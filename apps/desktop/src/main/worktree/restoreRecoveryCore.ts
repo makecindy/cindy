@@ -36,8 +36,9 @@ import {
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
 import {
-  LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, verifyLosslessWorktreeCoverage,
+  LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, presentLfsRecoveryFilesMatch, verifyLosslessWorktreeCoverage,
 } from './hibernateWorktreeCore';
+import { lfsRecoveryEnv, releaseLfsRecovery, restoreLfsFiles } from './restoreRecoveryLfsCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 import {
   configureWorktreeSparseProfile, requireWorktreeSparseProfile,
@@ -112,7 +113,9 @@ async function finishRestore(record: RecycleRecord, guardHeld: () => boolean): P
   delete record.multiboxRestore;
   await writeRecycleRecord(record);
   if (!guardHeld()) return false;
-  if (record.snapshot) await releaseSnapshotRef(record.meta.baseRepo, record.snapshot);
+  if (record.snapshot && await releaseSnapshotRef(record.meta.baseRepo, record.snapshot) && record.losslessVerify?.lfsTree) {
+    await releaseLfsRecovery(record.snapshot).catch(() => undefined);
+  }
   return true;
 }
 
@@ -120,7 +123,13 @@ function restorableRecord(record: RecycleRecord | null): record is RecycleRecord
   return hasRecordedRecovery(record) && record.phase !== 'restored' && record.phase !== 'pending';
 }
 
-function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
+async function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
+  if (record.losslessVerify?.lfsTree) {
+    return presentLfsRecoveryFilesMatch(
+      worktreePath, record.meta.baseRepo, record.losslessVerify.lfsTree, fs, restoreCheckoutUmask(record) !== undefined,
+      await lfsRecoveryEnv(record.meta.baseRepo, record.snapshot!, record.losslessVerify.lfsTree),
+    );
+  }
   return presentFilesMatchSnapshotTree(worktreePath, record.snapshot!.tree,
     record.multiboxRestore
       ? (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative)
@@ -234,6 +243,14 @@ export async function restoreRecordedWorktreeWith(
       .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))
       || (record.snapshot.conflictTree !== undefined
         && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))) return false;
+    const lfsTree = record.losslessVerify?.lfsTree;
+    let recoveryEnv: Record<string, string> | undefined;
+    if (lfsTree) {
+      if (record.archive || record.multiboxRestore) return false;
+      try {
+        recoveryEnv = await lfsRecoveryEnv(record.meta.baseRepo, record.snapshot, lfsTree);
+      } catch { return false; }
+    }
     const headRef = record.snapshot.headRef;
     if (headRef != null && (typeof headRef !== 'string' || !headRef.startsWith('refs/heads/'))) return false;
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
@@ -317,7 +334,7 @@ export async function restoreRecordedWorktreeWith(
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
-      if (!record.archive && !record.restoreCheckoutPath && !sparseProfile && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
+      if (!lfsTree && !record.archive && !record.restoreCheckoutPath && !sparseProfile && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
         record.multiboxRestore = true;
       }
       if (!legacyGuardHeld()) return false;
@@ -414,7 +431,9 @@ export async function restoreRecordedWorktreeWith(
     } else {
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       if (!legacyGuardHeld()) return false;
-      await checkoutMissingSnapshotFiles(
+      if (lfsTree) {
+        await restoreLfsFiles(worktreePath, lfsTree, recoveryEnv!, posixUmask, legacyGuardHeld);
+      } else await checkoutMissingSnapshotFiles(
         worktreePath, record.snapshot.tree, posixUmask,
         sparseProfile && !record.losslessVerify ? {
           baselines: [record.snapshot.head, record.snapshot.indexTree],
@@ -426,11 +445,12 @@ export async function restoreRecordedWorktreeWith(
         const verified = await verifyLosslessWorktreeCoverage(
           worktreePath,
           record.meta.baseRepo,
-          record.snapshot.tree,
+          lfsTree ?? record.snapshot.tree,
           record.snapshot.head.length,
           fs,
           {
             mode: 'restore',
+            recoveryEnv,
             checkPermissions: posixUmask !== undefined,
             ...(record.multiboxRestore
               ? { allowExtraFile: (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative) }

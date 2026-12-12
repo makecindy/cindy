@@ -2738,6 +2738,55 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it('requests an isolated worktree only from an active IM project query without widening Codex permissions', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
+    tempRoots.push(workspace);
+    const agent = new CodexAgent(createDeps({}, {
+      mcpProviders: [{ name: 'cindy_group_history',
+        toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }) }],
+      getMcpToolApprovalPolicy: () => 'auto-approve',
+    }));
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ConfigRead) return { config: {} };
+      if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+      if (method === Method.SkillsList) return { data: [] };
+      if (method === Method.TurnStart) return { turn: { id: 'im-turn' } };
+      return undefined;
+    }, { userAgent: 'mock-codex/0.156.0' });
+    const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history') };
+    const handle = await agent.startSession({
+      sessionId: 'im-query', model: 'gpt-5.5', workingDir: workspace, readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(thread).toMatchObject({
+        permissions: 'cindy-review-readonly', approvalPolicy: 'never',
+        dynamicTools: expect.arrayContaining([expect.objectContaining({ name: 'cindy_request_worktree' })]),
+      });
+      await handle.send({ type: 'user', content: 'Edit the project.' });
+      const handlers = host.getThreadHandlers()!;
+      const call = (changes = {}) => handlers.dynamicToolCall!({
+        threadId: 'start-thread-id', turnId: 'im-turn', callId: 'request-1', namespace: null,
+        tool: 'cindy_request_worktree', arguments: {}, ...changes,
+      }, { requestId: 'request-1' });
+      await expect(call({ namespace: 'untrusted' })).resolves.toMatchObject({ success: false });
+      await expect(call({ arguments: { path: '/repo' } })).resolves.toMatchObject({ success: false });
+      const query = { tool: 'cindy_project_query', arguments: { operation: 'group_history', arguments_json: '{"query":"status"}' } };
+      await expect(call({ ...query, namespace: 'external' })).resolves.toMatchObject({ success: false });
+      await expect(call(query)).resolves.toMatchObject({ success: true, contentItems: [{ text: 'scoped history' }] });
+      expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
+      expect(imProjectQuery.requested).toBe(false);
+      await expect(call()).resolves.toMatchObject({ success: true });
+      expect(imProjectQuery.requested).toBe(true);
+      await expect(call(query)).resolves.toMatchObject({ success: false });
+      await expect(handlers.fileChangeApproval?.({
+        threadId: 'start-thread-id', turnId: 'im-turn', itemId: 'file-1', changes: [],
+      })).resolves.toEqual({ decision: 'decline' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps a group read-only scope when starting a turn with linked projects', async () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-workspace-'));
     const reference = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-reference-'));

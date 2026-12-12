@@ -19,6 +19,8 @@ const sdkMock = vi.hoisted(() => ({
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  createSdkMcpServer: (config: unknown) => config,
+  tool: (name: string, _description: string, _schema: unknown, invoke: () => unknown) => ({ name, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
@@ -405,6 +407,43 @@ describe('ClaudeCodeAgent plan mode', () => {
     ]);
     expect(queryOptions.allowedTools).not.toBe(source);
     await handle.close();
+  });
+
+  it('confines the project query to reads and an explicit host checkout request', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const file = path.join(projectDir, 'test.ts');
+    await fs.writeFile(file, 'export const name = "test";');
+    const imProjectQuery = { requested: false };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-im-project', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(options.strictMcpConfig).toBe(true);
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: file },
+      });
+      await expect(use('Read')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+      for (const tool of ['Write', 'Edit', 'Bash', 'mcp__other__cindy_request_worktree']) {
+        await expect(use(tool)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      }
+      await expect(use('mcp__cindy_project__cindy_request_worktree')).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'allow' },
+      });
+      expect(imProjectQuery.requested).toBe(false);
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_request_worktree');
+      await tool.invoke();
+      expect(imProjectQuery.requested).toBe(true);
+      await expect(use('Write')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    } finally {
+      await handle.close();
+    }
   });
 
   it('gives read-only group sessions the same credential deny rules as Review', async () => {

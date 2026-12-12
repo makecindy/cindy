@@ -149,6 +149,28 @@ it('preserves the clone timeout without retrying a busy directory by path', asyn
     remove.mockRestore();
   }
 });
+it.each(['selected', 'replacement', 'unconfirmed'] as const)('retains the %s folder after clone timeout', async (kind) => {
+  const directory = path.join(root, 'demo');
+  if (kind === 'selected') await mkdir(directory);
+  const d = deps();
+  d.git.mockImplementationOnce(async () => {
+    if (kind === 'replacement') {
+      await fs.rename(directory, path.join(root, 'original'));
+      await mkdir(directory);
+    }
+    await writeFile(path.join(directory, 'keep'), kind);
+    throw new GitRunError({
+      args: [], exitCode: null, stdout: '', stderr: '', timeoutMs: 300_000,
+      cloneStalled: true, cloneCleanupUnconfirmed: kind === 'unconfirmed',
+    });
+  });
+  await expect(prepareNewProject({
+    directory: kind === 'selected' ? directory : undefined,
+    name: 'demo', repositoryUrl: 'https://gitlab.com/g/repo',
+  }, () => {}, d)).rejects.toThrow('no clone progress for 5 minutes');
+  expect(await readFile(path.join(directory, 'keep'), 'utf8')).toBe(kind);
+});
+
 it('never clones over a non-empty selected directory', async () => {
   await writeFile(path.join(root, 'keep'), 'mine');
   const d = deps();

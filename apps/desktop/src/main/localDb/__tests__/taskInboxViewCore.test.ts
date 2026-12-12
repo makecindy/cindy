@@ -92,6 +92,33 @@ describe('projectTaskInboxView', () => {
     expect(idle.tasks.map((task) => task.id)).toEqual(['quiet']);
   });
 
+  it('counts handled IM tasks alongside archived tasks until the conversation resumes', async () => {
+    const handled = {
+      ...makeRow('im', { source: 'feishu', inboxHandledAt: H1 }),
+      imBotContextId: 'app', imUserId: 'user',
+    };
+    const archived = makeRow('archived', { status: 'archived', archivedAt: NOW - 1000 });
+    const deps = { now: () => NOW, readActivity: async (id: string) => idleActivity(id), archivedCount: 1 };
+    const all = await projectTaskInboxView([handled], { view: 'all' }, deps);
+    expect(all).toMatchObject({ counts: { archived: 2, inbox: 0 }, tasks: [] });
+    const done = await projectTaskInboxView([handled, archived], { view: 'archived' }, deps);
+    expect(done.counts.archived).toBe(2);
+    expect(done.tasks.map(task => task.id)).toEqual(['archived', 'im']);
+    expect(done.tasks[1]).not.toHaveProperty('archived');
+    const running = await projectTaskInboxView([handled], { view: 'working', activeWithinMinutes: 5 }, {
+      ...deps,
+      readActivity: async (id: string) => idleActivity(id, {
+        source: 'live', phase: 'running', currentTurnActive: true, lastActivityAtMs: NOW - 60_000,
+      }),
+    });
+    expect(running).toMatchObject({
+      counts: { archived: 1, working: 1 },
+      tasks: [{ id: 'im', section: 'working', idleMinutes: 1 }],
+    });
+    const resumed = await projectTaskInboxView([{ ...handled, lastActivityAt: NOW }], { view: 'inbox' }, deps);
+    expect(resumed).toMatchObject({ counts: { archived: 1, inbox: 1 }, tasks: [{ id: 'im' }] });
+  });
+
   it('classifies following, projectMuted, turnInboxPolicy, scheduleUnread, canonical, and snoozed accurately', async () => {
     const rows: TaskInboxRow[] = [
       makeRow('waiting-task', { title: 'Waiting permission' }),

@@ -377,7 +377,7 @@ export async function requestWorkspaceMove(
     signal?.throwIfAborted();
     assertCurrent();
   };
-  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal, bindMaintenance));
+  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal, bindMaintenance), assertLive);
 }
 
 async function requestMove(
@@ -492,7 +492,7 @@ export async function cancelWorkspaceMove(
     assertCurrent();
     if (receipt) await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
     return workspaceMoveStatus(ownerRoot, botId);
-  });
+  }, assertCurrent);
 }
 
 export async function withWorkspaceMoveDeletion<T>(
@@ -511,7 +511,7 @@ export async function withWorkspaceMoveDeletion<T>(
       if (receipt?.phase === 'pending')
         await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
     });
-  });
+  }, assertCurrent);
 }
 
 async function sameDirectory(dir: string, identity: string | undefined): Promise<boolean> {

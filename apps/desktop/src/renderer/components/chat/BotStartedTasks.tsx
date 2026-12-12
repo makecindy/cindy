@@ -580,6 +580,7 @@ export function BotStartedTasksFooter({ tasks, replyAccess, hostSessionId, messa
 }
 
 export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
+  if (!items.some((item) => item.type === 'bot_started_tasks')) return items;
   const result: RenderItem[] = [];
   for (const item of items) {
     if (item.type !== 'bot_started_tasks') { result.push(item); continue; }

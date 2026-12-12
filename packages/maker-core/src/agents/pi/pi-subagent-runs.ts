@@ -1544,13 +1544,16 @@ async function writeAtomicRunFile(
   file: string,
   contents: string | Buffer,
   beforePublish?: () => Promise<void>,
+  assertCurrent?: () => void,
 ): Promise<void> {
   const temp = `${file}.tmp-${process.pid}-${randomUUID()}`;
+  assertCurrent?.();
   await fs.writeFile(temp, contents, { mode: 0o600 });
   try {
     await syncRunPath(temp, 'r+');
     for (let attempt = 0; ; attempt += 1) {
       await beforePublish?.();
+      assertCurrent?.();
       try {
         await fs.rename(temp, file);
         break;
@@ -1693,6 +1696,7 @@ export async function syncPiSubagentPermissions(
   root: string,
   snapshot: unknown,
   runtimeOwnerId?: string,
+  assertCurrent?: () => void,
 ): Promise<number> {
   const runs = (await listPiSubagentRuns(root)).filter((run) =>
     !isPiSubagentTerminal(run.state)
@@ -1700,7 +1704,7 @@ export async function syncPiSubagentPermissions(
   let updated = 0;
   for (const run of runs) {
     try {
-      await writeAtomicJson(path.join(root, run.runId, 'permission.json'), snapshot);
+      await writeAtomicRunFile(path.join(root, run.runId, 'permission.json'), JSON.stringify(snapshot) + '\n', undefined, assertCurrent);
       updated += 1;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
