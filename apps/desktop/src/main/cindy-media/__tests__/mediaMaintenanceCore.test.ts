@@ -67,16 +67,24 @@ it('A2 discards a published attachment when ownership changes at publication', a
   } finally { spy.mockRestore(); }
 });
 
+function replaceWithSuccessor(file: string): boolean {
+  try { renameSync(file, file + '.moved'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EBUSY') throw error;
+    return false;
+  }
+  writeFileSync(file, 'successor');
+  return true;
+}
+
 it('A2 keeps a successor that replaced the published attachment before the owner check', async () => {
   const directory = path.join(root, 'A');
   let owner = 'A';
-  let published = '';
+  let swapped = false;
   const publish = pinnedDirectory.replacePinnedSibling;
   const spy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce((source, destination, ...rest) => {
     const result = publish(source, destination, ...rest);
-    published = destination;
-    renameSync(destination, destination + '.moved');
-    writeFileSync(destination, 'successor');
+    swapped = replaceWithSuccessor(destination);
     owner = 'B';
     return result;
   });
@@ -85,28 +93,39 @@ it('A2 keeps a successor that replaced the published attachment before the owner
       expectedSize: 1n, assertWritable: () => { if (owner !== 'A') throw Error('owner'); },
       copyTo: file => file.writeFile('a'),
     })).rejects.toThrow();
-    expect(await fs.readFile(path.join(directory, path.basename(published)), 'utf8')).toBe('successor');
+    const left = (await fs.readdir(directory)).filter(entry => entry.endsWith('.bin'));
+    expect(left).toHaveLength(swapped ? 1 : 0);
+    if (swapped) expect(await fs.readFile(path.join(directory, left[0]), 'utf8')).toBe('successor');
   } finally { spy.mockRestore(); }
 });
 
 it.each(['completes', 'fails'] as const)('A2 keeps a successor that replaced the temporary file while the copy %s', async outcome => {
   const directory = path.join(root, 'A');
   let temporary = '';
+  let swapped = false;
   const staged = stagePinnedAttachment(root, directory, 'app', {
     expectedSize: 2n,
     copyTo: async file => {
       await file.write('a');
       const [name] = (await fs.readdir(directory)).filter(entry => entry.endsWith('.part'));
       temporary = path.join(directory, name);
-      renameSync(temporary, temporary + '.moved');
-      writeFileSync(temporary, 'successor');
+      swapped = replaceWithSuccessor(temporary);
       if (outcome === 'fails') throw Error('interrupted');
       await file.write('b');
     },
   });
-  await expect(staged).rejects.toThrow(outcome === 'fails' ? 'interrupted' : 'Invalid staged file');
-  expect(await fs.readFile(temporary, 'utf8')).toBe('successor');
-  expect((await fs.readdir(directory)).filter(entry => entry.endsWith('.bin'))).toEqual([]);
+  const result = await staged.then(file => ({ file }), (error: Error) => ({ error }));
+  if (outcome === 'fails') expect(result).toMatchObject({ error: { message: 'interrupted' } });
+  else if (swapped) expect(result).toMatchObject({ error: { message: 'Invalid staged file' } });
+  else expect(await fs.readFile((result as { file: string }).file, 'utf8')).toBe('ab');
+  const entries = await fs.readdir(directory);
+  if (swapped) {
+    expect(await fs.readFile(temporary, 'utf8')).toBe('successor');
+    expect(entries.filter(entry => entry.endsWith('.bin'))).toEqual([]);
+  } else {
+    expect(entries.filter(entry => entry.endsWith('.part'))).toEqual([]);
+    expect(entries.filter(entry => entry.endsWith('.bin'))).toHaveLength(outcome === 'fails' ? 0 : 1);
+  }
 });
 
 it('A2 leaves a successor at the temporary path after publication', async () => {

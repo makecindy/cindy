@@ -47,12 +47,11 @@ export function createMediaMaintenanceBindings(capture: (ctx: HostIpcHandlerCont
     bindings[key] = async (args, ctx) => {
       const scope = capture(ctx);
       scope.check();
-      const pin = pinDirectory(scope.profile, scope.profile);
-      if (process.platform === 'win32') pin.close();
+      const pin = pinDirectory(scope.profile, scope.profile, { allowChildChanges: true });
       const check = () => {
         ctx.signal.throwIfAborted();
         scope.check();
-        const current = pinDirectory(scope.profile, scope.profile);
+        const current = pinDirectory(scope.profile, scope.profile, { allowChildChanges: true });
         try {
           if (current.stat.dev !== pin.stat.dev || current.stat.ino !== pin.stat.ino) throw new Error('Media profile changed');
         } finally { current.close(); }

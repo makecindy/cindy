@@ -32,9 +32,10 @@ export async function stagePinnedAttachment(profile: string, directory: string, 
     try {
       try {
         const opened = await handle.stat({ bigint: true });
-        if (opened.isFile() && opened.ino) owned = opened;
+        if (!opened.isFile() || !opened.ino) throw new Error('Invalid staged file');
+        owned = opened;
         await input.copyTo(handle);
-        if (!owned || (await handle.stat({ bigint: true })).size !== input.expectedSize) throw new Error('Invalid staged file');
+        if ((await handle.stat({ bigint: true })).size !== input.expectedSize) throw new Error('Invalid staged file');
       } finally { await handle.close(); }
       const stat = owned;
       const live = pinDirectory(profile, directory);
@@ -68,10 +69,16 @@ function unlinkIfSame(file: string, expected: fs.BigIntStats): void {
   if (isSame(file, expected)) fs.unlinkSync(file);
 }
 
+function isMissing(error: unknown, directory: string): boolean {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+  try { fs.lstatSync(directory, { bigint: true }); return false; }
+  catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT'; }
+}
+
 export async function removePinnedMediaPath(profile: string, file: string, recursive: boolean, check: () => void) {
   let parent;
   try { parent = pinDirectory(profile, path.dirname(file)); }
-  catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return; throw err; }
+  catch (err) { if (isMissing(err, path.dirname(file))) return; throw err; }
   try {
     const target = path.join(parent.path, path.basename(file));
     const stat = await fs.promises.lstat(target, { bigint: true }).catch(err => {
