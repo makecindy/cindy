@@ -1318,6 +1318,7 @@
     "permissionHint": "コンピューターのシステム設定で画面収録とアクセシビリティを許可し、再接続してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。",
     "inputUnsupported": "このパソコンの現在のデスクトップ環境では、Cindy によるキーボードとマウスの遠隔操作に対応していません。",
     "controlUnavailable": "キーボードとマウスの遠隔操作を現在利用できません。再接続してください。",
+    "backgroundService": "Cindy を終了してもリモートデスクトップはバックグラウンドで動作します。この設定をオフにすると停止します。",
     "beingControlled": "デスクトップが操作されています",
     "beingViewed": "デスクトップが表示されています",
     "controlledByDevice": "{{name}} がデスクトップを操作しています",

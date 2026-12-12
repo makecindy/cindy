@@ -69,6 +69,7 @@ export interface DesktopLocalState {
   enabled: boolean;
   permissionGuide?: boolean;
   windowsSupport?: WindowsDesktopSupport;
+  backgroundService?: boolean;
   daemonSession?: 'viewing' | 'controlling';
 }
 export type DesktopHostReply =

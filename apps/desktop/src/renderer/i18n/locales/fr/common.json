@@ -1348,6 +1348,7 @@
     "permissionHint": "Sur l'ordinateur, autorisez l'enregistrement de l'écran et l'accessibilité dans les réglages système, puis reconnectez-vous. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité.",
     "inputUnsupported": "L'environnement de bureau actuel de cet ordinateur ne prend pas en charge le contrôle à distance du clavier et de la souris dans Cindy.",
     "controlUnavailable": "Le contrôle à distance du clavier et de la souris est temporairement indisponible. Reconnectez-vous pour réessayer.",
+    "backgroundService": "Le bureau à distance reste actif en arrière-plan après la fermeture de Cindy. Désactivez cette option pour arrêter le service.",
     "beingControlled": "Votre bureau est contrôlé à distance",
     "beingViewed": "Votre bureau est visionné à distance",
     "controlledByDevice": "{{name}} contrôle votre bureau",

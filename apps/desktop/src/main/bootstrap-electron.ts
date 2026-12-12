@@ -821,6 +821,7 @@ import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
 import {
   initDeviceLinkService,
+  buildDesktopRemoteDaemonEdgeConfig,
   getDeviceLinkStatus,
   getDeviceLinkConnectionIssue,
   setDeviceLinkDelegatedToDaemon,
@@ -850,7 +851,9 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
-import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
+import { onDeviceLinkSettingChanged, readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
+import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
+import { startDesktopStandby } from './remote-daemon-bridge/standby.js';
 import {
   ensureAndAttachIndependentRemoteDaemon,
   isIndependentRemoteDaemonOptIn,
@@ -1446,6 +1449,8 @@ import {
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   onAppSessionStable,
+  onAppSessionInvalidated,
+  getPersistedAppSessionMode,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,
 } from './appSessionState.js';
@@ -10946,6 +10951,44 @@ app.on('ready', async () => {
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,
     });
+  } else if (app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
+      !process.argv.some(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))) {
+    const exeDir = path.dirname(app.getPath('exe'));
+    let restoringSession = getPersistedAppSessionMode() === 'cloud';
+    const stop = startDesktopStandby({
+      profile: app.getPath('userData'),
+      installDir: process.platform === 'darwin' ? path.resolve(exeDir, '../..') : exeDir,
+      serviceName: CURRENT_CINDY_REGION === 'cn' ? 'cindycn' : 'cindy',
+      scope: () => {
+        const auth = authManager.getAuthState();
+        if (agentNetIdentityRefused() || agentNetReenrollmentApprovalRequired() ||
+            getDeviceLinkConnectionIssue()?.kind === 'device-removed') return null;
+        const pending = !auth.isAuthenticated || !auth.dataOwnerId || auth.ownerBoundaryPending || isAppSessionBoundaryPending();
+        if (restoringSession && pending && getPersistedAppSessionMode() === 'cloud') return undefined;
+        restoringSession = false;
+        if (pending) return null;
+        return JSON.stringify([auth.dataOwnerId, auth.deviceId, authManager.getActiveAuthRealm(), agentNetSelectionKey()]);
+      },
+      settings: () => {
+        const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+        return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
+      },
+      config: () => buildDesktopRemoteDaemonEdgeConfig(false),
+      loadIce: peer => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
+      onActivity: syncControlledOverlay,
+      onChange: changed => {
+        const unregister = [
+          onDeviceLinkSettingChanged(key => {
+            if (key === 'remoteDesktopEnabled' || key === 'remoteControlEnabled' ||
+                key === 'revokedControllers' || key.startsWith('agentNet')) changed();
+          }),
+          authManager.onAuthStateChange(changed),
+          onAppSessionInvalidated(changed), onAppSessionStable(changed),
+        ];
+        return () => unregister.forEach(off => off());
+      },
+    });
+    onQuit('remote-desktop-service', stop);
   }
   const instance = getInstanceConfig();
   if (instance) {

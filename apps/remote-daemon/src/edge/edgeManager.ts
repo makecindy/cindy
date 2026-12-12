@@ -13,6 +13,11 @@ import {
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import {
   decodeBase64Url,
+  REMOTE_DESKTOP_ICE_CONFIG_PATH,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
+  type DesktopVideoIceConfig,
   fetchRelayCertificates,
   isRelayPublicKey,
   RelayFrameAuthenticator,
@@ -49,6 +54,7 @@ export interface RevocableEdgeCredentialStore {
 export interface RemoteDaemonEdgeManagerOptions {
   daemon: RemoteDaemonServer;
   credentialStore?: RevocableEdgeCredentialStore;
+  onDeviceRemoved?: () => void;
   openAgentNetSocket?: (client: AgentNetClient) => Promise<AgentNetAppSocket | null>;
   createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   fetchImpl?: typeof fetch;
@@ -142,12 +148,14 @@ function buildAgentNetIdentity(
 
 export class RemoteDaemonEdgeManager {
   private readonly daemon: RemoteDaemonServer;
+  private readonly onDeviceRemoved?: () => void;
   private readonly credentialStore?: RevocableEdgeCredentialStore;
   private readonly openAgentNetSocket?: (client: AgentNetClient) => Promise<AgentNetAppSocket | null>;
   private readonly createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
 
+  private standby = false;
   private activeEdge: DeviceLinkEdge | null = null;
   private connectionEpochFloor = 0;
   private activeConfig: RemoteDaemonEdgeConfig | null = null;
@@ -166,6 +174,7 @@ export class RemoteDaemonEdgeManager {
   constructor(options: RemoteDaemonEdgeManagerOptions) {
     this.daemon = options.daemon;
     this.credentialStore = options.credentialStore;
+    this.onDeviceRemoved = options.onDeviceRemoved;
     this.openAgentNetSocket = options.openAgentNetSocket;
     this.createWebSocket = options.createWebSocket;
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -202,7 +211,7 @@ export class RemoteDaemonEdgeManager {
       } catch {
       }
     }
-    if (this.disposed || this.configGeneration !== startGeneration) return false;
+    if (this.credentialStore || this.disposed || this.configGeneration !== startGeneration) return false;
 
     const envWsUrl = process.env.CINDY_REMOTE_DAEMON_EDGE_WS_URL?.trim();
     const envToken = process.env.CINDY_REMOTE_DAEMON_EDGE_TOKEN?.trim();
@@ -393,6 +402,7 @@ export class RemoteDaemonEdgeManager {
     generation: number,
   ): Promise<void> {
     if (this.disposed || generation !== this.configGeneration) return;
+    if (this.standby && isDeepStrictEqual(this.activeConfig, next)) return;
 
     if (
       this.activeEdge &&
@@ -481,6 +491,24 @@ export class RemoteDaemonEdgeManager {
     this.daemon.setEdgeAuthMode(next.mode);
     this.daemon.setEdgeIssue(null);
 
+    if (!this.standby) this.startEdge(next);
+  }
+
+  setStandby(standby: boolean): void {
+    if (this.disposed || this.standby === standby) return;
+    this.standby = standby;
+    if (standby) {
+      this.stopCurrentEdge();
+    } else {
+      void this.withConfigLock(async () => {
+        if (this.disposed || this.standby || this.activeEdge || !this.activeConfig ||
+            !this.daemon.hasAuthorizationSettings()) return;
+        this.startEdge(this.validateConfig(this.activeConfig));
+      }).catch(() => this.revoke('disabled'));
+    }
+  }
+
+  private startEdge(next: RemoteDaemonEdgeConfig): void {
     const edgeGeneration = ++this.edgeGeneration;
     const edge = this.createEdge(next, edgeGeneration);
     this.activeEdge = edge;
@@ -725,6 +753,7 @@ export class RemoteDaemonEdgeManager {
     if (this.disposed) return Promise.resolve();
     const revokeGeneration = ++this.configGeneration;
     this.deactivateActiveEdgeImmediate(reason);
+    if (reason === 'device-removed') this.onDeviceRemoved?.();
     return this.withConfigLock(() => this.revokeLocked(reason, revokeGeneration));
   }
 
@@ -782,6 +811,43 @@ export class RemoteDaemonEdgeManager {
 
   reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
     this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities);
+  }
+
+  async loadDesktopVideoIce(peer: string): Promise<DesktopVideoIceConfig> {
+    const config = this.activeConfig;
+    const allowed = () => {
+      const settings = this.daemon.getSettings();
+      return !this.disposed && this.activeConfig === config && settings.remoteControlEnabled &&
+        settings.remoteDesktopEnabled && !settings.revokedControllers.includes(peer);
+    };
+    if (!config || !allowed()) return { kind: 'stun' };
+    const ws = config.mode === 'agent-net' ? config.fallbackWsUrl : config.wsUrl;
+    const scheme = config.mode === 'agent-net' ? config.fallbackAuthorizationScheme :
+      config.mode === 'self-hosted-relay' ? 'CindyRelay' : 'Bearer';
+    const token = config.mode === 'agent-net' ? config.fallbackAccessToken :
+      config.mode === 'self-hosted-relay' ? config.credential : config.accessToken;
+    const expires = config.mode === 'agent-net' ? config.fallbackExpiresAt :
+      config.mode === 'delegated-relay' ? config.expiresAt : undefined;
+    if (!ws || !scheme || !token || (expires !== undefined && expires <= this.now())) return { kind: 'stun' };
+    const url = new URL(ws);
+    const suffix = '/api/device-link/ws';
+    if (!url.pathname.endsWith(suffix) || url.username || url.password) return { kind: 'stun' };
+    const route = peer.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peer);
+    url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+    url.search = '';
+    url.hash = '';
+    const endpoint = url.href.slice(0, -suffix.length) + route;
+    const result = await resolveDesktopVideoIceConfig(async () => {
+      const response = await this.fetchImpl(endpoint, {
+        headers: { authorization: scheme + ' ' + token },
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error('DAEMON_ICE_UNAVAILABLE');
+      return response.json();
+    });
+    return allowed() ? result : { kind: 'stun' };
   }
 
   notifyNetworkChanged(): void {

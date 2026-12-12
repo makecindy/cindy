@@ -289,6 +289,13 @@ export function createDefaultPlatformAdapter(
 
   return {
     platform,
+    ...(platform === 'darwin' ? {
+      canCapture: async () => {
+        const binary = resolveMacCapture();
+        if (!binary) return false;
+        return execFileAsync(binary, ['--check'], { timeout: 5000 }).then(() => true, () => false);
+      },
+    } : {}),
     async listDisplays() {
       return (await resolveDisplays()).map(({ id, name, width, height }) => ({
         id,

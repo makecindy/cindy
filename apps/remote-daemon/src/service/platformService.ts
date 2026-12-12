@@ -117,7 +117,7 @@ After=graphical-session.target network-online.target
 
 [Service]
 Type=simple
-Environment=CINDY_REMOTE_DAEMON_ROOT=${systemdQuote(paths.root)}
+Environment=${systemdQuote('CINDY_REMOTE_DAEMON_ROOT=' + paths.root)}
 ExecStart=${systemdQuote(nodeExecutable)} ${systemdQuote(paths.supervisorFile)} supervise
 Restart=always
 RestartSec=1
@@ -141,9 +141,11 @@ WantedBy=default.target
   const taskArg = `${psDoubleQuoteArg(paths.supervisorFile, 'entry')} supervise --root ${psDoubleQuoteArg(paths.root, 'daemonRoot')}`;
   const content = `$ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -Argument ${psSingleQuote(taskArg, 'taskArg')}
-$trigger = New-ScheduledTaskTrigger -AtLogOn
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 3650)
-Register-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')} -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')} -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')}
 `;
   return {

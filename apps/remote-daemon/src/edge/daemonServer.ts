@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  DeviceLinkError, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
+  DeviceLinkError, isScopedPeer, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs, type DesktopVideoIceConfig, type DeviceLinkErrorCode, type LinkClosePayload,
   type PresenceSnapshot,
   type PushOwnerStamp,
@@ -70,6 +70,7 @@ interface AttachedUpstream {
   pid: number;
   protocolVersion: number;
   desktopVideoIce: boolean;
+  desktopSession?: string;
   capabilities: string[];
 }
 
@@ -422,6 +423,7 @@ export class RemoteDaemonServer {
     args: unknown[],
   ): Promise<unknown> {
     if (channel === REMOTE_DESKTOP_CHANNEL) {
+      if (!srcDeviceId || isScopedPeer(srcDeviceId)) throw new Error('DESKTOP_UNAVAILABLE');
       const request = args[0] as { op?: unknown; kind?: unknown } | null | undefined;
       const startsCriticalOperation = request?.op === 'start' ||
         (request?.op === 'credential' && request.kind !== 'status');
@@ -448,10 +450,11 @@ export class RemoteDaemonServer {
   }
 
   private async loadDesktopVideoIce(peerDeviceId: string): Promise<DesktopVideoIceConfig> {
-    if (!this.upstream?.desktopVideoIce || this.upstreamUpgrading) return { kind: 'stun' };
+    const independent = () => this.edgeManager?.loadDesktopVideoIce(peerDeviceId) ?? { kind: 'stun' as const };
+    if (!this.upstream?.desktopVideoIce || this.upstreamUpgrading) return independent();
     const config = await this.invokeUpstream(peerDeviceId, REMOTE_DAEMON_LOAD_VIDEO_ICE, [],
       REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS).catch(() => null);
-    return (config as DesktopVideoIceConfig | null) ?? { kind: 'stun' };
+    return (config as DesktopVideoIceConfig | null) ?? independent();
   }
 
   private invokeUpstream(srcDeviceId: string, channel: string, args: unknown[], timeoutMs: number): Promise<unknown> {
@@ -682,6 +685,24 @@ export class RemoteDaemonServer {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/remote-desktop/permissions') {
+        sendJson(200, await this.remoteDesktop.permissions());
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/request') {
+        const { session, peer, request } = await readJsonBody(req);
+        const upstream = this.upstream;
+        if (!upstream?.desktopSession || session !== upstream.desktopSession || typeof peer !== 'string' || !peer) {
+          sendJson(403, { error: 'DESKTOP_UNAVAILABLE' });
+          return;
+        }
+        const result = await this.routeInboundInvoke(peer, REMOTE_DESKTOP_CHANNEL, [request]);
+        if (upstream !== this.upstream) sendJson(409, { error: 'DESKTOP_UNAVAILABLE' });
+        else sendJson(200, { result });
+        return;
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/remote-desktop/stop') {
         this.remoteDesktop.stop(undefined, undefined, 'user-stop');
         sendJson(200, { ok: true, active: this.remoteDesktop.getActiveSummary() });
@@ -788,7 +809,10 @@ export class RemoteDaemonServer {
           this.upstream.ws.close(4001, REMOTE_DAEMON_UPSTREAM_SUPERSEDED);
         }
         const capabilities = sanitizeUpstreamCapabilities(msg.capabilities);
+        const desktopSession = msg.kind === 'desktop' && msg.desktopStandby === true ? crypto.randomUUID() : undefined;
+        this.edgeManager?.setStandby(Boolean(desktopSession));
         this.upstream = {
+          desktopSession,
           ws,
           kind: msg.kind,
           appVersion: msg.appVersion,
@@ -804,6 +828,7 @@ export class RemoteDaemonServer {
         const edge = this.edgeManager?.edge;
         this.sendToUpstream({
           type: 'welcome',
+          desktopSession,
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
           daemonVersion: this.version,
           instanceId: this.instanceId,
@@ -1024,7 +1049,9 @@ export class RemoteDaemonServer {
     ws.on('close', () => {
       this.rejectPendingOutboundPreSendChecks('Upstream disconnected during outbound pre-send verification', ws);
       if (this.upstream?.ws === ws) {
+        const resume = this.upstream.desktopSession;
         this.upstream = null;
+        if (resume) this.edgeManager?.setStandby(false);
         this.upstreamDetachedAt = this.now();
         const reason = this.upstreamUpgrading
           ? 'CINDY_APP_UPGRADING'

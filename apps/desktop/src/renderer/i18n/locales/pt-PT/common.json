@@ -1348,6 +1348,7 @@
     "permissionHint": "No computador, permita a gravação do ecrã e a acessibilidade nas definições do sistema e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
     "inputUnsupported": "O ambiente de trabalho atual deste computador não suporta o controlo remoto do teclado e do rato em Cindy.",
     "controlUnavailable": "O controlo remoto do teclado e do rato está temporariamente indisponível. Volte a ligar para tentar novamente.",
+    "backgroundService": "O ambiente de trabalho remoto continua em segundo plano ao sair do Cindy. Desative esta opção para parar o serviço.",
     "beingControlled": "O seu ambiente de trabalho está a ser controlado",
     "beingViewed": "O seu ambiente de trabalho está a ser visualizado",
     "controlledByDevice": "{{name}} está a controlar o seu ambiente de trabalho",

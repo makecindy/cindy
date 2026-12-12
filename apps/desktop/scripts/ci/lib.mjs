@@ -1,3 +1,4 @@
+import { computeDirSha256Sync } from '../../../remote-daemon/scripts/release-digest.mjs';
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -677,9 +678,31 @@ export function verifyMacContactsPermissions(appPath, { keychainAccessGroup, sig
   );
 }
 
+export function signMacRemoteDaemon(appPath, identity) {
+  const helperEntitlementsPath = path.join(DESKTOP_ROOT, '../remote-daemon/native-macos/daemon.entitlements.plist');
+  const root = path.join(appPath, 'Contents', 'Resources', 'remote-daemon');
+  if (!fs.existsSync(root)) return;
+  const release = path.join(root, 'release');
+  const bundle = path.join(release, 'CindyRemoteDaemon.app');
+  const sign = (file, entitlements = []) => execFileSync('/usr/bin/codesign', [
+    '--force', ...(identity === '-' ? [] : ['--timestamp']), '--options', 'runtime',
+    '--sign', identity, ...entitlements, file,
+  ], { stdio: 'inherit' });
+  for (const directory of [path.join(release, 'native'), path.join(bundle, 'Contents/Resources/tools/remote-desktop')]) {
+    for (const name of fs.readdirSync(directory)) {
+      sign(path.join(directory, name), name === 'node' ? ['--entitlements', helperEntitlementsPath] : []);
+    }
+  }
+  sign(bundle, ['--entitlements', helperEntitlementsPath]);
+  const file = path.join(root, 'release-manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...manifest, ...computeDirSha256Sync(release) }, null, 2) + '\n');
+}
+
 export function adhocSignMacApp(appPath, helperEntitlementsPath, mainEntitlementsPath, arch) {
   console.log('==> Ad-hoc signing macOS app for local packaged testing...');
   const signBase = '/usr/bin/codesign --force --options runtime --sign -';
+  signMacRemoteDaemon(appPath, '-');
   const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
 
   const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
@@ -716,6 +739,7 @@ export function signMacAppWithIdentity(
   exec(`/usr/bin/xattr -dr com.apple.provenance "${appPath}" 2>/dev/null || true`);
 
   const signBase = `/usr/bin/codesign --force --timestamp --options runtime --sign "${identity.signIdentity}"`;
+  signMacRemoteDaemon(appPath, identity.signIdentity);
   const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
 
   const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');

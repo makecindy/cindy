@@ -1348,6 +1348,7 @@
     "permissionHint": "En la computadora, permite la grabación de pantalla y la accesibilidad en la configuración del sistema y luego vuelve a conectarte. En macOS 27.3 o posterior, el permiso de control está en «System & App Protection Override». En versiones anteriores, está en Accesibilidad.",
     "inputUnsupported": "El entorno de escritorio actual de esta computadora no admite el control remoto del teclado y el ratón en Cindy.",
     "controlUnavailable": "El control remoto de teclado y mouse no está disponible temporalmente. Vuelve a conectarte para intentarlo de nuevo.",
+    "backgroundService": "El escritorio remoto sigue activo en segundo plano al salir de Cindy. Desactiva esta opción para detener el servicio.",
     "beingControlled": "Tu escritorio está siendo controlado",
     "beingViewed": "Tu escritorio está siendo visto",
     "controlledByDevice": "{{name}} está controlando tu escritorio",

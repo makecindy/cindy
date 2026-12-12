@@ -1,0 +1,91 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { it, expect, vi } from 'vitest';
+import { markDeviceRemoved, readGrant } from '../../../../../remote-daemon/src/credentials/recovery.js';
+import { startDesktopStandby } from '../standby.js';
+
+const hooks = vi.hoisted(() => ({
+  attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
+}));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', () => ({
+  uninstallPlatformService: hooks.uninstall,
+}));
+vi.mock('../index.desktop.js', () => {
+  const client = { isDesktopStandby: true, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
+  return {
+    getActiveRemoteDaemonBridge: () => hooks.attached ? client : null,
+    syncSettingsToRemoteDaemon: vi.fn(),
+    revokeRemoteDaemonEdge: hooks.revoke,
+    ensureAndAttachIndependentRemoteDaemon: hooks.attach,
+  };
+});
+
+it('only provisions for an authorized desktop, invalidates before account changes, and leaves the service on app exit', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'standby-'));
+  const root = path.join(profile, 'remote-desktop-service');
+  let owner: string | null | undefined = 'a';
+  const settings = { remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] };
+  let change = () => {};
+  hooks.attach.mockImplementation(async () => { hooks.attached = true; return true; });
+  const options: Parameters<typeof startDesktopStandby>[0] = {
+    profile, installDir: profile, serviceName: 'cindy',
+    scope: () => owner, settings: () => settings,
+    config: async () => ({ mode: 'delegated-relay', deviceName: 'test', wsUrl: 'wss://test.invalid', accessToken: 'temporary' }),
+    loadIce: async () => ({ kind: 'stun' }), onActivity: vi.fn(),
+    onChange: listener => { change = listener; return () => {}; },
+  };
+  let stop = startDesktopStandby(options);
+  try {
+    expect(readGrant(root)).toBeNull();
+    settings.remoteControlEnabled = false;
+    settings.remoteDesktopEnabled = true;
+    change();
+    await Promise.resolve();
+    expect(hooks.attach).not.toHaveBeenCalled();
+    settings.remoteControlEnabled = true;
+    change();
+    await vi.waitFor(() => expect(hooks.send).toHaveBeenCalledOnce());
+    const first = readGrant(root);
+    expect(first).toBeTruthy();
+    expect(hooks.attach).toHaveBeenCalledWith(expect.objectContaining({ registerService: true, desktopStandby: true }));
+    owner = 'b';
+    change();
+    expect(readGrant(root)).toBeNull();
+    await vi.waitFor(() => expect(hooks.send).toHaveBeenCalledTimes(2));
+    expect(readGrant(root)?.id).not.toBe(first?.id);
+    expect(hooks.revoke).toHaveBeenCalledOnce();
+    owner = null;
+    change();
+    expect(readGrant(root)).toBeNull();
+    await vi.waitFor(() => expect(hooks.uninstall).toHaveBeenCalledTimes(2));
+    stop();
+    owner = 'c';
+    stop = startDesktopStandby(options);
+    await vi.waitFor(() => expect(hooks.send).toHaveBeenCalledTimes(3));
+    stop();
+    expect(readGrant(root)).toBeTruthy();
+    expect(hooks.uninstall).toHaveBeenCalledTimes(2);
+    const beforeRestart = readGrant(root)!;
+    owner = undefined;
+    stop = startDesktopStandby(options);
+    expect(readGrant(root)).toEqual(beforeRestart);
+    owner = 'c';
+    change();
+    await vi.waitFor(() => expect(hooks.send).toHaveBeenCalledTimes(4));
+    expect(readGrant(root)).toEqual(beforeRestart);
+    markDeviceRemoved(root, beforeRestart);
+    change();
+    await vi.waitFor(() => expect(hooks.uninstall).toHaveBeenCalledTimes(3));
+    stop();
+    stop = startDesktopStandby(options);
+    change();
+    await Promise.resolve();
+    expect(readGrant(root)).toBeNull();
+    expect(hooks.send).toHaveBeenCalledTimes(4);
+  } finally {
+    stop();
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});

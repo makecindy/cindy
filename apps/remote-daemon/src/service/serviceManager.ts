@@ -69,12 +69,34 @@ export async function installDaemonSupervisor(store: VersionedDaemonStore): Prom
   }
 }
 
+export async function installSupervisorRuntime(store: VersionedDaemonStore): Promise<string> {
+  const name = process.platform === 'win32' ? 'node.exe' : 'node';
+  const runtime = path.join(store.paths.stateDir, name);
+  const source = path.join(store.paths.currentLink, 'native', name);
+  if (!(await fs.lstat(source)).isFile()) throw new Error('REMOTE_DAEMON_RUNTIME_INVALID');
+  if (process.platform === 'win32') {
+    const installed = await fs.lstat(runtime).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (installed?.isFile() && installed.size > 0) return runtime;
+  }
+  const temporary = runtime + '.' + process.pid + '.tmp';
+  try {
+    await fs.copyFile(source, temporary);
+    if (process.platform !== 'win32') await fs.chmod(temporary, 0o700);
+    await fs.rename(temporary, runtime);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+  return runtime;
+}
+
 export async function installPlatformService(
   options: InstallServiceOptions,
 ): Promise<InstallServiceResult> {
   const platform = options.platform ?? process.platform;
   const homeDir = options.homeDir ?? os.homedir();
-  const nodeExecutable = options.nodeExecutable ?? process.execPath;
   const runCommand = options.runCommand ?? defaultRunner;
   const store = new VersionedDaemonStore(options.daemonRoot);
   await store.ensureLayout();
@@ -97,6 +119,7 @@ export async function installPlatformService(
 
   await installDaemonSupervisor(store);
 
+  const nodeExecutable = options.nodeExecutable ?? await installSupervisorRuntime(store);
   const spec = buildPlatformServiceSpec({
     platform,
     homeDir,
@@ -120,7 +143,6 @@ export async function installPlatformService(
     if (!alreadyInstalled || options.forceRestart) {
       await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]).catch(() => {});
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
-      await runCommand('launchctl', ['kickstart', '-k', `${domain}/${spec.serviceName}`]).catch(() => {});
     } else {
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]).catch(() => {});
     }
@@ -162,6 +184,7 @@ export async function uninstallPlatformService(options: {
 
   if (platform === 'darwin') {
     const uid = options.getUid ? options.getUid() : (process.getuid?.() ?? 501);
+    await fs.rm(spec.unitPath, { force: true });
     await runCommand('launchctl', ['bootout', `gui/${uid}/${spec.serviceName}`]).catch(() => {});
   } else if (platform === 'linux') {
     await runCommand('systemctl', ['--user', 'disable', '--now', spec.serviceName]).catch(() => {});
@@ -170,7 +193,7 @@ export async function uninstallPlatformService(options: {
     await runCommand('powershell.exe', [
       '-NoProfile',
       '-Command',
-      `Unregister-ScheduledTask -TaskName '${spec.serviceName}' -Confirm:$false`,
+      `Stop-ScheduledTask -TaskName '${spec.serviceName}' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '${spec.serviceName}' -Confirm:$false`,
     ]).catch(() => {});
   }
 

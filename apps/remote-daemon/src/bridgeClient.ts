@@ -38,6 +38,7 @@ export interface RemoteDaemonBridgeClientOptions {
   kind: 'desktop' | 'host';
   appVersion: string;
   capabilities?: string[];
+  desktopStandby?: boolean;
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   onInboundLinkAccepted?: (link: DaemonInboundLinkSnapshot) => void;
@@ -105,7 +106,7 @@ export async function discoverRemoteDaemon(rootDir: string): Promise<{
 }
 
 export async function waitForBridgeConnect<Bridge>(connect: () => Promise<Bridge | null>): Promise<Bridge | null> {
-  const attempts = 15;
+  const attempts = 50;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await connect();
@@ -124,6 +125,7 @@ export class RemoteDaemonBridgeClient {
   private token = '';
   private ws: WebSocket | null = null;
   private connected = false;
+  private desktopSession?: string;
   private daemonVersion: string | null = null;
   private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
   private upgradeSnapshot: UpgradeStateSnapshot | null = null;
@@ -230,6 +232,7 @@ export class RemoteDaemonBridgeClient {
           kind: this.options.kind,
           appVersion: this.options.appVersion,
           pid: process.pid,
+          ...(this.options.desktopStandby ? { desktopStandby: true } : {}),
           ...(this.options.loadDesktopVideoIce ? { desktopVideoIce: true } : {}),
           ...(this.options.capabilities?.length ? { capabilities: [...this.options.capabilities] } : {}),
         });
@@ -246,6 +249,12 @@ export class RemoteDaemonBridgeClient {
         const msg = parsed as DaemonToUpstreamMessage;
         if (msg.type === 'welcome') {
           clearTimeout(timer);
+          this.desktopSession = msg.desktopSession;
+          if (this.options.desktopStandby && !this.desktopSession) {
+            ws.close();
+            reject(new Error('REMOTE_DAEMON_STANDBY_UNSUPPORTED'));
+            return;
+          }
           this.connected = true;
           this.daemonVersion = msg.daemonVersion;
           this.activeRemoteDesktop = msg.activeRemoteDesktop;
@@ -618,6 +627,8 @@ export class RemoteDaemonBridgeClient {
       return;
     }
     const res = await fetch(`${this.endpoint.url}/api/edge/revoke`, {
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
       method: 'POST',
       headers: {
         ...this.authHeaders(),
@@ -682,6 +693,41 @@ export class RemoteDaemonBridgeClient {
     });
     if (!res.ok) throw new Error(`REMOTE_DAEMON_STATUS_FAILED: ${res.status}`);
     return (await res.json()) as DaemonStatusSnapshot;
+  }
+
+  get isDesktopStandby(): boolean {
+    return this.isConnected && Boolean(this.desktopSession);
+  }
+
+  private permissionProbe?: { time: number; result: Promise<{ capture: boolean; control: boolean }> };
+
+  async desktopPermissions() {
+    if (!this.endpoint || !this.isDesktopStandby) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    if (!this.permissionProbe || Date.now() - this.permissionProbe.time > 2000) {
+      const result = fetch(this.endpoint.url + '/api/remote-desktop/permissions', {
+        headers: this.authHeaders(), redirect: 'error', signal: AbortSignal.timeout(6000),
+      }).then(async res => {
+        if (!res.ok) throw new Error('REMOTE_DAEMON_PERMISSION_CHECK_FAILED');
+        const body = await res.json() as { capture: boolean; control: boolean };
+        return { capture: body.capture === true, control: body.control === true };
+      });
+      this.permissionProbe = { time: Date.now(), result };
+    }
+    return this.permissionProbe.result;
+  }
+
+  async requestDesktop(peer: string, request: unknown): Promise<unknown> {
+    if (!this.endpoint || !this.isDesktopStandby) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    const response = await fetch(this.endpoint.url + '/api/remote-desktop/request', {
+      method: 'POST',
+      headers: { ...this.authHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ peer, request, session: this.desktopSession }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(45000),
+    });
+    const body = await response.json() as { error?: string; result?: unknown };
+    if (!response.ok) throw new Error(body.error ?? 'DESKTOP_UNAVAILABLE');
+    return body.result;
   }
 
   async stopRemoteDesktopLease(lease: string): Promise<boolean> {

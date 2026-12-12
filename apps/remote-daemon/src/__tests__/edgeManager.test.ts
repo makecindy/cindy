@@ -224,6 +224,53 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('leaves foreground routing to desktop and reconnects a new viewer after losing both desktop and the network', async () => {
+    relay = await createTestRelay();
+    const rootDir = path.join(tmpRoot, 'standby');
+    daemon = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: 'darwin',
+      listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+      canControl: async () => true,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: ['blocked'] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    bridge = new RemoteDaemonBridgeClient({
+      rootDir, desktopStandby: true, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null,
+    });
+    await bridge.connect();
+    await bridge.configureEdge({ mode: 'delegated-relay', deviceName: 'host', wsUrl: relay.url,
+      accessToken: 'temporary', expiresAt: Date.now() + 60000 });
+    const first = await bridge.requestDesktop('phone', { op: 'start', displayId: '1', control: true }) as { lease: string };
+    expect(first.lease).toBeTruthy();
+    expect(relay.connections).toBe(0);
+    bridge.disconnect();
+    await vi.waitFor(() => expect(daemon?.getStatus().deviceLinkConnected).toBe(true));
+    expect(daemon.remoteDesktop.getActiveSummary()?.lease).toBe(first.lease);
+    daemon.remoteDesktop.stop('phone');
+    relay.closeActive(1011, 'test outage');
+    await vi.waitFor(() => expect(relay?.connections).toBeGreaterThan(1), { timeout: 10000 });
+    await vi.waitFor(() => expect(daemon?.getStatus().deviceLinkConnected).toBe(true));
+    const start = async (src: string) => {
+      const id = crypto.randomUUID();
+      const reply = relay!.nextFrame(e => e.kind === 'invoke-result' && e.id === id);
+      relay!.send({ v: PROTOCOL_VERSION, kind: 'invoke', src, id, dst: 'daemon-edge-1',
+        payload: { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start', displayId: '1', control: true }] } });
+      return (await reply).payload;
+    };
+    expect(await start('blocked')).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(await start('phone')).toMatchObject({ ok: true });
+    expect(daemon.remoteDesktop.getActiveSummary()?.lease).not.toBe(first.lease);
+    await bridge.connect();
+    expect(edgeManager.edge).toBeNull();
+    expect(bridge.currentRemoteDesktop?.peer).toBe('phone');
+    await bridge.revokeEdgeAndWait('logout');
+    bridge.disconnect();
+    await vi.waitFor(() => expect(daemon?.getStatus().upstream.attached).toBe(false));
+    expect(edgeManager.edge).toBeNull();
+    expect(daemon.remoteDesktop.getActiveSummary()).toBeNull();
+  }, 15000);
+
   it('keeps the connection epoch increasing across edge rebuilds so attached push guards stay valid (#15119)', async () => {
     relay = await createTestRelay();
     const daemonRoot = path.join(tmpRoot, 'daemon-epoch');
@@ -258,6 +305,36 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     bridge.disconnect();
     const second = await bridge.connect();
     expect(second.connectionEpoch).toBeGreaterThan(first.connectionEpoch);
+  });
+
+  it('requests fresh peer-scoped TURN credentials without an app and drops late results on revocation', async () => {
+    relay = await createTestRelay();
+    daemon = new RemoteDaemonServer({
+      rootDir: tmpRoot, version: '0.1.0',
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: ['denied'] },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+      iceServers: [{ urls: ['turn:relay.example.test:3478'], username: 'temporary', credential: 'test-only' }],
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    }));
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, fetchImpl });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay', deviceName: 'host', wsUrl: relay.httpBase.replace('http:', 'ws:') + '/prefix/api/device-link/ws',
+      accessToken: 'short-lived', expiresAt: Date.now() + 60000,
+    });
+    expect(await edgeManager.loadDesktopVideoIce('denied')).toEqual({ kind: 'stun' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await edgeManager.loadDesktopVideoIce('phone+/')).toMatchObject({ kind: 'flat' });
+    expect(fetchImpl).toHaveBeenCalledWith(relay.httpBase + '/prefix/api/device-link/ice-servers?peerDeviceId=phone%2B%2F',
+      expect.objectContaining({ headers: { authorization: 'Bearer short-lived' }, redirect: 'error' }));
+    const pending = edgeManager.loadDesktopVideoIce('phone');
+    await edgeManager.revoke('logout');
+    expect(await pending).toEqual({ kind: 'stun' });
+    expect(await edgeManager.loadDesktopVideoIce('phone')).toEqual({ kind: 'stun' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it('rejects refreshToken, keeps delegated-relay memory-only with zero-drop token refresh, and revokes on logout or 4410', async () => {

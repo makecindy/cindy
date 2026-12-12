@@ -50,6 +50,7 @@ export interface NativeOfferParams {
   attemptId?: string;
   sdp: string;
   iceServers?: DesktopIceServer[];
+  relayOnly?: boolean;
   settings?: RemoteDesktopVideoSettings;
   cursorOverlay?: boolean;
   background?: boolean;
@@ -342,6 +343,7 @@ export class NativeMediaClient {
         ...(params.attemptId ? { attemptId: params.attemptId } : {}),
         sdp: params.sdp,
         iceServers: params.iceServers ?? [],
+        ...(params.relayOnly ? { relayOnly: true } : {}),
         ...(params.settings ? { settings: params.settings } : {}),
         cursorOverlay: params.cursorOverlay === true,
         background: params.background === true,

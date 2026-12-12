@@ -176,6 +176,9 @@ function main() {
       const input = path.join(desktopNativeDir, 'macos-input.swift');
       const mainSwift = path.join(inputBuild, 'main.swift');
       const inputDest = path.join(outNativeDir, 'cindy-macos-desktop-input');
+      fs.copyFileSync(path.join(root, 'native-macos/RecoveryKey.swift'), mainSwift);
+      execFileSync('xcrun', ['swiftc', '-D', 'DESKTOP_INPUT_REMOTE_DAEMON', caller, mainSwift,
+        '-o', path.join(outNativeDir, 'cindy-recovery-key')], { stdio: 'inherit' });
       fs.writeFileSync(
         mainSwift,
         [caller, input].map((file) => fs.readFileSync(file, 'utf8')).join('\n'),
@@ -184,6 +187,7 @@ function main() {
         'xcrun',
         [
           'swiftc',
+          '-D', 'DESKTOP_INPUT_REMOTE_DAEMON',
           mainSwift,
           '-Xlinker',
           '-sectcreate',

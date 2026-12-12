@@ -168,6 +168,7 @@ export type UpstreamToDaemonMessage =
       appVersion: string;
       pid: number;
       desktopVideoIce?: true;
+      desktopStandby?: true;
       capabilities?: string[];
     }
   | {
@@ -256,6 +257,7 @@ export type DaemonToUpstreamMessage =
       inboundLinks?: DaemonInboundLinkSnapshot[];
       presenceSnapshots?: PresenceSnapshot[];
       outboundPreSendCheck?: boolean;
+      desktopSession?: string;
     }
   | {
       type: 'invoke';

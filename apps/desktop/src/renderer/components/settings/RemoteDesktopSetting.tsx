@@ -18,6 +18,7 @@ export function RemoteDesktopSetting() {
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [background, setBackground] = useState(false);
   const [daemonSession, setDaemonSession] = useState<DesktopLocalState['daemonSession']>();
   const [disconnectFailed, setDisconnectFailed] = useState(false);
   const revision = useRef(0);
@@ -39,6 +40,7 @@ export function RemoteDesktopSetting() {
             setEnabled(state.enabled);
             setWindowsSupport(state.windowsSupport);
             setDaemonSession(state.daemonSession);
+            setBackground(state.backgroundService === true);
             if (!state.daemonSession) setDisconnectFailed(false);
           }
         })
@@ -70,6 +72,9 @@ export function RemoteDesktopSetting() {
             {t('remoteDesktop.allow')}
           </p>
           <p className="text-12 text-[var(--text-tertiary)]">{t('remoteDesktop.allowHint')}</p>
+          {enabled && background && (
+            <p className="text-12 text-[var(--text-secondary)]">{t('remoteDesktop.backgroundService')}</p>
+          )}
           {error && (
             <p role="alert" className="text-12 text-[var(--text-primary)]">
               {t('remoteDesktop.permissionHint')}

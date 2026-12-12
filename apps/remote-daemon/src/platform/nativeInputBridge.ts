@@ -114,7 +114,7 @@ export class NativeInputBridge {
     const checkArgs = this.resolveCheckArgs
       ? this.resolveCheckArgs()
       : this.platform === 'darwin'
-        ? ['--check']
+        ? ['--check', '--post-events']
         : null;
     if (!checkArgs) return false;
     try {
