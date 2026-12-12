@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
 import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
-import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
+import { AppServerClient, AppServerResponseError, type AppServerRequestOptions, type OversizedNotification } from './client.js';
 import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
 import type { CodexResponseTiming } from './response-timing.js';
 import type { Transport } from './transport.js';
@@ -253,6 +253,11 @@ interface ThreadResumeClaim {
 }
 
 type ThreadResumeOwnership = (() => boolean) & { owner?: object };
+
+type HostRequestOptions = Omit<AppServerRequestOptions, 'beforeDispatch'> & {
+  beforeDispatch?: (process: object) => void;
+  existingProcess?: object;
+};
 
 export class AppServerHost {
   private readonly externalAuth: CodexExternalAuthSession | undefined;
@@ -547,6 +552,8 @@ export class AppServerHost {
       createTransport: () => catalog.kind === 'pinned'
         ? this.opts.createTransport(this.modelProvider, catalog.extraArgs)
         : this.opts.createTransport(this.modelProvider),
+      getSubscribedThreadIds: () => [...this.subscribers.keys()],
+      getRecoveryRootThreadId: (threadId) => this.lineageRoots.get(threadId),
       logger: this.opts.logger,
       onTransportError: (err) => {
         if (!client.nativeSqliteInitializationFailed()) this.handleTransportError(err);
@@ -804,7 +811,7 @@ export class AppServerHost {
   async request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+    opts?: HostRequestOptions & { threadOwner?: object },
   ): Promise<R> {
     const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     if (typeof threadId !== 'string') {
@@ -879,16 +886,9 @@ export class AppServerHost {
 
   private async dispatchRequest<R>(
     method: string, params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline },
+    opts?: HostRequestOptions,
   ): Promise<R> {
-    if (opts?.existingProcess) {
-      const client = this.client;
-      if (!client || client !== opts.existingProcess || this.retired || this.shuttingDown)
-        throw new Error('Codex app-server connection changed');
-      opts.beforeDispatch?.(client);
-      this.writerCandidates.add(client);
-      return client.request<R>(method, params, opts);
-    }
+    if (opts?.existingProcess) return this.requestOnStartedClient<R>(method, params, opts);
     const started = this.ensureStarted();
     if (opts?.timeoutMs != null) {
       const deadline = Date.now() + opts.timeoutMs;
@@ -914,18 +914,28 @@ export class AppServerHost {
       if (remaining <= 0) {
         throw new Error(`app-server startup (for ${method}) consumed the entire ${opts.timeoutMs}ms timeout budget`);
       }
-      const client = this.client;
-      if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
-      opts?.beforeDispatch?.(client);
-      if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
-      return client.request<R>(method, params, { ...opts, timeoutMs: remaining });
+      return this.requestOnStartedClient<R>(method, params, { ...opts, timeoutMs: remaining });
     }
     await started;
+    return this.requestOnStartedClient<R>(method, params, opts);
+  }
+
+  private requestOnStartedClient<R>(
+    method: string, params?: unknown, opts?: HostRequestOptions,
+  ): Promise<R> {
     const client = this.client;
+    const assertExistingProcess = () => {
+      if (opts?.existingProcess && (this.client !== opts.existingProcess || this.retired || this.shuttingDown)) {
+        throw new Error('Codex app-server connection changed');
+      }
+    };
+    assertExistingProcess();
     if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
-    opts?.beforeDispatch?.(client);
-    if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
-    return client.request<R>(method, params, opts);
+    return client.request<R>(method, params, { ...opts, beforeDispatch: () => {
+      assertExistingProcess();
+      opts?.beforeDispatch?.(client);
+      if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
+    } });
   }
 
   async unsubscribeThread(threadId: string, isCurrent?: ThreadResumeOwnership): Promise<void> {

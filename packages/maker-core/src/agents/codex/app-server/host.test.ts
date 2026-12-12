@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { AppServerClient } from './client.js';
 import { AppServerHost, CodexNativeInitializationStoppedError } from './host.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import type { Transport, LineHandler, StderrHandler, CloseHandler } from './transport.js';
@@ -1181,6 +1182,7 @@ describe('AppServerHost.request startup timeout', () => {
       expect(transport.lines.some((line) => JSON.parse(line).method === 'thread/start')).toBe(false);
       valid = true;
       await host.request('thread/start', {}, { timeoutMs, beforeDispatch });
+      expect(beforeDispatch).toHaveBeenLastCalledWith(expect.any(AppServerClient));
       expect(transport.lines.filter((line) => JSON.parse(line).method === 'thread/start')).toHaveLength(1);
     } finally { await host.shutdown(); }
   });
@@ -2430,7 +2432,15 @@ describe('AppServerHost oversized notifications', () => {
 
     transport.emit({
       method: 'turn/completed',
-      params: { threadId: 'root-thread', turn: { id: 'turn-1', status: 'completed', bulk } },
+      params: {
+        threadId: 'root-thread',
+        turn: {
+          id: 'turn-1',
+          items: [{ id: 'item-1', type: 'agentMessage', text: bulk }],
+          status: 'completed',
+          error: { message: bulk },
+        },
+      },
     });
 
     expect(handlers.turnCompleted).not.toHaveBeenCalled();

@@ -4,11 +4,13 @@ export type StderrHandler = (line: string) => void;
 
 export interface TransportCloseInfo {
   reason: string;
+  reconnectable?: boolean;
 }
 
 export type CloseHandler = (info: TransportCloseInfo) => void;
 
 export interface Transport {
+  reconnect?(signal: AbortSignal): Promise<Transport>;
   sampleResumeStack?(): Promise<string[]>;
   nativeSqliteInitializationFailed?(): boolean;
   writeLine(line: string): Promise<void>;

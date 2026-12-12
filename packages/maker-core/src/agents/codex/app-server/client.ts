@@ -9,14 +9,137 @@ import {
   type InitializeResponse,
   type JsonRpcErrorObject,
   type JsonRpcId,
+  type TurnInterruptParams,
 } from './protocol.js';
 import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponseTiming } from './response-timing.js';
 import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
-import type { Transport } from './transport.js';
+import type { Transport, TransportCloseInfo } from './transport.js';
 
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
 const MAX_STDERR_LOG_CHARS = 2_000;
+const SSH_RECONNECT_WAIT_TIMEOUT_MS = 150_000;
+const SSH_TURN_RESTORE_TIMEOUT_MS = 12_000;
+const MAX_RECOVERY_THREADS = 16;
+const SSH_DISCOVERY_METHODS: ReadonlySet<string> = new Set([Method.SkillsList, Method.ConfigRead]);
+const SSH_RECOVERY_DEFERRED_METHODS: ReadonlySet<string> = new Set([
+  ...SSH_DISCOVERY_METHODS,
+  Method.ThreadStart, Method.ThreadResume, Method.ThreadFork, Method.TurnStart,
+  Method.ThreadUnsubscribe,
+]);
+
+type RecoveredItem = { id: string; type: string; status?: string; text?: string };
+type RecoveredTurn = { id: string; status: string; items: RecoveredItem[] };
+type ObservedItem = { completed: boolean; agentMessageText?: string };
+type ObservedTurn = {
+  id: string;
+  startedTools: Set<string>;
+  items: Map<string, ObservedItem>;
+  restoredItems: Set<string>;
+};
+type RecoveryMessage = {
+  index: number;
+  message: { id?: JsonRpcId; method: string; params?: unknown };
+};
+type RecoverySnapshot = {
+  threadId: string;
+  turn: RecoveredTurn;
+  observed: ObservedTurn;
+  snapshotMessageCount: number;
+};
+
+function restoresToolStart(item: RecoveredItem): boolean {
+  return item.type === 'mcpToolCall' || (item.type === 'commandExecution' && item.status === 'inProgress');
+}
+
+function isTerminalRecoveryStatus(status: unknown): boolean {
+  return status === 'completed' || status === 'interrupted' || status === 'failed';
+}
+
+function agentMessageProgress(method: string, item?: RecoveredItem, delta?: string): string | undefined {
+  const text = method === 'item/agentMessage/delta' ? delta
+    : (method === 'item/started' || method === 'item/updated') && item?.type === 'agentMessage' ? item.text : undefined;
+  return typeof text === 'string' && text ? text : undefined;
+}
+
+function alignLegacyAgentMessages(
+  { threadId, turn, observed, snapshotMessageCount }: RecoverySnapshot,
+  replayMessages: readonly RecoveryMessage[],
+): Map<string, string> {
+  const messages = turn.items.filter((item) => item.type === 'agentMessage');
+  const aliases = new Map<string, string>();
+  if (!messages.length || !messages.every(({ id }) => /^item-\d+$/.test(id))) return aliases;
+
+  const bufferedItems = new Map<string, ObservedItem>();
+  for (const { index, message } of replayMessages) {
+    if (index >= snapshotMessageCount) break;
+    const event = message.params as {
+      threadId?: string; turnId?: string; item?: RecoveredItem; itemId?: string; delta?: string;
+    } | undefined;
+    if (event?.threadId !== threadId || event.turnId !== turn.id) continue;
+    const id = event.item?.id ?? event.itemId;
+    if (!id || observed.items.get(id)?.completed || bufferedItems.get(id)?.completed) continue;
+    if (message.method === 'item/completed' && event.item?.type === 'agentMessage') {
+      bufferedItems.set(id, { completed: true, agentMessageText: event.item.text });
+    } else if (!bufferedItems.has(id)) {
+      const prefix = agentMessageProgress(message.method, event.item, event.delta);
+      if (prefix !== undefined) bufferedItems.set(id, { completed: false, agentMessageText: prefix });
+    }
+  }
+
+  const snapshotIds = new Map(messages.map(({ id }, index) => [id, index]));
+  let next = 0;
+  for (const [id, { completed, agentMessageText }] of observed.items) {
+    if (agentMessageText === undefined) continue;
+    const item = messages[next];
+    const buffered = bufferedItems.get(id);
+    const finalText = completed ? agentMessageText : buffered?.completed ? buffered.agentMessageText : undefined;
+    const matchesText = typeof item?.text === 'string' && (typeof finalText === 'string'
+      ? item.text === finalText
+      : item.text.startsWith(agentMessageText));
+    if (!item || (item.id !== id && (snapshotIds.has(id) || !matchesText))) {
+      if (completed) throw new Error('SSH recovery could not align legacy messages');
+      continue;
+    }
+    aliases.set(item.id, id);
+    bufferedItems.delete(id);
+    next++;
+  }
+  for (const [id, { completed, agentMessageText }] of bufferedItems) {
+    const index = snapshotIds.get(id);
+    if (index !== undefined) {
+      if (index < next) throw new Error('SSH recovery could not align legacy messages');
+      next = index + 1;
+      continue;
+    }
+    if (typeof agentMessageText !== 'string') continue;
+    const matches = messages.slice(next).filter(({ text }) => typeof text === 'string' &&
+      (completed ? text === agentMessageText : text.startsWith(agentMessageText)));
+    if (matches.length > 1) throw new Error('SSH recovery could not align legacy messages');
+    if (matches.length === 1) {
+      aliases.set(matches[0].id, id);
+      next = messages.indexOf(matches[0], next) + 1;
+    }
+  }
+  return aliases;
+}
+
+type RecoveryInterrupt = {
+  params: TurnInterruptParams;
+  result: ReturnType<typeof Promise.withResolvers<unknown>>;
+};
+type TransportRecovery = {
+  controller: AbortController;
+  messages: RecoveryMessage[];
+  size: number;
+  ownedThreads: ReadonlySet<string>;
+  reconnected: boolean;
+  streamFailure?: Error;
+  replaying?: boolean;
+  interrupts: Map<string, RecoveryInterrupt>;
+  ready: ReturnType<typeof Promise.withResolvers<Error | undefined>>;
+  acknowledgedStarts: Array<{ request: PendingRequest; threadId: string; turnId: string }>;
+};
 
 export class AppServerMessageTooLargeError extends Error {
   constructor(
@@ -73,6 +196,7 @@ function recordEnvelopeMember(
     else if (key === 'turnId') envelope.turnId ??= value;
   } else if (scope === 'turn') {
     if (key === 'id') envelope.turnId ??= value;
+    else if (key === 'status' && envelope.turn) envelope.turn.status = value;
   } else if (key === 'id') {
     envelope.itemId = value;
   } else if (key === 'type') {
@@ -161,6 +285,18 @@ export class AppServerResponseError extends Error {
     this.code = error.code;
     this.data = error.data;
   }
+}
+
+export function isExactThreadLookupError(error: unknown, message: string): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { code?: unknown; data?: unknown; message?: unknown };
+  return candidate.code === -32600 && Object.hasOwn(error, 'data') && candidate.data === undefined
+    && candidate.message === message;
+}
+
+export function isExactNoRolloutThreadResumeError(error: unknown, threadId: string): boolean {
+  return isExactThreadLookupError(error,
+    `codex app-server thread/resume error -32600: no rollout found for thread id ${threadId}`);
 }
 
 export class AppServerRequestTimeoutError extends Error {
@@ -343,6 +479,8 @@ export function detectAuthInvalidationReason(
 }
 
 export interface AppServerClientOptions {
+  getSubscribedThreadIds?: () => string[];
+  getRecoveryRootThreadId?: (threadId: string) => string | undefined;
   createTransport: () => Transport;
   logger: Logger;
   maxLineBytes?: number;
@@ -362,10 +500,18 @@ export type ServerRequestHandler = (
   meta: { id: JsonRpcId; method: string },
 ) => Promise<unknown>;
 
+export interface AppServerRequestOptions {
+  timeoutMs?: number;
+  extendWhileProgress?: RequestProgressDeadline;
+  beforeDispatch?: () => void;
+  signal?: AbortSignal;
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   method: string;
+  start?: { threadId: string; turnId?: string };
   credentialGeneration?: string | null;
   timeoutId: ReturnType<typeof setTimeout> | null;
 }
@@ -394,6 +540,13 @@ export class AppServerClient {
   private readonly requestHandlers = new Map<string, ServerRequestHandler>();
 
   private initialized = false;
+  private initializeParams: InitializeParams | undefined;
+  private recovery: TransportRecovery | undefined;
+  private readonly activeTurns = new Map<string, ObservedTurn>();
+  private readonly restoredTerminals = new Map<string, string>();
+  private serverRequestsInFlight = 0;
+  private readonly getSubscribedThreadIds?: () => string[];
+  private readonly getRecoveryRootThreadId?: AppServerClientOptions['getRecoveryRootThreadId'];
   private closed = false;
   private closePromise: Promise<void> | null = null;
 
@@ -402,6 +555,8 @@ export class AppServerClient {
       throw new Error('AppServerClient: createTransport factory is required');
     }
     this.createTransport = opts.createTransport;
+    this.getSubscribedThreadIds = opts.getSubscribedThreadIds;
+    this.getRecoveryRootThreadId = opts.getRecoveryRootThreadId;
     this.logger = opts.logger.child('codex-app-server');
     this.maxLineBytes = opts.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
     this.onOversizedNotification = opts.onOversizedNotification;
@@ -420,10 +575,20 @@ export class AppServerClient {
     }
     this.started = true;
     const transport = this.createTransport();
+    this.attachTransport(transport);
+  }
+
+  private attachTransport(transport: Transport): void {
     this.transport = transport;
-    transport.onLine((line) => this.handleLine(line));
-    transport.onStderr?.((line) => this.handleStderrLine(line));
-    transport.onClose((info) => this.handleTransportClose(info.reason));
+    transport.onLine((line) => {
+      if (this.transport === transport && !this.closed) this.handleLine(line);
+    });
+    transport.onStderr?.((line) => {
+      if (this.transport === transport) this.handleStderrLine(line);
+    });
+    transport.onClose((info) => {
+      if (this.transport === transport) this.handleTransportClose(info);
+    });
   }
 
   async initialize(
@@ -442,6 +607,7 @@ export class AppServerClient {
     const params: InitializeParams = { clientInfo, capabilities };
     const response = await this.request<InitializeResponse>(Method.Initialize, params);
     this.initialized = true;
+    this.initializeParams = params;
     this.logger.info('initialized', {
       userAgent: response.userAgent,
       codexHome: response.codexHome,
@@ -461,6 +627,11 @@ export class AppServerClient {
   async close(opts?: { reason?: string; throwOnTransportError?: boolean }): Promise<void> {
     if (!this.closePromise) {
       this.closed = true;
+      const recovery = this.recovery;
+      recovery?.controller.abort();
+      this.recovery = undefined;
+      this.activeTurns.clear();
+      this.restoredTerminals.clear();
       const reason = opts?.reason ?? 'AppServerClient.close()';
       const closePromise = Promise.resolve().then(() => this.transport?.close(reason)).catch((error) => {
         if (this.closePromise === closePromise) this.closePromise = null;
@@ -470,11 +641,10 @@ export class AppServerClient {
       this.closePromise = closePromise;
 
       const err = new Error(`codex app-server closed: ${reason}`);
-      for (const [, pending] of this.pending) {
-        if (pending.timeoutId) clearTimeout(pending.timeoutId);
-        pending.reject(err);
-      }
-      this.pending.clear();
+      recovery?.ready.resolve(err);
+      for (const { request } of recovery?.acknowledgedStarts ?? []) request.reject(err);
+      for (const interrupt of recovery?.interrupts.values() ?? []) interrupt.result.reject(err);
+      this.rejectPendingRequests(err);
       this.writeFailureTombstones.clear();
     }
     try {
@@ -484,11 +654,84 @@ export class AppServerClient {
     }
   }
 
+  private rejectPendingRequests(error: Error): void {
+    for (const pending of this.pending.values()) {
+      if (pending.timeoutId) clearTimeout(pending.timeoutId);
+      pending.reject(error);
+    }
+    this.pending.clear();
+  }
+
   request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; extendWhileProgress?: RequestProgressDeadline },
+    opts?: AppServerRequestOptions,
   ): Promise<R> {
+    const recovery = this.recovery;
+    if (!recovery) return this.sendRequest<R>(method, params, opts);
+
+    if (SSH_RECOVERY_DEFERRED_METHODS.has(method)) return this.requestAfterRecovery<R>(method, params, opts);
+    if (recovery.replaying) return this.sendRequest<R>(method, params, opts);
+
+    if (method === Method.TurnInterrupt && params && typeof params === 'object') {
+      if (opts?.signal?.aborted) return Promise.reject(opts.signal.reason);
+      const { threadId, turnId } = params as Partial<TurnInterruptParams>;
+      if (threadId && turnId && recovery.ownedThreads.has(threadId) && this.activeTurns.get(threadId)?.id === turnId) {
+        let interrupt = recovery.interrupts.get(threadId);
+        if (!interrupt) {
+          interrupt = { params: { threadId, turnId }, result: Promise.withResolvers<unknown>() };
+          recovery.interrupts.set(threadId, interrupt);
+        }
+        return interrupt.result.promise as Promise<R>;
+      }
+    }
+    return Promise.reject(new Error('Codex SSH transport is reconnecting'));
+  }
+
+  private async requestAfterRecovery<R>(
+    method: string, params: unknown, opts?: AppServerRequestOptions,
+  ): Promise<R> {
+    const timeoutMs = opts?.timeoutMs ?? SSH_RECONNECT_WAIT_TIMEOUT_MS + SSH_TURN_RESTORE_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new Error(`AppServerClient.request(${method}): timeoutMs must be a positive finite number`);
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (this.recovery) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new AppServerRequestTimeoutError(method, timeoutMs);
+      const signal = opts?.signal;
+      signal?.throwIfAborted();
+      const { ready } = this.recovery;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let abort: (() => void) | undefined;
+      try {
+        const error = await Promise.race([
+          ready.promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new AppServerRequestTimeoutError(method, timeoutMs)), remaining);
+            timer.unref?.();
+            abort = () => reject(signal?.reason);
+            signal?.addEventListener('abort', abort, { once: true });
+          }),
+        ]);
+        if (error) throw error;
+      } finally {
+        clearTimeout(timer);
+        if (abort) signal?.removeEventListener('abort', abort);
+      }
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new AppServerRequestTimeoutError(method, timeoutMs);
+    return this.sendRequest<R>(method, params, { ...opts, timeoutMs: opts?.timeoutMs === undefined ? undefined : remaining });
+  }
+
+  private sendRequest<R>(
+    method: string,
+    params?: unknown,
+    opts?: AppServerRequestOptions,
+    onResponse?: () => void,
+  ): Promise<R> {
+    if (this.recovery?.streamFailure) return Promise.reject(this.recovery.streamFailure);
     if (this.closed) {
       return Promise.reject(new Error(`AppServerClient.request(${method}) after close()`));
     }
@@ -516,12 +759,24 @@ export class AppServerClient {
         new Error(`AppServerClient.request(${method}): timeoutMs must be a positive finite number`),
       );
     }
+    try {
+      opts?.signal?.throwIfAborted();
+      opts?.beforeDispatch?.();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const threadId = method === Method.TurnStart && transport.reconnect
+      ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     return new Promise<R>((resolve, reject) => {
       const pending: PendingRequest = {
-        resolve: resolve as (v: unknown) => void,
+        resolve: (value) => {
+          onResponse?.();
+          resolve(value as R);
+        },
         reject,
         method,
         credentialGeneration,
+        ...(typeof threadId === 'string' && threadId ? { start: { threadId } } : {}),
         timeoutId: null,
       };
       this.pending.set(id, pending);
@@ -590,9 +845,13 @@ export class AppServerClient {
   }
 
   private handleLine(line: string): void {
-    if (!line) return;
+    if (!line || this.recovery?.streamFailure) return;
     if (line.length > this.maxLineBytes) {
-      this.handleOversizedLine(line);
+      if (this.recovery) {
+        this.stopRecoveryInput(this.recovery, new Error('Codex SSH recovery exceeded the line limit'));
+      } else {
+        this.handleOversizedLine(line);
+      }
       return;
     }
 
@@ -612,8 +871,19 @@ export class AppServerClient {
       return;
     }
 
+    if ('method' in msg && this.recovery) {
+      const recovery = this.recovery;
+      if (line.length > this.maxLineBytes - recovery.size) {
+        this.stopRecoveryInput(recovery, new Error('Codex SSH recovery exceeded the buffer limit'));
+      } else {
+        recovery.size += line.length;
+        recovery.messages.push({ index: recovery.messages.length, message: msg });
+      }
+      return;
+    }
     if ('id' in msg && 'method' in msg) {
-      void this.dispatchServerRequest(msg);
+      this.serverRequestsInFlight++;
+      void this.dispatchServerRequest(msg).finally(() => { this.serverRequestsInFlight--; });
       return;
     }
     if ('id' in msg && 'result' in msg) {
@@ -625,10 +895,16 @@ export class AppServerClient {
       return;
     }
     if ('method' in msg) {
-      void this.dispatchNotification(msg.method, (msg as { params?: unknown }).params);
+      this.handleNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
     this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
+  }
+
+  private handleNotification(method: string, params: unknown): void {
+    const trackTurns = this.transport?.reconnect || this.activeTurns.size || this.restoredTerminals.size;
+    if (trackTurns && this.observeTurn(method, params)) return;
+    void this.dispatchNotification(method, params);
   }
 
   private handleOversizedLine(line: string): void {
@@ -637,7 +913,7 @@ export class AppServerClient {
     const { id, method, ...scope } = peekOversizedEnvelope(line);
     if (id !== undefined && method !== undefined) {
       this.logger.warn('oversized server request rejected', { method, id, length, limit });
-      this.sendErrorResponse(id, {
+      void this.sendErrorResponse(id, {
         code: JSONRPC_ERROR_CODE.INVALID_REQUEST,
         message: `${method} request exceeds client line limit (${length} > ${limit})`,
       });
@@ -653,6 +929,8 @@ export class AppServerClient {
       pending.reject(new AppServerMessageTooLargeError(pending.method, length, limit));
       return;
     }
+    if (method === 'turn/completed' && scope.threadId && isTerminalRecoveryStatus(scope.turn?.status) &&
+        this.observeTurnCompletion(scope.threadId, scope.turnId)) return;
     if (method !== undefined && this.dropOversizedNotification({ method, ...scope, length })) {
       const { threadId, turnId, itemId, itemType } = scope;
       this.logger.warn('oversized notification dropped', { method, threadId, turnId, itemId, itemType, length, limit });
@@ -696,11 +974,347 @@ export class AppServerClient {
     this.logger[level]('stderr', { line: logLine });
   }
 
-  private handleTransportClose(reason: string): void {
+  private handleTransportClose(info: TransportCloseInfo): void {
     const wasExternalClose = this.closed;
-    this.logger.info('transport closed', { reason, wasExternalClose });
+    this.logger.info('transport closed', { reason: info.reason, wasExternalClose });
     if (wasExternalClose) return;
-    this.handleTransportFailure(new Error(`codex app-server transport closed: ${reason}`));
+    const failure = new Error(`codex app-server transport closed: ${info.reason}`);
+    if (this.recovery) {
+      if (this.recovery.reconnected) {
+        this.stopRecoveryInput(this.recovery, failure);
+        return;
+      }
+      this.recovery.controller.abort();
+      this.handleTransportFailure(failure);
+      return;
+    }
+    const transport = this.transport;
+    const init = this.initializeParams;
+    if (!info.reconnectable || !transport?.reconnect || !init ||
+        [...this.writeFailureTombstones.values()].some(({ method }) => !SSH_DISCOVERY_METHODS.has(method)) ||
+        this.serverRequestsInFlight ||
+        !this.activeTurns.size) {
+      this.handleTransportFailure(failure);
+      return;
+    }
+    const roots = new Set(this.getSubscribedThreadIds?.() ?? []);
+    const ownedThreads = new Set(roots);
+    let ownsActiveTurn = false;
+    for (const threadId of this.activeTurns.keys()) {
+      const rootId = this.getRecoveryRootThreadId?.(threadId);
+      if (roots.has(threadId) || (rootId && roots.has(rootId))) {
+        ownedThreads.add(threadId);
+        ownsActiveTurn = true;
+      }
+    }
+    if (!ownsActiveTurn || ownedThreads.size > MAX_RECOVERY_THREADS) {
+      this.handleTransportFailure(failure);
+      return;
+    }
+    const acknowledgedStarts: TransportRecovery['acknowledgedStarts'] = [];
+    for (const request of this.pending.values()) {
+      if (SSH_DISCOVERY_METHODS.has(request.method)) continue;
+      const start = request.start;
+      if (!start?.turnId || !ownedThreads.has(start.threadId)
+          || this.activeTurns.get(start.threadId)?.id !== start.turnId) {
+        this.handleTransportFailure(failure);
+        return;
+      }
+      acknowledgedStarts.push({ request, threadId: start.threadId, turnId: start.turnId });
+    }
+    for (const [id, request] of this.pending) {
+      this.pending.delete(id);
+      if (request.timeoutId) clearTimeout(request.timeoutId);
+      if (SSH_DISCOVERY_METHODS.has(request.method)) request.reject(failure);
+    }
+    const recovery: TransportRecovery = {
+      ready: Promise.withResolvers<Error | undefined>(), acknowledgedStarts,
+      controller: new AbortController(), messages: [], size: 0, ownedThreads, reconnected: false, interrupts: new Map(),
+    };
+    this.recovery = recovery;
+    void this.recoverTransport(transport, init, recovery).catch((error: unknown) => {
+      if (this.closed) return;
+      this.handleTransportFailure(recovery.reconnected
+        ? recovery.streamFailure ?? failure
+        : new Error(
+          'Codex SSH did not reconnect; the remote turn status could not be confirmed' +
+            (error instanceof Error ? `: ${error.message}` : ''),
+          { cause: error },
+        ));
+    });
+  }
+
+  private stopRecoveryInput(recovery: TransportRecovery, error: Error): void {
+    if (recovery.streamFailure) return;
+    recovery.streamFailure = error;
+    this.rejectPendingRequests(error);
+    if (!recovery.reconnected) recovery.controller.abort(error);
+  }
+
+  private observeTurn(method: string, raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const { threadId, turnId, turn, item, itemId, delta } = raw as {
+      threadId?: string; turnId?: string; turn?: { id: string }; item?: RecoveredItem; itemId?: string; delta?: string;
+    };
+    if (!threadId) return false;
+    if (method === 'turn/completed') return this.observeTurnCompletion(threadId, turn?.id);
+    const active = this.activeTurns.get(threadId);
+    if (method === 'turn/started' && turn?.id && active?.id !== turn.id) {
+      if (!active && turn.id !== this.restoredTerminals.get(threadId)) {
+        let matchingStart: PendingRequest['start'];
+        for (const { start } of this.pending.values()) {
+          if (start?.threadId !== threadId) continue;
+          if (matchingStart) {
+            matchingStart = undefined;
+            break;
+          }
+          matchingStart = start;
+        }
+        if (matchingStart && !matchingStart.turnId) matchingStart.turnId = turn.id;
+      }
+      this.recordActiveTurn(threadId, turn.id);
+    } else if (active && active.id === turnId && method.startsWith('item/')) {
+      const id = item?.id ?? itemId;
+      if (id && active.restoredItems.has(id)) return true;
+      if ((method === 'item/started' || method === 'item/updated') &&
+          (item?.type === 'mcpToolCall' || item?.type === 'commandExecution')) {
+        if (method === 'item/started' && active.startedTools.has(item.id)) return true;
+        active.startedTools.add(item.id);
+      }
+      if (id) {
+        const agentMessageText = item?.type === 'agentMessage' && typeof item.text === 'string' ? item.text : undefined;
+        if (method === 'item/completed') {
+          active.items.set(id, { completed: true, agentMessageText });
+          active.startedTools.delete(id);
+        } else if (!active.items.has(id)) {
+          const prefix = agentMessageProgress(method, item, delta);
+          if (prefix !== undefined) {
+            active.items.set(id, { completed: false, agentMessageText: prefix });
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private observeTurnCompletion(threadId: string, turnId?: string): boolean {
+    if (!turnId) return false;
+    if (this.restoredTerminals.get(threadId) === turnId) return true;
+    if (this.activeTurns.get(threadId)?.id === turnId) this.activeTurns.delete(threadId);
+    return false;
+  }
+
+  private recordActiveTurn(threadId: string, turnId: string): void {
+    if (this.activeTurns.get(threadId)?.id === turnId || this.restoredTerminals.get(threadId) === turnId) return;
+    this.restoredTerminals.delete(threadId);
+    this.activeTurns.set(threadId, { id: turnId, startedTools: new Set(), items: new Map(), restoredItems: new Set() });
+  }
+
+  private async recoverTransport(
+    previous: Transport,
+    init: InitializeParams,
+    recovery: TransportRecovery,
+  ): Promise<void> {
+    const reconnectSignal = AbortSignal.any([
+      recovery.controller.signal, AbortSignal.timeout(SSH_RECONNECT_WAIT_TIMEOUT_MS),
+    ]);
+    const replacement = await previous.reconnect!(reconnectSignal);
+    if (reconnectSignal.aborted || this.closed) {
+      await replacement.close('Codex SSH recovery was cancelled');
+      reconnectSignal.throwIfAborted();
+      return;
+    }
+    recovery.reconnected = true;
+    const deadline = Date.now() + SSH_TURN_RESTORE_TIMEOUT_MS;
+    const signal = AbortSignal.any([
+      recovery.controller.signal, AbortSignal.timeout(SSH_TURN_RESTORE_TIMEOUT_MS),
+    ]);
+    const request = <R>(method: string, params: unknown, onResponse?: () => void): Promise<R> => {
+      signal.throwIfAborted();
+      return this.sendRequest<R>(method, params, { timeoutMs: Math.max(1, deadline - Date.now()) }, onResponse);
+    };
+    this.attachTransport(replacement);
+    await request(Method.Initialize, init);
+    const snapshots: RecoverySnapshot[] = [];
+    let recoveryFailure: Error | undefined;
+    const resumedStatus = new Map<string, { waiting: boolean; messageCount: number }>();
+    for (const threadId of recovery.ownedThreads) {
+      if (signal.aborted || recovery.streamFailure) break;
+      const observed = this.activeTurns.get(threadId);
+      try {
+        let resumeMessageCount = 0;
+        const { thread } = await request<{
+          thread: { id: string; status: { type: string; activeFlags?: string[] } };
+        }>(Method.ThreadResume, { threadId, excludeTurns: true }, () => {
+          resumeMessageCount = recovery.messages.length;
+        });
+        if (thread.id !== threadId || !['active', 'idle'].includes(thread.status.type)) {
+          throw new Error('SSH recovery could not prove thread identity');
+        }
+        resumedStatus.set(threadId, { waiting: Boolean(thread.status.activeFlags?.length), messageCount: resumeMessageCount });
+        if (!observed) continue;
+        let snapshotMessageCount = 0;
+        const { data } = await request<{ data: RecoveredTurn[] }>(Method.ThreadTurnsList, {
+          threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
+        }, () => {
+          snapshotMessageCount = recovery.messages.length;
+        });
+        const [turn] = data;
+        if (!turn || turn.id !== observed.id ||
+            (turn.status !== 'inProgress' && !isTerminalRecoveryStatus(turn.status)) ||
+            !Array.isArray(turn.items) ||
+            turn.items.some((item) => typeof item?.id !== 'string' || typeof item.type !== 'string')) {
+          throw new Error('SSH recovery could not find the original Codex turn');
+        }
+        snapshots.push({ threadId, turn, observed, snapshotMessageCount });
+      } catch (error) {
+        if (!observed && isExactNoRolloutThreadResumeError(error, threadId)) continue;
+        recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    const settledStops = new Map<string, string>();
+    for (const { params, result } of recovery.interrupts.values()) {
+      if (signal.aborted || recovery.streamFailure) break;
+      const snapshot = snapshots.find(({ threadId }) => threadId === params.threadId);
+      if (snapshot?.turn.id !== params.turnId) {
+        recoveryFailure ??= new Error('SSH recovery could not confirm the turn to stop');
+        continue;
+      }
+      const alreadyCompleted = () => recovery.messages.some(({ message }) => {
+        if (message.method !== 'turn/completed') return false;
+        const event = message.params as { threadId?: string; turn?: { id: string; status?: string } } | undefined;
+        return event?.threadId === params.threadId && event.turn?.id === params.turnId &&
+          isTerminalRecoveryStatus(event.turn.status);
+      });
+      if (snapshot.turn.status !== 'inProgress' || alreadyCompleted()) {
+        result.resolve({});
+      } else {
+        try {
+          result.resolve(await request(Method.TurnInterrupt, params));
+        } catch (error) {
+          if (!alreadyCompleted()) {
+            recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
+            continue;
+          }
+          result.resolve({});
+        }
+      }
+      settledStops.set(params.threadId, params.turnId);
+    }
+    recovery.controller.signal.throwIfAborted();
+    recoveryFailure ??= recovery.streamFailure;
+    if (signal.aborted) recoveryFailure ??= new Error('SSH turn recovery timed out', { cause: signal.reason });
+    const liveTerminals = new Map<string, string>();
+    const outstandingRequests = new Map<JsonRpcId, string>();
+    let uncorrelatedRequest = false;
+    const replayableMessages = recovery.messages.filter(({ index, message }) => {
+      const params = message.params as {
+        threadId?: string; turnId?: string; turn?: { id: string; status: string };
+        status?: { type: string; activeFlags?: string[] };
+        requestId?: JsonRpcId;
+      } | undefined;
+      const threadId = params?.threadId;
+      if ('id' in message) {
+        const stoppedTurn = threadId && settledStops.get(threadId);
+        if (stoppedTurn && (!params?.turnId || params.turnId === stoppedTurn)) return false;
+        const id = message.id;
+        if (!threadId || (typeof id !== 'string' && typeof id !== 'number') ||
+            (outstandingRequests.has(id) && outstandingRequests.get(id) !== threadId)) {
+          uncorrelatedRequest = true;
+        } else {
+          outstandingRequests.set(id, threadId);
+        }
+        return false;
+      }
+      if (message.method === 'serverRequest/resolved' && params?.requestId !== undefined &&
+          threadId && outstandingRequests.get(params.requestId) === threadId) {
+        outstandingRequests.delete(params.requestId);
+      }
+      if (message.method === 'thread/status/changed' && threadId) {
+        const status = params?.status;
+        if (status?.type === 'idle' || (status?.type === 'active' && Array.isArray(status.activeFlags))) {
+          const waiting = status.type === 'active' && Boolean(status.activeFlags?.length);
+          const prior = resumedStatus.get(threadId);
+          if (index >= (prior?.messageCount ?? 0)) {
+            resumedStatus.set(threadId, { waiting, messageCount: index + 1 });
+          }
+          return !waiting;
+        }
+      }
+      const turn = params?.turn;
+      if (message.method === 'turn/completed' && threadId && turn &&
+          this.activeTurns.get(threadId)?.id === turn.id &&
+          recovery.ownedThreads.has(threadId) && isTerminalRecoveryStatus(turn.status)) {
+        liveTerminals.set(threadId, turn.id);
+      }
+      return true;
+    });
+    const terminalSnapshots = new Set(snapshots.filter(({ turn }) => isTerminalRecoveryStatus(turn.status))
+      .map(({ threadId }) => threadId));
+    const waitingOnInteraction = [...resumedStatus].some(([threadId, { waiting }]) =>
+      waiting && !terminalSnapshots.has(threadId) && !liveTerminals.has(threadId) && !settledStops.has(threadId));
+    if (uncorrelatedRequest || outstandingRequests.size || waitingOnInteraction) {
+      recoveryFailure ??= new Error('SSH recovery received an interactive server request');
+    }
+    const aligned = snapshots.flatMap(snapshot => {
+      try {
+        return [{ ...snapshot, aliases: alignLegacyAgentMessages(snapshot, replayableMessages) }];
+      } catch (error) {
+        recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
+        return [];
+      }
+    });
+    const verifiedLiveTerminals = new Map(aligned
+      .filter(({ threadId, turn }) => liveTerminals.get(threadId) === turn.id)
+      .map(({ threadId, turn }) => [threadId, turn.id]));
+    const deliverable = recoveryFailure ? aligned.filter(({ threadId, turn }) =>
+      terminalSnapshots.has(threadId) || verifiedLiveTerminals.get(threadId) === turn.id) : aligned;
+    const replayMessages = recoveryFailure ? replayableMessages.filter(({ message }) => {
+      const params = message.params as { threadId?: string; turnId?: string; turn?: { id: string } } | undefined;
+      if (!params?.threadId) return false;
+      const turnId = verifiedLiveTerminals.get(params.threadId);
+      return turnId !== undefined && (message.method === 'turn/completed'
+        ? params.turn?.id === turnId
+        : message.method.startsWith('item/') && params.turnId === turnId);
+    }) : replayableMessages;
+    recovery.replaying = true;
+    for (const { threadId, turn, observed, aliases } of deliverable) {
+      for (const item of turn.items) {
+        if (item.type === 'userMessage') continue;
+        const id = aliases.get(item.id) ?? item.id;
+        if (!observed.items.get(id)?.completed) {
+          const params = { threadId, turnId: turn.id, item: { ...item, id } };
+          if (restoresToolStart(item) && !observed.startedTools.has(id)) {
+            this.handleNotification('item/started', params);
+          }
+          if (item.status === 'inProgress') continue;
+          this.handleNotification('item/completed', params);
+        }
+        observed.restoredItems.add(id);
+        observed.restoredItems.add(item.id);
+      }
+    }
+    for (const { message } of replayMessages) this.handleNotification(message.method, message.params);
+    for (const { threadId, turn } of deliverable) {
+      if (terminalSnapshots.has(threadId) && verifiedLiveTerminals.get(threadId) !== turn.id) {
+        this.handleNotification('turn/completed', { threadId, turn });
+        if (this.restoredTerminals.size >= MAX_RECOVERY_THREADS) {
+          const oldest = this.restoredTerminals.keys().next().value;
+          if (oldest !== undefined) this.restoredTerminals.delete(oldest);
+        }
+        this.restoredTerminals.set(threadId, turn.id);
+      }
+    }
+    recovery.controller.signal.throwIfAborted();
+    for (const { request, threadId, turnId } of recovery.acknowledgedStarts) {
+      const snapshot = deliverable.find(({ threadId: id, turn }) => id === threadId && turn.id === turnId);
+      if (snapshot) request.resolve({ turn: snapshot.turn });
+    }
+    const failure = recoveryFailure ?? recovery.streamFailure;
+    if (failure) throw failure;
+    this.recovery = undefined;
+    recovery.ready.resolve(undefined);
+    this.logger.info('Codex SSH transport recovered', { threadCount: snapshots.length });
   }
 
   private dispatchResponse(id: JsonRpcId, result: unknown, error: JsonRpcErrorObject | null): void {
@@ -732,6 +1346,10 @@ export class AppServerClient {
       this.notifyAuthInvalidated(error, pending.method, pending.credentialGeneration);
       pending.reject(new AppServerResponseError(pending.method, error));
       return;
+    }
+    if (pending.start && !pending.start.turnId && !this.activeTurns.has(pending.start.threadId)) {
+      const turnId = (result as { turn?: { id?: unknown } } | undefined)?.turn?.id;
+      if (typeof turnId === 'string' && turnId) this.recordActiveTurn(pending.start.threadId, turnId);
     }
     pending.resolve(result);
   }
@@ -787,7 +1405,7 @@ export class AppServerClient {
   private async dispatchServerRequest(msg: { id: JsonRpcId; method: string; params?: unknown }): Promise<void> {
     const handler = this.requestHandlers.get(msg.method);
     if (!handler) {
-      this.sendErrorResponse(msg.id, {
+      await this.sendErrorResponse(msg.id, {
         code: JSONRPC_ERROR_CODE.METHOD_NOT_FOUND,
         message: `no handler registered for ${msg.method}`,
       });
@@ -795,10 +1413,10 @@ export class AppServerClient {
     }
     try {
       const result = await handler(msg.params, { id: msg.id, method: msg.method });
-      this.sendSuccessResponse(msg.id, result);
+      await this.sendSuccessResponse(msg.id, result);
     } catch (e) {
       const err = e as Error & { code?: number; data?: unknown };
-      this.sendErrorResponse(msg.id, {
+      await this.sendErrorResponse(msg.id, {
         code: typeof err.code === 'number' ? err.code : JSONRPC_ERROR_CODE.INTERNAL_ERROR,
         message: err.message,
         data: err.data,
@@ -806,18 +1424,18 @@ export class AppServerClient {
     }
   }
 
-  private sendSuccessResponse(id: JsonRpcId, result: unknown): void {
+  private async sendSuccessResponse(id: JsonRpcId, result: unknown): Promise<void> {
     if (this.closed || !this.transport) return;
     const payload = JSON.stringify({ id, result: result ?? {} });
-    this.transport.writeLine(payload).catch((err: Error) => {
+    await this.transport.writeLine(payload).catch((err: Error) => {
       this.logger.warn('write success response failed', { id, message: err.message });
     });
   }
 
-  private sendErrorResponse(id: JsonRpcId, error: JsonRpcErrorObject): void {
+  private async sendErrorResponse(id: JsonRpcId, error: JsonRpcErrorObject): Promise<void> {
     if (this.closed || !this.transport) return;
     const payload = JSON.stringify({ id, error });
-    this.transport.writeLine(payload).catch((err: Error) => {
+    await this.transport.writeLine(payload).catch((err: Error) => {
       this.logger.warn('write error response failed', { id, message: err.message });
     });
   }
