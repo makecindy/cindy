@@ -7,22 +7,34 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SideChatTaskBoundary } from '../session/SideChatTaskBoundary';
-import { SessionTaskLayout } from '../session/SessionTaskLayout';
+import { createComposerDraftSource } from '../session/composerDraftSource';
+import { textComposerDocument } from '../session/composerDocument';
+import { useIncomingShareComposer } from '../session/useIncomingShareComposer';
+import { SessionTaskLayout, type SessionTaskChrome } from '../session/SessionTaskLayout';
 import { NewSessionLayout } from '../session/NewSessionLayout';
 import type { ComponentProps } from 'react';
 import type { SessionListDrawer } from '../session/SessionListDrawer';
 import type { RemoteSessionListItem } from '../session/sessionList';
 import { collectVisibleHomeSessionItems } from '../session/sessionRemovalNavigation';
-import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import {
+  __resetIncomingShareForTest,
+  currentIncomingShareBatch,
+  incomingShareDestination,
+  selectIncomingShareDestination,
+  stageIncomingShareBatch,
+} from '@/session/incomingShare';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const state = vi.hoisted(() => ({
+  blockGate: false,
   focused: true,
   persistent: true,
   back: vi.fn(),
   canGoBack: true,
   replace: vi.fn(),
+  setParams: vi.fn(),
   dismissKeyboard: vi.fn(),
   listeners: new Set<(deviceId: string, sessionId: string) => void>(),
   route: { deviceId: 'host', sessionId: 'child' } as Record<string, string>,
@@ -31,6 +43,11 @@ const state = vi.hoisted(() => ({
   replaceParams: vi.fn(),
   outboxRecords: [] as DurableOutboxRecord[],
   outboxListeners: new Set<() => void>(),
+  companionHomeTarget: null as { deviceId: string; deviceName?: string; botId: string; sessionId?: string } | null,
+  canonicalDeviceMap: {} as Record<string, string>,
+  sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; canonicalDeviceId?: string; source?: string }>,
+  gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
+  resolverCalls: [] as Array<{ deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void }>,
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: {
@@ -50,30 +67,49 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios' }, Alert: { alert: vi.fn() },
   };
 });
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
+  isAuthenticated: true, user: { id: 'share-owner' }, getAccessToken: async () => 'token',
+}) }));
 vi.mock('expo-router', () => ({
+  useIsFocused: () => state.focused,
   useLocalSearchParams: () => state.route,
   usePathname: () => `/sessions/${state.route.sessionId}`,
   useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused }),
   useRouter: () => ({
-    back: state.back, canGoBack: () => state.canGoBack, replace: state.replace,
+    back: state.back, canGoBack: () => state.canGoBack, replace: state.replace, setParams: state.setParams,
   }),
 }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
 vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
-    getSessionDeviceId: () => 'host',
+    getSessions: () => state.sessions,
+    getSessionDeviceId: (sessionId: string) =>
+      state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? 'host',
+    resolveCanonicalDeviceId: (deviceId: string | null | undefined) =>
+      deviceId ? (state.canonicalDeviceMap[deviceId] ?? deviceId) : null,
+    getCompanionHomeTarget: () => state.companionHomeTarget,
+    getCompanionHomeDeviceId: () => state.companionHomeTarget?.deviceId ?? null,
     onSessionRemoved: (listener: (deviceId: string, sessionId: string) => void) => {
       state.listeners.add(listener);
       return () => { state.listeners.delete(listener); };
     },
   },
-  useRemoteSessionLinkTarget: () => null,
+  useRemoteSessionLinkTarget: (id: string) => state.sessions.find(item => item.id === id) ?? null,
   useRemoteSessionDetail: () => ({ source: state.source }),
 }));
 vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
 vi.mock('../session/CindyMakeSessionGate', () => ({
-  CindyMakeSessionGate: ({ children }: { children: React.ReactNode }) => children,
+  CindyMakeSessionGate: ({ sessionId, deviceId, children }: { sessionId: string; deviceId?: string; children: React.ReactNode }) => {
+    state.gateCalls.push({ sessionId, deviceId });
+    return state.blockGate ? null : children;
+  },
+  CompanionHomeEntryResolver: (props: {
+    deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void;
+  }) => {
+    state.resolverCalls.push(props);
+    return null;
+  },
 }));
 vi.mock('../session/RecentMessageHistories', () => ({
   MessageHistoryOverlay: ({ children }: { children: React.ReactNode }) => children,
@@ -114,16 +150,25 @@ describe('side chat task lifecycle', () => {
     state.back.mockClear();
     state.canGoBack = true;
     state.replace.mockClear();
+    state.setParams.mockClear();
     state.dismissKeyboard.mockClear();
     state.source = 'local';
     state.route = { deviceId: 'host', sessionId: 'child' };
     state.replaceParams.mockReset();
     state.outboxRecords = [];
+    state.companionHomeTarget = null;
+    state.canonicalDeviceMap = {};
+    state.sessions = [];
+    state.gateCalls = [];
+    state.blockGate = false;
+    state.resolverCalls = [];
+    __resetIncomingShareForTest();
     host = document.createElement('div');
     root = createRoot(host);
   });
   afterEach(() => {
     act(() => root.unmount());
+    __resetIncomingShareForTest();
     expect(state.listeners.size).toBe(0);
     expect(state.outboxListeners.size).toBe(0);
   });
@@ -658,5 +703,651 @@ describe('side chat task lifecycle', () => {
     remove('host', 'child');
     expect(host.querySelector('textarea')).toBeNull();
     expect(state.back).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<{ name: string; extra: Record<string, string> }>([
+    { name: 'both thread root params', extra: { resourceThreadRootSessionId: 'old-main', resourceThreadRootClientId: 'root-1' } },
+    { name: 'only resourceThreadRootSessionId', extra: { resourceThreadRootSessionId: 'old-main' } },
+    { name: 'only resourceThreadRootClientId', extra: { resourceThreadRootClientId: 'root-1' } },
+  ])('keeps companion threads on their creating computer in SessionTaskLayout when $name is present', ({ extra }) => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = {
+      deviceId: 'old-mac',
+      sessionId: 'topic-1',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+      ...extra,
+    };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="Thread" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'topic-1' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it('passes both the new home device and new canonical session id to the gate before querying when both are cached', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main' };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        receivedResolvedSessionId = chrome.resolvedSessionId;
+        return <textarea aria-label="Companion" />;
+      }}</SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'new-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(receivedResolvedSessionId).toBe('new-main');
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionId: 'new-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
+
+  it('resolves the canonical session id from the companion resource before mounting the gate when cache only has the new home device', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main', resourceKind: 'bot', resourceId: 'bot-1' };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        receivedResolvedSessionId = chrome.resolvedSessionId;
+        return <textarea aria-label="Companion" />;
+      }}</SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([]);
+    expect(state.resolverCalls).toHaveLength(1);
+    expect(state.resolverCalls[0]).toMatchObject({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      botId: 'bot-1',
+    });
+    expect(state.setParams).not.toHaveBeenCalled();
+
+    act(() => state.resolverCalls[0]!.onResolved('new-main'));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'new-main' }]);
+    expect(receivedResolvedSessionId).toBe('new-main');
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionId: 'new-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
+
+  it('does not revert a live canonical redirect back to a stale cached session id on the same home device', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'stale-chat-v1' };
+    state.route = {
+      deviceId: 'new-mini',
+      sessionId: 'live-chat-v2',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        receivedResolvedSessionId = chrome.resolvedSessionId;
+        return <textarea aria-label="LiveCompanion" />;
+      }}</SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'live-chat-v2' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(receivedResolvedSessionId).toBeUndefined();
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it('keeps a normalized legacy history route pinned to its original device instead of redirecting to the bot home', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = {
+      deviceId: 'old-mac',
+      sessionId: 'old-main',
+      resourceHistorySessionId: 'old-main',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="HistoryTranscript" />}</SessionTaskLayout>));
+    expect(state.replaceParams).toHaveBeenCalledWith({
+      deviceId: 'old-mac',
+      deviceName: '',
+      sessionId: 'old-main',
+    });
+    expect(state.gateCalls).toEqual([]);
+
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main' };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="HistoryTranscript" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'old-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it('skips router.setParams while unfocused and syncs once the screen regains focus', () => {
+    state.source = 'bot';
+    state.focused = false;
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main' };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="BackgroundCompanion" />}</SessionTaskLayout>));
+    expect(state.setParams).not.toHaveBeenCalled();
+
+    state.focused = true;
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="BackgroundCompanion" />}</SessionTaskLayout>));
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionId: 'new-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
+
+  it('keeps message-targeted links with focusClientId pinned to their source device and session', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main', focusClientId: 'msg-anchor-1' };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="FocusedMessage" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'old-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it('keeps requested sessionId when a desktop relink canonicalizes the origin device to the same home', () => {
+    state.source = 'bot';
+    state.canonicalDeviceMap = { 'retired-mac': 'relinked-mac' };
+    state.companionHomeTarget = {
+      deviceId: 'relinked-mac',
+      deviceName: 'Mac Mini',
+      botId: 'bot-1',
+      sessionId: 'stale-old-main',
+    };
+    state.route = { deviceId: 'retired-mac', sessionId: 'live-main', resourceKind: 'bot', resourceId: 'bot-1' };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>
+        {({ resolvedSessionId }) => {
+          receivedResolvedSessionId = resolvedSessionId;
+          return <textarea aria-label="RelinkedDesktop" />;
+        }}
+      </SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([{ deviceId: 'relinked-mac', sessionId: 'live-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(receivedResolvedSessionId).toBeUndefined();
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'relinked-mac',
+      deviceName: 'Mac Mini',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
+
+  function sessionComposer(source: 'bot' | 'desktop' = 'bot', ready: () => boolean = () => true) {
+    const draftSource = createComposerDraftSource(textComposerDocument(''));
+    const resource = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+    const disposed = vi.fn();
+    const work = { pending: 0, attached: 0, sending: false, recording: false, picking: false };
+    const enqueueUploads = vi.fn(() => { work.pending = 1; });
+    state.source = source;
+    state.route = { sessionId: 'old', deviceId: 'a' };
+    if (source === 'bot') Object.assign(state.route, { resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' });
+    let refresh!: () => void;
+    let settled!: () => void;
+    const unmounted = vi.fn();
+    let transport = '';
+    let preserving = false;
+    function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
+      const [, update] = React.useReducer(n => n + 1, 0);
+      refresh = update;
+      const deviceId = chrome.resolvedDeviceId;
+      const sessionId = chrome.resolvedSessionId ?? state.route.sessionId;
+      transport = deviceId;
+      preserving = chrome.preserveLocalDraftOnRebind;
+      React.useEffect(() => () => { unmounted(); }, []);
+      React.useEffect(() => () => disposed(deviceId, sessionId), [deviceId, sessionId]);
+      settled = useIncomingShareComposer({
+        destination: incomingShareDestination(deviceId, sessionId, source === 'bot' ? resource : undefined),
+        shareRouteHandoff: chrome.shareRouteHandoff,
+        sessionTarget: {
+          deviceId, sessionId, draftSource, resumeHomeMove: chrome.resumeHomeMove,
+          hasAttachmentInput: () => work.picking || work.pending > 0,
+          hasPendingAction: () => work.attached > 0 || work.sending || work.recording,
+        },
+        ready: ready(), attachmentCount: work.attached, getPendingUploadCount: () => work.pending,
+        appendText: text => draftSource.setDocument(textComposerDocument(text)),
+        onError: vi.fn(), enqueueUploads,
+      });
+      return null;
+    }
+    const open = (deviceId: string, sessionId?: string) => {
+      if (source === 'bot') state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
+      else state.sessions = [{ id: 'old', source, deviceLinkDeviceId: deviceId, canonicalDeviceId: deviceId }];
+      act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
+    };
+    return {
+      draftSource, resource, disposed, unmounted, work, enqueueUploads, open,
+      transport: () => transport, preserving: () => preserving, updateComposer: () => refresh(), settle: () => settled(),
+    };
+  }
+
+  it.each(['draft', 'upload'])('follows the listed desktop transport with a pending %s without holding a companion home', kind => {
+    const { draftSource, work, open, unmounted, transport, preserving } = sessionComposer('desktop');
+    open('a');
+    if (kind === 'draft') draftSource.setDocument(textComposerDocument('unsent'));
+    else work.pending = 1;
+    state.canonicalDeviceMap = { a: 'relinked' };
+    open('relinked');
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'relinked', sessionId: 'old' });
+    expect(transport()).toBe('relinked');
+    expect(unmounted).not.toHaveBeenCalled();
+    expect(preserving()).toBe(true);
+    state.canonicalDeviceMap = {};
+    open('different');
+    expect(transport()).toBe('different');
+    expect(unmounted).toHaveBeenCalledOnce();
+    expect(preserving()).toBe(false);
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(state.resolverCalls).toEqual([]);
+  });
+
+  it.each(['draft', 'upload', 'idle'])('rebinds a live %s composer in place across consecutive aliases and route updates', kind => {
+    const { draftSource, work, open, unmounted, transport, preserving, settle } = sessionComposer();
+    open('a', 'old');
+    if (kind === 'draft') draftSource.setDocument(textComposerDocument('not sent'));
+    if (kind === 'upload') work.pending = 1;
+    for (const [from, to] of [['a', 'b'], ['b', 'c']] as const) {
+      state.canonicalDeviceMap = { [from]: to };
+      state.setParams.mockClear();
+      open(to, 'stale-cache');
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: to, sessionId: 'old' });
+      expect(transport()).toBe(to);
+      expect(state.setParams).toHaveBeenCalledWith(expect.objectContaining({ deviceId: to }));
+      expect(state.setParams.mock.calls.at(-1)![0]).not.toHaveProperty('sessionId');
+      state.route = { ...state.route, ...state.setParams.mock.calls.at(-1)![0] };
+      open(to, 'stale-cache');
+      expect(preserving()).toBe(kind !== 'idle');
+      expect(unmounted).not.toHaveBeenCalled();
+    }
+    expect(state.resolverCalls).toEqual([]);
+    state.canonicalDeviceMap = {};
+    open('another', 'old');
+    expect(transport()).toBe(kind === 'idle' ? 'another' : 'c');
+    expect(unmounted).toHaveBeenCalledTimes(kind === 'idle' ? 1 : 0);
+    if (kind === 'upload') {
+      work.pending = 0;
+      act(() => settle());
+      expect(transport()).toBe('another');
+      expect(preserving()).toBe(false);
+      expect(unmounted).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('uses the live alias of the held computer while a different home waits for the composer', () => {
+    const { work, open, unmounted, transport, settle } = sessionComposer();
+    open('a', 'old');
+    work.picking = true;
+    state.canonicalDeviceMap = { a: 'current-a' };
+    open('b', 'new');
+    expect(transport()).toBe('current-a');
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'current-a', sessionId: 'old' });
+    expect(unmounted).not.toHaveBeenCalled();
+    work.picking = false;
+    act(() => settle());
+    expect(transport()).toBe('b');
+    expect(unmounted).toHaveBeenCalledOnce();
+  });
+
+  it.each(['cancel', 'upload'])('keeps the picker owner until %s settles', outcome => {
+    const { work, open, disposed, settle, updateComposer } = sessionComposer();
+    open('a', 'old');
+    work.picking = true;
+    open('b');
+    expect(state.resolverCalls).toEqual([]);
+    open('c', 'final');
+    expect(disposed).not.toHaveBeenCalled();
+    work.picking = false;
+    if (outcome === 'upload') work.pending = 1;
+    act(() => settle());
+    if (work.pending) {
+      expect(disposed).not.toHaveBeenCalled();
+      work.pending = 0;
+      act(() => updateComposer());
+    }
+    expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+  });
+
+  it.each(['cancel', 'transcript'])('defers a move before the first voice draft and rechecks after %s', result => {
+    vi.useFakeTimers();
+    try {
+      const { open, disposed, work, draftSource, settle } = sessionComposer();
+      open('a', 'old');
+      work.recording = true;
+      open('b');
+      expect(state.resolverCalls).toEqual([]);
+      open('c', 'final');
+      expect(disposed).not.toHaveBeenCalled();
+      if (result === 'transcript') draftSource.setDocument(textComposerDocument('recognized'));
+      work.recording = false;
+      act(() => settle());
+      if (result === 'transcript') {
+        expect(disposed).not.toHaveBeenCalled();
+        act(() => {
+          draftSource.setDocument(textComposerDocument(''));
+          vi.advanceTimersToNextFrame();
+        });
+      }
+      expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+    } finally {
+      act(() => root.render(null));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['typed', 'quote', 'text', 'url', 'mixed'])('waits for the live %s draft before switching home', kind => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('share-owner');
+    try {
+      const { draftSource, resource, disposed, work, open, updateComposer } = sessionComposer();
+      const ack = vi.fn();
+      const shared = kind === 'text' || kind === 'url';
+      if (shared) {
+        const batch = stageIncomingShareBatch([kind === 'url'
+          ? { value: 'https://example.com', contentUri: 'https://example.com', shareType: 'url', contentType: 'website',
+              contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null }
+          : { value: 'shared text', contentUri: null, shareType: 'text', contentType: 'text',
+              contentMimeType: 'text/plain', originalName: null, contentSize: null },
+        ], ack, 'shared-draft')!;
+        expect(selectIncomingShareDestination(batch.id, incomingShareDestination('a', 'old', resource))).toBe(true);
+      }
+      open('a', 'old');
+      if (kind === 'mixed') work.attached = 1;
+      if (kind === 'typed' || kind === 'mixed') draftSource.setDocument(textComposerDocument('typing'));
+      if (kind === 'quote') draftSource.setDocument({ version: 1, nodes: [{ type: 'quote', quote: { text: 'quoted' } }] });
+      if (shared) {
+        expect(currentIncomingShareBatch()).toBeNull();
+        expect(draftSource.getSnapshot().draft).toBe(kind === 'url' ? 'https://example.com' : 'shared text');
+      }
+      state.setParams.mockClear();
+      open('b', shared ? 'new' : undefined);
+      expect(state.resolverCalls).toEqual([]);
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'a', sessionId: 'old' });
+      open('c', 'final');
+      const renders = state.gateCalls.length;
+      act(() => {
+        draftSource.setDocument(textComposerDocument(''));
+        draftSource.setDocument(textComposerDocument('still editing'));
+        vi.advanceTimersToNextFrame();
+      });
+      expect(state.gateCalls).toHaveLength(renders);
+      expect(disposed).not.toHaveBeenCalled();
+      expect(state.setParams).not.toHaveBeenCalled();
+      act(() => {
+        draftSource.setDocument(textComposerDocument(''));
+        vi.advanceTimersToNextFrame();
+      });
+      if (kind === 'mixed') {
+        expect(disposed).not.toHaveBeenCalled();
+        work.attached = 0;
+        act(() => updateComposer());
+      }
+      expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+      expect(ack).toHaveBeenCalledTimes(shared ? 1 : 0);
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['known', 'lookup', 'switch'])('keeps a consumed upload on its composer until safe to move: %s', outcome => {
+    setMobileAuthOwner('share-owner');
+    try {
+      const { resource, disposed, work, enqueueUploads, open, updateComposer } = sessionComposer();
+      const ack = vi.fn();
+      const batch = stageIncomingShareBatch([
+        { value: 'file:///share/file.pdf', contentUri: 'file:///share/file.pdf', shareType: 'file', contentType: 'file',
+          contentMimeType: 'application/pdf', originalName: 'file.pdf', contentSize: 5 },
+      ], ack, 'in-flight-file', { hasNativeId: true })!;
+      expect(selectIncomingShareDestination(batch.id, incomingShareDestination('a', 'old', resource))).toBe(true);
+      open('a', 'old');
+      expect(ack).toHaveBeenCalledOnce();
+      expect(currentIncomingShareBatch()).toBeNull();
+      state.setParams.mockClear();
+      state.focused = false;
+      open('b', outcome === 'lookup' ? undefined : 'new');
+      state.focused = true;
+      open('b', outcome === 'lookup' ? undefined : 'new');
+      expect(disposed).not.toHaveBeenCalled();
+      expect(state.resolverCalls).toEqual([]);
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'a', sessionId: 'old' });
+      expect(state.setParams).not.toHaveBeenCalled();
+      if (outcome === 'switch') {
+        state.route = { deviceId: 'c', sessionId: 'other' };
+        open('c', 'other');
+        expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'other' });
+      } else {
+        work.pending = 0;
+        work.attached = 1;
+        open('c', outcome === 'lookup' ? undefined : 'final');
+        expect(disposed).not.toHaveBeenCalled();
+        work.attached = 0;
+        work.sending = true;
+        act(() => updateComposer());
+        expect(state.setParams).not.toHaveBeenCalled();
+        work.sending = false;
+        act(() => updateComposer());
+        if (outcome === 'lookup') act(() => state.resolverCalls[0]!.onResolved('final'));
+        expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+        expect(state.setParams).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'c', sessionId: 'final' }));
+      }
+      expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+      expect(enqueueUploads).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each([
+    'resource', 'task', 'corrected', 'exit', 'switch',
+    'background-resource', 'background-task', 'background-exit', 'background-switch',
+    'background-corrected', 'background-multiple', 'background-resolver',
+  ])('keeps an assigned share through a mounted composer transition: %s', outcome => {
+    setMobileAuthOwner('share-owner');
+    try {
+      const ack = vi.fn();
+      const discard = vi.fn();
+      const enqueueUploads = vi.fn();
+      const resource = outcome.endsWith('task') ? undefined : { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+      const dest = (device: string, session: string) => incomingShareDestination(device, session, resource);
+      const batch = stageIncomingShareBatch([
+        { value: 'file:///share/file.pdf', contentUri: 'file:///share/file.pdf', shareType: 'file', contentType: 'file',
+          contentMimeType: 'application/pdf', originalName: 'file.pdf', contentSize: 5 },
+      ], ack, 'assigned-file', { discard, hasNativeId: true })!;
+      expect(selectIncomingShareDestination(batch.id, dest('a', 'old'))).toBe(true);
+      state.source = 'bot';
+      state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
+      let ready = false;
+      function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
+        useIncomingShareComposer({
+          destination: dest(state.companionHomeTarget!.deviceId, chrome.resolvedSessionId ?? state.route.sessionId),
+          shareRouteHandoff: chrome.shareRouteHandoff,
+          ready, attachmentCount: 0, getPendingUploadCount: () => 0, onError: vi.fn(), appendText: vi.fn(), enqueueUploads,
+        });
+        return null;
+      }
+      const open = (deviceId: string, sessionId?: string) => {
+        state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
+        act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
+      };
+      open('a', 'old');
+      expect(state.gateCalls).toHaveLength(1);
+      state.setParams.mockClear();
+      const background = outcome.startsWith('background-');
+      if (background) {
+        state.focused = false;
+        open('a', 'old');
+      }
+      const lookup = !background || outcome === 'background-resolver';
+      open('b', lookup ? undefined : 'new');
+      expect(state.resolverCalls).toHaveLength(lookup ? 1 : 0);
+      if (outcome === 'background-resolver') act(() => state.resolverCalls[0]!.onResolved('new'));
+      if (outcome === 'background-multiple') open('c', 'final');
+      expect(state.setParams).not.toHaveBeenCalled();
+      expect(discard).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+      expect(currentIncomingShareBatch()?.destination).toBe(dest('a', 'old'));
+      if (outcome.endsWith('exit') || outcome.endsWith('switch')) {
+        if (outcome.endsWith('exit')) act(() => root.render(null));
+        else {
+          state.route = { deviceId: 'c', sessionId: 'unrelated' };
+          open('c', 'unrelated');
+        }
+        expect(discard).toHaveBeenCalledOnce();
+        expect(currentIncomingShareBatch()).toBeNull();
+        expect(enqueueUploads).not.toHaveBeenCalled();
+        return;
+      }
+      ready = true;
+      state.focused = true;
+      if (outcome.endsWith('corrected')) open('a', 'old');
+      else if (outcome === 'background-multiple') open('c', 'final');
+      else if (background) open('b', 'new');
+      else act(() => state.resolverCalls[0]!.onResolved('new'));
+      expect(discard).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledOnce();
+      expect(enqueueUploads).toHaveBeenCalledOnce();
+      expect(currentIncomingShareBatch()).toBeNull();
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each(['exit', 'switch', 'normalized', 'receive', 'direct', 'again', 'again-task', 'corrected'])('owns the retargeted share while the destination gate is suspended: %s', outcome => {
+    setMobileAuthOwner('share-owner');
+    try {
+      let ready = false;
+      const { open, resource, draftSource } = sessionComposer('bot', () => ready);
+      const ack = vi.fn();
+      const discard = vi.fn();
+      const batch = stageIncomingShareBatch([
+        { value: 'shared', shareType: 'text', contentUri: null, contentType: 'text', contentMimeType: 'text/plain', originalName: null, contentSize: null },
+      ], ack, 'gate-share', { discard })!;
+      const ref = outcome === 'switch' || outcome === 'normalized' || outcome === 'again-task' ? undefined : resource;
+      expect(selectIncomingShareDestination(batch.id, incomingShareDestination('a', 'old', ref))).toBe(true);
+      open('a', 'old');
+      state.blockGate = true;
+      if (outcome === 'direct') open('b', 'new');
+      else {
+        open('b');
+        act(() => state.resolverCalls.at(-1)!.onResolved('new'));
+      }
+      expect(currentIncomingShareBatch()?.destination).toBe(incomingShareDestination('b', 'new', ref));
+      if (outcome.startsWith('again') || outcome === 'corrected') {
+        const target = outcome === 'corrected' ? 'a' : 'c';
+        const canonical = outcome === 'corrected' ? 'old' : 'final';
+        open(target, canonical);
+        expect(currentIncomingShareBatch()?.destination).toBe(incomingShareDestination(target, canonical, ref));
+      }
+      if (outcome === 'normalized' || outcome === 'receive') {
+        state.route = { ...state.route, ...state.setParams.mock.calls.at(-1)![0] };
+        open('b', 'new');
+        expect(discard).not.toHaveBeenCalled();
+      }
+      if (outcome === 'receive') {
+        ready = true;
+        state.blockGate = false;
+        open('b', 'new');
+        expect(draftSource.getSnapshot().draft).toBe('shared');
+        expect(ack).toHaveBeenCalledOnce();
+        expect(discard).not.toHaveBeenCalled();
+      } else {
+        if (outcome === 'switch') {
+          state.route = { deviceId: 'c', sessionId: 'unrelated' };
+          open('c', 'unrelated');
+        } else act(() => root.render(null));
+        expect(discard).toHaveBeenCalledOnce();
+        expect(ack).not.toHaveBeenCalled();
+      }
+      expect(currentIncomingShareBatch()).toBeNull();
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each(['resource', 'task'])('holds a %s share on the source until cloud correction or lookup completion', kind => {
+    state.source = 'bot';
+    const resource = kind === 'resource' ? { collectionId: 'teammates', kind: 'bot', id: 'bot-1' } : undefined;
+    const original = incomingShareDestination('online-b', 'live-b', resource);
+    const batch = stageIncomingShareBatch(
+      [{ value: 'hello', shareType: 'text', contentUri: null, contentType: 'text', contentMimeType: 'text/plain', originalName: null, contentSize: null }],
+      vi.fn(), 'pending-' + kind,
+    )!;
+    expect(selectIncomingShareDestination(batch.id, original)).toBe(true);
+    state.route = { deviceId: 'online-b', sessionId: 'live-b', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
+    const open = (deviceId: string) => {
+      state.companionHomeTarget = { deviceId, botId: 'bot-1' };
+      act(() => root.render(<SessionTaskLayout>{() => <textarea />}</SessionTaskLayout>));
+    };
+    open('stale-a');
+    expect(state.gateCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(currentIncomingShareBatch()?.destination).toBe(original);
+    const stale = state.resolverCalls[0]!;
+    open('online-b');
+    act(() => stale.onResolved('late-a'));
+    expect(currentIncomingShareBatch()?.destination).toBe(original);
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'online-b', sessionId: 'live-b' });
+    open('confirmed-c');
+    expect(currentIncomingShareBatch()?.destination).toBe(original);
+    act(() => state.resolverCalls.at(-1)!.onResolved('main-c'));
+    expect(currentIncomingShareBatch()?.destination).toBe(incomingShareDestination('confirmed-c', 'main-c', resource));
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'confirmed-c', sessionId: 'main-c' });
+  });
+
+  it('retargets a pending incoming share from the old companion host to the resolved home destination', () => {
+    state.source = 'bot';
+    const oldDest = incomingShareDestination('old-mac', 'old-main', {
+      collectionId: 'teammates',
+      kind: 'bot',
+      id: 'bot-1',
+    });
+    const newDest = incomingShareDestination('new-mini', 'new-main', {
+      collectionId: 'teammates',
+      kind: 'bot',
+      id: 'bot-1',
+    });
+    const batch = stageIncomingShareBatch(
+      [{ value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null }],
+      vi.fn(),
+      'share-migrated-bot',
+    )!;
+    expect(selectIncomingShareDestination(batch.id, oldDest)).toBe(true);
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = {
+      deviceId: 'old-mac',
+      sessionId: 'old-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="MigratedShare" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'new-main' }]);
+    expect(currentIncomingShareBatch()?.destination).toBe(newDest);
   });
 });

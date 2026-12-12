@@ -1,6 +1,7 @@
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
+import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
@@ -1848,6 +1849,33 @@ export interface RemoteDeviceDirectorySnapshot {
 const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
 let deviceList: readonly { deviceId: string; name: string }[] | null = null;
 let deviceDirectory: RemoteDeviceDirectorySnapshot | null = null;
+const pinnedLegacyHistorySessions = new Map<string, string>();
+
+function sessionDeviceIdentity(): {
+  devices: readonly { deviceId: string; name: string }[];
+  directoryDevices: readonly RemoteDeviceDirectoryEntry[];
+  identity: ReturnType<typeof buildDeviceIdentity> | null;
+} {
+  const directoryDevices = deviceDirectory?.devices ?? [];
+  const mergedDevices = deviceDirectory?.authoritative
+    ? directoryDevices
+    : directoryDevices.length > 0
+      ? [
+          ...directoryDevices,
+          ...(deviceList ?? []).filter(
+            (device) => !directoryDevices.some((entry) => entry.deviceId === device.deviceId),
+          ),
+        ]
+      : (deviceList ?? []);
+  const rawIdentities = [
+    ...[...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })),
+    ...(deviceDirectory?.authoritative && deviceList ? deviceList : []),
+  ];
+  const identity = mergedDevices.length
+    ? buildDeviceIdentity(mergedDevices, rawIdentities)
+    : null;
+  return { devices: mergedDevices, directoryDevices, identity };
+}
 let conversationSearchDeviceModels: readonly {
   canOpen: boolean;
   deviceId: string;
@@ -2023,6 +2051,52 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
   return true;
 }
 
+function parseIsoTimestampMs(value: string | null | undefined): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function sessionActivityTimestampMs(session: RemoteSession): number {
+  return Math.max(
+    parseIsoTimestampMs(session.updatedAt),
+    parseIsoTimestampMs(session.userSendAt),
+    parseIsoTimestampMs(session.createdAt),
+  );
+}
+
+function deviceOnlineRank(deviceId: string, canonicalDeviceId: string): number {
+  const match = deviceDirectory?.devices.find(
+    (device) => device.deviceId === deviceId || device.deviceId === canonicalDeviceId,
+  );
+  if (match?.online === true) return 2;
+  if (match?.online === false) return 0;
+  return 1;
+}
+
+interface DuplicateSessionCandidate {
+  session: RemoteSession;
+  physicalDeviceId: string;
+  known: boolean;
+  live: boolean;
+  onlineRank: number;
+  activityMs: number;
+}
+
+function shouldReplaceDuplicateSession(
+  existing: DuplicateSessionCandidate,
+  incoming: DuplicateSessionCandidate,
+): boolean {
+  if (incoming.known !== existing.known) return incoming.known;
+  if (incoming.activityMs !== existing.activityMs) return incoming.activityMs > existing.activityMs;
+  if (incoming.live !== existing.live) return incoming.live;
+  if (incoming.onlineRank !== existing.onlineRank) return incoming.onlineRank > existing.onlineRank;
+  const incomingCount = incoming.session._count?.messages ?? -1;
+  const existingCount = existing.session._count?.messages ?? -1;
+  if (incomingCount !== existingCount) return incomingCount > existingCount;
+  return false;
+}
+
 function recomputeSessions(): void {
   const previousRetention = new Map(
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
@@ -2042,23 +2116,26 @@ function recomputeSessions(): void {
     });
   }
   sessionDeviceIndex.clear();
-  const identity = deviceList
-    ? buildDeviceIdentity(deviceList, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
-    : null;
-  const byId = new Map<string, { session: RemoteSession; physicalDeviceId: string; known: boolean }>();
+  const { identity } = sessionDeviceIdentity();
+  const byId = new Map<string, DuplicateSessionCandidate>();
   for (const shard of shards.values()) {
     const canonicalDeviceId = identity
       ? resolveCanonicalDeviceId(shard.deviceId, shard.deviceName, identity) ?? shard.deviceId
       : shard.deviceId;
     const known = identity ? identity.knownDeviceIds.has(shard.deviceId) : false;
+    const onlineRank = deviceOnlineRank(shard.deviceId, canonicalDeviceId);
     for (const session of shard.sessions) {
-      const existing = byId.get(session.id);
-      if (existing && !(known && !existing.known)) continue;
-      byId.set(session.id, {
+      const candidate: DuplicateSessionCandidate = {
         session: session.canonicalDeviceId === canonicalDeviceId ? session : { ...session, canonicalDeviceId },
         physicalDeviceId: shard.deviceId,
         known,
-      });
+        live: session.cacheSeeded !== true,
+        onlineRank,
+        activityMs: sessionActivityTimestampMs(session),
+      };
+      const existing = byId.get(session.id);
+      if (existing && !shouldReplaceDuplicateSession(existing, candidate)) continue;
+      byId.set(session.id, candidate);
     }
   }
   const prevById = new Map(mergedSessions.map((s) => [s.id, s]));
@@ -3693,8 +3770,11 @@ export const remoteSessionStore = {
       && deviceDirectory.authoritative === authoritative
       && deviceDirectoryEntriesEqual(deviceDirectory.devices, normalized)
     ) return;
+    const identityChanged = deviceDirectory?.authoritative !== authoritative
+      || !deviceListsEqual(deviceDirectory.devices, normalized);
     deviceDirectory = { devices: normalized, authoritative };
-    emit();
+    if (shards.size > 1 || (shards.size === 1 && identityChanged)) recomputeSessions();
+    else emit();
   },
 
   removeDeviceFromDirectory(deviceId: string): void {
@@ -3703,7 +3783,7 @@ export const remoteSessionStore = {
       ...deviceDirectory,
       devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
     };
-    emit();
+    recomputeSessions();
   },
 
   getConversationSearchDeviceModels(): readonly {
@@ -3973,6 +4053,109 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
+  pinLegacyHistorySession(sessionId: string, deviceId: string): void {
+    if (!sessionId || !deviceId) return;
+    pinnedLegacyHistorySessions.set(sessionId, deviceId);
+  },
+
+  unpinLegacyHistorySession(sessionId: string, deviceId?: string): void {
+    if (!sessionId) return;
+    if (deviceId && pinnedLegacyHistorySessions.get(sessionId) !== deviceId) return;
+    pinnedLegacyHistorySessions.delete(sessionId);
+  },
+
+  isLegacyHistorySessionPinned(sessionId: string, deviceId?: string | null): boolean {
+    const pinnedDevice = pinnedLegacyHistorySessions.get(sessionId);
+    if (!pinnedDevice) return false;
+    return !deviceId || pinnedDevice === deviceId;
+  },
+
+  resolveCanonicalDeviceId(deviceId: string | null | undefined, deviceName?: string | null): string | null {
+    const raw = deviceId?.trim() ?? '';
+    if (!raw) return null;
+    const { directoryDevices, identity } = sessionDeviceIdentity();
+    if (!identity) return raw;
+    const resolvedName = deviceName?.trim()
+      || directoryDevices.find((device) => device.deviceId === raw)?.name
+      || shards.get(raw)?.deviceName
+      || deviceList?.find(device => device.deviceId === raw)?.name
+      || null;
+    return resolveCanonicalDeviceId(raw, resolvedName, identity) ?? raw;
+  },
+
+  getCompanionHomeTarget(
+    sessionId: string,
+    routeBotId?: string | null,
+    collectionOwner?: string,
+  ): ResolvedCompanionHomeTarget | null {
+    if (!routeBotId && sessionId && pinnedLegacyHistorySessions.has(sessionId)) return null;
+    const { devices: identityDevices, directoryDevices, identity } = sessionDeviceIdentity();
+    const onlineLookup = (id: string) => {
+      const canonical = identity
+        ? resolveCanonicalDeviceId(
+            id,
+            directoryDevices.find((device) => device.deviceId === id)?.name ?? shards.get(id)?.deviceName,
+            identity,
+          ) ?? id
+        : id;
+      const matched = directoryDevices.find((device) => device.deviceId === canonical)
+        ?? directoryDevices.find((device) => device.deviceId === id);
+      return matched?.online ?? null;
+    };
+    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
+    if (!resolved || !identity) return resolved;
+    const canonicalDeviceId = resolveCanonicalDeviceId(
+      resolved.deviceId,
+      resolved.deviceName
+        ?? directoryDevices.find((device) => device.deviceId === resolved.deviceId)?.name
+        ?? shards.get(resolved.deviceId)?.deviceName,
+      identity,
+    );
+    if (!canonicalDeviceId || canonicalDeviceId === resolved.deviceId) return resolved;
+    const canonicalName = identityDevices.find((device) => device.deviceId === canonicalDeviceId)?.name;
+    return {
+      ...resolved,
+      deviceId: canonicalDeviceId,
+      ...(canonicalName ? { deviceName: canonicalName } : {}),
+    };
+  },
+
+  getCompanionHomeDeviceId(
+    sessionId: string,
+    routeBotId?: string | null,
+    collectionOwner?: string,
+  ): string | null {
+    return this.getCompanionHomeTarget(sessionId, routeBotId, collectionOwner)?.deviceId ?? null;
+  },
+
+  rebindCompanionSessionDevice(deviceId: string, deviceName: string, rawSession: RemoteSession): boolean {
+    if (!deviceId || rawSession.source !== 'bot') return false;
+    for (const [shardId, shard] of shards) {
+      if (shardId === deviceId) continue;
+      const conflict = shard.sessions.find((session) => session.id === rawSession.id);
+      if (conflict && conflict.source !== 'bot') return false;
+    }
+    let evicted = false;
+    for (const [shardId, shard] of shards) {
+      if (shardId === deviceId) continue;
+      const filtered = shard.sessions.filter((session) => session.id !== rawSession.id);
+      if (filtered.length !== shard.sessions.length) {
+        shard.sessions = filtered;
+        evicted = true;
+      }
+    }
+    const targetExisting = shards.get(deviceId)?.sessions.find((session) => session.id === rawSession.id);
+    if (rawSession.cacheSeeded === true && targetExisting && targetExisting.cacheSeeded !== true) {
+      if (evicted) recomputeSessions();
+      return true;
+    }
+    this.upsertDeviceSession(deviceId, deviceName, rawSession);
+    if (evicted && sessionDeviceIndex.get(rawSession.id) !== deviceId) {
+      recomputeSessions();
+    }
+    return true;
+  },
+
   renameDevice(deviceId: string, deviceName: string): void {
     const normalizedName = knownMobileDeviceName(deviceId, deviceName);
     if (!normalizedName) return;
@@ -3988,7 +4171,7 @@ export const remoteSessionStore = {
     }
     const shard = shards.get(deviceId);
     if (!shard || shard.deviceName === normalizedName) {
-      if (directoryChanged) emit();
+      if (directoryChanged) recomputeSessions();
       return;
     }
     shard.deviceName = normalizedName;
@@ -6063,6 +6246,7 @@ export const remoteSessionStore = {
     }
     deviceList = null;
     deviceDirectory = null;
+    pinnedLegacyHistorySessions.clear();
     bumpMessageVersion();
     emit();
   },
