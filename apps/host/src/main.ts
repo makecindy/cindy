@@ -1635,9 +1635,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         if (!value) throw new Error('Plugin authorization service endpoint is unavailable');
         return value;
       },
-      post: (service, route, body) => serverApi(route, {
+      post: (service, route, body, allowedErrorCodes) => serverApi(route, {
         method: 'POST', body, timeoutMs: 15_000, redactErrorDetails: true,
-        allowedRedactedErrorCodes: ['FEISHU_OAUTH_FAILED', 'JIRA_OAUTH_FAILED'],
+        allowedRedactedErrorCodes: ['FEISHU_OAUTH_FAILED', 'JIRA_OAUTH_FAILED', ...(allowedErrorCodes ?? [])],
         baseUrl: () => {
           const value = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global')[service];
           if (!value) throw new Error('Plugin authorization service endpoint is unavailable');

@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
-import { chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
+import { browserPath, chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
 import { adhocPage } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
@@ -763,4 +763,26 @@ test('overview.png renders at 2x Retina width without giant vertical whitespace'
   const height = png.readUInt32BE(20);
   assert.equal(width, 3200, '1600px overview viewport renders at 2x device scale');
   assert.ok(height > 800 && height < 2000, `expected compact natural height at 2x, got ${height}`);
+});
+
+test('browserPath prefers cached Playwright chrome-headless-shell on macOS only in headless mode', () => {
+  const home = path.join(path.sep, 'Users', 'tester');
+  const cacheDir = path.join(home, 'Library', 'Caches', 'ms-playwright');
+  const olderShell = path.join(cacheDir, 'chromium_headless_shell-1180', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
+  const newerShell = path.join(cacheDir, 'chromium_headless_shell-1223', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
+  const desktopChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const existing = new Set([olderShell, newerShell, desktopChrome]);
+  const baseOpts = {
+    platform: 'darwin',
+    env: {},
+    homedir: home,
+    arch: 'arm64',
+    exists: (p) => existing.has(p),
+    readdir: (d) => (d === cacheDir ? ['chromium_headless_shell-1180', 'chromium_headless_shell-1223'] : []),
+    playwrightExecutablePath: () => path.join(cacheDir, 'chromium-9999', 'missing'),
+  };
+
+  assert.equal(browserPath(undefined, { ...baseOpts, headless: true }), newerShell);
+  assert.equal(browserPath(undefined, { ...baseOpts, headless: false }), desktopChrome);
+  assert.equal(browserPath('/custom/chrome', { ...baseOpts, headless: true }), '/custom/chrome');
 });
