@@ -86,9 +86,10 @@ it.each([
 );
 
 it('reads truncated bodies by ID and preserves Unicode matches while excluding private bot prose', async () => {
-  const full = message(3, 'assistant', 'café τελικός'.normalize('NFD'));
+  const content = 'café τελικός'.normalize('NFD');
+  const full = message(3, 'assistant', content);
   const clipped = { ...full, content: '…', agentMeta: { remoteContentTruncated: true } };
-  const hidden = { ...message(4, 'assistant', full.content), agentMeta: { botPrivateReply: true } };
+  const hidden = { ...message(4, 'assistant', content), agentMeta: { botPrivateReply: true } };
   vi.mocked(listMessagesFor).mockResolvedValueOnce([hidden, clipped]);
   vi.mocked(aroundMessagesFor).mockResolvedValueOnce([full]);
   const hits = [];
