@@ -583,4 +583,51 @@ describe('Unified row-level effort long-press drag scrubbing', () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
   });
+
+  it('UnifiedModelRow: Escape before 200ms activation cancels pending press and does not reopen dismissed menu', () => {
+    const onEffortChange = vi.fn();
+    const onSelectRow = vi.fn();
+    render(<UnifiedRowHost onEffortChange={onEffortChange} onSelectRow={onSelectRow} />);
+
+    const row = screen.getByRole('option');
+    const button = row.querySelector('[data-row-quick-config]') as HTMLButtonElement;
+    const step = effortScrubStepPx(EFFORTS.length);
+
+    fireEvent(button, createPointerEvent('pointerdown', { clientX: 200, clientY: 120 }));
+    fireEvent(document, createPointerEvent('pointerup', { clientX: 200, clientY: 120 }));
+    fireEvent.click(button, { detail: 1 });
+    expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
+
+    fireEvent(button, createPointerEvent('pointerdown', { clientX: 200, clientY: 120 }));
+    act(() => {
+      vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS / 2);
+    });
+    expect(button.getAttribute('data-scrubbing')).toBeNull();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS + 50);
+    });
+    fireEvent(
+      document,
+      createPointerEvent('pointermove', { clientX: 200 + EFFORT_DRAG_START_PX + step, clientY: 120 }),
+    );
+    fireEvent(
+      document,
+      createPointerEvent('pointerup', { clientX: 200 + EFFORT_DRAG_START_PX + step, clientY: 120 }),
+    );
+    fireEvent.click(button, { detail: 1 });
+
+    expect(button.getAttribute('data-scrubbing')).toBeNull();
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+    expect(onEffortChange).not.toHaveBeenCalled();
+    expect(onSelectRow).not.toHaveBeenCalled();
+
+    fireEvent(button, createPointerEvent('pointerdown', { clientX: 200, clientY: 120 }));
+    fireEvent(document, createPointerEvent('pointerup', { clientX: 200, clientY: 120 }));
+    fireEvent.click(button, { detail: 1 });
+    expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
+  });
 });

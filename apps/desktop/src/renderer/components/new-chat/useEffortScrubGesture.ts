@@ -385,10 +385,15 @@ export function useEffortScrubGesture({
       };
 
       const onKeyDown = (keyEvent: KeyboardEvent) => {
-        if (keyEvent.key !== 'Escape' || !gesture.active) return;
-        keyEvent.preventDefault();
-        keyEvent.stopPropagation();
-        cancelScrub();
+        if (gestureRef.current !== gesture || keyEvent.key !== 'Escape') return;
+        if (gesture.active) {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          cancelScrub();
+          return;
+        }
+        armClickSuppression();
+        endGesture();
       };
 
       document.addEventListener('pointermove', onMove);
