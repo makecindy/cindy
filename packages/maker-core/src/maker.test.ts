@@ -5069,3 +5069,460 @@ describe('Maker synchronous app quit reservation', () => {
     expect(maker.listActiveSessions()).toEqual([]);
   });
 });
+
+describe('ordinary task on-demand checkout', () => {
+  function fixture(
+    activate = vi.fn(async (_signal: AbortSignal) => {}),
+    hooks: {
+      beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+      onBeforeStart?: (ctx: { agentKind: string; workingDir?: string }) => void | Promise<void>;
+    } = {},
+  ) {
+    const read = createAsyncQueue<AgentEvent>(), write = createAsyncQueue<AgentEvent>();
+    const initial = createHandle({ id: '1111' }), next = createHandle({ id: '1111' });
+    initial.events = () => read;
+    next.events = () => write;
+    initial.send = vi.fn(async () => {});
+    next.send = vi.fn(async () => {});
+    initial.close = vi.fn(async () => read.end());
+    next.close = vi.fn(async () => write.end());
+    initial.setPermissionMode = vi.fn(async () => {});
+    initial.setPlanMode = vi.fn(async () => {});
+    initial.setEffort = vi.fn(async () => {});
+    next.setExtraDirs = vi.fn(async () => {});
+    next.setWritableDirs = vi.fn(async () => {});
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate } as {
+      commit: string;
+      read: ReturnType<typeof vi.fn>;
+      activate: typeof activate;
+      activated?: boolean;
+    };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const start = vi.fn(async (opts: CreateSessionOptions) => opts.readOnlyTools ? initial : next);
+    const storage = createStorage();
+    const agent = createAgent(start);
+    agent.capabilities.setPermissionModeMidSession = { supported: true };
+    agent.capabilities.extraDirs = { supported: true };
+    agent.capabilities.writableDirs = { supported: true };
+    agent.capabilities.permissionModes.push({ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Bypass' });
+    const maker = new Maker({ agents: { codex: agent }, storage, logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: (_, options) => {
+          options.imProjectQuery = query;
+          options.readOnlyTools = true;
+        },
+        ...(hooks.beforeTurn ? { beforeTurn: hooks.beforeTurn } : {}),
+        ...(hooks.onBeforeStart ? { onBeforeStart: hooks.onBeforeStart } : {}),
+      },
+    });
+    const open = () => maker.createSession({
+      id: 'snapshot', agentKind: 'codex', workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
+    });
+    return { storage, open, initial, next, query, read, write, start, maker };
+  }
+
+  it('reads without checkout then upgrades once under the original task, with a single terminal event and preserved read-only usage', async () => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal: AgentEvent[] = [];
+    const events: AgentEvent[] = [];
+    session.onEvent(event => {
+      events.push({ ...event });
+      if (event.type === 'done' && event.turnContinuationId === undefined) terminal.push(event);
+    });
+    try {
+      await session.send('What changed?');
+      expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_read') }), expect.anything());
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(terminal).toHaveLength(1));
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+      await session.send('Fix it');
+      f.query.requested = true;
+      const readOnlyUsage = { promptTokens: 120, completionTokens: 18 };
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      f.read.push({ type: 'done', source: 'codex', data: { usage: readOnlyUsage } });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(f.start.mock.calls[1][0]).toMatchObject({
+        workingDir: '/isolated', resumeSessionId: '1111', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      expect(f.next.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Fix it') }), expect.anything());
+      expect(terminal).toHaveLength(1);
+      expect(session.getObservedCurrentTurnTerminal().kind).toBe('none');
+      const continuationStatus = events.find(
+        event => event.type === 'status' && (event.data as { isRunning?: boolean } | null)?.isRunning === false && event.turnContinuationId !== undefined,
+      );
+      const continuationDone = events.find(
+        event => event.type === 'done' && event.turnContinuationId !== undefined,
+      );
+      expect(continuationStatus?.turnContinuationId).toEqual(expect.any(Number));
+      expect(continuationDone).toMatchObject({
+        type: 'done',
+        source: 'codex',
+        turnContinuationId: continuationStatus?.turnContinuationId,
+        data: { usage: readOnlyUsage },
+      });
+      expect(session.beginTurnContinuationWait(continuationDone?.turnContinuationId)).toBe('active');
+      f.write.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(terminal).toHaveLength(2));
+      await session.send('Thanks');
+      expect(f.next.send).toHaveBeenLastCalledWith({ type: 'user', content: 'Thanks' }, expect.anything());
+      expect(f.query.snapshot.activate).toHaveBeenCalledOnce();
+      expect(await f.storage.list()).toHaveLength(1);
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('carries the latest permission mode into a promoted checkout', async () => {
+    const f = fixture();
+    const session = await f.open();
+    try {
+      await session.send('Build');
+      await session.setPermissionMode('ask');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { status: 'completed' } });
+      await vi.waitFor(() => expect(f.start).toHaveBeenCalledTimes(2));
+      expect(f.start.mock.calls[1][0].permissionMode).toBe('ask');
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('propagates a stop during the first writable dispatch to the in-flight send', async () => {
+    const f = fixture();
+    const ready = createDeferred<AbortSignal>();
+    const finish = createDeferred();
+    const session = await f.open();
+    f.next.send = async (_, options) => {
+      ready.resolve(options!.signal!);
+      await finish.promise;
+      options!.signal!.throwIfAborted();
+    };
+    try {
+      await session.send('Build');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      const signal = await ready.promise;
+      const stopping = session.abort();
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      finish.resolve();
+      await stopping;
+    } finally { finish.resolve(); await f.maker.shutdown(); }
+  });
+
+  it.each([{ status: 'cancelled' }, { status: 'failed' }, { raw: { status: 'interrupted' } }, { silentStop: true },
+    { subtype: 'error_during_execution' }])('does not promote an unsuccessful engine result %o', async data => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal = createDeferred();
+    session.onEvent(event => { if (event.type === 'done') terminal.resolve(); });
+    try {
+      await session.send('Build');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data });
+      await terminal.promise;
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+      expect(f.start).toHaveBeenCalledOnce();
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it.each(['cancelled', 'failed', 'closed'])('never falls back to a writable directory when %s', async reason => {
+    const gate = createDeferred();
+    const activate = vi.fn(async (_signal: AbortSignal) => {
+      if (reason === 'failed') throw new Error('checkout failed');
+      await gate.promise;
+    });
+    const f = fixture(activate);
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Run tests');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { cancelled: reason === 'cancelled' } });
+      if (reason === 'closed') {
+        await vi.waitFor(() => expect(activate).toHaveBeenCalledOnce());
+        const closing = session.close();
+        gate.resolve();
+        await closing;
+        expect(activate.mock.calls[0][0].aborted).toBe(true);
+      } else {
+        await vi.waitFor(() => expect(events.some(event => event.type === (reason === 'failed' ? 'error' : 'done'))).toBe(true));
+        expect(activate).toHaveBeenCalledTimes(reason === 'failed' ? 1 : 0);
+      }
+      expect(f.next.send).not.toHaveBeenCalled();
+      expect(f.start).toHaveBeenCalledOnce();
+    } finally { gate.resolve(); await f.maker.shutdown(); }
+  });
+
+  it('runs onBeforeStart on checkout activation and applies beforeTurn project directories before first continuation send', async () => {
+    const order: string[] = [];
+    const onBeforeStart = vi.fn(async () => { order.push('onBeforeStart'); });
+    const beforeTurn = vi.fn(async (session: Session) => {
+      order.push(`beforeTurn:${String(Boolean(session.imProjectQuery?.snapshot?.activated))}`);
+      if (session.imProjectQuery?.snapshot?.activated) {
+        await session.setExtraDirs(['/extra-read']);
+        await session.setWritableDirs(['/extra-write']);
+      }
+    });
+    const f = fixture(vi.fn(async () => { order.push('activate'); }), { beforeTurn, onBeforeStart });
+    const originalNextSend = f.next.send;
+    f.next.send = vi.fn(async (msg, opts) => {
+      order.push('next.send');
+      return originalNextSend(msg, opts);
+    });
+    const session = await f.open();
+    try {
+      expect(onBeforeStart).not.toHaveBeenCalled();
+      await session.send('Edit file');
+      expect(f.next.setExtraDirs).not.toHaveBeenCalled();
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(order).toEqual(['beforeTurn:false', 'activate', 'onBeforeStart', 'beforeTurn:true', 'next.send']);
+      expect(onBeforeStart).toHaveBeenCalledWith({ agentKind: 'codex', workingDir: '/isolated' });
+      expect(f.next.setExtraDirs).toHaveBeenCalledWith(['/extra-read'], undefined, undefined);
+      expect(f.next.setWritableDirs).toHaveBeenCalledWith(['/extra-write'], undefined);
+      f.write.push({ type: 'done', data: {} });
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('closes the newly resumed engine if continuation send fails and retries in writable mode', async () => {
+    const retryWrite = createAsyncQueue<AgentEvent>();
+    const retryNext = createHandle({ id: '1111' });
+    retryNext.events = () => retryWrite;
+    retryNext.send = vi.fn(async () => {});
+    retryNext.close = vi.fn(async () => retryWrite.end());
+    let writeCount = 0;
+    const activate = vi.fn(async () => {});
+    const f = fixture(activate);
+    f.next.send = vi.fn(async () => { throw new Error('continuation failed'); });
+    f.start.mockImplementation(async (opts: CreateSessionOptions) => (
+      opts.readOnlyTools ? f.initial : (writeCount++ === 0 ? f.next : retryNext)
+    ));
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+      expect(f.next.close).toHaveBeenCalledWith({ reason: 'navigation' });
+      const err = events.find(event => event.type === 'error');
+      expect((err?.data as { message?: string })?.message).toContain('continuation failed');
+      expect(session.getStatus()).toBe('active');
+      expect(f.query.snapshot.activated).toBe(true);
+
+      await session.send('Retry after transient send failure');
+      expect(activate).toHaveBeenCalledOnce();
+      expect(f.start).toHaveBeenCalledTimes(3);
+      expect(f.start.mock.calls[2][0]).toMatchObject({
+        workingDir: '/isolated', resumeSessionId: '1111', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      expect(retryNext.send).toHaveBeenCalledWith({ type: 'user', content: 'Retry after transient send failure' }, expect.anything());
+      retryWrite.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done' && event.turnContinuationId === undefined)).toBe(true));
+    } finally { retryWrite.end(); await f.maker.shutdown(); }
+  });
+
+  it.each(['resume', 'beforeTurn'] as const)(
+    'stays active and retries in writable mode when %s fails after checkout activation',
+    async stage => {
+      const retryWrite = createAsyncQueue<AgentEvent>();
+      const retryNext = createHandle({ id: '1111' });
+      retryNext.events = () => retryWrite;
+      retryNext.send = vi.fn(async () => {});
+      retryNext.close = vi.fn(async () => retryWrite.end());
+      retryNext.setExtraDirs = vi.fn(async () => {});
+      retryNext.setWritableDirs = vi.fn(async () => {});
+      let writeCount = 0;
+      let beforeTurnCount = 0;
+      const activate = vi.fn(async () => {});
+      const f = fixture(activate, {
+        beforeTurn: async session => {
+          beforeTurnCount++;
+          if (session.imProjectQuery?.snapshot?.activated) {
+            if (stage === 'beforeTurn' && beforeTurnCount === 2) throw new Error('beforeTurn transient failure');
+            await session.setExtraDirs(['/extra-read']);
+            await session.setWritableDirs(['/extra-write']);
+          }
+        },
+      });
+      f.start.mockImplementation(async (opts: CreateSessionOptions) => {
+        if (opts.readOnlyTools) return f.initial;
+        if (stage === 'resume' && writeCount++ === 0) throw new Error('resume transient failure');
+        return writeCount++ === 0 ? f.next : retryNext;
+      });
+      const session = await f.open();
+      const events: AgentEvent[] = [];
+      session.onEvent(event => events.push(event));
+      try {
+        await session.send('Edit file');
+        f.query.requested = true;
+        f.read.push({ type: 'done', data: {} });
+        await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+        expect(session.getStatus()).toBe('active');
+        expect(f.query.snapshot.activated).toBe(true);
+        if (stage === 'beforeTurn') expect(f.next.close).toHaveBeenCalledWith({ reason: 'navigation' });
+
+        await session.send('Retry writable');
+        expect(activate).toHaveBeenCalledOnce();
+        expect(retryNext.setExtraDirs).toHaveBeenCalledWith(['/extra-read'], undefined, undefined);
+        expect(retryNext.setWritableDirs).toHaveBeenCalledWith(['/extra-write'], undefined);
+        expect(retryNext.send).toHaveBeenCalledWith({ type: 'user', content: 'Retry writable' }, expect.anything());
+        retryWrite.push({ type: 'done', data: {} });
+      } finally { retryWrite.end(); await f.maker.shutdown(); }
+    },
+  );
+
+  it('reopens a read-only engine so a failed checkout activation can be retried on the next send', async () => {
+    const retryEvents = createAsyncQueue<AgentEvent>();
+    const retryInitial = createHandle({ id: '1111' });
+    retryInitial.events = () => retryEvents;
+    retryInitial.send = vi.fn(async () => {});
+    retryInitial.close = vi.fn(async () => retryEvents.end());
+    let attempt = 0;
+    const activate = vi.fn(async () => {
+      if (attempt++ === 0) throw new Error('disk full');
+    });
+    const f = fixture(activate);
+    let readOnlyCount = 0;
+    f.start.mockImplementation(async (opts: CreateSessionOptions) => (
+      opts.readOnlyTools ? (readOnlyCount++ === 0 ? f.initial : retryInitial) : f.next
+    ));
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+      expect(session.getStatus()).toBe('active');
+      expect(f.initial.close).toHaveBeenCalledWith({ reason: 'navigation' });
+      expect(f.start).toHaveBeenCalledTimes(1);
+      expect(f.next.send).not.toHaveBeenCalled();
+
+      await session.setPermissionMode('ask');
+      expect(f.initial.setPermissionMode).not.toHaveBeenCalled();
+
+      await session.send('Retry edit');
+      expect(f.start).toHaveBeenCalledTimes(2);
+      expect(f.start.mock.calls[1][0]).toMatchObject({
+        readOnlyTools: true, extraDirs: [], writableDirs: [], permissionMode: 'ask', resumeSessionId: '1111',
+      });
+      expect(f.initial.send).toHaveBeenCalledTimes(1);
+      expect(retryInitial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Retry edit') }), expect.anything());
+
+      f.query.requested = true;
+      retryEvents.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(activate).toHaveBeenCalledTimes(2);
+      expect(f.start.mock.calls[2][0]).toMatchObject({
+        workingDir: '/isolated', permissionMode: 'ask', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      f.write.push({ type: 'done', data: {} });
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('reports turn running and pending host operation throughout checkout continuation wait and closes cleanly', async () => {
+    const activateGate = createDeferred();
+    const f = fixture(vi.fn(async () => { await activateGate.promise; }));
+    const session = await f.open();
+    const statusObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
+    const doneObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
+    let settled = false;
+    session.onEvent(event => {
+      const data = event.data as { isRunning?: boolean } | null;
+      if (event.type === 'status' && data?.isRunning === false && event.turnContinuationId !== undefined) {
+        statusObservations.push({
+          running: session.isTurnRunning(),
+          hostPending: session.hasPendingHostOperation(),
+          continuationId: event.turnContinuationId,
+        });
+      }
+      if (event.type === 'done' && event.turnContinuationId !== undefined) {
+        doneObservations.push({
+          running: session.isTurnRunning(),
+          hostPending: session.hasPendingHostOperation(),
+          continuationId: event.turnContinuationId,
+        });
+      }
+      if (event.type === 'done' && event.turnContinuationId === undefined) {
+        settled = true;
+      }
+    });
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(statusObservations).toHaveLength(1));
+      expect(statusObservations[0]).toEqual({
+        running: true,
+        hostPending: true,
+        continuationId: expect.any(Number),
+      });
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.hasPendingHostOperation()).toBe(true);
+
+      f.read.push({ type: 'done', source: 'codex', data: {} });
+      await vi.waitFor(() => expect(doneObservations).toHaveLength(1));
+      expect(doneObservations[0]).toEqual({
+        running: true,
+        hostPending: true,
+        continuationId: statusObservations[0].continuationId,
+      });
+      await vi.waitFor(() => expect(f.query.snapshot.activate).toHaveBeenCalledOnce());
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.hasPendingHostOperation()).toBe(true);
+
+      activateGate.resolve();
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      f.write.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+    } finally {
+      activateGate.resolve();
+      await f.maker.shutdown();
+    }
+  });
+
+  it('clears pending continuation liveness after terminal cancel or session close', async () => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal = createDeferred();
+    let seenStatusContinuation = false;
+    session.onEvent(event => {
+      if (event.type === 'status' && event.turnContinuationId !== undefined) {
+        seenStatusContinuation = true;
+      }
+      if (event.type === 'done' && event.turnContinuationId === undefined) {
+        terminal.resolve();
+      }
+    });
+    try {
+      await session.send('Try edit');
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(seenStatusContinuation).toBe(true));
+      expect(session.isTurnRunning()).toBe(true);
+
+      f.read.push({ type: 'done', source: 'codex', data: { cancelled: true } });
+      await terminal.promise;
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+
+      await session.send('Try close while waiting');
+      seenStatusContinuation = false;
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(seenStatusContinuation).toBe(true));
+      expect(session.isTurnRunning()).toBe(true);
+
+      await session.close();
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+    } finally {
+      await f.maker.shutdown();
+    }
+  });
+});

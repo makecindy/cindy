@@ -84,7 +84,9 @@ export function buildNewMakerDraftMirrorPayload(options: {
       effortByModel: draft.effortByModel,
       providerModelMemory,
       agentDeviceModelMemory,
-      worktreeEnabled: draft.worktreeEnabled,
+      worktreeEnabled: draft.worktreePreferenceCustomized === false || draft.worktreeEnabled,
+      ...(draft.worktreePreferenceCustomized === false || draft.worktreeMode === 'on-demand'
+        ? { worktreeMode: 'on-demand' as const } : {}),
     },
   };
 }

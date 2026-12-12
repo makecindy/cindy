@@ -401,6 +401,7 @@ export type MobileNewMakerDraftPref =
 
 export interface MobileNewMakerDefaults {
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   selectedModelGroup?: { type: 'route'; id: string } | null;
   [key: string]: unknown;
 }
@@ -418,6 +419,8 @@ export interface MobileWorktreeDetectCwdResult {
   currentBranch?: string;
   repoRoot?: string;
   supportsRecoveryKeyDiscard?: boolean;
+  supportsOnDemand?: boolean;
+  recommendOnDemand?: boolean;
   supportsCheckout?: boolean;
 }
 
@@ -600,7 +603,7 @@ export interface MobileMakerTransport {
   getNewMakerDefaults(
     agentKind: MobileAgentKind,
   ): Promise<MobileNewMakerDefaults>;
-  applyNewMakerWorktreePref(worktreeEnabled: boolean): Promise<void>;
+  applyNewMakerWorktreePref(worktreeEnabled: boolean, mode?: "on-demand"): Promise<void>;
   getNewMakerWorktreeBranchPref(
     baseRepo: string,
   ): Promise<MobileWorktreeBranchPreferenceSnapshot | null>;
@@ -1456,8 +1459,11 @@ export function createMobileMakerTransport({
     getNewMakerDefaults: (agentKind) =>
       call("maker:get-new-maker-defaults", [agentKind]),
     predictNextPrompt: (request) => call('maker:predict-prompt', [request]),
-    applyNewMakerWorktreePref: (worktreeEnabled) =>
-      call("maker:apply-new-maker-worktree-pref", [{ worktreeEnabled }]),
+    applyNewMakerWorktreePref: (worktreeEnabled, mode) =>
+      call("maker:apply-new-maker-worktree-pref", [{
+        worktreeEnabled,
+        ...(worktreeEnabled && mode === "on-demand" ? { worktreeMode: mode } : {}),
+      }]),
     getNewMakerWorktreeBranchPref: (baseRepo) =>
       call("maker:get-new-maker-worktree-branch-pref", [{ baseRepo }]),
     applyNewMakerWorktreeBranchPref: (baseRepo, sourceBranch) =>

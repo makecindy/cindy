@@ -80,6 +80,8 @@ export interface DesktopRemoteOutboxWorktreeIntent {
   sourceBranch?: string;
   name?: string;
   sparseProfile?: string;
+  onDemand?: true;
+  agentKind?: string;
   recoveryKey: string;
   createdPath?: string;
   createdAt?: number;
@@ -289,6 +291,8 @@ export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutbo
           ...(typeof raw.worktree.baseRepo === 'string'
             ? { baseRepo: raw.worktree.baseRepo }
             : {}),
+          ...(raw.worktree.onDemand === true ? { onDemand: true as const } : {}),
+          ...(typeof raw.worktree.agentKind === 'string' ? { agentKind: raw.worktree.agentKind } : {}),
           ...(typeof raw.worktree.sourceBranch === 'string'
             ? { sourceBranch: raw.worktree.sourceBranch }
             : {}),

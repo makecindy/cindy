@@ -374,6 +374,7 @@ export function createHibernateTaskWorktreeService(
 
 
 interface IdleHibernationGuard {
+  lastFileActivityCutoff?: number;
   isStillEligible(context: HibernateAccountContext): Promise<boolean>;
   assertIdleBeforeRemove(): void;
 }
@@ -504,6 +505,9 @@ function hibernateTarget(
     }
 
     if (ports.hasLiveRuntime(sessionId)) {
+      if (idle?.lastFileActivityCutoff !== undefined) {
+        return { ok: false, errorCode: 'TASK_BUSY', message: 'Project runtime reopened during hibernation.' };
+      }
       await ports.quiesceIdleRuntime(sessionId);
       assertSyncAdmission();
       if (ports.hasLiveRuntime(sessionId)) {
@@ -597,7 +601,14 @@ function hibernateTarget(
           return { ok: true };
         },
         onRemoved: () => removeWorktreeSafeDirectory(meta.baseRepo, meta.path),
-        options: { requireClean, ...(idle && { assertIdleBeforeRemove: idle.assertIdleBeforeRemove }) },
+        options: {
+          requireClean,
+          ...(idle && {
+            automatic: true,
+            lastFileActivityCutoff: idle.lastFileActivityCutoff,
+            assertIdleBeforeRemove: idle.assertIdleBeforeRemove,
+          }),
+        },
       }),
     );
 

@@ -1,3 +1,4 @@
+import { businessOperations, businessDescription, parseBusinessQuery } from './project-business.js';
 import { randomUUID } from 'node:crypto';
 import type { McpProviderContext } from '../../interfaces/mcp-provider.js';
 import type { InteractionResolver } from '../../types/events.js';
@@ -70,6 +71,21 @@ export const PROJECT_QUERY_TOOL = {
   },
 };
 
+const snapshotOperations = ['snapshot_list', 'snapshot_read', 'snapshot_search'];
+export const SNAPSHOT_QUERY_TOOL = {
+  ...PROJECT_QUERY_TOOL,
+  description: 'Inspect the pinned project commit. Pass arguments_json as a JSON object encoded as text. ' +
+    'snapshot_list: optional path. snapshot_read: relative file path in path. snapshot_search: literal query, optional path. ' +
+    'Paginate with offset (nextOffset) and limit. snapshot_document creates a task attachment with explicit approval ' +
+    '(format: docx, md or txt, content: plain text or Markdown without links or images, title optional). Return its markdown link. ' +
+    businessDescription + ' ' + PROJECT_QUERY_TOOL.description.replace('Read only. ', '').replace('No downloads, writes or sending messages.', 'No repository writes or downloads.'),
+  inputSchema: {
+    ...PROJECT_QUERY_TOOL.inputSchema,
+    properties: { ...PROJECT_QUERY_TOOL.inputSchema.properties,
+      operation: { type: 'string', enum: ['snapshot_document', ...snapshotOperations, ...businessOperations, ...operations] } },
+  },
+};
+
 function parseQuery(input: unknown) {
   const params = record(input);
   if (!params || !keys(params, 'operation arguments_json') || typeof params.operation !== 'string'
@@ -103,13 +119,34 @@ export async function runProjectQuery(input: unknown, options: {
   try {
     const { query, deps, context, resolve, policy, isCurrent } = options;
     if (!query.invoke || query.requested || !isCurrent() || !context.sessionId) return;
-    const call = parseQuery(input);
+    const request = record(input);
+    let business: ReturnType<typeof parseBusinessQuery>;
+    if (query.snapshot && request && keys(request, 'operation arguments_json') && typeof request.operation === 'string' &&
+        typeof request.arguments_json === 'string' && request.arguments_json.length <= 16_384) {
+      const args = record(JSON.parse(request.arguments_json));
+      if (!args) return;
+      if (request.operation === 'snapshot_document') {
+        if (!query.snapshot.document || !resolve) return;
+        const decision = await resolve({ kind: 'permission', requestId: 'project-document-' + randomUUID(),
+          toolName: 'cindy_project_query', input: structuredClone(request) });
+        const current = () => !query.requested && isCurrent();
+        if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current() ||
+            (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(request))) return;
+        return await query.snapshot.document(args, current);
+      }
+      if (snapshotOperations.includes(request.operation)) {
+        const text = await query.snapshot.read(request.operation, args);
+        return !query.requested && isCurrent() ? text : undefined;
+      }
+      if (businessOperations.includes(request.operation)) business = parseBusinessQuery(request.operation, args);
+    }
+    const call = business ?? parseQuery(input);
     if (!call || (call.serverName === 'cindy_memory' && !options.memoryEnabled)) return;
     const { serverName, toolName, toolParams } = call;
     const fullName = 'mcp__' + serverName + '__' + toolName;
     const provider = deps.mcpProviders?.find(entry => entry.name === serverName);
     if (!provider?.toClaudeSdkConfig || (provider.capability && provider.capability.source !== 'builtin')
-      || !permitsProjectQuery(fullName, toolParams, new Set([provider.name]))) return;
+      || (!business && !permitsProjectQuery(fullName, toolParams, new Set([provider.name])))) return;
     const current = () => !query.requested && isCurrent() && deps.mcpProviders?.includes(provider) === true
       && provider.isEnabled?.(scope) !== false;
     const scope: McpProviderContext = { ...context, mcpCallerKind: 'root', mcpCallerAttested: true,

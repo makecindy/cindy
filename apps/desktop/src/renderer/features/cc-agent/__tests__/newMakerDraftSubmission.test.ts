@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -371,6 +372,7 @@ async function submit(options: {
   slashCommandRanges?: Array<{ start: number; end: number }>;
   worktree?: {
     enabled: boolean;
+    onDemand?: boolean;
     sourceBranch: string;
     sparseProfile?: string | null;
     confirmedIneligible?: boolean | null;
@@ -768,7 +770,7 @@ async function submit(options: {
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
     classifyRemoteWorktreeDiscardFailure,
     getRemoteWorktreeCleanupPendingMessage,
-    precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
+    onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
     getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
@@ -780,7 +782,7 @@ async function submit(options: {
   };
   if (options.defaultSourceBranch) {
     const worktreeState = {
-      wtRef: {}, wtEnabled: true, wtOneOff: null, wtExistingWorktree: null,
+      wtRef: {}, wtEnabled: true, wtOnDemand: options.worktree?.onDemand ?? false, wtOneOff: null, wtExistingWorktree: null,
       wtUseMainOnce: false, wtName: 'creator', wtBaseRepo: baseRepo,
       wtSourceBranch: options.sourceBranch ?? '', wtSparseProfile: null,
       wtBranchPreferenceReady: true,
@@ -1523,6 +1525,16 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
     expect(result.sendMessage).toHaveBeenCalledTimes(1);
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('passes the on-demand mode, engine, branch and sparse profile to local worktree creation', async () => {
+    const result = await submit({
+      agentKind: 'pi',
+      worktree: { enabled: true, onDemand: true, sourceBranch: 'release', sparseProfile: 'client' },
+    });
+    expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      onDemand: true, agentKind: 'pi', sourceBranch: 'release', sparseProfile: 'client',
+    }));
   });
 
   it('drops the local worktree create reply before updating the next account’s send time', async () => {

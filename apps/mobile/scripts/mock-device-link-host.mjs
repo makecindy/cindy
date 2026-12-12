@@ -302,7 +302,10 @@ async function handleInvoke(controllerId, channel, args) {
     case 'maker:provider:list':
       return mockProviders();
     case 'maker:get-new-maker-defaults':
-      return { worktreeEnabled: mockWorktree.enabled };
+      return {
+        worktreeEnabled: mockWorktree.enabled,
+        ...(mockWorktree.onDemand ? { worktreeMode: 'on-demand' } : {}),
+      };
     case 'maker:apply-new-maker-worktree-pref':
       return applyMockWorktreePreference(args[0]);
     case 'maker:get-new-maker-worktree-branch-pref':
@@ -1303,6 +1306,7 @@ function createMockWorktreeState(mockState) {
     branches: [...MOCK_WORKTREE_BRANCHES],
     currentBranch: MOCK_WORKTREE_BRANCHES[0],
     enabled: false,
+    onDemand: false,
     nameSequence: 0,
     branchPreferenceRevision: new Map(),
     branchPreferences: new Map(),
@@ -1336,6 +1340,7 @@ function applyMockWorktreePreference(raw) {
     throw mockIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
   }
   mockWorktree.enabled = pref.worktreeEnabled;
+  mockWorktree.onDemand = pref.worktreeEnabled && pref.worktreeMode === 'on-demand';
   return undefined;
 }
 
@@ -1402,6 +1407,8 @@ function detectMockWorktreeCwd(raw) {
     isInsideWorktree: path.normalize(cwd).includes(`${path.sep}.cindy-worktrees${path.sep}`),
     gitInstalled: true,
     currentBranch: mockWorktree.currentBranch,
+    supportsOnDemand: true,
+    recommendOnDemand: true,
     repoRoot,
     supportsRecoveryKeyDiscard: true,
   };

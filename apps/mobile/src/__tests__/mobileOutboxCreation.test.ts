@@ -276,6 +276,29 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.stored.creation?.hostCreateStarted).toBe(true);
   });
 
+  it('does not write to the main directory if a queued isolated task loses its repository', async () => {
+    const harness = makeMockHarness(makeRecord({
+      originalWorkingDir: '/repo',
+      worktree: {
+        workingDir: '/repo',
+        baseRepo: '/repo',
+        onDemand: true,
+        recoveryKey: 'recovery-key-1234567890',
+        worktreeAccountId: 'official:user-1',
+      },
+    }));
+    harness.host.worktree.detectCwd.mockResolvedValueOnce({
+      isGitRepo: false,
+      isInsideWorktree: false,
+      gitInstalled: true,
+      supportsRecoveryKeyDiscard: true,
+      repoRoot: '',
+      currentBranch: '',
+    });
+    await expect(harness.handlers.createMissingSession(harness.stored, harness.updateRecord)).rejects.toThrow();
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+  });
+
   it('discards an uncertain started worktree, rotates recoveryKey, and rebinds host across persistCreation writes', async () => {
     const record = makeRecord({
       originalWorkingDir: '/repo/app',

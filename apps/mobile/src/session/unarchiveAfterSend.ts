@@ -4,11 +4,8 @@ import { isHostManagedSession } from './hostManagedSession';
 import {
   remoteSessionStore,
   resolveSessionWriteDevices,
-  sessionMetaWriteGuard,
-  sessionMetaWriteQueue,
   sessionPendingWrites,
 } from './remoteSessionStore';
-import { pickWriteFields, retryPatchWhileLatest } from './swipeRowRegistry';
 import type { RemoteSession } from './types';
 
 export type SessionPatchInvoke = <T = unknown>(
@@ -18,76 +15,44 @@ export type SessionPatchInvoke = <T = unknown>(
   options?: { preSend?: () => void },
 ) => Promise<T>;
 
-const ACTIVE_PATCH = { status: 'active' } as const;
-
-export function unarchiveSessionAfterSend(
+export async function unarchiveSessionAfterSend(
   sessionId: string,
   deviceId: string,
   invoke: SessionPatchInvoke,
   readSession?: () => Promise<Pick<RemoteSession, 'status' | 'orcaRole' | 'source'> | null>,
 ): Promise<void> {
-  const run = (inFlightByTask.get(sessionId) ?? Promise.resolve())
-    .then(() => unarchiveOnce(sessionId, deviceId, invoke, readSession));
-  inFlightByTask.set(sessionId, run);
-  void run.finally(() => {
-    if (inFlightByTask.get(sessionId) === run) inFlightByTask.delete(sessionId);
-  });
-  return run;
-}
-
-const inFlightByTask = new Map<string, Promise<void>>();
-
-async function unarchiveOnce(
-  sessionId: string,
-  deviceId: string,
-  invoke: SessionPatchInvoke,
-  readSession?: () => Promise<Pick<RemoteSession, 'status' | 'orcaRole' | 'source'> | null>,
-): Promise<void> {
-  const cached = remoteSessionStore.getSessions().find((item) => item.id === sessionId);
-  let known: Pick<RemoteSession, 'status' | 'orcaRole' | 'source'> | null | undefined = cached;
-  if (!known) {
-    try { known = await readSession?.(); } catch { return; }
-  }
-  if (known?.status !== 'archived' || known.orcaRole === 'worker') return;
-  if (isHostManagedSession(known) || isSharedTaskPeer(deviceId)) return;
-  const row = remoteSessionStore.getSessions().find((item) => item.id === sessionId);
-  const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, row, deviceId)
-    ?? { rpcDeviceId: deviceId, shardId: deviceId };
-  const fields = Object.keys(ACTIVE_PATCH);
-  const write = sessionMetaWriteGuard.begin(sessionId, fields);
-  const releasePending = sessionPendingWrites.track(sessionId, fields);
-  if (row) remoteSessionStore.applySessionPatch(shardId, sessionId, ACTIVE_PATCH);
-  try {
-    const updated = await sessionMetaWriteQueue.enqueue(sessionId, fields, () => retryPatchWhileLatest(
-      write.isLatest,
-      (assertStillLatest) => invoke<RemoteSession>(
-        rpcDeviceId,
-        'local-db:sessions:patch-meta',
-        [sessionId, ACTIVE_PATCH],
-        { preSend: assertStillLatest },
-      ),
-    ));
-    if (updated && write.isLatest()) {
-      const currentUpdatedAt = remoteSessionStore.getSessions()
-        .find((item) => item.id === sessionId)?.updatedAt ?? null;
-      remoteSessionStore.applySessionPatch(shardId, sessionId, pickWriteFields(updated, fields, currentUpdatedAt));
-      if (!row || sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
-        remoteSessionStore.requestReseed(shardId);
+  if (isSharedTaskPeer(deviceId)) return;
+  const row = remoteSessionStore.getSessions().find(item => item.id === sessionId);
+  if (!row) {
+    if (!readSession) return;
+    try {
+      const fresh = await readSession();
+      if (fresh?.status === 'active' && fresh.orcaRole !== 'worker' && !isHostManagedSession(fresh)) {
+        remoteSessionStore.requestReseed(deviceId);
       }
+    } catch {}
+    return;
+  }
+  if (row.status !== 'archived' || row.orcaRole === 'worker' || isHostManagedSession(row)) return;
+  const target = resolveSessionWriteDevices(sessionId, row, deviceId);
+  if (!target || isSharedTaskPeer(target.rpcDeviceId)) return;
+  const { shardId, rpcDeviceId } = target;
+  const current = () => remoteSessionStore.getSessions().find(item => item.id === sessionId) === row
+    && !sessionPendingWrites.pendingFields(sessionId).includes('status');
+  if (!current()) return;
+  try {
+    const fresh = await invoke<RemoteSession | null>(rpcDeviceId, 'local-db:sessions:get', [sessionId]);
+    if (!current()) return;
+    if (!fresh || fresh.id !== sessionId || fresh.status !== 'active' || fresh.orcaRole === 'worker' || isHostManagedSession(fresh)) {
+      remoteSessionStore.requestReseed(shardId);
+      return;
     }
-  } catch (err) {
-    if (row && write.isLatest() && isExplicitRemoteNotFoundError(err)) {
-      remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
-    } else if (row && write.isLatest()) {
-      releasePending();
-      const shardName = remoteSessionStore.getSessions()
-        .find((item) => item.deviceLinkDeviceId === shardId)?.deviceLinkDeviceName
-        ?? row.deviceLinkDeviceName
-        ?? shardId;
-      remoteSessionStore.upsertDeviceSession(shardId, shardName, row);
-    }
+    remoteSessionStore.applySessionPatch(shardId, sessionId, {
+      status: fresh.status, archivedAt: fresh.archivedAt ?? null, updatedAt: fresh.updatedAt,
+    });
+  } catch (error) {
+    if (!current()) return;
+    if (isExplicitRemoteNotFoundError(error)) remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
     remoteSessionStore.requestReseed(shardId);
-  } finally {
-    releasePending();
   }
 }

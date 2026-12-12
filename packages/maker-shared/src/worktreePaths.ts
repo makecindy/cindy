@@ -138,3 +138,23 @@ export function sessionTaskProjectIconDirectory(session: Parameters<typeof sessi
   const directory = sessionTaskProjectDirectory(session)?.trim();
   return directory ? collapseWorktreeDirForGrouping(directory) : null;
 }
+
+export type WorktreeMode = 'main' | 'on-demand' | 'immediate';
+
+export function remoteWorktreeProjectKey(deviceId: string, path?: string | null): string | null {
+  if (!deviceId.trim() || !path?.trim()) return null;
+  const normalized = path.trim().replace(/\\/g, '/');
+  const root = normalized.replace(/\/+$/, '') || normalized;
+  const canonical = /^[A-Za-z]:/.test(root) ? root.toLowerCase() : root;
+  return `remote-worktree:${encodeURIComponent(deviceId)}/${encodeURIComponent(canonical)}`;
+}
+
+export function worktreeModeForPreference(enabled: boolean, mode?: unknown): WorktreeMode {
+  return !enabled ? 'main' : mode === 'on-demand' ? 'on-demand' : 'immediate';
+}
+
+export function onDemandWorktreeRequest(onDemand: boolean, agentKind: unknown, agentDeviceId?: unknown) {
+  const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
+  if (!onDemand || agentDeviceId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')) return {};
+  return { onDemand: true as const, agentKind: kind };
+}

@@ -1,3 +1,4 @@
+import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
@@ -417,7 +418,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     },
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
       const result = await detectCwd(cwd, options);
-      return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
+      return checkoutAdvice({ ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
     },
     async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
       const budget = createReadOnlyGitBudget(options);

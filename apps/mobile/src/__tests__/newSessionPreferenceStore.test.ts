@@ -1,3 +1,4 @@
+import { remoteWorktreeProjectKey } from '@cindy/maker-shared/worktree-paths';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { accountVaultKey } from '@cindy/auth-client';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -25,6 +26,25 @@ describe('newSessionPreferenceStore', () => {
     await clearNewSessionPreferences();
     store.clear();
     setMobileAuthOwner('account-a');
+  });
+
+  it('remembers project modes per device and account and forgets them on reset', async () => {
+    const { readNewSessionPreferences, saveNewSessionPreferences, clearNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const a = remoteWorktreeProjectKey('device-1', '/project/a')!;
+    const b = remoteWorktreeProjectKey('device-1', '/project/b')!;
+    const c = remoteWorktreeProjectKey('device-2', '/project/a')!;
+    await saveNewSessionPreferences({ worktreeForProject: { key: a, mode: 'main' } });
+    await saveNewSessionPreferences({ worktreeForProject: { key: b, mode: 'on-demand' } });
+    await saveNewSessionPreferences({ worktreeForProject: { key: c, mode: 'immediate' } });
+    setMobileAuthOwner('account-b');
+    expect((await readNewSessionPreferences()).worktreeModeByProject?.[a]).toBeUndefined();
+    setMobileAuthOwner('account-a');
+    expect((await readNewSessionPreferences()).worktreeModeByProject).toEqual({
+      [a]: 'main', [b]: 'on-demand', [c]: 'immediate',
+    });
+    await clearNewSessionPreferences();
+    expect((await readNewSessionPreferences()).worktreeModeByProject?.[b]).toBeUndefined();
   });
 
   it('isolates directories on the same device across accounts and signed-out reads', async () => {

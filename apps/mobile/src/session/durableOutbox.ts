@@ -47,6 +47,7 @@ export interface DurableCreationModelRouteIntent {
 }
 
 export interface DurableCreationWorktreeIntent {
+  onDemand?: true;
   workingDir: string;
   baseRepo?: string;
   sourceBranch?: string;

@@ -1,3 +1,4 @@
+import { checkoutAdvice } from './checkoutAdviceCore.js';
 import path from 'node:path';
 import { createCheckoutHandler } from './checkoutHandler';
 import type { CheckoutActivity } from './checkout';
@@ -228,7 +229,7 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {
     try {
-      return await WorktreeManager.detectCwd(req.cwd);
+      return checkoutAdvice(await WorktreeManager.detectCwd(req.cwd));
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }

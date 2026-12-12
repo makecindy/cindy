@@ -25,6 +25,7 @@ import {
   saveDraft as saveComposerDraft,
 } from '@/lib/composerDraftStore';
 import { plainTextToComposerDocument } from '@/lib/composerListDocument';
+import { remoteWorktreeProjectKey } from '@cindy/maker-shared/worktree-paths';
 import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
 import { patchDraft, setProjectWorktreePreference } from '@/state/newMakerDraft';
 import {
@@ -398,6 +399,7 @@ export async function resumePersistedRemoteCreation(
               baseRepo: record.worktree.baseRepo,
               name: record.worktree.name ?? '',
               sourceBranch: record.worktree.sourceBranch ?? 'HEAD',
+              ...(record.worktree.onDemand ? { onDemand: true, agentKind: record.worktree.agentKind } : {}),
               ...(record.worktree.sparseProfile ? { sparseProfile: record.worktree.sparseProfile } : {}),
               resolveName: async (name) => {
                 try {
@@ -564,7 +566,12 @@ export async function resumePersistedRemoteCreation(
       clearDraftAndNotify(record.sessionId, { reason: 'sent' });
       const restoreWorkingDir = record.worktree?.workingDir ?? effectiveCreateArgs.workingDir ?? '';
       if (record.worktree?.enabled && restoreWorkingDir) {
-        setProjectWorktreePreference(restoreWorkingDir, true);
+        const mode = record.worktree.onDemand ? 'on-demand' : undefined;
+        setProjectWorktreePreference(restoreWorkingDir, true, mode);
+        const remoteKey = record.deviceId
+          ? remoteWorktreeProjectKey(record.deviceId, record.worktree.baseRepo || restoreWorkingDir)
+          : null;
+        if (remoteKey) setProjectWorktreePreference(remoteKey, true, mode);
       }
       patchDraft({
         workingDir: restoreWorkingDir,

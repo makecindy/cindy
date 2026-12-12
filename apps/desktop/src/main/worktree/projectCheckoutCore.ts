@@ -1,0 +1,75 @@
+import { writeProjectDocument } from './projectDocumentCore.js';
+import path from 'node:path';
+import type { CreateSessionOptions } from '@cindy/maker-core';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
+import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
+import { readProjectSnapshot } from './projectSnapshotCore.js';
+import { getForRead, captureOwnerStamp } from './worktreeStore.js';
+import { checkReservation } from './checkoutReservationCore.js';
+import { createWorktree, restoreReservation } from './WorktreeManager.js';
+
+export async function prepareProjectCheckout(id: string, opts: CreateSessionOptions, assertWritable: () => void): Promise<void> {
+  if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
+  const meta = getForRead(id);
+  if (!meta?.pendingCommit) return;
+  const commit = meta.pendingCommit;
+  const scope = activeOwnerScopeKey();
+  const guard = () => {
+    assertWritable();
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
+        captureOwnerStamp().dataOwnerId !== meta.ownerStamp?.dataOwnerId ||
+        meta.sessionId !== id || path.resolve(opts.workingDir) !== path.resolve(meta.path)) {
+      throw new Error('Project snapshot ownership changed');
+    }
+  };
+  guard();
+  await restoreReservation(meta, guard);
+  const activate = async (signal: AbortSignal) => {
+    guard();
+    signal.throwIfAborted();
+    try {
+      const result = await createWorktree({
+        sessionId: id, name: meta.name, sourceBranch: commit, baseRepo: meta.baseRepo,
+        recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+      }, {
+        awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard, signal,
+      });
+      guard();
+      if (!result.ok || result.meta.path !== meta.path || result.meta.pendingCommit) {
+        throw new Error(result.ok ? 'Unexpected checkout location' : result.error.message);
+      }
+    } catch (error) {
+      await restoreReservation(meta, guard).catch(() => undefined);
+      throw error;
+    }
+    signal.throwIfAborted();
+  };
+  if (opts.agentDeviceId || opts.deviceHosted || opts.botRuntimeProfile || opts.reviewMode || opts.readOnlyTools ||
+      opts.vendorOptions?.orcaRole || !['codex', 'claude-code', 'pi'].includes(opts.agentKind)) {
+    await activate(new AbortController().signal);
+    return;
+  }
+  opts.readOnlyTools = true;
+  opts.imProjectQuery = {
+    requested: false, invoke: invokeProjectQuery,
+    snapshot: {
+      commit, activate,
+      async document(args, current) {
+        guard();
+        await checkReservation(meta);
+        return writeProjectDocument(meta, args, () => {
+          guard();
+          if (!current()) throw new Error('Project query ended');
+        });
+      },
+      async read(operation, args) {
+        guard();
+        await checkReservation(meta);
+        const result = await readProjectSnapshot(meta.baseRepo, commit, operation, args);
+        guard();
+        return result;
+      },
+    },
+  };
+}

@@ -61,6 +61,7 @@ async function recycleOwnWorktreeForRemovedSession(
   const isOwnerCurrent = options.isOwnerCurrent ?? (() => true);
   if (!isOwnerCurrent()) return;
   const status = await readCurrentSessionStatus(sessionId, db);
+  if (meta.pendingCommit && status === 'archived') return;
   if (status !== 'deleted' && status !== 'archived') {
     log.info(
       `[sessionRemovalRecycle] skip worktree recycle for session ${sessionId}: current status=${status ?? 'missing'}`,
