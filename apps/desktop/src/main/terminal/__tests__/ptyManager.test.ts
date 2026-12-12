@@ -594,14 +594,240 @@ describe('PtyManager.dispose', () => {
     expect(mgr.has('t1')).toBe(false);
   });
 
-  it('已 exit 时不再 kill', () => {
-    const mgr = makeManager();
+  it('已 exit 时不再 kill (POSIX)', () => {
+    const mgr = makeManager({ platform: 'darwin' });
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
     lastSpawn!.__triggerExit({ exitCode: 0 });
     mgr.dispose('t1');
     expect(lastSpawn!.__killed).toBe(false);
     expect(mgr.has('t1')).toBe(false);
+  });
+
+  it('Windows 自然 exit 时立即释放 ConPTY 句柄且 dispose/restart 不重复 kill', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const first = lastSpawn!;
+    first.__triggerExit({ exitCode: 42 });
+    expect(first.kill).toHaveBeenCalledExactlyOnceWith();
+    mgr.restart('t1', owner);
+    expect(first.kill).toHaveBeenCalledTimes(1);
+    const second = lastSpawn!;
+    second.__triggerExit({ exitCode: 0 });
+    expect(second.kill).toHaveBeenCalledExactlyOnceWith();
+    mgr.dispose('t1');
+    expect(second.kill).toHaveBeenCalledTimes(1);
+    expect(mgr.has('t1')).toBe(false);
+  });
+
+  it('Windows stop 触发 exit 后不再重复 kill', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const pty = lastSpawn!;
+    mgr.stop('t1');
+    expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+    pty.__triggerExit({ exitCode: 1 });
+    mgr.dispose('t1');
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows ConPTY 自然 exit 时销毁 _inSocket 并关闭伪终端与输出 worker', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const pty = lastSpawn!;
+    const inSocket = {
+      destroyed: false,
+      destroy: vi.fn(() => {
+        inSocket.destroyed = true;
+      }),
+    };
+    const nativeKill = vi.fn();
+    const disposeWorker = vi.fn();
+    Object.assign(pty, {
+      _agent: {
+        _inSocket: inSocket,
+        _ptyNative: { kill: nativeKill },
+        _pty: 7,
+        _useConptyDll: false,
+        _conoutSocketWorker: { dispose: disposeWorker },
+      },
+    });
+    pty.__triggerExit({ exitCode: 42 });
+    expect(inSocket.destroy).toHaveBeenCalledTimes(1);
+    expect(nativeKill).toHaveBeenCalledExactlyOnceWith(7, false);
+    expect(disposeWorker).toHaveBeenCalledTimes(1);
+    expect(pty.kill).not.toHaveBeenCalled();
+    mgr.dispose('t1');
+    expect(inSocket.destroy).toHaveBeenCalledTimes(1);
+    expect(nativeKill).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows 运行中 dispose 与 stop 也会销毁 ConPTY _inSocket 避免事件循环挂起', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const first = lastSpawn!;
+    const firstSocket = {
+      destroyed: false,
+      destroy: vi.fn(() => {
+        firstSocket.destroyed = true;
+      }),
+    };
+    Object.assign(first, { _agent: { _inSocket: firstSocket } });
+    mgr.dispose('t1');
+    expect(first.kill).toHaveBeenCalledTimes(1);
+    expect(firstSocket.destroy).toHaveBeenCalledTimes(1);
+
+    mgr.create({ id: 't2', cwd: '/tmp', owner });
+    const second = lastSpawn!;
+    const secondSocket = {
+      destroyed: false,
+      destroy: vi.fn(() => {
+        secondSocket.destroyed = true;
+      }),
+    };
+    Object.assign(second, { _agent: { _inSocket: secondSocket } });
+    mgr.stop('t2');
+    expect(second.kill).toHaveBeenCalledTimes(1);
+    expect(secondSocket.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows ConPTY 就绪前 stop/dispose 会等待延迟 kill 执行后再销毁 _inSocket', () => {
+    const createReadinessAwareWindowsPty = (pty: FakePty) => {
+      const events: string[] = [];
+      const closeListeners = new Set<() => void>();
+      const deferreds: Array<{ run: () => void }> = [];
+      const inSocket = {
+        destroyed: false,
+        destroy: vi.fn(() => {
+          inSocket.destroyed = true;
+          events.push('inSocket.destroy');
+        }),
+      };
+      const outSocket = {
+        destroyed: false,
+        once: vi.fn((event: string, listener: () => void) => {
+          if (event === 'close') closeListeners.add(listener);
+        }),
+        off: vi.fn((event: string, listener: () => void) => {
+          if (event === 'close') closeListeners.delete(listener);
+        }),
+      };
+      const nativeKill = vi.fn(() => {
+        events.push('ptyNative.kill');
+      });
+      const disposeWorker = vi.fn(() => {
+        events.push('worker.dispose');
+      });
+      const terminalPty = pty as FakePty & {
+        _isReady: boolean;
+        _deferreds: Array<{ run: () => void }>;
+        _deferNoArgs: (fn: () => void) => void;
+      };
+      Object.assign(terminalPty, {
+        _isReady: false,
+        _deferreds: deferreds,
+        _deferNoArgs: (fn: () => void) => {
+          if (terminalPty._isReady) {
+            fn();
+            return;
+          }
+          deferreds.push({ run: fn });
+        },
+        _agent: {
+          _inSocket: inSocket,
+          _outSocket: outSocket,
+          _ptyNative: { kill: nativeKill },
+          _pty: 19,
+          _useConptyDll: false,
+          _conoutSocketWorker: { dispose: disposeWorker },
+        },
+        _socket: outSocket,
+      });
+      vi.mocked(pty.kill).mockImplementation(() => {
+        terminalPty._deferNoArgs(() => {
+          pty.__killed = true;
+          events.push('agent.kill');
+          nativeKill();
+          disposeWorker();
+        });
+      });
+      return {
+        events,
+        inSocket,
+        outSocket,
+        nativeKill,
+        disposeWorker,
+        closeListeners,
+        becomeReady: () => {
+          if (inSocket.destroyed) return;
+          terminalPty._isReady = true;
+          const queued = deferreds.splice(0, deferreds.length);
+          for (const entry of queued) entry.run();
+        },
+        closeOutSocket: () => {
+          outSocket.destroyed = true;
+          for (const listener of [...closeListeners]) {
+            closeListeners.delete(listener);
+            listener();
+          }
+        },
+      };
+    };
+
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+
+    mgr.create({ id: 'stop-before-ready', cwd: '/tmp', owner });
+    const stopCase = createReadinessAwareWindowsPty(lastSpawn!);
+    mgr.stop('stop-before-ready');
+    expect(stopCase.inSocket.destroy).not.toHaveBeenCalled();
+    expect(stopCase.nativeKill).not.toHaveBeenCalled();
+    mgr.dispose('stop-before-ready');
+    expect(stopCase.inSocket.destroy).not.toHaveBeenCalled();
+    stopCase.becomeReady();
+    expect(stopCase.events).toEqual([
+      'agent.kill',
+      'ptyNative.kill',
+      'worker.dispose',
+      'inSocket.destroy',
+    ]);
+    expect(stopCase.closeListeners.size).toBe(0);
+
+    mgr.create({ id: 'dispose-before-ready', cwd: '/tmp', owner });
+    const disposeCase = createReadinessAwareWindowsPty(lastSpawn!);
+    mgr.dispose('dispose-before-ready');
+    expect(disposeCase.inSocket.destroy).not.toHaveBeenCalled();
+    disposeCase.becomeReady();
+    expect(disposeCase.events).toEqual([
+      'agent.kill',
+      'ptyNative.kill',
+      'worker.dispose',
+      'inSocket.destroy',
+    ]);
+
+    mgr.create({ id: 'exit-before-ready', cwd: '/tmp', owner });
+    const exitBeforeReadyPty = lastSpawn!;
+    const exitCase = createReadinessAwareWindowsPty(exitBeforeReadyPty);
+    mgr.stop('exit-before-ready');
+    expect(exitCase.inSocket.destroy).not.toHaveBeenCalled();
+    exitBeforeReadyPty.__triggerExit({ exitCode: 0 });
+    exitCase.closeOutSocket();
+    expect(exitCase.inSocket.destroy).toHaveBeenCalledTimes(1);
+    expect(exitCase.nativeKill).toHaveBeenCalledExactlyOnceWith(19, false);
+    expect(exitCase.disposeWorker).toHaveBeenCalledTimes(1);
+
+    mgr.create({ id: 'disposed-exit-before-ready', cwd: '/tmp', owner });
+    const disposedExitCase = createReadinessAwareWindowsPty(lastSpawn!);
+    mgr.dispose('disposed-exit-before-ready');
+    expect(disposedExitCase.inSocket.destroy).not.toHaveBeenCalled();
+    disposedExitCase.closeOutSocket();
+    expect(disposedExitCase.inSocket.destroy).toHaveBeenCalledTimes(1);
+    expect(disposedExitCase.nativeKill).toHaveBeenCalledExactlyOnceWith(19, false);
+    expect(disposedExitCase.disposeWorker).toHaveBeenCalledTimes(1);
   });
 
   it('未知 id dispose 是 no-op', () => {
