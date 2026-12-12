@@ -400,8 +400,19 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         const candidates = scoped.filter((row) => !cursorAnchor || compareRows(row, cursorAnchor) > 0);
         const collected: T[] = [];
         let bytes = 1024;
-        for (let offset = 0; offset < candidates.length; offset += 100) {
-          const batch = candidates.slice(offset, offset + 100);
+        const hintedLength = (offset: number) => Number.parseInt(
+          candidates[offset]?.historyContentStamp ?? candidates[offset + 1]?.historyContentStamp ?? '', 10);
+        const contentLength = hintedLength(0);
+        const short = contentLength > 0 && contentLength <= (HISTORY_DETAIL_PAGE_BYTES - bytes) / 100;
+        let batchSize = !outlined || short ? 100 : contentLength > 0
+          ? Math.max(1, Math.min(100, Math.ceil((HISTORY_DETAIL_PAGE_BYTES - bytes) / contentLength))) : 1;
+        for (let offset = 0; offset < candidates.length;) {
+          if (bytes >= HISTORY_DETAIL_PAGE_BYTES) {
+            return finalize({ version: 1, messages: collected, hasMore: true, nextCursor: collected.at(-1)!.id });
+          }
+          const bytesBeforeBatch = bytes;
+          const batch = candidates.slice(offset, offset + batchSize);
+          offset += batch.length;
           const stored = batch.filter((row) => !row.id.startsWith('history-live:'));
           const full = new Map((outlined ? await deps.hydrate!(sessionId, stored.map((row) => row.id)) : stored).map((row) => [row.id, row]));
           for (const header of batch) {
@@ -411,6 +422,11 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
               return finalize({ version: 1, messages: collected, hasMore: true, nextCursor: collected.at(-1)!.id });
             }
             collected.push(row); bytes += size;
+          }
+          if (outlined && !short) {
+            const nextLength = hintedLength(offset);
+            const estimatedSize = nextLength > 0 ? nextLength : Math.max(1, (bytes - bytesBeforeBatch) / batch.length);
+            batchSize = Math.max(1, Math.min(100, 1 + Math.floor((HISTORY_DETAIL_PAGE_BYTES - bytes) / estimatedSize)));
           }
         }
         return finalize({ version: 1, messages: collected, hasMore: false, nextCursor: null });
