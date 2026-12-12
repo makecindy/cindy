@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, useWindowDimensions } from 'react-native';
+import { Image, useWindowDimensions } from 'react-native';
+import { presentNativeInformationalAlert } from './nativeModalPresentation';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupAttachment, BotGroupMemberView, BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -178,7 +179,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
       }, { allShareableIds: allIds }, valid);
       if (valid()) setPrepared(result);
     } catch {
-      if (valid()) { stop(); setBusy(false); Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
+      if (valid()) { stop(); setBusy(false); presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
     }
   };
   useEffect(() => {
@@ -198,7 +199,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
         active.handedOff = true;
         restoreSelection = shareSelectionStore.exitForShare();
         await sharing.shareAsync(uri, { mimeType: 'image/png' }); shared = true;
-      } catch { if (valid() && (!restoreSelection || restoreSelection())) Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
+      } catch { if (valid() && (!restoreSelection || restoreSelection())) presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
       finally { if (!shared && uri) await deleteConversationSharePngTemp(uri); if (valid()) { stop(); setBusy(false); setPrepared(null); } }
     })();
   }, [prepared]);

@@ -1,4 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { Alert, Platform } from 'react-native';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 export const NATIVE_SHEET_DISMISS_FALLBACK_MS = 800;
@@ -103,6 +104,14 @@ export function presentNativeActionMenu(present: (dismiss: () => void) => void):
     dismiss();
     throw error;
   }
+}
+
+export function presentNativeInformationalAlert(title: string, message?: string): void {
+  if (Platform.OS !== 'ios' && Platform.OS !== 'android') {
+    Alert.alert(title, message);
+    return;
+  }
+  presentNativeActionMenu(dismiss => Alert.alert(title, message, [{ onPress: dismiss }], { onDismiss: dismiss }));
 }
 
 export interface NativeSheetPresentationOptions {

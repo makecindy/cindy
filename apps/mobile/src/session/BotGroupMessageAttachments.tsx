@@ -11,12 +11,12 @@ import {
 } from "@/chat/chatServerMediaCache";
 import type { ChatServerMedia, ResolveChatServerMedia } from "@/chat/chatServerClient";
 import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
+import { presentNativeInformationalAlert } from "./nativeModalPresentation";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -141,7 +141,7 @@ export function BotGroupMessageAttachments({
   const openDeviceFile = (attachment: BotGroupAttachment | undefined) => {
     if (!attachment) return;
     if (!attachment.url && !attachment.path) {
-      Alert.alert(attachment.name, t("groupChat.files.onComputer"));
+      presentNativeInformationalAlert(attachment.name, t("groupChat.files.onComputer"));
       return;
     }
     setDeviceFile(attachment);
@@ -272,7 +272,7 @@ function PendingAttachment({
         messageKey={attachment.id}
         align={align}
         layout={layout}
-        onOpen={() => Alert.alert(attachment.name, status)}
+        onOpen={() => presentNativeInformationalAlert(attachment.name, status)}
         usePreviewState={useState}
       />
       <View

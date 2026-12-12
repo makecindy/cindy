@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Alert, Animated as RNAnimated, Easing, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Animated as RNAnimated, Easing, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDashed, CircleMinus, FileText, ListChecks, Minus, Sparkles } from 'lucide-react-native';
 import { botGroupPlanStepState, botGroupQueueWindow, canSkipBotGroupPlanStep } from '@cindy/maker-shared/botGroupPresentation';
@@ -23,6 +23,7 @@ import { BotGroupMenu, type BotGroupMenuSection } from './BotGroupMenu';
 import { NativeSwitch } from '@/platform/chrome/NativeSwitch';
 import { BotGroupPlanActions } from './BotGroupPlanActions';
 import { CompanionSheet } from './CompanionSheet';
+import { presentNativeInformationalAlert } from './nativeModalPresentation';
 
 export const BOT_GROUP_COMPACT_HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 } as const;
 
@@ -350,7 +351,7 @@ export function BotGroupHandoffFiles({ files }: { files: readonly string[] }) {
       const name = botGroupPathBasename(file);
       return <Pressable key={file} accessibilityRole="button" accessibilityLabel={name} accessibilityHint={t('groupChat.files.onComputer')}
         hitSlop={{ top: 6, bottom: 6 }}
-        onPress={() => Alert.alert(file, t('groupChat.files.onComputer'))}
+        onPress={() => presentNativeInformationalAlert(file, t('groupChat.files.onComputer'))}
         style={({ pressed }) => [styles.fileChip, pressed && mobileInteractionStyles.pressed]} testID="botGroup.file">
         <FileText size={iconSize.sm} color={colors.textSecondary} />
         <Text numberOfLines={1} style={styles.fileName}>{name}</Text>

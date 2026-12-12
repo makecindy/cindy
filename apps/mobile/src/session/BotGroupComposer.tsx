@@ -12,7 +12,8 @@ import { MOBILE_COMPOSER_INPUT_MAX_HEIGHT, MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEI
 import type { ComposerPullThroughBridge } from './composerPullThrough';
 import type { TextInputInstance } from 'react-native';
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
-import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { presentNativeInformationalAlert } from './nativeModalPresentation';
 import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -340,7 +341,7 @@ export function BotGroupComposer({
       allLabels: [allLabel], allBotLabels, tracked: draftTracked,
     });
     if (ambiguousName) {
-      Alert.alert(t('groupChat.errors.mentionAmbiguous', { name: ambiguousName }));
+      presentNativeInformationalAlert(t('groupChat.errors.mentionAmbiguous', { name: ambiguousName }));
       return;
     }
     sendingRef.current = true;

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 import { openBrowserAsync } from 'expo-web-browser';
+import { Alert, Platform } from 'react-native';
 
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
@@ -61,7 +62,7 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
     StyleSheet: { create: (s: any) => s, flatten: (s: any) => s, hairlineWidth: 1 },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
-    AccessibilityInfo: {}, Alert: {}, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+    AccessibilityInfo: {}, Alert: { alert: vi.fn() }, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Dimensions: { get: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }), addEventListener: () => ({ remove() {} }) },
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
   };
@@ -170,6 +171,7 @@ import { MessageContentLongPressContext } from '@/session/messageContentLongPres
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getActiveNativeModalCount, hasActiveNativeModal, presentNativeInformationalAlert } from '@/session/nativeModalPresentation';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -183,7 +185,7 @@ const resolveMedia = vi.fn<ResolveRemoteMediaFn>(async (_media, options) => ({
   ossKey: 'thumbnail', size: 10, expiresAt: '',
 }));
 
-beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); });
+beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); vi.mocked(Alert.alert).mockReset(); });
 
 async function renderAttachment(messageId: string) {
   host = document.createElement('div');
@@ -526,6 +528,50 @@ describe('group attachments the computer has not fetched yet', () => {
     expect(host.textContent).toContain('Loading…');
     expect(host.textContent).toContain('Unavailable right now');
     expect(resolveMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['device file without URL or path', 'ios', ready('local', 'local.txt'), 'button'],
+    ['loading attachment', 'android', pending('late', 'late.png', 'loading'), 'dismiss'],
+    ['unavailable attachment', 'android', pending('gone', 'gone.md', 'unavailable'), 'button'],
+  ] as const)('covers the timeline from the native %s alert until dismissal', async (_, os, attachment, close) => {
+    const originalOS = Platform.OS;
+    Platform.OS = os;
+    host = document.createElement('div');
+    root = createRoot(host);
+    vi.mocked(Alert.alert).mockImplementationOnce(() => expect(hasActiveNativeModal()).toBe(true));
+    try {
+      await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+        messageId: 'm', align: 'left', onResolveRemoteMedia: resolveMedia,
+        attachments: [attachment],
+      })));
+      const chip = host.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!;
+      expect(chip).not.toBeNull();
+
+      act(() => chip.click());
+      const [title, , buttons, options] = vi.mocked(Alert.alert).mock.calls[0]!;
+      expect(title).toBe(attachment.name);
+      expect(hasActiveNativeModal()).toBe(true);
+
+      if (close === 'button') buttons?.[0]?.onPress?.();
+      else options?.onDismiss?.();
+      expect(hasActiveNativeModal()).toBe(false);
+    } finally {
+      Platform.OS = originalOS;
+    }
+  });
+
+  it('a late dismissal of one informational alert cannot uncover another', () => {
+    presentNativeInformationalAlert('first');
+    presentNativeInformationalAlert('second');
+    const [, , firstButtons, firstOptions] = vi.mocked(Alert.alert).mock.calls[0]!;
+    const [, , secondButtons] = vi.mocked(Alert.alert).mock.calls[1]!;
+    expect(getActiveNativeModalCount()).toBe(2);
+    firstButtons?.[0]?.onPress?.();
+    firstOptions?.onDismiss?.();
+    expect(getActiveNativeModalCount()).toBe(1);
+    secondButtons?.[0]?.onPress?.();
+    expect(hasActiveNativeModal()).toBe(false);
   });
 });
 

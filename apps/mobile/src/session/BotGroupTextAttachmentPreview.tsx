@@ -1,4 +1,5 @@
 import { NativePreviewModal } from "./NativePreviewModal";
+import { presentNativeInformationalAlert } from "./nativeModalPresentation";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { TextDocumentPreview } from "./TextDocumentPreview";
 import {
@@ -6,8 +7,7 @@ import {
   useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from 'lucide-react-native';
-import { ActivityIndicator,
-  Alert, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
@@ -178,7 +178,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
         await Sharing.shareAsync(uri, { mimeType: attachment.mimeType });
     } catch {
       if (!request?.signal.aborted)
-        Alert.alert(t("groupChat.server.attachmentFailed"));
+        presentNativeInformationalAlert(t("groupChat.server.attachmentFailed"));
     } finally {
       if (uri) {
         try {

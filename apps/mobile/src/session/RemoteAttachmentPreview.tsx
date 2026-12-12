@@ -1,4 +1,5 @@
 import { NativePreviewModal } from "./NativePreviewModal";
+import { presentNativeInformationalAlert } from "./nativeModalPresentation";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { ImageLightbox } from "./ImageLightbox";
 import { buildMediaPayload, type AudioAttachmentPhase } from "./messagePayload";
@@ -9,7 +10,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   Pressable,
   StatusBar,
@@ -274,7 +274,7 @@ function RemoteAttachmentBody({
         if (alive.current)
           await Sharing.shareAsync(uri, { mimeType: file.mimeType });
       } catch {
-        if (alive.current) Alert.alert(t("groupChat.server.attachmentFailed"));
+        if (alive.current) presentNativeInformationalAlert(t("groupChat.server.attachmentFailed"));
       } finally {
         if (uri && uri !== local) remove(uri);
         if (alive.current) setSharing(false);
