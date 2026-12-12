@@ -92,7 +92,7 @@ describe('automationsModel', () => {
     expect(patched.nextFireAt).toBe(6_000);
   });
 
-  it('derives cadence presets accurately and preserves exotic sourceIntervalMs when untouched', () => {
+  it('derives cadence presets accurately', () => {
     expect(deriveAutomationCadenceState(makeSchedule({ id: 'daily', cronExpr: '30 8 * * *' }))).toMatchObject({
       preset: 'daily',
       clock: '08:30',
@@ -108,22 +108,22 @@ describe('automationsModel', () => {
       preset: 'interval',
       intervalMinutes: '15',
     });
+  });
 
-    const exotic = makeSchedule({ id: 'exotic', intervalMs: 90 * 60_000, cronExpr: '0 */2 * * *' });
-    const initial = createInitialAutomationFormState(exotic);
-    expect(initial.cadence.preset).toBe('custom');
-
+  it.each([90_000, 90 * 60_000])('preserves a custom interval of %i ms when only the prompt changes', (intervalMs) => {
+    const schedule = makeSchedule({ id: 'custom', intervalMs, cronExpr: '0 */2 * * *' });
+    const initial = createInitialAutomationFormState(schedule);
     const built = buildValidatedAutomationWriteInput({
       draft: { ...initial.draft, prompt: 'Updated prompt only' },
       cadence: initial.cadence,
       cadenceTouched: false,
       invalidClockMessage: 'Invalid time',
     });
-    expect(built.ok).toBe(true);
-    if (built.ok) {
-      expect(built.payload.intervalMs).toBe(90 * 60_000);
-      expect(built.payload.prompt).toBe('Updated prompt only');
-    }
+    expect(built).toMatchObject({
+      ok: true,
+      payload: { intervalMs, cronExpr: schedule.cronExpr, prompt: 'Updated prompt only' },
+    });
+    expect(initial.cadence.preset).toBe('custom');
   });
 
   it('validates daily/weekdays clock format and builds clean payloads for interval and manual modes', () => {
