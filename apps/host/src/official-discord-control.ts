@@ -36,7 +36,6 @@ export function createHostOfficialDiscordControl(ports: Ports) {
   }
 
   function disableUnused(view = snapshot()) {
-    // A code can be claimed on the server while this Host is disconnected.
     if (!busy && !attempt && view.enabled && view.binding?.state !== 'confirmed' && isAuthoritative()) {
       manager.setProviderEnabled(provider, false);
     }
@@ -46,11 +45,9 @@ export function createHostOfficialDiscordControl(ports: Ports) {
     const row = view.binding;
     const matchesAttempt = attempt?.id != null && row?.attemptId === attempt.id;
     if (matchesAttempt && row.state === 'awaiting_confirmation') {
-      // The server still requires confirmation in Discord. This CLI never authorizes replacement.
       cancel();
     }
     const stillActive = matchesAttempt && (row.state === 'pending' || row.state === 'awaiting_confirmation');
-    // The manager clears the code on disconnect. Keep the ID for a replacement notice on the next connection.
     const reconnecting = row?.state === 'failed' && row.reason === 'connection-changed' && !isAuthoritative();
     if (attempt && !busy && !stillActive && !reconnecting) {
       if (matchesAttempt && (row.state === 'denied' ||
@@ -127,10 +124,8 @@ export function createHostOfficialDiscordControl(ports: Ports) {
       try {
         assertCurrent();
         cancel();
-        // Failed initial admission can leave an enabled lane with no snapshot.
-        // Only undo a connection opened here that never sent a binding request.
         if (!initialView.enabled && !startSent && isListening()) manager.setProviderEnabled(provider, false);
-      } catch { /* The owner boundary owns shutdown. */ }
+      } catch { }
       attempt = null;
       throw error;
     } finally {

@@ -25,7 +25,6 @@ function requiresHostUpgrade(error: unknown): boolean {
   return code === 'UNSUPPORTED_CAPABILITY' || code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
 }
 
-/** Read existing channel tasks; opening one never resets its context or starts a turn. */
 export function CompanionChannelTasks({ deviceId, botId, online, onOpenTask }: {
   deviceId: string; botId: string; online: boolean; onOpenTask(id: string): void;
 }) {

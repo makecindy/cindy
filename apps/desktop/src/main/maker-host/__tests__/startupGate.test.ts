@@ -6,8 +6,6 @@ import { createPiRuntimeRecovery, prepareOptionalPiRuntime } from '../../agent-b
 afterEach(() => vi.useRealTimers());
 
 describe('Maker binary startup boundary', () => {
-  // Unit: a cancelled plugin request must leave the existing startup waiter
-  // immediately and never dispatch after startup completes.
   it('removes a cancelled startup waiter without disturbing other callers', async () => {
     vi.useFakeTimers();
     const gate = createMakerStartupGate();

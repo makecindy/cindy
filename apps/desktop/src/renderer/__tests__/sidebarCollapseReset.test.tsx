@@ -17,7 +17,6 @@ function renderShowAll(initialCollapsed = false) {
     },
     { initialProps: { sectionCollapsed: initialCollapsed } },
   );
-  // 模拟用户点过「显示全部」——复位逻辑只在 showAll=true 时有意义。
   act(() => {
     rendered.result.current.setShowAll(true);
   });
@@ -114,8 +113,6 @@ describe('SectionCollapse unmount after animation', () => {
     expect(queryByText('visible')).toBeNull();
   });
 
-  // 「外观 → 动效」倍率会缩放 --motion-base(2 倍 = 400ms):卸载与 showAll 复位都要等实际动画
-  // 结束,写死 200ms 时内容会在收起动画进行到一半时突然消失(PR #11255 评审)。
   it('waits for the scaled --motion-base before unmounting and resetting showAll', () => {
     document.documentElement.style.setProperty('--motion-base', '400ms');
     try {

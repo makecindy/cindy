@@ -1,20 +1,10 @@
-/**
- * Cursor 来源适配器（换引擎续做）：同时覆盖 Cursor CLI 与 Cursor IDE Composer。
- *
- * - CLI：`~/.cursor/projects/<目录转码>/agent-transcripts/<编号>/<编号>.jsonl`；
- * - IDE：`<Cursor>/User/globalStorage/state.vscdb`（`cursorDiskKV` 表里的 `composerData:<id>` 与
- *   `bubbleId:<id>:<bubbleId>`），通过 `withSqliteSnapshot` 只读快照打开，不与运行中的 Cursor 抢锁；
- * - 同一 `composerId` 两边都有时合并：优先使用 IDE 侧的人类标题与带工具结果的完整对话，保留 CLI 解析出的精确目录。
- */
-
+import { withDecodedProjectPaths } from '../directoryProbe.js';
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type { NormalizedMessage, ReadContext, ScanContext, SourceAdapter, SourceListResult, SourceSession } from '../types.js';
 import {
   cleanUserText,
-  decodeDashedPath,
-  dirExistsSync,
   editorGlobalStorageDirs,
   fileExists,
   fileUriToPath,
@@ -41,7 +31,6 @@ function cursorStateDbPaths(homeDir: string): string[] {
   return editorGlobalStorageDirs(homeDir, ['Cursor']).map((d) => path.join(d, 'state.vscdb'));
 }
 
-/** `<timestamp>…</timestamp>\n<user_query>…</user_query>` → { text, at } */
 export function unwrapCursorUserText(raw: string): { text: string; at: number } {
   const at = toMs(raw.match(/<timestamp>([\s\S]*?)<\/timestamp>/)?.[1]?.trim() ?? '');
   const query = raw.match(/<user_query>([\s\S]*?)<\/user_query>/)?.[1];
@@ -112,16 +101,13 @@ function extractBubbleMessages(bubble: Record<string, unknown>, key: string, fal
   return out;
 }
 
-async function list(ctx: ScanContext): Promise<SourceListResult> {
+async function list(ctx: ScanContext, decode: (name: string) => Promise<string | null>): Promise<SourceListResult> {
   const byId = new Map<string, SourceSession>();
   const files = await walkFiles(cursorRoot(ctx.homeDir), (name, full) => name.endsWith('.jsonl') && full.includes(`${path.sep}agent-transcripts${path.sep}`), { maxDepth: 5 });
-  const cwdCache = new Map<string, string | null>();
   let internalCount = 0;
   let unreadableCount = 0;
 
-  // 1. Cursor CLI JSONL transcripts
   for (const f of files) {
-    // 子 Agent 的记录挂在父任务目录的 subagents/ 下，属于父任务内部过程。
     if (f.file.includes(`${path.sep}subagents${path.sep}`)) {
       internalCount += 1;
       continue;
@@ -129,7 +115,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     if (f.size === 0) continue;
     const id = path.basename(f.file, '.jsonl');
     const project = projectOf(f.file);
-    if (!cwdCache.has(project)) cwdCache.set(project, project === 'empty-window' ? null : decodeDashedPath(project, dirExistsSync));
     let title = '';
     let firstAt = 0;
     for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
@@ -143,13 +128,12 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         break;
       }
     }
-    // 只有状态行、没有一句提问（例如一开始就撞上额度）：不是可续做的任务。
     if (!title) continue;
     byId.set(id, {
       source: 'cursor',
       sourceSessionId: id,
       title,
-      cwd: cwdCache.get(project) ?? null,
+      cwd: project === 'empty-window' ? null : await decode(project),
       createdAt: firstAt || Math.floor(f.mtimeMs),
       updatedAt: Math.floor(f.mtimeMs),
       archived: false,
@@ -159,7 +143,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     });
   }
 
-  // 2. Cursor IDE globalStorage/state.vscdb (Composer)
   for (const dbPath of cursorStateDbPaths(ctx.homeDir)) {
     if (!(await fileExists(dbPath))) continue;
     try {
@@ -192,7 +175,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
                   title = makeTitle(unwrapCursorUserText(firstNonEmpty(b.text, b.rawText)).text, '');
                   if (title) break;
                 }
-              } catch { /* ignore */ }
+              } catch { }
             }
           }
           if (!title && inlineConv.length > 0) {
@@ -250,7 +233,7 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
           try {
             const parsed = JSON.parse(raw) as unknown;
             if (isRecord(parsed)) out.push({ id: bId, raw, bubble: parsed });
-          } catch { /* ignore */ }
+          } catch { }
         }
       } else if (Array.isArray(doc.conversation)) {
         doc.conversation.forEach((entry, idx) => {
@@ -274,7 +257,6 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
     return;
   }
 
-  // CLI JSONL
   let clock = session.createdAt;
   let lineNo = 0;
   let toolSeq = 0;
@@ -309,4 +291,4 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   }
 }
 
-export const cursorAdapter: SourceAdapter = { id: 'cursor', label: 'Cursor', list, read };
+export const cursorAdapter: SourceAdapter = { id: 'cursor', label: 'Cursor', list: withDecodedProjectPaths(list), read };

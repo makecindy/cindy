@@ -14,15 +14,6 @@ import {
   sshAccessErrorCode,
 } from '../index.js';
 
-// 测试价值
-// - 生产入口与可观察结果：sshAccess.ts 的四个 parser（目标端与控制端各自调用）、allowlist / invokePolicy / client 的
-//   通道登记。断言共享的有效 / 无效样例逐条得到约定的解析结果或 null，以及 invoke 只走白名单 + 后台优先级、announce 不需要
-//   控制链路。
-// - Bug／规则依据：protocol-compatibility.md §1「两端用相同的有效／无效 fixture」；device-link-ssh-access.md 的字段约定；
-//   控制端会把 endpoint 写进 SSH config，换行或空格注入必须被丢弃。
-// - 现有覆盖缺口：新通道，此前没有任何解析或登记测试。
-// - 最小失败输入：`from="…" ssh-ed25519 …`（带 options）、多行 key、`user: 'root\nHost *'`、未知 blocked 值。
-// - tier：unit（纯函数表驱动，无 I/O，单文件 <1s）。
 describe('SSH access wire protocol', () => {
   it('parses every shared valid example to its expected value and rejects every invalid one', () => {
     for (const row of SSH_ACCESS_EXAMPLES.publicKey.valid) expect(parseSshEd25519PublicKey(row.input), row.input).toEqual(row.expected);
@@ -49,8 +40,6 @@ describe('SSH access wire protocol', () => {
     expect(sshAccessErrorCode(undefined)).toBeNull();
   });
 
-  // 协议契约：通道必须在白名单里(否则新被控端也只回 CHANNEL_NOT_ALLOWED)，后台优先级(登记不能挤占用户正在等的请求)，
-  // announce 不需要控制链路(否则控制端没开过远程控制就永远收不到)。
   it('registers the invoke as an allowlisted background request and the announce as a link-free push', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(SSH_ACCESS_CHANNEL)).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has(SSH_ACCESS_ANNOUNCE_CHANNEL)).toBe(false);

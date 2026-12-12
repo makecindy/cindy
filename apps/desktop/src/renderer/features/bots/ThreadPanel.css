@@ -1,12 +1,4 @@
-/* Private topics keep controls in flow below the content. Group topics retain
-   the main timeline toolbar and its side gutter, clear of the read receipt. */
-/* A group topic has reaction + more, rather than the main chat's four actions.
-   Keep that outer rail without sacrificing another 56px of narrow-panel text. */
-.thread-panel:not(.thread-panel-inline-actions) {
-  --chat-bubble-gutter: 64px;
-}
-
-.thread-panel-inline-actions {
+.thread-panel {
   --chat-bubble-gutter: 0px;
 }
 
@@ -19,16 +11,47 @@
   pointer-events: auto;
 }
 
-/* The existing Markdown table scroller owns wide columns. Don't reduce dates,
-   numbers and domains to individual characters to make them fit the panel. */
+@media (hover: hover) {
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author):has(.chat-thread-hover-toolbar) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(50%);
+    justify-items: start;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) > :not(.chat-thread-author) {
+    grid-column: 1 / -1;
+  }
+
+  .thread-panel .chat-thread-author {
+    grid-area: 1 / 1;
+    align-self: center;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) .chat-thread-hover-toolbar {
+    position: relative;
+    inset: auto;
+    grid-area: 1 / 2;
+    max-width: 100%;
+    justify-self: end;
+  }
+}
+
+@media (hover: none) {
+  .thread-panel .chat-thread-hover-toolbar {
+    position: relative;
+    inset: auto;
+    margin: var(--space-1) 0 0 auto;
+    max-width: 100%;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .thread-panel :is(th, td) {
   overflow-wrap: normal;
   word-break: normal;
 }
 
-/* 行内 code 在 thread 表格里必须跟随单元格语义，不被 markdown 正文的
-   overflow-wrap:anywhere 覆盖，否则日期/ID/域名会被拆成单字符，
-   而这些表格本来就靠外层横滚承载宽列。 */
 .thread-panel :is(th, td) code {
   overflow-wrap: normal;
   word-break: normal;

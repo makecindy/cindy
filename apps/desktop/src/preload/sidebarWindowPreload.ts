@@ -1,21 +1,17 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { invokeOpenPath } from './openPath';
+import {
+  MAIN_CONFIRMATION_ANSWER_CHANNEL,
+  MAIN_CONFIRMATION_DISMISSED_CHANNEL,
+  MAIN_CONFIRMATION_READY_CHANNEL,
+  MAIN_CONFIRMATION_REQUEST_CHANNEL,
+  type MainConfirmationApi,
+  type MainConfirmationChoice,
+  type MainConfirmationRequest,
+} from '../shared/mainConfirmation';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
-/**
- * 鍙充晶鏍忓瓙绐楀彛涓撶敤 preload锛氬彧鏆撮湶 RSB 绐楀彛鎵€闇€鐨勬渶灏忚兘鍔涖€?
- *
- * 鍙充晶鏍忔壙杞?WebView(browser plugin)銆佺粓绔€佹枃浠舵祻瑙堝櫒銆丱rca workers銆?
- * 瀹℃煡闈㈡澘绛夎兘鍔涳紝鏈?preload 鍙毚闇?RSB 绐楀彛 chrome + context 鍚屾 +
- * 鍛戒护鎺ユ敹 + RSB tab 鎸佷箙鍖?+ webview security IPC + 澶栬/涓婚/蹇嵎閿?+
- * device-link 杩滅▼浼氳瘽闇€瑕佺殑妗ユ銆?
- *
- * 涓庝富 preload.ts 鐨勫尯鍒細
- *  - 涓嶅惈 maker 浼氳瘽 IPC銆乤gent IPC銆乿oice-input銆佺櫥褰?璁剧疆/鏇存柊绛?
- *  - 涓嶅惈 full bridge 鏆撮湶(濡?process monitor銆乻ubagentRuns銆乧hat 绛?
- *  - 淇濈暀 RSB 蹇呴渶鐨?rightSidebarTabs銆乺sbBrowserBridge銆乤ppearance銆?
- *    appShortcuts銆乼heme銆乴ocalThemes銆乸latform 绛?chrome 鑳藉姏
- */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
@@ -77,8 +73,6 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-// Match the resource window: hidden prewarm must not start decorative playback,
-// and late renderer/HMR subscribers must receive the latest native state.
 let windowHidden = true;
 onPayload<boolean>('window-hidden-change', (hidden) => {
   windowHidden = hidden;
@@ -119,7 +113,18 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
   onPayload('fullscreen-change', cb);
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   platform: process.platform,
+  mainConfirmation: {
+    onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
+      onPayload(MAIN_CONFIRMATION_REQUEST_CHANNEL, listener),
+    onDismissed: (listener: (requestId: string) => void): (() => void) =>
+      onPayload(MAIN_CONFIRMATION_DISMISSED_CHANNEL, listener),
+    answer: (requestId: string, choice: MainConfirmationChoice): Promise<boolean> =>
+      ipcRenderer.invoke(MAIN_CONFIRMATION_ANSWER_CHANNEL, requestId, choice),
+    notifyReady: (ready: boolean): void =>
+      ipcRenderer.send(MAIN_CONFIRMATION_READY_CHANNEL, ready),
+  } satisfies MainConfirmationApi,
   onSelectionContextMenuAddToChat: (callback: () => void): (() => void) =>
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),
   accessibilitySupport: createAccessibilitySupportBridge(),
@@ -169,14 +174,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.send('theme:apply-vibrancy', { familyId, isDark });
     },
   },
-  // PanelChrome uses this on macOS to keep the traffic-light area and actions
-  // aligned while the detached sidebar enters or leaves native fullscreen.
   onFullscreenChange: fanOutFullscreenChange,
   getFullscreenState: (): Promise<boolean> => ipcRenderer.invoke('get-fullscreen-state'),
 
-  // AuthProvider 在分离侧栏中只负责初始化账号快照、监听账号边界变化，以及给
-  // device-link 子面板投影当前身份。该窗口没有登录/登出/本地模式/账号删除 UI，
-  // 因此不暴露任何认证状态变更能力。
   authHasPersistedSessionHintSync: (): boolean =>
     ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
   authInitialize: (): Promise<unknown> => ipcRenderer.invoke('auth:initialize'),
@@ -189,8 +189,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onPayload('auth:state-change', cb),
   onAuthSessionExpired: (cb: (payload: unknown) => void): (() => void) =>
     onPayload('auth:session-expired', cb),
-
-  // 鈹€鈹€ 鍙充晶鏍忓瓙绐楀彛涓撶敤 API 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
   deviceLink: {
     getState: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.GET_STATE),
@@ -214,6 +212,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload(DEVICE_LINK_PUSH.CONTROL_TARGET_CHANGED, cb),
     onResponsivenessChanged: (cb: (payload: unknown) => void): (() => void) =>
       onPayload(DEVICE_LINK_PUSH.RESPONSIVENESS_CHANGED, cb),
+    onUntrustedTransportChanged: (cb: (payload: unknown) => void): (() => void) =>
+      onPayload(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED, cb),
     onPeerLinkReopened: (cb: (payload: unknown) => void): (() => void) =>
       onPayload(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, cb),
     onPeerLinkReset: (cb: (payload: unknown) => void): (() => void) =>
@@ -274,9 +274,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
 
-  // Right-sidebar plugin capabilities. These are intentionally limited to the
-  // APIs consumed by the built-in RSB tabs; the full primary-window bridge is
-  // not exposed to this detached renderer.
   fileBrowser: {
     listDir: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:file-browser:list-dir', params),
     listAllFiles: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:file-browser:list-all', params),
@@ -300,6 +297,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     chatDownload: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:download', params),
     chatCancel: (requestId: string): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:cancel', requestId),
     chatStat: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:stat', params),
+    chatResolveHome: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
   terminal: {
     create: (params: unknown): Promise<unknown> => ipcRenderer.invoke('terminal:create', params),
@@ -307,8 +305,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resize: (id: string, cols: number, rows: number): Promise<unknown> => ipcRenderer.invoke('terminal:resize', id, cols, rows),
     dispose: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:dispose', id),
     restart: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:restart', id),
+    read: (id: string, cursor?: number, generation?: string, reattach?: boolean): Promise<unknown> => ipcRenderer.invoke('terminal:read', id, cursor, generation, reattach),
     onData: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:data', cb),
     onExit: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:exit', cb),
+    onRecover: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:recover', cb),
   },
   processMonitor: {
     subscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:subscribe'),
@@ -359,8 +359,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cacheImageFromBuffer: (params: unknown): Promise<unknown> => ipcRenderer.invoke('image-cache:from-buffer', params),
   onRsbBrowserFocusUrlBar: (cb: () => void): (() => void) => onPayload('rsb:browser-focus-url-bar', cb),
 
-  // 意识面板注册与运行所需的最小 bridge。右侧栏独立窗口会复用
-  // ghostPanels/GhostChipPanelBody，但不暴露安装、卸载、开发运行时或权限管理能力。
   ghosts: {
     onModelPickerRequest: (cb: (request: import('../shared/pluginModelPicker').PluginModelPickerPresentation) => void) =>
       onPayload('ghosts:model-picker:request', cb),
@@ -369,12 +367,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resolveModelPicker: (
       requestId: string,
       route: import('../shared/pluginModelPicker').PluginModelPickerRoute | null,
-      options?: { cleared?: true },
+      options?: {
+        cleared?: true;
+        decisionChoice?: import('../shared/pluginModelPicker').PluginDecisionModelPickerChoice;
+      },
     ) =>
       ipcRenderer.invoke('ghosts:model-picker:resolve', {
         requestId,
         route,
         ...(options?.cleared ? { cleared: true } : {}),
+        ...(options?.decisionChoice ? { decisionChoice: options.decisionChoice } : {}),
       }),
     listSync: (): { ghosts: unknown[] } => ipcRenderer.sendSync('ghosts:list'),
     recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation): Promise<void> =>
@@ -451,20 +453,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),
-    /** 瀛橀噺灏辩华鎻℃墜 鈫?鏄犲皠鍒?renderer-ready(renderer shell 宸叉寕杞?銆?*/
     ready: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:ready'),
-    /** 鍙岄樁娈靛氨缁?renderer shell 鎸傝浇銆?*/
     rendererReady: (): Promise<void> => ipcRenderer.invoke(RSB_WINDOW_RENDERER_READY_CHANNEL),
-    /** 鍙岄樁娈靛氨缁?棣栦唤涓氬姟鍐呭宸叉彁浜ゃ€?*/
     presentationReady: (): Promise<void> => ipcRenderer.invoke(RSB_WINDOW_PRESENTATION_READY_CHANNEL),
-    /** 璇锋眰浠?main 缂撳瓨鍒锋柊 context銆?*/
     refreshContext: (): Promise<void> => ipcRenderer.invoke(RSB_WINDOW_REFRESH_CONTEXT_CHANNEL),
     onStateChanged: (
       cb: (state: { detached: boolean; open: boolean }) => void,
     ): (() => void) => onPayload(RSB_WINDOW_STATE_CHANGED_CHANNEL, cb),
     onContextChanged: (cb: (ctx: RsbWindowContext) => void): (() => void) =>
       onPayload(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL, cb),
-    /** main → 子窗口的命令推送；channel 必须与 main 端 MAKER_PUSH.RSB_WINDOW_COMMAND 同源。 */
     onCommand: (
       cb: (cmd: unknown) => void,
     ): (() => void) => onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb),
@@ -476,26 +473,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, payload),
     sendCommand: (request: unknown): Promise<string> =>
       ipcRenderer.invoke('maker:rsb-window:send-command', request),
-    /** 闅愯棌/鏄剧ず鏃堕€氱煡瀛愮獥鍙ｅ埛鏂?context + 閲嶇疆鐬椂浜や簰鎬併€?*/
     onVisibilityChanged: (cb: (payload: { visible: boolean }) => void): (() => void) =>
       onPayload(RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, cb),
   },
 
-  // 鈹€鈹€ RSB tab 鎸佷箙鍖?杞婚噺,浠?RSB 闇€瑕? 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-
-  // ── 右侧栏单页签独立窗口(sidebar tab window)─────────────────────────────
-  // 本 preload 同时服务整栏子窗口与单页签弹出窗口(同一工厂 / 同一 renderer 入口,
-  // 按 `?sidebarTabWindow=1` 分流)。弹出窗口只需要:取 / 收指派、双阶段就绪握手、
-  // 合并回侧边栏、响应原生关窗与显隐;状态镜像供其内 store 判断页签归属。
   sidebarTabWindow: {
     getState: (): Promise<SidebarTabWindowsState> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>
       onPayload('maker:sidebar-tab-window:state-changed', cb),
-    /** 聚焦另一扇弹出窗口(本窗口内切到被弹出页签时)。 */
     focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
-    /** 本窗口承载的页签已被关闭:销毁本窗口,不交回页签。 */
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),
     getAssignment: (): Promise<SidebarTabWindowAssignmentPayload | null> =>
@@ -506,10 +494,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL),
     presentationReady: (): Promise<void> =>
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL),
-    /** 把本窗口里的某个页签合并回侧边栏(窗口清空后 main 关窗)。 */
     mergeBack: (request: SidebarTabWindowMergeBackRequest): Promise<void> =>
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL, request),
-    /** 本窗口里新建的页签归本窗口承载。 */
     adoptTab: (request: SidebarTabWindowAdoptRequest): Promise<boolean> =>
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL, request),
     navigateGroupTopic: (tabId: string, target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation): Promise<boolean> =>
@@ -550,8 +536,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('local-db:right-sidebar-tabs:reorder', input),
   },
 
-  // 鈹€鈹€ RSB browser bridge(WebView 鎵胯浇) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-
   rsbBrowserBridge: {
     reportPreviewOpener: (input: import('../shared/rsbBrowserBridge').RsbFilePreviewReportPayload): Promise<unknown> =>
       ipcRenderer.invoke('rsb-browser-bridge:report-file-preview-opener', input),
@@ -586,11 +570,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload('rsb-browser-bridge:resource-event', cb),
   },
 
-  // The renderer's durable-tab consumers use the canonical localDb namespace.
-  // Keep the legacy top-level alias above for compatibility with older builds.
   localDb: {
-    // Minimal read-only chat hydration bridge used by BackgroundTasks and the
-    // shared makerChatStore. Do not expose the primary window's full DB API.
     sessions: {
       get: (id: string): Promise<unknown> => ipcRenderer.invoke('local-db:sessions:get', id),
       getMany: (ids: string[]): Promise<unknown> => ipcRenderer.invoke('local-db:sessions:get-many', ids),
@@ -678,7 +658,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       close: (input: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:right-sidebar-tabs:close', input),
       setActive: (input: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:right-sidebar-tabs:setActive', input),
       reorder: (input: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:right-sidebar-tabs:reorder', input),
-      /** 其它 renderer 改动了某会话的页签持久化数据(主窗 ↔ 弹出窗口)。 */
       onChanged: (cb: (payload: { sessionId: string }) => void): (() => void) =>
         onPayload('maker:right-sidebar-tabs:changed', cb),
     },
@@ -729,6 +708,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:get'),
       listExecutionDevices: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:orca:execution-devices'),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: (leads: string[] | null, stamp?: unknown) => void) =>
+          onPayloadWithMetadata('host-client:orca-members-changed', cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('maker:orca:worker-changed', cb),
     },
   },
@@ -759,9 +742,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     mcpApps: (sessionId: string | null, input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:mcp-apps:v1', sessionId, input),
     onPluginUiAction: (cb: (input: unknown) => void) => onPayload('plugin-ui:action', cb),
     onPluginUiState: (cb: (input: { epoch: string; updates: import('../shared/pluginUi').PluginUiStateChange[] }) => void) => onPayload('plugin-ui:state', cb),
-    // Read-only catalogs needed by the same model selector used in the main window.
     listProviders: () => ipcRenderer.invoke('maker:provider:list'),
-    // The shared catalog reader needs the same owner lease even when legacy migration is deferred.
     claimLegacyModelVisibilityOwner: (): ModelVisibilityLegacyOwnerClaim => {
       const value: unknown = ipcRenderer.sendSync('maker:model-visibility:legacy-owner-claim-sync');
       return isModelVisibilityLegacyOwnerClaim(value) ? value : {
@@ -791,6 +772,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       getCodexRateLimits: (providerId?: string) => ipcRenderer.invoke('maker:usage:codex-rate-limits', providerId),
       getClaudeSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:claude-subscription', providerId),
       getXaiSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:xai-subscription', providerId),
+      getSubscriptionCapacity: (query: { providerId?: string | null; sessionId?: string | null }) =>
+        ipcRenderer.invoke('maker:usage:subscription-capacity', query),
       onCodexAccountChanged: (cb: (payload: unknown) => void, providerId?: string) =>
         onProviderUsage('usage:codex-account-changed', 'openai', cb, providerId),
       onClaudeSubscriptionChanged: (cb: (payload: unknown) => void, providerId?: string) =>
@@ -798,8 +781,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onXaiSubscriptionChanged: (cb: (payload: unknown) => void, providerId?: string) =>
         onProviderUsage('usage:xai-subscription-changed', 'xai', cb, providerId),
     },
-    // Live event subset consumed by makerChatStore in the detached renderer; forward ownerStamp
-    // so fail-closed owner-generation filtering stays active across account switches.
     onEvent: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
       onPayloadWithMetadata('maker:event', cb),
     onStatusChanged: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
@@ -816,18 +797,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:get-workflow-progress', sessionId, taskId),
     listSessionBackgroundTasks: (sessionId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
+    readBackgroundTaskOutputTail: (sessionId: string, taskId: string): Promise<unknown> =>
+      ipcRenderer.invoke('maker:background-task:output-tail', sessionId, taskId),
     stopAgentTask: (sessionId: string, taskId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:agent-task:stop', sessionId, taskId),
     controlPiSubagent: (input: unknown): Promise<unknown> =>
       ipcRenderer.invoke('maker:pi-subagent:control', input),
     getPendingInteractions: (sessionId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:get-pending-interactions', sessionId),
-    // Group & companion topic tabs popped out into an independent SidebarTabWindow.
     chatServer: {
       mask: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:mask', input),
       mentions: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:mentions', input),
-      // Least-privilege allowlist: detached topic windows only retry failed attachments; group
-      // administration (dissolve, archive, membership, notifications, hide) stays in the main window.
       manage: (input: unknown): Promise<unknown> => {
         const obj = input && typeof input === 'object' && !Array.isArray(input)
           ? (input as { groupId?: unknown; action?: unknown })
@@ -842,8 +822,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
       status: (): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:thread', input),
+      listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
+      editMessage: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:editMessage', input),
       shareToMain: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:shareToMain', input),
       react: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:react', input),
       readers: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:readers', input),
@@ -859,7 +841,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getCompanionCloudState: (): Promise<unknown> => ipcRenderer.invoke('maker:companion-cloud:state'),
     onCompanionCloudChanged: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
       onPayloadWithMetadata('maker:companion-cloud:changed', cb),
-    // Embedded CCAgentSessionView (companion DM topics & side chats) send/stop/interaction bridges.
     send: (sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown> =>
       ipcRenderer.invoke('maker:send', sessionId, message, createOpts, sendOpts),
     steer: (sessionId: string, message: unknown, sendOpts?: unknown): Promise<void> =>
@@ -918,8 +899,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:input:update-text', sessionId, clientId, newText, sessionRefs, trustedContexts, opts),
       updateContent: (sessionId: string, clientId: string, item: unknown, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:update-content', sessionId, clientId, item, opts),
-      move: (sessionId: string, clientId: string, targetIndex: number, opts?: unknown): Promise<unknown> =>
-        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts),
+      move: (sessionId: string, clientId: string, targetIndex: number, opts?: unknown, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<unknown> =>
+        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (sessionId: string, expanded: boolean, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
       setHold: (sessionId: string, clientId: string | null, opts?: unknown): Promise<unknown> =>
@@ -932,14 +913,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:input:clear-session', sessionId, clearedAt),
     },
   },
-  /** 涓荤獥鎺ㄩ€?RSB 娴忚鍣ㄦ寜閿懡浠?鈱樷嚙鈫?绛?鍒板瓙绐楀彛銆?*/
   search: {
     start: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:search:start', params),
     cancel: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:search:cancel', params),
     onEvent: (cb: (event: unknown) => void): (() => void) => onPayload('maker:search:event', cb),
   },
-  // Only read operations required by the model selector; sharing/group management stays in the main UI.
   providerShare: {
+    readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
+    onReceivedNotesChanged: (cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => onPayload(PROVIDER_SHARE_IPC.NOTES_CHANGED, cb),
     command: (command: ProviderShareCommand) => {
       if (!['received', 'received-snapshot', 'retry-model-catalog', 'quota-account'].includes(command.action) &&
           !(command.action === 'insights' && command.includeUsage === false))
@@ -958,7 +940,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getStatus: () => ipcRenderer.invoke('model-access:get-status'),
     onStatusChange: (cb: (payload: unknown) => void) => onPayload(MODEL_ACCESS_STATUS_CHANNEL, cb),
   },
-  /** 主窗推送 RSB 浏览器按键命令（⌘L / ⌘W 等）—— main 端常量见 webview-security RSB_BROWSER_COMMAND_CHANNEL。 */
   onRsbBrowserCommand: (
     cb: (payload: { command: string }) => void,
   ): (() => void) => onPayload('rsb:browser-command', cb),

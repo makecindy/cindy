@@ -53,8 +53,6 @@ describe('RolePillDropdown worker effort label', () => {
     vi.unstubAllGlobals();
   });
 
-  // CI #14323: cover the displayed metadata through both real menus and the focus-opened
-  // detail card. An unreachable device with a saved model used to leak it in the card.
   it.each(
     (['detail card', 'tabs menu', 'dropdown list'] as const).flatMap((surface) =>
       (['local', 'remote', 'offline remote'] as const).map((kind) => ({ surface, kind })),
@@ -128,12 +126,6 @@ describe('RolePillDropdown worker effort label', () => {
     expect(rendered.queryByLabelText(/^effort /)).toBeNull();
   });
 
-  // Production entry: actual RolePillDropdown menu and trigger. Previous tests
-  // only covered the engine glyph, not a model whose catalog icon differs from
-  // its source's logo. The route star must win over the remote mark. The 24px
-  // trigger must shrink the logo/overlays, while its menu keeps the original
-  // sizes (DESIGN §15.14, 2026-12-03 cramped-pill regression). Unit tier:
-  // the SVG dimensions are rendered output; browser fixture checks spacing.
   it.each(['managed', 'remote', 'ordinary', 'known-source-no-catalog', 'unknown'] as const)('uses the %s model source identity', async mode => {
     const owner = getDataOwnerGeneration();
     const providers = [{ id: 'source', name: 'Source', logoKind: 'anthropic', source: 'builtin', connected: true,
@@ -162,8 +154,8 @@ describe('RolePillDropdown worker effort label', () => {
       expect(Number(triggerSource.querySelector('svg')?.getAttribute('width'))).toBeCloseTo(12.3);
       expect(Number(source.querySelector('svg')?.getAttribute('width'))).toBe(13);
       if (mode === 'managed') {
-        expect(Number(triggerSource.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(7);
-        expect(Number(source.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(8);
+        expect(Number(triggerSource.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(8);
+        expect(Number(source.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(9);
       } else if (mode === 'remote') {
         expect(Number(triggerSource.querySelector('[data-remote-source-mark] > svg:last-child')?.getAttribute('width'))).toBeCloseTo(15.744);
         expect(Number(source.querySelector('[data-remote-source-mark] > svg:last-child')?.getAttribute('width'))).toBeCloseTo(16.64);

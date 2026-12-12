@@ -1,9 +1,3 @@
-/**
- * UsageFilterSelect — 用量页的胶囊下拉(时间范围、使用方、组内电脑)。外观与设置 → 用量的时间范围、
- * 设备选择器一致(usage-history-charts.md「设备范围」)：共享 Select 的 36px 胶囊触发器，面板与触发器等宽，长名称截断，
- * 选项下方的说明 12px tertiary、在面板内换行。
- */
-
 import React from 'react';
 import { SelectParts as Select, SELECT_WIDTHS } from '@/components/ui/select';
 import { Check, ChevronDown } from 'lucide-react';
@@ -14,7 +8,6 @@ import { cn } from '@/lib/utils';
 export interface UsageFilterOption {
   value: string;
   label: string;
-  /** 选项下方的一行说明。 */
   detail?: string | null;
 }
 
@@ -34,13 +27,10 @@ export function UsageFilterSelect({
   onValueChange: (value: string) => void;
   ariaLabel: string;
   disabled?: boolean;
-  /** 触发器宽度；缺省与设置 → 用量的时间范围选择器同宽(220px 预设)。 */
   className?: string;
 }): React.JSX.Element {
   return (
     <Select.Root value={value} onValueChange={onValueChange} disabled={disabled}>
-      {/* Shared Select trigger (secondary Button, 36px pill) at the 220px width preset;
-          SelectParts keeps the two-line options the shared Select does not render. */}
       <Select.Trigger data-settings-search-action="Filter the usage view by this dimension" asChild>
         <Button data-settings-search-action="Filter the usage view by this dimension"
           pressFeedback={false}

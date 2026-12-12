@@ -231,7 +231,7 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 
 纯静态 HTML 可以在该具名视图声明中设置 `readyWhen: "document-load"`。此时实际文档加载完成即就绪，页面无需接入 SDK。省略此字段时，任务主页面以 MCP Apps SDK 初始化成功为就绪，包括加载后稍晚才启动 SDK 的页面。宿主仅在就绪页面处于前台时自动标读。该字段只接受 `scope: "task"` 的视图声明，且只影响任务主页面。
 
-页面在当前设备展示，资源与页面可见工具由原提供端分发。同账号远程访问和获准的共享交互继续走 MCP Apps 的 `tools/list`、`tools/call` 与现有回执。归档任务仍可打开原页面并读取归档状态。旧版宿主缺少页面任务操作时，插件可以通过能力检测保留原工作流。
+页面在当前设备展示，资源与页面可见工具由原提供端分发。同账号远程访问和获准的共享交互继续走交互视图的 `tools/list`、`tools/call` 与现有回执。归档任务仍可打开原页面并读取归档状态。旧版宿主缺少页面任务操作时，插件可以通过能力检测保留原工作流。
 
 ## 4.11.3 新建任务与继续任务（普通 Session）
 
@@ -258,7 +258,8 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 - `resolve({target:{kind,id}})`：复核已保存或本次选择的目标，返回最新 `{kind,id,label,detail}`。只查询，不创建任务、不打开 UI、不保存绑定；固定目标失效返回 TARGET_UNAVAILABLE，不自动替换。插件可将 `{kind,id}` 存入自己的配置。project 的 id 是 Cindy 已有项目目录，task/bot 的 id 是任务/伙伴标识。
 - `resolve({session:sessionId})`：按会话查询同样的目标元数据。普通可用任务返回 `kind:'task'`，伙伴主对话返回 `kind:'bot'` 且 `id` 为伙伴 ID；伙伴的其他会话、失效或不可用会话返回 `TARGET_UNAVAILABLE`。`session` 与 `target` 必须二选一，同时传入返回 `INVALID_PARAMS`；只查询，不创建或切换会话。
 - `send({target:{kind,id},requestKey,text,context?,title?,autoTitle?,route?,permissionMode?,delivery?,attachments?})`：直接指定目标，Host 当次复核。project 在目录中新建普通任务，可传统一模型目录的 route 和已授权范围内的 permissionMode；task/bot 沿用接收方模型、权限、目录，不接受 route 或 permissionMode。`delivery` 为 `queue | steer`，缺省 queue；project 不接受 steer。steer 尝试同轮注入，不停止当前轮，空闲或插话暂不可用时入队。返回 `{taskId,accepted:true,delivery:"queue"|"steer"}` 表示实际接受路径，不表示执行完成。筛查拒绝返回 DELIVERY_REJECTED，不入队重试；ACK 未知返回 DELIVERY_UNCERTAIN，不得换键重发。不开放读取任意任务历史或改模。
-- 同一次 send 重试沿用相同 requestKey、target、内容和 delivery（缺省与 queue 等价）；同键参数变化返回 REQUEST_KEY_CONFLICT。Host 在执行前持久保留投递回执，重启后已接受的请求返回原结果，未确定结果的请求返回 DELIVERY_UNCERTAIN，不再次创建或投递。普通投递回执不保存正文或附件字节；显式委派另保存下述有界执行范围。不要通过更换 requestKey 绕过未知结果，应先让用户在 Cindy 检查。
+- project 新建任务使用远程模型前，检查 `typeof cindy.targets.capabilities === 'function'` 且 `(await cindy.targets.capabilities({})).remoteRoutes === true`。此标记独立于 `tasks.capabilities().remoteRoutes`；支持时原样传入统一选择器返回的完整 route，包括可选 `agentDeviceId`（同账号电脑或 `share:<shareId>`）与 `modelGroup`（智能路由）。仅改变模型执行来源，项目目录仍在插件执行电脑上；显式远程来源不可用时返回 `ROUTE_UNAVAILABLE`，不改用同名本机供应商。旧 Host 缺少此标记时，新选择须限制 `allowRemote:false`，已保存的远程选择提示升级，不得删除 `agentDeviceId` 后执行。既有 task/bot 目标仍沿用接收方配置。
+- 同一次 send 重试沿用相同 requestKey、target、内容和 delivery（缺省与 queue 等价）；同键参数变化返回 REQUEST_KEY_CONFLICT。新版回执使用版本化摘要，route 的执行来源和智能路由同样参与幂等检查，不能在未知结果时修改后重试。升级前的旧回执按原摘要只读回放，不补写路由或重新执行，无法据此确认旧任务的实际模型来源。Host 在执行前持久保留投递回执，重启后已接受的请求返回原结果，未确定结果的请求返回 DELIVERY_UNCERTAIN，不再次创建或投递。普通投递回执不保存正文或附件字节；显式委派另保存下述有界执行范围。不要通过更换 requestKey 绕过未知结果，应先让用户在 Cindy 检查。
 - `cancel({requestKey})`：使本次请求及迟到的发送失效，仅撤回本插件该请求尚未执行的输入；不会停止接收方其他输入，也不保证撤销已经开始的工作。新操作使用新的 requestKey。
 - `tasks.send` 和 `targets.send` 均支持可选 `attachments:[{base64,name?}]`：只接收插件提供的字节，不接受本机路径、URL、媒体 URI 或自报 MIME。去处由 Host 按真实字节判定，与 Cindy 自己的 IM 渠道一致：图片（PNG/JPEG/GIF/WebP）和音视频（MP4/MOV/WebM、MP3/WAV/M4A/OGG）进既有 cindy-media；其余字节（PDF、文档、压缩包、Host 不认识的音视频格式等）按普通文件放进该任务自己的附件目录，`name` 决定显示名和扩展名，请务必传。都作为消息附件展示并交给 Agent；不需要额外声明 media.deposit。附件内容及名称参与幂等签名，更换附件不能复用同键。
 - 能力与上限看 `tasks.capabilities().messageAttachments`：`kinds` 列出可收的种类（旧客户端只有 `['image']`，只收 PNG/JPEG/WebP、最多 4 张、合计 20 MiB；此时只发图片，其余如实告诉用户未转交，不静默丢弃或改投临时路径），`maxCount` 条、单个不超过 `maxItemBytes`、一次发送合计不超过 `maxBytes`（当前 10 个、单个 30 MiB、合计 50 MiB）。
@@ -324,7 +325,7 @@ await cindy.tasks.send({ taskId, requestKey, expectedRevision, text, context, re
   `imessage`、`x`）才显示平台名和手机端卡片；其它值在电脑端原样显示、手机端保持普通插件消息。
 - `isOwner: true` 时卡头为「Cindy · 来自 微信」，否则写出发言人与群名。手机端对所有 IM 都只显示「Cindy · 来自 X」。
 - **来源标签不变**：卡片上方仍显示「由插件「你的插件名」发送」，Agent 收到的 `[消息来源]` 写明是本插件转发、
-  发言人是谁、是否由插件标明为主人本人。`relay` 只是展示上下文：不改变权限、Auto 审阅或任务归属，也不让消息变成
+  发言人是谁、是否由插件标明为用户本人。`relay` 只是展示上下文：不改变权限、Auto 审阅或任务归属，也不让消息变成
   用户本人在 Cindy 里的输入。共享任务的访客看不到 `relay`。
 - 宿主会清洗这些字符串（去换行、限长、替换书名号）后保存；`relay` 参与幂等摘要，同键重试必须带相同的 `relay`。
   不带 `relay` 的请求与旧版完全一样，已有 requestKey 照常重放。
@@ -348,7 +349,7 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
   整条回答只写 `NO_REPLY`。插件读到 `NO_REPLY` 时什么都不发。
 - 后续轮次的输入是别的任务的话，不由插件决定：插件不能 `cancel` 它（返回 `INVALID_REQUEST`），插件自己的派发检查
   （权限上限、配置变化）也不会拦下这条消息。它跑在任务当时的设置下，插件要不要为某类提问开启，按提问者的权限自己判断
-  （例如只为主人本人的提问开启）。
+  （例如只为用户本人的提问开启）。
 - `followUps` 只在为 `true` 时参与幂等摘要，不带它的请求与旧版一样。旧 Host 没有该能力时不要传（会被当作未知字段拒绝），
   这时结果仍只留在 Cindy。
 
@@ -367,15 +368,16 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
 本插件声明 `showTaskPreferences:false` 时，其卡片配置完全无效，不作为上限；插件自行传参，未传为 ask。
 包括完全访问在内均按插件参数执行，不增加独立权限上限或逐次宿主确认。
 此选择不影响其它插件或全局设置。两类都须 Host 批准任务能力，并在创建、投递及排队接受时复核归属和 Session/Plan。
-既有 requestWriteAccess 仅支持 acceptEdits/auto；启用卡片保留原写回规则，隐藏时只改目标 Session。
+requestWriteAccess 支持 acceptEdits/auto；`capabilities().fullAccessWriteRequest === true` 时还支持 `bypassPermissions`，宿主弹出独立的完全访问确认，不沿用 Auto 文案。启用卡片保留原写回规则，隐藏时只改目标 Session。
 不接受自报 confirmed。权限参与幂等摘要，同键修改返回冲突；缺省旧请求可重放，旧 Host 未声明支持时不发新参数。
 
 原有 `cindy.tasks` 的归属限制不变。先调用 `capabilities()` 获取实际支持操作。当前仅支持本插件创建的本机普通任务：
-`models`、`create`、`get`、`setModel`、`list`、`send`、`getRun`、`listRuns`、`readMessages`、`cancel`、`setHidden`、`archive`。
+`models`、`create`、`get`、`setModel`、`list`、`send`、`getRun`、`listRuns`、`readMessages`、`cancel`、`setHidden`、`open`、`archive`。
+`open({taskId})` 在 Cindy 主窗口直接打开本插件创建的自有任务（含后台隐藏任务，打开时不取消侧栏隐藏；未在后台抢焦点；移动插件页带 `mobilePageId` 时跳转到移动端对应任务），返回 `{opened:true, taskId}`；先检查 `capabilities().operations.includes('open')`。
 `archive({taskId})` 归档自有的空闲任务（忙时 `TASK_BUSY`），用户可恢复，没有删除接口；按视频等开新任务的插件，切换时归档上一条。
-可对自有任务调用 `startTeam({taskId})` 启用 Orca 主任务，并用 `getTeam({taskId})` 读取实际协同状态。通过此插件 API 启用团队需经用户授权 Auto；开启团队不创建 Worker，也不改写全局 Worker 权限偏好，后续 Worker 使用普通 Orca 创建权限流程。
+可对自有任务调用 `startTeam({taskId})` 启用 Orca 主任务，并用 `getTeam({taskId})` 读取实际协同状态。通过此插件 API 启用团队需经用户授权 Auto；`capabilities().teamWorkerPermissions === true` 时主任务也可以是完全访问。开启团队不创建 Worker，也不改写全局 Worker 权限偏好；未指定时后续 Worker 使用普通 Orca 创建权限流程。同一能力下 `startTeam({taskId, workerPermissionMode})` 可为本团队指定 Worker 权限 `auto` 或 `bypassPermissions`，只作用于本团队、不写全局偏好；`bypassPermissions` 要求主任务已是完全访问，否则返回 PERMISSION_DENIED。`getTeam` 的每个 Worker 带 `permissionMode`，插件按它记录实际权限。
 插件直接调用的 `cindy.tasks` 仍只能管理本插件创建的任务；这些任务及其 Worker 中的 Agent 则按普通任务权限使用 `cindy_helper`、`cindy_memory` 等已连接工具，包括账号级历史、跨任务操作和个人插件投稿。协调仍可使用独立 Orca 工具，插件通过 `readMessages/getTeam` 读取自己的结果。任务创建来源不参与 Agent 工具授权；插件消息标签不额外收窄任务权限，原本要求用户当场输入的操作仍按通用规则判断。卸载撤销归属后，插件不能继续管理旧任务；保留任务中的 Agent 仍按任务权限工作。撤销不保证停止已接受执行，也不构成通用执行沙箱。
-若插件需要记录批次，可在首次派发前调用 `setTeamPlan({taskId,plan:{concurrency,task,items}})`；每项包含 `label, workingDir, route, task`。`task` 是插件自己的说明，不是用户原话，也不会改变 Agent 的 Auto 审阅或工具权限。计划登记后不可改写。`releaseWorker({taskId,workerId,completedAt})` 按 Worker ID 和成功完成凭据归档自有团队中的空闲 Worker，改名不影响释放；插件按 Worker ID 保存自己的结果和批次进度。没有计划的任务及 Worker 照常使用普通任务权限。
+若插件需要记录批次，可在首次派发前调用 `setTeamPlan({taskId,plan:{concurrency,task,items}})`；每项包含 `label, workingDir, route, task`。`task` 是插件自己的说明，不是用户原话，也不会改变 Agent 的 Auto 审阅或工具权限。计划登记后不可改写。`releaseWorker({taskId,workerId,completedAt})` 按 Worker ID 和终态凭据（成功完成时为 `getTeam` 返回的 `completedAt`，失败终态时为 `failedAt`）归档自有团队中的空闲 Worker，改名不影响释放；插件按 Worker ID 保存自己的结果和批次进度。没有计划的任务及 Worker 照常使用普通任务权限。
 
 插件直接调用 `cindy.tasks` 时仍需当前插件批准和自有任务归属。Agent 使用公共 Orca 工具创建、调度或管理 Worker 时，按普通任务的账号、权限档、团队成员关系和操作凭证检查；任务创建来源、插件输入标签、插件计划与卸载状态不额外设限。Worker 目录、模型和运行位置沿普通 Orca 规则，目录不是持续的 OS 隔离保证。
 
@@ -469,7 +471,8 @@ await cindy.tasks.setHidden({ taskId: bg.taskId, hidden: false });
 // requestWriteAccess({taskId, mode: 'auto'}) 请求宿主原生确认，不能替用户确认。
 // 拒绝或失败后，同一账号代际/安装修订/任务在当前宿主进程不再自动弹窗（更换 mode 也不重置）。
 // 用户可从本机任务权限菜单“重新确认插件写权限”恢复原请求；插件不能清除拒绝记录。
-// 省略 mode 保留 acceptEdits；通过 cindy.tasks.startTeam 创建的 Worker 使用 Auto，不改全局权限。
+// 省略 mode 保留 acceptEdits；mode: 'bypassPermissions' 弹完全访问确认（需 capabilities().fullAccessWriteRequest）。
+// startTeam 不改全局权限；要固定 Worker 权限时传 workerPermissionMode（需 capabilities().teamWorkerPermissions）。
 
 const task = await cindy.tasks.create({ requestKey: 'experiment-1-create', title: 'My evaluation' });
 const run = await cindy.tasks.send({ taskId: task.taskId, expectedRevision: task.revision,
@@ -543,12 +546,12 @@ version 只表示本 Host 理解协议；execution 才表示审核接线可用�
 
 审核接线可用时，通过原 `targets.send` 增加 `delegation:{task:string}`。
 只支持 bot + queue，task 为非空、最多 8000 字符、不含 NUL 的执行范围；不接受其它委派字段。
-插件应写明目标及允许的结果交付，外部业务正文仍为输入数据；该字段不成为主人原话。
+插件应写明目标及允许的结果交付，外部业务正文仍为输入数据；该字段不成为用户原话。
 Host 沿用投递回执，持久化版本 1 的范围、插件实例、目标伙伴/Session、requestKey 与批准版本。
 范围参与幂等摘要：同键变更范围或去掉范围返回 REQUEST_KEY_CONFLICT；未知结果不得换键重投。
 取消保留原请求身份，不恢复已取消回执；撤权、换安装版本或审核接线失效后拒绝排队派发。
-审核消费者核对当前已接受输入、持久回执、原伙伴关联、安装批准与主人指令投影。输入切换、插话、重试、撤权或更换账号后不会借用旧回执。sourcePlugin 只是来源标签，不授予权限。
-Auto 使用回执的任务范围并保留主人的限制；Ask、Full Access 沿用原权限档，插件不能提升伙伴权限。
+审核消费者核对当前已接受输入、持久回执、原伙伴关联、安装批准与用户指令投影。输入切换、插话、重试、撤权或更换账号后不会借用旧回执。sourcePlugin 只是来源标签，不授予权限。
+Auto 使用回执的任务范围并保留用户的限制；Ask、Full Access 沿用原权限档，插件不能提升伙伴权限。
 `targets.cancel` 仍不停止伙伴。仅当 Host 已撤回原输入、当前无运行工作且无残留队列时，可额外返回
 `{settled:true,requestKey,clientId}`。缺少 settled 或请求不匹配时不得解除未确认的执行占位；旧 Host 的回执行为不变。
 执行能力声明及单元测试通过不代表某个业务插件已通过真实端到端验收。
@@ -593,37 +596,37 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
 
 插件要把伙伴画成角色、头像墙或状态面板时，声明 `"agent": { "companions": true }`，在本机 Desktop 逻辑页使用 `cindy.companions`。
 它是一项独立权限（`agent:companions`），覆盖伙伴名单、实时状态、待处理请求（内容与对话卡片上看到的一致）、最新一条回复与最近对话；安装/更新时已确认的不重复询问，否则首次调用复用既有宿主确认。
-同时声明并获准 `agent.targets`（及其依赖的 `agent.tasks`）时，还可以用 `answer` 把主人在插件页面里给的回答交给伙伴；允许伙伴执行仍由 Cindy 自己的确认框确认。
+同时声明并获准 `agent.targets`（及其依赖的 `agent.tasks`）时，还可以用 `answer` 把用户在插件页面里给的回答交给伙伴；允许伙伴执行仍由 Cindy 自己的确认框确认。
 它不依赖、也不授予 `agent.tasks` / `targets` / `delegation` / `observe`；旧批准和历史未知字段不授予查看伙伴。拒绝或确认界面不可用时返回 `PERMISSION_DENIED`，不得自动循环重试；用户可在插件详情页点「确认伙伴查看权限」重新允许。
 先检查 `typeof cindy.companions?.list === 'function'`；旧客户端没有此入口时隐藏相关界面，不调用私有 IPC。Mobile 插件页面和没有逻辑页的 mainView 页面拿不到 `cindy.companions`（mainView 经 BroadcastChannel 向本插件逻辑页要数据）。
 
 - `capabilities()`：返回 `{version:1}`。
-- `list()`：返回 `{companions:[...], observedAt}`，包含账号下的全部伙伴，也包括在主人其他电脑上运行的伙伴。每位伙伴 `{id, name, description, home:{isSelf, online, deviceName}, status, activity, interactions, lastReplyAt}`：
+- `list()`：返回 `{companions:[...], observedAt}`，包含账号下的全部伙伴，也包括在用户其他电脑上运行的伙伴。每位伙伴 `{id, name, description, home:{isSelf, online, deviceName}, status, activity, interactions, lastReplyAt}`：
   - `status` 为 `awaiting | error | running | done | unread | idle`，与侧边栏和手机同源。在其他电脑运行的伙伴（`home.isSelf=false`，`deviceName` 为那台电脑）从它的主力电脑读取，内容与在那台电脑上看到的一致；那台电脑离线、关闭远程控制或在本机被禁用时 `home.online=false`、`status='offline'`，只有名字。
   - 主力电脑是旧版 Cindy 时仍有状态与工作阶段，但没有当前步骤说明、待处理请求与回复。
   - `activity` 为 `{phase, workingPhase, summary, startedAt, lastActivityAt}`。`phase` 为 `running | needs-interaction | completed | error | idle`（其他电脑连不上时为 `unknown`）。
     `workingPhase` 只在工作中出现，是公开类别：`thinking` 思考、`replying` 写回复、`reading-file` / `saving-file` / `searching` / `searching-files` / `reading-web` / `testing` / `checking` 等执行工具，`compacting` 整理上下文，`processing` 其他；不含命令、参数、网址或思考原文。`summary` 是宿主写的粗粒度说明。
-  - `interactions` 是伙伴正在等主人处理的请求 `[{ref, kind, title}]`。`kind` 为 `question`（提问）、`permission`（工具确认）、`plan`（计划审阅）或 `other`（Cindy 自己的确认，如安装插件、更新、任务操作、代输入，只能用 `open` 去 Cindy 里处理）。`title` 为问题或待确认的工具名，其他为 null；名单里不含工具输入、计划正文，主人在宿主步骤里输入的值任何时候都不给插件。`ref` 不透明，只能传回 `interaction` / `answer` / `open`。伙伴的主对话和它委派的任务同时等主人时，两边的请求都在这里。
+  - `interactions` 是伙伴正在等用户处理的请求 `[{ref, kind, title}]`。`kind` 为 `question`（提问）、`permission`（工具确认）、`plan`（计划审阅）或 `other`（Cindy 自己的确认，如安装插件、更新、任务操作、代输入，只能用 `open` 去 Cindy 里处理）。`title` 为问题或待确认的工具名，其他为 null；名单里不含工具输入、计划正文，用户在宿主步骤里输入的值任何时候都不给插件。`ref` 不透明，只能传回 `interaction` / `answer` / `open`。伙伴的主对话和它委派的任务同时等用户时，两边的请求都在这里。
   - `lastReplyAt` 是最新一条完成回复的持久化时间。一轮工作结束（`phase` 由 `running` 变为 `completed` 或 `lastReplyAt` 变化）时读一次 `reply`，即可拿到这一轮的最后一条消息。
   - 可选的 `unread` 是当前桌面侧栏的伙伴未读标记。读取快照只返回布尔值。旧客户端或状态不可用时该字段缺省。状态灯可优先显示运行状态，闲时用 `unread === true` 点亮绿灯。
 - `avatar({companionId})`：返回 `{src, fallback}`。`src` 为 `data:image/jpeg` 头像或 null（伙伴用表情做头像时）；`fallback` 是可直接画的单个字形。
 - `reply({companionId})`：返回 `{reply:null | {text, createdAt, truncated}}`：伙伴主对话里最新一条可见回复的文字（其他电脑上的伙伴从它的主力电脑读取），最多 8000 字，超出时 `truncated=true`；不含更早的消息、附件、私密内容或子 Agent 输出。回复可能含个人或工作信息，插件不得外传或长期保存。
 - `history({companionId, limit?})`：返回 `{history:null | {messages, more}}`：伙伴主对话里最近的 `limit` 条消息（默认 20，最多 50），从旧到新，每条 `{role:'user'|'assistant', text, createdAt, truncated}`，单条最多 2000 字。
-  只含对话里看得到的主人消息与伙伴回复（附件写成 `[附件: 名称]`），与其他电脑上看到的同一份；不含工具过程、进度说明、思考、子 Agent 输出和隐藏的系统输入，清空对话前的消息不返回。`more=true` 表示还有更早的消息，请用 `open` 让主人去 Cindy 里看完整历史。
+  只含对话里看得到的用户消息与伙伴回复（附件写成 `[附件: 名称]`），与其他电脑上看到的同一份；不含工具过程、进度说明、思考、子 Agent 输出和隐藏的系统输入，清空对话前的消息不返回。`more=true` 表示还有更早的消息，请用 `open` 让用户去 Cindy 里看完整历史。
   其他电脑上的伙伴从它的主力电脑读取；那台电脑是旧版、读不到对话时 `history:null`。对话可能含个人或工作信息，插件不得外传或长期保存。
 - `open({companionId, interactionRef?})`：在主窗口打开伙伴的对话；带 `interactionRef` 时打开该请求所在的任务；其他电脑上的伙伴打开为远程对话。Cindy 未在前台时不抢焦点。返回 `{opened:true}`。
 - `interaction({companionId, interactionRef})`：返回 `{interaction}`，即这条请求在对话卡片上显示的内容（工具输入与手机上一样已脱敏）：
   - `{kind:'question', questions:[{question, header, options:[{label, description}], multiSelect}]}`；
   - `{kind:'permission', action, tool, subject, preview, allowHere}`：`action` 为 `command | file-read | file-write | browser | plugin | tool`，`preview` 是要确认的命令、路径或参数（≤4000 字）；
   - `{kind:'plan', plan, truncated, allowHere}`：计划正文最多 20000 字；
-  - `allowHere`：插件能否代主人「允许」。Cindy 自己的确认框能完整显示它时为 true：整条命令（含工作目录）、读取的路径或 ≤1200 字的计划，且不超过 1200 字；浏览器步骤、插件或工具调用要参数短到不被摘要截断。写文件（框里只有位置、没有内容）和更长的请求为 false，界面上请改成「去 Cindy 里允许」（`open`）。拒绝不受影响；
+  - `allowHere`：插件能否代用户「允许」。Cindy 自己的确认框能完整显示它时为 true：整条命令（含工作目录）、读取的路径或 ≤1200 字的计划，且不超过 1200 字；浏览器步骤、插件或工具调用要参数短到不被摘要截断。写文件（框里只有位置、没有内容）和更长的请求为 false，界面上请改成「去 Cindy 里允许」（`open`）。拒绝不受影响；
   - `{kind:'other', title}`：只能 `open`。
-- `answer({companionId, interactionRef, answer})`（另需 `agent.targets`）：把主人在插件页面里给的回答交给伙伴，返回 `{answered}`。
-  - 提问：`{kind:'question', answers:[{choices:[...], text?}]}`，按问题顺序一一对应；`choices` 只能取该问题的选项 `label`（单选最多一个），`text` 是主人自己写的回答；每题至少答一项。
+- `answer({companionId, interactionRef, answer})`（另需 `agent.targets`）：把用户在插件页面里给的回答交给伙伴，返回 `{answered}`。
+  - 提问：`{kind:'question', answers:[{choices:[...], text?}]}`，按问题顺序一一对应；`choices` 只能取该问题的选项 `label`（单选最多一个），`text` 是用户自己写的回答；每题至少答一项。
   - 拒绝工具：`{kind:'permission', decision:'deny'}`；对计划提意见或拒绝：`{kind:'plan', decision:'deny', feedback?}`（有 `feedback` 时伙伴按意见修改计划）。这些直接生效。
-  - 允许：`{kind:'permission', decision:'allow'}` / `{kind:'plan', decision:'allow'}` 只用于 `allowHere` 为 true 的请求，会弹出 Cindy 自己的确认框，完整显示真实请求；主人在框里点允许才生效，取消时返回 `{answered:false}`。`allowHere` 为 false 时返回 `ALLOW_IN_CINDY`，请用 `open` 让主人在 Cindy 里允许。插件页面画不出、也点不到这个框，不要自己再做一层「确认允许」。同一时间只开一个框，再请求返回 `TASK_BUSY`；框打开期间请求变了或已在别处处理，返回 `TARGET_UNAVAILABLE`。
+  - 允许：`{kind:'permission', decision:'allow'}` / `{kind:'plan', decision:'allow'}` 只用于 `allowHere` 为 true 的请求，会弹出 Cindy 自己的确认框，完整显示真实请求；用户在框里点允许才生效，取消时返回 `{answered:false}`。`allowHere` 为 false 时返回 `ALLOW_IN_CINDY`，请用 `open` 让用户在 Cindy 里允许。插件页面画不出、也点不到这个框，不要自己再做一层「确认允许」。同一时间只开一个框，再请求返回 `TASK_BUSY`；框打开期间请求变了或已在别处处理，返回 `TARGET_UNAVAILABLE`。
   - 只能回答 `interaction` 给出的内容，不能改写工具输入，也不能「本会话一直允许」。其他电脑上的伙伴经它的主力电脑作答（需那台电脑在线并开启远程控制）。
-  - 回答后请求会从 `interactions` 里消失；主人在 Cindy、手机或其他插件里先处理了，同样消失，插件据此关掉自己的界面。
+  - 回答后请求会从 `interactions` 里消失；用户在 Cindy、手机或其他插件里先处理了，同样消失，插件据此关掉自己的界面。
 - `watch()` / `unwatch({subscriptionId})`：每插件一个订阅，再次 `watch` 会替换旧订阅。伙伴活动、新回复和用户阅读后提交的已读变化沿用 `cindy.onHostMessage` 的 `{type:'companions-changed', subscriptionId, seq}` 通知。插件收到后重新 `list` 即可读取 `unread`。其他电脑上伙伴的变化也会通知。每插件最快 1 秒一次，订阅期间另有约 5 秒一次的心跳。逻辑页关闭、撤权或卸载后订阅自动结束。
 - 不存在、已归档、不可见、请求已不在等待，或主力电脑当前连不上的伙伴返回 `TARGET_UNAVAILABLE`；参数或回答不对返回 `INVALID_PARAMS`；要允许确认框显示不全的请求返回 `ALLOW_IN_CINDY`；宿主未就绪返回 `HOST_NOT_READY`。不能发消息、改伙伴设置或停止伙伴；派活请改用 `cindy.targets` 并声明对应权限。
 

@@ -4,9 +4,6 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GnomeClipboardClient } from '../linuxGnomeClipboard';
 
-// Production entry: GnomeClipboardClient drives linux-gnome-clipboard.py over
-// private stdio, enforcing logind lock checks, lease revocation before write,
-// fixed error sanitization, and idle/explicit teardown (unit, fake child).
 function fixture(options: { hasLoginSession?: boolean; unlocked?: boolean } = {}) {
   vi.useFakeTimers();
   let unlocked = options.unlocked ?? true;
@@ -75,7 +72,6 @@ it('reuses one helper for version, read and write, and returns empty for PRIMARY
     content: { text: '你好', html: '<b>你好</b>' },
   });
 
-  // PRIMARY selection checks lock/version and falls back cleanly without sending read.
   const primary = f.client.read(true);
   await vi.advanceTimersByTimeAsync(0);
   expect(JSON.parse(proc.stdin.read().toString())).toEqual({ id: 3, op: 'version' });
@@ -107,7 +103,6 @@ it('refuses access when logind reports locked before or during an operation and 
   proc.stdout.emit('data', 'ready\n');
   await vi.advanceTimersByTimeAsync(0);
   proc.stdin.read();
-  // Lock occurs before read finishes: discard snapshot and close helper.
   f.setUnlocked(false);
   proc.stdout.emit('data', '{"id":1,"formats":["text/plain"],"content":{"text":"secret"}}\n');
   await expect(read).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
@@ -170,7 +165,6 @@ it('sanitizes unexpected helper errors, preserves known error codes, and retires
   proc.stdout.emit('data', '{"id":2,"error":"leaked-raw-clipboard-details"}\n');
   await expect(req2).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
 
-  // Idle timer gracefully closes stdin so Mutter's sharing indicator turns off.
   await vi.advanceTimersByTimeAsync(15_000);
   expect(proc.stdin.writableEnded).toBe(true);
   await vi.advanceTimersByTimeAsync(1500);

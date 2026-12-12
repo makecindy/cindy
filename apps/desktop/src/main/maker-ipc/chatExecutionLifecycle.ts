@@ -19,14 +19,6 @@ export interface ChatExecutionLifecycle<TTerminal> {
   markSettled(): boolean;
 }
 
-/**
- * Creates the one-shot state machine for one server execution epoch.
- *
- * This diagnostic record tracks local transitions independently of delivery.
- * Cancellation is terminal here, even when markSettled runs. A concurrent
- * direct-room handoff can still send a complete receipt while this record
- * remains cancelled. Read the delivery result from the Chat Server receipt.
- */
 export function createChatExecutionLifecycle<TTerminal>(ref: ChatExecutionRef): ChatExecutionLifecycle<TTerminal> {
   let state: ChatExecutionLifecycleState = 'claimed';
   let terminal: TTerminal | undefined;
@@ -54,7 +46,6 @@ export function createChatExecutionLifecycle<TTerminal>(ref: ChatExecutionRef): 
   };
 }
 
-/** Stable operation IDs for non-heartbeat execution updates. */
 export function chatExecutionOperationId(ref: ChatExecutionRef, action: string): string {
   return `chat:${ref.id}:${ref.epoch}:${action}`;
 }

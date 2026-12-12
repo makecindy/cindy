@@ -1,12 +1,4 @@
-/**
- * Build a `DbClient` over an already-open better-sqlite3 handle.
- *
- * The Desktop entry owns its module-level connection; a Node host owns its own.
- * Both wrap the identical transaction handlers, so callers see one storage
- * contract regardless of which process opened the database. Electron is not
- * imported here on purpose.
- */
-
+import { memberWriter, assertMemberFence } from '../../device-link/memberWriteFence.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { DbErrorBoundary } from './DbErrorBoundary.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -21,10 +13,8 @@ import { readLocalWorktreeReferences } from '../worker/worktreeReferences.js';
 import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
 
 export interface DbHandleClientDeps {
-  /** The live connection this client speaks through. */
   db: Database.Database;
   drizzle: BetterSQLite3Database<typeof schema>;
-  /** Closes the connection when the owner disposes the client. */
   dispose?: () => Promise<void>;
   nativeBinding?: string;
   onCorruption?: (error: Error) => void;
@@ -39,14 +29,9 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
     boundary.assertAvailable();
     try { return fn(); } catch (error) { boundary.observeError(error); throw error; }
   };
-  // Guard the connection and prepared statements, not just the public query
-  // wrappers. Native Drizzle transactions can catch an error inside a callback;
-  // the very next statement must already be blocked in that same callback.
   function guard<T extends object>(value: T): T {
     const existing = guarded.get(value);
     if (existing) return existing as T;
-    // A facade target avoids violating native read-only property invariants
-    // (better-sqlite3's transaction variants are non-configurable properties).
     const facade = typeof value === 'function' ? function () {} : Object.create(Object.getPrototypeOf(value));
     const proxy = new Proxy(facade, {
       get(_target, prop) {
@@ -67,8 +52,6 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
               const callback = args[0] as (...values: unknown[]) => unknown;
               args = [(...values: unknown[]) => {
                 const result = callback(...values);
-                // A swallowed corruption must roll back, never commit a
-                // partially executed transaction. Native rollback is cleanup.
                 boundary.assertAvailable();
                 return result;
               }, ...args.slice(1)];
@@ -90,6 +73,7 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
   }
   let guardedDrizzle: BetterSQLite3Database<typeof schema> | undefined;
   return {
+    withMemberDatabase: operation => run(() => operation(deps.db)),
     readLocalWorktreeReferences: async (): Promise<LocalWorktreeReference[]> =>
       run(() => readLocalWorktreeReferences(guard(deps.db), Database, deps.nativeBinding)),
     query: async <T = unknown>(sql: string, params: unknown[] = []) =>
@@ -111,14 +95,17 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
         invalidateSessionGetFlight();
         try {
           preSend?.();
-          return runInprocTx(guard(deps.db), { name, args });
+          const execute = () => runInprocTx(guard(deps.db), { name, args }, preSend);
+          const fence = memberWriter.getStore();
+          return fence ? deps.db.transaction(() => {
+            assertMemberFence(deps.db, fence);
+            return execute();
+          }).immediate() : execute();
         } finally {
           invalidateSessionGetFlight();
         }
       })) as DbClient['tx'],
     get drizzle() {
-      // Preserve native synchronous Drizzle semantics while sharing the same
-      // connection and isolation boundary as RPC/transaction consumers.
       guardedDrizzle ??= drizzle(guard(deps.db), { schema });
       return guardedDrizzle;
     },

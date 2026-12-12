@@ -11,7 +11,8 @@ import type { AgentDeps } from '@cindy/maker-core';
 import { builtInSkillDescriptorsAsync, sharedBuiltInSkillsRoot, type BuiltInSkillDescriptor } from './built-in-skills.js';
 import { hasTrustedFirstPartySource, isTrustedPublicCindyResource } from '../cindy-brain/ghostFirstPartyPrivilege.js';
 import type { GhostFirstPartyFactsLoad, GhostFirstPartyFactsPurpose } from '../cindy-brain/ghostFirstPartyFacts.js';
-import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { installedGhostStoragePart, pluginInstallStoragePart } from '../../shared/pluginIdentity.js';
+import type { ApprovedPluginSkillSnapshot } from '../cindy-brain/ghostInstallReceipt.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { getAppDataDir, getUserDataDir } from '../userDataPath.js';
 
@@ -38,21 +39,26 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+type ListedPluginSkillSnapshot = ApprovedPluginSkillSnapshot & {
+  items: ReadonlyArray<{ dir: string; name: string; description?: string }>;
+};
+
 interface ManagedSkillsRequestScope {
+  onApprovedSnapshot?: (snapshot: ListedPluginSkillSnapshot) => void;
+  passiveListing: boolean;
   builtInDescriptors: Map<string, Promise<BuiltInSkillDescriptor[]>>;
   managedSkillsByInstance: WeakMap<object, Map<string, Promise<ManagedSkill[]>>>;
 }
 
 const managedSkillsRequestScope = new AsyncLocalStorage<ManagedSkillsRequestScope>();
 
-/**
- * Request-scoped deduplication for a single IPC listing request.
- * Shares freshly verified built-in descriptors and managed skills across sub-stages
- * (`global-assets`, `identity`, `scan`, official attestation) without caching across requests.
- */
-export function runWithManagedSkillsRequestScope<T>(fn: () => Promise<T>): Promise<T> {
+export function runWithManagedSkillsRequestScope<T>(
+  fn: () => Promise<T>,
+  { passiveListing = false, onApprovedSnapshot }: Pick<ManagedSkillsRequestScope, 'onApprovedSnapshot'> & { passiveListing?: boolean } = {},
+): Promise<T> {
   return managedSkillsRequestScope.run(
     {
+      passiveListing, onApprovedSnapshot,
       builtInDescriptors: new Map(),
       managedSkillsByInstance: new WeakMap(),
     },
@@ -60,7 +66,6 @@ export function runWithManagedSkillsRequestScope<T>(fn: () => Promise<T>): Promi
   );
 }
 
-/** Read verified built-in descriptors once per active request scope; never cached across requests. */
 export function readBuiltInSkillDescriptorsInRequestScope(
   userDataDir: string,
   appDataDir?: string,
@@ -78,17 +83,10 @@ export function readBuiltInSkillDescriptorsInRequestScope(
   return pending;
 }
 
-/**
- * Cindy-managed Skills (built-in and approved plugin Skills), shared by Desktop
- * and the Node Host. Moved verbatim from managed-skills.ts; the plugin registry
- * reads arrive as ports and the two roots come from the injected directories.
- */
 export interface ManagedSkillsPorts {
-  /** Installed plugins available to the active owner (Desktop: listAvailableGhostsAsync). */
+  listApprovedPluginSkills?(): Promise<readonly ListedPluginSkillSnapshot[]>;
   listAvailableGhosts(): Promise<InstalledGhost[]>;
-  /** Re-verifies an approved Skill snapshot against its install receipt. */
   getGhostManager(): { verifyApprovedSkillSnapshot(ghost: InstalledGhost): Promise<boolean> };
-  /** First-party facts for a plugin instance (Desktop: loadGhostFirstPartyFactsForGhost). */
   loadGhostFirstPartyFactsForGhost(ghostId: string, purpose: GhostFirstPartyFactsPurpose): GhostFirstPartyFactsLoad;
 }
 
@@ -104,7 +102,6 @@ interface ManagedSkillCandidate {
 
 async function readManagedSkillCandidate(candidate: ManagedSkillCandidate): Promise<ManagedSkill | null> {
   try {
-    // Bind the verified source itself, not a mutable discovery projection.
     const file = await fsp.realpath(path.join(candidate.directory, 'SKILL.md'));
     const { data } = matter(await fsp.readFile(file, 'utf8'));
     return {
@@ -129,17 +126,17 @@ async function readManagedSkillCandidate(candidate: ManagedSkillCandidate): Prom
 export function createManagedSkills(ports: ManagedSkillsPorts) {
   const instanceToken = {};
 
-  /** Ownership roots for retiring private Codex links, never directories to scan. */
   async function cindyManagedSkillRoots(): Promise<string[]> {
     return [getUserDataDir(), sharedBuiltInSkillsRoot(getAppDataDir())];
   }
 
   const computeCindyManagedSkills = async (owner: string): Promise<ManagedSkill[]> => {
-    // Resolve the plugin manager port before listing so lazy bindings initialize in the same order.
-    const manager = ports.getGhostManager();
+    const request = managedSkillsRequestScope.getStore();
+    const passive = request?.passiveListing === true;
+    const manager = passive ? undefined : ports.getGhostManager();
     const [builtIns, availableGhosts] = await Promise.all([
       readBuiltInSkillDescriptorsInRequestScope(getUserDataDir(), getAppDataDir()),
-      ports.listAvailableGhosts(),
+      manager ? ports.listAvailableGhosts() : [],
     ]);
     const candidates: ManagedSkillCandidate[] = builtIns.map((skill) => ({
       directory: skill.absolutePath,
@@ -148,13 +145,21 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
       cindyOfficial: true,
     }));
 
-    // Reuse receipt verification. Occupants preserved in the projection directory
-    // (real directories, foreign links, stale slots) are not an approval catalog.
+    if (passive) {
+      for (const snapshot of await ports.listApprovedPluginSkills?.() ?? []) {
+        request?.onApprovedSnapshot?.(snapshot);
+        for (const item of snapshot.items) candidates.push({
+          directory: path.join(snapshot.root, item.dir), name: item.name, description: item.description,
+          namespace: 'cindy-plugin-' + pluginInstallStoragePart(snapshot.relId), cindyOfficial: false,
+        });
+      }
+    }
+
     const skillGhosts = availableGhosts.filter((ghost) => ghost.enabled && Boolean(ghost.approvedSkillRoot));
     const verifiedFlags = await mapWithConcurrency(
       skillGhosts,
       MANAGED_SKILL_IO_CONCURRENCY,
-      (ghost) => manager.verifyApprovedSkillSnapshot(ghost),
+      (ghost) => manager?.verifyApprovedSkillSnapshot(ghost) ?? Promise.resolve(false),
     );
 
     for (let i = 0; i < skillGhosts.length; i += 1) {
@@ -213,11 +218,9 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
     return pending;
   };
 
-  /** Attest from the actual installed source, never from a name or skill frontmatter. */
   async function markCindyOfficialSkills<T extends { path?: string }>(
     skills: readonly T[], remoteHostId?: string,
   ): Promise<Array<T & { cindyOfficial: boolean; enabled?: boolean }>> {
-    // SSH paths belong to that machine; local installations cannot attest them.
     return attestCindyOfficialSkillsAsync(skills, remoteHostId ? [] : await listCindyManagedSkills(), remoteHostId);
   }
 
@@ -279,12 +282,10 @@ export function attestCindyOfficialSkills<T extends { path?: string }>(skills: r
   const disabled = new Set(remoteHostId ? [] : readDisabledSkillPathsForListing());
   return skills.map(skill => {
     let cindyOfficial = false;
-    // Attest by the resolved file, but keep the discovered path as the Skill's identity:
-    // a task frozen with the lexical (symlink) path must still match it on resume.
     if (!remoteHostId && skill.path && officialPaths.size > 0) {
       try {
         cindyOfficial = officialPaths.has(fs.realpathSync.native(skill.path));
-      } catch { /* Missing source. */ }
+      } catch { }
     }
     return { ...skill, cindyOfficial,
       ...(!remoteHostId && disabled.size > 0 && skill.path && disabled.has(skillActivationKey(skill.path)) ? { enabled: false } : {}),

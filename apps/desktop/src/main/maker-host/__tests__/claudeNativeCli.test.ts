@@ -1,7 +1,3 @@
-/**
- * claude-native-cli —— 内置 Claude Code CLI 的登录态读取、登录拉起与代理 env。
- * CLI 子进程用假 child 代替;代理解析与 SOCKS 桥 mock 掉。
- */
 import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +16,6 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp/cindy-test-user-data' } }));
 vi.mock('@cindy/maker-core', async () => {
-  // Keep the real status parser under test; only the ambient env is stubbed.
   const actual = await vi.importActual<typeof import('@cindy/maker-core')>('@cindy/maker-core');
   return { cleanProcessEnv: () => ({ PATH: '/usr/bin' }), parseClaudeCliLoginStatus: actual.parseClaudeCliLoginStatus };
 });
@@ -45,8 +40,6 @@ vi.mock('node:worker_threads', () => ({
     constructor(_file: string, { workerData }: { workerData: { binary: string; env: NodeJS.ProcessEnv } }) {
       super();
       h.workers.push(this);
-      // The worker transport is simulated; existing status/login cases still
-      // drive the production client and observe the public authentication result.
       const child = h.spawn(workerData.binary, ['auth', 'status', '--json'], { env: workerData.env });
       let stdout = '';
       child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
@@ -120,12 +113,10 @@ beforeEach(() => {
 });
 
 describe('parseClaudeCliLoginStatus', () => {
-  // Unit: official auth status already exposes the tier, but our parser discarded it.
   it.each(['max_5x', 'max_20x', 'future_tier'])('preserves the upstream tier %s without guessing a product name', planTier => {
     expect(parseClaudeCliLoginStatus(JSON.stringify({ ...JSON.parse(SUBSCRIPTION), planTier })))
       .toMatchObject({ subscriptionType: 'max', planTier });
   });
-  // Login expiry is advisory metadata from the official CLI, never an auth verdict.
   it.each(['2026-12-01T12:00:00.000Z', '2020-01-01T00:00:00.000Z'])('preserves a valid login deadline without signing the account out (%s)', (loginExpiresAt) => {
     expect(parseClaudeCliLoginStatus(JSON.stringify({ ...JSON.parse(SUBSCRIPTION), loginExpiresAt })))
       .toMatchObject({ loggedIn: true, loginExpiresAt });
@@ -196,7 +187,6 @@ describe('claudeCliNetworkEnv', () => {
       NO_PROXY: 'localhost,127.0.0.1,::1',
       no_proxy: 'localhost,127.0.0.1,::1',
     });
-    // 桥拿到的是逐目标解析器,而不是「对 api.anthropic.com 解析出的那一个代理」。
     expect(h.bridge).toHaveBeenCalledWith(expect.any(Function));
   });
 
@@ -222,8 +212,6 @@ describe('claudeCliNetworkEnv', () => {
 });
 
 describe('登录态读取', () => {
-  // Standard: a display-name-only refresh must update the cached card and notify
-  // observers even when the CLI's legacy subscription classification is unchanged.
   it('publishes an official display-name change from the worker result', async () => {
     const listener = vi.fn();
     onClaudeCliLoginStatusChange(listener);
@@ -235,8 +223,6 @@ describe('登录态读取', () => {
     expect(listener).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ planDisplayName: 'Ultra' }));
   });
-  // Standard: identity verification must not accept stale default metadata, and
-  // a forced post-login read must run after any earlier in-flight profile read.
   it('requires a fresh default identity while ordinary display retains its fallback', async () => {
     h.spawn.mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
     await refreshClaudeCliLoginStatus();
@@ -257,8 +243,6 @@ describe('登录态读取', () => {
     await expect(fresh).resolves.toEqual({ loggedIn: false });
     expect(h.spawn).toHaveBeenCalledTimes(2);
   });
-  // KFJS unit regression: a worker dying before its response must release the
-  // in-flight status query and keep the previous login result (no hung refresh).
   it('worker 提前退出时保留上次状态，force 可以重新查询', async () => {
     h.spawn.mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
     await refreshClaudeCliLoginStatus();
@@ -285,7 +269,6 @@ describe('登录态读取', () => {
     h.binary = null;
     await expect(refreshClaudeCliLoginStatus()).resolves.toEqual({ loggedIn: false });
     expect(h.spawn).not.toHaveBeenCalled();
-    // 启动期二进制准备完成后的补读:不能被上一次「未就绪」挡在 30s 退避里。
     h.binary = '/opt/cindy/claude';
     h.spawn.mockImplementation(() => fakeChild({ stdout: SUBSCRIPTION }));
     await expect(readClaudeCliLoginStatus()).resolves.toMatchObject({ loggedIn: true });
@@ -309,7 +292,6 @@ describe('登录态读取', () => {
     expect(h.spawn).toHaveBeenCalledTimes(1);
     release();
     await vi.waitFor(() => expect(peekClaudeCliLoginStatus()).toMatchObject({ loggedIn: true }));
-    // 有新鲜缓存时直接返回,不再拉起。
     await expect(readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: true })).resolves.toMatchObject({
       loggedIn: true,
     });
@@ -318,8 +300,6 @@ describe('登录态读取', () => {
 });
 
 describe('runClaudeCliLogin', () => {
-  // The explicit renew action used to return the still-valid login without opening
-  // the official flow. Its directory and expected identity must survive all three calls.
   it('renews only the selected profile and checks its identity and new deadline', async () => {
     const loginExpiresAt = '2026-12-12T00:00:00.000Z';
     h.spawn
@@ -408,7 +388,6 @@ type FakeSdkChild = FakeChild & {
   stdin: EventEmitter & { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
 };
 
-/** SDK 模式的假 CLI:收到 get_usage 请求后按 reply 回一行(reply 为 null 时不回)。 */
 function fakeSdkChild(reply: (requestId: string) => unknown, exitOnEof = true): FakeSdkChild {
   const child = fakeChild('hang') as FakeSdkChild;
   const stdin = new EventEmitter() as FakeSdkChild['stdin'];
@@ -464,7 +443,6 @@ describe('readClaudeCliPlanUsage', () => {
       }), false);
       h.spawn.mockReturnValue(child);
       await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
-      // 模拟内置 Claude CLI 在 macOS/Windows 上收尾及写回轮换后的 refresh token（~11s）。
       await vi.advanceTimersByTimeAsync(11_000);
       expect(child.kill).not.toHaveBeenCalled();
       child.emit('close', 0);
@@ -482,7 +460,6 @@ describe('readClaudeCliPlanUsage', () => {
         type: 'control_response',
         response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
       }), false);
-      // 忽略 SIGTERM，仅在 SIGKILL 时退出，验证两段升级。
       stubborn.kill = vi.fn((signal?: NodeJS.Signals | number) => {
         if (signal === 'SIGKILL') setImmediate(() => stubborn.emit('close', null));
         return true;
@@ -500,7 +477,6 @@ describe('readClaudeCliPlanUsage', () => {
       expect(stubborn.kill).toHaveBeenLastCalledWith('SIGKILL');
       await new Promise((resolve) => setImmediate(resolve));
 
-      // 响应 SIGTERM 正常退出的进程不会收到 SIGKILL。
       const polite = fakeSdkChild((id) => ({
         type: 'control_response',
         response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
@@ -575,10 +551,8 @@ describe('readClaudeCliPlanUsage', () => {
       .mockReturnValueOnce(otherProfile)
       .mockReturnValueOnce(second);
 
-    // 默认目录的 undefined 与显式 ~/.claude 并发调用应合并为同一进程。
     const callA = readClaudeCliPlanUsage();
     const callB = readClaudeCliPlanUsage(path.join(homedir(), '.claude'));
-    // 不同配置目录不受默认目录阻塞。
     const callOther = readClaudeCliPlanUsage('/profiles/other');
     await expect(callOther).resolves.toEqual({ rateLimits: RATE_LIMITS });
     expect(h.spawn).toHaveBeenCalledTimes(2);
@@ -591,7 +565,6 @@ describe('readClaudeCliPlanUsage', () => {
     ]);
     expect(h.spawn).toHaveBeenCalledTimes(2);
 
-    // first 已返回额度但尚未退出：后续同目录请求必须等待 first 关闭后才拉起新进程。
     const callAfter = readClaudeCliPlanUsage();
     await new Promise((resolve) => setImmediate(resolve));
     expect(h.spawn).toHaveBeenCalledTimes(2);
@@ -608,7 +581,6 @@ describe('readClaudeCliPlanUsage', () => {
   ])('%s在额度查询未返回前换号，新账号等待旧进程退出且不复用旧账号额度', async (_label, configDir) => {
     const rateLimitsA = { limits: [{ kind: 'session', percent: 12, resets_at: '2026-09-26T04:00:00Z' }] };
     const rateLimitsB = { limits: [{ kind: 'session', percent: 87, resets_at: '2026-09-26T08:00:00Z' }] };
-    // 先把登录态确立为账号 A。
     h.spawn.mockReturnValueOnce(fakeChild({
       stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'a@example.com', subscriptionType: 'max' }),
     }));
@@ -635,7 +607,6 @@ describe('readClaudeCliPlanUsage', () => {
     const readA = readClaudeCliPlanUsage(configDir);
     await vi.waitFor(() => expect(releaseA).toBeTypeOf('function'));
 
-    // A 的查询仍在途中时切换到账号 B 并刷新登录态。
     h.spawn.mockReturnValueOnce(fakeChild({
       stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'b@example.com', subscriptionType: 'max' }),
     }));
@@ -643,8 +614,6 @@ describe('readClaudeCliPlanUsage', () => {
 
     h.spawn.mockReturnValueOnce(childB);
     const spawnCountBeforeB = h.spawn.mock.calls.length;
-    // B 发起两次并发读取（默认账号同时覆盖 undefined 与显式 ~/.claude）：不得复用 A 的在途请求，
-    // 且 B 自己应合并为同一进程并在 A 退出后拉起。
     const readB1 = readClaudeCliPlanUsage(configDir);
     const readB2 = readClaudeCliPlanUsage(configDir ?? path.join(homedir(), '.claude'));
 
@@ -673,7 +642,6 @@ describe('readClaudeCliPlanUsage', () => {
     const queued = readClaudeCliPlanUsage();
     await new Promise((resolve) => setImmediate(resolve));
 
-    // 等待 first 收尾期间，登录态变为「长期令牌但普通登录已失效」。
     publishClaudeCliLoginStatus({
       loggedIn: true,
       email: 'a@example.com',

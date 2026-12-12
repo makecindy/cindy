@@ -8,10 +8,7 @@ type PendingAckEntry = {
 const pendingReleases = new WeakMap<object, Map<string, Promise<void>>>();
 const pendingAcks = new WeakMap<object, Map<string, PendingAckEntry>>();
 
-/** An ACK from an invalidated subscription cannot complete a still-held owner's
- * request. Re-evaluate ownership and obtain a fresh ACK, without reopening links. */
 export async function confirmTrackedSubscription(deps: {
-  /** Client identity isolates accounts/connections; generations isolate recovery. */
   share?: { scope: object; deviceId: string };
   isCurrent(): boolean;
   generation(): string;
@@ -62,8 +59,6 @@ export async function confirmTrackedSubscription(deps: {
   }
 }
 
-/** Late focus cleanups for one released topic/generation share the wire call.
- * A subsequent acquisition/release has a new generation and cannot join it. */
 export async function releaseTrackedSubscription(deps: {
   share: { scope: object; deviceId: string };
   topics: readonly Topic[];
@@ -91,8 +86,6 @@ export async function releaseTrackedSubscription(deps: {
   await Promise.all(waits);
 }
 
-/** Observable projection of the existing ACK table. A release/re-ACK produces a
- * new identity even when the final topic names are identical. */
 export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
   private revision = 0;
   private revisions = new Map<string, Map<Topic, number>>();
@@ -110,7 +103,6 @@ export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
       : null;
   }
 
-  /** Releasing a not-yet-ACKed topic must also fence its pending acquisition. */
   invalidate(deviceId: string, topics?: readonly Topic[]): void {
     const revision = ++this.revision;
     if (!topics) this.invalidations.set(deviceId, revision);
@@ -126,7 +118,6 @@ export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
       ...topics.map(topic => this.topicInvalidations.get(deviceId)?.get(topic) ?? 0));
   }
 
-  /** Fence the released topics even when their first ACK has not arrived. */
   release(deviceId: string, topics: readonly Topic[]): void {
     if (!topics.length) return;
     this.invalidate(deviceId, topics);
@@ -141,7 +132,6 @@ export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
     super.set(deviceId, topics);
     const revision = ++this.revision;
     const previousRevisions = this.revisions.get(deviceId);
-    // An unrelated topic's ACK/release must not invalidate still-held topics.
     this.revisions.set(deviceId, new Map([...topics].map(topic => [topic,
       previous?.has(topic) ? previousRevisions?.get(topic) ?? revision : revision,
     ])));

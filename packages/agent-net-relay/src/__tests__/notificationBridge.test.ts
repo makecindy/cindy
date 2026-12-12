@@ -1,9 +1,3 @@
-/** Unit: public bridge configuration/factory. Embedded/CLI V2 relays had no
- * delivery callback even when a provider bridge was configured. Kernel socket
- * tests inject notify directly and cannot catch missing host configuration.
- * Minimal failures: a partial endpoint/secret pair, a malformed secret, or a
- * rejected delivery exposing upstream text. A separate module needs filesystem
- * and fetch fakes, unlike identity or actual-socket tests; no real I/O/waits. */
 import { expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { tmpdir } from 'node:os';

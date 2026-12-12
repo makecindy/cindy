@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import type { CompanionEnvironment, CompanionDiscoveryEnvironment } from './environment.js';
 
-/** Only live connection inputs belong in discovery, never original files or retry archives. */
 export function projectEnvironmentDiscovery(value: CompanionEnvironment): CompanionDiscoveryEnvironment {
   return { env: value.env, mcp: value.mcp, pendingImport: !!value.pendingImport,
     identity: createHash('sha256').update(JSON.stringify([value.env, value.mcp, value.credentials])).digest('hex') };
@@ -21,8 +20,6 @@ function isLarge(value: unknown): boolean {
   return visit(value);
 }
 
-// Static, self-contained Node code so packaged Main needs no external worker
-// asset or runtime module import. Imported data is a message, never source code.
 const JSON_WORKER = `
 const { parentPort } = require('node:worker_threads');
 const { createHash } = require('node:crypto');
@@ -71,7 +68,6 @@ export async function decodeEnvironment<T>(value: string, assertOwner: () => voi
   return value.length > LARGE_JSON ? convert<T>('decode', value, assertOwner) : JSON.parse(value) as T;
 }
 
-/** Legacy recovery parses the archive in a worker but clones only connection metadata back to Main. */
 export async function decodeEnvironmentDiscovery(value: string, assertOwner: () => void): Promise<CompanionDiscoveryEnvironment> {
   assertOwner();
   if (value.length > LARGE_JSON) return convert('discovery', value, assertOwner);

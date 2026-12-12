@@ -4,7 +4,6 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { hostRuntimeLayout, resolveSourceElectronBinary } from '../runtime-layout.mjs';
 
-/** A trusted OS-facts worker; it has no task store, renderer or listening port. */
 export async function preparePowerWorker() {
   const layout = hostRuntimeLayout();
   if (layout.packaged) {

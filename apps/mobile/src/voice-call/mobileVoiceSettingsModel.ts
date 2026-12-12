@@ -7,11 +7,13 @@ import {
   type RemoteVoiceCallModelOption,
   type RemoteVoiceCallPerMinuteEstimate,
   type RemoteVoiceCallProtocol,
+  type RemoteVoiceCallRealtimeTier,
   type RemoteVoiceCallSelection,
   type RemoteVoiceCallSettingsResult,
   type RemoteVoiceCallSpeechModelOption,
   type RemoteVoiceCallSpeechProtocol,
   type RemoteVoiceCallSpeechSelection,
+  type RemoteVoiceCallTierVoicePreference,
   type RemoteVoiceCallVoiceOption,
   type RemoteVoiceCallVoicesResult,
 } from '@cindy/device-link';
@@ -88,6 +90,7 @@ export function resolveRemoteVoiceOptions(
   model: RemoteVoiceCallModelOption | undefined,
   protocol: RemoteVoiceCallProtocol,
 ): RemoteVoiceCallVoiceOption[] {
+  if (model?.realtimeVoice !== undefined) return model.systemVoices;
   if (model && model.systemVoices.length > 0 && (!model.protocol || model.protocol === protocol)) {
     return model.systemVoices;
   }
@@ -152,7 +155,7 @@ export function buildSelectionForModel(
     ...(model.agent ? { agent: model.agent } : {}),
     modelId: model.id,
     protocol,
-    voice: voices[0]?.id ?? 'marin',
+    voice: model.realtimeVoice !== undefined ? model.realtimeVoice?.defaultVoiceId ?? '' : voices[0]?.id ?? 'marin',
   };
 }
 
@@ -325,6 +328,20 @@ export function isRemoteVoiceSettingsV2(result: RemoteVoiceCallSettingsResult): 
   return result.globalMode !== undefined;
 }
 
+export function isRemoteVoiceSettingsV3(result: RemoteVoiceCallSettingsResult): boolean {
+  return result.globalRealtimeTier !== undefined;
+}
+
+export function findRecommendedRemoteTierModel(
+  models: readonly RemoteVoiceCallModelOption[],
+  tier: RemoteVoiceCallRealtimeTier,
+): RemoteVoiceCallModelOption | undefined {
+  const tagged = models.find((m) => m.providerId === 'xd' && m.recommendedTier === tier);
+  if (tagged) return tagged;
+  const legacyId = tier === 'pro' ? REMOTE_CINDY_REALTIME_PRO_MODEL_ID : REMOTE_CINDY_REALTIME_MODEL_ID;
+  return models.find((m) => m.providerId === 'xd' && m.id === legacyId);
+}
+
 function parseRemotePerMinuteEstimate(
   raw: unknown,
 ): RemoteVoiceCallPerMinuteEstimate | undefined {
@@ -362,11 +379,45 @@ function parseRemotePerMinuteEstimate(
 function sanitizeRemoteVoiceModelOption(
   model: RemoteVoiceCallModelOption,
 ): RemoteVoiceCallModelOption {
-  if (!model || typeof model !== 'object' || !('estimatedPerMinute' in model)) return model;
-  const estimatedPerMinute = parseRemotePerMinuteEstimate(model.estimatedPerMinute);
-  if (estimatedPerMinute) return { ...model, estimatedPerMinute };
-  const { estimatedPerMinute: _dropped, ...rest } = model;
-  return rest;
+  if (!model || typeof model !== 'object') return model;
+  let next: RemoteVoiceCallModelOption = model;
+  if ('estimatedPerMinute' in next) {
+    const estimatedPerMinute = parseRemotePerMinuteEstimate(next.estimatedPerMinute);
+    if (estimatedPerMinute) {
+      next = { ...next, estimatedPerMinute };
+    } else {
+      const { estimatedPerMinute: _dropped, ...rest } = next;
+      next = rest;
+    }
+  }
+  if ('recommendedTier' in next) {
+    if (next.recommendedTier !== 'standard' && next.recommendedTier !== 'pro') {
+      const { recommendedTier: _droppedTier, ...rest } = next;
+      next = rest;
+    }
+  }
+  return next;
+}
+
+function parseRemoteTierVoicePref(raw: unknown): RemoteVoiceCallTierVoicePreference | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const record = raw as Partial<RemoteVoiceCallTierVoicePreference>;
+  const voice =
+    typeof record.voice === 'string' && record.voice.trim() && record.voice.length <= 128
+      ? record.voice.trim()
+      : undefined;
+  const speed =
+    typeof record.speed === 'number' &&
+    Number.isFinite(record.speed) &&
+    record.speed >= 0.01 &&
+    record.speed <= 10
+      ? record.speed
+      : undefined;
+  if (voice === undefined && speed === undefined) return undefined;
+  return {
+    ...(voice !== undefined ? { voice } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+  };
 }
 
 export function parseRemoteVoiceSettingsResult(
@@ -387,6 +438,28 @@ export function parseRemoteVoiceSettingsResult(
   }
   if (typeof record.globalModeCustomized === 'boolean') {
     parsed.globalModeCustomized = record.globalModeCustomized;
+  }
+  if (record.globalRealtimeTier === 'standard' || record.globalRealtimeTier === 'pro') {
+    parsed.globalRealtimeTier = record.globalRealtimeTier;
+  }
+  if (typeof record.globalRealtimeTierCustomized === 'boolean') {
+    parsed.globalRealtimeTierCustomized = record.globalRealtimeTierCustomized;
+  }
+  if (
+    record.globalRealtimeTierVoicePreferences &&
+    typeof record.globalRealtimeTierVoicePreferences === 'object' &&
+    !Array.isArray(record.globalRealtimeTierVoicePreferences)
+  ) {
+    const prefs: Partial<Record<RemoteVoiceCallRealtimeTier, RemoteVoiceCallTierVoicePreference>> = {};
+    for (const tier of ['standard', 'pro'] as const) {
+      const pref = parseRemoteTierVoicePref(
+        (record.globalRealtimeTierVoicePreferences as Record<string, unknown>)[tier],
+      );
+      if (pref) prefs[tier] = pref;
+    }
+    if (Object.keys(prefs).length > 0) {
+      parsed.globalRealtimeTierVoicePreferences = prefs;
+    }
   }
   if (record.globalRealtimeSelection !== undefined) {
     parsed.globalRealtimeSelection = record.globalRealtimeSelection ?? null;

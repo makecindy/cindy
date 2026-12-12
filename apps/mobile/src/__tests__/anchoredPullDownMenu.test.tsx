@@ -193,7 +193,6 @@ const actions: NativePullDownAction[] = [
     title: "More",
     subactions: [{ id: "more.rename", title: "Rename" }],
   },
-  // 排队菜单的图标在缺少 iOS 原生菜单的兼容包中也要显示(unit,最小一个图标动作)。
   { id: "delete", title: "Delete", destructive: true,
     icon: forwardRef(() => <i data-icon="delete" />) },
   { id: "locked", title: "Locked", disabled: true },
@@ -326,5 +325,33 @@ describe("Android anchored pull-down menu", () => {
     click('[data-testid="trigger.menu.backdrop"]');
     expect(q("[data-modal]")).toBeNull();
     expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps an expanded keepPresented menu open while disabled toggles on and ignores clicks until re-enabled", () => {
+    const onAction = vi.fn();
+    const draw = (disabled: boolean) =>
+      act(() => {
+        root.render(
+          createElement(AnchoredPullDownMenu, {
+            actions,
+            disabled,
+            onAction,
+            testID: "trigger",
+            children: createElement("span", { accessibilityLabel: "Quick" }, "Quick"),
+          }),
+        );
+      });
+    draw(false);
+    click('[data-testid="trigger"]');
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(true);
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(false);
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(2);
   });
 });

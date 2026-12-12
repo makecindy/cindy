@@ -1,12 +1,3 @@
-/**
- * 手机管理「我分享的供应商」(docs/product-rules/provider-sharing.md §7.6)：查看组内电脑与额度、生成分享链接、
- * 处理申请。全部经同账号管理通道(`provider-group:remote` 的 `manage-share` 与 `view`，协议记录见
- * docs/dev-rules/protocol-compatibility/provider-group-same-account-management.md)交给供应商所在电脑执行，
- * 手机不保存分享，也不直接访问分享服务；每个动作仍由那台电脑校验账号与归属。
- *
- * 这里只做请求构造与回包解析。回包来自另一台设备：字段不符就当作读取失败，不拼凑部分结果；
- * 写请求(生成链接、同意、拒绝)不重放，结果不明时由界面重新读取现状。
- */
 import { PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_LINK_TTL_MS } from '@cindy/device-link';
 import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 
@@ -17,13 +8,6 @@ export type ShareManagementInvoke = <T = unknown>(
   opts?: { preSend?: () => void },
 ) => Promise<T>;
 
-/**
- * - `needs-update`：那台电脑(或分享服务)的版本不认识这个操作；
- * - `offline`：那台电脑暂时连不上；
- * - `not-found`：申请已在别处处理、撤回或过期；
- * - `not-ready`：那台电脑的分享服务还没就绪(未登录、未连上分享服务)；
- * - `failed`：其余，包含回包格式不符。
- */
 export type ShareManagementErrorCode = 'needs-update' | 'offline' | 'not-found' | 'not-ready' | 'failed';
 
 export class ShareManagementError extends Error {
@@ -38,14 +22,12 @@ export interface ShareManagementMember {
   displayName: string;
   avatarUrl: string | null;
   status: 'active' | 'paused';
-  /** 分享者给这个人写的备注；有备注时优先显示，旧电脑没有。 */
   note: string | null;
   runningTasks: number;
 }
 
 export interface ShareManagementRequest {
   requestId: string;
-  /** 这条申请用的是哪条链接(非秘密的摘要)；旧服务端没有。 */
   linkId: string | null;
   displayName: string;
   avatarUrl: string | null;
@@ -64,7 +46,6 @@ export interface ShareManagementShare {
 export interface ShareManagementLink {
   link: string;
   linkId: string;
-  /** 按手机时钟换算的失效时刻：两台设备的时钟可能不同，不直接用那台电脑的绝对时间。 */
   expiresAtMs: number;
 }
 
@@ -74,26 +55,19 @@ export type ShareGroupUnavailableReason = 'provider-off' | 'disconnected' | 'sha
 export interface ShareGroupMember {
   key: string;
   kind: 'local' | 'device' | 'share';
-  /** 电脑名；分享来的电脑不显示电脑名，见 ownerName(那台读不到分享时这里为空字符串)。 */
   label: string;
-  /** 同一台电脑上有几个账号时用来区分。 */
   providerName: string | null;
-  /** 分享来的电脑：分享者昵称。 */
   ownerName: string | null;
   state: ShareGroupMemberState;
   reason: ShareGroupUnavailableReason | null;
   running: number;
   coolingUntilMs: number | null;
-  /** 可信的配额快照确认已用完(不是普通冷却)。 */
   quotaExhausted: boolean;
-  /** 配额用完时已知的重置时刻；没有可信时刻为 null，界面不猜恢复时间。 */
   quotaResetAtMs: number | null;
-  /** 这台的额度该问哪台电脑的哪个供应商；分享来的电脑不经手机读取额度。 */
   quotaTarget: { deviceId: string; providerId: string } | null;
 }
 
 export interface ShareGroupView {
-  /** false = 这个供应商没有建组，只有所在电脑这一台。 */
   grouped: boolean;
   members: ShareGroupMember[];
 }
@@ -112,15 +86,9 @@ export interface ShareQuotaAccount {
   balance: { remaining: number; total: number | null; currency: 'USD' | 'CNY' } | null;
 }
 
-/**
- * 数量上限只挡远超协议的异常回包，不能比那台电脑自己接受的更严(否则合法的大名单会让整份作废)：
- * 分享与每条分享的成员、申请沿用共享协议解析的上限(packages/device-link 的 providerShareApi.ts list()，10,000；
- * 分享人数不限，见 provider-sharing.md §3)；组成员同 Desktop 的 PROVIDER_GROUP_STORAGE_MEMBER_CAP。
- */
 const MAX_SHARES = 10_000;
 const MAX_PEOPLE = 10_000;
 const MAX_GROUP_MEMBERS = 512;
-/** 一台电脑上一个供应商的订阅账号上限，同 Desktop 的 MAX_SUBSCRIPTION_ACCOUNTS；多出的不显示，不作废整份。 */
 const MAX_QUOTA_ACCOUNTS = 32;
 const MAX_QUOTA_WINDOWS = 32;
 const LINK_ID = /^[a-f0-9]{64}$/;
@@ -145,7 +113,6 @@ function count(value: unknown): number {
   return finite(value) && value > 0 ? Math.min(Math.floor(value), 100_000) : 0;
 }
 
-/** 头像只接受 https 地址，其余按没有头像处理(与 Desktop 解析分享服务回包同口径)。 */
 function avatar(value: unknown): string | null {
   if (typeof value !== 'string' || !value || value.length > 2048) return null;
   try {
@@ -225,7 +192,6 @@ function parseRequest(raw: unknown): ShareManagementRequest | null {
   };
 }
 
-/** `owned` 回包 → 这台电脑上的分享。有一条分享、成员或申请解析不了就整份作废，不显示半份名单。 */
 export function parseOwnedShares(raw: unknown): { ready: boolean; shares: ShareManagementShare[] } | null {
   const value = record(raw);
   if (!value || typeof value.ready !== 'boolean' || !Array.isArray(value.shares) || value.shares.length > MAX_SHARES) {
@@ -254,10 +220,6 @@ export function parseOwnedShares(raw: unknown): { ready: boolean; shares: ShareM
   return { ready: value.ready, shares };
 }
 
-/**
- * 读那台电脑上的分享(成员与待处理申请)。`includeUsage: false`：手机不显示用量，不让那台电脑为此查历史与估价；
- * 旧电脑忽略这个参数、照旧附带用量，手机不读那些字段。
- */
 export async function readOwnedShares(
   invoke: ShareManagementInvoke,
   deviceId: string,
@@ -269,10 +231,6 @@ export async function readOwnedShares(
   return owned.shares;
 }
 
-/**
- * `create-link` 回包 → 链接与按手机时钟换算的失效时刻。缺链接标识说明那台电脑或分享服务较旧：
- * 没有它就认不出哪条申请是这条链接带来的，按需要更新处理，不退回按供应商关注。
- */
 export function parseCreatedShareLink(
   reply: { result: unknown; respondedAt: number },
   receivedAtMs: number,
@@ -314,10 +272,6 @@ export async function decideShareRequest(
 const MEMBER_STATES: readonly ShareGroupMemberState[] = ['available', 'full', 'paused', 'cooling', 'offline', 'unavailable'];
 const UNAVAILABLE_REASONS: readonly ShareGroupUnavailableReason[] = ['provider-off', 'disconnected', 'share-paused', 'share-removed'];
 
-/**
- * 组视图 → 组内每台电脑的状态，以及它的额度该去问谁。没有组时返回 `grouped: false`，由界面只列供应商所在电脑。
- * 状态里有、组设置里没有的条目不采用(那台刚被移出)；格式不符整份作废，分享来的电脑的空名字不算不符。
- */
 export function parseShareGroupView(raw: unknown, hostDeviceId: string): ShareGroupView | null {
   const value = record(raw);
   if (!value || !Array.isArray(value.members) || value.members.length > MAX_GROUP_MEMBERS) return null;
@@ -344,8 +298,6 @@ export function parseShareGroupView(raw: unknown, hostDeviceId: string): ShareGr
     const key = text(status?.key, 512);
     if (!status || !key) return null;
     if (status.kind !== 'local' && status.kind !== 'device' && status.kind !== 'share') return null;
-    // 分享来的电脑不用电脑名称呼(界面用 ownerName，没有时用「分享来的电脑」)：供应商所在电脑读不到那条分享、
-    // 或到点没读完时有意回空字符串(Desktop provider-group/directory.ts)，不能因此作废整组。本账号的电脑总有名字。
     const label = text(status.label, 256) ?? (status.kind === 'share' && typeof status.label === 'string' ? '' : null);
     if (label === null) return null;
     if (!MEMBER_STATES.includes(status.state as ShareGroupMemberState)) return null;
@@ -371,7 +323,6 @@ export function parseShareGroupView(raw: unknown, hostDeviceId: string): ShareGr
   return { grouped: true, members };
 }
 
-/** 读组视图(只读，同一通道的 `view`)。那台电脑没对这个供应商开放远程调用时回的也是「没有组」。 */
 export async function readShareGroupView(
   invoke: ShareManagementInvoke,
   deviceId: string,
@@ -425,10 +376,6 @@ function parseQuotaAccount(raw: unknown): ShareQuotaAccount | null {
   };
 }
 
-/**
- * `quota-account` 回包 → 这台电脑上这个供应商每个账号的额度。新电脑在 `accounts` 里逐个账号列出，
- * 旧电脑只回默认账号那一份。没有读数的状态(离线、不支持等)保留状态，不当成零额度。
- */
 export function parseShareQuotaAccounts(raw: unknown): ShareQuotaAccount[] | null {
   const value = record(raw);
   if (!value) return null;
@@ -439,7 +386,6 @@ export function parseShareQuotaAccounts(raw: unknown): ShareQuotaAccount[] | nul
   return accounts.includes(null) ? null : accounts as ShareQuotaAccount[];
 }
 
-/** 读一台电脑上一个供应商的账号额度(只读；那台电脑对同一份读取有 30 秒缓存并合并在途请求)。 */
 export async function readShareQuota(
   invoke: ShareManagementInvoke,
   deviceId: string,

@@ -35,8 +35,6 @@ describe('mobile message WebView lifecycle accounting', () => {
   });
 });
 
-// Actual native rich-view lifecycle is covered by richContentViews.test.tsx.
-// Keep the consumer gate behavioral: a hidden item must pass inactive to the host.
 it.each([false, true])('passes visible=%s to both rich-content hosts', (active) => {
   const source = readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8');
   const tree = ts.createSourceFile('renderer.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const teamUiSource = readFileSync(resolve(__dirname, '..', 'orcaTeamUiHandlers.ts'), 'utf8');
+const commandSource = readFileSync(resolve(__dirname, '..', 'orcaMemberCommandsCore.ts'), 'utf8');
 const lifecycleSource = readFileSync(resolve(__dirname, '..', 'orcaLifecycleService.ts'), 'utf8');
 const sessionViewSource = readFileSync(
   resolve(
@@ -26,9 +27,10 @@ const desktopUiBinding = registerSource.slice(desktopUiBindingStart, desktopUiBi
 
 describe('Orca UI assignment wiring', () => {
   it('waits for queryable Lead history before sending the deferred task', () => {
-    const start = teamUiSource.indexOf('MAKER_INVOKE.WORKER_DISPATCH_UI_ASSIGNMENT');
-    const end = teamUiSource.indexOf('MAKER_INVOKE.SESSION_DISABLE_ORCA', start);
-    const handler = teamUiSource.slice(start, end);
+    expect(teamUiSource).toContain('commands.dispatch(lead, worker, task, snapshot, wait)');
+    const start = commandSource.indexOf('async function dispatch(');
+    const end = commandSource.indexOf('async function disable(', start);
+    const handler = commandSource.slice(start, end);
 
     const wait = handler.indexOf('deps.waitForLeadHistory(');
     const claim = handler.indexOf('deps.runAssignmentOnce(');
@@ -71,14 +73,9 @@ describe('Orca UI assignment wiring', () => {
   });
 });
 
-// This cross-file guard protects Review tasks from all desktop Orca entries.
-// The shared UI service tests can validate an injected denial, but cannot detect
-// register.ts forgetting to bind the Review guard on the IPC or MCP path.
 it('routes IPC and MCP team and Worker creation through the Review guard', () => {
-  const workerIpcSource = teamUiSource.slice(
-    teamUiSource.indexOf('registry.handle(MAKER_INVOKE.WORKER_CREATE'),
-    teamUiSource.indexOf('registry.handle(MAKER_INVOKE.WORKER_LIST'),
-  );
+  expect(teamUiSource).toContain('registry.handle(MAKER_INVOKE.WORKER_CREATE, commands.create)');
+  const workerIpcSource = commandSource.slice(commandSource.indexOf('async function create('));
   const collabHolderSource = registerSource.slice(
     registerSource.indexOf('orcaCollabServiceHolder = {'),
     registerSource.indexOf('// ─── Agent Team heartbeat watcher'),

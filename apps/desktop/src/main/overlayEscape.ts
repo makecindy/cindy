@@ -1,6 +1,5 @@
 import { globalShortcut } from 'electron';
 
-/** 共用一个 OS Esc 注册；截图优先于语音，释放任一使用方不会注销其他人的按键。 */
 const owners = new Map<symbol, { priority: number; cancel: () => void }>();
 
 export function acquireOverlayEscape(cancel: () => void, priority = 0): (() => void) | null {

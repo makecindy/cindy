@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：分享者电脑的登记入口 handleProviderShareAgentNetLink、放行判断 linkedProviderShareAdmission、
- *   组内执行机签发/撤销 grantLinkedProviderShareExecutor / revokeLinkedProviderShareExecutor、执行机验签
- *   linkedProviderShareExecutorProof / waitLinkedProviderShareExecutorProof、成员撤销与分享清理；受邀者的
- *   linkReceivedProviderShares 经真实 bindAgentNetSharing 装上连接后，agentNetSharing.ts 的会话选路、拓扑投影与附件选路。
- * - Bug／规则依据：2026-11-26/27 旧 Device Link 供应商分享（含供应商组所有执行机）在开启 Agent-Net 后无感改走 Agent-Net，
- *   冷却缩短至 30 分钟并在分享主机重连上线后立即清冷却（docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md）。
- * - 现有覆盖缺口：此前只覆盖「受邀者 ↔ 分享主机」一对一路由与 12 小时固定冷却，未覆盖组内执行机委托签发/验签/不污染 V2
- *   路由表、受邀端直达组内执行机的选路与双向附件、以及分享主机重启上线后的冷却清除与 1 分钟防抖下限。
- * - 最小失败输入：分配到组内执行机 builder13 时 sessionRoute 返回 primary 退回 Device Link；执行机验签时将旧分享写入 V2 路由表；
- *   分享者重启升级后仍被旧冷却挡住 30 分钟；10 秒内抖动重连绕过防抖重复探测。
- * - tier：unit；内存文件系统、系统钥匙串、账号与网络边界替换为桩，无真实网络、无用户数据。
- * - 实测耗时：2026-11-27 本机单独运行约 2.5 秒（测试体 0.47 秒，其余为模块加载）。
- */
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, type Identity } from '@cindy/agent-net-relay';
@@ -88,7 +73,6 @@ import { __testing, ensureLinkedProviderShares, grantLinkedProviderShareExecutor
   waitLinkedProviderShareExecutorProof, waitLinkedProviderShareSocket, wakeLinkedProviderShares } from '../agentNetLinkedShares.js';
 import { PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL } from '../../../shared/providerShareAgentNetLink.js';
 
-/** Account-service identity card shape: a JWT whose iat/exp the sharing client reads for its lifetime. */
 function unitIdentityCard() {
   const iat = Math.floor(Date.now() / 1000), exp = iat + 300;
   return { card: ['e30', Buffer.from(JSON.stringify({ iat, exp })).toString('base64url'), 'unit-signature'].join('.'),
@@ -123,7 +107,6 @@ afterEach(() => { stopAgentNetSharing(); __testing.reset(); vi.useRealTimers(); 
 it('registers a guest key only on a capable official service and admits exactly that key until the member is revoked', async () => {
   const guest = generateIdentity('guest-laptop'), peer = providerShareGuestPeer('share-1', 'member-1', guest.deviceId);
   const keys = { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey } as const;
-  // Agent-Net off, or a service without `linked-provider-shares-v1`: answered locally, nothing sent anywhere.
   state.active = false;
   await expect(handleProviderShareAgentNetLink(peer, keys)).resolves.toEqual({ unavailable: 'agent-net-off' });
   state.active = true; state.linkedSupported = false;
@@ -138,7 +121,6 @@ it('registers a guest key only on a capable official service and admits exactly 
     networkId: 'account:account-owner-a', rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'self-device', region: 'global' } });
   const [linked] = calls('POST', '/api/agent-net/sharing/provider-shares/linked');
   expect(JSON.parse(String((linked[1] as RequestInit).body))).toEqual({ shareId: 'share-1' });
-  // The service only accepts a certified device of the network for this write.
   expect(new Headers((linked[1] as RequestInit).headers).get('x-agent-net-authorization')).toMatch(/^AgentNet /);
 
   expect(linkedProviderShareAdmission(request(guest))).toBe(true);
@@ -146,12 +128,9 @@ it('registers a guest key only on a capable official service and admits exactly 
   expect(linkedProviderShareAdmission(request(guest, { guestSigningKey: other.signingKey, guestTransportKey: other.transportKey }))).toBe(false);
   expect(linkedProviderShareAdmission(request(guest, { scope: { memberId: 'member-2', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(false);
   expect(linkedProviderShareAdmission(request(guest, { guestDeviceId: 'guest-phone' }))).toBe(false);
-  // Not a linked share: the ordinary Agent-Net sharing rule decides.
   expect(linkedProviderShareAdmission(request(guest, { resourceId: 'native-share' }))).toBeNull();
-  // The registration is durable: a restart keeps admitting the same key without asking the guest again.
   __testing.reset();
   expect(linkedProviderShareAdmission(request(guest))).toBe(true);
-  // Attachments to this guest use Agent-Net only while its control link to this computer came over the session.
   const signed = createDelegation(state.api.identity, state.api.certificate, { kind: 'provider-share', resourceId: 'share-1',
     scope: { memberId: 'member-1', guestSubject: 'guest-account', memberVersion: 1 }, guest });
   state.scopedTarget.mockReturnValue({ relayId: 'guest:' + signed.id, transportKey: guest.transportKey, delegation: signed });
@@ -159,7 +138,6 @@ it('registers a guest key only on a capable official service and admits exactly 
   setLinkedShareControlTransport(controller => controller === peer);
   expect(linkedProviderShareMediaTarget(peer)).toMatchObject({ recipient: 'guest:' + signed.id, grantId: signed.id });
 
-  // Pausing or removing the member forgets its key and withdraws only its signed leases.
   const grant = (id: string, resourceId: string) => ({ id, kind: 'provider-share', resourceId, guestDeviceId: guest.deviceId, scope: { memberId: 'member-1' } });
   state.http.mockImplementation(async (url: string, init?: RequestInit) => String(url).endsWith('/api/agent-net/grants') && init?.method === 'GET'
     ? Response.json({ grants: [grant('11111111-1111-4111-8111-111111111111', 'share-1'), grant('22222222-2222-4222-8222-222222222222', 'share-2')] })
@@ -169,19 +147,15 @@ it('registers a guest key only on a capable official service and admits exactly 
   await vi.waitFor(() => expect(calls('DELETE', '/api/agent-net/grants/11111111-1111-4111-8111-111111111111')).toHaveLength(1));
   expect(calls('DELETE', '/api/agent-net/grants/22222222-2222-4222-8222-222222222222')).toHaveLength(0);
 
-  // A share deleted from the owner's V1 list is no longer registered on Agent-Net.
   reconcileLinkedProviderShares(new Map([['share-1', new Set(['member-1'])]]));
   expect(calls('POST', '/provider-shares/linked/share-1/remove')).toHaveLength(0);
   reconcileLinkedProviderShares(new Map());
-  // Until the service confirms the removal the record stays, admitting nobody and serving no attachments.
   expect(linkedProviderShareAdmission(request(guest))).toBe(false);
   expect(linkedProviderShareMediaTarget(peer)).toBeNull();
   await vi.waitFor(() => expect(calls('POST', '/api/agent-net/sharing/provider-shares/linked/share-1/remove')).toHaveLength(1));
   await vi.waitFor(() => expect(linkedProviderShareAdmission(request(guest))).toBeNull());
 });
 
-// Review #13268: the local record used to be deleted before the service removal, so an offline host or a failed request
-// left the registration behind for good (each network holds at most 256). Unit; only Date is faked.
 it('keeps a deleted share queued for removal until the service confirms, retrying at most every 10 minutes', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const guest = generateIdentity('guest-laptop'), peer = providerShareGuestPeer('share-1', 'member-1', guest.deviceId);
@@ -192,7 +166,6 @@ it('keeps a deleted share queued for removal until the service confirms, retryin
   await handleProviderShareAgentNetLink(peer, { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey });
   const removals = () => calls('POST', '/api/agent-net/sharing/provider-shares/linked/share-1/remove').length;
   const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
-  // Not on Agent-Net at the moment: queued, nothing sent.
   state.active = false;
   reconcileLinkedProviderShares(new Map());
   expect(removals()).toBe(0);
@@ -200,7 +173,6 @@ it('keeps a deleted share queued for removal until the service confirms, retryin
   reconcileLinkedProviderShares(new Map());
   await vi.waitFor(() => expect(removals()).toBe(1));
   await settle();
-  // The service failed: still queued (and admitting nobody); the next snapshot inside the window does not ask again.
   expect(linkedProviderShareAdmission(request(guest))).toBe(false);
   reconcileLinkedProviderShares(new Map());
   expect(removals()).toBe(1);
@@ -255,24 +227,19 @@ it('moves an active Device Link share onto Agent-Net once, and routes its sessio
   state.openSocket.mockImplementation(async () => { const socket = new FakeSocket(); sockets.push(socket); return socket; });
   const stop = bindGuest();
   const input = { received: [share()], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke };
-  // Not moved yet: the share keeps its existing rule.
   expect(state.sessionRoute!(hostPeer)).toBe('primary');
   linkReceivedProviderShares(input);
   await vi.waitFor(() => expect(sockets).toHaveLength(1));
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith('share:share-1', PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL,
     [{ version: 1, signingKey: keys!.signingKey, transportKey: keys!.transportKey }]);
-  // The lease asks for exactly this V1 membership, with the key the host just registered.
   const [transport] = calls('POST', '/api/agent-net/sharing/transport');
   expect(JSON.parse(String((transport[1] as RequestInit).body))).toEqual({ kind: 'provider-share', resourceId: 'share-1', memberId: 'member-1',
     signingKey: keys!.signingKey, transportKey: keys!.transportKey });
   expect(state.sessionRoute!(hostPeer)).toBe(sockets[0]);
-  // Another guest peer of the same share is not this computer's session.
   expect(state.sessionRoute!(providerShareGuestPeer('share-1', 'member-1', 'self-device'))).toBe('primary');
 
-  // Attachments follow the same connection, bound to this share and member.
   sockets[0].target = { relayId: 'remote-host', transportKey: host.identity.transportKey, delegation: delegation! };
-  // While this computer's control link to the sharer is still on Device Link, attachments stay there with it (review #13268).
   expect(linkedProviderShareMediaTarget(hostPeer)).toBeNull();
   setLinkedShareControlTransport(peer => peer === hostPeer);
   const media = linkedProviderShareMediaTarget(hostPeer);
@@ -280,14 +247,11 @@ it('moves an active Device Link share onto Agent-Net once, and routes its sessio
   expect(linkedProviderShareMediaClient(media!.slot, route.networkId, hostPeer)?.delegation?.id).toBe(delegation!.id);
   expect(linkedProviderShareMediaClient(media!.slot, 'account:someone-else', hostPeer)).toBeNull();
 
-  // Polls do not ask again once the share moved.
   linkReceivedProviderShares(input);
   expect(invoke).toHaveBeenCalledTimes(1);
-  // While the connection is down, sessions and attachments go back to Device Link together.
   sockets[0].close();
   expect(state.sessionRoute!(hostPeer)).toBeNull();
   expect(linkedProviderShareMediaTarget(hostPeer)).toBeNull();
-  // A paused share forgets the move: its rule is the original one again, and nothing is retained on disk.
   linkReceivedProviderShares({ ...input, received: [share({ status: 'paused' })] });
   expect(state.sessionRoute!(hostPeer)).toBe('primary');
   expect(state.files.get('/unit-only-vault/owner-a/linked-shares-v1.enc')).not.toContain('share-1');
@@ -307,22 +271,18 @@ it.each([
   const input = { received: [share()], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke };
   linkReceivedProviderShares(input);
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
-  // Let the reply settle (only Date is faked).
   for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve));
   linkReceivedProviderShares(input);
   expect(invoke).toHaveBeenCalledTimes(1);
-  // A sub-minute presence flap cannot spam the sharer.
   vi.setSystemTime(Date.now() + 10_000);
   linkReceivedProviderShares({ ...input, received: [share({ hostOnline: false })] });
   linkReceivedProviderShares(input);
   expect(invoke).toHaveBeenCalledTimes(1);
-  // After the 1-minute floor, an offline -> online restart clears the 30m cooldown immediately.
   vi.setSystemTime(Date.now() + 60_000);
   linkReceivedProviderShares({ ...input, received: [share({ hostOnline: false })] });
   linkReceivedProviderShares(input);
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
   for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve));
-  // Without another restart, the 30-minute cooldown applies.
   vi.setSystemTime(Date.now() + retryAfterMs - 1);
   linkReceivedProviderShares(input);
   expect(invoke).toHaveBeenCalledTimes(2);
@@ -344,7 +304,6 @@ it('signs group executor grants onto a moved share lease without pinning V2 rout
   const executorPeer = providerShareHostPeer('share-1', 'builder13');
   const unapprovedPeer = providerShareHostPeer('share-1', 'legacy-exec');
 
-  // 1. Share host cooker02 registers the guest key and signs builder13 onto the guest's active lease.
   state.key = 'owner-group'; state.selfDeviceId = 'cooker02';
   state.api = new AgentNetClient(OFFICIAL, ownerNet.identity, ownerNet.certificate, ownerNet.rootPublicKey, undefined, { fetch: state.http });
   let savedGrant = createDelegation(ownerNet.identity, ownerNet.certificate, {
@@ -363,7 +322,6 @@ it('signs group executor grants onto a moved share lease without pinning V2 rout
   });
   await expect(handleProviderShareAgentNetLink(guestPeer, { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey }))
     .resolves.toMatchObject({ route: { hostDeviceId: 'cooker02' } });
-  // Executor offline on Agent-Net -> returns null so V1 delegation handles that executor cleanly.
   state.executorCert.mockReturnValue(null);
   await expect(grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' }))
     .resolves.toBeNull();
@@ -372,7 +330,6 @@ it('signs group executor grants onto a moved share lease without pinning V2 rout
   expect(granted).toMatchObject({ linkedShareAgentNet: true, generation: expect.any(String) });
   expect(savedGrant.executors).toEqual([expect.objectContaining({ generation: granted!.generation, certificate: execCert })]);
 
-  // 2. Executor builder13 verifies the grant (even when directory push arrives slightly after delegate) without pinning V2 sharing routes, and handles media.
   state.key = 'exec-scope'; state.selfDeviceId = 'builder13';
   state.api = new AgentNetClient(OFFICIAL, execIdentity, execCert, ownerNet.rootPublicKey, undefined, { fetch: state.http });
   state.scopedTarget.mockReturnValue(null);
@@ -386,7 +343,6 @@ it('signs group executor grants onto a moved share lease without pinning V2 rout
   expect(execMedia).toMatchObject({ recipient: 'guest:' + savedGrant.id, grantId: savedGrant.id });
   expect(linkedProviderShareMediaClient(execMedia!.slot, 'account:owner-group', guestPeer)).toBe(state.api);
 
-  // 3. Guest routes both cooker02 and approved executor builder13 onto the moved share's Agent-Net socket, while keeping unapproved executors on V1.
   state.key = 'guest-a'; state.selfDeviceId = guest.deviceId;
   const route = { server: OFFICIAL, networkId: 'account:owner-group', rootPublicKey: ownerNet.rootPublicKey, hostDeviceId: 'cooker02', region: 'global' as const };
   const sockets: FakeSocket[] = [];
@@ -407,7 +363,6 @@ it('signs group executor grants onto a moved share lease without pinning V2 rout
     isAgentNetShare: () => false, invoke: async () => ({ ok: true as const, result: { route } }) });
   await vi.waitFor(() => expect(sockets).toHaveLength(1));
   expect(hasLinkedProviderShareGuest('share-1')).toBe(true);
-  // Before directory update lands on the guest socket, noting the allocated executor pins its session route immediately.
   expect(state.sessionRoute!(executorPeer)).toBe('primary');
   noteLinkedProviderShareExecutor('share-1', 'builder13', Date.now() + 60_000);
   expect(state.sessionRoute!(executorPeer)).toBe(sockets[0]);
@@ -419,7 +374,6 @@ it('signs group executor grants onto a moved share lease without pinning V2 rout
     .toEqual([expect.objectContaining({ shareId: 'share-1', protocol: 'agent-net' })]);
   stop();
 
-  // 4. Revocation removes only the Agent-Net executor grant and leaves V1 revocations untouched.
   state.key = 'owner-group'; state.selfDeviceId = 'cooker02';
   state.api = new AgentNetClient(OFFICIAL, ownerNet.identity, ownerNet.certificate, ownerNet.rootPublicKey, undefined, { fetch: state.http });
   state.http.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -470,7 +424,7 @@ it('retains JoinedLink and seed across transient 503/429/single-404 lease outage
       () => Response.json({ error: { code: 'SERVICE_UNAVAILABLE' } }, { status: 503 }),
       () => Response.json({ error: { code: 'SERVICE_UNAVAILABLE' } }, { status: 503 }),
       () => Response.json({ error: { code: 'SERVICE_UNAVAILABLE' } }, { status: 503 }),
-      () => Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }), // single rolling-deploy 404
+      () => Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }),
       () => Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': '12' } }),
     ];
     state.http.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -500,22 +454,18 @@ it('retains JoinedLink and seed across transient 503/429/single-404 lease outage
     const initialVault = state.files.get(vaultFile)!;
     expect(decodeVault()).toContain('share-1');
 
-    // Run through 3x 503 + 1x transient 404 + 1x 429 (5 consecutive failures > old MAX_LEASE_FAILURES=3).
     while (attempt < 5) {
       await vi.advanceTimersByTimeAsync(1_000);
     }
     expect(attempt).toBe(5);
-    // JoinedLink and seed must still be preserved on disk (never deleted or rotated).
     expect(state.files.get(vaultFile)).toBe(initialVault);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(new Set(seenKeys)).toEqual(new Set([registeredKey!.signingKey]));
 
-    // During 429 Retry-After window (12s), wakeLinkedProviderShares must NOT bypass server Retry-After.
     wakeLinkedProviderShares('network-changed');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(attempt).toBe(5);
 
-    // Once Retry-After elapses + wake, it recovers in place with the exact same key and opens the socket.
     await vi.advanceTimersByTimeAsync(12_000);
     wakeLinkedProviderShares('network-changed');
     await vi.advanceTimersByTimeAsync(100);
@@ -551,7 +501,6 @@ it.each([
     const vaultFile = '/unit-only-vault/owner-a/linked-shares-v1.enc';
     const decodeVault = () => Buffer.from(state.files.get(vaultFile) ?? '', 'base64').toString('utf8');
     if (statuses.length === 2) {
-      // Single 404 has not yet deleted JoinedLink.
       expect(decodeVault()).toContain('share-1');
       await vi.advanceTimersByTimeAsync(6_000);
     }
@@ -593,7 +542,6 @@ it('converges pending received shares immediately on ensureLinkedProviderShares 
     const sockets: FakeSocket[] = [];
     state.openSocket.mockImplementation(async () => { const s = new FakeSocket(); sockets.push(s); return s; });
 
-    // Agent-Net is still booting during the initial received-shares poll.
     state.active = false;
     const stop = bindGuest();
     linkReceivedProviderShares({
@@ -607,13 +555,10 @@ it('converges pending received shares immediately on ensureLinkedProviderShares 
     });
     expect(invoke).not.toHaveBeenCalled();
 
-    // As soon as Agent-Net becomes ready, ensureLinkedProviderShares drives convergence immediately
-    // without waiting for the next 60s poll, links share-2 after share-1's transient link-failed,
-    // and retries share-1 after short backoff (~5s, not 30m).
     state.active = true;
     ensureLinkedProviderShares();
     await vi.advanceTimersByTimeAsync(200);
-    expect(sockets).toHaveLength(1); // share-2 linked immediately after share-1 transient failure
+    expect(sockets).toHaveLength(1);
     expect(share1Attempts).toBe(1);
 
     await vi.advanceTimersByTimeAsync(5_500);
@@ -654,8 +599,6 @@ it('exposes actively connecting linked share socket via waitLinkedProviderShareS
   await expect(waiting).resolves.toBe(firstSocket);
   expect(isLinkedProviderShareConnecting(hostPeer)).toBe(false);
 
-  // Relay closes with 4410 (e.g. brief pause/generation bump): socket stops without storming,
-  // and next active poll revives it with the same JoinedLink.
   state.openSocket.mockImplementation(async () => { const s = new FakeSocket(); sockets.push(s); return s; });
   firstSocket.emit('close', 4410, Buffer.from('access unavailable'));
   expect(state.sessionRoute!(hostPeer)).toBeNull();
@@ -691,11 +634,9 @@ it('starts linking an initially offline share as soon as host presence comes onl
   vi.spyOn(routed, 'onPresenceChanged').mockImplementation((cb) => { onPresence = cb as typeof onPresence; return () => { onPresence = null; }; });
   const stop = bindAgentNetSharing(routed, options);
 
-  // Initial poll discovers the share while its host is offline (no cooldown recorded yet).
   linkReceivedProviderShares({ received: [share({ hostOnline: false })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
   expect(invoke).not.toHaveBeenCalled();
 
-  // Host presence flips online: immediately starts linking without waiting for the next 60s poll.
   onPresence!({ deviceId: hostPeer, online: true });
   await vi.waitFor(() => expect(sockets).toHaveLength(1));
   expect(invoke).toHaveBeenCalledTimes(1);
@@ -703,7 +644,6 @@ it('starts linking an initially offline share as soon as host presence comes onl
   stop();
 });
 
-// Unit: propagates 429 Retry-After as a non-wakeable cooldown and backs off on vault save failures without a 100ms hot loop.
 it('preserves host 429 Retry-After across wakes and backs off on save failures without hot-looping', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   try {
@@ -711,7 +651,6 @@ it('preserves host 429 Retry-After across wakes and backs off on save failures w
     const route = { server: OFFICIAL, networkId: 'account:remote-owner', rootPublicKey: host.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
     const guestId = __testing.transportIdentity('share-1', 'A'.repeat(43));
 
-    // 1. Host 429 Retry-After (45s) propagates through handleProviderShareAgentNetLink and resists wakeLinkedProviderShares.
     let registerCalls = 0;
     state.http.mockImplementation(async (url: string) => {
       if (String(url).endsWith('/provider-shares/linked')) {
@@ -736,7 +675,6 @@ it('preserves host 429 Retry-After across wakes and backs off on save failures w
     );
     expect(hostLimit).toEqual({ unavailable: 'limit-reached' });
 
-    // 2. Switch to guest user and verify non-wakeable 429 cooldown + save() failure backoff.
     state.key = 'owner-guest';
     let invokeCount = 0;
     const invoke = vi.fn(async () => {
@@ -753,12 +691,10 @@ it('preserves host 429 Retry-After across wakes and backs off on save failures w
     await vi.advanceTimersByTimeAsync(1_000);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    // Waking before Retry-After expires must NOT fire another registration.
     wakeLinkedProviderShares('network-changed');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    // Simulate vault save failure on the post-Retry-After attempt: must back off instead of looping every 100ms.
     state.writeFail = true;
     try {
       await vi.advanceTimersByTimeAsync(36_000);
@@ -774,9 +710,6 @@ it('preserves host 429 Retry-After across wakes and backs off on save failures w
   }
 });
 
-// 2026-12-01 F1-C: a 65-member / 119-device provider-share group hit the old 64-guest vault cap and silently
-// evicted the earliest-registered active devices (breaking linkedProviderShareAdmission and grantLinkedProviderShareExecutor).
-// Minimal failing inputs: 65th guest registration evicting guest 0; 513th guest evicting an active guest kept alive via admission.
 it('retains >64 guests up to 512, keeps active guests alive via throttled LRU persistence, and logs redacted warnings on eviction', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const baseTime = 1_796_000_000_000;
@@ -821,7 +754,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
     return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
   });
 
-  // Fill to the full 512-guest capacity with strictly increasing registration timestamps.
   for (let i = 0; i < 512; i++) {
     vi.setSystemTime(baseTime + i * 1_000);
     const g = guestAt(i);
@@ -832,7 +764,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
     expect(res).toHaveProperty('route');
   }
   expect(state.warn).not.toHaveBeenCalled();
-  // Both guest 0 and guest 64 (>64) remain admitted, and guest 0 can still receive executor grants.
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   expect(linkedProviderShareAdmission(request(g64, { scope: { memberId: 'member-064', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   const execGranted = await grantLinkedProviderShareExecutor({
@@ -840,7 +771,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   });
   expect(execGranted).toMatchObject({ linkedShareAgentNet: true });
 
-  // Renewing within the 1h threshold refreshes in-memory recency without extra vault writes (sync or async).
   const writesBeforeRenew = state.writes;
   vi.setSystemTime(baseTime + 30 * 60_000);
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
@@ -848,7 +778,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   expect(state.writes).toBe(writesBeforeRenew);
   expect(state.asyncWrites).toBe(0);
 
-  // Past 1h, renewing guest 0 schedules an async persist (0 sync writes on the admission hot path); another renewal within 5m cooldown does not trigger a second write.
   vi.setSystemTime(baseTime + 61 * 60_000);
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   expect(state.writes).toBe(writesBeforeRenew);
@@ -859,7 +788,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   expect(state.writes).toBe(writesBeforeRenew);
   expect(state.asyncWrites).toBe(1);
 
-  // Restart reloads the encrypted vault and retains guest 0's persisted recency.
   __testing.reset();
   vi.setSystemTime(baseTime + 63 * 60_000);
   await expect(handleProviderShareAgentNetLink(
@@ -867,7 +795,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
     { version: 1, signingKey: g512.signingKey, transportKey: g512.transportKey },
   )).resolves.toHaveProperty('route');
 
-  // Guest 0 (oldest registered, but kept alive via admission) stays admitted; guest 1 (least recently active) is evicted.
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   expect(linkedProviderShareAdmission(request(g1, { scope: { memberId: 'member-001', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(false);
   expect(linkedProviderShareAdmission(request(g512, { scope: { memberId: 'member-512', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
@@ -886,8 +813,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   expect(JSON.stringify(warnMeta)).not.toContain(g1.signingKey);
   expect(JSON.stringify(warnMeta)).not.toContain(g1.transportKey);
 
-  // Clock rollback: consecutive registrations and activity touches during rollback use monotonic activity order,
-  // so neither the first rollback guest nor an active guest touched during rollback is evicted on the next registration.
   const g513 = generateIdentity('guest-device-513');
   const g514 = generateIdentity('guest-device-514');
   const g515 = generateIdentity('guest-device-515');
@@ -903,7 +828,6 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   )).resolves.toHaveProperty('route');
   expect(linkedProviderShareAdmission(request(g513, { scope: { memberId: 'member-513', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   expect(linkedProviderShareAdmission(request(g514, { scope: { memberId: 'member-514', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
-  // Touching the oldest remaining guest (guest 4) during rollback promotes it above untouched guest 5.
   const g4 = guestAt(4);
   const g5 = guestAt(5);
   expect(linkedProviderShareAdmission(request(g4, { scope: { memberId: 'member-004', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
@@ -915,20 +839,15 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   expect(linkedProviderShareAdmission(request(g5, { scope: { memberId: 'member-005', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(false);
   expect(linkedProviderShareAdmission(request(g515, { scope: { memberId: 'member-515', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
 
-  // Persistence age is decoupled from monotonic LRU delta: g0 was saved ~2m below g515's stored `at`,
-  // so renewing g0 during rollback promotes it in memory without immediate write, and renewing again 61m later
-  // (while wall clock is still behind g515's stored `at`) flushes that promotion asynchronously to disk.
   const asyncWritesBeforeRollback = state.asyncWrites;
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   await new Promise(resolve => setImmediate(resolve));
   expect(state.asyncWrites).toBe(asyncWritesBeforeRollback);
-  vi.setSystemTime(baseTime + 60 * 60_000 + 1_000); // 61m after baseTime - 59_000, still behind baseTime + 63m
+  vi.setSystemTime(baseTime + 60 * 60_000 + 1_000);
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
   await vi.waitFor(() => expect(state.asyncWrites).toBe(asyncWritesBeforeRollback + 1));
 });
 
-// 2026-12-01 PR #14330 review (Greptile/Codex P1): multiple 512-guest shares with long IDs could push
-// linked-shares-v1.enc past readVault()'s 2 MiB ceiling and make the whole vault unreadable after restart.
 it('enforces the 2 MiB vault size budget across shares via global LRU eviction so saved vaults always reload', async () => {
   const baseTime = 1_796_000_000_000;
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -946,7 +865,6 @@ it('enforces the 2 MiB vault size budget across shares via global LRU eviction s
     buf.writeUInt16BE(guestIdx, 2);
     return buf.toString('base64url');
   };
-  // Build 8 shares * 512 guests with 120-char IDs (>2 MiB), then trim oldest guests from share-0 until within 200B of 2 MiB.
   const longPad = 'x'.repeat(100);
   const hosted = Array.from({ length: 8 }, (_, shareIdx) => ({
     shareId: `share-${shareIdx}-${longPad}`,
@@ -979,7 +897,6 @@ it('enforces the 2 MiB vault size budget across shares via global LRU eviction s
   const newcomer = generateIdentity('device-new-' + longPad);
   const newShareId = `share-new-${longPad}`;
   const newMemberId = `member-new-${longPad}`;
-  // Registering a new large share+guest pushes total > 2 MiB; global LRU eviction must trim oldest guests so file stays <= 2 MiB.
   await expect(handleProviderShareAgentNetLink(
     providerShareGuestPeer(newShareId, newMemberId, newcomer.deviceId),
     { version: 1, signingKey: newcomer.signingKey, transportKey: newcomer.transportKey },
@@ -992,7 +909,6 @@ it('enforces the 2 MiB vault size budget across shares via global LRU eviction s
     expect.objectContaining({ limitBytes: 2 * 1024 * 1024, oldestShareId: `share-${trimShare}-` }),
   );
 
-  // Restart: readVault() must load the saved file cleanly and admit both the newcomer and the newest existing share's guest.
   __testing.reset();
   expect(linkedProviderShareAdmission(request(newcomer, {
     resourceId: newShareId,
@@ -1009,9 +925,6 @@ it('enforces the 2 MiB vault size budget across shares via global LRU eviction s
   }))).toBe(true);
 });
 
-// 2026-12-01 PR #14330 review (Codex P2): if an async activity rename is in flight, and the user switches away and
-// back to the same owner (creating a new State generation for the same vault file), no second async write may overlap
-// on that vault path, and a synchronous revocation saved on State 2 must not be rolled back when State 1's rename resolves.
 it('serializes async activity writes per vault path and preserves a concurrent revocation across owner generations', async () => {
   const baseTime = 1_796_000_000_000;
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -1036,8 +949,6 @@ it('serializes async activity writes per vault path and preserves a concurrent r
   expect(linkedProviderShareAdmission(request(guest))).toBe(true);
   await started;
 
-  // Switch away to owner-b (retiring State 1), then switch back to owner-a (creating State 2 for the same vault path):
-  // State 2 must not start a second concurrent async write while State 1's rename is still in flight.
   state.key = 'owner-b';
   expect(linkedProviderShareAdmission(request(guest))).toBeNull();
   state.key = 'owner-a';
@@ -1049,7 +960,6 @@ it('serializes async activity writes per vault path and preserves a concurrent r
   releaseRename();
   await new Promise(resolve => setImmediate(resolve));
 
-  // Reload owner-a from disk: revocation saved by State 2 must remain intact, and guest2 remains admitted.
   state.onAsyncRename = null;
   state.key = 'owner-a';
   __testing.reset();
@@ -1057,11 +967,6 @@ it('serializes async activity writes per vault path and preserves a concurrent r
   expect(linkedProviderShareAdmission(request(guest2, { scope: { memberId: 'member-2', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
 });
 
-// 测试价值：覆盖执行机授权强优先的四个结构性修复：
-// 1. 访客侧 hasLinkedProviderShareGuest 不因启动/重连瞬态 live.socket 缺失漏传 linkedShareExecutor，同时关开关或未迁移分享保持 false；
-// 2. 宿主机侧并发多执行机分配复用已确认放行证缓存免除全量 GET /grants，CAS 冲突先定向 GET /grants/<id>，撤销与换钥严格失效缓存防绕过；
-// 3. 执行机 waitLinkedProviderShareExecutorProof 由目录/委托事件即时唤醒，400ms 未到触发一次有界目录刷新；
-// 4. 任一降级回 Device Link 路径输出脱敏分类告警，绝不泄露密钥或静默吞错。tier: unit。
 it('keeps hasLinkedProviderShareGuest true during transient live.socket startup/reconnect windows while staying false when ineligible', async () => {
   const host = accountNetwork('remote-host', 'remote-owner');
   const route = { server: OFFICIAL, networkId: 'account:remote-owner', rootPublicKey: host.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' };
@@ -1084,20 +989,16 @@ it('keeps hasLinkedProviderShareGuest true during transient live.socket startup/
   linkReceivedProviderShares({ received: [share()], confirmedShareIds: new Set(['share-1']),
     isAgentNetShare: () => false, invoke: async () => ({ ok: true as const, result: { route } }) });
   await vi.waitFor(() => expect(state.openSocket).toHaveBeenCalledTimes(1));
-  // Socket is still opening (live.socket === undefined): must still declare linkedShareExecutor.
   expect(hasLinkedProviderShareGuest('share-1')).toBe(true);
   noteLinkedProviderShareExecutor('share-1', 'builder13', Date.now() + 60_000);
   expect(isLinkedProviderShareConnecting(executorPeer)).toBe(true);
-  // Once connected, pending flips false and sessionRoute resolves to the live socket.
   const firstSocket = new FakeSocket();
   resolveSocket(firstSocket);
   await vi.waitFor(() => expect(isLinkedProviderShareConnecting(executorPeer)).toBe(false));
   expect(state.sessionRoute!(executorPeer)).toBe(firstSocket);
-  // A transient close preserves capability; the upstream reconnect backoff is not an active dial.
   firstSocket.emit('close', 1006);
   expect(hasLinkedProviderShareGuest('share-1')).toBe(true);
   expect(isLinkedProviderShareConnecting(executorPeer)).toBe(false);
-  // Disabling Agent-Net or enabling encrypted-only immediately turns it off.
   state.agentNetEnabled = false;
   expect(hasLinkedProviderShareGuest('share-1')).toBe(false);
   expect(isLinkedProviderShareConnecting(executorPeer)).toBe(false);
@@ -1139,7 +1040,6 @@ it('caches confirmed host delegations across concurrent executor grants, recover
       const body = JSON.parse(String(init?.body)) as { delegation: typeof savedGrant; previousSignature?: string };
       if (injectCasConflictOnce) {
         injectCasConflictOnce = false;
-        // Simulate a concurrent renewal updating the server signature before this CAS lands.
         savedGrant = createDelegation(ownerNet.identity, ownerNet.certificate, {
           id: savedGrant.id, kind: 'provider-share', resourceId: 'share-1',
           scope: { memberId: 'member-1', guestSubject: 'account-guest-a', memberVersion: 1 }, guest,
@@ -1160,7 +1060,6 @@ it('caches confirmed host delegations across concurrent executor grants, recover
 
   await handleProviderShareAgentNetLink(guestPeer, { version: 1, signingKey: guest.signingKey, transportKey: guest.transportKey });
 
-  // Concurrent multi-executor allocations: cold miss does 1 full GET, second allocation hits cache with 0 extra GETs.
   const [g1, g2] = await Promise.all([
     grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' }),
     grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder14' }),
@@ -1172,21 +1071,18 @@ it('caches confirmed host delegations across concurrent executor grants, recover
   expect(targetedGets).toBe(0);
   expect(savedGrant.executors?.map(e => e.certificate.deviceId).sort()).toEqual(['builder13', 'builder14']);
 
-  // External CAS bump (GRANT_CHANGED): recovers via targeted GET /grants/<id> with 0 full GET /grants.
   injectCasConflictOnce = true;
   const g3 = await grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' });
   expect(g3).toMatchObject({ linkedShareAgentNet: true });
   expect(fullListGets).toBe(1);
   expect(targetedGets).toBe(1);
 
-  // Revoke hits cache cleanly without full GET /grants.
   await expect(revokeLinkedProviderShareExecutor({
     shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId,
     executorDeviceId: 'builder13', generation: g3!.generation, linkedShareAgentNet: true,
   })).resolves.toBe(true);
   expect(fullListGets).toBe(1);
 
-  // Key rotation invalidates cached delegation so an old-key delegation is never reused.
   const rotated = generateIdentity('guest-laptop');
   await handleProviderShareAgentNetLink(guestPeer, { version: 1, signingKey: rotated.signingKey, transportKey: rotated.transportKey });
   state.warn.mockClear();
@@ -1195,7 +1091,6 @@ it('caches confirmed host delegations across concurrent executor grants, recover
   expect(state.warn).toHaveBeenCalledWith(expect.stringContaining('reason=grant_missing'));
   expect(state.warn.mock.calls.flat().join(' ')).not.toContain(rotated.signingKey);
 
-  // Member revocation blocks subsequent grants cleanly and logs redacted guest_unregistered.
   revokeLinkedProviderShareGuests(peer => peer === guestPeer);
   state.warn.mockClear();
   await expect(grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' }))
@@ -1215,8 +1110,6 @@ it('wakes waitLinkedProviderShareExecutorProof immediately on delegation events 
     scope: { memberId: 'member-1', guestSubject: 'account-guest-a', memberVersion: 1 }, guest,
   });
   const withExec = { ...delegation, executors: [{ certificate: execCert, generation, expiresAt: delegation.expiresAt }] };
-  // Sign with owner private key via real grant flow helper isn't needed if we build via createDelegation + signature,
-  // so reuse the real host grant helper by invoking grantLinkedProviderShareExecutor first.
   state.key = 'owner-group'; state.selfDeviceId = 'cooker02';
   state.api = new AgentNetClient(OFFICIAL, ownerNet.identity, ownerNet.certificate, ownerNet.rootPublicKey, undefined, { fetch: state.http });
   let signed = delegation;
@@ -1236,12 +1129,10 @@ it('wakes waitLinkedProviderShareExecutorProof immediately on delegation events 
   const granted = await grantLinkedProviderShareExecutor({ shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' });
   expect(granted).toBeTruthy();
 
-  // Switch to executor context.
   state.key = 'exec-scope'; state.selfDeviceId = 'builder13';
   state.api = new AgentNetClient(OFFICIAL, execIdentity, execCert, ownerNet.rootPublicKey, undefined, { fetch: state.http });
   state.scopedTarget.mockReturnValue(null);
 
-  // Case 1: immediate event wakeup at 5ms (before 400ms refresh timer).
   const fastWait = waitLinkedProviderShareExecutorProof(
     { shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' },
     granted!.generation,
@@ -1252,7 +1143,6 @@ it('wakes waitLinkedProviderShareExecutorProof immediately on delegation events 
   await expect(fastWait).resolves.toMatchObject({ active: true, generation: granted!.generation, proofId: signed.id });
   expect(state.refreshDirectory).not.toHaveBeenCalled();
 
-  // Case 2: delayed push triggers ONE bounded refresh at 400ms, then wakes immediately when refresh lands.
   state.scopedTarget.mockReturnValue(null);
   const delayedWait = waitLinkedProviderShareExecutorProof(
     { shareId: 'share-1', memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'builder13' },
@@ -1268,17 +1158,6 @@ it('wakes waitLinkedProviderShareExecutorProof immediately on delegation events 
   void withExec;
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：`linkReceivedProviderShares` 安装分享连接后，传给 `openScopedAgentNetAppSocket` 的 `guard`
- *   热路径回调必须以有界 `maxAgeMs > 0` 调用 `readDeviceLinkSettings`（避免每次 `scopedPeerTarget` 触发同步 `fs.statSync`），
- *   同时当 `agentNetEnabled` 关闭时仍立即抛出 `AGENT_NET_OWNER_CHANGED`。
- * - Bug／规则依据：线上 `CN-PWJZ-9JN8` / `CN-7DQH-VAEY` 性能报告中 `scopedPeerTarget -> guard -> readDeviceLinkSettings()`
- *   无缓存频繁同步 `statSync`。
- * - 现有覆盖缺口：原用例仅 mock 了无参 `readDeviceLinkSettings`，未约束热路径传入有界 `maxAgeMs` 与开关关闭即拒行为。
- * - 最小失败输入：安装已换线分享连接并调用捕获到的 `guard()`，检查 `readDeviceLinkSettings(false, maxAgeMs)` 参数及关闭开关后立即抛错。
- * - tier：unit（内存文件系统与桩连接）。
- */
 it('uses bounded readDeviceLinkSettings maxAgeMs in scoped socket hot guard while still rejecting immediately when Agent-Net is disabled', async () => {
   const ownerNet = accountNetwork('host-stat', 'owner-stat');
   const route = { server: OFFICIAL, networkId: 'account:owner-stat', rootPublicKey: ownerNet.rootPublicKey, hostDeviceId: 'host-stat', region: 'global' as const };

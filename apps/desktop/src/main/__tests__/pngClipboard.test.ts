@@ -4,7 +4,6 @@ import { copyPngToClipboard } from '../pngClipboard';
 import { MAX_CLIPBOARD_PNG_BYTES } from '../../shared/pngClipboard';
 import { throwIpcError } from '../utils/ipcValidate';
 
-// Real 1×1 PNG; dimension mutations exercise rejection before native decoding.
 const pngBytes = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
   'base64',

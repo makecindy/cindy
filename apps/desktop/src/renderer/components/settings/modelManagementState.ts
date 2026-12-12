@@ -1,6 +1,5 @@
 import type { ProviderView } from '@cindy/model-providers';
 
-/** One projection for counts, grouping and row appearance. Saved choice never implies readiness. */
 export function modelManagementState(
   provider: Pick<ProviderView, 'connected' | 'suspended' | 'availableMediaModelIds'>,
   model: {
@@ -21,7 +20,6 @@ export function modelManagementState(
   return {
     ready,
     selected: ready && model.savedSelected,
-    // Disconnected models remain in their brand groups; they aren't user-disabled models.
     hidden: ready && !model.savedSelected,
     canSelect: ready,
   };

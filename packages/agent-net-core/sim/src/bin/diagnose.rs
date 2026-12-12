@@ -1,6 +1,3 @@
-//! 只跑自研核心，打印内部统计，用来定位某个场景为什么慢。
-//! 运行：`cargo run --release -p agent-net-sim --bin diagnose -- 丢包`，参数是场景名的子串。
-
 use agent_net_core::Config;
 use agent_net_sim::{CorePeer, LatencyReport, Workload, run, run_interactive, scenarios};
 

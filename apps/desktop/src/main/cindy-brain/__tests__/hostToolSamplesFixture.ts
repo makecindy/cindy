@@ -5,9 +5,7 @@ export const UUID = '11111111-1111-4111-8111-111111111111';
 const PR_LINK = 'https://github.com/o/r/pull/1';
 const STRINGS = ['x', UUID, 'o/r', PR_LINK, `handoff:${UUID}`, 'local', 'abc', '1.0.0', 'x.cindy', 'whk_fixture'];
 
-/** Plugins have no current task, so they name the target task explicitly. */
 const TARGETS: Record<string, unknown> = { session_id: UUID, session_ids: [UUID] };
-/** Minimal valid input from the schema the registry reports; optional fields are omitted. */
 function sample(schema: JsonSchema): unknown {
   const options = schema.anyOf ?? schema.oneOf;
   if (options) return sample(options.find(option => option.type !== 'null') ?? options[0]);
@@ -31,7 +29,6 @@ function sample(schema: JsonSchema): unknown {
     value.length >= (schema.minLength ?? 0) && value.length <= (schema.maxLength ?? Infinity)) ?? 'x'.repeat(schema.minLength ?? 1);
 }
 
-/** Sample from the real registry schema; overrides supply cross-field or stateful inputs. */
 export function sampleToolArgs(schema: JsonSchema, overrides?: Record<string, unknown>): Record<string, unknown> {
   return { ...sample(schema) as Record<string, unknown>, ...overrides };
 }

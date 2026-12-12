@@ -37,7 +37,6 @@ function select(mode: 'auto' | 'bypassPermissions') {
   }));
 }
 
-// Direct selection is the user's authorization; no second dialog delays saving.
 it('saves full access immediately without opening a confirmation', () => {
   render(<NewChatDefaultPermissionSection />);
   expect(screen.getByText('settings.newChatDefaults.followLast')).toBeTruthy();

@@ -1,5 +1,3 @@
-/** These peer connections carry data only. One transport includes every data channel on the connection,
- * including file bytes, RPC, retransmissions and changes of ICE route. Never forward candidate details. */
 function observeRtcTraffic(pc: RTCPeerConnection, report: (sent: number, received: number) => void): () => Promise<void> {
   let sent = 0, received = 0, pending = false;
   const sample = async (final = false) => {
@@ -9,13 +7,12 @@ function observeRtcTraffic(pc: RTCPeerConnection, report: (sent: number, receive
       const stats = await pc.getStats();
       stats.forEach(entry => {
         if (entry.type !== 'transport' || !Number.isSafeInteger(entry.bytesSent) || !Number.isSafeInteger(entry.bytesReceived)) return;
-        // A final read can finish ahead of an earlier one. Cumulative counters never go backwards.
         const nextSent = Math.max(sent, entry.bytesSent), nextReceived = Math.max(received, entry.bytesReceived);
         if (nextSent > sent || nextReceived > received) report(nextSent - sent, nextReceived - received);
         sent = nextSent;
         received = nextReceived;
       });
-    } catch { /* Closing the data host can cancel a read. Measurement never affects the connection. */ }
+    } catch { }
     finally { pending = false; }
   };
   const timer = setInterval(() => void sample(), 2_000);
@@ -25,7 +22,6 @@ function observeRtcTraffic(pc: RTCPeerConnection, report: (sent: number, receive
   };
 }
 
-/** The window's last report covers peers closed before the shutdown command and readings still in flight. */
 export function createRtcTrafficObserver(report: (sent: number, received: number) => void) {
   let sent = 0, received = 0;
   const closing = new Set<Promise<void>>();
@@ -38,8 +34,6 @@ export function createRtcTrafficObserver(report: (sent: number, received: number
         if (!finishing) report(sent, received);
       });
       return () => {
-        // Chromium can return an empty report if the PC is closed while getStats is in flight.
-        // The runtime has already revoked the session and closed all application channels.
         let timeout: ReturnType<typeof setTimeout>;
         const deadline = new Promise<void>(resolve => { timeout = setTimeout(resolve, 800); });
         const read = Promise.race([finish(), deadline]).finally(() => {

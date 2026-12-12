@@ -1,22 +1,6 @@
-/**
- * gitlab-client —— 易错纯逻辑回归测试(PR #461 follow-up)。
- *
- * gitlab-client 包本身无测试基建,故在 @cindy/mcps(已有 vitest 且依赖该 client)里覆盖:
- *  1. request() 的空 body 短路四分支(304 / 204 / Content-Length:0 / 空文本)——
- *     必须返 undefined,绝不能让 res.json() 对空 body 抛 SyntaxError 误报 API 失败;
- *     非空 body 仍正常 JSON.parse。
- *  2. getRepositoryArchiveUrl:返回的 url 不含 token / private_token,header 是
- *     掩码占位符而非真实 token(防 token 流入 log / 下游)。
- *
- * (原第 3 组 stripVariableValues 用例已随 lizi_gitlab MCP 壳于 2026-07-14 退役
- * 删除——该函数属 MCP tools 层而非共享 client,GitLab 能力迁入内置意识
- * cindy-gitlab 后,CI/CD 变量脱敏在意识包内实现。)
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GitlabClient } from '@cindy/gitlab-client';
 
-/** 用 as any 拿到私有 request(),直接断言四条空 body 分支的返回值。 */
 type RequestFn = (method: string, path: string, body?: unknown) => Promise<unknown>;
 function rawRequest(c: GitlabClient): RequestFn {
   return (c as unknown as { request: RequestFn }).request.bind(c);

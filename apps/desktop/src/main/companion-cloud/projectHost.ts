@@ -1,4 +1,3 @@
-/** Desktop ports for transferring a teammate's project. */
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createCompanionProjectIo } from './projectHostCore.js';
 export { backupTeammateProject, teammateStoreMemoryDirs } from './projectHostCore.js';
@@ -16,7 +15,6 @@ export function companionProjectIo() {
   });
 }
 
-/** The teammate arrived here: it becomes a V2 teammate now (idempotent through its receipt). */
 export async function upgradeArrivedTeammate(botId: string): Promise<void> {
   const scope = activeOwnerScopeKey();
   const { migrateTeammateToV2 } = await import('../maker-ipc/botV2Migration.js');

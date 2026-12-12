@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { Editor, Node } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -24,6 +25,7 @@ import {
 } from '@/components/new-chat/composerContentSerialization';
 import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
+import { normalizeComposerDocumentJSON, plainTextToComposerDocument } from '@/lib/composerListDocument';
 
 const TestMentionChip = Node.create({
   name: 'mentionChip',
@@ -272,10 +274,6 @@ describe('composer structured list input rules', () => {
     },
   );
 
-  // User report: typing a marker before a soft line break moved the following
-  // line into the list, so Shift+Enter on an empty third item added a fourth.
-  // Existing input-rule tests only type at the end. Unit: real input rules and
-  // newline handler, with one break after the line being converted.
   it.each([
     { afterIntro: false, existingItemText: '', followingText: '后面的正文' },
     { afterIntro: true, existingItemText: '第一项', followingText: '后面的正文' },
@@ -328,12 +326,6 @@ describe('composer structured list input rules', () => {
     expect(doc.childCount).toBe(listIndex + 3);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：handleComposerListEnter 在 smart 模式下，结构化列表（multiline=true）按 Enter 续写下一列表项，单行（multiline=false）不拦截 Enter。
-  // - Bug／规则依据：smart 模式进入列表后按 Enter 必须续写列表而非提前发送。
-  // - 现有覆盖缺口：此前仅测试 enter + Shift+Enter 与 modifier-enter，未覆盖 smart 模式的 multiline 参数分流。
-  // - 最小失败输入：单条 bulletList 文档传入 preference='smart' 与 multiline=true/false 并派发 plain Enter。
-  // - tier：unit/jsdom。
   it('continues structured lists on plain Enter in smart mode when multiline is active', () => {
     const editor = makeEditor({
       type: 'doc',
@@ -1909,7 +1901,6 @@ describe('composer structured list serialization', () => {
     }]);
   });
 
-  // 近况里点一条待办插进来的 chip：发出去要带稳定 Todo ID，不能被当成文件提及。
   it('serializes a teammate Todo chip as a structured reference carrying its id', () => {
     const href = 'cindy://bot-todo/bot-1/todo-7';
     const editor = makeEditor({
@@ -1936,5 +1927,73 @@ describe('composer structured list serialization', () => {
       todoId: 'todo-7',
       title: '回 [MagicLizi] 的邮件',
     }]);
+  });
+});
+
+describe('properties from fix history', () => {
+  const sep = fc.constantFrom(' ', '  ', '\t');
+  const body = fc.constantFrom('', 'a', '中文 x', 'b  c', '`x`', '[ ] task');
+  const line = fc.oneof(
+    fc.tuple(fc.constantFrom('-', '+', '*', '•'), sep, body).map(([m, s, b]) => `${m}${s}${b}`),
+    fc.tuple(fc.oneof(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 999_999_999 })), fc.constantFrom('.', ')'), sep, body)
+      .map(([n, m, s, b]) => `${n}${m}${s}${b}`),
+    fc.tuple(fc.integer({ min: 1, max: 300 }), fc.constantFrom('', ' ', '中文')).map(([n, b]) => `${n}、${b}`),
+    fc.constantFrom('', 'plain', '中文 段落', '```', '```ts', '~~~', '  - nested', '   1. nested', '1.5 is a number', '-x', '\u200b', '#1 item', '> quote'),
+  );
+  const sendable = (lines: string[]) => {
+    const text = lines.join('\n');
+    return text.trimStart() === text && (text.trimEnd() === text || /^(?:[-+*•]|[1-9]\d{0,8}[.)])[ \t]+$/.test(lines.at(-1)!));
+  };
+  const hardBreakDoc = (lines: string[]) => {
+    const content: Record<string, unknown>[] = [];
+    lines.forEach((l, i) => {
+      if (i > 0) content.push({ type: 'hardBreak' });
+      if (l) content.push({ type: 'text', text: l });
+    });
+    return { type: 'doc', content: [{ type: 'paragraph', ...(content.length ? { content } : {}) }] };
+  };
+
+  it('pasted or restored text round-trips byte-for-byte through the structured editor', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 6 }), fc.boolean(), (lines, asDraft) => {
+        fc.pre(sendable(lines));
+        const text = lines.join('\n');
+        editor.commands.setContent(asDraft ? normalizeComposerDocumentJSON(hardBreakDoc(lines)) : plainTextToComposerDocument(text));
+        expect(serializeEditorContent(editor).text).toBe(text);
+      }),
+      { seed: 0x3d01, numRuns: 250 },
+    );
+  });
+
+  it('Enter on an item that renders nothing exits the list like an empty item', () => {
+    const editor = makeEditor();
+    const invisible = fc
+      .array(fc.constantFrom(' ', '\t', '\u00a0', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad'), { minLength: 1, maxLength: 4 })
+      .map((c) => c.join(''));
+    fc.assert(
+      fc.property(fc.constantFrom('bulletList', 'orderedList'), invisible, (listType, text) => {
+        editor.commands.setContent({
+          type: 'doc',
+          content: [{ type: listType, content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }] }],
+        });
+        selectDocumentEnd(editor);
+        expect(handleStructuredListBreak(editor.view)).toBe(true);
+        expect(editor.getJSON().content).toEqual([{ type: 'paragraph' }]);
+      }),
+      { seed: 0x3d02, numRuns: 60 },
+    );
+  });
+
+  it('typing N、 builds a list exactly for ordinals 1–99', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.oneof(fc.integer({ min: 1, max: 120 }), fc.integer({ min: 1, max: 999_999_999 })), (n) => {
+        editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+        typeThroughInputRules(editor, `${n}、`);
+        expect([n, editor.state.doc.firstChild?.type.name]).toEqual([n, n <= 99 ? 'orderedList' : 'paragraph']);
+      }),
+      { seed: 0x3d03, numRuns: 60 },
+    );
   });
 });

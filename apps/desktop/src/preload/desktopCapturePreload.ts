@@ -10,7 +10,6 @@ import {
   type DesktopHostCommand,
 } from '../shared/remoteDesktop';
 
-/** No settings, filesystem, chat, credentials or general IPC in the capture process. */
 const api: DesktopCaptureApi = {
   registerHost: () => ipcRenderer.invoke(DESKTOP_LOCAL.REGISTER),
   stop: () => ipcRenderer.invoke(DESKTOP_LOCAL.CAPTURE_STOP),
@@ -27,13 +26,13 @@ const api: DesktopCaptureApi = {
     ipcRenderer.invoke(DESKTOP_LOCAL.INPUT, lease, sequence, events),
   request: (lease, request) => ipcRenderer.invoke(DESKTOP_LOCAL.CHANNEL_REQUEST, lease, request),
   viewHeartbeat: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.VIEW_HEARTBEAT, lease),
+  diagnostic: (lease, entry) => ipcRenderer.invoke(DESKTOP_LOCAL.DIAGNOSTIC, lease, entry),
   nativeFrame: (lease, keyframe) =>
     ipcRenderer.invoke(DESKTOP_LOCAL.NATIVE_FRAME, lease, keyframe === true),
   nativeAudio: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.NATIVE_AUDIO, lease),
   liveScreenFrames: (lease, keyframe) =>
     ipcRenderer.invoke(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES, lease, keyframe),
 };
-// The one-shot reply port is held by this preload and carries only the final byte counts.
 function onFinishTraffic(
   channel: string,
   finish: () => Promise<{ sent: number; received: number; agentNet?: { sent: number; received: number } }>,

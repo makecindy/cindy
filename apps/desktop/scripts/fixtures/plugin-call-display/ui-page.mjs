@@ -53,8 +53,6 @@ export default {
       if (ui.case === 'long-history') {
         const scroller = page.locator('[data-scroll-container]').first();
         await scroller.hover();
-        // The product expands its bounded render window one page at a time;
-        // one jump to scrollTop=0 does not mount the first of 1,000 turns.
         for (let index = 0; index < 3; index++) {
           const before = Number((await page.locator('[data-message-client-id^="history-"]').first().getAttribute('data-message-client-id')).split('-')[1]);
           await page.mouse.wheel(0, -1_000_000);
@@ -79,8 +77,6 @@ export default {
       await ui.capture('plain-turn-after-stream-and-reload');
       return;
     }
-    // Exercise actual MessageStream/UserMessage composition, beyond the pure
-    // projection/component unit cases: result -> next ordinary turn -> remount.
     const user = page.locator('[data-message-client-id="ask"]');
     await user.waitFor();
     const icon = user.locator('img').first();

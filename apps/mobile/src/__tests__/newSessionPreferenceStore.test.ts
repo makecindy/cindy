@@ -115,6 +115,8 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
+      modelGroupByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       agentKind: 'codex',
@@ -145,6 +147,8 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
+      modelGroupByDevice: {},
     });
 
     store.set(__testing.storageKey, '{broken');
@@ -157,6 +161,8 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
+      modelGroupByDevice: {},
     });
 
     await saveNewSessionPreferences({
@@ -171,6 +177,8 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
+      modelGroupByDevice: {},
     });
   });
 
@@ -187,7 +195,6 @@ describe('newSessionPreferenceStore', () => {
     await saveNewSessionPreferences({
       permissionModeForAgent: { agentKind: 'codex', mode: 'ask' },
     });
-    // plan 是计划模式实现细节,不入 built-in per-agent 记忆(忽略而非报错)。
     await saveNewSessionPreferences({
       permissionModeForAgent: { agentKind: 'claude-code', mode: 'plan' },
     });
@@ -202,16 +209,16 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
+      modelGroupByDevice: {},
     });
 
-    // 插件引擎写入 lastPermissionMode 时同步保留给内置与插件引擎沿用（default -> ask）。
     await saveNewSessionPreferences({ lastPermissionMode: 'bypassPermissions' });
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
       lastPermissionMode: 'bypassPermissions',
       permissionModeByAgent: { 'claude-code': 'bypassPermissions', codex: 'bypassPermissions', pi: 'bypassPermissions' },
     });
 
-    // 落盘的 plan / 非法 agent 键在读取时被清洗。
     store.set(__testing.storageKey, JSON.stringify({
       permissionModeByAgent: { 'claude-code': 'plan', codex: 'auto', other: 'ask' },
     }));
@@ -224,6 +231,8 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
+      modelGroupByDevice: {},
     });
   });
 
@@ -235,10 +244,8 @@ describe('newSessionPreferenceStore', () => {
     } = await import('@/session/newSessionPreferenceStore');
 
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/third' } });
-    // 路径原样保存:首尾空格可能是目录名的一部分(review:Greptile P1)
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devB', workingDir: ' /other/app#1? ' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devC', workingDir: '\\\\Server\\Share\\repo' } });
-    // 同设备再次选择覆盖上次;空值 / 空设备被忽略,不清掉已有记忆。
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/fourth' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '   ' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: '', workingDir: '/nope' } });
@@ -253,6 +260,8 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: { devA: 'project', devB: 'project', devC: 'project' },
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
+      modelGroupByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       workspaceKind: 'dialogue',
@@ -264,14 +273,12 @@ describe('newSessionPreferenceStore', () => {
       devA: 'project', devB: 'project', devC: 'project',
     });
 
-    // Switching one device explicitly to dialogue records that device without clearing another device's project.
     await saveNewSessionPreferences({ workspaceKindForDevice: { deviceId: 'devB', workspaceKind: 'dialogue' } });
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
       workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app#1? ' },
       workspaceKindByDevice: { devA: 'project', devB: 'dialogue' },
     });
 
-    // 落盘里的非法条目(非字符串 / 空)在读取时被清洗,旧存储没有该字段也不报错。
     store.set(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify({ devA: '/repo/ok', devB: 42, ' ': '/x', devC: '', devD: ' /keep me ' }));
     store.set(__testing.workspaceKindStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify({ devA: 'project', devB: 'dialogue', devC: 'invalid', ' ': 'project' }));
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
@@ -284,8 +291,6 @@ describe('newSessionPreferenceStore', () => {
     await expect(readNewSessionPreferences()).resolves.toMatchObject({ workingDirByDevice: {}, workspaceKindByDevice: {} });
   });
 
-  // 回归:新建页选了其他电脑 / 分享来的模型，下次打开就回到被控电脑默认。按(账号, 被控电脑, agent)记,
-  // 选回被控电脑自己的模型即清掉。
   it('remembers the remote or shared model per controlled device and agent, per account', async () => {
     const { readNewSessionPreferences, saveNewSessionPreferences } =
       await import('@/session/newSessionPreferenceStore');
@@ -376,5 +381,112 @@ describe('newSessionPreferenceStore', () => {
     ]);
     expect(await readNewSessionPreferences()).toMatchObject({ workspaceKind: null });
     expect(store.size).toBe(0);
+  });
+
+  it('applies in-page remote model and plugin engine patches to the loaded snapshot without touching other devices', async () => {
+    const { applyNewSessionModelPreferencePatch, readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const remotePickA = {
+      deviceId: 'studio',
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    };
+    const pluginSelectionA = { providerId: 'acp-plugin:dsh:a', modelId: 'm-a', effort: 'high' as const };
+    const pluginSelectionB = { providerId: 'acp-plugin:dsh:b', modelId: 'm-b', effort: 'medium' as const };
+    await saveNewSessionPreferences({
+      remoteAgentForDevice: { deviceId: 'pc-a', agentKind: 'codex', pick: remotePickA },
+      pluginEngineForDevice: { deviceId: 'pc-a', selection: pluginSelectionA },
+    });
+    await saveNewSessionPreferences({
+      pluginEngineForDevice: { deviceId: 'pc-b', selection: pluginSelectionB },
+    });
+    const loaded = await readNewSessionPreferences();
+    expect(loaded.remoteAgentByDevice['pc-a']?.codex).toEqual(remotePickA);
+    expect(loaded.pluginEngineByDevice?.['pc-a']).toEqual(pluginSelectionA);
+    expect(loaded.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
+
+    const clearedA = applyNewSessionModelPreferencePatch(loaded, {
+      remoteAgentForDevice: { deviceId: 'pc-a', agentKind: 'codex', pick: null },
+      pluginEngineForDevice: { deviceId: 'pc-a', selection: null },
+    });
+    expect(clearedA.remoteAgentByDevice['pc-a']).toBeUndefined();
+    expect(clearedA.pluginEngineByDevice?.['pc-a']).toBeUndefined();
+    expect(clearedA.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
+
+    const nextPluginA = { providerId: 'acp-plugin:dsh:c', modelId: 'm-c', effort: 'medium' as const };
+    const updatedA = applyNewSessionModelPreferencePatch(clearedA, {
+      pluginEngineForDevice: { deviceId: 'pc-a', selection: nextPluginA },
+    });
+    expect(updatedA.pluginEngineByDevice?.['pc-a']).toEqual(nextPluginA);
+    expect(updatedA.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
+  });
+
+  it('persists custom model groups per controlled device and account, and clears all remote agents on selection', async () => {
+    const {
+      __testing,
+      applyNewSessionModelPreferencePatch,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    await saveNewSessionPreferences({
+      modelGroupForDevice: { deviceId: 'mac-a', selection: { id: 'route-fast', name: 'Fast Route' } },
+      remoteAgentForDevice: {
+        deviceId: 'mac-a',
+        agentKind: 'codex',
+        pick: { deviceId: 'studio', agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false },
+      },
+    });
+    await saveNewSessionPreferences({
+      remoteAgentForDevice: {
+        deviceId: 'mac-a',
+        agentKind: 'pi',
+        pick: { deviceId: 'studio', agentKind: 'pi', model: 'kimi', providerId: 'inferx', effort: 'medium', fastMode: false },
+      },
+      modelGroupForDevice: { deviceId: 'mac-b', selection: { id: 'route-smart', name: 'Smart' } },
+    });
+
+    const loaded = await readNewSessionPreferences();
+    expect(loaded.modelGroupByDevice).toEqual({
+      'mac-a': { id: 'route-fast', name: 'Fast Route' },
+      'mac-b': { id: 'route-smart', name: 'Smart' },
+    });
+
+    setMobileAuthOwner('account-b');
+    expect((await readNewSessionPreferences()).modelGroupByDevice).toEqual({});
+    setMobileAuthOwner('account-a');
+
+    const patched = applyNewSessionModelPreferencePatch(loaded, {
+      remoteAgentForDevice: { deviceId: 'mac-a', agentKind: 'all', pick: null },
+      modelGroupForDevice: { deviceId: 'mac-a', selection: { id: 'route-updated', name: 'Updated' } },
+    });
+    expect(patched.remoteAgentByDevice['mac-a']).toBeUndefined();
+    expect(patched.modelGroupByDevice?.['mac-a']).toEqual({ id: 'route-updated', name: 'Updated' });
+    expect(patched.modelGroupByDevice?.['mac-b']).toEqual({ id: 'route-smart', name: 'Smart' });
+
+    await saveNewSessionPreferences({
+      remoteAgentForDevice: { deviceId: 'mac-a', agentKind: 'all', pick: null },
+      modelGroupForDevice: { deviceId: 'mac-a', selection: null },
+    });
+    const afterClear = await readNewSessionPreferences();
+    expect(afterClear.remoteAgentByDevice['mac-a']).toBeUndefined();
+    expect(afterClear.modelGroupByDevice).toEqual({
+      'mac-b': { id: 'route-smart', name: 'Smart' },
+    });
+
+    store.set(
+      __testing.modelGroupStorageKey(accountVaultKey('global', 'account-a')),
+      JSON.stringify({
+        'mac-a': { id: 'src:merged:opus', name: 'Bad Expanded' },
+        'mac-b': { id: 'auto:openai', name: 'Bad Auto' },
+        'mac-c': { id: 'route-ok', name: 'Valid Route' },
+      }),
+    );
+    expect((await readNewSessionPreferences()).modelGroupByDevice).toEqual({
+      'mac-c': { id: 'route-ok', name: 'Valid Route' },
+    });
   });
 });

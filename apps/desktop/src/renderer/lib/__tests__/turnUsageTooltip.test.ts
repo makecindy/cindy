@@ -1,13 +1,3 @@
-/**
- * turnUsageTooltip.test.ts
- * ---------------------------------------------------------------------------
- * Per-turn 成本 tooltip 的纯函数单测:
- *   - formatModelShort: model id → 简短可读标签
- *   - buildTurnUsageTooltipLines: ≥2 模型时展开「按模型成本明细」并抑制笼统 modelLine
- *   - normalizeTurnUsageDetails: perModelCost 往返 / 清洗 / 缺字段降级 (shared 模块经
- *     renderer 入口测, 覆盖 vitest include 未含的 src/shared 路径)
- */
-
 import type { TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -24,7 +14,6 @@ import {
   formatTurnDuration,
 } from '../turnUsageTooltip';
 
-// t 桩: 返回 `key` 或 `key|{json opts}`, 便于断言哪条 i18n key 被用到及其插值。
 const t = ((key: string, opts?: Record<string, unknown>) => {
   if (key === 'usageDetails.durationSeconds') return `${opts?.value}秒`;
   if (key === 'usageDetails.durationMinutesSeconds') {
@@ -105,7 +94,6 @@ describe('buildTurnUsageTooltipLines — 按模型成本明细', () => {
     expect(out.some((l) => l.startsWith('usageDetails.modelLine'))).toBe(false);
   });
 
-  // Unit, PR #14779: unrelated model families never exposed the duplicate labels in the message tooltip.
   it('keeps separately priced Codex editions and their amounts distinct', () => {
     const out = lines([
       { model: 'openai/gpt-5.1-codex[1m]', costUsd: 0.94 },
@@ -143,7 +131,6 @@ describe('buildTurnUsageTooltipLines — 建议行 (只在真正有价值时出�
   }
 
   it('总量大但缓存命中率高 (健康长会话) → 无建议', () => {
-    // 1.6M total / 88% 命中: 旧 largeTurn 会在这里误报
     const out = suggestionLines({
       inputTokens: 4_400,
       outputTokens: 8_400,
@@ -165,7 +152,6 @@ describe('buildTurnUsageTooltipLines — 建议行 (只在真正有价值时出�
   });
 
   it('任务第一轮没有可复用的缓存 → 不提示 lowCache', () => {
-    // 新任务说「hi」: 108k 上下文全部首次写入缓存, 命中 0% 是必然。
     const details = buildTurnUsageDetails({
       inputTokens: 1_400,
       outputTokens: 501,
@@ -225,8 +211,6 @@ describe('buildTurnUsageTooltipLines — 无金额 (token 回退) tooltip', () =
     expect(negative).toContain('usageDetails.noBilledCost');
   });
 
-  // 说明行刻意**不断言原因**:这一层分不清「价格字段缺失」与「显式全 0 的免费模型」,
-  // 断言"取不到报价"会对后者给出错误解释。
   it('说明行不断言原因 (免费模型与缺价轮共用同一句)', () => {
     const out = buildTurnUsageTooltipLines({ details, t });
     expect(out).toContain('usageDetails.noBilledCost');
@@ -276,7 +260,6 @@ describe('buildTurnUsageTooltipLines — 输出速度', () => {
   });
 
   it('caps the TPS denominator at the wall-clock shown beside it', () => {
-    // 并行请求让累计 API 时长 (6.4s) 超过整轮耗时 (5.17s): 速率不能低于 501/5.17。
     const details = buildTurnUsageDetails({
       outputTokens: 501,
       durationMs: 6_423,

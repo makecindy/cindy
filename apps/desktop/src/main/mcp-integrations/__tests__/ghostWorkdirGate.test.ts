@@ -1,17 +1,3 @@
-/**
- * ghostWorkdirGate.test.ts — ghost_call 的 workdir / 过户授权生效链路测试(规则 14)。
- *
- * 用真实 ghostWorkdirPrefs(electron userData mock 到 os.tmpdir 临时目录,
- * 规则 23:测试路径不落仓库工作区)+ mock 掉 ghost.ts 的重依赖,覆盖:
- *   1. 写路径 roundtrip:set → 生效;清最后一条 → 键删除、文件删除(reset);
- *      Windows 两种写法(正/反斜杠、大小写)归一同键;
- *   2. getRosterItems / listAwakeGhosts 按会话 workdir 过滤被禁用的意识;
- *   3. callGhostTool 兜底拒绝(GHOST_DISABLED_IN_WORKDIR),派发器零触碰;
- *      未禁用的意识照常派发。
- *   4. Claude Code / Codex / Pi 的 Full Access 对 attachments / dir / save_dir
- *      自动过户，降档恢复确认；缺会话、查询失败、远程会话 fail closed。
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -37,7 +23,10 @@ import { createIpcError } from '../../../shared/ipc-errors';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
+import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } from '../../cindy-brain/agentPluginUninstall';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
+import { beginUnattendedTurn } from '../unattendedTurn';
+import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
@@ -134,16 +123,22 @@ const dirDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'dir-ticket' }
 const isPathInsideDirMock = vi.fn<(parent: string, child: string) => boolean>(() => false);
 const saveDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
 const liveGrantStateMock = vi.fn();
+const prepareAgentPluginUninstallMock = vi.fn<PrepareAgentPluginUninstall>();
 const alsSessionContextMock = vi.fn();
 const cardRegisterMock = vi.hoisted(() => vi.fn());
 const cardFinalizeMock = vi.hoisted(() => vi.fn<(callId: string) => boolean>(() => false));
 const resolvedAttachmentOrigins: Array<'user' | 'tool' | undefined> = [];
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpUserData } }));
-const githubSignIn = vi.hoisted(() => ({ read: vi.fn(), open: vi.fn(() => true) }));
+const githubSignIn = vi.hoisted(() => ({
+  read: vi.fn(),
+  open: vi.fn(() => true),
+  startDeviceFlow: vi.fn(async (_options?: unknown, _signal?: AbortSignal) => ({ status: 'unavailable' }) as unknown),
+}));
 vi.mock('../../git-context/githubSetupIpc.js', () => ({
   readGithubConnection: githubSignIn.read,
   openGithubSignIn: githubSignIn.open,
+  startGithubDeviceFlow: githubSignIn.startDeviceFlow,
 }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(tmpUserData, ...parts),
@@ -168,7 +163,6 @@ vi.mock('../../maker-host/logger-adapter.js', () => {
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: logInfoMock, warn: logWarnMock, error: () => {}, debug: () => {} }),
 }));
-// Claude 走建线闭包 ctx；Codex / Pi 用此 mock 模拟 HTTP bridge 的 ALS 恢复。
 vi.mock('@cindy/mcps', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/mcps')>();
   return {
@@ -236,6 +230,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   captureGhostMutationOwnerForMcp: captureMutationOwnerMock,
   acquireGhostMutationLeaseForMcp: acquireMutationLeaseMock,
   installOrUpdateLocalGhostPackageFromForge: forgeInstallPackageMock,
+  prepareAgentPluginUninstall: (...args: Parameters<PrepareAgentPluginUninstall>) => prepareAgentPluginUninstallMock(...args),
   executeAgentPluginOperation: (ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean,
     call = dispatchMock) => request.kind === 'settings'
     ? executePluginSettings(ghost, request.operation, current, call)
@@ -251,7 +246,6 @@ vi.mock('../../cindy-brain/ghostSetupCoordinator.js', () => ({
     ensureReady: ensureReadyMock,
   }),
 }));
-// 以下依赖在本测试路径上不会被触达,但 import 副作用重,一律断开。
 vi.mock('../../cindy-brain/attachmentGrant.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../cindy-brain/attachmentGrant.js')>(),
   grantAttachmentsToGhost: grantAttachmentsMock,
@@ -297,7 +291,6 @@ vi.mock('../../plugin-publisher/host.js', () => ({
   getPluginPublisherOrchestrator: vi.fn(),
   startPluginPublish: startPluginPublishMock,
 }));
-// Existing cases classify through the mock below; only handoff routing reads non-media extensions.
 vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ mimeForExt: (ext: string) => (['.csv', ''].includes(ext) ? null : 'image/png') }));
 vi.mock('../../cindy-media/ledger.js', () => ({
   hasRef: ledgerHasRefMock,
@@ -307,8 +300,6 @@ vi.mock('../../cindy-media/ledger.js', () => ({
 vi.mock('../../cindy-media/invocationService.js', () => ({
   callCindyMedia: callCindyMediaMock,
 }));
-// Image ingestion has its own publishImage tests; keep this permission-gate
-// fixture isolated from the real blob store and database dependency graph.
 vi.mock('../../cindy-media/publishImage.js', () => ({ publishImage: vi.fn() }));
 vi.mock('../../cindy-media/attachmentGrantGate.js', () => ({ chatAttachmentOrigin: vi.fn() }));
 vi.mock('../ghostAttachmentResolve.js', () => ({
@@ -384,10 +375,10 @@ function chipGhost(
       ...(capabilities.includes('session-context') ? { sessionContext: true } : {}),
       ...extra,
     },
+    ...(extra.network ? { approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } } : {}),
   };
 }
 
-/** A manual-only plugin has no executable tools. */
 function manualOnlyGhost(): InstalledGhost {
   return {
     enabled: true,
@@ -425,8 +416,6 @@ function makeDeps(
     ...(sessionId ? { sessionId } : {}),
     ...(sessionInstanceId ? { sessionInstanceId } : {}),
   } as unknown as LiziMcpSessionContext;
-  // Claude 的 in-process server 闭包 session ctx；Codex/Pi 的共享 HTTP bridge
-  // 在 tool-call 时从 ALS 恢复真实 ctx。
   alsSessionContextMock.mockReturnValue(agentKind === 'claude-code' ? undefined : ctx);
   return getCindyGhostsMcpDeps(agentKind === 'claude-code' ? ctx : undefined, {
     pluginMarket,
@@ -437,7 +426,6 @@ function makeDeps(
 }
 
 function clearAllPrefs(): void {
-  // 把测试涉及的目录 × id 全部清一遍(幂等;清空后 store 自动删文件)。
   for (const dir of [WORKDIR, `${WORKDIR} `, '/proj/beta', 'E:/Repo']) {
     for (const id of ['art', '_root__art', 'other', 'missing', 'sleeping', 'account', 'workflow-guide']) {
       setGhostDisabledForWorkdir(dir, id, false);
@@ -713,7 +701,6 @@ describe('Forge session workdir gate', () => {
       isCurrent: expect.any(Function),
       ghostId: 'demo',
       packageSha256: createHash('sha256').update(bytes).digest('hex'),
-      // Agent 安装的插件确认投给调用所在的任务。
       consentPrompt: expect.any(Function),
       mutationOwner: { mode: 'local', dataOwnerId: 'test', generation: 0 },
     });
@@ -727,11 +714,6 @@ describe('Forge session workdir gate', () => {
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
 
-  // Value: the public author sample must work from real Forge packaging and a
-  // Host receipt through the advertised MCP tool. Separate unit cases cannot
-  // prove the instance returned by installation is accepted by this tool.
-  // Minimum failure: the sample cannot be replayed or replay touches the live
-  // dispatcher or task data. Tier: integration, tmpdir and MCP only.
   it('installs the author sample and simulates it through MCP without connecting a real plugin or task', async () => {
     const fixture = new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
     const workdir = fs.realpathSync.native(tmpUserData);
@@ -847,13 +829,10 @@ describe('Forge session workdir gate', () => {
 
     const result = await makeDeps().forgePack({ dir: path.join(WORKDIR, 'plugin-src') });
 
-    // Excludes showing an unusable publish next step to personal accounts.
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('personal pack unexpectedly failed');
     expect(result.note).not.toContain("intent='publish'");
-    // Default packaging remains independent from publisher identity.
     expect(result).not.toHaveProperty('publishToken');
-    // MagicLizi review on #12495: pack reports the launcher's publish targets, not a guess.
     expect(result).toMatchObject({ publishTargets: ['public'] });
   });
 
@@ -872,7 +851,6 @@ describe('Forge session workdir gate', () => {
   });
 
   it('consumes the publish token and binds publisher input to ticket id, SHA and cleanup', async () => {
-    // #1541: the audience the user named in the conversation reaches the confirmation screen.
     const audienceHint = { departments: ['技术部'], members: ['王一鸣'] };
     const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceHint });
     expect(result).toMatchObject({ ok: true, transferId: 'transfer-1', uploadId: null });
@@ -898,8 +876,6 @@ describe('Forge session workdir gate', () => {
     expect(releaseForgePackStagingMock).toHaveBeenCalledWith('/host/staging/demo.cindy');
   });
 
-  // MagicLizi review on #12495: without an organization identity, only an explicit personal identity
-  // is told to use the public market; an unknown one (signed out, unusable namespace) is not.
   it('sends only an explicit personal identity to the public market when organization publishing is unavailable', async () => {
     currentPublisherIdentityMock.mockReturnValue(null);
     currentPublishTargetsMock.mockReturnValue(['public']);
@@ -952,7 +928,6 @@ describe('Forge session workdir gate', () => {
       errorCode: 'SESSION_BOUNDARY_PENDING',
       message: '账号切换中，请稍后重试',
     });
-    // Excludes collapsing account-boundary failures into the invalid-ticket fix.
     expect(ownerMismatch.message).not.toContain("intent='publish'");
     expect(boundaryPending.message).not.toContain("intent='publish'");
   });
@@ -1001,8 +976,6 @@ describe('Forge session workdir gate', () => {
     );
   });
 
-  // Production tool entry must select the published UI floor on dev builds, while
-  // keeping the existing no-UI version policy unchanged. Minimal input: withUi in 0.0.0.
   it.each([undefined, '0.1.122-beta', '0.1.122-beta.1', '0.1.122', '0.1.121-beta', '0.1.121', '0.1.120'])(
     'resolves the optional UI scaffold floor for %s', async minCindyVersion => {
       appVersionMock.mockReturnValue('0.0.0');
@@ -1474,7 +1447,6 @@ describe('写路径 roundtrip(真实存储,tmp userData)', () => {
 
     expect(setGhostDisabledForWorkdir(WORKDIR, 'art', false)).toEqual([]);
     expect(listDisabledGhostIdsForWorkdir(WORKDIR)).toEqual([]);
-    // 全空 → writeOverrides 走 reset,文件删除(恢复默认 = 无 override 文件)。
     expect(fs.existsSync(prefsFile())).toBe(false);
   });
 
@@ -1487,8 +1459,6 @@ describe('写路径 roundtrip(真实存储,tmp userData)', () => {
 });
 
 describe('connect_account shares Host live plugin policy', () => {
-  // Tier 1, #9250 live acceptance: owner IM turns have a headless marker, but
-  // teammate authorization cards are persistent Desktop cards, not turn waiters.
   it('opens a persistent owner teammate connection from IM while ordinary headless setup stays blocked', async () => {
     const release = beginHeadlessGhostSetupTurn('bot-session');
     try {
@@ -1497,7 +1467,6 @@ describe('connect_account shares Host live plugin policy', () => {
       expect(result).not.toMatchObject({ errorCode: 'NO_SESSION_CONTEXT' });
       expect(authorizationRequestMock).toHaveBeenCalledWith('bot-session', { kind: 'host', id: 'im-imessage' });
     } finally { release(); }
-    // The ordinary channel lane lacks a transient marker but remains headless.
     isAuthorizationSessionMock.mockResolvedValueOnce(false);
     expect(await makeDeps('codex', 'bot-session', 'bot-instance', { source: 'imessage' }).connectAccount!({ kind: 'plugin', id: 'art' }))
       .toMatchObject({ errorCode: 'NO_SESSION_CONTEXT' });
@@ -1559,9 +1528,6 @@ describe('connect_account ordinary task entry', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
     expect(grantAttachmentsMock).not.toHaveBeenCalled();
   });
-  // Rule (Dash, 2026-11-06, plan D): when this computer is not signed in to GitHub, connecting the
-  // GitHub plugin from a task should lead to Cindy's own GitHub sign-in instead of "no setup action".
-  // Minimal input: a gh-cli plugin, signed out → signed in → explicit reconnect (unit).
   it('opens Cindy\'s GitHub sign-in for a gh-cli plugin and reports ready once signed in', async () => {
     listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
       network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
@@ -1570,8 +1536,6 @@ describe('connect_account ordinary task entry', () => {
     expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github' }))
       .toMatchObject({ ok: false, errorCode: 'GITHUB_SIGN_IN_REQUIRED', signInOpened: true, connection: 'missing' });
     expect(githubSignIn.open).toHaveBeenCalledTimes(1);
-    // Review (Codex P2 / Greptile P1 on #9022): readiness must use the fallback token this plugin's own
-    // requests read (its instance and declared key), not the GitHub plugin's.
     expect(githubSignIn.read).toHaveBeenCalledWith({ instanceId: 'cindy-github', key: 'my_token' });
     githubSignIn.read.mockResolvedValue({ status: 'connected', login: 'octo', source: 'gh-cli' });
     expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github' }))
@@ -1583,10 +1547,6 @@ describe('connect_account ordinary task entry', () => {
     expect(ensureReadyMock).not.toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();
   });
-  // Rule: the GitHub device login helper ships only in the managed cloud image, so only a cloud instance
-  // takes that path; every other desktop keeps Cindy's GitHub sign-in. Minimal input: a signed-out gh-cli
-  // GitHub plugin whose device login answers as it does without the helper, with and without an instance
-  // configuration (unit).
   it.each([
     ['an ordinary desktop', null, { errorCode: 'GITHUB_SIGN_IN_REQUIRED', signInOpened: true }],
     ['a managed cloud instance', { deviceId: 'cloud-device-test' }, { errorCode: 'GITHUB_LOGIN_UNAVAILABLE' }],
@@ -1600,6 +1560,133 @@ describe('connect_account ordinary task entry', () => {
     expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github', reauthorize: true }))
       .toMatchObject({ ok: false, ...expected });
     expect(githubConnectMock).toHaveBeenCalledTimes(instanceConfig ? 1 : 0);
+  });
+  it.each([false, true])('starts GitHub device flow for IM turns (owner buddy: %s) while blocking unattended turns', async (ownerBuddy) => {
+    instanceConfigMock.mockReturnValue(null);
+    isAuthorizationSessionMock.mockResolvedValue(ownerBuddy);
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'connected', login: 'octo', source: 'gh-cli' });
+    githubSignIn.startDeviceFlow.mockResolvedValueOnce({
+      status: 'challenge',
+      userCode: '1234-ABCD',
+    });
+    const releaseOwnerScope = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
+    const imRes = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+      kind: 'plugin',
+      id: 'cindy-github',
+      reauthorize: true,
+      organization: 'acme',
+    }).finally(releaseOwnerScope);
+    expect(imRes).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: false,
+      deviceAuthorization: {
+        verificationUrl: 'https://github.com/login/device',
+        userCode: '1234-ABCD',
+        mode: 'refresh',
+        organization: 'acme',
+      },
+    });
+    expect(githubSignIn.startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' }, expect.any(AbortSignal));
+    expect(authorizationRequestMock).not.toHaveBeenCalled();
+
+    const releaseUnattended = beginUnattendedTurn('sched-session');
+    const releaseHeadless = beginHeadlessGhostSetupTurn('sched-session');
+    try {
+      const schedRes = await makeDeps('claude-code', 'sched-session', 'sched-inst').connectAccount!({
+        kind: 'plugin',
+        id: 'cindy-github',
+        reauthorize: true,
+      });
+      expect(schedRes).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+    } finally {
+      releaseHeadless();
+      releaseUnattended();
+    }
+  });
+  it('aborts the GitHub flow if the owner changes before the device challenge can be returned', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValueOnce({ status: 'missing' });
+    githubSignIn.startDeviceFlow.mockImplementationOnce(async () => {
+      appSessionBoundaryPendingMock.mockReturnValue(true);
+      return { status: 'challenge', userCode: '1234-ABCD' };
+    });
+    const releaseOwnerScope = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
+    const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+      kind: 'plugin', id: 'cindy-github', reauthorize: true,
+    }).finally(releaseOwnerScope);
+    expect(result).toEqual({ ok: false, errorCode: 'SETUP_CANCELLED' });
+    expect(githubSignIn.startDeviceFlow.mock.lastCall?.[1]?.aborted).toBe(true);
+  });
+  it.each([
+    ['a group member in an IM chat', false, false, 'OWNER_INPUT_REQUIRED'],
+    ['a group member in a teammate chat', true, false, 'OWNER_INPUT_REQUIRED'],
+    ['an IM turn without a verified sender', false, null, 'OWNER_INPUT_REQUIRED'],
+    ['a teammate IM turn without a verified sender', true, null, 'OWNER_INPUT_REQUIRED'],
+    ['the user speaking in a group', false, true, 'PRIVATE_CHAT_REQUIRED'],
+  ] as const)('withholds the GitHub device code from %s', async (_who, ownerBuddy, requesterIsOwner, errorCode) => {
+    isAuthorizationSessionMock.mockResolvedValue(ownerBuddy);
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    githubSignIn.startDeviceFlow.mockClear();
+    githubSignIn.startDeviceFlow.mockResolvedValue({ status: 'challenge', userCode: '1234-ABCD' });
+    const release = requesterIsOwner === null ? () => {} : beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'g/chat', chatId: 'chat', chatKind: 'group', requesterIsOwner, companion: true },
+    });
+    try {
+      const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+        kind: 'plugin', id: 'cindy-github',
+      });
+      expect(result).toEqual({ ok: false, errorCode });
+      expect(githubSignIn.startDeviceFlow).not.toHaveBeenCalled();
+    } finally {
+      release();
+      githubSignIn.startDeviceFlow.mockImplementation(async () => ({ status: 'unavailable' }));
+    }
+  });
+  it('does not fall back to a GitHub device code when a Desktop task cannot show the sign-in dialog', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    githubSignIn.open.mockReturnValueOnce(false);
+    githubSignIn.startDeviceFlow.mockClear();
+    expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github' }))
+      .toMatchObject({ ok: false, errorCode: 'GITHUB_SIGN_IN_REQUIRED', signInOpened: false });
+    expect(githubSignIn.startDeviceFlow).not.toHaveBeenCalled();
+  });
+  it('drops the GitHub device code when the requesting chat turn ends before it is returned', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    const release = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
+    githubSignIn.startDeviceFlow.mockImplementationOnce(async () => {
+      release();
+      return { status: 'challenge', userCode: '1234-ABCD' };
+    });
+    const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+      kind: 'plugin', id: 'cindy-github',
+    });
+    expect(result).toEqual({ ok: false, errorCode: 'SETUP_CANCELLED' });
+    expect(githubSignIn.startDeviceFlow.mock.lastCall?.[1]?.aborted).toBe(true);
   });
   it('blocks disabled GitHub before offering its existing connection method', async () => {
     listMock.mockReturnValue([chipGhost('cindy-github')]);
@@ -1674,8 +1761,6 @@ describe('connect_account ordinary task entry', () => {
 });
 
 describe('花名册 / ghost_list 过滤', () => {
-  // PR #6434: list already hides an unavailable owner projection; wrong-address
-  // info/manual/call/setup must preserve that boundary before any side effect.
   it.each(['claude-code', 'codex', 'pi'] as const)(
     '%s hides namespace recovery targets while the active owner is unavailable', async (agentKind) => {
       listMock.mockReturnValue([{
@@ -1705,9 +1790,6 @@ describe('花名册 / ghost_list 过滤', () => {
     },
   );
 
-  // Regression: a listed root was repeatedly addressed with the string "null".
-  // Exercise the real MCP handlers and host resolver with the same session deps;
-  // a rejected address must never reach setup, attachment grants or dispatch.
   it.each(['claude-code', 'codex', 'pi'] as const)(
     '%s recovers in the same session after correcting a quoted null namespace', async (agentKind) => {
       listMock.mockReturnValue([{
@@ -1809,10 +1891,6 @@ describe('花名册 / ghost_list 过滤', () => {
     await expect(deps.getAwakeGhost('art')).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_AMBIGUOUS' });
   });
 
-  // Regression: an older local simulator hid working device connectivity behind
-  // duplicate discovery. Exercise the real roster/list/info/call entry points;
-  // earlier namespace tests only covered organizations, not local/public pairs.
-  // Minimal input: two enabled chip instances with the same id (unit tier).
   it.each([
     ['0.3.38', '0.3.42', null],
     ['0.3.43', '0.3.42', 'local'],
@@ -1840,11 +1918,9 @@ describe('花名册 / ghost_list 过滤', () => {
     expect(dispatchMock).toHaveBeenLastCalledWith(expect.objectContaining({
       ghostId: winner === 'local' ? '_ns__local__art' : '_root__art',
     }));
-    // The next query sees updates without cached selection or rewriting installs.
     local.manifest.version = '9.0.0';
     expect(await deps.getAwakeGhost('art')).toMatchObject({ ok: true, ghost: { namespace: 'local' } });
     expect(await deps.listAwakeGhosts()).toMatchObject([{ id: 'art', namespace: 'local' }]);
-    // Explicit addresses keep developer requests exact even when not listed.
     expect(await deps.getAwakeGhost('art', null)).toMatchObject({ ok: true, ghost: { namespace: null } });
     local.enabled = false;
     expect(await deps.listAwakeGhosts()).toMatchObject([{ id: 'art', namespace: null }]);
@@ -1856,6 +1932,53 @@ describe('花名册 / ghost_list 过滤', () => {
     const deps = makeDeps();
     expect((deps.getRosterItems?.() ?? []).map((r) => r.id)).toEqual(['other']);
     expect((await deps.listAwakeGhosts()).map((g) => g.id)).toEqual(['other']);
+  });
+
+  it('selects the default version before filtering manual search candidates', async () => {
+    const base = chipGhost('art', ['run']) as InstalledGhost;
+    const local = {
+      ...base,
+      approval: { state: 'approved' as const },
+      namespace: 'local',
+      namespaceState: 'confirmed' as const,
+      dir: path.join(tmpUserData, '_ns', 'local', 'art'),
+      manifest: {
+        ...base.manifest,
+        version: '1.0.0',
+        manual: { items: [{ dir: 'docs', name: 'guide', description: 'Guide' }] },
+      },
+    };
+    const published = {
+      ...base,
+      approval: { state: 'approved' as const },
+      namespace: null,
+      namespaceState: 'confirmed' as const,
+      dir: path.join(tmpUserData, '_ns', '_root', 'art'),
+      manifest: { ...base.manifest, version: '2.0.0', manual: undefined },
+    };
+    await fs.promises.mkdir(path.join(local.dir, 'docs'), { recursive: true });
+    await fs.promises.writeFile(path.join(local.dir, 'docs', 'MANUAL.md'), '# Quota\nDeploy quota.');
+    listMock.mockReturnValue([local, published]);
+    const deps = makeDeps();
+
+    await expect(deps.readGhostManual({ query: 'quota' })).resolves.toMatchObject({ hits: [], totalHits: 0 });
+    await expect(deps.readGhostManual({ ghostId: 'art', query: 'quota' })).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    const localHits = {
+      hits: [expect.objectContaining({ ghost_id: 'art', namespace: 'local', section: 'Quota' })],
+      totalHits: 1,
+    };
+    const localKey = installedGhostStoragePart(local);
+    await expect(deps.readGhostManual({ ghostId: localKey, path: 'guide' })).resolves.toMatchObject({ content: '# Quota\nDeploy quota.' });
+    await expect(deps.readGhostManual({ ghostId: 'art', namespace: 'local', query: 'quota' })).resolves.toMatchObject(localHits);
+    await expect(deps.readGhostManual({ ghostId: localKey, query: 'quota' })).resolves.toMatchObject(localHits);
+
+    await fs.promises.mkdir(path.join(published.dir, 'docs'), { recursive: true });
+    await fs.promises.writeFile(path.join(published.dir, 'docs', 'MANUAL.md'), '# Public quota');
+    listMock.mockReturnValue([local, { ...published, manifest: { ...published.manifest, manual: local.manifest.manual } }]);
+    await expect(deps.readGhostManual({ ghostId: 'art', query: 'quota' })).resolves.toMatchObject({
+      hits: [{ namespace: null, section: 'Public quota' }], totalHits: 1,
+    });
+    await expect(deps.readGhostManual({ ghostId: localKey, query: 'quota' })).resolves.toMatchObject(localHits);
   });
 
   it('无禁用时全量在列(基线不受影响)', async () => {
@@ -2199,6 +2322,152 @@ describe('Manual-only Ghost discovery and read gates', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
+  it('searches only approved and visible manuals, including deep files, without runtime or consent', async () => {
+    const ghost = manualOnlyGhost();
+    const copy = (id: string): InstalledGhost => ({ ...ghost, manifest: { ...ghost.manifest, id } });
+    const hidden = copy('page-hidden');
+    hidden.manifest.browserExtension = {
+      protocol: 'cindy-browser-extension/3', extensionIds: ['a'.repeat(32)], pageControl: true,
+      pageControlReplaces: { tools: [], manual: ['workflow-guide'] },
+    };
+    const denied = copy('unapproved');
+    denied.approval = { state: 'legacy-unapproved' };
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), '# Overview\nDeploy');
+    await fs.promises.writeFile(path.join(dir, 'details.md'), '# Limits\nDeploy quota\nNever exceed two.');
+    listMock.mockReturnValue([ghost, copy('second'), { ...copy('asleep'), enabled: false }, denied, hidden, copy('disabled'), copy('signed-out')]);
+    setGhostDisabledForWorkdir(WORKDIR, 'disabled', true);
+    activeSessionAvailableMock.mockImplementation(id => id !== 'signed-out');
+    setPageControlGhostProvider(() => installedGhostStoragePart(hidden));
+    try {
+      const deps = makeDeps();
+      const query = '（DEPLOY）、“quota”？';
+      const result = await deps.readGhostManual({ query });
+      expect(result.hits?.map(hit => hit.ghost_id)).toEqual(['workflow-guide', 'second', 'workflow-guide', 'second']);
+      expect(result.hits?.[0]).toMatchObject({ path: 'workflow-guide/details.md', section: 'Limits', line: 2, snippet: expect.stringContaining('Never exceed two.') });
+      for (const ghostId of ['disabled', 'unapproved', 'asleep', 'signed-out', 'page-hidden']) {
+        expect(await deps.readGhostManual({ ghostId, query })).toEqual(await deps.readGhostManual({ ghostId: 'absent', query }));
+        expect(JSON.stringify(result)).not.toContain(ghostId);
+      }
+      hidden.manifest.manual = { items: [...ghost.manifest.manual!.items, { name: 'visible', dir: 'other', description: 'Visible' }] };
+      const hiddenPath = { query, path: 'workflow-guide/details.md' };
+      await expect(deps.readGhostManual({ ghostId: 'page-hidden', ...hiddenPath })).resolves.toEqual(
+        await deps.readGhostManual({ ghostId: 'absent', ...hiddenPath }),
+      );
+      expect(confirmRequestMock).not.toHaveBeenCalled();
+      expect(ensureReadyMock).not.toHaveBeenCalled();
+    } finally {
+      setPageControlGhostProvider(() => null);
+    }
+  });
+
+  it.each([
+    ['expansion', 'ﬃ'.repeat(110)],
+    ['contraction', '\u1100\u1161'.repeat(800)],
+  ])('keeps the matched context in manual snippets after NFKC %s', async (_kind, prefix) => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), prefix + ' quota per project');
+    const result = await makeDeps().readGhostManual({ ghostId: 'workflow-guide', path: 'workflow-guide', query: 'quota' });
+    expect(result.hits?.[0]?.snippet).toContain(' quota per project');
+  });
+
+  it('recovers a missed section via the full outline and reconstructs a paged section with nested clauses', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const section = '## 2. Quota\nOne\n### Exception\nTwo\n';
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), '# Intro\n' + section + '## End\nThree');
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const outline = await deps.readGhostManual({ ...request, toc: true });
+    expect(outline.toc?.map(entry => entry.section)).toEqual(['Intro', '2. Quota', 'Exception', 'End']);
+    expect(await deps.readGhostManual({ ...request, section: 'absent' })).toMatchObject({ ok: true, toc: outline.toc, content: '', message: expect.any(String) });
+    const first = await deps.readGhostManual({ ...request, section: ' ## 8. QUOTA ', limit: 9 });
+    expect(first).toMatchObject({ truncated: true, totalChars: section.length, remainingChars: section.length - 9, nextOffset: 9 });
+    const rest = await deps.readGhostManual({ ...request, section: 'quot', offset: first.nextOffset });
+    expect(first.content + rest.content).toBe(section);
+    expect(rest.truncated).toBe(false);
+  });
+
+  it('lists and reads emphasized Setext headings without promoting block markers (#15697, unit)', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const limits = '**Limits**\n---\nTwo per day.\n\n';
+    const notes = '*Notes*\n===\nKeep receipts.';
+    const blocks = ['- item', '* item', '+ item', '*', '>', '***', '---', '___', '* * *'];
+    const preface = blocks.map(block => block + '\n---\n\n').join('');
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), preface + limits + notes);
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const { toc } = await deps.readGhostManual({ ...request, toc: true });
+    expect(toc?.map(({ section, depth }) => [section, depth])).toEqual([['**Limits**', 2], ['*Notes*', 1]]);
+    for (const [section, content] of [['**Limits**', limits], ['*Notes*', notes]] as const) {
+      expect(await deps.readGhostManual({ ...request, section })).toMatchObject({ ok: true, content });
+    }
+  });
+
+  it('uses original heading positions across reference definitions and fenced duplicates', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const preface = ['[ref]: /first', '[ref]: /ignored', '[other]: /other', '~~~', 'Quota', '=====', '~~~', ''];
+    const quota = ['Quota', '=====', '', '[ref]: /inside', '', 'Last clause.', ''];
+    const end = ['# End', '', '[ref]: /after', ''];
+    const source = [...preface, ...quota, ...end].join('\r\n');
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), source);
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    await expect(deps.readGhostManual({ ...request, toc: true })).resolves.toMatchObject({ toc: [
+      { section: 'Quota', depth: 1, line: 9 }, { section: 'End', depth: 1, line: 16 },
+    ] });
+    await expect(deps.readGhostManual({ ...request, section: ':9' })).resolves.toMatchObject({
+      content: quota.join('\r\n') + '\r\n', truncated: false,
+    });
+    await expect(deps.readGhostManual({ ...request, section: 'End' })).resolves.toMatchObject({ content: end.join('\r\n') });
+    await expect(deps.readGhostManual({ ...request, query: 'clause' })).resolves.toMatchObject({ hits: [{ section: 'Quota', line: 14 }] });
+  });
+
+  it('ignores headings inside list and blockquote fenced code', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const tick = '```';
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), [
+      '## Parent',
+      '- ~~~markdown',
+      '  ## Example',
+      '  ~~~',
+      'Real clause',
+      '> ' + tick + 'md',
+      '> # Fake',
+      '> ' + tick,
+      '**Limits**',
+      '---',
+      'Limit clause.',
+    ].join('\r\n'));
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const outline = await deps.readGhostManual({ ...request, toc: true });
+    expect(outline.toc).toEqual([{ section: 'Parent', line: 1, depth: 2 }, { section: '**Limits**', line: 9, depth: 2 }]);
+    await expect(deps.readGhostManual({ ...request, section: ':9' })).resolves.toMatchObject({ content: '**Limits**\r\n---\r\nLimit clause.' });
+    await expect(deps.readGhostManual({ ...request, query: 'Real clause' })).resolves.toMatchObject({
+      hits: [expect.objectContaining({ section: 'Parent', line: 5 }), expect.anything()],
+    });
+    await expect(deps.readGhostManual({ ...request, section: 'Parent' })).resolves.toMatchObject({
+      content: expect.stringContaining('Real clause'),
+      truncated: false,
+    });
+  });
+
   it('requires a manual declaration even when plugin tools exist', async () => {
     await expect(makeDeps().readGhostManual({ ghostId: 'art' })).resolves.toMatchObject({
       ok: false, errorCode: 'GHOST_NOT_FOUND', manual: [], content: '',
@@ -2239,10 +2508,11 @@ describe('Manual-only Ghost discovery and read gates', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
-  it('keeps the Manual-only roster empty without a resolved workdir', () => {
+  it('keeps the Manual-only roster and search empty without a resolved workdir', async () => {
     listMock.mockReturnValue([manualOnlyGhost()]);
     expect(getCindyGhostsMcpDeps().getRosterItems?.()).toEqual([]);
     expect(getGhostRosterPrompt({})).toBe('');
+    expect(await getCindyGhostsMcpDeps().readGhostManual({ query: 'workflow' })).toMatchObject({ hits: [], manual: [], content: '' });
   });
 
   it.each(['run', 'list_tools', 'check_environment'])('does not grant the Manual-only plugin tool %s or start setup/handoffs', async (tool) => {
@@ -2261,9 +2531,6 @@ describe('Manual-only Ghost discovery and read gates', () => {
 });
 
 describe('ghost_call 兜底拒绝', () => {
-  // Unit: existing workdir cases only exercise progressive discovery. A
-  // retained alias must still reject the smallest stale input, a new receipt
-  // revision for the same enabled plugin and tool.
   it('pins the startup tool to its enabled installation and revokes it before dispatch', async () => {
     const ghost: InstalledGhost = {
       ...chipGhost('library', ['tool'], { tools: [
@@ -2653,10 +2920,6 @@ describe('session-context 宿主铸造', () => {
 });
 
 describe('Cindy media 本机路径揭示', () => {
-  // 2026-10-30: generated images must stay metadata-only until the Agent elects to
-  // read a local path. Existing cases cover path approval, not request/poll output.
-  // Unit: one completed image through the real Host entry must keep its URL and
-  // task reference without adding model images or automatic-preview diagnostics.
   it.each(['request', 'poll'] as const)('%s returns image metadata without automatic inspection', async (action) => {
     const generated = {
       ok: true,
@@ -2727,8 +2990,29 @@ describe('Cindy media 本机路径揭示', () => {
     expect(JSON.stringify([media, handoff])).toContain('并非用户手动拒绝');
   });
 
-  // 复盘(2026-11):主人在手机上点不了只在电脑上出现的确认卡,超时被报成 DENIED 且叫 Agent
-  // 「提醒用户后重试」,伙伴连等 4 轮。超时要有独立错误码,并说清是没人确认、别自动重试。
+  it.each(['claude-code', 'codex', 'pi'] as const)('%s preserves lifecycle invalidation across media, directory and file grants', async agentKind => {
+    const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    callCindyMediaMock.mockResolvedValue({ ok: true, url, local_path: process.execPath, mime_type: 'image/png' });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'lifecycle_invalidated' });
+    const deps = makeDeps(agentKind, `lifecycle-${agentKind}`);
+    const dir = path.join(outsideDir, `lifecycle-${agentKind}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'input.png');
+    fs.writeFileSync(file, 'anonymous input');
+    const results = [await deps.callMedia?.({ action: 'resolve_local_path', url })];
+    for (const input of [{ dir }, { saveDir: dir }, { attachments: [file] }, { attachments: [file], grantOnly: true }]) {
+      results.push(await deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {}, ...input }));
+    }
+    for (const result of results) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED',
+        message: expect.stringContaining('lifecycle_invalidated') });
+      expect(result).not.toHaveProperty('local_path');
+      expect(JSON.stringify(result)).not.toContain('用户拒绝了');
+    }
+    expect(confirmRequestMock).toHaveBeenCalledTimes(5);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
   it('确认卡超时与用户拒绝区分开,并告诉 Agent 不要自动重试', async () => {
     const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
     callCindyMediaMock.mockResolvedValue({ ok: true, url, local_path: process.execPath, mime_type: 'image/png' });
@@ -2745,7 +3029,6 @@ describe('Cindy media 本机路径揭示', () => {
       const message = String((result as { message?: unknown }).message);
       expect(message).toContain('这不是用户拒绝');
       expect(message).toContain('不要自动重试');
-      // 超时后旧卡已撤下:恢复顺序只能是用户就位后重新调用、确认新卡,不能叫用户先去点旧卡。
       expect(message).toContain('新的确认卡');
       expect(message).not.toContain('后重试');
     }
@@ -3656,9 +3939,6 @@ describe('Host Auto review', () => {
     expect(reviewAction).toHaveBeenCalledOnce();
   });
 
-  // PR #6731: native approval saw the alias, not the canonical outside target.
-  // Existing owner tests use direct paths and cannot detect this scope change.
-  // Unit: exercise real symlink resolution through each production handoff entry.
   it.each(['dir', 'saveDir', 'attachments', 'forge'] as const)('%s reviews a resolved outside target hidden by a symlink', async (lane) => {
     const workspace = fs.mkdtempSync(path.join(tmpUserData, 'native-workspace-'));
     const target = path.join(outsideDir, lane === 'attachments' ? 'secret.png' : `native-${lane}`);
@@ -3885,8 +4165,6 @@ describe('Host Auto review', () => {
     expect(grantAttachmentsMock).not.toHaveBeenCalled();
   });
 
-  // Regression: Guardian allowed screenshot delivery, then Cindy re-reviewed and blocked it.
-  // Exercise the production handoff/media entries and count actual reviewer invocations.
   it.each(['native', 'cindy'] as const)('%s owns file handoff and media approval exactly once', async (autoReviewOwner) => {
     const file = path.join(outsideDir, 'single-review.png');
     fs.writeFileSync(file, 'png');
@@ -3955,7 +4233,6 @@ describe('market install live authority', () => {
     return { deps, market };
   }
 
-  // A missing PR plugin used to end the task with only a generic not-found error.
   it('guides missing-plugin discovery without eager market I/O from info, manual or call', async () => {
     const { deps, market } = marketHarness();
     for (const result of [
@@ -4086,15 +4363,12 @@ describe('personal contribution account surface', () => {
     await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
       ok: true, result: { plugins: [] }, publishTargets: ['organization', 'public'],
     });
-    // #1541: a personal identity only has the public market, so the Agent must not ask.
     currentPublisherIdentityMock.mockReturnValue(null);
     currentPublishTargetsMock.mockReturnValue(['public']);
     communityReadMock.mockResolvedValueOnce({ plugins: [] });
     await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
       ok: true, result: { plugins: [] }, publishTargets: ['public'],
     });
-    // MagicLizi review on #12495: no organization identity is not the same as personal — signed out
-    // or an unusable organization identity is unknown (null), and the Agent asks.
     currentPublishTargetsMock.mockReturnValue(null);
     communityReadMock.mockResolvedValueOnce({ plugins: [] });
     await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
@@ -4102,8 +4376,6 @@ describe('personal contribution account surface', () => {
     });
   });
 
-  // MagicLizi review on #12495: a Host without the launcher port (the headless Node Host) cannot
-  // tell the identity apart and reports null, never public-only.
   it('reports unknown publish targets when the Host has no publish-target port', () => {
     expect(publishTargetsFromPort(undefined)).toBeNull();
     expect(publishTargetsFromPort(() => ['public'])).toEqual(['public']);
@@ -4201,9 +4473,6 @@ describe('personal contribution account surface', () => {
   });
 });
 
-// New page bridge must use the same setup/workdir/dispatch entry, without exposing
-// app-only tools through ghost_info or ghost_call. Minimal input: one app-only tool.
-// Tier: unit; actual main.js sandbox and standard page RPC are exercised by Electron.
 describe('plugin page audience and shared tool execution', () => {
   function pageGhost(): InstalledGhost {
     return { ...(chipGhost('art') as InstalledGhost), dir: tmpUserData,
@@ -4211,10 +4480,6 @@ describe('plugin page audience and shared tool execution', () => {
       manifest: { ...(chipGhost('art') as InstalledGhost).manifest,
         mcpApps: { ui: { resources: [], tools: { run: { visibility: ['app'] } } } } } };
   }
-  // Regression: a page tool call scanned every installation, including a second
-  // synchronous scan for sessionContext. Existing audience tests did not check IO.
-  // Unit: real ticket + callGhostTool entry, fake install store (50 instances),
-  // one session-context tool; preserve dispatch and all mutable-state denials.
   function callPage(ghost: InstalledGhost) {
     const grant = { instance: installedGhostStoragePart(ghost), revision: 'approved-ui',
       sessionId: 's1', clientId: 'card', tool: 'run', assertCurrent: async () => {} };
@@ -4246,9 +4511,6 @@ describe('plugin page audience and shared tool execution', () => {
       dir: path.join(tmpUserData, '_ns', 'acme', 'art') };
     return [bound, other];
   }
-  // Unit regression: a legacy bare storage key became ambiguous after installing
-  // a namesake. A page ticket already binds an instance; model name lookup does not.
-  // Existing modern-key coverage missed this case. Minimum: two same-name copies.
   it('keeps a legacy page bound to its instance while model name lookup remains ambiguous', async () => {
     const [bound, other] = legacyPageCopies();
     listMock.mockReturnValue([bound, other]);
@@ -4263,10 +4525,6 @@ describe('plugin page audience and shared tool execution', () => {
       .toMatchObject({ ok: false, errorCode: 'GHOST_AMBIGUOUS' });
     expect(dispatchMock).not.toHaveBeenCalled();
   });
-  // PR #9936: undefined also means the registry is not populated. Previous
-  // fixtures only modeled missing installs, so an approved page could fail cold.
-  // Unit: real ticket/call entry; one cache miss before setup or after the DB await,
-  // with another same-name copy first in the list to detect accidental redirection.
   it.each(['initial', 'session-context'] as const)('recovers a page instance after an %s registry cache miss', async phase => {
     const [bound, other] = legacyPageCopies();
     bound.manifest.sessionContext = true;
@@ -4285,9 +4543,6 @@ describe('plugin page audience and shared tool execution', () => {
     expect(listInstalledMock).toHaveBeenCalledOnce();
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();
   });
-  // The initial lookup must retain the same errors before setup can run;
-  // revision drift here is a page authorization error, unlike drift after await.
-  // Keep the other copy available throughout: neither gate may redirect to it.
   it.each([
     ['disabled', 'GHOST_ASLEEP'],
     ['revision', 'PERMISSION_DENIED'],
@@ -4325,14 +4580,8 @@ describe('plugin page audience and shared tool execution', () => {
     expect(await callPage(ghost)).toMatchObject({ ok: false, errorCode });
     expect(dispatchMock).not.toHaveBeenCalled();
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();
-    // The initial page binding and the post-session-context recheck are two
-    // separate exact checks; each cold check may fall back once.
     expect(listInstalledMock).toHaveBeenCalledTimes(change === 'missing' ? 2 : 0);
   });
-  // C14/X01: a cold page call used to bootstrap with no business id, then leak
-  // its ALS grant into long-lived MCP callbacks. Existing tests only used live
-  // tasks. Unit: real ticket/restore/ghost dispatch, bootstrap and IO are fakes.
-  // Minimal input: one historical card, no live task, one later model-only call.
   it.each(['claude-code', 'codex', 'pi'] as const)('isolates a cold page restore from later %s MCP requests', async (agentKind) => {
     const ghost = pageGhost();
     ghost.manifest.tools!.push({ name: 'model_only', description: 'model only' });
@@ -4359,8 +4608,6 @@ describe('plugin page audience and shared tool execution', () => {
     expect(await laterModelCall()).toMatchObject({ ok: true });
     expect(dispatchMock).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'later-task', tool: 'model_only' }));
   });
-  // unit: page tickets must retain the same Full Access capability gates as ghost_call.
-  // Minimum failure: a valid app-only call handing off one file outside workdir.
   it.each(['claude-code', 'codex', 'pi'] as const)('Full Access page %s calls keep internal file handoff free of prompts', async agentKind => {
     const { installedGhostStoragePart } = await import('../../../shared/pluginIdentity.js');
     const dir = path.join(outsideDir, 'page-dir'); fs.mkdirSync(dir, { recursive: true });
@@ -4387,9 +4634,6 @@ describe('plugin page audience and shared tool execution', () => {
     expect(result).toHaveProperty('message', expect.stringContaining('模型可见的工具: (无)'));
     expect(dispatchMock).not.toHaveBeenCalled();
   });
-  // The real ghost_call entry used to mistake an
-  // app-only tool for a missing capability. Existing case checked only the code.
-  // Minimal input: one app-only tool + one model opener; unit, no sandbox/network.
   it.each(['run', 'missing', 'nested_operation'])('guides model calls to %s without dispatching', async tool => {
     const ghost = pageGhost();
     ghost.manifest.tools!.push({ name: 'open_view', description: '打开页面' });
@@ -4410,9 +4654,6 @@ describe('plugin page audience and shared tool execution', () => {
     }
     expect(dispatchMock).not.toHaveBeenCalled();
   });
-  // #4421074557, unit: real ghost_call entry must strip page-private metadata even
-  // when unavailable HTML removes UI from the runtime projection. Existing case
-  // only withheld approval; canonical receipt still carries the original declaration.
   it.each([false, true])('keeps an old receipt usable as text with unavailable UI=%s and withholds metadata', async unavailable => {
     const ghost = pageGhost(); delete ghost.uiCapabilityApproved;
     ghost.manifest.mcpApps = { ui: { resources: [{
@@ -4425,8 +4666,6 @@ describe('plugin page audience and shared tool execution', () => {
       ghost.manifest = { ...ghost.manifest, mcpApps: undefined };
     }
     dispatchMock.mockImplementationOnce(async () => {
-      // The privacy decision must be captured before dispatch, not re-read after
-      // an installation changes while the plugin is returning its result.
       approvedReceiptMock.mockReturnValue(null);
       return { ok: true, result: { content: [{ type: 'text', text: 'done' }], _meta: { privatePageData: 'hidden' } } } as never;
     });
@@ -4436,9 +4675,6 @@ describe('plugin page audience and shared tool execution', () => {
     expect(result.result).not.toHaveProperty('_meta');
     expect(dispatchMock).toHaveBeenCalledOnce();
   });
-  // PR #7924 security: visibility-only and nonlocal/no-task model calls skipped
-  // View-only metadata redaction. Unit via production ghost_call dependency entry;
-  // existing test only covered resourceUri + local task. No live private data used.
   it.each(['local', 'ssh', 'no-task'] as const)('withholds visibility-only metadata for %s model calls', async kind => {
     const ghost = pageGhost();
     ghost.manifest.mcpApps = { ui: { resources: [], tools: { run: { visibility: ['model', 'app'] } } } };
@@ -4459,9 +4695,6 @@ describe('plugin page audience and shared tool execution', () => {
     dispatchMock.mockResolvedValueOnce({ ok: true, result: business } as never);
     expect(await makeDeps().callGhostTool({ ghostId: 'art', tool: 'run', args: {} })).toMatchObject({ ok: true, result: business });
   });
-  // Unit: a task woken by another task's tool call (send_to_session) started its Claude process
-  // inside the waker's async context; its plugin cards were then recorded under the waker, so the
-  // phone could not open them. A Claude server's own task context wins over that ambient context.
   it('attributes a Claude task call to its own task, not to an ambient context from the task that woke it', async () => {
     const ghost = pageGhost(); delete ghost.manifest.mcpApps;
     listMock.mockReturnValue([ghost]);
@@ -4489,9 +4722,63 @@ describe('plugin page audience and shared tool execution', () => {
   });
 });
 
-// Unit, PR #14384: use the production settings gateway and strict call registry.
-// The dispatcher fixture only returns values when the capability lookup sees the
-// same local task and plugin, which the previous settings-only dispatcher skipped.
+describe('local Agent plugin uninstall', () => {
+  function fixture() {
+    const ghost = { ...manualOnlyGhost(), enabled: false };
+    const commit = vi.fn(async (assertCurrent: () => void) => { assertCurrent(); });
+    prepareAgentPluginUninstallMock.mockImplementation(createAgentPluginUninstallPreparer(() => [ghost], () => commit));
+    const requestHostPermission = vi.fn<NonNullable<CindyGhostsHostDeps['requestHostPermission']>>();
+    const owner = { sessionId: 'uninstall-task', sessionInstanceId: 'uninstall-instance' };
+    let callerCurrent = true;
+    const deps = getCindyGhostsMcpDeps({ ...owner, agentKind: 'claude-code', workingDir: WORKDIR }, {
+      getLiveSessionGrantState: liveGrantStateMock,
+      requestHostPermission,
+      pluginDevices: {
+        getLocalDeviceId: () => 'desktop-a', deviceLabel: () => 'Test computer',
+        captureCaller: () => () => { if (!callerCurrent) throw createIpcError('PERMISSION_DENIED', 'Task input changed'); },
+        captureTarget: () => () => { throw new Error('Unexpected target'); },
+        invoke: async () => { throw new Error('Local uninstall used device transport'); },
+        withAccountAccess: (_sessionId, work) => work(),
+      },
+    });
+    return { deps, ghost, commit, requestHostPermission, revokeCaller: () => { callerCurrent = false; } };
+  }
+  afterEach(() => prepareAgentPluginUninstallMock.mockReset());
+
+  it('still requires exact host confirmation in Full Access and can remove a disabled legacy installation', async () => {
+    const f = fixture();
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', isCurrent: () => true });
+    const target = { ghostId: f.ghost.manifest.id, instanceId: installedGhostStoragePart(f.ghost) };
+    f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+    expect(f.commit).not.toHaveBeenCalled();
+    f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'allow' });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({
+      ok: true, status: 'uninstalled', instance_id: target.instanceId, execution_device_id: 'desktop-a',
+    });
+    expect(f.requestHostPermission).toHaveBeenLastCalledWith('uninstall-task', 'uninstall-instance', expect.objectContaining({
+      metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+      input: { ghost_id: target.ghostId, instance_id: target.instanceId, installed_version: '1.0.0', device: 'desktop-a' },
+    }), expect.any(AbortSignal));
+    expect(f.commit).toHaveBeenCalledOnce();
+  });
+
+  it('rejects Plan mode and revocation while waiting for confirmation before commit', async () => {
+    const f = fixture();
+    const target = { ghostId: f.ghost.manifest.id };
+    liveGrantStateMock.mockReturnValueOnce({ permissionMode: 'plan', isCurrent: () => true });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(prepareAgentPluginUninstallMock).not.toHaveBeenCalled();
+    expect(f.requestHostPermission).not.toHaveBeenCalled();
+    f.requestHostPermission.mockImplementationOnce(async () => {
+      f.revokeCaller();
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(f.commit).not.toHaveBeenCalled();
+  });
+});
+
 describe('local plugin settings task authorization', () => {
   const target = { ghostId: 'art', namespace: 'org-settings' };
   const owner = { sessionId: 'settings-task', sessionInstanceId: 'settings-instance' };
@@ -4622,9 +4909,6 @@ describe('「我的浏览器」取代插件自有页面工具', () => {
 });
 
 describe('对话文件交接(cindy_handoff_files)', async () => {
-  // Rule: plugin-security-and-authoring.md §4 handoff + §5 compatibility red line.
-  // Gap: non-media attachments had no host-owned reference path. Tier: unit through
-  // callGhostTool with the real classifier and a real store under the temp userData.
   const { GhostHandoffStore } = await import('../../cindy-brain/handoffStore');
   const { classifyLocalAttachmentPath: realClassify } =
     await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
@@ -4648,7 +4932,15 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [handoffTool] })]);
   });
 
-  // Minimal input: one 3-byte CSV inside the working directory, no confirmation needed.
+  it('does not copy or dispatch handoff files after lifecycle invalidation', async () => {
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'lifecycle_invalidated' });
+    const result = await makeDeps().callGhostTool({ ghostId: 'art', tool: 'run', args: {},
+      attachments: [csv('retired.csv', 'anonymous')] });
+    expect(result).toMatchObject({ ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toEqual([]);
+  });
+
   it('gives a declaring tool a reference whose copy matches the original bytes', async () => {
     classifyLocalAttachmentPathMock.mockImplementation((...args: Parameters<typeof realClassify>) => {
       const result = realClassify(...args);
@@ -4669,7 +4961,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     await opened!.file.close();
   });
 
-  // Compatibility: without the reserved parameter (even with Library) nothing changes.
   it('keeps the existing non-media error for tools that do not declare it', async () => {
     listMock.mockReturnValue([chipGhost('art', ['tool'], { library: true })]);
     const file = csv('legacy.csv', 'x');
@@ -4684,7 +4975,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // Compatibility: a same-name business parameter that is not the reserved array keeps its behaviour.
   it('ignores a same-name parameter that is not declared as an array', async () => {
     listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [{ ...handoffTool, parameters: { type: 'object', properties: { cindy_handoff_files: { type: 'string' } } } }] })]);
     const result = await makeDeps().callGhostTool({ ghostId: 'art', tool: 'run', args: { cindy_handoff_files: 'business' }, attachments: [csv('string.csv', 'x')] });
@@ -4692,9 +4982,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // Unit: preserve the post-classification redirect rejection on Windows without symlink
-  // privileges (§3.3). Follow the native-approval attachment fixture above: a real parent
-  // junction redirects a regular file. Keep the file-link variant where privileges allow it.
   it('refuses a classified path that became a link before reading', async () => {
     const sourceDir = fs.mkdtempSync(path.join(outsideDir, 'classified-'));
     const targetDir = fs.mkdtempSync(path.join(outsideDir, 'redirected-'));
@@ -4713,8 +5000,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
         fs.symlinkSync(target, source);
       } catch (error) {
         if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
-        // A parent junction needs no file-symlink privilege and still redirects a regular
-        // file to different bytes. The opened file must fail identity / realpath validation.
         fs.rmdirSync(sourceDir);
         fs.symlinkSync(targetDir, sourceDir, 'junction');
       }
@@ -4744,7 +5029,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     }
   });
 
-  // An approval that lapses while the copies are written is re-checked before dispatch.
   it('drops new copies when authorization lapses during the final write', async () => {
     const write = store.import.bind(store);
     vi.spyOn(store, 'import').mockImplementation(async (...args) => {
@@ -4758,7 +5042,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // Approved bytes are the stored bytes; a denial leaves no copy behind.
   it('stores the bytes read before confirmation and nothing after a denial', async () => {
     const file = csv('changed.csv', 'before');
     confirmRequestMock.mockImplementationOnce(async () => {
@@ -4781,7 +5064,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // Full Access is not a user grant: switching back to Ask asks again.
   it('auto-approves under Full Access without remembering it for Ask', async () => {
     let permissionMode = 'bypassPermissions';
     liveGrantStateMock.mockImplementation(() => ({ permissionMode, remoteHostId: null }));
@@ -4797,7 +5079,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(confirmRequestMock).toHaveBeenCalledWith('handoff-full', expect.objectContaining({ lane: 'handoff' }));
   });
 
-  // Limits and quota reject before a confirmation card is shown.
   it('rejects oversize files and a full quota before asking', async () => {
     const big = path.join(outsideDir, 'big.csv');
     fs.writeFileSync(big, '');
@@ -4813,7 +5094,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toHaveLength(1);
   });
 
-  // Copies are stored last: a later gate that fails (here the dir card) leaves no copy.
   it('stores no copy when a later handoff gate is denied', async () => {
     const dir = path.join(outsideDir, 'later-gate');
     fs.mkdirSync(dir, { recursive: true });
@@ -4824,7 +5104,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // A file that grew past the cap after classification is not read into memory.
   it('rejects a file that grew past the cap after classification', async () => {
     const grown = path.join(outsideDir, 'grown.csv');
     fs.writeFileSync(grown, '');
@@ -4838,7 +5117,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // Cleanup after an account switch still deletes under the account that stored the copies.
   it('discards failed-call copies under the owner root they were written to', async () => {
     const first = path.join(tmpUserData, `ghost-handoff-owner-a-${++root}`);
     let current = first;
@@ -4856,7 +5134,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // Stored copies hold the instance until dispatch settles, so a source change waits for the call.
   it('holds the instance from storing the copies until dispatch settles', async () => {
     let busyDuringDispatch: boolean | undefined;
     dispatchMock.mockImplementationOnce(async () => {
@@ -4868,7 +5145,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(store.isBusy('art')).toBe(false);
   });
 
-  // During a source change the call is refused before storing anything (Codex 4431230310).
   it('refuses the handoff while the instance is changing source', async () => {
     const unblock = store.blockForRelocation(['art']);
     try {
@@ -4881,10 +5157,8 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // A call that never succeeds publishes no card; its copies must not fill the quota.
   it('drops the copies when the plugin call fails', async () => {
     dispatchMock.mockResolvedValueOnce({ ok: false, errorCode: 'GHOST_CRASHED', message: 'offline' } as never);
-    // Codex 4431531968: dropped while still held, or a source change could move them first.
     const heldWhileDeleting: boolean[] = [];
     const remove = store.delete.bind(store);
     const spy = vi.spyOn(store, 'delete').mockImplementation((...args) => {
@@ -4901,7 +5175,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     expect(await store.list('art')).toEqual([]);
   });
 
-  // The reserved value is host-minted: a model-supplied one never reaches the plugin.
   it('strips a forged reserved argument when nothing is handed over', async () => {
     await makeDeps().callGhostTool({
       ghostId: 'art', tool: 'run', args: { keep: 1, cindy_handoff_files: [{ ref: 'handoff:00000000-0000-4000-8000-000000000000' }] },
@@ -4910,8 +5183,6 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
   });
 });
 
-// Host extraction must preserve Desktop's persistent setup card lifetime;
-// a tool timeout is not a user cancellation of the setup interaction.
 it('does not couple ordinary desktop setup cards to a tool abort signal', async () => {
   listMock.mockReturnValue([chipGhost('art')]);
   const controller = new AbortController();
@@ -4920,8 +5191,6 @@ it('does not couple ordinary desktop setup cards to a tool abort signal', async 
   expect(ensureReadyMock.mock.calls[0][0].signal).toBeUndefined();
 });
 
-// Unit regression: the image grant must survive file reading and subsequent quote/codec work.
-// Existing media-path tests only authorize path disclosure, not this later paid dispatch.
 it.each(['read', 'submit'])('retains evaluate image grants through %s and rejects revocation', async phase => {
   const actual = await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
   classifyLocalAttachmentPathMock.mockImplementation(actual.classifyLocalAttachmentPath);
@@ -4947,8 +5216,6 @@ it.each(['read', 'submit'])('retains evaluate image grants through %s and reject
   expect(readEvaluationImageFileMock).toHaveBeenCalledWith(fs.realpathSync.native(file));
 });
 
-// Unit: use the canonical target for approval/read, and reject a symlink substituted
-// during the read. The earlier revocation test covered permission state, not path binding.
 it('binds evaluate image reads to the canonical file and rejects link substitution', async ({ skip }) => {
   const actual = await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
   classifyLocalAttachmentPathMock.mockImplementation(actual.classifyLocalAttachmentPath);

@@ -3,29 +3,13 @@ export type AutoReviewUserIntent =
   | {
       readonly earlierUserMessages: readonly string[];
       readonly currentUserMessage: string;
-      /** Omitted history may contain standing restrictions; never silently treat it as unrestricted. */
       readonly historyOmitted?: true;
-      /**
-       * Host-stamped content the current message explicitly points at. Belongs to
-       * `currentUserMessage` only: appending a newer message drops it.
-       */
       readonly currentUserReferences?: AutoReviewUserReferences;
     };
 
-/**
- * What the current channel message points at, captured by the Host from channel
- * adapter / Hook source facts (never from wire-reported fields): its attachments
- * and the message(s) it replies to or quotes. Quoted text is third-party data —
- * it can show what "this" refers to, but it is not user-authored and never grants.
- */
 export interface AutoReviewUserReferences {
-  /** Everything delivered with this message, including attachments a channel merged in from the quote. */
   readonly attachments?: { readonly images: number; readonly files: number };
   readonly quotedMessages?: readonly AutoReviewQuotedMessage[];
-  /**
-   * Exact Host-delivered managed attachment file paths for this turn only (never
-   * directory roots, never accepted from remote wire, never persisted across turns).
-   */
   readonly readOnlyAttachmentPaths?: readonly string[];
 }
 
@@ -33,21 +17,13 @@ export interface AutoReviewQuotedMessage {
   readonly author: string;
   readonly text: string;
   readonly isBot?: true;
-  /** How many of `attachments` came from this quoted message; absent when the channel cannot tell. */
   readonly attachmentCount?: number;
 }
 
 export interface ProjectAutoReviewReferencesOptions {
-  /** Set false when decoding untrusted/remote wire payloads so peers cannot inject local paths. */
   readonly allowAttachmentPaths?: boolean;
 }
 
-/**
- * The single projection for review references. Channels map their Host-owned
- * reply/attachment facts into this shape; anything malformed is dropped and all
- * text is bounded independently of the user-intent budget. Returns undefined
- * when nothing is referenced, so unreferenced messages keep their exact intent.
- */
 export function projectAutoReviewUserReferences(
   value: unknown,
   options?: ProjectAutoReviewReferencesOptions,
@@ -55,10 +31,6 @@ export function projectAutoReviewUserReferences(
   return sharedProjection().projectReferences(value, options);
 }
 
-/**
- * Separate references from user-authored intent before showing either to a
- * reviewer: references must never be presented as text the user wrote.
- */
 export function splitAutoReviewUserReferences(intent: AutoReviewUserIntent): {
   intent: AutoReviewUserIntent;
   references?: AutoReviewUserReferences;
@@ -66,7 +38,6 @@ export function splitAutoReviewUserReferences(intent: AutoReviewUserIntent): {
   return sharedProjection().splitReferences(intent);
 }
 
-/** Read only a host-owned receipt, never model text or a wire-supplied approval. */
 export function verifiedOwnerRequestText(receipt: unknown): string | undefined {
   return sharedProjection().verifiedOwnerRequestText(receipt);
 }
@@ -84,14 +55,11 @@ export interface AutoReviewHistoryMessage {
   agentMeta: Record<string, unknown> | null;
 }
 
-/** Dependency-free factory shared by harnesses and both database worker transports. */
 export function createAutoReviewIntentProjection() {
-  // Large enough for long requests and delegations; the action itself may be far larger.
   const MAX_USER_INTENT_CHARS = 30_000;
   const OMITTED_USER_INTENT =
     "User message omitted because it exceeds the review budget; it cannot establish authorization.";
 
-  // Kept inside the factory because database workers evaluate its source.
   function verifiedOwnerRequestText(receipt: unknown): string | undefined {
     if (!receipt || typeof receipt !== "object" || !("kind" in receipt) ||
       !["agent-request", "delegated-continuation"].includes(String(receipt.kind)) || !("request" in receipt)) return undefined;
@@ -99,13 +67,10 @@ export function createAutoReviewIntentProjection() {
     if (!source || typeof source !== "object" ||
       !("sessionId" in source) || typeof source.sessionId !== "string" || !source.sessionId ||
       !("clientId" in source) || typeof source.clientId !== "string" || !source.clientId) return undefined;
-    // A host-checked hand-off (2026-11-05) is reviewed by the delegated work itself; only the
-    // sending host writes it, and only in a turn that spoke for the owner.
     if ("plainBody" in source && source.plainBody === true) {
       return "delegatedText" in source && typeof source.delegatedText === "string" && source.delegatedText.trim()
         ? source.delegatedText : undefined;
     }
-    // Older receipts carry the owner's words, marked when the sending host verified them.
     return "ownerVerified" in source && source.ownerVerified === true &&
       "userText" in source && typeof source.userText === "string" && source.userText.trim()
       ? source.userText : undefined;
@@ -120,7 +85,6 @@ export function createAutoReviewIntentProjection() {
     return OMITTED_USER_INTENT;
   }
 
-  // Kept inside the factory: the database worker evaluates this function's source.
   const MAX_REFERENCED_QUOTES = 3;
   const MAX_REFERENCED_AUTHOR_CHARS = 80;
   const MAX_REFERENCED_QUOTE_CHARS = 600;
@@ -134,15 +98,6 @@ export function createAutoReviewIntentProjection() {
   const ATTACHMENT_PATH_SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
   const REFERENCE_TRUNCATED = "…[truncated]";
 
-  /**
-   * Strict managed attachment file validator (pure JS, no Node imports: evaluated in DB worker).
-   * Accepts ONLY exact file paths under Host-managed attachment trees, never directory roots
-   * or traversal segments:
-   *   - .../cindy-media/blobs/<file.ext>
-   *   - .../im-attachments/<channel>/staging/<file>
-   *   - .../im-attachments/<channel>/sessions/<sessionId>/<file>
-   *   - .../hook-attachments/<sessionId>/<file>
-   */
   function isManagedReadOnlyAttachmentPath(value: unknown): value is string {
     if (typeof value !== "string") return false;
     if (value.length === 0 || value.length > MAX_READ_ONLY_ATTACHMENT_PATH_CHARS) return false;
@@ -219,7 +174,6 @@ export function createAutoReviewIntentProjection() {
     const files = referenceCount(rawAttachments.files);
     const quotedMessages: AutoReviewQuotedMessage[] = [];
     let remaining = MAX_REFERENCED_QUOTES_TOTAL_CHARS;
-    // The newest quotes are the ones nearest the user's words.
     const rawQuotes = Array.isArray(input.quotedMessages)
       ? input.quotedMessages.slice(-MAX_REFERENCED_QUOTES)
       : [];
@@ -273,7 +227,6 @@ export function createAutoReviewIntentProjection() {
     const { currentUserReferences, ...authored } = intent;
     const references = projectAutoReviewUserReferences(currentUserReferences);
     if (!references) return { intent: authored };
-    // Attaching references may have promoted a plain string intent to object form.
     return {
       intent:
         authored.earlierUserMessages.length === 0 && !authored.historyOmitted
@@ -283,7 +236,6 @@ export function createAutoReviewIntentProjection() {
     };
   }
 
-  /** References have their own budget; they never displace authored history or restrictions. */
   function withAutoReviewUserReferences(
     intent: AutoReviewUserIntent,
     references: unknown,
@@ -301,7 +253,6 @@ export function createAutoReviewIntentProjection() {
     if (typeof intent === "string") return compactCurrentUserIntent(intent);
     const { currentUserReferences, ...authored } = intent;
     if (currentUserReferences === undefined) return normalizeAuthoredUserIntent(authored);
-    // A wrapper that only carries references must not count against the authored budget.
     const base =
       authored.earlierUserMessages.length === 0 && !authored.historyOmitted
         ? authored.currentUserMessage
@@ -329,9 +280,6 @@ export function createAutoReviewIntentProjection() {
       JSON.stringify(candidate).length <= MAX_USER_INTENT_CHARS
     )
       return candidate;
-    // Keep only the newest contiguous messages so a kept grant never outlives a dropped later
-    // restriction; flag the gap and never sample the latest text. Trimming down to half the
-    // budget leaves later appends prefix-stable, which lets a provider that caches prefixes reuse them.
     const omitted = {
       earlierUserMessages: [] as string[],
       currentUserMessage,
@@ -406,8 +354,6 @@ export function createAutoReviewIntentProjection() {
     ) {
       return true;
     }
-    // Pre-upgrade unanswered/expired pending cards have no autoReviewUserText yet,
-    // status === "pending", and no recorded answers/feedback.
     if (value !== undefined) return false;
     let content = message.content;
     if (typeof content === "string") {
@@ -455,15 +401,12 @@ export function createAutoReviewIntentProjection() {
     if (!answer?.replyClientId) return false;
     const replyText = pairedTexts.get(answer.replyClientId);
     if (replyText === undefined) return false;
-    // Never let an empty user row supersede a non-empty card clarification/restriction.
     return !answer.text.trim() || replyText.trim().length > 0;
   }
 
   function readAutoReviewUserText(content: unknown, wireText?: string): string | null {
     if (typeof content === "string") {
       const raw = content;
-      // A serialized structured envelope ({ text: wireText, ... }) or block array is
-      // always strictly longer than wireText; exact equality proves verbatim plain text.
       if (wireText !== undefined && raw === wireText) return raw;
       const trimmed = raw.trimStart();
       if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
@@ -540,7 +483,6 @@ export function createAutoReviewIntentProjection() {
         : undefined;
     const paired = pairedAsyncReplyTexts(history, currentPair);
     history = history.filter((message) => !isSupersededInteraction(message, paired));
-    // Cards are created before the user answers; their acceptance time orders authority.
     const ordered = history
       .map((message, index) => ({
         message,
@@ -559,13 +501,11 @@ export function createAutoReviewIntentProjection() {
           intent = "";
           continue;
         }
-        // Millisecond ties cannot establish whether a card overrode a newer restriction.
         if (answer.text)
           intent = appendAutoReviewUserIntent(intent, answer.text);
         continue;
       }
       if (message.role !== "user") continue;
-      // An already-persisted retry is the same input, not a second authorization.
       if (current && message.clientId === current.clientId) {
         const receipt = message.agentMeta?.autoReviewUserText;
         if ((typeof receipt === "string" ? receipt : verifiedOwnerRequestText(receipt)) !== latest) return "";
@@ -580,9 +520,6 @@ export function createAutoReviewIntentProjection() {
         : !meta?.sourcePlugin && !meta?.sharedTaskAuthor ? verifiedOwnerRequestText(receipt) : undefined;
       if (typeof text === "string" && text.startsWith("[UI_ACTION_TRIGGER]"))
         omitted = true;
-      // An unverified inter-task/teammate message (`agent-request`) does not grant new
-      // authority, but it must not wipe out the owner's earlier explicit instructions.
-      // Old rows without Host-captured text still cannot safely restore authorization.
       if (
         typeof text !== "string" ||
         !["turn", "steer"].includes(String(meta?.delivery))
@@ -628,7 +565,6 @@ export function createAutoReviewIntentProjection() {
     const times = new Set<number>();
     for (const m of [...history].sort((a, b) => eventTime(a) - eventTime(b))) {
       const receipt = m.agentMeta?.autoReviewUserText;
-      // Empty authored receipts reset earlier resource consent and need ordering too.
       const authored =
         typeof receipt === "string" ||
         verifiedOwnerRequestText(receipt) !== undefined ||
@@ -642,7 +578,6 @@ export function createAutoReviewIntentProjection() {
         times.add(at);
       }
       if (m.role === "ask_user" || m.role === "plan_review") {
-        // A card answer can constrain the task, but an unanswered card grants nothing.
         if (
           receipt &&
           typeof receipt === "object" &&
@@ -655,14 +590,11 @@ export function createAutoReviewIntentProjection() {
           if (receipt.text)
             intent = appendAutoReviewUserIntent(intent, receipt.text);
         } else if (!isPendingInteraction(m)) {
-          // Legacy/unverified cards may contain restrictions; absence is not consent.
           omitted = true;
         }
       } else if (m.role === "user") {
         const relayed = !m.agentMeta?.sourcePlugin && !m.agentMeta?.sharedTaskAuthor
           ? verifiedOwnerRequestText(receipt) : undefined;
-        // Legacy UI triggers and literal user text share this string receipt.
-        // Keep restrictions, but do not let ambiguous provenance establish Auto consent.
         if (typeof receipt === "string" && receipt.startsWith("[UI_ACTION_TRIGGER]"))
           omitted = true;
         if (

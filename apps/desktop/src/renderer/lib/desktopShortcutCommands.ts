@@ -1,14 +1,5 @@
 import type { AppShortcutId } from '../../shared/appShortcuts';
 
-/**
- * 桌面端快捷键 / 命令面板的统一渲染进程命令总线。
- *
- * 与 sessionSwitchCommands / inputDeviceActions 同款轻量模块级事件总线，
- * 避免跨布局层级透传回调：
- * - dispatchDesktopShortcutCommand：供命令面板、Webview 转发与快捷键共用同一执行入口。
- * - subscribeDesktopShortcutCommand：由各功能宿主（MainLayout / Sidebar / SessionHeader / ChatInput）
- *   订阅，最新挂载的活跃宿主优先消费（返回 true 即停止冒泡）。
- */
 export type DesktopShortcutCommand =
   | { type: 'open-command-palette'; mode: 'all' | 'commands' }
   | { type: 'open-shortcut-cheatsheet' }
@@ -25,7 +16,8 @@ export type DesktopShortcutCommand =
   | { type: 'copy-session-link' }
   | { type: 'open-model-picker' }
   | { type: 'open-file-browser' }
-  | { type: 'switch-split-pane' };
+  | { type: 'switch-split-pane' }
+  | { type: 'reveal-project'; projectKey: string };
 
 type CommandHandler = (command: DesktopShortcutCommand) => boolean | void;
 type ForwardedShortcutHandler = (id: AppShortcutId) => boolean | void;
@@ -68,13 +60,11 @@ export function dispatchDesktopShortcutCommand(command: DesktopShortcutCommand):
     try {
       if (handler(command) === true) return true;
     } catch {
-      // A broken subscriber must not poison-pill other listeners.
     }
   }
   return false;
 }
 
-/** 订阅来自 <webview> guest before-input-event 转发的应用级快捷键。 */
 export function subscribeForwardedAppShortcut(handler: ForwardedShortcutHandler): () => void {
   forwardedHandlers.add(handler);
   return () => {
@@ -87,7 +77,6 @@ export function dispatchForwardedAppShortcut(id: AppShortcutId): boolean {
     try {
       if (handler(id) === true) return true;
     } catch {
-      // Ignore failing subscriber.
     }
   }
   return false;

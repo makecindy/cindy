@@ -15,7 +15,6 @@ import { newSessionText } from './newSessionMessages';
 import { useNativeGlassButtonStyle } from "@/platform/chrome/nativeGlassButtonStyle.ios";
 import type { NewTaskSelectionSheetProps } from './NewTaskSelectionSheet';
 
-/** One full-width native presentation, including navigation into remote folders. */
 export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -28,7 +27,6 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
     const next = p.directoryInputValue ?? '';
     if (nativeDirectoryText.get() !== next) nativeDirectoryText.set(next);
   }, [nativeDirectoryText, p.directoryInputValue]);
-  // Delay visual loading dimming/spinner so fast folder hops never flash the SwiftUI Form.
   const [delayedLoading, setDelayedLoading] = useState(false);
   useEffect(() => {
     if (!browsing || !p.loading) {
@@ -154,6 +152,24 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
               </SwipeActions>
             );
           })}
+        </Section> : null}
+        {p.workspaceListIncomplete && p.onRetryWorkspaceList ? <Section>
+          <HStack spacing={8} testID="newSession.projectListIncomplete">
+            <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
+              {t('session.new.projectListIncomplete')}
+            </Text>
+            <Spacer />
+            <Button
+              label={t('session.new.projectListRetry')}
+              onPress={p.onRetryWorkspaceList}
+              modifiers={[
+                buttonStyle('borderless'),
+                disabled(!!p.workspaceListRefreshing),
+                accessibilityLabel(t('session.new.projectListRetryLabel')),
+              ]}
+              testID="newSession.projectListRetry"
+            />
+          </HStack>
         </Section> : null}
         <Section>
           <ComposerNativeRow title={p.browseLabel ?? t('session.new.chooseOtherFolder')} leading={icon('folder.badge.plus')}

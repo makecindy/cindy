@@ -1,7 +1,10 @@
 import { lstat } from 'node:fs/promises';
+import { and, eq, isNull } from 'drizzle-orm';
+import { botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, parseBotGroupIdFromRouteKey } from '@cindy/maker-shared/botGroupChat';
 import { readHostDeviceName } from '../platform/machine-status.js';
 import { createTaskImageDelivery } from '../../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { botSessionLinks } from '../../../desktop/src/main/localDb/schema.js';
 import { ensureBotGroupLane, type BotGroupLanePorts } from '../../../desktop/src/main/localDb/ipc/botGroupLaneCore.js';
 import { ensureBotGroupLaneRoom, joinBotGroupLaneRoom } from '../../../desktop/src/main/localDb/ipc/botGroupLaneRoom.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial, type GroupToolAuthority } from '../../../desktop/src/main/maker-ipc/botGroupToolAuthorizationCore.js';
@@ -9,15 +12,15 @@ import type { ChatExecutionCorePorts } from '../../../desktop/src/main/maker-ipc
 import { createChatReplyImagePreparer } from '../../../desktop/src/main/maker-ipc/chatServerReplyImagesCore.js';
 import { prepareChatReplyFiles } from '../../../desktop/src/main/maker-ipc/chatServerReplyFiles.js';
 import { chatServerAssistantSessions, chatServerAutoContinueRooms, chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.js';
+import { createGroupBotSettingsPort } from '../../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
 import { readPersistedInputSenderTask, readPersistedReplyText } from '../../../desktop/src/main/maker-ipc/groupTaskPersistence.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostCompanionMedia } from './companion-media.js';
 
 type LocalExecutionPorts = Pick<ChatExecutionCorePorts, 'deviceName' | 'ensureLaneRoom' | 'joinLaneRoom'
   | 'prepareReplyFiles' | 'prepareReplyImages' | 'statFile' | 'translate' | 'taskCardStore' | 'assistantSessionStore'
-  | 'storedReply' | 'inputSender' | 'registerToolAuthority' | 'denyTool' | 'workspaces' | 'media'>;
+  | 'storedReply' | 'inputSender' | 'registerToolAuthority' | 'denyTool' | 'workspaces' | 'media' | 'groupBotSettings'>;
 
-/** Shared by Host lanes and the tools that consult their live group grant. */
 export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['translate']) {
   const deny = (temporary = false) => new GroupToolDenial(
     translate(temporary ? 'groupTools.verificationUnavailable' : 'groupTools.authorizationRequired'), temporary,
@@ -51,7 +54,6 @@ export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['
   };
 }
 
-/** Bind filesystem, SQLite and media reads to the same captured Host account. */
 export function createHostGroupExecutionLocal(ports: {
   owner: CurrentDbClientSnapshot;
   current: () => boolean;
@@ -66,6 +68,8 @@ export function createHostGroupExecutionLocal(ports: {
 }): LocalExecutionPorts & {
   ensureLane: ChatExecutionCorePorts['runtime']['ensureLane'];
   autoContinueRooms: ReturnType<typeof chatServerAutoContinueRooms>;
+  archiveGroupLanes: (roomId: string) => Promise<string[]>;
+  listActiveCloudLaneRoomIds: () => Promise<string[]>;
 } {
   const current = () => ports.current() && getCurrentDbClientSnapshot() === ports.owner;
   const assertCurrent = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
@@ -97,5 +101,32 @@ export function createHostGroupExecutionLocal(ports: {
     inputSender: (sessionId, clientId) => readPersistedInputSenderTask(db(), sessionId, clientId),
     registerToolAuthority: (...args) => { assertCurrent(); return ports.authority.registerGroupToolAuthority(...args); },
     denyTool: () => ports.authority.deny(),
+    groupBotSettings: createGroupBotSettingsPort(() => { assertCurrent(); return ports.userDataDir; }),
+    async archiveGroupLanes(roomId: string) {
+      if (!current()) return [];
+      const archived = await db().tx('botGroups.archiveLanes', {
+        routeKey: botGroupLaneRouteKey(roomId),
+        routeKeyPrefix: botGroupAllLanesRouteKeyPrefix(roomId),
+        botIds: null,
+        now: Date.now(),
+      });
+      return archived.archivedSessionIds;
+    },
+    async listActiveCloudLaneRoomIds() {
+      if (!current()) return [];
+      const rows = await db().drizzle
+        .select({ routeKey: botSessionLinks.routeKey })
+        .from(botSessionLinks)
+        .where(and(eq(botSessionLinks.role, 'group'), isNull(botSessionLinks.archivedAt)));
+      const roomIds = new Set<string>();
+      for (const row of rows) {
+        if (!row.routeKey?.includes(':access:')) continue;
+        const roomId = parseBotGroupIdFromRouteKey(row.routeKey);
+        if (roomId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roomId)) {
+          roomIds.add(roomId);
+        }
+      }
+      return [...roomIds];
+    },
   };
 }

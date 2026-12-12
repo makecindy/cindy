@@ -1,3 +1,4 @@
+import { isRemoteRunReadCheckpoint, type RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery';
 import type {
   AgentInputNetworkRecoveryReason,
   AgentInputQueuedMessage,
@@ -6,12 +7,14 @@ import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueu
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
+export const NETWORK_RECOVERY_WAITS_FILENAME = 'network-recovery-waits.json';
+
 export interface NetworkRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
   errorReason?: string;
-  /** Stored members behind a failed batch head; older readers ignore this optional field. */
+  sleepHeld?: boolean;
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
 }
 
@@ -25,7 +28,7 @@ function readRecoveryBatch(value: unknown): NetworkRecoverySnapshot['batch'] {
     batch.followers.length === 0 ||
     batch.followers.length > 16 ||
     !batch.followers.every(
-      (member) => isRestorableQueuedMessage(member) && !member.sharedTaskAuthor,
+      (member) => isRestorableQueuedMessage(member, 'network-recovery') && !member.sharedTaskAuthor,
     )
   ) {
     return undefined;
@@ -49,11 +52,11 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   savedAt: number;
   route: string;
   startupInterruptedAt?: number;
-  /** A 24h startup wait expired; keep a tombstone so restart scanning cannot auto-resume it again. */
+  remoteRead?: RemoteRunReadCheckpoint;
+  endedRemoteRun?: RemoteRunReadCheckpoint;
   autoResumeStoppedAt?: number;
 }
 
-/** Reuse the owner-scoped atomic file store, including its cross-process lock. */
 export function createNetworkRecoveryStore(options: {
   filePath(): string;
   scopeKey(): string;
@@ -106,7 +109,11 @@ export function createNetworkRecoveryStore(options: {
             (v.agentDeviceId !== undefined &&
               v.agentDeviceId !== null &&
               typeof v.agentDeviceId !== 'string') ||
-            !isRestorableQueuedMessage(v.item) ||
+            (v.remoteRead !== undefined && (!isRemoteRunReadCheckpoint(v.remoteRead)
+              || v.reason !== 'remote-device' || v.startupInterruptedAt === undefined)) ||
+            (v.endedRemoteRun !== undefined && !isRemoteRunReadCheckpoint(v.endedRemoteRun)) ||
+            !isRestorableQueuedMessage(v.item, 'network-recovery') ||
+            (v.sleepHeld !== undefined && typeof v.sleepHeld !== 'boolean') ||
             v.item.sharedTaskAuthor
           ) {
             continue;
@@ -139,6 +146,10 @@ export function createNetworkRecoveryStore(options: {
     readAllStrict() {
       return Object.values(file.readStrict().waits);
     },
+    blocksStartupQueueResume(sessionId: string): boolean {
+      file.invalidateIfChanged();
+      return file.isUnreadable() || Object.hasOwn(file.read().waits, sessionId);
+    },
     async save(value: SavedNetworkRecoveryWait, isCurrent = () => true): Promise<boolean> {
       let saved = false;
       await track(
@@ -158,7 +169,6 @@ export function createNetworkRecoveryStore(options: {
       );
       return saved;
     },
-    /** Delete before dispatch: a second instance or restart cannot replay a claimed turn. */
     async take(sessionId: string, id: string): Promise<boolean> {
       let taken = false;
       await track(

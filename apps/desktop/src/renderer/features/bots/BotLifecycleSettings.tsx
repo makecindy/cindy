@@ -13,11 +13,6 @@ import { BotDeleteDialog } from './BotDeleteDialog';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import appI18n from 'i18next';
 
-/**
- * User-facing Bot management only. Health counters, delivery queues, Routes and
- * lifecycle event streams stay available to diagnostics, but they are not
- * settings a person should have to operate for a teammate.
- */
 export function BotLifecycleSettings({
   bot,
   onOpenSession,
@@ -43,7 +38,6 @@ export function BotLifecycleSettings({
   const [restarted, setRestarted] = useState(false);
   const actionInFlight = useRef(false);
 
-  // 群专线 / IM 专线即使被归档，也不是这位伙伴自己的历史任务。
   const archivedSessions = withoutBotHiddenLanes(bot.sessions)
     .filter((item) => item.kind === 'history')
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -81,8 +75,6 @@ export function BotLifecycleSettings({
     }
   };
 
-  // 每次提交递增；清空也递增，让还没返回的查询作废。只有序号仍是最新的那次能写结果、
-  // 报错和「搜索中」状态，连续提交时只有最后一次生效。
   const searchSeq = useRef(0);
 
   const searchHistory = async () => {
@@ -183,8 +175,6 @@ export function BotLifecycleSettings({
                 ariaLabel={t('bots.historySearch.title')}
                 value={query}
                 onChange={setQuery}
-                // 回车提交才查询；清空时作废还没返回的查询，并把上一次的结果、报错和
-                // 「搜索中」一起收掉，回到未搜索状态。
                 onClear={clearHistorySearch}
                 placeholder={t('bots.historySearch.search')}
                 className="min-w-0 flex-1"

@@ -1,4 +1,3 @@
-// guard: credentials-and-local-storage.md and protocol-compatibility.md: PKCE, rotating credentials, account replacement and native login bridges must preserve their cross-file trust boundaries.
 import { readFileSync as readFileSyncRaw } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -29,8 +28,6 @@ describe('mobile auth-server login', () => {
 
     expect(loginSource).toMatch(/type:\s*'native-social',\s*provider/);
     expect(loginSource).toContain('testID: `login.${provider}Button`');
-    // App Store Guideline 4:Apple 入口为圆钮行第一颗(variant='apple',ADR 官方配色圆钮),
-    // 不再用全宽官方 AppleAuthenticationButton;testID login.appleButton 锚点保留。
     expect(loginSource).not.toContain('<AppleAuthenticationButton');
     expect(loginSource).not.toContain('expo-apple-authentication');
     expect(loginSource).toContain('variant="apple"');
@@ -41,7 +38,6 @@ describe('mobile auth-server login', () => {
     );
     expect(loginSource).toContain("type: 'start-social-browser'");
     expect(loginSource).toContain("mode === 'browser'");
-    // 行 count 计入当前平台可用的 Apple + nonAppleProviders + SSO。
     expect(loginSource).toContain("socialProviders.includes('apple') ? 1 : 0");
     expect(loginSource).toContain('nonAppleProviders.length');
     expect(loginSource).not.toContain('react-native-webview');
@@ -62,7 +58,6 @@ describe('mobile auth-server login', () => {
     expect(nativeSource).toContain('createNativeWechatLoginTimeout()');
     expect(nativeSource).toContain('cancelWechatAuthRequest().catch');
     expect(nativeSource).toContain("AppState.addEventListener('change'");
-    // 社交入口可见性必须镜像 acquire* 的配置前置条件：缺 client ID / app ID 的构建不渲染必然失败的按钮
     expect(nativeSource).toContain(
       "if (provider === 'apple') return Platform.OS === 'ios';",
     );
@@ -85,14 +80,11 @@ describe('mobile auth-server login', () => {
       resolve(process.cwd(), 'src/components/LoginSkinControls.tsx'),
       'utf8',
     );
-    // AppleLogoGlyph 的 path d 以官方起点 M28.2226562,20.3846154 标识(唯一,区别于其它 icon)
     const glyphD = (controlsSource.match(/d="([^"]+)"/g) ?? [])
       .map((s) => s.slice(3, -1))
       .find((d) => d.startsWith('M28.2226562,20.3846154'));
     expect(glyphD).toBeDefined();
     expect(glyphD?.length).toBe(1228);
-    // 桌面 apple.svg 从 ADR「Logo-only」源逐字节导入(见其文件头注释);双端共用同一
-    // 官方 path,以仓库内桌面资产为对比锚,防止任一端被手抄改动后静默漂移。
     const desktopAdrSvg = readFileSync(
       resolve(
         process.cwd(),
@@ -157,8 +149,6 @@ describe('mobile auth-server login', () => {
       'matchesOAuthCallbackUrl(callbackUrl, MOBILE_REDIRECT_URL)',
     );
     expect(authSource).toContain('exchangeAuthorizationCode(');
-    // scheme 派生 2026-07-20 起为三区域查表(cn/global/dev),断言仍锚定
-    // 「按区域取回调 scheme」这一形状。
     expect(envSource).toContain(
       "{ cn: 'cindycn', global: 'cindy', dev: 'cindydev' }",
     );
@@ -277,13 +267,6 @@ describe('mobile auth-server login', () => {
     expect(autoStartAt).toBeGreaterThan(rememberAt);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：手动企业入口单区命中可继续，邮箱与登录后企业提示仍保持严格。
-  // - Bug／规则依据：国内成功+国际418 的修复不能扩大到其它登录入口与凭证区域选择。
-  // - 现有覆盖缺口：SDK 测合并结果，既有手机 guard 未验证调用方选择的策略。
-  // - 最小失败输入：默认放宽会改变邮箱登录；显式入口缺少选项则418仍阻断。
-  // - tier：guard；AuthProvider 依赖原生认证与持久化，静态契约核对入口选项，SDK 单测验证行为。
-  // - 实测耗时：单文件 0.38 秒。
   it('opts only the explicit organization entry into partial realm discovery', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/auth/AuthContext.tsx'), 'utf8');
     const orgStart = source.indexOf("if (action.type === 'discover-sso-org') {");
@@ -415,7 +398,6 @@ describe('mobile auth-server login', () => {
     );
     expect(refreshBody).toContain("error.code === 'DEVICE_MISMATCH'");
     expect(refreshBody).not.toContain('removeMobileSavedAccount(');
-    // 2026-07 产品 /api/user/me 退役:身份只经 auth-server getMe,防复活。
     expect(authSource).not.toContain("'/api/user/me'");
     expect(authSource).toContain("throw authCodeError('AUTH_FLOW_SUPERSEDED')");
     expect(authSource).toMatch(
@@ -814,8 +796,6 @@ describe('mobile auth-server login', () => {
       resolve(process.cwd(), 'src/session/AccountSwitcherSheet.tsx'),
       'utf8',
     );
-    // 「添加账号」改用共享 MainWindowActionButton(action 对象传 disabled):只在切换账号时禁用,
-    // 不因后台同步 savedAccounts(accountsLoading)而阻塞。
     expect(sheetSource).toMatch(
       /testID: 'accountSwitcher\.addAccount'/,
     );

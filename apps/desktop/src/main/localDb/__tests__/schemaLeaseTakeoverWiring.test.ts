@@ -10,7 +10,6 @@ import {
 } from '../schemaMigrationLease';
 
 describe('shared-passive schema lease worker takeover wiring', () => {
-  // #7135: acquisition is async; logout must also cancel an in-flight reader.
   it('releases a reader acquired after its lifecycle was closed', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'cindy-schema-takeover-'));
     const dbFilePath = path.join(dir, 'shared.db');
@@ -53,14 +52,12 @@ describe('shared-passive schema lease worker takeover wiring', () => {
     try {
       expect(await lifecycle.ensure(dbFilePath)).toEqual({ acquired: true, newlyAcquired: true });
 
-      // worker takeover:main connection closes, worker remains on the DB, writer must stay blocked.
       lifecycle.closeConnection(true);
       expect(await acquireSchemaMigrationWriterLease(dbFilePath)).toMatchObject({
         acquired: false,
         reason: 'readers-active',
       });
 
-      // logout / account switch / app quit:the actual DB lifecycle ends, writer may proceed.
       lifecycle.closeConnection(false);
       const writer = await acquireSchemaMigrationWriterLease(dbFilePath);
       expect(writer.acquired).toBe(true);

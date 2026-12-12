@@ -1,11 +1,3 @@
-/**
- * Organization plugin author and colleague-picker HTTP client (cindy-server #1553, #1593).
- *
- * Uses the account Access Token (org context), never the publisher Connection JWT. Every read is
- * bound to the account that started it: a response that arrives after the account, organization
- * or data owner changed is dropped with OWNER_CHANGED. Only the list probe tells a server without
- * author routes (a generic 404) apart, so the page can hide team sharing there.
- */
 import { z } from 'zod';
 
 import {
@@ -20,6 +12,7 @@ import {
   publishContextSchema,
   personalPluginChangesSchema,
   personalPluginListSchema,
+  personalPluginReviewReadsSchema,
   personalReleaseListSchema,
   type AuthorDepartment,
   type Colleague,
@@ -27,6 +20,8 @@ import {
   type PersonalPluginDetail,
   type PersonalPublishContext,
   type PersonalPluginPage,
+  type PersonalPluginReviewReadInput,
+  type PersonalPluginReviewReads,
   type PersonalPluginSummary,
   type PersonalPluginUpdate,
   type PersonalReleasePage,
@@ -36,11 +31,9 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.js';
 
 const AUTHOR_API_TIMEOUT_MS = 15_000;
-/** Author lists are small; this bounds a runaway cursor chain. */
 const MAX_LIST_PAGES = 20;
 const LIST_PAGE_LIMIT = 100;
 
-/** Business codes allowed through the redacted error boundary. */
 export const PLUGIN_AUTHOR_ERROR_CODES = [
   'NOT_FOUND',
   'PLUGIN_NOT_FOUND',
@@ -61,7 +54,6 @@ export const PLUGIN_AUTHOR_ERROR_CODES = [
   'PLUGIN_MEMBER_LOOKUP_UNAVAILABLE',
 ] as const;
 
-/** The server predates author APIs (#1553): the route itself does not exist. */
 export class PluginAuthorUnsupportedError extends Error {
   constructor() {
     super('Plugin author APIs are not available on this server');
@@ -76,7 +68,6 @@ export interface PluginAuthorApiDeps {
   pluginBaseUrl(): string;
   authBaseUrl(): string;
   clientVersion(): string;
-  /** Identity of the signed-in org member; null when not an organization member. */
   ownerKey(): string | null;
 }
 
@@ -106,7 +97,12 @@ export class PluginAuthorApi {
     apiPath: string,
     schema: S,
     logLabel: string,
-    init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+    init: {
+      method?: string;
+      body?: unknown;
+      signal?: AbortSignal;
+      expectedErrors?: Array<{ status: number; code?: string }>;
+    } = {},
   ): Promise<z.infer<S>> {
     const owner = this.owner();
     const raw = await this.deps.fetch<unknown>(apiPath, {
@@ -120,12 +116,10 @@ export class PluginAuthorApi {
       redactErrorDetails: true,
       logLabel,
       allowedRedactedErrorCodes: PLUGIN_AUTHOR_ERROR_CODES,
-      // Runs before every physical request, including the resend after a 401 refresh: a refresh
-      // that switched the account must not let this request go out under the new identity.
       beforeHop: () => {
         if (this.deps.ownerKey() !== owner) throwIpcError('OWNER_CHANGED', 'Account changed');
       },
-      expectedErrors: [{ status: 404, code: 'NOT_FOUND' }],
+      expectedErrors: init.expectedErrors ?? [{ status: 404, code: 'NOT_FOUND' }],
     });
     if (this.deps.ownerKey() !== owner) throwIpcError('OWNER_CHANGED', 'Account changed');
     const parsed = schema.safeParse(raw);
@@ -133,12 +127,6 @@ export class PluginAuthorApi {
     return parsed.data;
   }
 
-  /**
-   * Organization plugins the member creates or maintains, reading up to MAX_LIST_PAGES server
-   * pages from `cursor`. A non-null `nextCursor` means more remain; callers continue explicitly
-   * instead of the list being truncated silently. Throws PluginAuthorUnsupportedError on
-   * servers without author routes.
-   */
   async listPages(cursor: string | null = null, signal?: AbortSignal): Promise<PersonalPluginPage> {
     const plugins: PersonalPluginSummary[] = [];
     const seen = new Set<string>();
@@ -162,20 +150,21 @@ export class PluginAuthorApi {
     return { plugins, nextCursor: cursor };
   }
 
-  /**
-   * Cheap change signal for review results. Servers without it answer 404 — older author
-   * servers route `/changes` as a plugin id — so any 404 means "no review signal available".
-   */
   async changes(signal?: AbortSignal): Promise<PersonalPluginChanges> {
     return this.request('plugin', '/api/personal/plugins/changes', personalPluginChangesSchema,
       '/api/personal/plugins/changes', { signal });
   }
 
-  /**
-   * What publishing this ghostId may do with the audience (#1593). Errors that would fail the
-   * upload for anyone (403 member publishing off, 409 archived / common / repository managed) are
-   * thrown as the upload would throw them.
-   */
+  async reviewReads(signal?: AbortSignal): Promise<PersonalPluginReviewReads> {
+    return this.request('plugin', '/api/personal/plugins/review-reads', personalPluginReviewReadsSchema,
+      '/api/personal/plugins/review-reads', { signal, expectedErrors: [{ status: 404 }, { status: 405 }] });
+  }
+
+  async markReviewReads(reads: PersonalPluginReviewReadInput[]): Promise<PersonalPluginReviewReads> {
+    return this.request('plugin', '/api/personal/plugins/review-reads', personalPluginReviewReadsSchema,
+      '/api/personal/plugins/review-reads', { method: 'PUT', body: { reads }, expectedErrors: [{ status: 404 }, { status: 405 }] });
+  }
+
   async publishContext(ghostId: string, signal?: AbortSignal): Promise<PersonalPublishContext> {
     return this.request('plugin', `/api/personal/plugins/publish-context?${new URLSearchParams({ ghostId })}`,
       publishContextSchema, '/api/personal/plugins/publish-context', { signal });
@@ -195,7 +184,6 @@ export class PluginAuthorApi {
     return response.plugin;
   }
 
-  /** Version history, newest first, with each version's review result when the server has it. */
   async releases(pluginId: string, cursor?: string): Promise<PersonalReleasePage> {
     const query = new URLSearchParams({ limit: '50' });
     if (cursor) query.set('cursor', cursor);
@@ -222,7 +210,6 @@ export class PluginAuthorApi {
         '/api/personal/plugins/maintainers', { method: 'POST', body: { membershipId } });
       return response.maintainer;
     } catch (error) {
-      // The server reports an existing maintainer grant as a conflict.
       if (error instanceof ServerApiError && error.code === 'PLUGIN_GHOST_ID_CONFLICT') {
         throwIpcError('PLUGIN_MAINTAINER_EXISTS', 'Already a maintainer');
       }
@@ -235,7 +222,6 @@ export class PluginAuthorApi {
       await this.request('plugin', `${pluginPath(pluginId)}/maintainers/${encodeURIComponent(authorizationId)}`,
         z.unknown(), '/api/personal/plugins/maintainers', { method: 'DELETE' });
     } catch (error) {
-      // 204 No Content has no JSON body; the shared client reports it as an empty response.
       if (error instanceof ServerApiError && error.code === 'EMPTY_RESPONSE' && error.statusCode === 204) return;
       throw error;
     }

@@ -33,7 +33,6 @@ function stateFromResource(resource: RemoteResource | null): PiKernelState | nul
   };
 }
 
-/** Pi version management for a cloud Host, using the same remote-resource contract as mobile. */
 export function RemotePiKernelCard({ deviceId }: { deviceId: string }) {
   const { t, i18n } = useTranslation();
   const [resource, setResource] = useState<RemoteResource | null>(null);
@@ -57,7 +56,6 @@ export function RemotePiKernelCard({ deviceId }: { deviceId: string }) {
       } catch (error) {
         if (!active) return;
         const code = extractIpcError(error)?.code;
-        // This fixed reference is absent on older Hosts. Keep transport and permission errors visible.
         if (code === 'NOT_FOUND' || code === 'UNSUPPORTED_CAPABILITY'
           || extractRemoteOptionalReadMiss(error, REMOTE_RESOURCE_GET_CHANNEL)) {
           setResource(null);
@@ -83,7 +81,6 @@ export function RemotePiKernelCard({ deviceId }: { deviceId: string }) {
         actionId,
         ...(input ? { input } : {}),
       }]);
-      // The mounted read effect owns follow-up reads. An action may finish after the Host sleeps.
       setReadVersion((previous) => previous + 1);
     } catch { setError(true); }
     finally { setPending(null); }

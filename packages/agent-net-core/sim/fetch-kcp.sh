@@ -1,5 +1,4 @@
 #!/bin/sh
-# 下载固定版本的真实 KCP，只用于 compare 对比。目录已被忽略，不进入仓库和产品。
 set -eu
 COMMIT=b1a7a2101dcbb96017681a500d6b82bbe5a88766
 SHA256_C=8654038a70d1bbe605aa94f066554ffb30bf28580a58769970221de3ba5027f0

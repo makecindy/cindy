@@ -1,5 +1,3 @@
-/** Pure Pi catalog projection shared by the desktop and headless launchers.
- * Keep protocol, endpoint, model limits and per-provider credential isolation together. */
 import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
@@ -12,7 +10,6 @@ import { withProviderAppAttribution } from './provider-app-attribution.js';
 
 export const PI_PROVIDER_HEADER = 'x-cindy-pi-provider-id';
 
-/** StepFun's Messages API uses adaptive thinking plus output_config.effort. */
 function usesStepFunAdaptiveThinking(
   baseUrl: string,
   modelId: string,
@@ -22,8 +19,6 @@ function usesStepFunAdaptiveThinking(
   try {
     const endpoint = new URL(baseUrl);
     if (endpoint.origin !== 'https://api.stepfun.com') return false;
-    // Pi strips the /v1 suffix before appending /v1/messages. Accept both the
-    // configured endpoint and the normalized base used by the Anthropic SDK.
     return new Set(['', '/v1', '/step_plan', '/step_plan/v1']).has(
       endpoint.pathname.replace(/\/+$/, ''),
     );
@@ -246,7 +241,6 @@ export function buildPiNativeProvidersFromConfigs(
         models: Array<{
           id: string;
           name?: string;
-          /** 用户显式命名过该行；缺省（预设名）允许活动目录覆盖。 */
           nameExplicit?: boolean;
           contextWindow?: number;
           supportsImageInput?: boolean;
@@ -272,9 +266,6 @@ export function buildPiNativeProvidersFromConfigs(
 ): PiNativeProvidersResult {
   const providers: PiNativeProviderSpec[] = [];
   const env: Record<string, string> = {};
-  // 派生 env 名去重:CINDY_PI_KEY_<ID> 会把 `-`/`_` 归一,不同合法 id(my-vllm / my_vllm)
-  // 可能塌缩到同名 → 后写覆盖 → 一个 provider 的 key 被发往另一个端点(凭证串号)。撞名时
-  // 追加 _2/_3 保证每个 provider 拿到独立 env 名。
   const usedEnvVars = new Set<string>();
   const uniqueEnvVar = (id: string): string => {
     const base = piNativeKeyEnvVar(id);
@@ -294,11 +285,20 @@ export function buildPiNativeProvidersFromConfigs(
     const savedRuntime = cfg.runtimes.pi;
     if (!savedRuntime) continue;
     const resolvedProvider = resolvedCatalog?.providers.find(p => p.id === runtimeCustomProviderId(cfg.id));
-    const rt = { ...savedRuntime, models: savedRuntime.models.map(model => {
+    const openCodeInferenceBase = savedRuntime.catalogPresetId === 'opencode'
+      ? 'https://opencode.ai/inference/openai/v1'
+      : savedRuntime.catalogPresetId === 'opencode-go' ? 'https://opencode.ai/inference/go/openai/v1' : undefined;
+    const rt = { ...savedRuntime, models: savedRuntime.models.flatMap(model => {
       const resolved = resolvedProvider?.models.pi?.find(item => item.id === model.id);
-      return resolved?.selectedInterface ? { ...model, api: resolved.api, piApi: resolved.piApi,
-        route: resolved.route, selectedInterface: resolved.selectedInterface } : model;
+      if (openCodeInferenceBase && resolved?.interfaceUnavailable) return [];
+      const restoredOpenCodeRoute = openCodeInferenceBase && resolved?.route?.baseUrl === openCodeInferenceBase &&
+        !savedRuntime.requestPath && !model.route && !model.api && !model.piApi;
+      return resolved && (resolved.selectedInterface || restoredOpenCodeRoute)
+        ? [{ ...model, api: resolved.api, piApi: resolved.piApi,
+            route: resolved.route, selectedInterface: resolved.selectedInterface }]
+        : [model];
     }) };
+    if (savedRuntime.models.length > 0 && rt.models.length === 0) continue;
 
     const authMethod = cfg.auth?.method ?? 'apiKey';
     if (authMethod === 'oauth' && (!cfg.auth?.oauth || !oauthProxyEndpoint)) {
@@ -312,13 +312,7 @@ export function buildPiNativeProvidersFromConfigs(
     });
     const runtimeApi =
       rt.wireProtocol === undefined ? undefined : wireProtocolToPiApi(rt.wireProtocol);
-    // Protocol authority, in order: per-model override, explicit endpoint default,
-    // strictly same-origin PI bundled knowledge, then an explicitly matched official
-    // PI catalog. Missing protocol is not Chat: one unresolved model makes the whole
-    // provider unusable so PI cannot silently send it to a guessed endpoint shape.
     const bundledModels = rt.models.map((model) => {
-      // 显式 runtime 协议决定端点形状，但不应阻止同源 Pi 目录补齐图片、输出上限等能力。
-      // 只有 per-model piApi 明确改写协议时才不借用；协议冲突也必须隔离。
       if (model.piApi) return undefined;
       const bundled = resolvePiBundledModelById(bundledModelsByProvider, model.id, rt.baseUrl);
       if (!bundled || !runtimeApi || bundled.api === runtimeApi) return bundled;
@@ -330,16 +324,11 @@ export function buildPiNativeProvidersFromConfigs(
         ? officialPiModels(rt.piCatalogProviderId)
         : null;
     const officialById = new Map((official ?? []).map((model) => [model.id, model]));
-    // The pinned binary predates Astra. Exact public API endpoint/protocol matches
-    // may use our catalog addition even when the user entered the endpoint by hand.
-    // Never lend subscription capabilities to an API key or another endpoint.
     const openaiAddition = !rt.piCatalogProviderId &&
       runtimeApi === 'openai-responses' &&
       officialPiRouteMatches('openai', rt.baseUrl, rt.wireProtocol)
         ? officialPiModels('openai')?.find((model) => model.id === 'gpt-6-astra')
         : undefined;
-    // Use the same effective endpoint for catalog compatibility as for the SDK.
-    // Explicit model routes and request paths keep their existing path semantics.
     const catalogUpstreams = rt.models.map(model => {
       const upstream = model.route?.baseUrl ?? rt.baseUrl;
       const api = model.api ?? model.piApi ?? model.route?.wireProtocol ?? rt.wireProtocol;
@@ -428,7 +417,6 @@ export function buildPiNativeProvidersFromConfigs(
     }
     const adapterIds = new Set(rt.models.flatMap((model, index) => {
       const api = modelApis[index];
-      // The native ChatGPT subscription transport owns its authentication separately.
       if (!api || api === 'openai-codex-responses') return [];
       const upstream = catalogUpstreams[index]!;
       const row = providerModelRecord(model.id, upstream, api)
@@ -441,8 +429,6 @@ export function buildPiNativeProvidersFromConfigs(
       ...(adapterIds.size === 1 ? { adapterProvider: [...adapterIds][0] } : {}),
       id: runtimeCustomProviderId(cfg.id),
       name: cfg.name,
-      // The proxy already retains the supplier base path (e.g. /api/v1).
-      // OpenAI SDKs append /chat/completions or /responses themselves.
       baseUrl: authMethod === 'oauth' ? oauthProxyEndpoint! : rt.baseUrl,
       ...(authMethod === 'oauth' ? { cacheIdentityBaseUrl: rt.baseUrl } : {}),
       api: providerApi,
@@ -450,9 +436,6 @@ export function buildPiNativeProvidersFromConfigs(
       ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
       ...(authMethod === 'oauth' ? { headers: piSubscriptionHeaders(cfg.id) } : {}),
       models: rt.models.map((configuredModel, index) => {
-        // Public/default/discovery/user precedence was resolved by the active catalog.
-        // Carry those facts to the serializer instead of reintroducing SDK precedence.
-        // Endpoint, protocol and credentials remain exclusively connection-owned.
         const runtimeProvider = resolvedCatalog?.providers.find(p => p.id === runtimeCustomProviderId(cfg.id));
         const catalogProvider = resolvedCatalog?.providers.find(p => p.id === cfg.id);
         const runtimeModel = runtimeProvider?.models.pi?.find(model => model.id === configuredModel.id);
@@ -461,15 +444,10 @@ export function buildPiNativeProvidersFromConfigs(
         const resolvedProvider = runtimeModel ? runtimeProvider : catalogProvider;
         const m = resolved ? {
           ...configuredModel,
-          // 用户显式命名过的模型不被活动目录改写：目录里的名字只补强未显式命名的行。
-          // 预设名不带 nameExplicit，仍走目录覆盖（#12928）。
           name: configuredModel.nameExplicit === true || !resolved.name
             ? configuredModel.name
             : resolved.name,
           contextWindow: resolved.contextWindow,
-          // A same-id built-in row is only a fallback. A user projection already
-          // includes form edits and the higher-priority local catalog overrides.
-          // Sparse user rows still inherit a declared catalog image capability.
           supportsImageInput: resolvedProvider?.source === 'user'
             ? resolved.supportsImageInput ?? configuredModel.supportsImageInput ?? catalogModel?.supportsImageInput
             : configuredModel.supportsImageInput ?? resolved.supportsImageInput,
@@ -489,14 +467,8 @@ export function buildPiNativeProvidersFromConfigs(
         const explicitRouteApi = explicitRoute
           ? wireProtocolToPiApi(explicitRoute.wireProtocol)
           : undefined;
-        // The HTTP bridge resolver discards a route whose protocol disagrees
-        // with an explicit api/piApi override. Native SDK APIs return no bridge
-        // route at all; their saved model endpoint remains authoritative.
         const matchingModelRoute = m.route && (!explicitRoute ||
           m.route.wireProtocol === explicitRoute.wireProtocol) ? m.route : undefined;
-        // Bundled/official rows may lend capabilities, but never routing. Only an
-        // explicit model route or a proven SDK path relationship may override baseUrl.
-        // Google's public /v1beta/openai endpoint is one such relationship.
         const inheritedOpenAiRoot = modelApi === 'google-generative-ai' &&
           (runtimeApi === 'openai-completions' || runtimeApi === 'openai-responses') &&
           authMethod !== 'oauth' && !m.route && !rt.requestPath
@@ -505,9 +477,6 @@ export function buildPiNativeProvidersFromConfigs(
           ? `${inheritedOpenAiRoot}/v1beta` :
           modelApi === 'google-generative-ai' && !m.route?.requestPath && !rt.requestPath
             ? providerBaseUrlForApi(rt.baseUrl, modelApi) : undefined;
-        // Anthropic appends /v1/messages. A model without an effective route may
-        // inherit /v1 from either runtime; matching saved routes remain
-        // authoritative even when they equal the provider endpoint.
         const nativeAnthropicBaseUrl =
           modelApi === 'anthropic-messages' &&
           authMethod !== 'oauth' && !rt.requestPath && !matchingModelRoute
@@ -515,15 +484,13 @@ export function buildPiNativeProvidersFromConfigs(
         const modelBaseUrl =
           nativeAnthropicBaseUrl ?? (m.api && matchingModelRoute ? matchingModelRoute.baseUrl :
             m.route && explicitRouteApi === modelApi ? explicitRoute?.baseUrl : nativeGoogleBaseUrl);
-        // Model-level defaults follow the final endpoint. Putting them on the
-        // provider would leak them to a model routed to a different service.
         const modelHeaders = authMethod === 'oauth' ? bundledModel?.headers
           : withProviderAppAttribution(modelBaseUrl ?? rt.baseUrl, headers, bundledModel?.headers);
         const reasoningOffEffort = m.reasoning && modelApi === 'openai-completions' &&
           (!bundledModel?.compat?.thinkingFormat || bundledModel.compat.thinkingFormat === 'openai') &&
           /^https:\/\/opencode\.ai\/(zen|inference)\/go\/v1\/?$/.test(modelBaseUrl ?? rt.baseUrl)
           ? resolved?.reasoningOffEffort : undefined;
-        const spec = {
+        const spec: PiNativeModelSpec = {
           id: m.id,
           ...(m.selectedInterface ? { wireId: m.selectedInterface.wireModelId } : {}),
           ...(authMethod === 'oauth' ? { cacheIdentityBaseUrl: modelBaseUrl ?? rt.baseUrl } : {}),
@@ -533,7 +500,6 @@ export function buildPiNativeProvidersFromConfigs(
             ? { baseUrl: oauthProxyEndpoint! }
             : modelBaseUrl && modelBaseUrl !== rt.baseUrl ? { baseUrl: modelBaseUrl } : {}),
           name: m.name ?? bundledModel?.name,
-          // 下发文件明确写出的上下文优先；本地 Pi 目录只补缺失值。
           contextWindow: m.contextWindow ?? bundledModel?.contextWindow,
           ...(resolved?.maxOutput !== undefined || bundledModel?.maxTokens !== undefined
             ? { maxTokens: resolved?.maxOutput ?? bundledModel?.maxTokens } : {}),
@@ -542,8 +508,6 @@ export function buildPiNativeProvidersFromConfigs(
             : bundledModel?.input ? { input: [...bundledModel.input] } : {}),
           ...(resolved?.thinkingToggle && resolved.efforts.length === 0 && bundledModel?.reasoning
             ? {
-                // A switch has no UI intensity ladder. Preserve Pi's native
-                // enabled level and off mapping instead of disabling reasoning.
                 reasoning: true,
                 ...(bundledModel.thinkingLevelMap
                   ? { thinkingLevelMap: { ...bundledModel.thinkingLevelMap } } : {}),
@@ -583,29 +547,30 @@ export function buildPiNativeProvidersFromConfigs(
           ...(bundledModel?.compat
             ? { compat: structuredClone(bundledModel.compat) }
             : !bundledModel && modelApi === 'openai-completions'
-              ? // 未知自定义 Chat Completions 端点保守回落(#3832):火山引擎等
-                // OpenAI 兼容网关只接受 system/assistant/user/tool,而 Pi 的
-                // detectCompat 对陌生端点默认 supportsDeveloperRole=true,会把
-                // system 指令按 role=developer 发出 → 整个模型不可用。system
-                // role 在所有 OpenAI 兼容端点均可用,故无同源 bundled 元数据时
-                // 默认收敛为 system;有 bundled 元数据的端点维持 Pi 原生判定。
+              ?
                 { compat: { supportsDeveloperRole: false } }
               : {}),
           ...(bundledModel?.samplingParams
             ? { samplingParams: structuredClone(bundledModel.samplingParams) }
             : {}),
         };
-        // The mainland Messages endpoint rejects M4 output budgets above 256 Ki
-        // even when the catalog declares a larger output or context window.
-        if (spec.maxTokens !== undefined && spec.maxTokens > 262_144 &&
-            (spec.wireId ?? spec.id) === 'MiniMax-M4' && modelApi === 'anthropic-messages' &&
-            !explicitRoute?.requestPath && !rt.requestPath &&
-            officialPiRouteMatches('minimax-cn', modelBaseUrl ?? rt.baseUrl, 'anthropic-messages')) {
-          spec.maxTokens = 262_144;
+        if ((spec.wireId ?? spec.id) === 'MiniMax-M4' && modelApi === 'anthropic-messages' &&
+            !explicitRoute?.requestPath && !rt.requestPath) {
+          const upstream = modelBaseUrl ?? rt.baseUrl;
+          const mainland = officialPiRouteMatches('minimax-cn', upstream, 'anthropic-messages');
+          if (mainland || officialPiRouteMatches('minimax', upstream, 'anthropic-messages')) {
+            const selectedLevels = m.reasoningEfforts?.filter(level => level !== 'minimal');
+            const levels = selectedLevels?.length ? selectedLevels : ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+            spec.reasoning = true;
+            spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
+            spec.thinkingLevelMap = { ...catalogThinkingLevelMap(levels, undefined), off: null };
+            const preferred = resolved?.defaultEffort ?? 'max';
+            spec.requiredThinkingDefault = levels.find(level => level === preferred) ?? levels[0];
+          }
+          if (mainland && spec.maxTokens !== undefined && spec.maxTokens > 262_144) {
+            spec.maxTokens = 262_144;
+          }
         }
-        // StepFun's Messages API does not consume Anthropic's
-        // thinking.budget_tokens. Pi's adaptive compat emits
-        // thinking.type=adaptive plus output_config.effort instead.
         if (
           !explicitRoute?.requestPath &&
           !rt.requestPath &&
@@ -616,8 +581,6 @@ export function buildPiNativeProvidersFromConfigs(
           )
         ) {
           spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
-          // StepFun supports xhigh and max independently. Map the legacy minimal
-          // option to low when a saved configuration explicitly enables it.
           if (spec.thinkingLevelMap) {
             spec.thinkingLevelMap = {
               ...spec.thinkingLevelMap,
@@ -625,25 +588,16 @@ export function buildPiNativeProvidersFromConfigs(
             };
           }
         }
-        // Google's Chat endpoint rejects even store:false (#10200). Dynamic
-        // models may have no bundled compat; apply this to the final endpoint,
-        // without changing the selected API, other compat, or custom proxies.
-        // A discarded legacy route must not suppress the effective endpoint's compat.
         if (modelApi === 'openai-completions' && !explicitRoute?.requestPath && !rt.requestPath &&
           isOfficialGoogleChatEndpoint(modelBaseUrl ?? rt.baseUrl)) {
           spec.compat = { ...spec.compat, supportsStore: false };
         }
-        // A user-confirmed connection/model capability is more precise than an
-        // endpoint heuristic (#11023). Never infer a gateway's downstream API
-        // from its name or a Gemini model ID; absent overrides retain Pi defaults.
         if (modelApi === 'openai-completions' && resolved?.supportsStore !== undefined) {
           spec.compat = { ...spec.compat, supportsStore: resolved.supportsStore };
         }
         if (modelApi === 'openai-completions' && resolved?.supportsLongCacheRetention === false) {
           spec.compat = { ...spec.compat, supportsLongCacheRetention: false };
         }
-        // Declare the wire constraint on the actual official endpoint, never on
-        // a GPT-looking alias or a saved preset pointing at an unrelated relay.
         if (modelApi === 'openai-completions') {
           if (!explicitRoute?.requestPath && !rt.requestPath &&
             isOfficialOpenAIChatEndpoint(modelBaseUrl ?? rt.baseUrl)) {

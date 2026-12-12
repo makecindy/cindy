@@ -6,13 +6,6 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
-/**
- * Shared base for Cindy Quick Settings Tiles (Android 7.0+ / API 24+).
- *
- * Uses `unlockAndRun` when invoked from the lock screen (fail-closed, mirroring iOS) and
- * `startActivityAndCollapse(PendingIntent)` on Android 14+ (API 34+) as required by platform
- * restrictions.
- */
 abstract class CindyQuickSettingsTileBase(private val requestCode: Int) : TileService() {
   protected abstract fun buildLaunchIntent(): Intent
   protected abstract fun applyTilePresentation(tile: Tile, catalog: ShortcutCatalogSnapshot?)
@@ -57,7 +50,6 @@ abstract class CindyQuickSettingsTileBase(private val requestCode: Int) : TileSe
   }
 }
 
-/** Quick Settings Tile: open Cindy New Task and immediately start voice recording. */
 class CindyVoiceNewTaskTileService : CindyQuickSettingsTileBase(requestCode = 4101) {
   override fun buildLaunchIntent(): Intent =
     CindyShortcutManager.createLaunchIntent(
@@ -74,7 +66,6 @@ class CindyVoiceNewTaskTileService : CindyQuickSettingsTileBase(requestCode = 41
   }
 }
 
-/** Quick Settings Tile: start a real-time Voice Call with the default Buddy (Cindy). */
 class CindyVoiceCallTileService : CindyQuickSettingsTileBase(requestCode = 4102) {
   override fun buildLaunchIntent(): Intent =
     CindyShortcutManager.createLaunchIntent(
@@ -91,11 +82,6 @@ class CindyVoiceCallTileService : CindyQuickSettingsTileBase(requestCode = 4102)
   }
 }
 
-/**
- * Quick Settings Tile: surfaces live waiting / unread / running task status in the tile
- * subtitle and highlights (`STATE_ACTIVE`) whenever tasks need attention; tapping jumps straight
- * to the highest-priority pending task.
- */
 class CindyPendingTasksTileService : CindyQuickSettingsTileBase(requestCode = 4103) {
   override fun buildLaunchIntent(): Intent =
     CindyShortcutManager.createLaunchIntent(

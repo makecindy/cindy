@@ -7,10 +7,6 @@ export type { PiPackagesChangeOrigin, PiManagedPackageSkill, PiManagedPackageRes
 export { PALETTE_INSPECTION_REUSE_MS } from './piPackageStoreCore.js';
 export { piPackageMutationFailureCategory } from './pi-package-diagnostic.js';
 
-/**
- * Cindy-owned Pi package store: the desktop's bindings for the store shared with the Node Host
- * (piPackageStoreCore.ts). One instance per process, built at load; the exports forward to it.
- */
 const piPackageStore = createPiPackageStore({
   getUserDataDir: () => app.getPath('userData'),
   getReadyBinaryPath: (kind) => getReadyBinaryPath(kind),

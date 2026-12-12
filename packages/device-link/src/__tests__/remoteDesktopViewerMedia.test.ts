@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { resolveDesktopVideoIceConfig } from "../remoteDesktopIceConfig";
+import {
+  desktopStunServers,
+  resolveDesktopVideoIceConfig,
+} from "../remoteDesktopIceConfig";
 import { RemoteDesktopViewerMedia } from "../remoteDesktopViewerMedia";
 import type { DesktopViewerRequest } from "../remoteDesktopViewerSession";
 
@@ -158,9 +161,6 @@ it("sends the tier with a legacy bitrate only to hosts that accept video setting
   );
 });
 
-// Unit: the pre-grouped tests never checked
-// which credentials actually reach the peer or that retries keep the same lease.
-// Four nodes, two groups, one old failure and one current connect timeout.
 const nodes = [0, 1, 2, 3].map((i) => ({
   urls: [
     `turn:node${i}.example.test:3478`,
@@ -211,7 +211,7 @@ it("gives each peer one region, only advances on the active failed connection, a
     );
   }
   await attempt("first", "east", nodes.slice(0, 2));
-  h.media.retireAttempt(); // display/setting rebuild is not a failure
+  h.media.retireAttempt();
   await attempt("display", "east", nodes.slice(0, 2));
   expect(h.media.fallback({ attemptId: "first", reason: "transport" })).toBe(
     false,
@@ -313,4 +313,303 @@ it("drops late config and offers, and coalesces a repeat while replacing media",
     "new",
     "new",
   ]);
+});
+
+it("enforces server relay policy in auto mode and falls back to all after relay attempts fail", async () => {
+  const transport = vi.fn(async (request: Record<string, unknown>) =>
+    request.retire
+      ? { attemptId: request.attemptId, candidates: [], next: 0, complete: true }
+      : { sdp: "answer" },
+  );
+  const onIceAvailability = vi.fn();
+  const state = {
+    lease: {
+      lease: "lease",
+      controlling: true,
+      display: { id: "screen", name: "Screen", width: 800, height: 600 },
+    },
+    caps: {
+      version: 1 as const,
+      enabled: true,
+      platform: "darwin" as const,
+      canControl: true,
+      displays: [],
+      trickleIce: true,
+      iceRegion: true,
+      iceTransportPolicy: true,
+    },
+    settings: { fps: 30 as const, quality: "auto" as const, audio: false },
+    route: "auto" as "auto" | "direct" | "relay",
+  };
+  const send = vi.fn();
+  const loadIce = vi.fn(() =>
+    resolveDesktopVideoIceConfig(async () => ({
+      iceServers: nodes,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      iceServerGroups: [
+        { region: "east", indexes: [0, 1], iceTransportPolicy: "relay" },
+        { region: "west", indexes: [2, 3], iceTransportPolicy: "relay" },
+      ],
+    })),
+  );
+  const media = new RemoteDesktopViewerMedia({
+    request: transport as unknown as DesktopViewerRequest,
+    send,
+    loadIce,
+    current: () => state,
+    onIceAvailability,
+  });
+
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a1" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "a1",
+    iceServers: nodes.slice(0, 2),
+    iceTransportPolicy: "relay",
+  });
+  expect(onIceAvailability).toHaveBeenLastCalledWith(true);
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a1", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "east" }),
+    expect.any(Function),
+  );
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  media.fallback({ attemptId: "a1", reason: "connect-timeout" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a2" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "a2",
+    iceServers: nodes.slice(2),
+    iceTransportPolicy: "relay",
+  });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a2", sdp: "offer" });
+
+  media.fallback({ attemptId: "a2", reason: "transport" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a3" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "a3",
+    iceServers: [...nodes.slice(2), ...desktopStunServers()],
+  });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a3", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "west", iceRoute: "all" }),
+    expect.any(Function),
+  );
+});
+
+it("honors manual direct and relay routes, skips ICE fetch for direct, and respects no-TURN / legacy hosts", async () => {
+  const transport = vi.fn(
+    async (_request: Record<string, unknown>, _check?: unknown) => ({ sdp: "answer" }),
+  );
+  const onIceAvailability = vi.fn();
+  const state = {
+    lease: {
+      lease: "lease",
+      controlling: true,
+      display: { id: "screen", name: "Screen", width: 800, height: 600 },
+    },
+    caps: {
+      version: 1 as const,
+      enabled: true,
+      platform: "darwin" as const,
+      canControl: true,
+      displays: [],
+      trickleIce: true,
+      iceRegion: true,
+      iceTransportPolicy: true,
+    },
+    settings: { fps: 30 as const, quality: "auto" as const, audio: false },
+    route: "direct" as "auto" | "direct" | "relay",
+  };
+  const send = vi.fn();
+  const loadIce = vi.fn(() => resolveDesktopVideoIceConfig(async () => grouped()));
+  const beginDirect = vi.fn(async () => {});
+  const media = new RemoteDesktopViewerMedia({
+    request: transport as unknown as DesktopViewerRequest,
+    send,
+    loadIce,
+    beginDirect,
+    current: () => state,
+    onIceAvailability,
+  });
+
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "d1" });
+  expect(beginDirect).toHaveBeenCalledExactlyOnceWith("d1");
+  expect(loadIce).not.toHaveBeenCalled();
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "iceConfig", attemptId: "d1" }),
+  );
+  expect(send.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceTransportPolicy");
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "d1", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRoute: "direct" }),
+    expect.any(Function),
+  );
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRegion");
+
+  let releaseDirect!: () => void;
+  beginDirect.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseDirect = resolve;
+      }),
+  );
+  const switching = media.handle({ type: "iceConfig", epoch: "lease", attemptId: "d2" });
+  state.route = "relay";
+  releaseDirect();
+  await switching;
+  expect(loadIce).toHaveBeenCalledExactlyOnceWith("d2");
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "d2",
+    iceServers: nodes.slice(0, 2),
+    iceTransportPolicy: "relay",
+  });
+  state.route = "direct";
+  loadIce.mockClear();
+
+  state.route = "relay";
+  media.resetPlan();
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r1" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "r1",
+    iceServers: nodes.slice(0, 2),
+    iceTransportPolicy: "relay",
+  });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "r1", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "east", iceRoute: "relay" }),
+    expect.any(Function),
+  );
+
+  loadIce.mockImplementationOnce(() =>
+    resolveDesktopVideoIceConfig(async () => ({ iceServers: [], expiresAt: null })),
+  );
+  media.resetPlan();
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r2" });
+  expect(onIceAvailability).toHaveBeenLastCalledWith(false);
+  expect(send.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceTransportPolicy");
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "r2", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  state.caps = { ...state.caps, iceTransportPolicy: undefined as unknown as boolean };
+  media.resetPlan();
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r3" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "r3", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+});
+
+it("falls back to iceRoute=all when the viewer ICE fetch fails or times out while the host may enforce relay", async () => {
+  const transport = vi.fn(
+    async (_request: Record<string, unknown>, _check?: unknown) => ({ sdp: "answer" }),
+  );
+  const state = {
+    lease: {
+      lease: "lease",
+      controlling: true,
+      display: { id: "screen", name: "Screen", width: 800, height: 600 },
+    },
+    caps: {
+      version: 1 as const,
+      enabled: true,
+      platform: "darwin" as const,
+      canControl: true,
+      displays: [],
+      trickleIce: true,
+      iceRegion: true,
+      iceTransportPolicy: true,
+    },
+    settings: { fps: 30 as const, quality: "auto" as const, audio: false },
+    route: "auto" as const,
+  };
+  const send = vi.fn();
+  const loadIce = vi.fn(() =>
+    resolveDesktopVideoIceConfig(async () => {
+      throw new Error("ICE_TIMEOUT");
+    }),
+  );
+  const media = new RemoteDesktopViewerMedia({
+    request: transport as unknown as DesktopViewerRequest,
+    send,
+    loadIce,
+    current: () => state,
+  });
+
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "s1" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "s1", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  media.fallback({ attemptId: "s1", reason: "connect-timeout" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "s2" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "s2", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRoute: "all" }),
+    expect.any(Function),
+  );
+
+  media.reset();
+  loadIce.mockImplementation(() => new Promise(() => {}));
+  void media.handle({ type: "iceConfig", epoch: "lease", attemptId: "h1" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "h1", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  media.fallback({ attemptId: "h1", reason: "transport" });
+  void media.handle({ type: "iceConfig", epoch: "lease", attemptId: "h2" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "h2", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRoute: "all" }),
+    expect.any(Function),
+  );
+});
+
+it("stops WebRTC retries and surfaces DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED immediately", async () => {
+  const request = vi.fn(async () => {
+    throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+  });
+  const h = viewer("lease", request);
+  const fallbackHandled: boolean[] = [];
+  h.send.mockImplementation((message: Record<string, unknown>) => {
+    if (message.type === "fallback")
+      fallbackHandled.push(
+        h.media.fallback({ attemptId: message.attemptId, reason: "host" }),
+      );
+  });
+  await h.config("attempt");
+  await expect(h.offer("attempt")).rejects.toThrow(
+    "DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED",
+  );
+  expect(h.send).toHaveBeenLastCalledWith({
+    type: "fallback",
+    epoch: "lease",
+    attemptId: "attempt",
+    retry: false,
+    capturePending: false,
+  });
+  expect(fallbackHandled).toEqual([false]);
+  expect(h.onOfferFailure).not.toHaveBeenCalled();
+
+  h.send.mockReset();
+  let reject!: (error: Error) => void;
+  request.mockImplementationOnce(
+    () =>
+      new Promise<never>((_, fail) => {
+        reject = fail;
+      }),
+  );
+  await h.config("retired");
+  h.send.mockClear();
+  const pending = h.offer("retired");
+  h.media.reset();
+  reject(new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED"));
+  await pending;
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.onOfferFailure).not.toHaveBeenCalled();
 });

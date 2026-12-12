@@ -1,10 +1,8 @@
-/** Public local-client choices. Routing configuration and credentials never cross this projection. */
 import { createHash } from 'node:crypto';
 import type { AgentKind } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { isModelSelectableForNewRoute } from '@cindy/model-providers';
 
-/** Main-only routing identity; JSON responses never expose this capability. */
 export const LOCAL_AGENT_ROUTE = Symbol('local-agent-route');
 
 export interface LocalAgentModel {
@@ -21,7 +19,6 @@ export interface LocalAgentModel {
   isDefault: boolean;
 }
 
-/** Stable identity includes the source and engine, including same-name custom models. */
 export function localAgentModels(
   providers: readonly ProviderView[],
   engines: readonly AgentKind[],

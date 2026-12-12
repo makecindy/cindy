@@ -4,54 +4,30 @@ import { GROUP_CONTINUITY_MS, parseGroupContinuityRequest, type GroupContinuityA
 
 interface Entry { origin: string; grant: GroupContinuityGrant; wall: number; mono: number; current(): boolean }
 export interface GroupContinuityExecutorDeps {
-  /** Captures the local owner, realm and both peers' explicit-close generations. */
   capture(origin: string, controller: string, providerId: string): () => boolean;
-  /** Reads this executor's current provider/model permission and running load, never cloud metadata. */
   inspect(grant: GroupContinuityGrant): Promise<{ running: number; fastPolicyRequired: boolean }>;
-  /** Binds the already received O policy; the caller supplies no policy value/revision. */
   bindFast(origin: string, grant: GroupContinuityGrant, sessionId: string, current: () => boolean): Promise<void>;
   wall(): number;
   mono(): number;
 }
 
-/** M retains an explicit O-issued routing context for C, not a reusable guest task grant. */
 export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps) {
   const entries = new Map<string, Entry>();
   const revoked = new Map<string, { wall: number; mono: number }>();
-  /**
-   * Entries retired by a local permission change. They keep their original
-   * deadline, so a delayed prepare can never revive a context that the old
-   * permission window no longer covers. This table is not an explicit revoke
-   * fence and therefore never blocks a new grant from the same origin.
-   */
   const closed = new Map<string, { wall: number; mono: number }>();
   const CLOSED_LIMIT = 4096;
-  /**
-   * When the individual tombstone table is full, an untracked closed entry is
-   * covered by a bounded per-origin backpressure deadline instead of evicting
-   * an older unexpired fence. A full per-origin map falls back to one temporary
-   * global busy deadline; neither path can mint a fresh positive context.
-   */
   const closedOverflow = new Map<string, { wall: number; mono: number }>();
   let closedOverflowAll: { wall: number; mono: number } | null = null;
   const CLOSED_OVERFLOW_ORIGINS = 256;
-  /** Revoked-table overflow fences new prepares for one origin (bounded, target-local). */
   const revokedOverflow = new Map<string, { wall: number; mono: number; lastId: string }>();
   let revokedOverflowAll: { wall: number; mono: number; lastId: string } | null = null;
   const pending = new Map<string, { provider: string; wall: number; mono: number; current(): boolean }>();
   const tails = new Map<string, Promise<unknown>>();
   const key = (origin: string, id: string) => JSON.stringify([origin, id]);
   const valid = (entry: Entry) => entry.current() && deps.wall() < entry.wall && deps.mono() < entry.mono;
-  /**
-   * Retire an entry that was installed under an older permission scope. The
-   * tombstone keeps only the entry's remaining original window, so a delayed
-   * prepare cannot recreate it while still allowing a genuinely new grant.
-   */
   const rememberClosed = (id: string, entry: Entry) => {
     if (deps.wall() >= entry.wall || deps.mono() >= entry.mono) return;
     if (closed.size >= CLOSED_LIMIT) {
-      // Reclaim naturally expired tombstones first; never evict an unexpired
-      // fence just to make room for a new one.
       for (const [closedId, row] of closed) {
         if (deps.wall() >= row.wall || deps.mono() >= row.mono) closed.delete(closedId);
       }
@@ -90,9 +66,6 @@ export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps)
     for (const [id, row] of entries) {
       if (valid(row)) continue;
       entries.delete(id);
-      // A context that became invalid while its original window is still open
-      // must not be recreated by a delayed prepare (control switch, link or
-      // permission epoch changes). Natural expiry needs no tombstone.
       rememberClosed(id, row);
     }
     for (const [id, row] of revoked) if (deps.wall() >= row.wall || deps.mono() >= row.mono) revoked.delete(id);
@@ -147,22 +120,13 @@ export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps)
         const id = key(origin, request.id);
         entries.delete(id);
         if (!revoked.has(id) && revoked.size >= 1024) {
-          // Do not lose the tombstone for this new revoke. The bounded
-          // per-origin overflow fence blocks late prepares until the normal
-          // revoke window has elapsed; other origins remain independent.
-          // Repeated revokes for an already-removed grant do not renew it.
           markOverflow(origin, id);
           return { ok: true };
         }
-        // A revoke also fences a delayed prepare. Repeated revokes do not extend it.
         if (!revoked.has(id)) revoked.set(id, { wall: deps.wall() + GROUP_CONTINUITY_MS, mono: deps.mono() + GROUP_CONTINUITY_MS });
         return { ok: true };
       }
       if (request.action === 'continuity-prepare') {
-        // Only a separate group owner may install a context for this controller.
-        // A controller which prepares its own grant would bypass the owner's
-        // assignment and Fast-policy binding; legitimate O->M prepares always
-        // carry a controller distinct from the sender.
         if (request.grant.controller === origin) return denied();
         const id = key(origin, request.grant.id);
         if (revoked.has(id) || closed.has(id)) return denied();
@@ -171,9 +135,6 @@ export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps)
           if (JSON.stringify(before.grant) !== JSON.stringify(request.grant)) return denied();
           return ack(before);
         }
-        // Only a genuinely new entry is subject to overflow backpressure;
-        // an already acknowledged surviving context stays idempotently
-        // confirmable even while another grant on the same origin is fenced.
         if (overflowActive(origin) || closedOverflowActive(origin)) return busy();
         if (entries.size >= 512) return busy();
         const row: Entry = { origin, grant: request.grant, wall: deps.wall() + request.grant.remainingMs,
@@ -184,13 +145,9 @@ export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps)
       }
       const id = key(request.ownerDeviceId, request.id);
       const entry = entries.get(id);
-      // Only the issuer may distinguish a lost in-memory context from a denial.
-      // Zero is never a positive ACK for C, and remembered closures stay denied.
       if (!entry && request.action === 'continuity-inspect' && origin === request.ownerDeviceId
         && !revoked.has(id) && !closed.has(id)) return { id: request.id, remainingMs: 0 };
       if (!entry || !valid(entry)) return denied();
-      // The group owner that installed this context may verify that M still
-      // holds it. This is read-only; admission remains controller-only.
       const verifier = request.action === 'continuity-inspect' && entry.origin === origin;
       if (entry.grant.controller !== origin && !verifier) return denied();
       const current = () => entries.get(id) === entry && valid(entry);
@@ -200,7 +157,6 @@ export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps)
         rememberClosed(id, entry);
         return true;
       };
-      // Serial admission makes provisional counts visible to simultaneous callers on this M.
       const read = async () => {
         if (!current()) return denied();
         const live = await deps.inspect(entry.grant).catch(error => {
@@ -235,12 +191,6 @@ export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps)
       void tail.finally(() => { if (tails.get(tailKey) === tail) tails.delete(tailKey); });
       return result;
     },
-    /**
-     * Retire entries that belonged to a permission scope which just changed.
-     * The tombstone keeps the entry's original wall/mono deadline, so it can
-     * reject a delayed prepare without granting a fresh window or blocking a
-     * new grant from the same origin.
-     */
     invalidate(match: (entry: Entry) => boolean): number {
       let invalidated = 0;
       for (const [id, entry] of entries) {
@@ -249,8 +199,6 @@ export function createGroupContinuityExecutor(deps: GroupContinuityExecutorDeps)
         invalidated += 1;
         rememberClosed(id, entry);
       }
-      // A reservation is only a temporary load count. Drop those whose entry
-      // was retired so they cannot keep the next selection needlessly busy.
       for (const [id, row] of pending) if (!row.current()) pending.delete(id);
       return invalidated;
     },

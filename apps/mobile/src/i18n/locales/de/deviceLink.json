@@ -102,6 +102,7 @@
     "linkNotOpen": "Die Steuerverbindung zum Computer wurde getrennt und wird wiederhergestellt.",
     "accountChanged": "Das Codex-Konto oder der Arbeitsbereich hat sich geändert. Aktualisiere das Kontingent und bestätige erneut.",
     "offerExpired": "Das Angebot zum Zurücksetzen von Codex ist abgelaufen. Aktualisiere das Kontingent und bestätige erneut.",
+    "taskBusyArchiveBlocked": "Diese Aufgabe läuft noch oder hat aktive Hintergrundarbeit. Beende sie vor dem Archivieren.",
     "preconditionFailed": "Die Bedingungen für den Vorgang haben sich geändert. Aktualisiere und bestätige erneut.",
     "transient": "Das Netzwerk oder der entfernte Computer ist vorübergehend nicht verfügbar. Synchronisiere später erneut.",
     "callFailed": "Der Remote-Aufruf wurde nicht abgeschlossen. Versuche es gleich erneut.",

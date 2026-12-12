@@ -145,7 +145,6 @@ describe('MainProcessWorkdirProbeClient', () => {
     await Promise.resolve();
   });
 
-  // #10553, unit tier: path-only deduplication would couple recovery generations.
   it('keeps guarded writes independent while preserving the shared I/O limit', async () => {
     const slot = Promise.withResolvers<{ isDirectory(): boolean }>();
     const mkdir = vi.fn(async () => {});
@@ -171,9 +170,6 @@ describe('MainProcessWorkdirProbeClient', () => {
     }
   });
 
-  // PR #14863, unit tier: custom bounded operations (mayBeInsideLinkedWorktree /
-  // detectCwd cache validation) must share the maxInFlight pool and retain their
-  // slot after a caller timeout until the underlying filesystem work settles.
   it('bounds runBounded concurrency and retains a timed-out slot until I/O settles', async () => {
     vi.useFakeTimers();
     const slow = Promise.withResolvers<string>();
@@ -206,7 +202,6 @@ describe('MainProcessWorkdirProbeClient', () => {
 
       await vi.advanceTimersByTimeAsync(20);
       await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
-      // Slot must stay held while slow.promise is still pending.
       expect(secondStarted).toBe(false);
       expect(maxActive).toBe(1);
 

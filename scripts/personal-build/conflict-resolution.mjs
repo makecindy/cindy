@@ -1,5 +1,3 @@
-// Match both sides and their common ancestor. Marker labels contain changing
-// commit IDs; the bytes inside the three sections are the relevant evidence.
 function splitConflict(text) {
   if (text.includes('\0')) throw new Error('Binary conflict requires review');
   const context = [],

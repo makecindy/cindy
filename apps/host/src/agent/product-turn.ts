@@ -10,25 +10,8 @@ import type { OrcaSuppressedTerminal } from '../../../desktop/src/main/maker-ipc
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { SessionListActivityTracker } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.js';
 
-/**
- * The desktop's product-turn failure handling (register.ts) over the Host's runtime: the deferred
- * failure gate and the failure finalizer (maker-ipc/productTurnFailureOwner.ts) and the task list's
- * activity tracker (SessionListActivityTracker), one set per owner runtime.
- *
- * A terminal that an automatic resume or a context recovery holds ends the turn's activity held and
- * leaves its owner (task, runtime instance, turn generation) in the gate. When that holder finally gives
- * up, the gate settles the owner if it is still the current turn, and the finalizer commits the held
- * activity at the time the turn ended. A newer turn that started meanwhile has replaced the owner's
- * runtime or generation, so the old owner is dropped and the newer turn keeps its own activity.
- *
- * The finalizer's other two steps have no Host subsystem yet and are bound empty: plugin task
- * receipts (settlePluginTasks; the plugin batch, release table row 33) and the Cindy Make upstream
- * merge turn (interrupt; cindy-make/upstreamMergeRuntime.ts, which needs Electron and is not loaded).
- */
 export function createHostProductTurn(deps: {
-  /** The runtime the Host currently binds for a task (the desktop's sessionBindings.getSession). */
   getBoundSession: (sessionId: string) => Session | undefined;
-  /** The task list's activity write (session-activity.ts), as register.ts's tracker writes it. */
   touchActivity?: (sessionId: string, atMs: number, skipActiveGoal: boolean) => Promise<void>;
   getOrcaTeam?(): OrcaTeamService | undefined;
   log: { warn(message: string): void };
@@ -43,11 +26,8 @@ export function createHostProductTurn(deps: {
     void deps.touchActivity?.(sessionId, atMs, true);
   });
 
-  /** register.ts isCurrentProductTurnFailureOwner, over the Host's bindings. */
   function isCurrentOwner(owner: ProductTurnFailureOwner): boolean {
     const bound = deps.getBoundSession(owner.sessionId);
-    // A closed owner may still be settled by its holder. If a replacement is already bound, the old
-    // identity is stale; while no replacement exists, the captured runtime and generation decide.
     if (bound && bound !== owner.session) return false;
     if (owner.session.instanceId !== owner.instanceId) return false;
     try {
@@ -96,7 +76,6 @@ export function createHostProductTurn(deps: {
       }
       return owner;
     },
-    /** Reads an unsettled Worker error terminal so autoResumeBookkeeping can hold it across runtime close. */
     peekWorkerTerminal(owner: ProductTurnFailureOwner): OrcaSuppressedTerminal | null {
       const state = (owner as OrcaTurnOwner)[workerTerminal];
       if (!state || state.settled || state.terminal.status !== 'error') return null;
@@ -107,36 +86,28 @@ export function createHostProductTurn(deps: {
         capture: state.terminal.capture,
       };
     },
-    /** Marks the Worker terminal owned by autoResumeBookkeeping so productTurn will not double-settle it. */
     markWorkerTerminalSettled(owner: ProductTurnFailureOwner): void {
       const state = (owner as OrcaTurnOwner)[workerTerminal];
       if (state) state.settled = true;
     },
-    /** A held terminal: its failure is settled later by its holder (the desktop's deferUnsuccessfulProductTurn). */
     defer: (owner: ProductTurnFailureOwner) => gate.defer(owner),
-    /** An unheld unsuccessful terminal, or a holder's final failure (register.ts interruptProductTurn). */
     interrupt(sessionId: string, owner: ProductTurnFailureOwner): void {
       void finalize(sessionId, owner).catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
     },
-    /** A successful done (register.ts finishProductTurn): its owner no longer has a failure to settle. */
     finish(owner: ProductTurnFailureOwner): void {
       gate.clear(owner);
       void settleWorker(owner)?.catch(() => deps.log.warn('Could not settle Worker turn'));
     },
-    /** A holder gave up (register.ts settleDeferredProductTurnFailure). */
     settleDeferred(sessionId: string): void {
       gate.settle(sessionId, isCurrentOwner, (owner) => {
         void finalize(sessionId, owner).catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
       });
     },
-    /** A runtime that replaces a task's runtime takes over its held owners (register.ts onBind). */
     rebind: (sessionId: string, session: Session) => gate.rebindSession(sessionId, session),
-    /** A closed runtime (sessionBindingLifecycle.ts teardown and finalizeClosedSession). */
     closed(sessionId: string, session: Session): void {
       gate.clearSession(sessionId, session);
       listActivity.deleteSession(sessionId);
     },
-    /** An explicit stop (register.ts resetAutomaticRecoveryForExplicitStop). */
     stopped: (sessionId: string) => gate.clearSession(sessionId),
   };
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
+import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
 import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
 import { SelectionQuoteButton } from '../../../src/renderer/components/chat/SelectionQuoteButton';
 import { copyChatSelection } from '../../../src/renderer/components/chat/chatSelectionClipboard';
@@ -31,7 +32,19 @@ mountPage({
   route: '/cc-agent/table-selection',
   host: {
     onSelectionContextMenuAddToChat: subscription('selection-context-menu.add-to-chat'),
-    maker: { getCapabilities: async () => ({ availableModels: [], fork: { supported: false }, rewind: { supported: false } }) },
+    agentIsland: { onSessionActivity: subscription('activity') },
+    maker: {
+      polishWorkingStatus: async () => null,
+      getCapabilities: async () => ({ availableModels: [], fork: { supported: false }, rewind: { supported: false } }),
+    },
   },
-  render: ctx => <Fixture content={ctx.data.content} multiple={ctx.case === 'multiple-messages'} />,
+  render: ctx => ctx.case === 'consecutive-copy' ? (
+    <main className="flex h-screen flex-col">
+      <div className="min-h-0 flex-1">
+        <MessageStream workingDir="" historyLoaded sessionId="consecutive-copy"
+          messages={[{ clientId: 'two-paragraphs', role: 'assistant', content: '乙丙\n\n夏秋', turnCompleted: true }]} />
+      </div>
+      <textarea aria-label="Paste target" />
+    </main>
+  ) : <Fixture content={ctx.data.content} multiple={ctx.case === 'multiple-messages'} />,
 });

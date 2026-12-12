@@ -1,18 +1,13 @@
 import { hasPcmSound } from './pcmActivity';
 
-/** Default retention cap: 5 minutes of 16 kHz mono PCM16 (~9.6 MB). */
 export const DEFAULT_FAILED_AUDIO_MAX_BYTES = 16_000 * 2 * 300;
-/** Minimum voiced PCM duration to consider worth retaining (~120 ms at 16 kHz). */
 export const MIN_FAILED_AUDIO_BYTES = 16_000 * 2 * 0.12;
-/** Retained failed audio automatically expires after 10 minutes. */
 export const FAILED_VOICE_AUDIO_TTL_MS = 10 * 60 * 1000;
-/** Default chunk size when streaming retained audio back into an ASR provider (~200 ms at 16 kHz). */
 export const DEFAULT_REPLAY_CHUNK_BYTES = 6_400;
 
 export type RetainedFailedVoiceAudio = {
   id: string;
   sampleRate: number;
-  /** Owned, immutable copies of captured PCM16 little-endian mono frames. */
   chunks: Uint8Array[];
   totalBytes: number;
   durationMs: number;
@@ -28,14 +23,6 @@ export type FailedVoiceAudioRetentionCheck = {
   captureFailed?: boolean;
 };
 
-/**
- * Decides whether a failed recording should retain its captured audio for
- * one-click re-recognition.
- *
- * Silent takes, explicit user cancellations, microphone permission/capture
- * failures without speech, and runs that already produced a usable transcript
- * are strictly excluded.
- */
 export function shouldRetainFailedVoiceAudio(input: FailedVoiceAudioRetentionCheck): boolean {
   if (!input.hasSound) return false;
   if (input.transcriptLanded) return false;
@@ -53,10 +40,6 @@ export function isRetainedFailedVoiceAudioExpired(
   return now >= audio.expiresAt;
 }
 
-/**
- * Re-slices retained PCM16 bytes into evenly sized ArrayBuffer chunks for
- * replay through `VoiceInputController` / ASR providers.
- */
 export function sliceRetainedAudioForReplay(
   audio: Pick<RetainedFailedVoiceAudio, 'chunks' | 'totalBytes' | 'sampleRate'>,
   chunkBytes = DEFAULT_REPLAY_CHUNK_BYTES,
@@ -84,13 +67,6 @@ export function sliceRetainedAudioForReplay(
   return result;
 }
 
-/**
- * Bounded in-memory PCM16 accumulator for an active recording.
- *
- * Keeps at most `maxBytes` of the freshest captured PCM16 audio (FIFO sliding
- * drop on overflow) so long recordings never grow unbounded, and immediately
- * releases buffers on `clear()`.
- */
 export class FailedVoiceAudioAccumulator {
   private readonly sampleRate: number;
   private readonly maxBytes: number;
@@ -111,7 +87,6 @@ export class FailedVoiceAudioAccumulator {
       : new Uint8Array(pcm);
     if (view.byteLength === 0) return;
 
-    // Copy immediately so pooled/transferred buffers cannot mutate retained audio.
     const copy = new Uint8Array(view.byteLength);
     copy.set(view);
     if (!this.hasSoundFlag && hasPcmSound(copy.buffer)) {

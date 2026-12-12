@@ -1,3 +1,4 @@
+import { stageLocalFiles } from '../cindy-files/localFileActionsCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES } from '@cindy/plugin-protocol';
@@ -5,7 +6,7 @@ import { CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath, parseCindyP
 import { parseLocalThemeDocument, type LocalThemeDocument } from '../../shared/local-themes';
 import { appearanceResourceReferences, type AppearanceResourceDefinition } from '../../shared/appearanceDefinition';
 import { APPEARANCE_RESOURCE_MAX_BYTES, inspectAppearanceResource, prepareAppearanceResource } from '../appearance/resources';
-import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/reader';
+import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/cindyFilesCore';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { isRealPathWithinRoot, readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
@@ -25,7 +26,6 @@ export const THEME_BRAND_MAX_PIXELS = 8_000_000;
 
 export type PackagedThemeEntry = { file: string; theme: LocalThemeDocument; assetRoot: string; packageSha256: string } | { file: string; error: string };
 
-/** Only the user's themes root may be redirected, never managed child paths. */
 function packageFilePath(root: string, relative: string): string {
   if (!isCindyPackagePath(relative)) throw new CindyFileError('invalid');
   let current = root;
@@ -52,9 +52,6 @@ function packageDirectory(parent: string, name: string): string {
 
 function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThemeDocument {
   try {
-    // v1 packages predate decorations. Loading an already-installed one keeps
-    // the field ignored, so this client never drops a theme the user already has;
-    // the installer rejects new v1 packages that declare it.
     const theme = parseLocalThemeDocument(manifest.formatVersion === 2 ? raw : withoutLegacyDecorations(raw), true);
     if (theme.appearance && manifest.formatVersion !== 2) throw new CindyFileError('invalid');
     for (const asset of Object.values(theme.brand ?? {})) {
@@ -68,7 +65,6 @@ function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThe
   } catch { throw new CindyFileError('invalid'); }
 }
 
-/** A shallow copy without the decorations key; the authored document is never mutated. */
 function withoutLegacyDecorations(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const { decorations: _decorations, ...rest } = raw as Record<string, unknown>;
@@ -87,11 +83,8 @@ function checkVariants(themes: LocalThemeDocument[]): void {
   }
 }
 
-/** Current references are the only installation state; palettes stay in their documents. */
 function readInstalledReferences(packages: string): InstalledThemeReference[] {
   let bytes: Buffer | undefined;
-  // Match atomicWriteFileSync's Windows backup-exchange protocol. A reader may
-  // observe the previous committed snapshot while the primary is being replaced.
   for (const name of [INSTALL_INDEX, `${INSTALL_INDEX}.bak`]) {
     try {
       const content = readBoundedFileNoFollowSync(path.join(packages, name), INDEX_MAX_BYTES, { containWithin: packages });
@@ -117,7 +110,6 @@ function readInstalledReferences(packages: string): InstalledThemeReference[] {
   });
 }
 
-/** Read canonical active documents; runtime metadata is never persisted. */
 export function readPackagedThemesSync(themesDir: string): PackagedThemeEntry[] {
   const result: PackagedThemeEntry[] = [];
   const root = fs.realpathSync.native(themesDir);
@@ -173,7 +165,6 @@ export function readPackagedThemesSync(themesDir: string): PackagedThemeEntry[] 
   return result;
 }
 
-/** Prepare and validate entirely before publishing a content-addressed package. */
 export async function installThemePackage(
   inspected: Extract<InspectedCindyFile, { type: 'theme' }>,
   themesDir: string,
@@ -202,8 +193,6 @@ export async function installThemePackage(
     let raw: unknown;
     try { raw = JSON.parse((await read(relative, THEME_MAX_BYTES)).toString('utf8')); }
     catch { throw new CindyFileError('invalid'); }
-    // Strict at install, on the authored document: a v1 package whose decorations
-    // this client would drop is still rejected rather than silently installed.
     if (inspected.manifest.formatVersion !== 2 && raw && typeof raw === 'object' && Object.hasOwn(raw, 'decorations')) {
       throw new CindyFileError('invalid');
     }
@@ -226,7 +215,6 @@ export async function installThemePackage(
       await prepareAppearanceResource(await read(resource.path, APPEARANCE_RESOURCE_MAX_BYTES[resource.kind]), resource.kind);
     }
   } catch { throw new CindyFileError('invalid'); }
-  // A file cannot also be an ancestor directory on any supported platform.
   for (const relative of files.keys()) {
     const parts = relative.split('/');
     for (let i = 1; i < parts.length; i++) {
@@ -236,9 +224,10 @@ export async function installThemePackage(
   assertCurrent();
   await fs.promises.mkdir(themesDir, { recursive: true });
   const root = await fs.promises.realpath(themesDir);
+  assertCurrent();
   await fs.promises.mkdir(path.join(root, PACKAGES_DIR), { recursive: true, mode: 0o700 });
   const packages = packageDirectory(root, PACKAGES_DIR);
-  return withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install' }, async (status) => {
+  return withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install', beforeAttempt: assertCurrent }, async (status) => {
     if (!status.held) throw new Error('Theme installation is busy in another process');
     assertCurrent();
     const current = readInstalledReferences(packages);
@@ -253,8 +242,6 @@ export async function installThemePackage(
       if (Buffer.byteLength(content) > INDEX_MAX_BYTES) throw new CindyFileError('invalid');
       assertCurrent();
       packageDirectory(root, PACKAGES_DIR);
-      // One commit changes both colors and assets for every updated ID. Hashes
-      // identify immutable bytes; they do not change a theme's selected identity.
       atomicWriteFileSync(path.join(packages, INSTALL_INDEX), content);
       return names;
     };
@@ -269,28 +256,27 @@ export async function installThemePackage(
       await verifyExisting();
       return commit();
     }
-    const staging = await fs.promises.mkdtemp(path.join(packages, '.staging-'));
+    assertCurrent();
+    const stage = stageLocalFiles(packages, '.staging-');
     try {
       for (const [relative, bytes] of files) {
-        const destination = path.join(staging, relative);
-        await fs.promises.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-        await fs.promises.writeFile(destination, bytes, { flag: 'wx', mode: 0o600 });
+        assertCurrent();
+        stage.write(relative, bytes, 0o600);
       }
       assertCurrent();
       packageDirectory(root, PACKAGES_DIR);
-      try { fs.renameSync(staging, target); }
+      try { stage.verifyContents(); fs.renameSync(stage.root, target); }
       catch (error) {
         if (!fs.existsSync(target)) throw error;
         await verifyExisting();
       }
       return commit();
     } finally {
-      await fs.promises.rm(staging, { recursive: true, force: true });
+      stage.cleanup();
     }
   });
 }
 
-/** Resolve a selected package resource from current committed references only. */
 export async function readThemePackageResource(themesDir: string, id: string, reference: string): Promise<{
   bytes: Buffer; resource: AppearanceResourceDefinition; packageSha256: string; hash: string;
 }> {

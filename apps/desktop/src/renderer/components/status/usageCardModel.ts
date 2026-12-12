@@ -1,7 +1,11 @@
+import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
+import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
-/** Provider snapshots are adapted here; the card renders only this common presentation model. */
+import type { BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
+import { currentMimoTokenPlanSnapshot, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
 import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
@@ -9,6 +13,7 @@ import type { XaiRateLimitSnapshot } from '@/hooks/useXaiRateLimit';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { selectCodexCapacityWindow } from '@cindy/maker-shared/subscription-capacity';
 import type {
   DeepSeekAccountUsageSnapshot,
   ZhipuCodingPlanQuotaSnapshot,
@@ -29,22 +34,21 @@ import appI18n from 'i18next';
 export interface UsageCardWindow {
   key: string;
   title: string;
-  /** Weekly quotas show the available percentage; other windows retain used percentage. */
   showRemaining?: boolean;
   window: {
     utilization: number;
-    /** Epoch seconds, matching provider reset timestamps. */
     resetsAt?: number | null;
     severity?: string | null;
   };
-  /** Only set when the provider supplies a known duration and observation time. */
   paceWindowMinutes?: number;
+  capacityWindow?: { poolKey: string; windowMinutes: number } | null;
+  capacityNote?: string;
+  cycleRemainingPercent?: number | null;
+  sharePercent?: number | null;
   detail?: string;
-  /** Composition of this window, not independently enforceable quota windows. */
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
 }
 
-/** 一份快过期、照现在的速度还用不完的额度：是谁的、还剩多少、什么时候重置(epoch 秒)、有多急。 */
 export interface UsageCardExpiring { key: string; name: string; remaining: number; resetsAt: number; level: 'warn' | 'crit' }
 
 export interface UsageCardAccount {
@@ -54,16 +58,12 @@ export interface UsageCardAccount {
   windows: UsageCardWindow[];
   details?: string[];
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
-  /** 这张卡片说的这几个成员里，快过期还没用完的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
   expiring?: UsageCardExpiring[];
   emptyText?: string;
   updatedAt?: number | null;
-  /** Optional recovery for a failed read; counters and other usage stay intact. */
   refreshFailure?: { retry: () => void; retrying: boolean };
 }
 
-/** Compact surfaces lead with time remaining; round up to minutes and show
- * at most two units. An elapsed timestamp awaits a new authoritative snapshot. */
 export function formatQuotaResetCountdown(
   resetsAt: number | null | undefined,
   nowMs: number,
@@ -74,8 +74,6 @@ export function formatQuotaResetCountdown(
   return duration === null ? t('quotaCard.resetPending') : t('quotaCard.resetIn', { duration });
 }
 
-/** The bare time left in a window, without the "resets in" wording; null when unknown or elapsed.
- * 与胶囊共用同一分解(compactQuotaCountdown): 胶囊的 label 必是本串的前缀。 */
 export function formatQuotaResetDuration(
   resetsAt: number | null | undefined,
   nowMs: number,
@@ -152,37 +150,34 @@ export function buildClaudeUsageCard(
   };
 }
 
-/** DeepSeek 余额卡：余额不是限额窗口，与 Codex credits 同层走 details 行。 */
+export function formatDeepSeekBalanceAmount(value: string, currency: string, locale?: string): string {
+  try {
+    const fractionLength = value.split('.')[1]?.replace(/0+$/, '').length ?? 0;
+    const defaultDigits =
+      new Intl.NumberFormat(locale, { style: 'currency', currency }).resolvedOptions()
+        .minimumFractionDigits ?? 0;
+    const formatter = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: Math.max(defaultDigits, fractionLength),
+    });
+    return (formatter.format as unknown as (input: string) => string)(value);
+  } catch {
+    return `${value} ${currency}`;
+  }
+}
+
 export function buildDeepSeekUsageCard(
   snapshot: DeepSeekAccountUsageSnapshot | null,
   t: TFunction,
   locale?: string,
 ): UsageCardAccount {
   if (!snapshot) return { title: 'DeepSeek', windows: [], emptyText: t('quotaCard.waiting') };
-  const format = (value: string, currency: string): string => {
-    try {
-      const fractionLength = value.split('.')[1]?.replace(/0+$/, '').length ?? 0;
-      const defaultDigits =
-        new Intl.NumberFormat(locale, { style: 'currency', currency }).resolvedOptions()
-          .minimumFractionDigits ?? 0;
-      const formatter = new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency,
-        maximumFractionDigits: Math.max(defaultDigits, fractionLength),
-      });
-      // ECMA-402 允许直接 format 十进制字符串，避免先过 Number 再舍入。
-      return (formatter.format as unknown as (input: string) => string)(value);
-    } catch {
-      return `${value} ${currency}`;
-    }
-  };
-  // isAvailable=false 时上游仍会返回余额明细：保留展示，另用警示条说明账户状态，
-  // 不能与输入框积分条（同源数据仍显示余额）互相矛盾。
   const details = snapshot.balances.map((balance) =>
     t('providerAccountUsage.deepSeek.balanceLine', {
-      total: format(balance.totalBalance, balance.currency),
-      granted: format(balance.grantedBalance, balance.currency),
-      toppedUp: format(balance.toppedUpBalance, balance.currency),
+      total: formatDeepSeekBalanceAmount(balance.totalBalance, balance.currency, locale),
+      granted: formatDeepSeekBalanceAmount(balance.grantedBalance, balance.currency, locale),
+      toppedUp: formatDeepSeekBalanceAmount(balance.toppedUpBalance, balance.currency, locale),
     }),
   );
   if (!snapshot.isAvailable || snapshot.balances.length === 0) {
@@ -205,7 +200,6 @@ export function buildDeepSeekUsageCard(
   };
 }
 
-/** 智谱 GLM Coding Plan 额度卡：与 Claude 订阅同构（5 小时 + 每周窗口）。 */
 export function buildZhipuUsageCard(
   snapshot: ZhipuCodingPlanQuotaSnapshot | null,
   t: TFunction,
@@ -251,7 +245,6 @@ export function buildZhipuUsageCard(
   };
 }
 
-/** Window labels follow the upstream duration, never assume a fixed pair of windows. */
 export function quotaWindowLabel(minutes: number | null | undefined, t: TFunction): string {
   if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0)
     return t('todaySpend.codex.limitWindow');
@@ -269,6 +262,7 @@ export function buildCodexUsageCard(
   locale?: string,
 ): UsageCardAccount {
   const windows: UsageCardWindow[] = [];
+  const capacityWindow = selectCodexCapacityWindow(snapshot, nowMs);
   for (const key of ['primary', 'secondary'] as const) {
     const window = snapshot?.[key];
     if (!window || !Number.isFinite(window.usedPercent)) continue;
@@ -278,6 +272,7 @@ export function buildCodexUsageCard(
       showRemaining: true,
       window: { utilization: window.usedPercent, resetsAt: window.resetsAt },
       paceWindowMinutes: window.windowMinutes === 10_080 ? 10_080 : undefined,
+      capacityWindow: capacityWindow?.slot === key ? capacityWindow : null,
     });
   }
   const details: string[] = [];
@@ -330,7 +325,6 @@ export function buildCodexUsageCard(
   };
 }
 
-/** One pooled subscription account's own snapshot, rendered with the provider's usage card. */
 export function buildSubscriptionAccountUsageCard(
   usage: SubscriptionAccountUsage | undefined,
   t: TFunction,
@@ -339,7 +333,6 @@ export function buildSubscriptionAccountUsageCard(
 ): UsageCardAccount | null {
   if (usage?.claude) return buildClaudeUsageCard(usage.claude, t);
   if (!usage?.codex) return null;
-  // As in the settings card, the generic bucket stands for the account; an empty one stays empty.
   const bucket = matchCodexBucketForModel(usage.codex.buckets, undefined, nowMs);
   const window = (value: NonNullable<typeof bucket>['primary'] | undefined) =>
     value?.usedPercent === undefined ? null : { ...value, usedPercent: value.usedPercent };
@@ -419,7 +412,6 @@ export function buildXaiUsageCard(
   };
 }
 
-/** All returned Kimi windows retain their own period; never call a monthly window weekly. */
 export function buildKimiUsageCard(snapshot: KimiCodingUsageSnapshot | null, t: TFunction): UsageCardAccount {
   return {
     title: 'Kimi Code',
@@ -435,7 +427,6 @@ export function buildKimiUsageCard(snapshot: KimiCodingUsageSnapshot | null, t: 
   };
 }
 
-/** OpenCode Go exposes independent rolling, weekly, and monthly used meters. */
 export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | null, t: TFunction): UsageCardAccount {
   const labels = {
     rolling: 'providerAccountUsage.kimi.limit_5h',
@@ -458,29 +449,64 @@ export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | nul
   };
 }
 
-/** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
+export const COMMAND_CODE_WINDOW_LABELS = {
+  fiveHour: 'providerAccountUsage.kimi.limit_5h',
+  weekly: 'providerAccountUsage.kimi.limit_7d',
+  monthly: 'providerAccountUsage.kimi.limit_month_total',
+} as const;
+
 export function buildCommandCodeUsageCard(
   snapshot: CommandCodeUsageSnapshot | null,
   t: TFunction,
+  nowMs: number,
+  locale?: string,
 ): UsageCardAccount {
-  const labels = {
-    fiveHour: 'providerAccountUsage.kimi.limit_5h',
-    weekly: 'providerAccountUsage.kimi.limit_7d',
-    monthly: 'providerAccountUsage.kimi.limit_month_total',
-  } as const;
-  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+  const activeWindows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  const windows: UsageCardWindow[] = activeWindows.map(window => ({
     key: window.id,
-    title: t(labels[window.id]),
+    title: t(COMMAND_CODE_WINDOW_LABELS[window.id]),
     showRemaining: true,
     window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
     paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
-  })) ?? [];
+  }));
+  const monthly = activeWindows.find(window => window.id === 'monthly');
+  const details: string[] = [];
+  if (snapshot && monthly && snapshot.monthlyCreditsGranted !== null && snapshot.monthlyCreditsGranted > 0) {
+    const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+    details.push(t('providerAccountUsage.commandCode.creditsLine', {
+      remaining: format.format(snapshot.monthlyCredits),
+      total: format.format(snapshot.monthlyCreditsGranted),
+    }));
+  }
   return {
     title: 'Command Code',
+    details,
     planLabel: snapshot?.planId ? snapshot.planId.toUpperCase() : undefined,
     windows,
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildQianfanPersonalUsageCard(snapshot: QianfanPersonalUsageSnapshot | null, t: TFunction, locale?: string): UsageCardAccount {
+  const current = snapshot && snapshot.expiresAt > Date.now() ? snapshot : null;
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  return {
+    title: t('providerAccountUsage.qianfan.title'),
+    windows: current ? [{
+      key: 'qianfan-personal',
+      title: t('providerAccountUsage.kimi.limit_month_total'),
+      showRemaining: true,
+      window: { utilization: 100 * (current.used / current.total), resetsAt: null },
+    }] : [],
+    updatedAt: current?.fetchedAt,
+    details: current
+      ? [t(current.unit === 'credits' ? 'providerAccountUsage.mimo.creditsLine' : 'providerAccountUsage.qianfan.tokensLine', {
+          remaining: number.format(current.total - current.used), total: number.format(current.total),
+        }), t('providerAccountUsage.mimo.expiresAt', { at: date.format(current.expiresAt) })]
+      : undefined,
+    emptyText: current ? undefined : t('quotaCard.waiting'),
   };
 }
 
@@ -496,5 +522,183 @@ export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnap
     }] : [],
     updatedAt: current?.fetchedAt,
     emptyText: current ? undefined : t('quotaCard.waiting'),
+  };
+}
+
+export function buildBailianCodingUsageCard(snapshot: BailianCodingUsageSnapshot | null, t: TFunction, locale: string, now = Date.now()): UsageCardAccount {
+  const labels = {
+    per5Hour: 'providerAccountUsage.kimi.limit_5h',
+    perWeek: 'providerAccountUsage.kimi.limit_7d',
+    perBillMonth: 'providerAccountUsage.kimi.limit_month_total',
+  } as const;
+  const format = new Intl.NumberFormat(locale);
+  const current = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > now) ?? [];
+  return {
+    title: 'Bailian Coding Plan',
+    planLabel: snapshot?.level ?? undefined,
+    windows: current.map(window => ({
+      key: window.id,
+      title: t(labels[window.id]),
+      showRemaining: true,
+      window: { utilization: 100 * (1 - window.remaining / window.total), resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    details: current.map(window => `${t(labels[window.id])} · ${format.format(window.remaining)} / ${format.format(window.total)}`),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: current.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildStepFunPlanUsageCard(
+  snapshot: StepFunPlanUsageSnapshot | null,
+  t: TFunction,
+  locale: string,
+  now = Date.now(),
+): UsageCardAccount {
+  const format = new Intl.NumberFormat(locale);
+  const buckets = currentStepFunPlanBuckets(snapshot, now);
+  const windows = buckets.map((bucket, index) => ({
+    key: `stepfun-plan-${index}`,
+    title: t('providerAccountUsage.stepFunPlan.allowance'),
+    showRemaining: true,
+    window: { utilization: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000 },
+
+  }));
+  return {
+    title: 'Step Plan', windows, updatedAt: snapshot?.fetchedAt,
+    details: buckets.flatMap(bucket => {
+      const credits = `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`;
+      const at = formatPlanPeriodEndAt(bucket.resetsAt ?? bucket.expiresAt, now, locale);
+      return at ? [credits, t(bucket.resetsAt === null
+        ? 'providerAccountUsage.stepFunPlan.expiresAt'
+        : 'providerAccountUsage.stepFunPlan.resetsAt', { at })] : [credits];
+    }),
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+function formatMimoCompactCredits(credits: number, locale?: string): string {
+  try {
+    return new Intl.NumberFormat(locale, {
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    }).format(credits);
+  } catch {
+    return Math.round(credits).toLocaleString(locale);
+  }
+}
+
+function formatPlanPeriodEndAt(
+  resetsAtMs: number | null,
+  nowMs: number,
+  locale?: string,
+): string | null {
+  if (typeof resetsAtMs !== 'number' || !Number.isFinite(resetsAtMs) || resetsAtMs <= 0) return null;
+  const date = new Date(resetsAtMs);
+  if (!Number.isFinite(date.getTime())) return null;
+  const now = new Date(nowMs);
+  const sameYear = date.getFullYear() === now.getFullYear();
+  if (sameYear) return formatQuotaResetAt(resetsAtMs / 1000, nowMs, locale);
+  const time = new Intl.DateTimeFormat(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+  const dateText = new Intl.DateTimeFormat(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
+  return `${dateText} ${time}`;
+}
+
+export function buildCopilotUsageCard(snapshot: CopilotUsageSnapshot | null, t: TFunction, now: number, locale?: string): UsageCardAccount {
+  const active = currentCopilotUsage(snapshot, now);
+  const details: string[] = [];
+  if (active?.unit && (active.used !== null || active.remaining !== null)) {
+    const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
+    const unit = t(`providerAccountUsage.copilot.${active.unit}`);
+    if (active.used !== null) details.push(t('providerAccountUsage.copilot.used', { value: number.format(active.used), unit }));
+    if (active.remaining !== null) details.push(t('providerAccountUsage.copilot.remaining', { value: number.format(active.remaining), unit }));
+  } else if (active?.state === 'shared') {
+    details.push(t(active.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared'));
+  } else if (active?.state === 'unlimited') {
+    details.push(t('providerAccountUsage.copilot.unlimited'));
+  }
+  const reset = formatQuotaResetAt(active?.resetsAt == null ? null : active.resetsAt / 1000, now, locale);
+  if (reset) details.push(t('providerAccountUsage.mimo.resetsAt', { at: reset }));
+  return {
+    title: 'GitHub Copilot',
+    planLabel: snapshot?.plan.replace(/[_-]/g, ' '),
+    updatedAt: snapshot?.fetchedAt,
+    details,
+    windows: active?.percentRemaining == null ? [] : [{
+      key: 'copilot-period',
+      title: t('providerAccountUsage.mimo.period'),
+      showRemaining: true,
+      window: { utilization: 100 - active.percentRemaining, resetsAt: active.resetsAt === null ? null : active.resetsAt / 1000 },
+    }],
+    emptyText: details.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildMimoTokenPlanUsageCard(
+  snapshot: MimoTokenPlanUsageSnapshot | null,
+  t: TFunction,
+  nowMs: number,
+  locale?: string,
+): UsageCardAccount {
+  if (!snapshot) {
+    return {
+      title: 'MiMo Token Plan',
+      windows: [],
+      emptyText: t('quotaCard.waiting'),
+    };
+  }
+  const current = currentMimoTokenPlanSnapshot(snapshot, nowMs);
+  if (!current) {
+    return {
+      title: 'MiMo Token Plan',
+      planLabel: snapshot.planCode ? snapshot.planCode.toUpperCase() : undefined,
+      windows: [],
+      updatedAt: snapshot.fetchedAt,
+      emptyText: t('quotaCard.noWindows'),
+    };
+  }
+  const details: string[] = [];
+  if (current.totalCredits > 0) {
+    details.push(
+      t('providerAccountUsage.mimo.creditsLine', {
+        remaining: formatMimoCompactCredits(current.remainingCredits, locale),
+        total: formatMimoCompactCredits(current.totalCredits, locale),
+      }),
+    );
+  }
+  const periodEndText = formatPlanPeriodEndAt(current.resetsAt, nowMs, locale);
+  if (periodEndText) {
+    details.push(
+      t(
+        current.autoRenew === false
+          ? 'providerAccountUsage.mimo.expiresAt'
+          : 'providerAccountUsage.mimo.resetsAt',
+        { at: periodEndText },
+      ),
+    );
+  }
+  return {
+    title: 'MiMo Token Plan',
+    planLabel: current.planCode ? current.planCode.toUpperCase() : undefined,
+    windows: [
+      {
+        key: 'mimo-period',
+        title: t('providerAccountUsage.mimo.period'),
+        showRemaining: true,
+        window: {
+          utilization: current.usedPercent,
+          resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+        },
+      },
+    ],
+    details,
+    updatedAt: snapshot.fetchedAt,
   };
 }

@@ -347,18 +347,52 @@ function decodeAddress(view: Uint8Array): PeerAddress {
 
 // ---- 连接和流 ----
 
+export interface SendStreamGuard {
+  isAuthorized(): boolean;
+  replacement: Uint8Array | null;
+}
+
+export interface SendStreamResetItem {
+  bytes: Uint8Array;
+  guard?: SendStreamGuard;
+  resend?: boolean;
+  handoffOnClose?: boolean;
+}
+
+interface QueuedSendChunk {
+  bytes: Uint8Array;
+  offset: number;
+  guard?: SendStreamGuard;
+  resend?: boolean;
+  handoffOnClose?: boolean;
+}
+
 /** 发往对端的一条流。写入的数据先排队，核心的发送缓冲有空位时再交进去。 */
 export class SendStream {
-  private readonly queue: Uint8Array[] = [];
+  private readonly queue: QueuedSendChunk[] = [];
   private queued = 0;
   private finishing = false;
   private finished = false;
   private abandoned = false;
+  private partialRevokeHandler?: (surviving: SendStreamResetItem[]) => void;
+  private pendingPartialRevoke: SendStreamResetItem[] | null = null;
 
   constructor(
     private readonly connection: Connection,
     readonly id: number,
   ) {}
+
+  onPartialRevoke(handler: (surviving: SendStreamResetItem[]) => void): void {
+    this.partialRevokeHandler = handler;
+  }
+
+  /** @internal Invoked by Endpoint.service() outside `Endpoint.call()` to avoid WASM core reentrancy. */
+  flushPartialRevoke(): void {
+    const surviving = this.pendingPartialRevoke;
+    if (!surviving) return;
+    this.pendingPartialRevoke = null;
+    this.partialRevokeHandler?.(surviving);
+  }
 
   /** 还没交给核心的字节数。 */
   get pendingBytes(): number {
@@ -379,12 +413,48 @@ export class SendStream {
     return this.queued === 0 && (!this.finishing || this.finished);
   }
 
-  write(data: Uint8Array): void {
+  write(data: Uint8Array, guard?: SendStreamGuard, resend?: boolean, handoffOnClose?: boolean): void {
     if (this.finishing) throw new Error('stream finished');
+    if (guard && !guard.isAuthorized()) {
+      if (!guard.replacement || guard.replacement.length === 0) return;
+      data = guard.replacement;
+      guard = undefined;
+      handoffOnClose = true;
+    }
     if (data.length === 0) return;
-    this.queue.push(data);
+    this.queue.push({
+      bytes: data,
+      offset: 0,
+      ...(guard ? { guard } : {}),
+      ...(resend ? { resend: true } : {}),
+      ...(handoffOnClose ? { handoffOnClose: true } : {}),
+    });
     this.queued += data.length;
     this.connection.endpoint.schedule();
+  }
+
+  /**
+   * Drains complete sanitized replacement frames still incomplete in this stream's JS queue
+   * (`offset < bytes.length`, whether 0 bytes or only a prefix was accepted by the core), plus
+   * replacements for any queued guarded frames already revoked when the connection closes.
+   */
+  takeIncompleteReplacements(): SendStreamResetItem[] {
+    if (this.queue.length === 0) return [];
+    const handoff: SendStreamResetItem[] = [];
+    for (const item of this.queue) {
+      if (item.offset >= item.bytes.length) continue;
+      if (item.handoffOnClose) {
+        handoff.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
+      } else if (item.guard && !item.guard.isAuthorized()) {
+        const replacement = item.guard.replacement;
+        if (replacement && replacement.length > 0) {
+          handoff.push({ bytes: replacement, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
+        }
+      }
+    }
+    this.queue.length = 0;
+    this.queued = 0;
+    return handoff;
   }
 
   /** 不再写了。之前写入的数据发完后，对端会收到 `end`。默认流不能结束。 */
@@ -437,14 +507,59 @@ export class SendStream {
     let moved = false;
     while (this.queue.length > 0) {
       const head = this.queue[0];
-      const chunk = head.subarray(0, Math.min(head.length, IO_LEN));
+      if (head.offset > 0 && head.guard && !head.guard.isAuthorized()) {
+        // A prefix was already accepted by the WASM core before revocation: never submit the suffix.
+        // Abandon this stream and hand surviving/replacement frames back so the channel can reset cleanly.
+        const surviving: SendStreamResetItem[] = [];
+        if (head.guard.replacement && head.guard.replacement.length > 0) {
+          surviving.push({ bytes: head.guard.replacement, ...(head.resend ? { resend: true } : {}), handoffOnClose: true });
+        }
+        for (let i = 1; i < this.queue.length; i++) {
+          const item = this.queue[i]!;
+          if (item.guard && !item.guard.isAuthorized()) {
+            if (item.guard.replacement && item.guard.replacement.length > 0) {
+              surviving.push({ bytes: item.guard.replacement, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
+            }
+          } else {
+            surviving.push({
+              bytes: item.bytes,
+              ...(item.guard ? { guard: item.guard } : {}),
+              ...(item.resend ? { resend: true } : {}),
+              ...(item.handoffOnClose ? { handoffOnClose: true } : {}),
+            });
+          }
+        }
+        this.abandoned = true;
+        this.queue.length = 0;
+        this.queued = 0;
+        this.finishing = true;
+        this.finished = true;
+        this.connection.sendStreams.delete(this.id);
+        core.conn_abandon?.(this.connection.id, this.id);
+        this.pendingPartialRevoke = surviving;
+        return false;
+      }
+      if (head.offset === 0 && head.guard && !head.guard.isAuthorized()) {
+        this.queued -= head.bytes.length;
+        if (head.guard.replacement && head.guard.replacement.length > 0) {
+          head.bytes = head.guard.replacement;
+          head.guard = undefined;
+          head.handoffOnClose = true;
+          this.queued += head.bytes.length;
+        } else {
+          this.queue.shift();
+          continue;
+        }
+      }
+      const remaining = head.bytes.length - head.offset;
+      const chunk = head.bytes.subarray(head.offset, head.offset + Math.min(remaining, IO_LEN));
       io().set(chunk);
       const accepted = core.conn_send(this.connection.id, now, this.id, chunk.length);
       if (accepted <= 0) break;
       moved = true;
       this.queued -= accepted;
-      if (accepted < head.length) this.queue[0] = head.subarray(accepted);
-      else this.queue.shift();
+      head.offset += accepted;
+      if (head.offset >= head.bytes.length) this.queue.shift();
       if (accepted < chunk.length) break;
     }
     if (this.queue.length === 0 && this.finishing && !this.finished) {
@@ -1041,9 +1156,10 @@ export class Endpoint extends EventEmitter {
         }
       }
       let drained = false;
-      for (const stream of connection.sendStreams.values()) {
+      for (const stream of [...connection.sendStreams.values()]) {
         if (connection.closed) return;
         if (this.call((core, io) => stream.drain(core, io, now))) drained = true;
+        stream.flushPartialRevoke();
       }
       if (drained) {
         progressed = true;

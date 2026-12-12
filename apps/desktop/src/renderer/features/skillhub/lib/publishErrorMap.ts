@@ -1,21 +1,13 @@
-/**
- * publishErrorMap.ts — errorCode → UI 文案 + 按钮 (R5)
- *
- * Publish errorCode → UI copy/action map. Keep this exhaustive with
- * SkillhubPublishErrorCode so new main-process failures cannot silently fall
- * back to generic copy.
- */
-
 import { i18n } from '@/i18n';
 import { publishErrorDetail } from '../../../../shared/skillhubPublishErrors';
 
 export type PublishActionType =
   | 'retry'
-  | 'retry-upload'      // 重试（不重审核不重打包）
-  | 'republish'         // 重新发布（重走 init）
-  | 'go-settings'       // 去设置页
-  | 'rename'            // 去改名
-  | 'close';            // 仅关闭
+  | 'retry-upload'
+  | 'republish'
+  | 'go-settings'
+  | 'rename'
+  | 'close';
 
 export interface PublishErrorAction {
   label: string;

@@ -1,9 +1,3 @@
-/**
- * copyFromPath must preserve the original extension of NON-image attachments
- * (device-link OSS-ref materializer) instead of collapsing them to `.bin`.
- * Regression for #306.
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
@@ -50,7 +44,7 @@ describe('imageCacheStore.copyFromPath — extension preservation', () => {
     expect(await copiedExt('report.docx')).toBe('.docx');
     expect(await copiedExt('sheet.xlsx')).toBe('.xlsx');
     expect(await copiedExt('notes.txt')).toBe('.txt');
-    expect(await copiedExt('readme.MD')).toBe('.md'); // lowercased
+    expect(await copiedExt('readme.MD')).toBe('.md');
     expect(await copiedExt('archive.zip')).toBe('.zip');
     expect(await copiedExt('model.blend')).toBe('.blend');
     expect(await copiedExt('design.psd')).toBe('.psd');
@@ -64,7 +58,7 @@ describe('imageCacheStore.copyFromPath — extension preservation', () => {
 
   it('falls back to .bin when there is no usable extension', async () => {
     expect(await copiedExt('no-extension')).toBe('.bin');
-    expect(await copiedExt('trailing.')).toBe('.bin'); // dot with nothing after
+    expect(await copiedExt('trailing.')).toBe('.bin');
     expect(await copiedExt(`name.${'a'.repeat(25)}`)).toBe('.bin');
   });
 

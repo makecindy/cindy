@@ -6,16 +6,10 @@ import type { PersonalizationSettings, SettingsOwnerStamp, HostSettingState } fr
 import { HostSettingsError } from './operations.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 
-/**
- * The custom instructions stay in the app window's store, on a cloud
- * instance too. The cloud page and task starts reach them through the preferences section's
- * user-prompt operation. On a cloud instance every task uses the instance's own instructions.
- */
 export function isManagedCloudInstance(): boolean {
   return getInstanceConfig() !== null;
 }
 
-/** 仅观察内存中的 owner，不执行旧 app-session 的读取或修复。 */
 export function currentSettingsOwner(): SettingsOwnerStamp | null {
   const session = peekCommittedAppSession();
   if (!session || !session.dataOwnerId || isAppSessionBoundaryPending()) return null;
@@ -36,23 +30,18 @@ function state(userPrompt: string): HostSettingState<PersonalizationSettings> & 
     defaults: { userPrompt: '' }, customizedKeys, isCustomized: customizedKeys.length > 0 };
 }
 
-/** Reads through the app window; a window that does not answer leaves it unreadable. */
 export async function readPersonalization(): Promise<HostSettingState<PersonalizationSettings>> {
   if (!isManagedCloudInstance() || !currentSettingsOwner()) return { status: 'unavailable', revision: null };
   try { return state((await manageAppPreferences('user-prompt')).userPrompt ?? ''); }
   catch { return { status: 'unreadable', revision: null }; }
 }
 
-/**
- * The instructions a task on this instance starts with. A window that is still loading gets a few
- * more tries; one that never answers stops the start rather than using the controller's copy.
- */
 export async function windowUserPrompt(attempts = 3, pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms))): Promise<string> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       const { userPrompt } = await manageAppPreferences('user-prompt');
       if (typeof userPrompt === 'string') return userPrompt;
-    } catch { /* retried below */ }
+    } catch { }
     if (attempt >= attempts) throw new HostSettingsError('UNREADABLE');
     await pause(1000);
   }

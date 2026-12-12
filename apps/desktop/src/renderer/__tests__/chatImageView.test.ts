@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-/**
- * ChatImageView.test.tsx — 聊天图片错误态恢复契约。
- */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -46,8 +43,6 @@ afterEach(() => {
 });
 
 describe('ChatImageView', () => {
-  // PR #6943 review: exporting a loaded long attachment must keep its image,
-  // but omit the live-only click promise. Existing clone tests use synthetic DOM.
   it('omits the interactive long-image hint from the static share clone', () => {
     const { container } = render(React.createElement(ChatImageView, {
       src: 'data:image/png;base64,test', filename: 'long.png', variant: 'user-attached',
@@ -62,9 +57,6 @@ describe('ChatImageView', () => {
     expect(screen.getByText('chat.media.longImagePreview')).toBeTruthy();
   });
 
-  // #6796, unit: existing coverage only exercised loading/errors and click routing.
-  // A 100x301 user attachment must expose the crop warning; 100x300 must not.
-  // Source replacement must not inherit the previous image's crop decision.
   it.each([
     ['user-attached', 100, 301, true],
     ['user-attached', 100, 300, false],
@@ -99,8 +91,6 @@ describe('ChatImageView', () => {
     expect(screen.queryByText('chat.media.longImagePreview')).toBeNull();
   });
 
-  // #8214 review, unit: an image may be wrapped by a Markdown target link.
-  // Retry must cancel both the anchor's default action and bubbling activation.
   it('keeps a linked image retry from opening its target', async () => {
     vi.stubGlobal('electronAPI', {
       readCachedImageAsBase64: vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' }),
@@ -128,8 +118,6 @@ describe('ChatImageView', () => {
     expect(screen.getByAltText('a.png')).toBeTruthy();
   });
 
-  // #8214 review, unit: export uses the production clone path and must keep
-  // the error/filename while removing only the live retry action.
   it('omits the image retry control from its share clone', async () => {
     vi.stubGlobal('electronAPI', {
       readCachedImageAsBase64: vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' }),
@@ -147,8 +135,6 @@ describe('ChatImageView', () => {
   });
 
   describe.each(['user-attached', 'tool-output'] as const)('%s diagnostics', (variant) => {
-    // #8208, unit: exercise the real failure card's action, not only the hook.
-    // Existing tests recovered on window focus but had no user-triggered retry.
     it('retries a readable image through its failure card without requesting new bytes itself', async () => {
       const read = vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' });
       vi.stubGlobal('electronAPI', { readCachedImageAsBase64: read });
@@ -226,10 +212,6 @@ describe('ChatImageView', () => {
       expect(read).toHaveBeenCalledExactlyOnceWith({ url: src });
     });
 
-    // 2026-12-02: in long image-heavy sessions (e.g. 170+ local PNGs), Chromium's
-    // image decode cache fills up and rejects img.decode() with EncodingError even
-    // after onload succeeded with valid dimensions. Reveal the loaded image so
-    // paint-time decoding renders it instead of flagging healthy images as broken.
     it('reveals a loaded image with valid dimensions when img.decode() rejects under cache pressure', async () => {
       const read = vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' });
       vi.stubGlobal('electronAPI', { readCachedImageAsBase64: read });
@@ -310,10 +292,6 @@ describe('ChatImageView', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  // 2026-11-04 / 2026-12-02: both remote tasks (77+ images saturating device link)
-  // and local image-heavy sessions (170+ PNGs saturating main I/O and Chromium's
-  // decode cache) must defer non-inline images until near the scroll viewport,
-  // while keeping inline data URLs eager and preserving deferred src for share.
   it('requests remote and local images only near the scroll viewport, keeps them for share, and leaves data URLs eager', () => {
     const observers: { callback: IntersectionObserverCallback; options?: IntersectionObserverInit; disconnect: ReturnType<typeof vi.fn> }[] = [];
     vi.stubGlobal('IntersectionObserver', class {
@@ -343,10 +321,8 @@ describe('ChatImageView', () => {
     expect(observers).toHaveLength(2);
     for (const observer of observers) {
       expect(observer.options?.root).toBe(scroller);
-      // Three viewport heights of the scroller, in pixels (rootMargin % would follow its width).
       expect(observer.options?.rootMargin).toBe('2700px 0px');
     }
-    // Sharing before the user scrolled there still includes both remote and local deferred images.
     const shareClone = prepareShareMessageClone(container);
     expect(shareClone?.querySelector('img[alt="far.png"]')?.getAttribute('src')).toBe(remote);
     expect(shareClone?.querySelector('img[alt="local.png"]')?.getAttribute('src')).toBe(localBlob);
@@ -364,9 +340,6 @@ describe('ChatImageView', () => {
     scroller.remove();
   });
 
-  // PR #8776 review: an inactive sidebar tab mounts its message stream hidden, where
-  // no ancestor has a size. Observing then would fall back to the window and lose the
-  // preload; wait until the placeholder is laid out, then use the real scroller.
   it('finds the remote preload scroller once a hidden panel becomes visible', () => {
     const observers: IntersectionObserverInit[] = [];
     vi.stubGlobal('IntersectionObserver', class {
@@ -428,8 +401,6 @@ describe('ChatImageView', () => {
     expect(image.getAttribute('src')).toBe('cindy-remote-media://m/device/shot');
   });
 
-  // 点击路由:GLB/GLTF(model-viewer 可原生渲染)→ ModelLightbox;其它格式
-  // (FBX/OBJ 等)退回 2D ImageLightbox——FBX 应用内预览已被有意移除。
   it.each([
     ['GLB', true],
     ['GLTF', true],
@@ -450,7 +421,6 @@ describe('ChatImageView', () => {
     expect(screen.queryByTestId('model-lightbox') !== null).toBe(opensModel);
   });
 
-  // cindy 来源(意识 3D 链路):GLB 已在媒体总仓,点击同样进 ModelLightbox。
   it('cindy modelFile → 点击预览图打开 ModelLightbox', () => {
     render(
       React.createElement(ChatImageView, {

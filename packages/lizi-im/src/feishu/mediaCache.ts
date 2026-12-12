@@ -1,18 +1,3 @@
-/**
- * feishu/mediaCache.ts
- * ---------------------------------------------------------------------------
- * Resolve an `xdt-image://feishu-media-{images,files}/<filename>` URL back to
- * its absolute path inside `host.paths.feishuMediaDir`.
- *
- * The URL convention is fixed by the host's feishu media wiring
- * (see the host's mcp-integrations layer). @cindy/im replicates the
- * resolution rather than depending on `imageCacheStore` so it stays a pure
- * package.
- *
- * Safety: the resolved path MUST live under `mediaDir`; ../-style traversal
- * throws.
- */
-
 import path from 'node:path';
 
 const HOST_IMAGES = 'feishu-media-images';

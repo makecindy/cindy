@@ -14,10 +14,6 @@ const PROJECTS: FolderPickerOption[] = NAMES.map((name, i) => ({
   description: i % 2 === 0 ? `D:/work/${name}` : undefined,
 }));
 
-/**
- * The mode pill sits where it does on the new-task page: below the 46px content
- * header plus max(96px, 28vh) top padding, 22px into the content column.
- */
 function ProjectMenuFixture() {
   const [open, setOpen] = useState(false);
   return (

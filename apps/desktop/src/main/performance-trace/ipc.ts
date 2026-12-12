@@ -7,7 +7,6 @@ import { isIpcError } from '../../shared/ipc-errors';
 import { throwIpcError } from '../utils/ipcValidate';
 import type { PerformanceTraceController } from './controller';
 
-/** Status follows the current trusted main window; capture ownership stays with its source. */
 export function createTraceStatePublisher(deps: {
   getMainWindow(): BrowserWindow | null;
   isTrustedWindow(window: BrowserWindow): boolean;
@@ -40,8 +39,6 @@ export function createTraceCommandHandler(deps: {
       throwIpcError('INVALID_PARAMS', 'Invalid trace note');
     const controller = deps.controller;
     try {
-      // A completed report belongs to the account, not to a destroyed renderer.
-      // snapshot() hides reports from invalidated owners; active captures stay source-bound.
       if (
         command !== 'start' &&
         controller.snapshot().phase === 'ready' &&

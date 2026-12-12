@@ -1,10 +1,3 @@
-/**
- * 插件详细介绍（manifest.readme）的读取：从插件目录（已安装目录或自定义市场的
- * 本地副本）按语言读出 Markdown，并把正文引用的包内图片转成 data URL。
- * 只在打开详情页时按需读取，不随插件列表广播；内容只给界面，不进模型上下文。
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -24,24 +17,26 @@ import { resolveGhostContentPath } from './ghostContentTree.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-/**
- * 读不到、超限、不是合法 UTF-8 或正文为空时返回 null（详情页不显示介绍区）。
- * 单张图片缺失或超限只跳过该图；数量与总量按正文出现顺序截止。
- */
+interface PackageReads {
+  directory(path: string): void;
+  read(path: string, limit: number): Promise<{ bytes: Buffer }>;
+}
+
 export async function readGhostReadmeFromDir(
   dir: string,
   manifest: GhostManifest,
   locale: string | null | undefined,
+  reads?: PackageReads,
 ): Promise<GhostReadmeContent | null> {
   const readmePath = ghostReadmePathFor(manifest, locale);
   if (!readmePath) return null;
   let root: string;
   try {
-    root = await fs.promises.realpath(dir);
+    root = reads ? dir : await fs.promises.realpath(dir);
   } catch {
     return null;
   }
-  const markdownBytes = await readPackageFile(dir, root, readmePath, GHOST_README_MAX_BYTES);
+  const markdownBytes = await readPackageFile(dir, root, readmePath, GHOST_README_MAX_BYTES, reads);
   if (!markdownBytes) return null;
   let markdown: string;
   try {
@@ -58,23 +53,33 @@ export async function readGhostReadmeFromDir(
     if (count >= GHOST_README_MAX_IMAGES) break;
     const mime = ghostIconMimeType(imagePath);
     if (!mime) continue;
-    const bytes = await readPackageFile(dir, root, imagePath, GHOST_README_IMAGE_MAX_BYTES);
+    const bytes = await readPackageFile(dir, root, imagePath, GHOST_README_IMAGE_MAX_BYTES, reads);
     if (!bytes || totalBytes + bytes.length > GHOST_README_IMAGES_MAX_TOTAL_BYTES) continue;
     images[imagePath] = `data:${mime};base64,${bytes.toString('base64')}`;
     count += 1;
     totalBytes += bytes.length;
   }
+  reads?.directory(root);
   return { path: readmePath, markdown, images };
 }
 
-/** 逐段拒绝链接解析 + 单句柄限量读，判据与图标、语言资源同源。 */
 async function readPackageFile(
   dir: string,
   root: string,
   relPath: string,
   maxBytes: number,
+  reads?: PackageReads,
 ): Promise<Buffer | null> {
   try {
+    if (reads) {
+      const target = path.resolve(dir, relPath);
+      const relative = path.relative(root, target);
+      if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
+      reads.directory(root);
+      const { bytes } = await reads.read(target, maxBytes);
+      reads.directory(root);
+      return bytes;
+    }
     const absPath = await resolveGhostContentPath(dir, relPath, {
       expect: 'file',
       label: 'ghost readme',
@@ -89,11 +94,6 @@ async function readPackageFile(
   }
 }
 
-/**
- * 打包期检查（Forge）：声明的每份介绍必须在场、不超限且是 UTF-8；正文里作为 Markdown 图片
- * 引用的包内图片（与运行时读取同一份收集结果）必须在场，且逐张大小、张数与总量不超限。
- * 返回第一条问题，没有问题返回 null。外部图片地址不报错（运行时不显示）。
- */
 export async function checkGhostReadmeForPack(
   dir: string,
   manifest: GhostManifest,

@@ -1,10 +1,3 @@
-/**
- * Puts plugin engine tasks on accounts (subscription-account-pools.md 插件引擎的账号), like
- * subscription-accounts/agent.ts does for Claude Code and Codex: the executing computer picks an
- * account from the task's provider when the runtime starts, keeps a task on its bound account, moves
- * a new task to the next account when one fails to start, and tells the pool about load and
- * failures. Engines whose plugin does not keep accounts apart run exactly as before.
- */
 import {
   AgentNotAuthenticatedError,
   AgentStartupCleanupPendingError,
@@ -18,6 +11,7 @@ import {
   type StartSessionOptions,
 } from '@cindy/maker-core';
 
+import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
@@ -29,7 +23,6 @@ import {
   type PluginEngineAccountLease,
 } from './runtime.js';
 
-/** The account directory travels to the ACP engine on the start options' account capability. */
 function accountCapability(lease: PluginEngineAccountLease): NativeSubscriptionAccount {
   return {
     id: `plugin-engine:${lease.accountId}`,
@@ -40,7 +33,6 @@ function accountCapability(lease: PluginEngineAccountLease): NativeSubscriptionA
   };
 }
 
-/** No positive usage leaves the last receipt alone. Positive but unassigned usage clears it. */
 function quotaReceiptModels(event: AgentEvent): string[] | undefined {
   if (event.runtimeRecovery) return;
   const data = event.data as { type?: string; usageModel?: unknown; usage?: unknown; usageParts?: unknown } | undefined;
@@ -66,8 +58,6 @@ function quotaReceiptModels(event: AgentEvent): string[] | undefined {
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
-  // ACP publishes capabilities for both selection responses and model updates from the engine,
-  // even when the update does not include a running-status event.
   const stopModelUpdates = handle.onCapabilitiesChange?.(() => {
     if (!closing) lease.updateRunningModel(handle.model ?? '');
   });
@@ -90,8 +80,6 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
       if (property === 'compactSession' && target.compactSession)
         return (instructions?: string, beforeDispatch?: () => Promise<void>) =>
           target.compactSession!(instructions, async () => {
-            // ACP calls this after its no-op/unsupported checks. Keep the host's admission first
-            // and let the compact status and receipt drive the existing lease lifecycle.
             await beforeDispatch?.();
             if (!closing) lease.prepareQuotaDispatch();
           });
@@ -136,14 +124,13 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
   });
 }
 
-/** Wraps the ACP engine; runs on the executing computer (also for tasks of other computers). */
 export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
   return new Proxy(agent, {
     get(target, property) {
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);
-          if (!ref) return target.startSession(options);
+          if (!ref || ref.hostProviderId) return target.startSession(options);
           const pooled = pluginEngineHasAccountPool(ref.engineKey);
           const owner = activeOwnerScopeKey();
           const routedAccountId = options.sessionId
@@ -155,7 +142,6 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             options.sessionId ? `task:${options.sessionId}` : '',
             options.resumeSessionId ? `native:${options.resumeSessionId}` : '',
           ].filter(Boolean);
-          // A conversation from before the engine had accounts lives in the agent's original login.
           if (!routedAccountId && options.resumeSessionId && !keys.some(key => readPluginEngineBinding(ref.engineKey, key))) {
             try {
               await writePluginEngineBindings(ref.engineKey, keys, 'default', ref.providerId);
@@ -163,8 +149,6 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               throw new AgentStartupStoppedError(error);
             }
           }
-          // Provider group §6.1 for accounts: a new task that fails while starting moves to the next
-          // account without showing the error; each account at most once, then the last real failure.
           const tried = new Set<string>();
           let lastFailure: unknown;
           for (;;) {
@@ -178,8 +162,11 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               });
             } catch (error) {
               if (lastFailure !== undefined) throw lastFailure;
-              // Nothing started yet; Maker may release the task's worktree lease.
-              throw new AgentStartupStoppedError(error);
+              const stopped = new AgentStartupStoppedError(error);
+              if (error instanceof PluginEngineAccountModelUnavailableError) {
+                Object.assign(stopped, { code: error.code });
+              }
+              throw stopped;
             }
             if (!lease) {
               if (lastFailure !== undefined) throw lastFailure;
@@ -206,8 +193,6 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               } else if (error instanceof AgentStartupCleanupPendingError) {
                 void error.whenStopped.then(() => current.release(), () => {});
               }
-              // A failure that may still own a process keeps its account until the process exits, and
-              // never gets a second runtime beside it. Resumes and bound tasks stay on their account.
               if (!stopped || !switchable || current.pinned || options.resumeSessionId) throw failure;
               tried.add(current.accountId);
               lastFailure = failure;

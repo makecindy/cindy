@@ -50,7 +50,7 @@ import { useTheme } from '@/theme';
 import { iconSize, radius, spacing } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
 import { deviceConnectionCardInfo, deviceConnectionGlyphColor, deviceSignalBarHeights } from './DeviceConnectionCard';
-import { DevicePlatformGlyph } from './DevicePlatformGlyph';
+import { MobileDeviceIcon } from './MobileDeviceIcon';
 
 const routeSymbols = {
   direct: 'arrow.up.right',
@@ -67,9 +67,6 @@ function DeviceConnectionLabel({ info, batteryLabel }: {
   const { colors, colorBlindFriendly } = useTheme();
   const glyphColor = deviceConnectionGlyphColor(info, colors, colorBlindFriendly);
   const meterColor = info.bars >= 3 ? colors.statusReady : colors.warningFg;
-  const platformSymbol = info.platform === 'macos' ? 'apple.logo'
-    : info.platform === 'cloud' ? 'cloud'
-    : info.platform === 'unknown' ? 'desktopcomputer' : null;
   const secondaryText = foregroundStyle(colors.textSecondary);
 
   return (
@@ -83,12 +80,18 @@ function DeviceConnectionLabel({ info, batteryLabel }: {
           frame({ width: 36, height: 36 }),
           background(colors.surfaceChip, shapes.roundedRectangle({ cornerRadius: radius.control })),
         ]}>
-          {platformSymbol ? <Image systemName={platformSymbol} size={iconSize.xl} color={glyphColor} /> : (
-            // SF Symbols has no Linux or Windows logo. Keep their existing brand vectors in the native tile.
-            <RNHostView matchContents>
-              <DevicePlatformGlyph platform={info.platform} color={glyphColor} />
-            </RNHostView>
-          )}
+          <RNHostView matchContents>
+            <MobileDeviceIcon
+              deviceId={info.id}
+              platform={info.devicePlatformRaw}
+              modelLabel={info.modelLabel}
+              osVersion={info.osVersion}
+              name={info.name}
+              app={info.app}
+              size={iconSize.xl}
+              color={glyphColor}
+            />
+          </RNHostView>
         </ZStack>
         {info.online ? (
           <Circle modifiers={[
@@ -149,7 +152,7 @@ function DeviceConnectionLabel({ info, batteryLabel }: {
 }
 
 export function DeviceManagementList(props: DeviceManagementListProps) {
-  const { rows, busy, onOpen, onRename, onDelete, onRefresh, onRequestPeerUpdate } = props;
+  const { rows, busy, onOpen, onRename, onDelete, onRefresh, onRequestPeerUpdate, wolTargets, onRequestWolWake } = props;
   const { mode, colors } = useTheme();
   const { t } = useTranslation();
   const [offlineExpanded, setOfflineExpanded] = useState(false);
@@ -162,6 +165,10 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
     const name = deviceDisplayName(device.deviceId, device.name, devices);
     const info = deviceConnectionCardInfo(t, row, name, props);
     const { updateTarget, updating } = info;
+    const wolTarget = !device.online ? wolTargets?.get(device.deviceId) : undefined;
+    const wolPhase = wolTarget?.phase ?? 'idle';
+    const showWolAction = Boolean(wolTarget?.canWake) || wolPhase !== 'idle';
+    const showWolUpgradeHint = !showWolAction && Boolean(wolTarget?.proxyUpdateRequired);
     const trailing = updating ? (
       <HStack
         spacing={spacing.xs}
@@ -175,8 +182,6 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
         </Text>
       </HStack>
     ) : updateTarget ? (
-      // 可更新标记本身就是入口:外观是与 Android 同色的小胶囊,热区保持 44pt;点按直接弹出更新确认。
-      // 不用系统 bordered 样式:它在列表行里会退化成只有图标,并把胶囊底色撑满整个热区。
       <Button
         onPress={() => onRequestPeerUpdate ? onRequestPeerUpdate(updateTarget) : onOpen(device)}
         modifiers={[
@@ -217,6 +222,72 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
           </HStack>
         </HStack>
       </Button>
+    ) : showWolAction ? (
+      wolPhase !== 'idle' ? (
+        <HStack
+          spacing={spacing.xs}
+          alignment="center"
+          modifiers={[fixedSize(), frame({ minHeight: 44 })]}
+          testID={`deviceManagement.wolWake.${device.deviceId}`}
+        >
+          <ProgressView modifiers={[controlSize('small')]} />
+          <Text modifiers={[font({ textStyle: 'caption' }), secondaryText]}>
+            {wolPhase === 'waking'
+              ? t('devices.management.wol.wakingShort')
+              : t('devices.management.wol.waitingShort')}
+          </Text>
+        </HStack>
+      ) : (
+        <Button
+          onPress={() => {
+            if (wolTarget) onRequestWolWake?.(device, wolTarget.proxyDeviceIds);
+          }}
+          modifiers={[
+            buttonStyle('plain'),
+            disabled(busy),
+            accessibilityLabel(t('devices.management.wol.wakeA11y', { name })),
+          ]}
+          testID={`deviceManagement.wolWake.${device.deviceId}`}
+        >
+          <HStack
+            modifiers={[
+              frame({ minWidth: 44, minHeight: 44 }),
+              contentShape(shapes.rectangle()),
+            ]}
+          >
+            <HStack
+              spacing={spacing.xs}
+              alignment="center"
+              modifiers={[
+                padding({ horizontal: spacing.sm, vertical: spacing.xs }),
+                background(colors.surfaceChip, shapes.capsule()),
+                fixedSize(),
+              ]}
+            >
+              <Image systemName="power" size={iconSize.xs} color={colors.statusReady} />
+              <Text
+                modifiers={[
+                  font({ textStyle: 'caption', weight: 'medium' }),
+                  foregroundStyle(colors.textPrimary),
+                ]}
+              >
+                {t('devices.management.wol.wakeButton')}
+              </Text>
+            </HStack>
+          </HStack>
+        </Button>
+      )
+    ) : showWolUpgradeHint ? (
+      <Text
+        modifiers={[
+          font({ textStyle: 'caption' }),
+          secondaryText,
+          padding({ bottom: spacing.sm }),
+        ]}
+        testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}
+      >
+        {t('devices.management.wol.proxyUpdateRequired')}
+      </Text>
     ) : null;
 
     return (
@@ -236,7 +307,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
           </Button>
           {trailing ? <HStack modifiers={[padding({ horizontal: spacing.lg })]}>{trailing}</HStack> : null}
         </VStack>
-        <SwipeActions.Actions edge="leading" allowsFullSwipe={false}>
+        <SwipeActions.Actions edge="leading" allowsFullSwipe={!busy}>
           <Button
             label={t('devices.list.menu.renameDevice')}
             systemImage="pencil"
@@ -245,7 +316,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
             testID={`deviceManagement.rename.${device.deviceId}`}
           />
         </SwipeActions.Actions>
-        <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
+        <SwipeActions.Actions edge="trailing" allowsFullSwipe={!busy}>
           <Button
             label={t('devices.common.delete')}
             systemImage="trash"

@@ -18,12 +18,9 @@ import { useSessionGestureLock } from "./SessionGestureLockContext";
 type Tool = "select" | "pan" | RichMarkType;
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3, 4];
 
-/** Touch version of the desktop annotation canvas: the same marks (normalized 0–1) are
- * bound like any input, so a button can send or submit them. */
 export function RichAnnotate({ node, url, load, value, onChange }: {
   node: RichNode;
   url: string | null;
-  /** Fetches task files and managed images from the computer (web images load directly). */
   load?: (url: string, signal: AbortSignal) => Promise<string>;
   value: RichData | undefined;
   onChange: (marks: RichMark[]) => void;
@@ -43,11 +40,8 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
   const [past, setPast] = useState<RichMark[][]>([]);
   const [future, setFuture] = useState<RichMark[][]>([]);
   const start = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
-  // Gesture callbacks read the latest state through this ref.
   const live = useRef({ tool, marks, draft, offset, width: 0, height: 0 });
 
-  // The canvas follows the image's shape; up to 60% of the screen (an unfolded or
-  // landscape screen gets a taller canvas than a phone in portrait).
   const { height: windowHeight } = useWindowDimensions();
   const stageHeight = richStageHeight(natural, stageWidth, Math.max(240, Math.min(640, windowHeight * 0.6)));
   const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, stageHeight / natural.h) : 1;
@@ -83,9 +77,7 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
   };
 
   const lock = useSessionGestureLock();
-  // A fast stroke can end before React re-renders, so the stroke in progress is kept in the ref too.
   const draw = (next: RichMark | null) => { live.current.draft = next; setDraft(next); };
-  // Touch position in the image, from the stage's own coordinates.
   const at = (x: number, y: number) => {
     const { width: w, height: h, offset: o } = live.current;
     if (!w || !h) return null;
@@ -136,18 +128,11 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
     draw(null);
     if (mark) { commit([...live.current.marks, mark]); setSelected(mark.id); }
   };
-  // Gesture callbacks capture what they use when they are created, so everything they call
-  // is defined above this point.
-  // The canvas claims the finger at once (no slop), so neither the task drawer nor the
-  // message list moves while drawing; the screen's swipe-back is paused for the touch.
-  // With the select tool the canvas lets the page scroll as usual.
   const pan = Gesture.Pan().runOnJS(true).minDistance(0).enabled(tool !== "select")
     .onBegin((e) => { lock?.(true); begin(e.x, e.y); })
     .onUpdate((e) => move(e.x, e.y, e.translationX, e.translationY))
     .onFinalize(() => { lock?.(false); finish(); });
 
-  // Web images load directly; task files and managed media come through the computer
-  // like any answer image.
   const direct = !!url && /^(?:https?|file|data):/i.test(url);
   const [fetched, setFetched] = useState<{ from: string; src: string | null } | null>(null);
   useEffect(() => {
@@ -228,7 +213,6 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
 }
 
 function Shape({ mark, w, h, scale, color, halo }: { mark: RichMark; w: number; h: number; scale: number; color: string; halo: string }) {
-  // Two passes (halo, then line) keep marks readable on light and dark photos.
   const passes = [{ stroke: halo, width: 4 / scale }, { stroke: color, width: 2 / scale }];
   if (mark.type === "point")
     return <>{passes.map((p, i) => <Circle key={i} cx={mark.x * w} cy={mark.y * h} r={5 / scale} fill={color} stroke={p.stroke} strokeWidth={p.width} />)}</>;

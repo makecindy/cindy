@@ -167,7 +167,6 @@ export const writeDocsOutput: WriteDocsOutputFn = async (input) => {
     expectedParent = { realPath: realParent, dev: parentStat.dev, ino: parentStat.ino };
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-    // Missing parents are created by the root-anchored utility process.
   }
 
   const request: DocsOutputWriteRequest = {
@@ -182,9 +181,6 @@ export const writeDocsOutput: WriteDocsOutputFn = async (input) => {
     data: new Uint8Array(input.data),
     overwrite: input.overwrite,
   };
-  // Anchor the utility process at the session root, not at the output parent.
-  // If a parent directory is moved out of the session after validation, the
-  // same relative path from this cwd no longer resolves to that outside inode.
   const child = forkDocsOutputWriter(realRoot);
 
   await new Promise<void>((resolve, reject) => {
@@ -201,7 +197,6 @@ export const writeDocsOutput: WriteDocsOutputFn = async (input) => {
       try {
         child.kill();
       } catch {
-        // One-shot process may already have exited after sending its result.
       }
       if (error) reject(error);
       else resolve();

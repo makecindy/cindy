@@ -237,7 +237,6 @@ describe('0100 segment messages_fts CJK', () => {
       try {
         rmSync(dir, { recursive: true, force: true });
       } catch {
-        // Windows 上 WAL 伴随文件可能短暂占用，不影响断言。
       }
     }
   });

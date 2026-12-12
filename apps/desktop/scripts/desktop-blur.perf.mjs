@@ -1,9 +1,3 @@
-// Manual macOS composition benchmark. Owns an isolated profile and two specimen
-// windows; uses production renderer styles/hooks and native backdrop dispatcher.
-// Not a whole-app FPS benchmark. rAF intervals are renderer scheduling, not GPU
-// presentation times. GPU/WindowServer samples are system-wide and can be noisy.
-// Run: node apps/desktop/scripts/desktop-blur.perf.mjs [output-directory]
-// CINDY_BLUR_PERF_FOCUS=behind repeats the clear/20 comparison with longer samples.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,7 +43,6 @@ if (!process.versions.electron) {
     if (code !== 0) throw new Error(`Benchmark exited ${code}`);
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 } else {
-  // Electron's ready event waits for ESM evaluation; do not await it at top level.
   void (async () => {
   const { app, BrowserWindow, ipcMain, screen } = require('electron');
   const temp = process.argv[2], output = process.argv[3];
@@ -156,7 +149,6 @@ if (!process.versions.electron) {
         }
       }
     }
-    // Count redundant same-state application separately from steady-state work.
     const same = { vibrancy: null, backgroundColor: '#00000000', desktopBlurRadius: 20, sidebarMaterial: 'light' };
     applyMacWindowBackdrop(front, same, () => native);
     const before = { ...calls }, start = performance.now();

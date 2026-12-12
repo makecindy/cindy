@@ -92,25 +92,35 @@ it('removes subscriptions and clears visibility absent from the current list sna
   expect(store.isVisible('a')).toBe(false);
 });
 
-// PR #7145: native ScrollView layout/scroll events must gate mounted history rows.
-// Existing LegendList tests only published visibility directly, without geometry.
 it('tracks ScrollView intersections through scroll, resize, history prepend and removal', () => {
   const scroll = new ScrollViewMessageVisibility();
   scroll.setLayout('a', { y: 0, height: 200 });
   scroll.setLayout('b', { y: 800, height: 200 });
-  expect(scroll.isVisible('a')).toBe(false); // no measured viewport yet
+  expect(scroll.isVisible('a')).toBe(false);
   scroll.setViewport(0, 500);
   expect(scroll.isVisible('a')).toBe(true);
   expect(scroll.isVisible('b')).toBe(false);
-  scroll.setViewport(500, 300); // b is exactly outside the bottom edge
+  scroll.setViewport(500, 300);
   expect(scroll.isVisible('a')).toBe(false);
   expect(scroll.isVisible('b')).toBe(false);
   scroll.setHeight(301);
   expect(scroll.isVisible('b')).toBe(true);
-  scroll.setLayout('b', { y: 1200, height: 200 }); // prepended history moves content
+  scroll.setLayout('b', { y: 1200, height: 200 });
   expect(scroll.isVisible('b')).toBe(false);
   scroll.setViewport(1200, 500);
   expect(scroll.isVisible('b')).toBe(true);
   scroll.retain(['a']);
   expect(scroll.isVisible('b')).toBe(false);
+});
+
+it('only reports rows exposed below the floating header when scrolling or resizing', () => {
+  const scroll = new ScrollViewMessageVisibility();
+  scroll.setViewport(80, 300);
+  scroll.setLayout('failure', { y: 100, height: 35 });
+  scroll.setActive(true, 60);
+  expect(scroll.isVisible('failure')).toBe(false);
+  scroll.setViewport(65, 300);
+  expect(scroll.isVisible('failure')).toBe(true);
+  scroll.setActive(true, 80);
+  expect(scroll.isVisible('failure')).toBe(false);
 });

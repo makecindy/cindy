@@ -52,6 +52,9 @@
   "notConnected": "未連線",
   "loadFailed": "無法載入插件資訊，請稍後重試。",
   "actionFailed": "操作未完成，請檢查連線後重試。",
+  "actionSlow": "網路較慢，仍在處理…",
+  "actionUnconfirmed": "上次點擊未得到確認，可以重試。",
+  "actionRejected": "這次操作沒有執行，請重試。",
   "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
   "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
   "noResults": "沒有符合的插件。",
@@ -322,6 +325,9 @@
       "routineEvents": "自動化事件",
       "mcpUi": "可在對話中顯示互動頁面",
       "mcpUiDomains": "頁面可連線網域：{{domains}}",
+      "pageBrowserFeatures": "{{page}}：{{features}}",
+      "pageWorker": "背景執行緒",
+      "pageWasm": "WASM",
       "uiPageAccess": "頁面：{{pages}}\n頁面可連線網域：{{domains}}\n頁面可呼叫工具：{{tools}}",
       "nodeSecretCount": "本機 Node 程式可取得 {{count}} 個已儲存憑證",
       "nodeSecretOne": "本機 Node 程式可取得 1 個已儲存憑證"
@@ -395,6 +401,13 @@
     "failed": "互動頁面未能啟用，請檢查連線和插件版本後重試。"
   },
   "openLinkHost": "開啟 {{host}}",
+  "structuredStatusRunning": "執行中",
+  "structuredStatusQueued": "排隊中",
+  "structuredStatusSuccess": "成功",
+  "structuredStatusFailure": "失敗",
+  "structuredStatusWaiting": "等待中",
+  "structuredStatusCancelled": "已取消",
+  "structuredStatusSkipped": "已略過",
   "prStatus": {
     "checksFailed": "失敗",
     "checksPending": "進行中",
@@ -413,16 +426,28 @@
     "draft": "草稿"
   },
   "taskArchive": {
-    "now": "立即封存",
-    "pending": "離開此任務後將自動封存",
+    "now": "立即歸檔",
+    "pending": "離開此任務後將自動歸檔",
     "cancel": "取消",
-    "cancelled": "本次不會自動封存",
-    "archived": "已封存「{{title}}」",
+    "cancelled": "本次不會自動歸檔",
+    "archived": "已歸檔「{{title}}」",
     "undo": "撤銷"
   },
   "market": {
     "title": "插件市場",
     "installDestination": "安裝到：{{device}}",
+    "categories": {
+      "label": "依用途篩選插件",
+      "all": "所有分類",
+      "productivity": "辦公效率",
+      "communication": "溝通交流",
+      "creative": "創作設計",
+      "knowledge": "搜尋與知識",
+      "development": "開發工具",
+      "assistant": "AI 助理",
+      "lifestyle": "生活娛樂",
+      "other": "其他"
+    },
     "filterLabel": "按來源篩選插件",
     "filter": {
       "all": "全部",

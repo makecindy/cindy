@@ -8,12 +8,10 @@ import { appendReadyGhostOauthReauthSuggest, findGhostOauthReauthSuggest } from 
 export interface PluginSetupStores {
   secretSaved(storeId: string, key: string): boolean;
   oauth: Pick<GhostOauthAccountManager, 'listAccounts' | 'clientConfigured' | 'defaultMissingScopes'>;
-  connections: Pick<GhostConnectionManager, 'list'>;
+  connections: Pick<GhostConnectionManager, 'count'>;
   kv: Pick<GhostKvStore, 'readStrict'>;
 }
 
-/** Both launchers inspect the same encrypted records and declared storage keys.
- * A failed read remains an error, never an empty or ready configuration. */
 export function pluginSetupProbes(stores: PluginSetupStores, storeId: string, manifest: GhostManifest): GhostSetupProbes {
   let kvSnapshot: Record<string, unknown> | null = null;
   return {
@@ -27,7 +25,7 @@ export function pluginSetupProbes(stores: PluginSetupStores, storeId: string, ma
         expired: accounts.filter(account => account.status === 'expired').length,
       };
     },
-    connectionCount: key => stores.connections.list(storeId, key).length,
+    connectionCount: key => stores.connections.count(storeId, key),
     kvValue: key => {
       kvSnapshot ??= stores.kv.readStrict(storeId);
       return kvSnapshot[key];

@@ -1,12 +1,3 @@
-/**
- * 从 i18n/glossary.json 渲染人读版 GLOSSARY.md。
- *
- * 抽成共享模块的原因:generate-glossary-doc.mjs 用它生成,check-i18n-glossary.mjs
- * 用同一份逻辑校验「文档是否与术语表同步」。两边共用一个渲染函数,才不会出现
- * 「校验说同步了、实际生成出来不一样」的假绿。
- */
-
-/** 术语表在人读文档里的展示顺序:已裁决在前(按 id),待讨论在后(按 id)。 */
 function sortTerms(terms) {
   return [...terms].sort((a, b) => {
     if (a.status !== b.status) return a.status === 'decided' ? -1 : 1;
@@ -14,11 +5,6 @@ function sortTerms(terms) {
   });
 }
 
-/**
- * 单元格转义:markdown 表格里的 | 会破坏列结构。
- * 反斜杠必须**先**转义,否则原文里的 `\` 会与后面补上的转义符结合成新的转义序列
- * (CodeQL: incomplete string escaping)。
- */
 function cell(text) {
   return String(text ?? '')
     .replace(/\\/g, '\\\\')
@@ -26,7 +12,6 @@ function cell(text) {
     .replace(/\n/g, ' ');
 }
 
-/** 译法展示:译法与 en 相同即「保留英文原词」,标注出来。 */
 function renderTranslation(term, locale) {
   const value = term.translations?.[locale];
   if (!value) return '—';
@@ -34,25 +19,11 @@ function renderTranslation(term, locale) {
   return value;
 }
 
-/** 禁用词条目可能是字符串（无条件）或 { text, whenEn }（仅当英文源匹配时禁用）。 */
 function forbiddenLabel(entry) {
   if (typeof entry === 'string') return entry;
   return `${entry.text}（仅当英文含 ${entry.whenEn}）`;
 }
 
-/**
- * 归一化行尾,供「已落盘的 GLOSSARY.md」与「渲染结果」比较时使用。
- *
- * renderGlossaryDoc 恒以 LF 收尾(见函数末尾的 join('\n')),但 .gitattributes
- * 未给 *.md 固定 eol——`core.autocrlf=true` 的 Windows checkout(Git for Windows
- * 安装时的默认选项)会把 GLOSSARY.md 转成 CRLF。此时逐字符比较会假报「文档过期」,
- * 而且无法自愈:重新生成写出的是 LF,下次 checkout 又被转回 CRLF,门禁永远红。
- *
- * 与 apps/desktop/scripts/help-kb-guard.mjs 的 norm() 同款处理。放在共享模块里
- * 是为了让三处比较点(本文件的消费方 generate-glossary-doc.mjs --check、
- * check-i18n-glossary.mjs、glossary-rules.test.mjs)用同一份逻辑,不会出现某处
- * 漏加归一化又把 Windows 拦回去。
- */
 export function normalizeDocEol(text) {
   return text.replace(/\r\n/g, '\n');
 }

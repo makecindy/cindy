@@ -51,7 +51,6 @@ describe('shared system card presentation model', () => {
       ]),
     });
 
-    // codex review 回归:/status 的 agent 行不能把 Pi 会话映射成 Claude Code。
     const piStatus = formatSystemCard('status', buildSystemCardData('status', {
       session: {
         agentKind: 'pi',

@@ -18,7 +18,6 @@ import {
 afterEach(cleanup);
 
 function fireAnimationEnd(element: Element, animationName = 'stream-word-in'): void {
-  // jsdom 没有 AnimationEvent,React 会选择 WebKit 前缀事件名。
   const event = new Event('webkitAnimationEnd', { bubbles: true });
   Object.defineProperty(event, 'animationName', { value: animationName });
   fireEvent(element, event);

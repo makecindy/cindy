@@ -147,9 +147,6 @@ describe('plugin Skill setup state', () => {
 });
 
 describe('usePluginSkillSetup', () => {
-  // PB97: task switching must render without waiting synchronously for main.
-  // Unit: a delayed directory policy must neither leak an old setup row nor
-  // lose the existing enable action once that policy arrives.
   it('renders without synchronous IPC and ignores the previous directory response', async () => {
     installed.ghosts = [github(true)];
     const pending = new Map<string, (value: { disabled: string[]; workdirKey: string }) => void>();
@@ -166,13 +163,11 @@ describe('usePluginSkillSetup', () => {
     await act(async () => pending.get('/b')!({ disabled: ['cindy-github'], workdirKey: '/b' }));
     expect(latest.setup?.entries[0].replacesInstalled).toBe(true);
     expect(sync).not.toHaveBeenCalled();
-    // Selection still checks the current policy and keeps the existing draft.
     saveDraft('s1', { text: plainTextToTiptapDoc('keep this'), attachments: [] });
     act(() => latest.setup!.onSelect('pr'));
     expect(sync).toHaveBeenCalledWith('/b');
     expect(text(getDraft('s1')?.text)).toBe('/pr |keep this');
   });
-  // 2026-11-17: picking the row installs the plugin here instead of opening its page.
   it('installs a missing plugin right here and fills the task composer', async () => {
     saveDraft('s1', { text: plainTextToTiptapDoc('fix the login bug'), attachments: [] });
     renderAt('/cc-agent/s1');
@@ -188,6 +183,7 @@ describe('usePluginSkillSetup', () => {
     await waitFor(() => expect(text(getDraft('s1')?.text)).toBe('/pr |fix the login bug'));
     expect(install).toHaveBeenCalledExactlyOnceWith('market-github', {
       expectedReleaseId: 'release-1',
+      installSource: 'composer_skill_setup',
       expectedManifest: { id: 'cindy-github' },
       allowSourceReplacement: false,
     });
@@ -217,7 +213,6 @@ describe('usePluginSkillSetup', () => {
     expect(latest.path).toBe('/cc-agent/s1');
   });
 
-  // What cannot be settled here (an install record to recover) keeps the plugin page and its way back.
   it('sends an unverified install to its page and fills the task composer on return', async () => {
     installed.ghosts = [github(false, 'invalid')];
     saveDraft('s1', { text: plainTextToTiptapDoc('fix the login bug'), attachments: [] });
@@ -230,10 +225,8 @@ describe('usePluginSkillSetup', () => {
     expect(pending).toMatchObject({ ownerId: OWNER, targetKey: SESSION_TARGET, returnTo: '/cc-agent/s1', skillName: 'pr' });
     first.unmount();
 
-    // GhostPluginPage marks it ready after a successful install, then navigates back.
     installed.ghosts = [github(true)];
     expect(readyPendingPluginSuggestion(pending.nonce, OWNER, 'cindy-github')).toBe(pending.nonce);
-    // Another task's composer on the same screen leaves the request alone.
     await act(async () => renderAt(
       { pathname: '/cc-agent/s1', state: { pluginSuggestionNonce: pending.nonce } },
       <Harness targetKey={JSON.stringify(['session', 's2'])} draftKey="s2" />,

@@ -1,20 +1,3 @@
-// =============================================================================
-// self-host-region.mjs —— 自建线「地区分包」配置的唯一加载入口(cn / global)
-//
-// 自建冷更/热更脚本(release-{ios,android}-{local,ota,check}.mjs)通过 `--region cn|global`
-// 选出本次出包的地区,所有随地区变化的**非机密**分包参数(bundleId / package /
-// TapDB / Google 公开 client 配置、OSS 落点 bucket、非机密签名描述符)集中在打包机本地的
-// scripts/self-host-regions.json 里(纯值,不进 git;缺失时报错指向 .example)。真机密
-// (keystore 两个口令、OSS AK/SK)仍走 env,凭证不入仓。
-// OTA 更新域名不属于构建/分包参数:由对应地区 endpoint.json 的 mobileUpdateBaseUrl 运行时下发。
-//
-// 设计对齐 scripts/shared/client-endpoint-build-env.mjs 的 region 解析:
-//   - 缺文件 / 非法 JSON / 缺 region / 身份字段为空或 URL 非法 → 立即抛错,禁止回落默认值。
-//   - oss.* 与 *Signing.* 的叶子值在“加载”时允许为空(dry-run 只需身份字段),
-//     真正 --execute 用到时由签名 resolver / OSS 应用点各自强校验非空(与既有“签名零默认值、
-//     构建时才强制解析”一致)。
-// =============================================================================
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,21 +6,14 @@ const SCRIPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const SELF_HOST_REGIONS_PATH = path.join(SCRIPTS_DIR, 'self-host-regions.json');
 export const SELF_HOST_REGIONS_EXAMPLE_PATH = path.join(SCRIPTS_DIR, 'self-host-regions.json.example');
 
-/**
- * 合法地区集合(与 desktop CindyRegion 同集合)。dev 为第三目标(2026-07-20):
- * 块结构必须存在,叶子允许留空(装载不炸,真发 dev 时由 resolveSelfHostRegion
- * 用时强校验)——保证现有 cn/global 打包机在 dev 未配置时零影响。
- */
 export const SELF_HOST_REGIONS = Object.freeze(['cn', 'global', 'dev']);
 
-/** 每个 region 必须“加载即非空”的身份字段(dry-run 也要用来打印计划 / 选 bundle)。 */
 const REQUIRED_IDENTITY_FIELDS = Object.freeze([
   'iosBundleId',
   'iosAppStoreId',
   'androidPackage',
   'npkgExpectBundle',
 ]);
-/** 必须存在(但叶子值允许 --execute 时才填)的子对象。 */
 const REQUIRED_OSS_KEYS = Object.freeze(['cdnBaseUrl', 'bucket', 'prefix', 'ossRegion']);
 const REQUIRED_TAPDB_KEYS = Object.freeze(['clientId', 'clientToken']);
 const REQUIRED_GOOGLE_KEYS = Object.freeze(['webClientId', 'iosClientId', 'iosUrlScheme']);
@@ -51,7 +27,6 @@ const SELF_HOST_REGION_ENV_KEYS = Object.freeze([
   'EXPO_PUBLIC_CINDY_GOOGLE_IOS_URL_SCHEME',
 ]);
 
-/** 解析真文件路径;显式 env 覆盖仅供测试 / 特殊打包机。 */
 export function resolveSelfHostRegionsPath(filePath = process.env.CINDY_SELF_HOST_REGIONS_FILE) {
   if (!filePath?.trim()) return SELF_HOST_REGIONS_PATH;
   return path.resolve(SCRIPTS_DIR, filePath.trim());
@@ -109,7 +84,6 @@ export function validateSelfHostRegions(value, options = {}) {
     if (block.authRegion !== region) {
       throw new Error(`${source} 的 ${region}.authRegion 必须等于 "${region}"`);
     }
-    // dev 块允许身份留空(装载即校验会拖垮 cn/global 打包;发 dev 时用时强校验)。
     const requireFilled = region !== 'dev' && mode !== 'local';
     for (const key of REQUIRED_IDENTITY_FIELDS) {
       if (typeof block[key] !== 'string' || (requireFilled && !block[key].trim())) {
@@ -140,7 +114,6 @@ export function validateSelfHostRegions(value, options = {}) {
     }
     const google = block.google;
     if (region !== 'global') {
-      // dev 行为语义归 cn 系:与 cn 同样禁止 google(Google 登录仅 global 线)。
       if (Object.hasOwn(block, 'google')) {
         throw new Error(`${source} 的 ${region} 不得配置 google;Google 登录仅允许 global 线`);
       }
@@ -148,8 +121,6 @@ export function validateSelfHostRegions(value, options = {}) {
       if (!google || typeof google !== 'object' || Array.isArray(google)) {
         throw new Error(`${source} 的 global.google 必须是 object`);
       }
-      // local 模式允许 google 整体留空(跳过 Google 登录);只要填了任意一个字段,
-      // 三个字段与格式就全量强校验,防止部分填写被静默丢弃。
       const googleFilled = REQUIRED_GOOGLE_KEYS.some(
         (key) => typeof google[key] === 'string' && google[key].trim(),
       );
@@ -177,7 +148,6 @@ export function validateSelfHostRegions(value, options = {}) {
         }
       }
     }
-    // oss 子对象必须存在且含全部键(叶子值允许空,--execute 应用 OSS 时再强校验非空)。
     const oss = block.oss;
     if (!oss || typeof oss !== 'object' || Array.isArray(oss)) {
       throw new Error(`${source} 的 ${region}.oss 必须是 object`);
@@ -187,7 +157,6 @@ export function validateSelfHostRegions(value, options = {}) {
         throw new Error(`${source} 的 ${region}.oss.${key} 必须是字符串(可留空,--execute 时才需填)`);
       }
     }
-    // 签名子对象存在即可(叶子值由签名 resolver 在 --execute 时强校验)。
     for (const key of ['iosSigning', 'androidSigning']) {
       if (!block[key] || typeof block[key] !== 'object' || Array.isArray(block[key])) {
         throw new Error(`${source} 的 ${region}.${key} 必须是 object`);
@@ -234,7 +203,6 @@ export function resolveSelfHostRegion(args, options = {}) {
   const regions = options.regions ?? loadSelfHostRegions();
   const block = regions[region];
   if (!block) throw new Error(`自建线地区配置缺少 region: ${region}`);
-  // dev 块装载时允许留空,真的发 dev 渠道时在此强校验(fail closed,指明要填什么)。
   if (region === 'dev') {
     const missing = ['iosBundleId', 'androidPackage', 'npkgExpectBundle'].filter(
       (key) => !block[key]?.trim(),
@@ -249,14 +217,6 @@ export function resolveSelfHostRegion(args, options = {}) {
   return block;
 }
 
-/**
- * selfhost 构建(EXPO_PUBLIC_XDT_OTA_SELFHOST=1 的 prebuild)在 app.config.js 装载
- * region 配置时硬校验的烘焙字段:TapDB 两字段全区域必填(防漏填统计静默发出无统计
- * 正式包),global 另需 google 三字段(Google 登录)。返回缺失字段名列表(空数组 =
- * 齐全),供纯构建脚本 dry-run 预告、--execute 在 prebuild 前 fail-fast;校验口径以
- * apps/mobile/app.config.js 的 loadRegionBuildConfig 为准,此处只查非空,格式校验
- * (google client id 后缀 / iosUrlScheme 反写)仍由 app.config.js 把关。
- */
 export function missingSelfHostBakeFields(regionConfig) {
   const missing = [];
   const tapdb = regionConfig?.tapdb ?? {};
@@ -272,14 +232,6 @@ export function missingSelfHostBakeFields(regionConfig) {
   return missing;
 }
 
-/**
- * 判定 iOS 自建 canary 冷更的安装入口模式(显式配置优先):
- *   - iosAppStoreId 是纯数字(任何 region)→ App Store 模式,record 写商店网页 + deep link;
- *   - 为空且 region=dev → 企业重签模式,record 写 NPKG 企业重签后上传 OSS 的安装页 + itms-services 链接
- *     (dev 无上架商店,以企业重签 IPA 的 itms 链接作正式安装入口;客户端契约本就优先走 itmsUrl);
- *   - 为空且 region=cn/global → fail closed(正式线必须有商店入口,红线不放松;dev 例外仅限开发渠道)。
- * 返回 { mode: 'appstore', appStoreId } | { mode: 'enterprise', appStoreId: '' }。
- */
 export function resolveIosInstallEntryMode(regionConfig) {
   const id = String(regionConfig?.iosAppStoreId ?? '').trim();
   if (/^\d+$/.test(id)) return { mode: 'appstore', appStoreId: id };
@@ -310,7 +262,6 @@ export function formatSelfHostReleaseCommand(platform, action, region, options =
   return `pnpm mobile:release:${platform}:${action} -- --region ${authRegion}${execute}${yes}`;
 }
 
-/** region 对应的 env 后缀(CN / GLOBAL),用于机密类 env 变量名。 */
 export function regionEnvSuffix(regionConfig) {
   return String(regionConfig.authRegion).toUpperCase();
 }
@@ -328,8 +279,6 @@ export function regionEnvSuffix(regionConfig) {
 export function regionEnvOverrides(regionConfig, baseEnv = process.env) {
   const oss = regionConfig.oss ?? {};
   const overrides = {};
-  // 只覆盖非空项:空值留给 resolveOssConfig 回落(仅 dry-run 未配置态会命中;--execute 由
-  // assertRegionOssComplete 拦截,避免空值静默落到默认桶或 bucket/prefix 半配)。
   const setIf = (key, value) => {
     const v = String(value ?? '').trim();
     if (v) overrides[key] = v;
@@ -346,10 +295,6 @@ export function regionEnvOverrides(regionConfig, baseEnv = process.env) {
   return overrides;
 }
 
-/**
- * --execute 前强校验本 region 的 oss.* 四项都已填(bucket / cdn / prefix / ossRegion 全非空),
- * 防止空值静默回落到默认桶、或 bucket 与 prefix 半配导致上传去错地方。dry-run 不调用。
- */
 export function assertRegionOssComplete(regionConfig) {
   const oss = regionConfig.oss ?? {};
   const region = regionConfig.authRegion ?? '?';

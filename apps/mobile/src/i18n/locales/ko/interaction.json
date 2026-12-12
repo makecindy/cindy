@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "“",
+    "metaSuffix": "”에서 · 민감 정보 제거",
+    "recordingInfo": "연결·오디오 기기 등 로그만 기록, 채팅 제외. 최대 {{mb}} MB, {{days}}일 보관.",
+    "recordingStatus": "기록 중 · {{size}}",
+    "reproduceHint": "문제를 재현한 뒤 돌아와 “재현 완료, 업로드”를 누르세요",
+    "estimateSize": "약 {{size}} KB",
+    "recent": "최근 30분",
+    "all": "전체({{days}}일 이내)",
+    "reproducedUpload": "재현 완료, 업로드",
+    "autoClose": "24시간 후 자동으로 기록 중지",
+    "noUpload": "업로드 안 함",
+    "noThanks": "나중에",
+    "enable": "기록 시작",
+    "upload": "업로드",
+    "working": "준비 중…",
+    "uploading": "업로드 중…",
+    "sending": "작업으로 전송 중…",
+    "failed": "완료하지 못했습니다. 다시 시도하세요.",
+    "retry": "다시 시도",
+    "messageRecent": "휴대폰 진단 로그 (최근 30분)",
+    "messageAll": "휴대폰 진단 로그 (전체 기록)",
+    "messageSinceEnabled": "휴대폰 진단 로그 (기록 시작 이후)",
+    "fileName": "휴대폰 진단 로그 {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "설치",
     "installSourceUnverified": "이 컴퓨터가 이 사용자 지정 마켓의 저장소 정보를 보내지 않아 휴대폰에서 설치할 수 없습니다. 그 컴퓨터에서 Cindy를 업데이트하고 이 마켓을 새로 고친 뒤 Agent가 다시 시도하게 할 수 있습니다. 여기서는 거부만 할 수 있으며, 설치하려면 컴퓨터에서 확인하세요.",
@@ -17,9 +42,9 @@
     "kind": "권한",
     "deny": "거부",
     "denyAccessibility": "권한 요청 거부",
-    "alwaysAllow": "이 세션에서 항상 허용",
-    "alwaysAllowAccessibility": "이 세션에서 권한 요청 항상 허용",
-    "alwaysAllowConfirm": "이 세션 허용 확인",
+    "alwaysAllow": "이 작업에서 항상 허용",
+    "alwaysAllowAccessibility": "이 작업에서 권한 요청 항상 허용",
+    "alwaysAllowConfirm": "이 작업 허용 확인",
     "allowOnce": "한 번 허용",
     "allowOnceAccessibility": "권한 요청 한 번 허용",
     "allowOnceConfirm": "한 번 허용 확인",
@@ -38,7 +63,13 @@
       "auto": "AI 모델이 작업을 승인하므로 추가 대기 시간이 생길 수 있습니다. 필요한 경우 사용자가 확인합니다.",
       "bypass": "일반 작업은 바로 허용하며, 작업 공간 밖의 파일과 네트워크 명령도 사용할 수 있습니다.",
       "plan": "파일을 변경하지 않고 분석과 계획만 합니다."
-    }
+    },
+    "trustShareTitle": "{{name}}님 신뢰",
+    "trustShareTitleWithProvider": "{{name}}님 ({{provider}}) 신뢰",
+    "trustShareScope": "작업이 실행 중인 컴퓨터의 이 공유에 적용되어 이후 확인을 생략합니다.",
+    "trustShareAction": "신뢰하고 허용",
+    "trustShareConfirm": "다시 탭하여 신뢰하고 허용",
+    "trustShareAccessibility": "{{name}}님의 이 공유를 신뢰하고 허용"
   },
   "planMode": {
     "label": "플랜 모드",
@@ -157,7 +188,7 @@
       "label": "이슈"
     },
     "rename_sessions_confirm": {
-      "title": "세션 이름 변경을 확인해 주세요",
+      "title": "작업 이름 변경을 확인해 주세요",
       "label": "이름 변경"
     },
     "ghost_grant_confirm": {
@@ -172,6 +203,10 @@
       "title": "원격 요청을 처리해야 합니다",
       "label": "요청"
     },
+    "phone_diagnostics": {
+      "title": "휴대폰 진단 로그",
+      "label": "진단 로그"
+    },
     "input_handoff": {
       "title": "대리 입력이 필요합니다",
       "label": "대리 입력"
@@ -181,6 +216,7 @@
     "readError": "되감기 미리보기를 읽을 수 없습니다. 다시 동기화한 후 시도하세요.",
     "noFilesNote": "이 메시지 이후 프로젝트 파일 변경이 감지되지 않았습니다. 계속하면 이후 채팅이 삭제됩니다.",
     "conversationOnlyNote": "사용할 수 있는 Git 저장 지점이 없어 프로젝트 파일을 복원할 수 없습니다. 계속하면 이 메시지 이후의 채팅이 삭제되고 파일은 이전 상태로 돌아가지 않습니다.",
+    "queuedBatchMessages": "같은 턴에서 함께 취소될 메시지:",
     "gitSafetyDisabledNote": "Git 안전 저장 지점이 비활성화되어 프로젝트 파일을 복원할 수 없습니다. 컴퓨터 설정에서 켜세요. 계속하면 이 메시지 이후의 채팅이 삭제됩니다.",
     "moreFiles": "파일 {{count}}개 더",
     "stats": "파일 {{count}}개 · +{{insertions}} / -{{deletions}} 줄",
@@ -213,6 +249,17 @@
     "fromWorkerNamed": "Worker 「{{role}}」에서 온 메시지",
     "fromWorker": "Worker에서 온 메시지",
     "fromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 보고 {{count}}개",
+      "task": "다른 작업",
+      "autoDone": "Worker 완료 후 자동으로 반환됨",
+      "autoFailed": "Worker 비정상 종료 · 자동으로 반환됨",
+      "openTask": "작업 열기",
+      "expand": "전체 보기",
+      "collapse": "접기"
+    },
     "emptyMessageBody": "(빈 메시지)"
   },
   "contextSheet": {
@@ -279,7 +326,7 @@
       "INLINE_INVALID": "설정 내용이 올바르지 않습니다. 확인한 후 다시 시도하세요.",
       "INLINE_UNAVAILABLE": "이 Cindy 버전에서는 채팅에서 이 설정을 저장할 수 없습니다. Cindy를 업데이트한 후 다시 시도하세요.",
       "SAVE_FAILED": "설정을 저장할 수 없습니다. 다시 시도하세요.",
-      "WINDOW_CLOSED": "설정을 시작한 창이 닫혔습니다. 세션으로 돌아가 다시 시도하세요.",
+      "WINDOW_CLOSED": "설정을 시작한 창이 닫혔습니다. 작업으로 돌아가 다시 시도하세요.",
       "TARGET_UNAVAILABLE": "플러그인이 비활성화되었거나 제거되었거나 사용할 수 없습니다. 플러그인 상태를 확인한 후 다시 시도하세요.",
       "ASSESSMENT_FAILED": "설정 상태를 새로 고칠 수 없습니다. 다시 시도하세요.",
       "TIMEOUT": "설정 대기 시간이 초과되었습니다. 다시 시도하세요."
@@ -504,7 +551,7 @@
     "anonymous": "익명",
     "useAnonymous": "익명 서명 사용",
     "envLine": "제출 클라이언트 환경(제출 시 자동 첨부): 클라이언트 {{appVersion}} · {{platform}} {{arch}}({{osVersion}}) · 표시 언어 {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}} (지금 이 세션)",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}} (지금 이 작업)",
     "regionLine": "빌드 지역: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

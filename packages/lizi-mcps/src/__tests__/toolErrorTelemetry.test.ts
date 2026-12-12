@@ -113,8 +113,6 @@ describe('logToolResultErrorCode', () => {
     const logger = makeLogger();
     const parseSpy = vi.spyOn(JSON, 'parse');
     try {
-      // 契约:错误结果必须带 isError: true(errorPayload / textResult(x, true));
-      // 没带的即使 text 里有 errorCode 也按成功结果对待,不解析、不记录。
       logToolResultErrorCode({
         logger,
         server: 'cindy_test',

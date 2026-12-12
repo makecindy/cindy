@@ -31,8 +31,6 @@ export interface MediaInvocationReceipt {
 
 const SUBMISSION_RECEIPT_PREFIX = '{"__cindyMediaReceipt":"submission"';
 
-/** Keep paid submission and poll facts in the existing response column. Old
- * snapshots contain a plain result; completed managed results stay unchanged. */
 export function readMediaInvocationReceipt(json?: string): MediaInvocationReceipt {
   if (!json) return {};
   const value: unknown = JSON.parse(json);
