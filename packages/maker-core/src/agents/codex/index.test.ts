@@ -38822,26 +38822,23 @@ describe('CodexAgent idle local app-server reclamation', () => {
   it('retires idle local control-plane and shared session hosts after TTL and cancels retirement on reuse', async () => {
     vi.useFakeTimers();
     const deps = createDeps();
-    const agent = new CodexAgent(deps, {
-      idleControlPlaneHostTtlMs: 1_000,
-      idleSessionHostTtlMs: 5_000,
-    });
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 5_000 });
     try {
       await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
       expect(createdTransports).toHaveLength(1);
       const controlTransport = createdTransports[0]!;
       expect(controlTransport.closed).toBe(false);
 
-      await vi.advanceTimersByTimeAsync(900);
+      await vi.advanceTimersByTimeAsync(4_000);
       expect(controlTransport.closed).toBe(false);
 
       await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
       expect(createdTransports).toHaveLength(1);
 
-      await vi.advanceTimersByTimeAsync(900);
+      await vi.advanceTimersByTimeAsync(4_000);
       expect(controlTransport.closed).toBe(false);
 
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(1_100);
       expect(controlTransport.closed).toBe(true);
 
       const handleA = await agent.startSession({
@@ -38881,10 +38878,7 @@ describe('CodexAgent idle local app-server reclamation', () => {
   it('clears pending idle timers and delivered teammate instruction cache on dispose', async () => {
     vi.useFakeTimers();
     const deps = createDeps();
-    const agent = new CodexAgent(deps, {
-      idleControlPlaneHostTtlMs: 30_000,
-      idleSessionHostTtlMs: 60_000,
-    });
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 30_000 });
     try {
       await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
       const agentAny = agent as unknown as {
@@ -38905,10 +38899,7 @@ describe('CodexAgent idle local app-server reclamation', () => {
   it('prevents a stale binding lease release from decrementing or retiring a replacement host', async () => {
     vi.useFakeTimers();
     const deps = createDeps();
-    const agent = new CodexAgent(deps, {
-      idleControlPlaneHostTtlMs: 1_000,
-      idleSessionHostTtlMs: 5_000,
-    });
+    const agent = new CodexAgent(deps, { idleHostTtlMs: 1_000 });
     const key = 'local-control:oauth-bearer';
     const agentAny = agent as unknown as {
       hosts: Map<string, AppServerHost>;
@@ -38971,10 +38962,7 @@ describe('CodexAgent idle local app-server reclamation', () => {
     const recordCodexThreadLocation = vi.fn(async () => {});
     const agent = new CodexAgent(
       createDeps({}, { resolveCodexThreadStorage, recordCodexThreadLocation }),
-      {
-        idleControlPlaneHostTtlMs: 1_000,
-        idleSessionHostTtlMs: 5_000,
-      },
+      { idleHostTtlMs: 5_000 },
     );
     try {
       const handle = await agent.startSession({
@@ -39069,6 +39057,58 @@ describe('CodexAgent idle local app-server reclamation', () => {
       await vi.advanceTimersByTimeAsync(5_100);
       expect(transport.closed).toBe(true);
       expect(agentAny.hosts.size).toBe(0);
+    } finally {
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the idle retirement timer armed across lease-less getHost/getUtilityHost reuses and transient hostPromises', async () => {
+    vi.useFakeTimers();
+    const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 2_000 });
+    const agentAny = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      hostPromises: Map<string, unknown>;
+      idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+      getHost(
+        remoteHostId?: string,
+        credentialMode?: 'oauth-bearer' | 'gateway-key' | 'provider-oauth',
+        opts?: { keyOverride?: string; hostPurpose?: 'control-plane' },
+      ): Promise<AppServerHost>;
+      getUtilityHost(): Promise<{ key: string; host: AppServerHost }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'leaseless-reuse',
+        workingDir: '/repo',
+        model: 'gpt-5.4',
+      });
+      await handle.close();
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      const key = [...agentAny.hosts.keys()][0]!;
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      await agentAny.getHost(undefined, undefined);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+      expect(transport.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(transport.closed).toBe(false);
+
+      await agentAny.getUtilityHost();
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      agentAny.hostPromises.set(key, { promise: Promise.resolve(agentAny.hosts.get(key)) });
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(transport.closed).toBe(false);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      agentAny.hostPromises.delete(key);
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(transport.closed).toBe(true);
+      expect(agentAny.hosts.has(key)).toBe(false);
     } finally {
       await agent.dispose();
       vi.useRealTimers();

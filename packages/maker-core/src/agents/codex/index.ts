@@ -545,12 +545,10 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
-const DEFAULT_IDLE_CONTROL_PLANE_HOST_TTL_MS = 5 * 60_000;
-const DEFAULT_IDLE_SESSION_HOST_TTL_MS = 5 * 60_000;
+const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60_000;
 
 export interface CodexAgentOptions {
-  idleControlPlaneHostTtlMs?: number;
-  idleSessionHostTtlMs?: number;
+  idleHostTtlMs?: number;
 }
 
 function localControlPlaneHostKey(credentialMode: AgentCredentialMode): string {
@@ -1862,15 +1860,11 @@ export class CodexAgent extends BaseAgent {
   private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
   private guardedMemoryDispatches = new WeakMap<AppServerHost, object>();
   private readonly idleHostTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly idleControlPlaneHostTtlMs: number;
-  private readonly idleSessionHostTtlMs: number;
+  private readonly idleHostTtlMs: number;
   constructor(deps: AgentDeps, options?: CodexAgentOptions) {
     super(deps);
     this.capabilities = this.buildCapabilities(CAPABILITIES);
-    this.idleControlPlaneHostTtlMs =
-      options?.idleControlPlaneHostTtlMs ?? DEFAULT_IDLE_CONTROL_PLANE_HOST_TTL_MS;
-    this.idleSessionHostTtlMs =
-      options?.idleSessionHostTtlMs ?? DEFAULT_IDLE_SESSION_HOST_TTL_MS;
+    this.idleHostTtlMs = options?.idleHostTtlMs ?? DEFAULT_IDLE_HOST_TTL_MS;
   }
 
   override listAgentCommands(): AgentBuiltinCommand[] {
@@ -2148,12 +2142,6 @@ export class CodexAgent extends BaseAgent {
     return next;
   }
 
-  private isIdleControlPlaneHostKey(key: string): boolean {
-    return isLocalControlPlaneHostKey(key)
-      || /:(?:models|control-plane)(?::|$)/.test(key)
-      || this.archiveHostKeys.has(key);
-  }
-
   private cancelIdleHostRetirement(key: string): void {
     const timer = this.idleHostTimers.get(key);
     if (!timer) return;
@@ -2172,9 +2160,7 @@ export class CodexAgent extends BaseAgent {
     if (!currentHost || this.hosts.get(key) !== currentHost) return;
     if (this.retiringHosts.has(key)) return;
     if (this.hostActiveUseCount(key, currentHost) > 0) return;
-    const ttlMs = this.isIdleControlPlaneHostKey(key)
-      ? this.idleControlPlaneHostTtlMs
-      : this.idleSessionHostTtlMs;
+    const ttlMs = this.idleHostTtlMs;
     if (ttlMs <= 0) return;
     this.cancelIdleHostRetirement(key);
     const generation = this.hostGenerations.get(key) ?? 0;
@@ -2182,19 +2168,17 @@ export class CodexAgent extends BaseAgent {
       if (this.idleHostTimers.get(key) === timer) this.idleHostTimers.delete(key);
       if (this.hosts.get(key) !== currentHost) return;
       if ((this.hostGenerations.get(key) ?? 0) !== generation) return;
-      if (this.retiringHosts.has(key) || this.hostPromises.has(key)) return;
+      if (this.retiringHosts.has(key)) return;
       if (
-        this.hostCredentialModeSwitches.has(key)
+        this.hostPromises.has(key)
+        || this.hostCredentialModeSwitches.has(key)
         || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)
+        || (currentHost.activeRequests ?? 0) > 0
       ) {
         this.scheduleIdleHostRetirement(key, currentHost);
         return;
       }
       if (this.hostActiveUseCount(key, currentHost) > 0) return;
-      if ((currentHost.activeRequests ?? 0) > 0) {
-        this.scheduleIdleHostRetirement(key, currentHost);
-        return;
-      }
       void this.retireHostKey(key, 'Codex app-server idle timeout', {
         failIfActive: true,
         rejectBeforeMutation: true,
@@ -2576,7 +2560,7 @@ export class CodexAgent extends BaseAgent {
       const existing = this.hosts.get(key);
       if (existing) {
         if (opts.reuseExistingUtilityHost) {
-          this.cancelIdleHostRetirement(key);
+          this.scheduleIdleHostRetirement(key, existing);
           return existing;
         }
         const currentMode = this.hostCredentialModes.get(key);
@@ -2594,7 +2578,7 @@ export class CodexAgent extends BaseAgent {
           if (this.hosts.get(key) !== existing || this.retiringHosts.has(key)
             || (!remoteHostId && this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY))) continue;
 assertRouteCurrent();
-          this.cancelIdleHostRetirement(key);
+          this.scheduleIdleHostRetirement(key, existing);
           return existing;
         }
         await this.shutdownHostForCredentialModeChange(
@@ -2652,7 +2636,7 @@ assertRouteCurrent();
             if (this.hosts.get(key) !== inflightHost || this.retiringHosts.has(key)
               || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) continue;
 assertRouteCurrent();
-            this.cancelIdleHostRetirement(key);
+            this.scheduleIdleHostRetirement(key, inflightHost);
             return inflightHost;
           }
           continue;
@@ -2741,7 +2725,7 @@ assertRouteCurrent();
       if (this.hosts.get(key) !== host || this.retiringHosts.has(key)
         || (!remoteHostId && this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY))) continue;
 assertRouteCurrent();
-      this.cancelIdleHostRetirement(key);
+      this.scheduleIdleHostRetirement(key, host);
       return host;
     }
   }
@@ -2791,14 +2775,14 @@ assertRouteCurrent();
       }
       const existing = this.hosts.get(key);
       if (existing) {
-        this.cancelIdleHostRetirement(key);
+        this.scheduleIdleHostRetirement(key, existing);
         return { key, host: existing };
       }
       const inflight = this.hostPromises.get(key);
       if (!inflight) return { key, host: await this.getHost(undefined, undefined, { reuseExistingUtilityHost: true }) };
       const host = await inflight.promise;
       if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
-      this.cancelIdleHostRetirement(key);
+      this.scheduleIdleHostRetirement(key, host);
       return { key, host };
     }
   }
