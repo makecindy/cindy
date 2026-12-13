@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
+import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -86,7 +87,8 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
-    const isActive = () => panel.contains(document.activeElement);
+    const isActive = () => panel.contains(document.activeElement)
+      && !(threadSessionId && shareSelectionStore.isActive(threadSessionId));
     let unregister = registerComposerEscapeLayer(panel, isActive);
     const onFocusIn = (event: FocusEvent) => {
       if (event.relatedTarget instanceof Node && panel.contains(event.relatedTarget)) return;
@@ -98,7 +100,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       panel.removeEventListener('focusin', onFocusIn);
       unregister();
     };
-  }, []);
+  }, [threadSessionId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

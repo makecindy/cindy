@@ -811,10 +811,10 @@ function useWorkerMenuPlacement(
   return placement;
 }
 
-function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, open: boolean, close: () => void) {
+function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, openMode: DropdownOpenMode, close: () => void) {
   useLayoutEffect(() => {
     const menu = menuRef.current;
-    if (!open || !menu) return;
+    if (!openMode || !menu) return;
     let unregister = registerComposerEscapeLayer(menu);
     const onFocusIn = (event: FocusEvent) => {
       if (event.relatedTarget instanceof Node && menu.contains(event.relatedTarget)) return;
@@ -835,7 +835,7 @@ function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, open: 
       unregister();
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [menuRef, open, close]);
+  }, [menuRef, openMode, close]);
 }
 
 function WorkerLayoutMenu({
@@ -883,7 +883,7 @@ function WorkerLayoutMenu({
     setOpenMode(null);
   }, [clearHoverTimers]);
 
-  useWorkerMenuEscape(menuRef, open, closeMenu);
+  useWorkerMenuEscape(menuRef, openMode, closeMenu);
 
   const handleMouseEnter = useCallback(() => {
     if (openMode === 'pinned') return;
@@ -1718,7 +1718,7 @@ export function RolePillDropdown({
     setOpenMode(null);
   }, [clearHoverTimers]);
 
-  useWorkerMenuEscape(popoverRef, open && Boolean(worker), closeDropdown);
+  useWorkerMenuEscape(popoverRef, worker ? openMode : null, closeDropdown);
 
   const handleMouseEnter = useCallback(() => {
     if (openMode === 'pinned') return;

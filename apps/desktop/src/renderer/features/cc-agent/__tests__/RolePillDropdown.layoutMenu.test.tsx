@@ -291,6 +291,26 @@ describe('WorkerLayoutMenu hover interaction', () => {
     expect(plan.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('closes a keyboard-pinned worker menu before a newer plan when the menu was already hovered open', () => {
+    const { container } = render(<TodoListCard todos={[{ content: 'Check worker', status: 'pending' }]} />);
+    const plan = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    renderToolbar();
+    fireEvent.mouseEnter(wrapperOf(menuButton()));
+    act(() => vi.advanceTimersByTime(HOVER_OPEN_DELAY_MS));
+    expect(screen.getByText('orca.rolePill.workersHeader')).toBeTruthy();
+    plan.focus();
+    fireEvent.click(plan, { detail: 0 });
+    const trigger = menuButton();
+    trigger.focus();
+    fireEvent.click(trigger, { detail: 0 });
+
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(plan, { key: 'Escape' });
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('closes the focused worker menu first when focus returns from a newer plan', () => {
     const { container } = render(<TodoListCard todos={[{ content: 'Check worker', status: 'pending' }]} />);
     const plan = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;

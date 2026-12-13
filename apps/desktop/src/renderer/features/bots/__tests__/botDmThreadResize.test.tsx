@@ -40,10 +40,14 @@ vi.mock('../botReadState', () => ({
   subscribeBotReadState: () => () => {},
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ hideRuntimeControls, messageStreamHeader }: { hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode }) => <div data-thread-session="rendered">
-    {messageStreamHeader}
-    {!hideRuntimeControls && <button type="button">Switch model</button>}
-  </div>,
+  CCAgentSessionView: ({ hideRuntimeControls, messageStreamHeader, sessionIdProp }: { hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode; sessionIdProp: string }) => {
+    const sharing = useShareSelectionActive(sessionIdProp);
+    return <div data-thread-session="rendered">
+      {messageStreamHeader}
+      {!hideRuntimeControls && <button type="button">Switch model</button>}
+      {sharing && <ShareSelectionBar sessionId={sessionIdProp} barWidth={400} getContentWidth={() => 400} />}
+    </div>;
+  },
 }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.detached }));
 vi.mock('../BotGroupTimelineItem', () => ({
@@ -53,6 +57,8 @@ vi.mock('../BotGroupTimelineItem', () => ({
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
 import { BotDmThreadHost } from '../BotDmThreadHost';
+import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
+import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { TodoListCard } from '@/components/chat/TodoListCard';
 import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
 import { BotDmThreadPanel } from '../BotDmThreadViews';
@@ -302,6 +308,36 @@ describe('private topic panel resize', () => {
     plan.focus();
     fireEvent.keyDown(plan, { key: 'Escape' });
     expect(plan.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('exits topic sharing before closing the topic when focus returns to the sharing bar', async () => {
+    render(
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' } as never} rootSessionId="chat"
+        mentions={[]}>
+        <OpenThreadButton rootClientId="c1" />
+      </BotDmThreadHost>,
+    );
+    const open = screen.getByRole('button', { name: 'open topic' });
+    fireEvent.click(open, { detail: 0 });
+    const panel = await screen.findByRole('complementary');
+    await within(panel).findByRole('button', { name: 'Switch model' });
+    act(() => shareSelectionStore.enter('thread-1'));
+    try {
+      const cancel = within(panel).getByRole('button', { name: 'chat.shareImage.cancel' });
+      act(() => cancel.focus());
+      act(() => open.focus());
+      act(() => cancel.focus());
+      fireEvent.keyDown(cancel, { key: 'Escape' });
+
+      expect(shareSelectionStore.isActive('thread-1')).toBe(false);
+      expect(screen.getByRole('complementary')).toBe(panel);
+      const close = within(panel).getByRole('button', { name: 'bots.close' });
+      close.focus();
+      fireEvent.keyDown(close, { key: 'Escape' });
+      expect(screen.queryByRole('complementary')).toBeNull();
+    } finally {
+      act(() => shareSelectionStore.exit());
+    }
   });
 
   it('gives a focused private topic Escape before an older sidebar rail', async () => {
