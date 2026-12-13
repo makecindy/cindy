@@ -167,8 +167,8 @@ function repairFlowchart(source: string, leadingComment = false): string {
   const statements = /^[^\S\r\n]*(?:%%|\/\/)[^\n]*|(?<directive>(?:^|;)[^\S\r\n]*(?:acc(?:Title|Descr)[^\S\r\n]*:[^\n]*|accDescr[^\S\r\n]*\{[^}]*\}|(?:click|classDef|class|style|linkStyle)[^\S\r\n]+(?:"[^"\r\n]*"|[^";\r\n])*))/;
   const groupTitle = /(?<title>(?:^|;)[^\S\r\n]*subgraph[^\S\r\n]+(?:"[^"]*"|[^";[\r\n])*\[?)/;
   const labels = /"[^"]*"|"[^"\n]*|\|[^|\n]+\||:::[\p{L}\p{N}\p{M}_]+(?:[.-]+[\p{L}\p{N}\p{M}_]+)*/u;
-  const edgeId = leadingComment
-    ? /(?<![^\s";}])[^\s"]+@(?=\s*[xo<]?(?:--|==|-\.|\.+-|~~~|[→⟶➔➜⇒⟹]))/
+  const edgeId = leadingComment && source.includes('@')
+    ? /(?<![^\s";}\])])[^\s"]+@(?=\s*[xo<]?(?:--|==|-\.|\.+-|~~~|[→⟶➔➜⇒⟹]))/
     : /(?<![^\s;])[^\s"@;]+@(?=[^\S\r\n]*[xo<]?(?:--|==|-\.|\.+-|~~~))/;
   const symbols = /--+[-xo>]|--|==+[=xo>]|==|(?<!\.)-?\.+-[xo>]?|-\.|~~~+|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:@\{|\([^()[\]{}"\n]*\)|\[[^()[\]{}"\n]*\]|\{[^()[\]{}"\n]*\}|\({2,3}|\(\[|\[[[(/\\]|\{\{|[({[>])/u;
   const patterns = leadingComment
