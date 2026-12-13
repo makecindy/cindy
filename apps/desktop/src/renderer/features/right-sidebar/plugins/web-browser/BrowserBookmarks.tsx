@@ -78,6 +78,7 @@ function BookmarkEditor({
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           setName(item.title);
+          input.current?.focus();
           input.current?.select();
         }}
       >
@@ -132,34 +133,35 @@ export function BookmarkStar({
   const label = item
     ? t('rightSidebar.browser.bookmarks.edit')
     : t('rightSidebar.browser.bookmarks.add');
-  const star = (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={!!item}
-      className="-mr-2 flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:bg-sidebar-item-active focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-      onClick={item ? undefined : () => void bookmarks.add(page)}
-    >
-      <Star size={14} fill={item ? 'currentColor' : 'none'} />
-    </button>
-  );
-  if (!item)
-    return (
-      <Tip text={label} disabled={!visible} side="bottom">
-        {star}
-      </Tip>
-    );
   return (
     <BookmarkEditor
       key={url}
-      item={item}
-      trigger={() => onOpenChange(true)}
+      item={item ?? page}
+      trigger={() => {
+        if (item) onOpenChange(true);
+        else void bookmarks.add(page);
+      }}
       edit={bookmarks.edit}
       open={open}
       onClose={() => onOpenChange(false)}
     >
-      <Tip text={label} disabled={open || !visible} side="bottom">
-        {star}
+      <Tip
+        text={label}
+        disabled={!visible}
+        controlledOpen={open || !visible ? false : undefined}
+        resetHoverOnControlChange
+        side="bottom"
+      >
+        <button
+          type="button"
+          aria-label={label}
+          aria-pressed={!!item}
+          aria-haspopup={item ? 'dialog' : undefined}
+          aria-expanded={item ? open : undefined}
+          className="-mr-2 flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:bg-sidebar-item-active focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        >
+          <Star size={14} fill={item ? 'currentColor' : 'none'} />
+        </button>
       </Tip>
     </BookmarkEditor>
   );

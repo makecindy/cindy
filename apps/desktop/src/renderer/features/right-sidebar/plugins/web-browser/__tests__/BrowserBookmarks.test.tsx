@@ -83,6 +83,25 @@ it('shares a saved URL across tabs and remounts, edits it from the star and remo
   expect(button('add')).toBeTruthy();
 });
 
+it.each(['{Enter}', ' '])('preserves keyboard focus after saving with %s', async (key) => {
+  const user = userEvent.setup();
+  render(<BrowserChrome {...props} />);
+  const star = button('add');
+  act(() => star.focus());
+
+  await user.keyboard(key);
+
+  const savedStar = await screen.findByRole('button', { name: 'rightSidebar.browser.bookmarks.edit' });
+  expect(savedStar).toBe(star);
+  expect(document.activeElement).toBe(savedStar);
+  await user.keyboard('{Enter}');
+  const editor = await screen.findByRole('dialog');
+  expect(editor.contains(document.activeElement)).toBe(true);
+
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(document.activeElement).toBe(savedStar));
+});
+
 it('opens a saved site through More and isolates it across accounts', async () => {
   vi.stubGlobal('CSS', { escape: (value: string) => value });
   const navigate = vi.fn();
