@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
+import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 import type { ProfileCutover, RetirementEvidence } from './handover-admission.js';
@@ -88,6 +90,28 @@ export async function sharedProfileFingerprint(root: string) {
   const today = localLogDate(new Date());
   const sidebar = join(root, 'right-sidebar-window-settings.json');
   const versionPending = join(root, 'cindy-versions', 'pending.json');
+  const clients = join(root, CLIENT_REGISTRY_DIRECTORY);
+  const clientLocks = ['', '-wal', '-shm', '-journal'].map(suffix => CLIENT_REGISTRY_MIGRATION_LOCK + suffix);
+  async function skipClientRegistration(path: string, name: string, stat: BigIntStats) {
+    if (/^Singleton(?:Lock|Cookie|Socket)$/.test(name)) {
+      if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      return true;
+    }
+    if (clientLocks.includes(name)) {
+      if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      return true;
+    }
+    if (name !== '.dev-instances') return false;
+    if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    for (const entry of await readdir(path)) {
+      const record = await lstat(join(path, entry), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      if (record && (!record.isFile() || record.nlink !== 1n)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    }
+    return true;
+  }
   async function visit(directory: string) {
     const names = (await readdir(directory)).sort();
     for (const name of names) {
@@ -98,6 +122,7 @@ export async function sharedProfileFingerprint(root: string) {
           /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       const stat = await lstat(path, { bigint: true });
+      if (directory === clients && await skipClientRegistration(path, name, stat)) continue;
       if (directory === logs && name === 'current.log') {
         if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
         const target = await readlink(path);

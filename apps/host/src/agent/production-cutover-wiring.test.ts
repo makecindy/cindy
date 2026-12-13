@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
-import { authenticateCutoverClient, attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutoverSocket, retireDesktopTransports, hasCutoverWitness } from '../../../desktop/src/main/host-cutover-launch.js';
+import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK, authenticateCutoverClient, attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutoverSocket, retireDesktopTransports, hasCutoverWitness } from '../../../desktop/src/main/host-cutover-launch.js';
 import { createDesktopScanner, observeProfileSingleton } from './profile-coexistence.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { readWorktreeRuntimePaths } from '../../../desktop/src/main/worktree/runtimeLeases.js';
@@ -343,6 +343,53 @@ test('released log rotation preserves the reboot witness while version selection
   await assert.rejects(verify('later'), { code: 'HANDOVER_UNVERIFIED' });
 });
 
+test('an attached client singleton stays outside the shutdown fingerprint while unknown registry state still counts', {
+  skip: process.platform === 'win32', timeout: 10_000,
+}, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-client-registry-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const clients = join(root, CLIENT_REGISTRY_DIRECTORY);
+  const instances = join(clients, '.dev-instances');
+  mkdirSync(instances, { recursive: true });
+  const attach = (host: string) => {
+    for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+      rmSync(join(clients, name), { force: true });
+      symlinkSync(host + '-' + name, join(clients, name));
+    }
+    writeFileSync(join(instances, process.pid + '.json'), host);
+    writeFileSync(join(clients, CLIENT_REGISTRY_MIGRATION_LOCK), host);
+    writeFileSync(join(clients, CLIENT_REGISTRY_MIGRATION_LOCK + '-wal'), host);
+  };
+  attach('first');
+  const witness = openRebootWitness(root);
+  t.after(() => witness.close());
+  const verify = async (boot: string) => (await prepareRetirementCutover({
+    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot }),
+    barrier: { assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
+      writers: async () => ({ complete: true, pids: [] }),
+      transports: async () => ({ telegram: 'closed', discord: 'closed', feishu: 'closed' }),
+    },
+  })).verifyRetirement(root);
+  await assert.rejects(verify('previous'), { code: 'WRITER_RESTART_REQUIRED' });
+  attach('restarted');
+  rmSync(join(instances, process.pid + '.json'));
+  await verify('next');
+  writeFileSync(join(clients, 'settings.json'), 'business');
+  await assert.rejects(verify('next'), { code: 'WRITER_RESTART_REQUIRED' });
+  await verify('later');
+  rmSync(join(clients, 'SingletonLock'));
+  writeFileSync(join(clients, 'SingletonLock'), '');
+  await assert.rejects(verify('later'), { code: 'HANDOVER_UNVERIFIED' });
+  attach('restarted');
+  mkdirSync(join(instances, 'nested'));
+  await assert.rejects(verify('later'), { code: 'HANDOVER_UNVERIFIED' });
+  rmSync(join(instances, 'nested'), { recursive: true });
+  linkSync(join(clients, CLIENT_REGISTRY_MIGRATION_LOCK), join(root, 'lock-alias'));
+  await assert.rejects(verify('later'), { code: 'HANDOVER_UNVERIFIED' });
+  rmSync(join(root, 'lock-alias'));
+  await verify('later');
+});
+
 test('first admission consumes a scoped Desktop close receipt and a clean shutdown permits a new lease', {
   skip: process.platform !== 'darwin', timeout: 15_000,
 }, async t => {
@@ -352,6 +399,9 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   mkdirSync(join(root, 'logs'));
   writeFileSync(join(root, 'logs', 'main-2026-12-12.log'), '');
   symlinkSync('main-2026-12-12.log', join(root, 'logs', 'current.log'));
+  const clientLock = join(root, CLIENT_REGISTRY_DIRECTORY, 'SingletonLock');
+  mkdirSync(join(root, CLIENT_REGISTRY_DIRECTORY));
+  symlinkSync('desktop-' + process.pid, clientLock);
   let generation = 1;
   const owner = () => ({ dataOwnerId: 'local-v1', generation });
   await assert.rejects(captureCutoverStartup(root, true), { code: 'HANDOVER_UNVERIFIED' });
@@ -387,6 +437,8 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
     } finally { occupancy.release(); }
   } finally { await first.release(); }
   t.mock.timers.setTime(new Date(2026, 11, 13, 12).getTime());
+  rmSync(clientLock);
+  symlinkSync('desktop-relaunched', clientLock);
   const overnight = await open({ ...reboot, revision: String(lstatSync(root, { bigint: true }).ctimeNs) });
   try {
     const occupancy = await admitHostProfile(root, root, overnight.cutover);

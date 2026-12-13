@@ -60,11 +60,14 @@ export async function authenticateCutoverClient(profile: string, endpoint: Cutov
   if (scope !== cutoverScope(profile) || !proofMatches(received, cutoverProof(token, 'host', scope, endpoint, nonce)))
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   try {
-    return { scope, directory: join(realpathSync.native(profile), 'host-client-singleton') };
+    return { scope, directory: join(realpathSync.native(profile), CLIENT_REGISTRY_DIRECTORY) };
   } catch {
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   }
 }
+
+export const CLIENT_REGISTRY_DIRECTORY = 'host-client-singleton';
+export const CLIENT_REGISTRY_MIGRATION_LOCK = BRAND_IDENTITY.dbFilePrefix + '-local-v1.local-profile-migration.json.mutation-lock.sqlite';
 
 let client: { scope: string; directory: string; directoryIdentity: string; instance: string; url: string } | undefined;
 
@@ -97,7 +100,7 @@ export function authenticatedClientSingleton(profile: string, env: NodeJS.Proces
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   if (realpathSync.native(client.directory) !== client.directory || cutoverScope(client.directory) !== client.directoryIdentity)
     throw new AdmissionError('HANDOVER_UNVERIFIED');
-  const lock = BRAND_IDENTITY.dbFilePrefix + '-local-v1.local-profile-migration.json.mutation-lock.sqlite';
+  const lock = CLIENT_REGISTRY_MIGRATION_LOCK;
   for (const name of ['.dev-instances', lock, lock + '-wal', lock + '-shm', lock + '-journal']) {
     const entry = lstatSync(join(client.directory, name), { bigint: true, throwIfNoEntry: false });
     if (entry && (name === '.dev-instances' ? !entry.isDirectory() : !entry.isFile() || entry.nlink !== 1n))

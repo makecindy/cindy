@@ -14,7 +14,8 @@ import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { createServer } from 'node:http';
 import {
-  cutoverScope, cutoverSocket, cutoverProof, proofMatches, hasCutoverWitness, retirementFileIdentity, type CutoverEndpoint,
+  CLIENT_REGISTRY_DIRECTORY, cutoverScope, cutoverSocket, cutoverProof, proofMatches, hasCutoverWitness, retirementFileIdentity,
+  type CutoverEndpoint,
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
@@ -333,7 +334,7 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
   return {
     admission: occupancy.admission,
     signal: cutover?.signal,
-    clientRegistry(directory: string) { return occupancy.admission ? join(directory, 'host-client-singleton') : directory; },
+    clientRegistry(directory: string) { return occupancy.admission ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
     listen(endpoint: CutoverEndpoint, token: string, lost: () => void) {
       if (!occupancy.admission || !cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
       opening = listenForCutoverClient(occupancy.admission, endpoint, token, async () => cutover.clientBarrier, lost);
