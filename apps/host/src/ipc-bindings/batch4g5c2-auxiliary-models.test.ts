@@ -507,23 +507,25 @@ test('Host model-group alignment plans and persists local changes via the four l
   const request = { routeId: ROUTE_ID };
   const plan = (await service('/api/model-groups/alignment-plan', request)).body as Awaited<ReturnType<typeof h.groups.handlers.alignmentPlan>>;
   assert.equal(plan.total, 4);
-  assert.deepEqual(plan.sources.map(item => [item.actual, item.projected]), [[4, 3], [0, 1]]);
-  assert.equal(plan.moves.length, 1);
+  assert.deepEqual(plan.sources.map(item => [item.actual, item.projected]), [[4, 2], [0, 2]]);
+  assert.equal(plan.moves.length, 2);
   assert.equal(plan.details?.older, 1);
   assert.deepEqual(plan.details?.actualRatio, [1, 0]);
   assert.deepEqual(plan.details?.targetRatio, [1, 1]);
-  assert.deepEqual(plan.details?.proposed.map(task => task.sessionId), [plan.moves[0].sessionId]);
-  assert.equal(plan.details?.unchanged.length, 3);
+  assert.deepEqual(plan.details?.proposed.map(task => task.sessionId), plan.moves.map(move => move.sessionId));
+  assert.equal(plan.details?.unchanged.length, 2);
   const change = { ...request, planId: plan.planId };
-  assert.deepEqual((await service('/api/model-groups/alignment-apply', change)).body, { planId: plan.planId, pending: 1 });
-  assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, [{
-    sessionId: plan.moves[0].sessionId, planId: plan.planId, targetKey: modelGroupCandidateKey(candidates[1]),
-  }]);
+  assert.deepEqual((await service('/api/model-groups/alignment-apply', change)).body, { planId: plan.planId, pending: 2 });
+  assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, plan.moves.map(move => ({
+    sessionId: move.sessionId, planId: plan.planId, targetKey: modelGroupCandidateKey(candidates[1]),
+  })));
   const pendingPlan = (await service('/api/model-groups/alignment-plan', request)).body as typeof plan;
-  assert.deepEqual(pendingPlan.details?.pending.map(task => [task.sessionId, task.planId]), [[plan.moves[0].sessionId, plan.planId]]);
-  assert.deepEqual(pendingPlan.details?.sources.map(source => [source.actual, source.projected]), [[4, 3], [0, 1]]);
-  assert.deepEqual(h.groups.projectBinding(plan.moves[0].sessionId, candidates[0])?.alignmentTarget, candidates[1]);
-  assert.deepEqual((await service('/api/model-groups/alignment-undo', change)).body, { undone: 1 });
+  assert.deepEqual(pendingPlan.details?.pending.map(task => [task.sessionId, task.planId]), plan.moves.map(move => [move.sessionId, plan.planId]));
+  assert.deepEqual(pendingPlan.details?.sources.map(source => [source.actual, source.projected]), [[4, 2], [0, 2]]);
+  for (const move of plan.moves) {
+    assert.deepEqual(h.groups.projectBinding(move.sessionId, candidates[0])?.alignmentTarget, candidates[1]);
+  }
+  assert.deepEqual((await service('/api/model-groups/alignment-undo', change)).body, { undone: 2 });
   assert.deepEqual((await service('/api/model-groups/alignment-pending', request)).body, []);
   h.hold();
   await assert.rejects(service('/api/model-groups/alignment-apply', change), { code: 'PRECONDITION_FAILED' });
@@ -645,7 +647,7 @@ test('Host alignment refuses stale decisions and reports blocked targets without
     })),
   });
   const choices = await runtime.plan(selection.id);
-  assert.equal(choices.moves.length, 1);
+  assert.equal(choices.moves.length, 2);
   const displaced = choices.moves[0].sessionId;
   assert.ok(ids.slice(0, 4).includes(displaced));
   assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b)]);
@@ -674,8 +676,8 @@ test('Host alignment refuses stale decisions and reports blocked targets without
   await runtime.apply(selection.id, first.planId);
   await runtime.apply(other.id, second.planId);
   assert.equal(runtime.undo(selection.id, second.planId).undone, 0);
-  assert.equal(runtime.undo(selection.id, first.planId).undone, 1);
-  assert.equal((await runtime.pending(other.id)).length, 1);
+  assert.equal(runtime.undo(selection.id, first.planId).undone, 2);
+  assert.equal((await runtime.pending(other.id)).length, 2);
 });
 
 const alignmentFixtureNow = Date.now();
@@ -775,8 +777,8 @@ test('Host alignment uses a task account override even when the stored pick was 
   const plan = await runtime.plan(ROUTE_ID);
   assert.deepEqual(calls.sort(), ids.sort());
   assert.deepEqual(plan.sources.map(source => source.actual), [0, 4]);
-  assert.equal(plan.moves[0]?.targetKey, modelGroupCandidateKey(a));
-  assert.deepEqual(await runtime.apply(ROUTE_ID, plan.planId), { planId: plan.planId, pending: 1 });
+  assert.deepEqual(plan.moves.map(move => move.targetKey), [modelGroupCandidateKey(a), modelGroupCandidateKey(a)]);
+  assert.deepEqual(await runtime.apply(ROUTE_ID, plan.planId), { planId: plan.planId, pending: 2 });
 });
 
 test('Host alignment falls back to a generic provider source and stops when the route or its owner disappears', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -839,7 +841,7 @@ test('Host alignment rejects a stale owner plan and never projects another owner
   await insertAlignmentTasks('same-ids', 6, alignmentA);
   const previous = await runtime.plan(ROUTE_ID);
   const pending = await runtime.apply(ROUTE_ID, previous.planId);
-  assert.equal(pending.pending, 2);
+  assert.equal(pending.pending, 3);
   const originalBytes = fs.readFileSync(originalPath, 'utf8');
   const opened = await openOwnerDatabase({
     userDataDir: h.profileDir, ownerId: otherOwner, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
@@ -863,7 +865,7 @@ test('Host alignment rejects a stale owner plan and never projects another owner
     setCurrentDbClient(originalDb, OWNER);
     await otherDb.dispose();
   }
-  assert.equal((await runtime.pending(ROUTE_ID)).length, 2);
+  assert.equal((await runtime.pending(ROUTE_ID)).length, 3);
 });
 
 test('Host alignment persists complete batches when apply, undo, and a route change interleave', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -878,10 +880,10 @@ test('Host alignment persists complete batches when apply, undo, and a route cha
   const original = await runtime.plan(ROUTE_ID);
   const results = await Promise.allSettled([runtime.apply(ROUTE_ID, original.planId), runtime.apply(ROUTE_ID, original.planId)]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
-  assert.equal(markings(), 2);
+  assert.equal(markings(), 3);
   const stale = runtime.apply(ROUTE_ID, original.planId);
   const staleAssertion = assert.rejects(stale, { code: 'PRECONDITION_FAILED' });
-  assert.equal(runtime.undo(ROUTE_ID, original.planId).undone, 2);
+  assert.equal(runtime.undo(ROUTE_ID, original.planId).undone, 3);
   await staleAssertion;
   assert.equal(markings(), 0);
 
