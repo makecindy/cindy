@@ -36,7 +36,7 @@ import {
   resolveImAutomaticDefaultsWithPorts,
 } from './defaultSettingsProjectionCore';
 import type { ImDefaultResolutionOptions, ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
-import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
+import { isBelowReserveUnavailable, isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
 
@@ -214,6 +214,9 @@ export async function resolveImSessionDefaults(
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+  if (options?.newTask && isBelowReserveUnavailable(unavailableGroup)) {
+    throw new Error(NO_AVAILABLE_CHAT_MODEL);
   }
   if (raw.agentKind === 'acp') {
     const acp = raw.agents.acp ?? IM_DEFAULT_PLUGIN_ENGINE_SETTINGS;

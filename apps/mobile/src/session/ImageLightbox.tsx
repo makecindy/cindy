@@ -1,4 +1,5 @@
 import { useNavigation } from 'expo-router';
+import { NativePreviewModal } from './NativePreviewModal';
 import { Image } from 'expo-image';
 import { memo, useCallback,
   useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -708,7 +709,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [navigation]);
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="fade"
       onRequestClose={handleRequestClose}
       statusBarTranslucent
@@ -979,7 +980,7 @@ export const ImageLightbox = memo(function ImageLightbox({
         </PreviewFooter>
         ) : null}
       </GestureHandlerRootView>
-    </Modal>
+    </NativePreviewModal>
   );
 });
 

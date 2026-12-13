@@ -1,5 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
 
+import { isIpcError } from '../../shared/ipc-errors.js';
 import {
   BUILTIN_REFRESHABLE_PROVIDER_IDS,
   isBuiltinRefreshableProviderId,
@@ -14,11 +15,21 @@ import { refreshModelsWithCatalog } from './provider-model-refresh.js';
 export const PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS = 30 * 60_000;
 export const PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS = 5 * 60_000;
 export const PROVIDER_MODEL_FOREGROUND_BACKGROUND_THRESHOLD_MS = 15 * 60_000;
+export const PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS = 4 * 60 * 60_000;
+export const PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_JITTER_MS = 30 * 60_000;
+
+export type CatalogRefreshOutcome = void | { changed: boolean };
+
+export interface BackgroundCatalogCheckOutcome {
+  checked: boolean;
+  changed: boolean;
+  nextDelayMs: number;
+}
 
 export interface ProviderModelAutoRefreshDeps {
   listProviders(options: { allowSideEffects: true }): Promise<ProviderView[]>;
   refreshProvider(providerId: BuiltinRefreshableProviderId): Promise<void>;
-  refreshCatalog?: () => Promise<void>;
+  refreshCatalog?: () => Promise<CatalogRefreshOutcome>;
   getScopeKey?: () => string | number;
   now(): number;
   log: Pick<Logger, 'debug' | 'warn'>;
@@ -29,6 +40,7 @@ export interface ProviderModelRefreshCoordinator {
     trigger: ProviderModelAutoRefreshTrigger,
     providerIds?: readonly BuiltinRefreshableProviderId[],
   ): Promise<void>;
+  checkCatalogInBackground(minIntervalMs?: number): Promise<BackgroundCatalogCheckOutcome>;
   refreshManually(providerId: BuiltinRefreshableProviderId): Promise<void>;
   resetCooldowns(providerId?: BuiltinRefreshableProviderId): void;
 }
@@ -51,7 +63,7 @@ export function createProviderModelRefreshCoordinator(
   const lastAttemptAt = new Map<BuiltinRefreshableProviderId, number>();
   const lastFailureAt = new Map<BuiltinRefreshableProviderId, number>();
   const providerGenerations = new Map<BuiltinRefreshableProviderId, number>();
-  let catalogInflight: { promise: Promise<void>; scopeGeneration: number } | null = null;
+  let catalogInflight: { promise: Promise<boolean>; scopeGeneration: number } | null = null;
   let catalogLastAttemptAt: number | undefined;
   let catalogLastFailureAt: number | undefined;
   let catalogStartupGraceUntil: number | undefined;
@@ -96,13 +108,16 @@ export function createProviderModelRefreshCoordinator(
 
   async function refreshCatalogAutomatically(
     trigger: ProviderModelAutoRefreshTrigger,
-  ): Promise<void> {
-    if (!deps.refreshCatalog) return;
+  ): Promise<boolean> {
+    if (!deps.refreshCatalog) return false;
     syncScope();
     if (trigger === 'startup') {
       catalogStartupGraceUntil =
         deps.now() + PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS;
-      return;
+      return false;
+    }
+    if (trigger === 'catalog-updated') {
+      return false;
     }
     if (catalogInflight?.scopeGeneration === scopeGeneration) {
       return catalogInflight.promise;
@@ -115,7 +130,7 @@ export function createProviderModelRefreshCoordinator(
           trigger,
           remainingMs: catalogStartupGraceUntil - now,
         });
-        return;
+        return false;
       }
       catalogStartupGraceUntil = undefined;
     }
@@ -133,7 +148,7 @@ export function createProviderModelRefreshCoordinator(
         cooldown: catalogLastFailureAt === undefined ? 'normal' : 'failure-retry',
         remainingMs: cooldownMs - (now - cooldownStartedAt),
       });
-      return;
+      return false;
     }
 
     const generation = scopeGeneration;
@@ -141,8 +156,9 @@ export function createProviderModelRefreshCoordinator(
     const flight = Promise.resolve()
       .then(() => deps.refreshCatalog!())
       .then(
-        () => {
+        (outcome) => {
           if (scopeGeneration === generation) catalogLastFailureAt = undefined;
+          return outcome?.changed === true;
         },
         (error: unknown) => {
           if (scopeGeneration === generation) catalogLastFailureAt = deps.now();
@@ -150,13 +166,66 @@ export function createProviderModelRefreshCoordinator(
             trigger,
             error: error instanceof Error ? error.message : String(error),
           });
+          return false;
         },
       )
       .finally(() => {
         if (catalogInflight?.promise === flight) catalogInflight = null;
       });
     catalogInflight = { promise: flight, scopeGeneration: generation };
-    await flight;
+    return flight;
+  }
+
+  async function refreshConnectedProviders(
+    trigger: ProviderModelAutoRefreshTrigger,
+    providerIds?: readonly BuiltinRefreshableProviderId[],
+    catalogRefresh?: Promise<boolean>,
+  ): Promise<void> {
+    let providers: ProviderView[];
+    try {
+      providers = await deps.listProviders({ allowSideEffects: true });
+    } catch (err) {
+      deps.log.warn('provider model auto-refresh could not list providers', {
+        trigger,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      await catalogRefresh;
+      return;
+    }
+
+    const catalogChanged = catalogRefresh ? await catalogRefresh : false;
+    syncScope();
+    const connectedIds = new Set<BuiltinRefreshableProviderId>();
+    for (const provider of providers) {
+      const subscription = provider.subscriptionAccountPool ?? provider.subscriptionPool;
+      const refreshId = subscription ?? provider.id;
+      if (
+        (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai') &&
+        provider.connected &&
+        isBuiltinRefreshableProviderId(refreshId)
+      ) {
+        connectedIds.add(refreshId);
+      }
+    }
+
+    const requestedIds = providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS;
+    const ids = requestedIds.filter((id) => connectedIds.has(id));
+    const force = isForcedProviderModelAutoRefreshTrigger(trigger) || catalogChanged;
+    const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
+    const results = await Promise.allSettled(
+      ids.map((id) => refresh(id, force, false, retryFailed)),
+    );
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') return;
+      deps.log.warn('provider model auto-refresh failed', {
+        trigger,
+        providerId: ids[index],
+        error:
+          result.reason instanceof Error
+            ? result.reason.message
+            : String(result.reason),
+      });
+    });
   }
 
   function refresh(
@@ -244,57 +313,88 @@ export function createProviderModelRefreshCoordinator(
     async requestAutoRefresh(trigger, providerIds): Promise<void> {
       syncScope();
       const catalogRefresh = refreshCatalogAutomatically(trigger);
-      let providers: ProviderView[];
-      try {
-        providers = await deps.listProviders({ allowSideEffects: true });
-      } catch (err) {
-        deps.log.warn('provider model auto-refresh could not list providers', {
-          trigger,
-          error: err instanceof Error ? err.message : String(err),
+      await refreshConnectedProviders(trigger, providerIds, catalogRefresh);
+    },
+
+    async checkCatalogInBackground(
+      minIntervalMs = PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+    ): Promise<BackgroundCatalogCheckOutcome> {
+      syncScope();
+      if (!deps.refreshCatalog) {
+        return { checked: false, changed: false, nextDelayMs: minIntervalMs };
+      }
+      if (catalogInflight?.scopeGeneration === scopeGeneration) {
+        return { checked: false, changed: false, nextDelayMs: minIntervalMs };
+      }
+      const now = deps.now();
+      if (
+        catalogLastAttemptAt !== undefined &&
+        now >= catalogLastAttemptAt &&
+        now - catalogLastAttemptAt < minIntervalMs
+      ) {
+        const remainingMs = minIntervalMs - (now - catalogLastAttemptAt);
+        deps.log.debug('background model catalog check skipped by recent refresh', {
+          remainingMs,
         });
-        await catalogRefresh;
-        return;
+        return { checked: false, changed: false, nextDelayMs: remainingMs };
       }
 
-      await catalogRefresh;
-      syncScope();
-      const connectedIds = new Set<BuiltinRefreshableProviderId>();
-      for (const provider of providers) {
-        const subscription = provider.subscriptionAccountPool ?? provider.subscriptionPool;
-        const refreshId = subscription ?? provider.id;
-        if (
-          (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai') &&
-          provider.connected &&
-          isBuiltinRefreshableProviderId(refreshId)
-        ) {
-          connectedIds.add(refreshId);
+      const generation = scopeGeneration;
+      catalogLastAttemptAt = now;
+      let disabled = false;
+      const flight = Promise.resolve()
+        .then(() => deps.refreshCatalog!())
+        .then(
+          (outcome) => {
+            if (scopeGeneration === generation) catalogLastFailureAt = undefined;
+            return outcome?.changed === true;
+          },
+          (error: unknown) => {
+            if (isIpcError(error) && error.code === 'MODEL_CATALOG_FETCH_DISABLED') {
+              disabled = true;
+              deps.log.debug('background model catalog check skipped because fetch is disabled');
+              return false;
+            }
+            if (scopeGeneration === generation) catalogLastFailureAt = deps.now();
+            deps.log.warn('background model catalog check failed', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return false;
+          },
+        )
+        .finally(() => {
+          if (catalogInflight?.promise === flight) catalogInflight = null;
+        });
+      catalogInflight = { promise: flight, scopeGeneration: generation };
+      const changed = await flight;
+      if (disabled) {
+        return { checked: false, changed: false, nextDelayMs: minIntervalMs };
+      }
+      if (changed) {
+        syncScope();
+        if (scopeGeneration === generation) {
+          await refreshConnectedProviders('catalog-updated');
         }
       }
-
-      const requestedIds = providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS;
-      const ids = requestedIds.filter((id) => connectedIds.has(id));
-      const force = isForcedProviderModelAutoRefreshTrigger(trigger);
-      const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
-      const results = await Promise.allSettled(
-        ids.map((id) => refresh(id, force, false, retryFailed)),
-      );
-      results.forEach((result, index) => {
-        if (result.status === 'fulfilled') return;
-        deps.log.warn('provider model auto-refresh failed', {
-          trigger,
-          providerId: ids[index],
-          error:
-            result.reason instanceof Error
-              ? result.reason.message
-              : String(result.reason),
-        });
-      });
+      return { checked: true, changed, nextDelayMs: minIntervalMs };
     },
 
     async refreshManually(providerId): Promise<void> {
       if ((providerId === 'xai' || providerId === 'openai') && deps.refreshCatalog) {
         return refreshModelsWithCatalog({
-          refreshCatalog: deps.refreshCatalog,
+          refreshCatalog: async () => {
+            syncScope();
+            const generation = scopeGeneration;
+            catalogLastAttemptAt = deps.now();
+            try {
+              const result = await deps.refreshCatalog!();
+              if (scopeGeneration === generation) catalogLastFailureAt = undefined;
+              return result;
+            } catch (error) {
+              if (scopeGeneration === generation) catalogLastFailureAt = deps.now();
+              throw error;
+            }
+          },
           refreshModels: () => refresh(providerId, true),
           getScopeKey: () => deps.getScopeKey?.(),
         });
@@ -305,18 +405,110 @@ export function createProviderModelRefreshCoordinator(
   };
 }
 
+export interface BackgroundCatalogCheckScheduler {
+  start(): void;
+  stop(): void;
+}
+
+export function createBackgroundCatalogCheckScheduler(deps: {
+  check(): Promise<BackgroundCatalogCheckOutcome>;
+  intervalMs?: number;
+  jitterMs?: number;
+  random?: () => number;
+  setTimer?: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
+  log?: Pick<Logger, 'warn'>;
+}): BackgroundCatalogCheckScheduler {
+  const intervalMs = deps.intervalMs ?? PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS;
+  const jitterMs = deps.jitterMs ?? PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_JITTER_MS;
+  const random = deps.random ?? Math.random;
+  const setTimer = deps.setTimer ?? ((cb, delay) => setTimeout(cb, delay));
+  const clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle));
+  let running = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  function computeDelay(baseMs: number): number {
+    const floorMs = Math.min(intervalMs, PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS);
+    const clampedBase = Number.isFinite(baseMs) ? Math.max(floorMs, baseMs) : intervalMs;
+    const rawRandom = random();
+    const factor = Number.isFinite(rawRandom) ? Math.min(1, Math.max(0, rawRandom)) : 0;
+    return clampedBase + Math.floor(factor * Math.max(0, jitterMs));
+  }
+
+  function scheduleNext(baseMs: number): void {
+    if (!running) return;
+    if (timer) {
+      clearTimer(timer);
+      timer = null;
+    }
+    const handle = setTimer(() => {
+      timer = null;
+      if (!running) return;
+      void deps
+        .check()
+        .then(
+          (outcome) => {
+            if (running) scheduleNext(outcome.nextDelayMs);
+          },
+          (error: unknown) => {
+            deps.log?.warn('background model catalog check scheduler error', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            if (running) scheduleNext(intervalMs);
+          },
+        );
+    }, computeDelay(baseMs));
+    handle.unref?.();
+    timer = handle;
+  }
+
+  return {
+    start(): void {
+      if (running) return;
+      running = true;
+      scheduleNext(intervalMs);
+    },
+    stop(): void {
+      running = false;
+      if (timer) {
+        clearTimer(timer);
+        timer = null;
+      }
+    },
+  };
+}
+
 let configuredCoordinator: ProviderModelRefreshCoordinator | null = null;
+let backgroundCatalogScheduler: BackgroundCatalogCheckScheduler | null = null;
 const log = createLogger('provider-model-auto-refresh');
 
 export function configureProviderModelAutoRefresh(
   deps: Omit<ProviderModelAutoRefreshDeps, 'now' | 'log'> &
     Partial<Pick<ProviderModelAutoRefreshDeps, 'now' | 'log'>>,
 ): void {
+  backgroundCatalogScheduler?.stop();
+  backgroundCatalogScheduler = null;
   configuredCoordinator = createProviderModelRefreshCoordinator({
     ...deps,
     now: deps.now ?? Date.now,
     log: deps.log ?? log,
   });
+}
+
+export function startProviderModelBackgroundCatalogChecks(): void {
+  if (!configuredCoordinator) return;
+  if (!backgroundCatalogScheduler) {
+    const coordinator = configuredCoordinator;
+    backgroundCatalogScheduler = createBackgroundCatalogCheckScheduler({
+      check: () => coordinator.checkCatalogInBackground(),
+      log,
+    });
+  }
+  backgroundCatalogScheduler.start();
+}
+
+export function stopProviderModelBackgroundCatalogChecks(): void {
+  backgroundCatalogScheduler?.stop();
 }
 
 export function resetProviderModelAutoRefreshCooldowns(

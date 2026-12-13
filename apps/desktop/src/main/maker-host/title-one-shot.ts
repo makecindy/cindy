@@ -83,6 +83,7 @@ const EFFORT_RANK: Record<Effort, number> = {
   xhigh: 4,
   max: 5,
   ultra: 6,
+  persistent: 7,
 };
 
 function lowestEffort(efforts: Effort[]): Effort | null {

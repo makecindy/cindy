@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
+    "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
+    "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
+    "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
+    "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
+  },
   "antigravityVerification": {
     "title": "Verify your Google account",
     "note": "Scan the code or open the Google page. This session continues when Antigravity confirms access.",
@@ -2536,6 +2543,19 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
+      "limitedAppearance": {
+        "label": "Interface effects",
+        "mascot": "Holiday cat",
+        "options": {
+          "off": "None",
+          "christmas": "White Christmas"
+        },
+        "menu": {
+          "hideMascot": "Hide cat",
+          "closeAll": "Turn everything off",
+          "openSettings": "Open appearance settings"
+        }
+      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -4855,6 +4875,7 @@
           "menu": "Edit API Price Estimate",
           "title": "{{model}} API Price Estimate",
           "description": "Used only to estimate usage on your own API or subscription route. This does not change the provider’s bill.",
+          "subscriptionEstimateHint": "Subscription · estimated from official API pricing",
           "currency": "Currency",
           "input": "Input",
           "output": "Output",
@@ -11053,10 +11074,12 @@
         "stars_one": "{{count}} star",
         "stars_other": "{{count}} stars",
         "textOptional": "Review text (optional)",
+        "howWasIt": "How did it go?",
+        "experiencePrompt": "What did you use it for? What worked well or got in the way? (optional)",
         "submit": "Submit review",
         "update": "Update review",
         "cancel": "Cancel",
-        "action": "Review",
+        "action": "Write a review",
         "distribution": "Rating distribution",
         "open": "Review plugin",
         "collapse": "Hide review",
@@ -14005,6 +14028,7 @@
       "mask": {
         "toolAccess": "Tool access",
         "catchup": {
+          "mentionedYou": "Mentioned you",
           "title": "Mentions of me",
           "me": "Me",
           "markAll": "Mark all as read",
@@ -15809,6 +15833,7 @@
     }
   },
   "common": {
+    "save": "Save",
     "dismiss": "Dismiss"
   },
   "commonUi": {
@@ -16571,8 +16596,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Fresh start — I've cleared our previous conversation. Let's begin again!",
-          "help": "🤖 Here's what I can do:\n\n/new         Start fresh (clears the current conversation context)\n/project     Work in a project folder (runs here in the bot, doesn't take over desktop)\n/model       Switch to a different model\n/permission  Adjust the permission mode (auto / bypass / ask, etc.)\n/ctr         Remotely control a project in the desktop app (send it again while controlling to switch sessions)\n/exctr       End remote control and return to our DM\n/help        See what I can do\n\nNeed to stop something that's running? Just send `!stop` — I'll halt the current run right away and drop any queued messages. The session is kept, so you can pick it up again.\n\nOtherwise, just send me a message — I'm listening~",
+          "new": "🌱 New session created. Earlier messages stay in the previous session.",
+          "help": "🤖 Here's what I can do:\n\n/new         Create a new session (previous messages are kept)\n/project     Work in a project folder (runs here in the bot, doesn't take over desktop)\n/model       Switch to a different model\n/permission  Adjust the permission mode (auto / bypass / ask, etc.)\n/ctr         Remotely control a project in the desktop app (send it again while controlling to switch sessions)\n/exctr       End remote control and return to our DM\n/help        See what I can do\n\nNeed to stop something that's running? Just send `!stop` — I'll halt the current run right away and drop any queued messages. The session is kept, so you can pick it up again.\n\nOtherwise, just send me a message — I'm listening~",
           "unknownCommand": "I don't recognize the `{{cmd}}` command 🤔\nCommands I understand: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Remote control ended — we're back in our DM. Send /ctr whenever you want to control the desktop app again",
           "detachedByRevoke": "⚠️ You ended remote control from the desktop app. New messages will go to our DM again.",
@@ -17621,6 +17646,13 @@
       "editCancelAria": "Cancel edit (Esc)",
       "syntheticContinueLabel": "Continue the unfinished session (system instruction)",
       "syntheticTriggerLabel": "System instruction",
+      "mergePrevious": "Merge into previous message",
+      "mergedMentionEdit": "Send file or folder mentions in a separate message. Your edit is still open.",
+      "confirmAttachmentEdit": "Review attachment placement",
+      "checkAttachmentGroups": "Save with these attachments next to the indicated text?",
+      "attachToWholeEdit": "The original attachment groups cannot be identified in this edit. Save with the remaining attachments applying to the entire edited message? Cancel to keep editing.",
+      "mergePreviousGroup": "Merge {{count}} consecutive messages",
+      "mergeUnavailable": "These messages can no longer be merged.",
       "holdAction": "Pause sending",
       "releaseHoldAction": "Resume sending",
       "heldRowLabel": "Paused from this message on",
@@ -18675,6 +18707,7 @@
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
+      "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
@@ -20142,7 +20175,10 @@
       "waitingWorkflowProgress": "Waiting for Workflow · {{done}}/{{total}} agents",
       "turnStart": "{{status}}",
       "issueTip": "{{name}}, try /issue to send us feedback or suggestions",
-      "runningTool": "{{tool}} running…"
+      "runningTool": "{{tool}} running…",
+      "waitingBackgroundTool": "Waiting for background tool: {{tool}}",
+      "waitingBackgroundTools": "Waiting for {{count}} background tools: {{tool}}",
+      "waitingBackgroundToolGeneric": "Waiting for background tool…"
     },
     "remoteSession": {
       "reconnecting": "Connection to the remote device was lost — reconnecting…",
@@ -20754,6 +20790,7 @@
         "delete": "Delete",
         "pin": "Pin",
         "unpin": "Unpin",
+        "markAsUnread": "Mark as unread",
         "muteNotifications": "Mute notifications",
         "unmuteNotifications": "Allow notifications",
         "archived": "Archive",
@@ -21671,7 +21708,8 @@
     "high": "High",
     "xhigh": "Extra High",
     "max": "Maximum",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistent"
   },
   "scheduler": {
     "feishuConfirm": "Confirm sending future results to {{name}}",
@@ -24148,23 +24186,29 @@
       "label": "Collaboration mode",
       "single": "Single",
       "team": "Team",
-      "newHint": "New: plan multiple members across computers"
+      "newHint": "New: plan multiple members across computers",
+      "creatingHint": "Creating members. You can switch when setup is finished."
     },
     "newTaskTeam": {
+      "plannerTitle": "New session · Team setup",
       "lead": "Lead",
       "writeToLead": "Write to Lead",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
-      "firstMessageSent": "First message sent to Lead",
+      "firstMessageSent": "The first message was sent to Lead.",
       "recheckTeam": "Review your team settings before sending on the new computer.",
       "recheckMember": "Check this member’s settings for the new computer.",
       "teamCount_one": "Team · {{count}} member",
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
-      "title": "Team setup progress",
-      "summary": "{{created}} of {{total}} members created",
+      "title": "Creation progress",
+      "summary": "{{created}} / {{total}} ready",
+      "headingCreating": "Creating {{created}} / {{total}}",
+      "creatingTeam": "Creating",
+      "batching": "Up to two members per computer at a time. Computers can run in parallel.",
+      "backgroundHint": "Close to continue in the background. A summary will appear in the conversation.",
       "initialInstructionNotSent": "First instruction was not sent",
       "initialInstructionUnconfirmed": "Delivery of the first instruction could not be confirmed",
       "rosterCandidate": "Same name in the roster: {{name}}",
@@ -24174,6 +24218,7 @@
       "edit": "Edit team",
       "background": "Continue in background",
       "done": "Done",
+      "checkingTeam": "Checking the team…",
       "softLimitExceeded": "The team exceeds the recommended size.",
       "rosterUnavailable": "The roster could not be confirmed.",
       "noCandidates": "No members with matching names were found.",
@@ -24212,7 +24257,8 @@
       "companionModel": "Buddy’s own model",
       "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
-      "retryFailed": "Retry failed members"
+      "retryFailed": "Retry failed members",
+      "taskComputer": "Computer running this session"
     },
     "teamView": {
       "localComputerDescription": "Local · This computer",
@@ -24229,37 +24275,37 @@
       "closeAddMember": "Close add member",
       "addMemberHint": "Choose a role to add a member, then adjust their settings on the right.",
       "favorites": {
-        "title": "Favorites",
-        "navigation": "Favorites and templates",
-        "new": "New favorite",
-        "saveNew": "Save as a new favorite",
-        "empty": "No favorites yet.",
-        "unavailable": "This computer can’t save team favorites.",
+        "title": "Saved teams",
+        "navigation": "Saved teams and templates",
+        "new": "New saved team",
+        "saveNew": "Save as a new team",
+        "empty": "No saved teams yet.",
+        "unavailable": "This computer can’t save teams.",
         "customized": "Customized",
-        "save": "Save team as a favorite",
-        "saved": "Saved to favorites",
-        "remove": "Remove team from favorites",
-        "removeNamed": "Remove {{name}} from favorites",
+        "save": "Save team",
+        "saved": "Team saved",
+        "remove": "Remove from saved teams",
+        "removeNamed": "Remove {{name}} from saved teams",
         "rename": "Rename",
         "renameNamed": "Rename {{name}}",
-        "name": "Favorite name",
-        "limit": "You can save up to 50 favorites. Remove one to save another.",
+        "name": "Saved team name",
+        "limit": "You can save up to 50 teams. Remove one to save another.",
         "invalid": "Some settings need attention.",
         "conflict": "This saved team was updated elsewhere.",
-        "writeFailed": "Could not save favorite changes.",
+        "writeFailed": "Could not save the team changes.",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
           "companion": "Check this member’s buddy.",
           "model": "Check the model and permissions.",
           "project": "Choose an available project directory.",
-          "directoryUnchecked": "This folder still needs to be checked. Apply the favorite again when the computer is online.",
+          "directoryUnchecked": "This folder still needs to be checked. Apply the saved team again when the computer is online.",
           "worktree": "Choose an available worktree branch."
         },
         "blank": "Blank setup",
-        "modified": "Modified",
-        "saveChanges": "Save changes",
-        "restore": "Restore saved version",
-        "removeModifiedWarning": "This favorite has unsaved changes. Removing it will discard those changes.",
+        "modified": "Unsaved",
+        "saveChanges": "Save team changes",
+        "restore": "Restore saved team",
+        "removeModifiedWarning": "This team has unsaved changes. Removing it from saved teams will discard those changes.",
         "keepFavorite": "Keep it"
       },
       "templates": "Templates",
@@ -27467,6 +27513,8 @@
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
       "limitedUntil": "Out of quota until {{reset}}",
+      "belowReserve": "Reached the minimum quota reserve",
+      "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "cheapest": "Lowest listed price",
       "cheapestFree": "Subscription quota left, no extra cost",
@@ -27497,6 +27545,14 @@
       "autoSwitch": {
         "title": "Switch sources automatically when one fails",
         "hint": "When the source this route is using fails, switch to the next usable one and note it under that turn. When off, a switch is only offered on the error."
+      },
+      "reservePercent": {
+        "title": "Minimum quota reserve",
+        "hint": "Pay-as-you-go sources are not affected",
+        "off": "No reserve (0%)",
+        "option": "Reserve {{percent}}%",
+        "optionRecommended": "Reserve {{percent}}% (Recommended)",
+        "summary": "Reserve ≥{{percent}}%"
       },
       "newRoute": "New route",
       "newRouteName": "New route",
@@ -27932,6 +27988,7 @@
       "footerOpenProject": "Show sessions",
       "footerBack": "Back",
       "footerClose": "Close",
+      "footerSwitchStatus": "Switch",
       "sections": {
         "projects": "Projects",
         "tasks": "Sessions",
