@@ -83,7 +83,8 @@ export const txFailure = (error: unknown): BotGroupFailure => {
   return failure('INTERNAL', '群聊操作失败，请重试');
 };
 
-export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCurrent?: () => void) {
+export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCurrent?: () => void, canFinalize?: () => boolean) {
+  const finalize = canFinalize ?? (() => { assertCurrent?.(); return true; });
   const { now, createId, captureScope, emit, serialize, readGroup, readMembers, latestMessages,
     cancelRound, cancelPlanning, haltStep, stopPlan, startRound } = deps;
   const getDbClient = () => { assertCurrent?.(); return deps.db(); };
@@ -121,8 +122,7 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
       assertCurrent?.();
       return txFailure(error);
     }
-    assertCurrent?.();
-    emit(groupId, 'created', scope);
+    if (finalize()) emit(groupId, 'created', scope);
     return { ok: true, groupId };
   };
 
@@ -181,8 +181,7 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
       .where(eq(botGroups.id, groupId))
       .returning({ id: botGroups.id }).all();
     if (updated.length === 0) return failure('NOT_FOUND', '群聊不存在');
-    assertCurrent?.();
-    emit(groupId, 'updated', scope);
+    if (finalize()) emit(groupId, 'updated', scope);
     return { ok: true };
   };
 
@@ -224,9 +223,9 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
         assertCurrent?.();
         return txFailure(error);
       }
-      assertCurrent?.();
+      if (!finalize()) return { ok: true } as const;
       if (archived.length > 0) await deps.closeLanes?.(archived).catch(() => undefined);
-      assertCurrent?.();
+      if (!finalize()) return { ok: true } as const;
       emit(groupId, 'updated', scope);
       return { ok: true } as const;
     });
@@ -257,14 +256,14 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
         assertCurrent?.();
         return txFailure(error);
       }
-      assertCurrent?.();
+      if (!finalize()) return { ok: true } as const;
       deps.forgetRuntime(groupId);
-      assertCurrent?.();
+      if (!finalize()) return { ok: true } as const;
       if (archived.length > 0) await deps.closeLanes?.(archived).catch(() => undefined);
-      assertCurrent?.();
+      if (!finalize()) return { ok: true } as const;
       await deps.trashGroupFolder?.(groupId, assertCurrent).catch((error) =>
         deps.log?.warn('Bot group folder could not be moved to trash', { groupId, error: String(error) }));
-      assertCurrent?.();
+      if (!finalize()) return { ok: true } as const;
       emit(groupId, 'deleted', scope);
       return { ok: true } as const;
     });
