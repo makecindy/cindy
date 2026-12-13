@@ -1,5 +1,5 @@
 import { createHostDocumentRegistry, getHostDocumentLifetime } from './ipc/document-lifetime.ts';
-import { DOCUMENT_LIFETIME_CONTROL, requiresDocumentConnection, requiresDocumentLifetime } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
 import {
   HOST_INSTANCE_HEADER,
@@ -13,6 +13,7 @@ import {
   PROFILE_UPDATE_CHANNEL,
   checkHostIpcArgs,
   checkHostIpcValue,
+  createHostIpcDocumentPolicy,
   hostIpcAccessForArgs,
   isOwnerLocationChooser,
   hostIpcFingerprint,
@@ -62,6 +63,7 @@ function handlerFailure(error, signal) {
 export function createHostIpcRoute(deps) {
   const entries = deps.entries ?? HOST_IPC_ENTRIES;
   const byChannel = new Map(entries.map(entry => [entry.channel, entry]));
+  const documentPolicy = createHostIpcDocumentPolicy(entries);
   const unsupported = new Set(deps.unsupported ?? []);
   const nativeOnly = new Set(deps.nativeOnlyChannels ?? []);
   const silentChannels = new Set(deps.silentChannels ?? []);
@@ -103,7 +105,7 @@ export function createHostIpcRoute(deps) {
     }
     const documentId = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
     const validDocument = typeof documentId === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(documentId);
-    const connected = requiresDocumentConnection(channel) ||
+    const connected = documentPolicy.requiresDocumentConnection(channel) ||
       (channel === DOCUMENT_LIFETIME_CONTROL && headers[MODEL_CONNECTION_HEADER] !== undefined);
     const stream = connected ? documentStream : undefined;
     if (connected && (!stream || stream.id !== headers[MODEL_CONNECTION_HEADER] || !assertCallerAuthorized))
@@ -191,7 +193,7 @@ export function createHostIpcRoute(deps) {
     };
     try {
       assertCallerAuthorized?.();
-      if (requiresDocumentLifetime(channel)) {
+      if (documentPolicy.requiresDocumentLifetime(channel)) {
         if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
           return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
         documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,
@@ -242,6 +244,13 @@ export function createHostIpcRoute(deps) {
   }
 
   return {
+    documentPolicy,
+    authenticatedDocument(streamId, documentId, owner) {
+      if (typeof streamId !== 'string' || !streamId || typeof documentId !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(documentId)
+        || !isHostIpcOwnerStamp(owner) || !owner.dataOwnerId) return null;
+      const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration };
+      return documents.authenticated(streamId, documentId, stamp, () => ownerIsCurrent(stamp));
+    },
     manifest() {
       return {
         protocol: HOST_IPC_PROTOCOL,

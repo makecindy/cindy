@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { feishuCardSetupLinks, PersonalFeishuCardPermissionError } from '@cindy/maker-shared/feishu-card-setup';
+import { feishuCardSetupLinks, PersonalFeishuCardPermissionError, ScheduledFeishuGroupPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 const label = z.union([z.string().max(16000), z.object({ text: z.string().max(16000), i18n: z.record(z.string(), z.string()) })]);
@@ -23,10 +23,19 @@ const input = z.strictObject({
 });
 export type FeishuCardToolInput = z.infer<typeof input>;
 function cardErrorMessage(code: string, op: FeishuCardToolInput['op'], error: unknown) {
+  if (error instanceof ScheduledFeishuGroupPermissionError) {
+    const permission = 'im:chat:readonly';
+    const link = feishuCardSetupLinks(error.service, error.appId, [permission])?.app?.permission;
+    const outcome = op === 'create' ? '卡片没有发出。' : '本次卡片操作未执行。';
+    const setup = link ? `[开通权限](${link})` : '在开发者后台为当前绑定的应用开通权限';
+    return `请告诉用户：${outcome}机器人需要「获取群组信息」类只读权限（${permission}）。请${setup}，如有提示再发布新版本。请先用文字完成这次回复。`;
+  }
   let notice: string;
   switch (code) {
     case 'CARD_SCHEDULE_NEEDS_CONFIRMATION':
       return '这项计划的飞书投递需要用户在计划详情确认。本次结果保留在任务内。';
+    case 'CARD_SCHEDULE_TOPIC_UNAVAILABLE':
+      return '本次卡片没有发出，因为无法确认原飞书话题的回复位置。请不要发到群主流。请告诉用户在目标话题里重新 @ 机器人，并将计划绑定到该话题对应的任务。';
     case 'CARD_SCHEDULE_UNSUPPORTED':
       return '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。';
     case 'CARD_SCOPE_UNAVAILABLE':

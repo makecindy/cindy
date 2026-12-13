@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkWorkerRoleNames } from '../collab-start/worker-role-names.mjs';
 
 export default {
   name: 'orca-team-enable',
@@ -9,6 +10,7 @@ export default {
   real: 'Start Collaboration dialog, active collaboration toolbar, team canvas, member editor, team creation queue, and local chat summary',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',
   cases: {
+    'worker-role-names': { about: 'Worker display names with team mode on' },
     'append-composer-archive': { about: 'Archive remote and local members, refresh capacity, and close after the last member' },
     'append-composer-open': { about: 'Open the append canvas from a Lead composer beside the collaboration sidebar' },
     'append-composer-collapsed': { about: 'Open the same append canvas with the collaboration sidebar absent' },
@@ -40,6 +42,7 @@ export default {
     await page.locator('[data-ui-page-control], [data-testid="fixture-lead-composer"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, true);
     const composerPermission = ui.case === 'append-composer-permission';
     if (ui.case.startsWith('append-composer') && !composerPermission) {
       const hasSidebar = ui.case === 'append-composer-open';
@@ -83,6 +86,7 @@ export default {
         await remote.getByText(await ui.t('orca.rolePill.archiveRemoteWorkerConfirmDesc', { device: 'Mac Studio' }), { exact: true }).waitFor();
         await ui.capture('archive-confirmation');
         await remote.getByRole('button', { name: confirmText, exact: true }).click();
+        await page.waitForFunction(() => document.querySelectorAll('[data-existing-team-member]').length === 1);
         await roster.filter({ hasText: '调研' }).waitFor({ state: 'detached' });
         assert.equal(await roster.count(), 1);
         assert.equal(await single.isEnabled(), true);

@@ -9,8 +9,15 @@ import type {
   BotImFeishuRegistrationStatus,
 } from '../../../shared/botImConnection';
 
+export interface FeishuRegistrationScope {
+  owner: string;
+  lease: object;
+}
+
 export interface FeishuConnectionRegistrationOptions {
+  scope?: FeishuRegistrationScope;
   service: 'feishu' | 'lark';
+  validate?(): Promise<void>;
   request: (service: 'feishu' | 'lark') => Promise<FeishuAppRegistrationBegin>;
   poll: (
     service: 'feishu' | 'lark',
@@ -24,26 +31,43 @@ export interface FeishuConnectionRegistrationOptions {
 
 interface ActiveSession {
   id: number;
+  scope?: FeishuRegistrationScope;
+  isCurrent: () => boolean;
   onStatus: (status: BotImFeishuRegistrationStatus) => void;
 }
 
 let nextRunId = 0;
 let active: ActiveSession | null = null;
 
-export function cancelFeishuConnectionRegistration(runId?: number): void {
+export function cancelFeishuConnectionRegistration(runId?: number, scope?: FeishuRegistrationScope): boolean {
   const cancelled = active;
-  if (!cancelled || (runId !== undefined && cancelled.id !== runId)) return;
+  if (!cancelled || (runId !== undefined && cancelled.id !== runId)) return true;
+  if (scope?.owner !== cancelled.scope?.owner || scope?.lease !== cancelled.scope?.lease) return false;
+  if (scope && !cancelled.isCurrent()) return false;
   active = null;
   cancelled.onStatus({ status: 'cancelled', runId: cancelled.id });
+  return true;
 }
 
 export async function startFeishuConnectionRegistration(
   options: FeishuConnectionRegistrationOptions,
 ): Promise<BotImFeishuRegistrationBeginResult> {
-  cancelFeishuConnectionRegistration();
+  if (!options.isCurrent()) return { ok: false, error: 'CANCELLED' };
+  if (active && !active.isCurrent()) active = null;
+  if (!cancelFeishuConnectionRegistration(undefined, options.scope)) return { ok: false, error: 'CANCELLED' };
   const id = ++nextRunId;
-  active = { id, onStatus: options.onStatus };
+  active = { id, scope: options.scope, isCurrent: options.isCurrent, onStatus: options.onStatus };
   const isCurrent = () => active?.id === id && options.isCurrent();
+
+  if (options.validate) {
+    try {
+      await options.validate();
+    } catch (error) {
+      if (active?.id === id) active = null;
+      throw error;
+    }
+    if (!isCurrent()) return { ok: false, error: 'CANCELLED' };
+  }
 
   let begin: FeishuAppRegistrationBegin;
   try {
