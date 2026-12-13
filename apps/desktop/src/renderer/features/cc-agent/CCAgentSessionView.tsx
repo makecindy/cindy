@@ -1,4 +1,4 @@
-import { canManuallyMergePair } from '../../../shared/manualQueueMerge';
+import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
@@ -2727,22 +2727,10 @@ function CCAgentSessionContent({
     [pendingQueue],
   );
   const mergeableRunLengths = useMemo(() => {
-    const lengths = new Map<string, number>();
-    if (readOnly || remoteDeviceId || queueAbortPending || queueInteractionLocks.length) return lengths;
-    const locked = new Set([...queueEditLocks, ...steeringQueueClientIds, activeQueueComposerEdit?.clientId]);
-    let previous: QueuedMessage | undefined;
-    let count = 0;
-    for (const item of pendingQueue) {
-      if (locked.has(item.clientId) || !canManuallyMergePair(item, item)) {
-        previous = undefined;
-        count = 0;
-        continue;
-      }
-      count = previous && canManuallyMergePair(previous, item) ? count + 1 : 1;
-      lengths.set(item.clientId, count);
-      previous = item;
-    }
-    return lengths;
+    if (readOnly || remoteDeviceId || queueAbortPending || queueInteractionLocks.length) return new Map<string, number>();
+    const locked = new Set([...queueEditLocks, ...steeringQueueClientIds]);
+    if (activeQueueComposerEdit) locked.add(activeQueueComposerEdit.clientId);
+    return manualQueueMergeRunLengths(pendingQueue, locked);
   }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
     pendingPlanReview: Boolean(pendingPlanReview),
