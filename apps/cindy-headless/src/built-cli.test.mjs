@@ -38,6 +38,34 @@ describe('standalone CommonJS CLI artifacts', () => {
     expect(JSON.parse(stdout)).toMatchObject({ name: 'cindy-headless', backends: ['claude-code', 'codex', 'pi'] });
   }, 20_000);
 
+  it('requires a capabilities manifest path instead of falling back to a profile or reading another option', async () => {
+    const cwd = await mkdtemp(path.join(output, 'capabilities-'));
+    const capabilities = (...args) => execFileAsync(process.execPath, [
+      path.join(output, 'cli.cjs'), 'capabilities', ...args,
+    ], { cwd, timeout: 15_000 });
+    const profile = path.join(appDir, 'profiles', 'cindy-production-codex', 'profile.example.json');
+    const manifest = JSON.stringify({
+      capabilityCatalog: { schemaVersion: 1, contractVersion: 1, harnesses: [], features: {}, controls: {} },
+    });
+    for (const file of ['--catalog.json', './--profile']) {
+      await writeFile(path.join(cwd, file), manifest);
+      const { stdout } = await capabilities('--manifest', file);
+      expect(JSON.parse(stdout)).toMatchObject({ contractVersion: 1, harnesses: [] });
+    }
+    const { stdout } = await capabilities('--profile', profile);
+    expect(JSON.parse(stdout)).toMatchObject({ agentBackend: 'codex' });
+
+    for (const args of [
+      ['--manifest'],
+      ['--profile', profile, '--manifest'],
+      ['--manifest', '--profile', profile],
+      ['--manifest', '--bundle-dir', '.'],
+      ['--manifest', '--manifest'],
+    ]) {
+      await expect(capabilities(...args)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('--manifest is required') });
+    }
+  }, 20_000);
+
   it.each(['cli.cjs', 'eval-cli.cjs'])('%s requires a path after plan --output even before another option', async (cli) => {
     const cwd = await mkdtemp(path.join(output, 'plan-'));
     await writeFile(path.join(cwd, 'manifest.json'), JSON.stringify({
