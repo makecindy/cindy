@@ -177,6 +177,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       disclosureResizePendingRef: ref<boolean | null>(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
+      scrollToOffsetProgrammatically: (offset: number) => correct(offset),
       isDraggingRef: ref(false),
       historyPrependTransactionRef: ref(null),
       acknowledgeCompanionReadRef: ref(vi.fn()),

@@ -462,6 +462,7 @@ import {
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
+  mobileMessageListEndOffset,
   mobileMvcpSettleDeadline,
   mobileMessageListTopPadding,
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
@@ -3011,6 +3012,14 @@ export function MessageRenderer({
     if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return;
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, viewportHeight };
+    if (disclosureResizePendingRef.current !== null && nearBottomRef.current
+      && previous.viewportHeight > viewportHeight && previous.contentHeight > viewportHeight
+      && !readingOlderRef.current && !isUserControllingScroll()) {
+      const endOffset = mobileMessageListEndOffset(scrollMetricsRef.current);
+      if (Math.abs(previous.offsetY - endOffset) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        scrollToOffsetProgrammatically(endOffset, false);
+      }
+    }
     if (isDraggingRef.current && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight: previous.viewportHeight,
@@ -3064,6 +3073,7 @@ export function MessageRenderer({
     processViewport.inspecting,
     refreshReadingPositionAfterResize,
     runStickToLatestVerify,
+    scrollToOffsetProgrammatically,
     setHasNewMessages,
     setIsAwayFromBottom,
   ]);

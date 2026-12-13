@@ -1747,6 +1747,27 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it('keeps the bottom visible after a keyboard resize without losing deferred disclosure inspection', () => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('wg1')];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+
+      h.callbacks.releaseTurnTopAnchor();
+      h.callbacks.handleContentSize(400, 700);
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 250 });
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.setIsAwayFromBottom).not.toHaveBeenCalledWith(true);
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(true);
+      h.callbacks.getTailFollower().reset();
+    });
+
     it('keeps short-session bottom follow intact when releaseTurnTopAnchor runs', () => {
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
       const longQuestion = Array.from({ length: 20 }, (_, i) => `Placeholder line ${i + 1}`).join('\n');
