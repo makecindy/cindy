@@ -179,6 +179,7 @@ import {
   supportsCodexResumeExcludeTurns,
   supportsCodexForkExcludeTurns,
   supportsCodexNativeTurnFork,
+  supportsCodexPersistentEffort,
 } from './version-gates.js';
 import {
   emptyUserInputResponse,
@@ -270,7 +271,7 @@ import {
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -364,7 +365,7 @@ const TERMINAL_RATE_LIMIT_RETRY_POLICY: TurnReplayRetryPolicy = {
   delayMs: terminalRateLimitRetryDelayMs,
 };
 
-type CodexEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+type CodexEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 const CODEX_MINIMAL_EFFORT_MODELS = new Set([
   'bytedance-seed/seed-2.1-pro',
@@ -396,9 +397,14 @@ function statusTextForItem(item: { type?: string; command?: string; tool?: strin
   }
 }
 
-function clampEffortForCodex(model: string, e: Effort | null): CodexEffort | undefined {
+export function clampEffortForCodex(
+  model: string,
+  e: Effort | null,
+  options?: { supportsPersistent?: boolean },
+): CodexEffort | undefined {
   if (!e) return undefined;
   if (e === 'minimal' && !CODEX_MINIMAL_EFFORT_MODELS.has(model)) return 'low';
+  if (e === 'persistent' && options?.supportsPersistent === false) return 'ultra';
   return e;
 }
 
@@ -409,7 +415,8 @@ function isStoredCodexEffort(value: unknown): value is Effort {
     || value === 'high'
     || value === 'xhigh'
     || value === 'max'
-    || value === 'ultra';
+    || value === 'ultra'
+    || value === 'persistent';
 }
 
 function reconcileMutableEffortFromThreadSettings(
@@ -625,6 +632,27 @@ const REVIEW_PERMISSION_PROFILE = 'cindy-review-readonly';
 const REVIEW_CREDENTIAL_GLOB_DENIES: Record<string, 'deny'> = Object.fromEntries(
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS.map((pattern) => [pattern, 'deny'] as const),
 );
+
+function readonlyReferencesConfig(workingDir: string, writableDirs: readonly string[] = []): Record<string, unknown> {
+  return {
+    [`permissions.${READONLY_REFERENCES_PERMISSION_PROFILE}`]: {
+      filesystem: {
+        ':root': 'read',
+        ':workspace_roots': 'read',
+        ':tmpdir': 'write',
+        ':slash_tmp': 'write',
+        [workingDir]: {
+          '.': 'write',
+          '.git': 'read',
+          '.agents': 'read',
+          '.codex': 'read',
+        },
+        ...Object.fromEntries(writableDirs.map(dir => [dir, 'write'])),
+      },
+      network: { enabled: false },
+    },
+  };
+}
 
 function quoteReviewConfigSegment(value: string): string {
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -936,6 +964,7 @@ const HOSTED_THREAD_RPC_MAX_MS = 5 * 60_000;
 const HOSTED_ENVIRONMENT_STATUS_TIMEOUT_MS = 10_000;
 
 const CODEX_UPSTREAM_IDLE_TIMEOUT_DEFAULT_MS = 30 * 60_000;
+export const CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS = 24 * 60 * 60_000;
 
 const CODEX_UPSTREAM_IDLE_SLICE_MS = 60_000;
 
@@ -960,6 +989,15 @@ function parseCodexIdleTimeoutMs(raw: string | undefined): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0) return CODEX_UPSTREAM_IDLE_TIMEOUT_DEFAULT_MS;
   return Math.floor(n);
+}
+
+export function resolveCodexUpstreamIdleTimeoutMs(
+  raw: string | undefined,
+  effort: Effort | null | undefined,
+): number {
+  if (raw !== undefined && raw !== '') return parseCodexIdleTimeoutMs(raw);
+  if (effort === 'persistent') return CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS;
+  return CODEX_UPSTREAM_IDLE_TIMEOUT_DEFAULT_MS;
 }
 
 const CODEX_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
@@ -1042,6 +1080,7 @@ const CODEX_EFFORTS: EffortDescriptor[] = [
   { id: 'xhigh', displayName: 'Extra High', description: 'Extended reasoning budget' },
   { id: 'max', displayName: 'Maximum', description: 'Very high reasoning budget (model-dependent)' },
   { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning budget (model-dependent)' },
+  { id: 'persistent', displayName: 'Persistent', description: 'Up to 24h persistent autonomous reasoning (model-dependent)' },
 ];
 
 const CODEX_PERMISSION_MODES: PermissionModeDescriptor[] = [
@@ -1819,7 +1858,8 @@ export class CodexAgent extends BaseAgent {
 
   private createHostSeqByKey = new Map<string, number>();
 
-  private hostSessionBindingLeases = new Map<string, number>();
+  private readonly idleOperationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private hostSessionBindingLeases = new Map<string, { count: number }>();
 
   private hostCredentialModeSwitches = new Map<string, Promise<void>>();
 
@@ -2114,15 +2154,44 @@ export class CodexAgent extends BaseAgent {
     return next;
   }
 
+  private cancelIdleOperationRetirement(key: string): void {
+    const timer = this.idleOperationTimers.get(key);
+    if (timer) clearTimeout(timer);
+    this.idleOperationTimers.delete(key);
+  }
+
+  private scheduleIdleOperationRetirement(key: string, host: AppServerHost): void {
+    if (key !== hostKey() && !isLocalControlPlaneHostKey(key)
+      && !/^local-account:.*:(?:control-plane|models)(?::external-auth)?$/.test(key)
+      && !this.archiveHostKeys.has(key)) return;
+    if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)) return;
+    this.cancelIdleOperationRetirement(key);
+    const generation = this.hostGenerations.get(key) ?? 0;
+    const timer = setTimeout(() => {
+      if (this.idleOperationTimers.get(key) !== timer) return;
+      this.idleOperationTimers.delete(key);
+      if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)
+        || this.hostPromises.has(key) || this.retiringHosts.has(key)
+        || this.hostCredentialModeSwitches.has(key) || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return;
+      void this.retireHostKey(key, 'idle auxiliary host', {
+        expectedHost: host, expectedGeneration: generation, failIfActive: true, rejectBeforeMutation: true,
+        logPrefix: 'codex auxiliary idle release', throwOnShutdownFailure: true,
+      }).catch(error => this.deps.logger.warn('Codex auxiliary host retirement failed', { error: String(error) }));
+    }, 5 * 60_000);
+    timer.unref?.();
+    this.idleOperationTimers.set(key, timer);
+  }
+
   private acquireHostSessionBindingLease(key: string): () => void {
-    this.hostSessionBindingLeases.set(key, (this.hostSessionBindingLeases.get(key) ?? 0) + 1);
+    this.cancelIdleOperationRetirement(key);
+    const leases = this.hostSessionBindingLeases.get(key) ?? { count: 0 };
+    leases.count++;
+    this.hostSessionBindingLeases.set(key, leases);
     let released = false;
     return () => {
-      if (released) return;
+      if (released || this.hostSessionBindingLeases.get(key) !== leases) return;
       released = true;
-      const next = (this.hostSessionBindingLeases.get(key) ?? 1) - 1;
-      if (next <= 0) this.hostSessionBindingLeases.delete(key);
-      else this.hostSessionBindingLeases.set(key, next);
+      if (--leases.count === 0) this.hostSessionBindingLeases.delete(key);
     };
   }
 
@@ -2133,7 +2202,7 @@ export class CodexAgent extends BaseAgent {
   ): number {
     const bindingLeases = Math.max(
       0,
-      (this.hostSessionBindingLeases.get(key) ?? 0) - (opts.ignoreBindingLeases ?? 0),
+      (this.hostSessionBindingLeases.get(key)?.count ?? 0) - (opts.ignoreBindingLeases ?? 0),
     );
     return host.activeSubscriptions + bindingLeases;
   }
@@ -2236,7 +2305,7 @@ export class CodexAgent extends BaseAgent {
       const host = this.hosts.get(candidate);
       return count + (host
         ? this.hostActiveUseCount(candidate, host)
-        : (this.hostSessionBindingLeases.get(candidate) ?? 0))
+        : (this.hostSessionBindingLeases.get(candidate)?.count ?? 0))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
     const retire = async (assertWritable?: () => void): Promise<void> => {
@@ -2646,7 +2715,9 @@ assertRouteCurrent();
       const generation = this.hostGenerations.get(key);
       const release = this.acquireHostSessionBindingLease(key);
       return { key, host, release: () => {
-        if (this.hostGenerations.get(key) === generation) release();
+        release();
+        if (this.hostGenerations.get(key) !== generation) return;
+        this.scheduleIdleOperationRetirement(key, host);
       } };
     }
   }
@@ -4715,8 +4786,13 @@ assertRouteCurrent();
     let mutableCatalogModel: string | undefined = opts.model;
     let hasSelectedEffort = opts.effort !== undefined;
     let mutableEffort: Effort | null = opts.effort ?? 'high';
+    let persistentEffortSupported = true;
     const currentWireEffort = () =>
-      clampEffortForCodex(hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel, mutableEffort);
+      clampEffortForCodex(
+        hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel,
+        mutableEffort,
+        { supportsPersistent: persistentEffortSupported },
+      );
     let mutablePermissionMode: PermissionMode =
       hardReadOnly ? 'ask' : opts.permissionMode ?? 'ask';
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
@@ -5124,6 +5200,7 @@ assertRouteCurrent();
       throw error;
     }
     const sessionCodexHome = initResp.codexHome ?? null;
+    persistentEffortSupported = supportsCodexPersistentEffort(initResp.userAgent);
     if (initResp.codexHome && !accountProviderId && !nativeSubscriptionAccount && !sessionStorage) this.codexHome = initResp.codexHome;
     const sessionCredentialMode = opts.remoteHostId
       ? resolveAgentCredentialMode({
@@ -5204,9 +5281,15 @@ assertRouteCurrent();
         throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
       };
       assertCurrentSkillDiscoveryHost();
-      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
-      assertCurrentSkillDiscoveryHost();
-      return catalog;
+      const releaseDiscovery = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
+      try {
+        const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
+        assertCurrentSkillDiscoveryHost();
+        return catalog;
+      } finally {
+        releaseDiscovery();
+        this.scheduleIdleOperationRetirement(skillDiscoveryHostKey, skillDiscoveryHost);
+      }
     };
     if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
       try {
@@ -5538,25 +5621,6 @@ assertRouteCurrent();
         return decision;
       });
     };
-    const readonlyReferencesConfig = (): Record<string, unknown> => ({
-      [`permissions.${READONLY_REFERENCES_PERMISSION_PROFILE}`]: {
-        filesystem: {
-          ':root': 'read',
-          ':workspace_roots': 'read',
-          ':tmpdir': 'write',
-          ':slash_tmp': 'write',
-          [opts.workingDir]: {
-            '.': 'write',
-            '.git': 'read',
-            '.agents': 'read',
-            '.codex': 'read',
-          },
-          ...Object.fromEntries(mutableWritableDirs.map((dir) => [dir, 'write'])),
-          ...(codexExtraWritableRoots[0] ? { [codexExtraWritableRoots[0]]: 'write' } : {}),
-        },
-        network: { enabled: false },
-      },
-    });
     const reviewPermissionsConfig: Record<string, unknown> = {
       [`permissions.${REVIEW_PERMISSION_PROFILE}`]: {
         filesystem: {
@@ -6340,7 +6404,11 @@ assertRouteCurrent();
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
         ...(opts.confirmHostedRuntimeSelection ? {
-          model_reasoning_effort: clampEffortForCodex(mutableCatalogModel ?? mutableModel, opts.effort ?? null) ?? 'none',
+          model_reasoning_effort: clampEffortForCodex(
+            mutableCatalogModel ?? mutableModel,
+            opts.effort ?? null,
+            { supportsPersistent: persistentEffortSupported },
+          ) ?? 'none',
         } : {}),
         ...nativeContinuationConfig,
         'features.goals': false,
@@ -6351,7 +6419,7 @@ assertRouteCurrent();
           'memories.use_memories': false,
         } : {}),
         ...(permissionProfile === READONLY_REFERENCES_PERMISSION_PROFILE
-          ? readonlyReferencesConfig()
+          ? readonlyReferencesConfig(opts.workingDir, [...mutableWritableDirs, ...codexExtraWritableRoots])
           : {}),
         ...(hardReadOnly ? reviewPermissionsConfig : {}),
         ...(readonlyReferenceDirsSupported
@@ -8389,7 +8457,8 @@ assertRouteCurrent();
       }
     }
 
-    const upstreamIdleTimeoutMs = parseCodexIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS);
+    const currentUpstreamIdleTimeoutMs = () =>
+      resolveCodexUpstreamIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS, currentWireEffort() ?? mutableEffort);
     const pendingToolItemIds = new Set<string>();
     let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let upstreamIdleLastEventType: string | null = null;
@@ -8509,17 +8578,19 @@ assertRouteCurrent();
     }
     function armUpstreamIdle(): void {
       clearUpstreamIdle();
-      if (upstreamIdleTimeoutMs <= 0) return;
+      const timeoutMs = currentUpstreamIdleTimeoutMs();
+      if (timeoutMs <= 0) return;
       if (closed || !isTurnInFlight) return;
       if (pendingToolItemIds.size > 0) return;
-      upstreamIdleRemainingMs = upstreamIdleTimeoutMs;
+      upstreamIdleRemainingMs = timeoutMs;
       armUpstreamIdleSlice();
     }
     function restoreUpstreamIdle(remainingMs: number): void {
       if (upstreamIdleTimer || upstreamIdleRemainingMs > 0) return;
-      if (upstreamIdleTimeoutMs <= 0 || closed || !isTurnInFlight) return;
+      const timeoutMs = currentUpstreamIdleTimeoutMs();
+      if (timeoutMs <= 0 || closed || !isTurnInFlight) return;
       if (pendingToolItemIds.size > 0) return;
-      upstreamIdleRemainingMs = Math.max(1, Math.min(remainingMs, upstreamIdleTimeoutMs));
+      upstreamIdleRemainingMs = Math.max(1, Math.min(remainingMs, timeoutMs));
       armUpstreamIdleSlice();
     }
     function armUpstreamIdleSlice(): void {
@@ -8880,7 +8951,7 @@ assertRouteCurrent();
           : null;
       if (!isTurnInFlight && !pendingTurnId) return;
       if (!opts?.ignorePendingTools && pendingToolItemIds.size > 0) return;
-      const idleMs = opts?.timeoutMs ?? upstreamIdleTimeoutMs;
+      const idleMs = opts?.timeoutMs ?? currentUpstreamIdleTimeoutMs();
       const msSinceLast =
         upstreamIdleLastEventAt > 0 ? Date.now() - upstreamIdleLastEventAt : null;
       const turnId = currentTurnId ?? pendingTurnId;
@@ -11680,7 +11751,7 @@ assertRouteCurrent();
         sessionHostForceRetired = true;
         subscriptionInvalidatedByTransport = false;
         resetCodexGenerationTiming(translatorRt);
-        if (!opts.remoteHostId && !hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
+        if (!hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
 
         const hadPendingWork =
           isTurnInFlight
@@ -12805,7 +12876,9 @@ assertRouteCurrent();
           || await modelSwitchRequiresRebuild(model, { providerId })) {
           throw new Error('Codex cannot apply the selection on the current native thread');
         }
-        const nativeEffort = effort === null ? undefined : clampEffortForCodex(model, effort);
+        const nativeEffort = effort === null
+          ? undefined
+          : clampEffortForCodex(model, effort, { supportsPersistent: persistentEffortSupported });
         if (effort !== null && nativeEffort !== effort) throw new Error('Codex cannot apply the requested effort');
         const applied = await applyHostedThreadSettings({
           model,
@@ -13943,7 +14016,7 @@ assertRouteCurrent();
         if (reviewMode) return;
         const becameSelected = !hasSelectedEffort;
         if (newEffort === mutableEffort && !becameSelected) return;
-        const clamped = clampEffortForCodex(mutableModel, newEffort);
+        const clamped = clampEffortForCodex(mutableModel, newEffort, { supportsPersistent: persistentEffortSupported });
         log.debug('setEffort', { from: mutableEffort, to: newEffort, clamped });
         mutableEffort = newEffort;
         hasSelectedEffort = true;
@@ -13955,6 +14028,10 @@ assertRouteCurrent();
 
       getEffort() {
         return mutableEffort;
+      },
+
+      getEffectiveEffort() {
+        return currentWireEffort() ?? null;
       },
 
       async setPermissionMode(newMode: PermissionMode) {
@@ -14630,13 +14707,23 @@ assertRouteCurrent();
               ...(guestForkConfig ? { config: guestForkConfig } : {}),
             };
             stage = 'thread-fork';
-            const resp = await host.request<ThreadForkResponse>(Method.ThreadFork, params, {
+            const requestFork = (forkParams: ThreadForkParams) => host.request<ThreadForkResponse>(Method.ThreadFork, forkParams, {
               beforeDispatch: () => {
                 forkRouteSignal.throwIfAborted();
                 if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
                 writer?.assertCurrent();
                 forkDispatched = true;
               },
+            });
+            const resp = await requestFork(params).catch((error: unknown) => {
+              if (!opts.workingDir || !supportsCodexReadonlyReferenceDirs(initResp.userAgent)
+                || !(error instanceof AppServerResponseError) || error.code !== -32600
+                || !error.message.includes(`Could not load saved permission profile \`${READONLY_REFERENCES_PERMISSION_PROFILE}\``)
+                || !error.message.includes('default_permissions requires a `[permissions]` table')) throw error;
+              return requestFork({
+                ...params,
+                config: { ...params.config, ...readonlyReferencesConfig(opts.workingDir) },
+              });
             });
             return { host, resp, initResp, usedNativeForkAnchor };
           } catch (error) {
@@ -14797,6 +14884,7 @@ assertRouteCurrent();
     for (const key of this.hosts.keys()) {
       this.hostGenerations.set(key, (this.hostGenerations.get(key) ?? 0) + 1);
     }
+    for (const key of this.idleOperationTimers.keys()) this.cancelIdleOperationRetirement(key);
     this.hosts.clear();
     this.hostPromises.clear();
     this.hostCredentialModes.clear();
@@ -14882,6 +14970,7 @@ assertRouteCurrent();
   }
 
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
+    this.cancelIdleOperationRetirement(key);
     const existing = this.retiringHosts.get(key);
     if (existing?.host === host && existing.promise) return existing.promise;
     const entry = existing?.host === host ? existing : {
@@ -14946,7 +15035,7 @@ assertRouteCurrent();
       const host = this.hosts.get(key);
       const activeUseCount = (host
         ? this.hostActiveUseCount(key, host)
-        : (this.hostSessionBindingLeases.get(key) ?? 0))
+        : (this.hostSessionBindingLeases.get(key)?.count ?? 0))
         + (this.hostPromises.has(key) ? 1 : 0);
       if (activeUseCount > 0) {
         throw new Error(
@@ -14983,7 +15072,7 @@ assertRouteCurrent();
     const host = this.hosts.get(key);
     const activeUseCount = host
       ? this.hostActiveUseCount(key, host)
-      : (this.hostSessionBindingLeases.get(key) ?? 0);
+      : (this.hostSessionBindingLeases.get(key)?.count ?? 0);
     if (opts.failIfActive && activeUseCount > 0) {
       throw new Error(
         `Cannot restart local Codex host while ${activeUseCount} active Codex session(s) are attached`,
@@ -15107,7 +15196,10 @@ assertRouteCurrent();
           }
           return key;
         } finally {
-          if (this.hostGenerations.get(key) === generation) release();
+          release();
+          if (this.hostGenerations.get(key) === generation) {
+            this.scheduleIdleOperationRetirement(key, host);
+          }
         }
       }));
       log.info('setMemory ◀ pushed to app-server, hot-reloaded all live threads');

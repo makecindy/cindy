@@ -30,6 +30,8 @@ import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL, ORCA_WORKER_
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { readSqliteMemoryLimits } from '../worker/memoryLimits.js';
+import { trackMemoryWorker } from '../../process-monitor/worker-memory.js';
 import { compactToolCardResultWithProjection } from '../../../shared/toolResultPersistCap.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn.js';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
@@ -54,6 +56,7 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const readSqliteMemoryLimits = ${readSqliteMemoryLimits.toString()};
 const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
@@ -177,7 +180,8 @@ function applyPragmas(nextDb) {
   nextDb.pragma('journal_mode = WAL');
   nextDb.pragma('foreign_keys = ON');
   nextDb.pragma('synchronous = NORMAL');
-  nextDb.pragma('temp_store = MEMORY');
+  nextDb.pragma('temp_store = FILE');
+  nextDb.pragma('journal_size_limit = 67108864');
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
@@ -406,9 +410,6 @@ function createDatabase(opts) {
   const dbOpts = opts && opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {};
   const nextDb = new Database(dbPath, dbOpts);
   try {
-    // 顺序硬约束（#3841）：temp_store = MEMORY 会立即删除连接上所有已存在的
-    // TEMP 对象（SQLite 文档化语义），pragma 必须先于 TEMP 触发器挂载执行。
-    // 注意：本函数整体位于 WORKER_CODE 模板串内，注释里不能出现反引号。
     applyPragmas(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
@@ -440,6 +441,7 @@ function createDatabase(opts) {
   postLog('info', 'db-worker', {
     event: 'dbWorker.init.ok',
     runtimeMode: 'inline',
+    ...readSqliteMemoryLimits(nextDb),
     userId: opts && opts.userId,
     dbPath,
   });
@@ -2879,6 +2881,9 @@ export class WorkerThreadTransport implements DbTransport {
   private readonly replanCounts = new Map<string, number>();
   private readonly timedOut = new Map<number, TimedOutRpc>();
   private readonly queued: QueuedRpc[] = [];
+  private windowQueryRows = 0;
+  private windowReplies = 0;
+  private windowTransfers = 0;
   private readonly eventListeners = new Map<EventName, Set<(payload: unknown) => void>>();
   private readonly terminatedListeners = new Set<(info: DbTransportTerminationInfo) => void>();
   private readonly opts: WorkerThreadTransportOptions;
@@ -3148,7 +3153,11 @@ export class WorkerThreadTransport implements DbTransport {
       background: item.background,
     });
     try {
+      const transferred = item.transferList.length
+        ? item.transferList.reduce<number>((total, entry) => total + (entry instanceof ArrayBuffer ? entry.byteLength : 0), 0)
+        : 0;
       this.worker.postMessage(item.req, item.transferList as never);
+      this.windowTransfers += transferred;
     } catch (err) {
       clearTimeout(timeout);
       this.releaseReplan(id);
@@ -3182,8 +3191,21 @@ export class WorkerThreadTransport implements DbTransport {
     }
   }
 
+  private sampleRpcPressure() {
+    const counters = {
+      dbRpcInFlight: this.pending.size,
+      dbRpcQueued: this.queued.length,
+      dbRpcWindowReplies: this.windowReplies,
+      dbRpcWindowQueryRows: this.windowQueryRows,
+      dbRpcWindowTransferredBytes: this.windowTransfers,
+    };
+    this.windowReplies = this.windowQueryRows = this.windowTransfers = 0;
+    return counters;
+  }
+
   private spawnWorker(): Worker {
     const worker = this.createWorker();
+    trackMemoryWorker('db', worker, () => this.sampleRpcPressure());
     let workerTerminated = false;
     worker.on('message', (msg: WorkerMessage) => this.handleMessage(msg));
     worker.on('error', (err) => {
@@ -3265,7 +3287,9 @@ export class WorkerThreadTransport implements DbTransport {
       if (!msg.ok && isSqliteCorruption(msg.error)) {
         this.recordCorruption(msg.error);
       }
+      this.windowReplies++;
       const pending = this.pending.get(msg.id);
+      if (pending?.op === 'query' && msg.ok && Array.isArray(msg.result)) this.windowQueryRows += msg.result.length;
       const receivedAt = performance.timeOrigin + performance.now();
       if (!pending) {
         const timedOut = this.timedOut.get(msg.id);
