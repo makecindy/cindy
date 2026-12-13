@@ -6327,6 +6327,56 @@ describe('controlled Lead Worker project selection', () => {
     mocks.linkedDevices = []; mocks.sidebarWindow = false; mocks.capabilitiesLoading = false; mocks.capabilitiesError = null;
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
+  const projectTeamDraft: WorkerTeamDraft = {
+    members: [{ id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer' } }],
+    pinnedDevices: [],
+    customRoles: [],
+  };
+
+  it.each([
+    { name: 'remote', deviceId: 'host-b' },
+    { name: 'local', deviceId: undefined },
+  ])('reads the shared project context from the $name Lead when appending a team member', async ({ deviceId }) => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    localProjectContext.mockResolvedValue(context);
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover {...props} deviceId={deviceId} forceInitialTeamMode
+      onCreate={vi.fn()} appendTeam={{ id: 'append-project', existingMembers: [] }}
+      teamEnable={{ leadName: 'Lead', editDraft: projectTeamDraft, onSubmit: vi.fn() }} />);
+    await user.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    expect(await screen.findByRole('button', { name: 'orca.workerProject.label' })).toBeTruthy();
+    if (deviceId) {
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:project-context'))
+        .toEqual([[deviceId, 'maker:worker:project-context', ['lead-1']]]);
+      expect(localProjectContext).not.toHaveBeenCalled();
+    } else {
+      expect(localProjectContext).toHaveBeenCalledExactlyOnceWith('lead-1');
+      expect(projectContext).not.toHaveBeenCalled();
+    }
+    expect(screen.getByRole('button', { name: 'ccAgent.sidebar.taskInfo.worktree' })).toBeTruthy();
+  });
+
+  it('reads the draft Lead project when planning members for a new task', async () => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const statPath = vi.fn().mockResolvedValue({ kind: 'dir' });
+    const worktreeDetectCwd = vi.fn().mockResolvedValue({
+      isGitRepo: true, repoRoot: '/draft-repo', currentBranch: 'main', isInsideWorktree: false,
+    });
+    Object.assign(window.electronAPI, { fsBrowse: { statPath }, worktreeDetectCwd });
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open forceInitialTeamMode onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', editDraft: projectTeamDraft, onSubmit: vi.fn(),
+        newTask: { leadProject: { workingDir: '/draft-repo', projects: [] } } }} />);
+    await user.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    expect(await screen.findByRole('button', { name: 'orca.workerProject.label' })).toBeTruthy();
+    expect(statPath).toHaveBeenCalledExactlyOnceWith('/draft-repo');
+    expect(worktreeDetectCwd).toHaveBeenCalledExactlyOnceWith({ cwd: '/draft-repo' });
+    expect(localProjectContext).not.toHaveBeenCalled();
+    expect(projectContext).not.toHaveBeenCalled();
+  });
+
   it.each([
     { name: 'missing', capability: undefined }, { name: 'false', capability: false },
     { name: 'malformed', capability: 'true' as unknown as boolean },

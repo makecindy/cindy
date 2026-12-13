@@ -419,14 +419,15 @@ function CreateWorkerPopoverForm({
         if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Orca team owner changed');
         if (draftLeadProject) return readDraftWorkerProjectContext(draftLeadProject);
         if (!leadSessionId) throw new Error('Orca team Lead session is unavailable');
-        return window.electronAPI.localDb.orcaWorkflows.projectContext(leadSessionId);
+        const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
+        return workflows.projectContext(leadSessionId);
       }).catch(error => {
         request = undefined;
         throw error;
       });
       return request;
     };
-  }, [draftLeadProject, leadSessionId, open, owner]);
+  }, [draftLeadProject, leadDeviceId, leadSessionId, open, owner]);
   const reportPrepared = useCallback((id: string, next: PreparedTeamMember | null) => {
     setPreparedMembers(current => {
       const existing = current.get(id);
