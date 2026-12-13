@@ -13,25 +13,26 @@ const mainLayoutSource = readFileSync(
 );
 
 describe('Projects sidebar section', () => {
-  it('expands the collapsed main list when the expand signal fires', () => {
-    expect(projectsSectionSource).toContain('useMainListExpandNonce');
-    expect(projectsSectionSource).toContain('previousMainListExpandNonceRef');
-    expect(projectsSectionSource).toContain('setMainListCollapsed(false)');
+  it('locate-reveals transiently without writing the collapsed preference', () => {
+    expect(projectsSectionSource).toContain('shouldLocateRevealMainList');
+    expect(projectsSectionSource).toContain('locateReveal');
+    expect(projectsSectionSource).toContain('mainListEffectiveCollapsed');
+    expect(projectsSectionSource).not.toContain('useMainListExpandNonce');
+    const blockStart = projectsSectionSource.indexOf('const target = pendingFocus.workingDir');
+    const blockEnd = projectsSectionSource.indexOf('setRevealedProject({', blockStart);
+    expect(blockStart).toBeGreaterThanOrEqual(0);
+    expect(projectsSectionSource.slice(blockStart, blockEnd)).not.toContain('setMainListCollapsed(false)');
+    expect(projectsSectionSource).toContain("className={instantReveal ? 'duration-0' : undefined}");
   });
 
-  it('signals expand from the ordinary-session entry used by deep links and notifications', () => {
+  it('locates the ordinary session from the navigator used by deep links and notifications', () => {
     expect(mainLayoutSource).toContain('useSessionEntryLocationCommits(navigateToSession)');
     expect(mainLayoutSource).toContain('onNotificationFocusSession((sessionId)');
     expect(mainLayoutSource).toContain('navigateToSession(sessionId)');
     expect(mainLayoutSource).toContain(
-      'sessionEntryDepsRef.current.navigateToOrdinarySession(sessionId, messageClientId, isLatest, deviceId)',
+      "locateOrdinarySession: (sessionId) => requestProjectFocus('', { sessionId })",
     );
-    const entryIndex = mainLayoutSource.indexOf('const navigateToOrdinarySession');
-    const signalIndex = mainLayoutSource.indexOf('requestMainListSectionExpand();', entryIndex);
-    const depsIndex = mainLayoutSource.indexOf('const sessionEntryDepsRef', entryIndex);
-    expect(entryIndex).toBeGreaterThanOrEqual(0);
-    expect(signalIndex).toBeGreaterThan(entryIndex);
-    expect(signalIndex).toBeLessThan(depsIndex);
+    expect(mainLayoutSource).not.toContain('requestMainListSectionExpand');
   });
 
   it('keeps the group fold state machine (section collapse itself is gone)', () => {

@@ -19,7 +19,7 @@ function emit(): void {
 }
 
 export function requestProjectFocus(workingDir: string, options?: ProjectFocusOptions): void {
-  if (!workingDir) return;
+  if (!workingDir && !options?.sessionId) return;
   pending = options?.sessionId
     ? { workingDir, nonce: nextNonce++, sessionId: options.sessionId }
     : { workingDir, nonce: nextNonce++ };
@@ -75,27 +75,3 @@ export function useProjectLocated(projectKey: string): boolean {
   return useSyncExternalStore(subscribeLocated, getSnapshot, getSnapshot);
 }
 
-let mainListExpandNonce = 0;
-const mainListExpandListeners = new Set<() => void>();
-
-function emitMainListExpand(): void {
-  for (const listener of mainListExpandListeners) listener();
-}
-
-export function requestMainListSectionExpand(): void {
-  mainListExpandNonce += 1;
-  emitMainListExpand();
-}
-
-function subscribeMainListExpand(cb: () => void): () => void {
-  mainListExpandListeners.add(cb);
-  return () => mainListExpandListeners.delete(cb);
-}
-
-function getMainListExpandNonce(): number {
-  return mainListExpandNonce;
-}
-
-export function useMainListExpandNonce(): number {
-  return useSyncExternalStore(subscribeMainListExpand, getMainListExpandNonce, getMainListExpandNonce);
-}

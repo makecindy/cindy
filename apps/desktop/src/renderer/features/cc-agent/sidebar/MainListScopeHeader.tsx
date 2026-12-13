@@ -56,22 +56,22 @@ export function MainListScopeHeader({
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <MachineSwitcherMenu />
-          {sectionToggle ? (
-            <Tip text={sectionToggle.label} side="bottom">
-              <button
-                type="button"
-                onClick={sectionToggle.onClick}
-                aria-label={sectionToggle.label}
-                aria-expanded={!sectionToggle.collapsed}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]"
-              >
-                {sectionToggle.collapsed ? <ChevronRight size={13} strokeWidth={2} /> : <ChevronDown size={13} strokeWidth={2} />}
-              </button>
-            </Tip>
-          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-0.5 -mt-px">
           <div className="flex items-center gap-0.5 -mt-px">
+            {sectionToggle ? (
+              <Tip text={sectionToggle.label} side="bottom">
+                <button
+                  type="button"
+                  onClick={sectionToggle.onClick}
+                  aria-label={sectionToggle.label}
+                  aria-expanded={!sectionToggle.collapsed}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]"
+                >
+                  {sectionToggle.collapsed ? <ChevronRight size={13} strokeWidth={2} /> : <ChevronDown size={13} strokeWidth={2} />}
+                </button>
+              </Tip>
+            ) : null}
             {fold ? (
               <div className={HEADER_HOVER_ACTION_CLASS}>
                 <Tip text={fold.label} side="bottom">

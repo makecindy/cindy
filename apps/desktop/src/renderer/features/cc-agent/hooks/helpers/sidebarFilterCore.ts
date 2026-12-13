@@ -687,6 +687,15 @@ export function persistPinnedSectionCollapsed(collapsed: boolean): void {
   }
 }
 
+export function shouldLocateRevealMainList(args: {
+  collapsed: boolean;
+  locateRevealed: boolean;
+  inboxMode: boolean;
+  hasTarget: boolean;
+}): boolean {
+  return args.collapsed && !args.locateRevealed && !args.inboxMode && args.hasTarget;
+}
+
 export function loadMainListSectionCollapsed(): boolean {
   const storage = safeStorage();
   if (!storage) return false;

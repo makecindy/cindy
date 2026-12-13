@@ -43,6 +43,7 @@ import {
   persistPinnedSectionCollapsed,
   loadMainListSectionCollapsed,
   persistMainListSectionCollapsed,
+  shouldLocateRevealMainList,
   persistStatus,
   persistProjects,
   persistGroupBy,
@@ -614,6 +615,19 @@ describe('mainListSectionCollapsed（全部任务段收起跨重启保留）', (
     expect(loadMainListSectionCollapsed()).toBe(true);
     persistMainListSectionCollapsed(false);
     expect(loadMainListSectionCollapsed()).toBe(false);
+  });
+
+  it('locate-reveals only when the target row is in the main list', () => {
+    const base = { collapsed: true, locateRevealed: false, inboxMode: false, hasTarget: true };
+    expect(shouldLocateRevealMainList(base)).toBe(true);
+    expect(shouldLocateRevealMainList({ ...base, hasTarget: false })).toBe(false);
+  });
+
+  it('does not locate-reveal from inside the sidebar, in inbox mode, or when already revealed', () => {
+    const base = { collapsed: true, locateRevealed: false, inboxMode: false, hasTarget: true };
+    expect(shouldLocateRevealMainList({ ...base, collapsed: false })).toBe(false);
+    expect(shouldLocateRevealMainList({ ...base, inboxMode: true })).toBe(false);
+    expect(shouldLocateRevealMainList({ ...base, locateRevealed: true })).toBe(false);
   });
 
 });

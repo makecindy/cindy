@@ -84,6 +84,7 @@ import {
   persistDialogueGroupCollapsedKeys,
   loadMainListSectionCollapsed,
   persistMainListSectionCollapsed,
+  shouldLocateRevealMainList,
   DIALOGUE_GROUP_ALL_KEY,
   type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
@@ -109,7 +110,7 @@ import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { useMainListExpandNonce, usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -368,16 +369,17 @@ export function ProjectsSection({
   useEffect(() => {
     persistMainListSectionCollapsed(mainListCollapsed);
   }, [mainListCollapsed]);
-  const mainListExpandNonce = useMainListExpandNonce();
-  const previousMainListExpandNonceRef = useRef(mainListExpandNonce);
-  useEffect(() => {
-    if (mainListExpandNonce === previousMainListExpandNonceRef.current) return;
-    previousMainListExpandNonceRef.current = mainListExpandNonce;
-    setMainListCollapsed(false);
-  }, [mainListExpandNonce]);
+  const [locateReveal, setLocateReveal] = useState(false);
+  const [instantReveal, setInstantReveal] = useState(false);
+  const mainListEffectiveCollapsed = mainListCollapsed && !locateReveal;
   const toggleMainListCollapsed = useCallback(() => {
+    setInstantReveal(false);
+    if (locateReveal) {
+      setLocateReveal(false);
+      return;
+    }
     setMainListCollapsed((value) => !value);
-  }, []);
+  }, [locateReveal]);
   const [makeCreateOpen, setMakeCreateOpen] = useState(false);
   const [expandedDeviceSections, setExpandedDeviceSections] = useState<ReadonlySet<string>>(
     new Set(),
@@ -658,7 +660,20 @@ export function ProjectsSection({
   } | null>(null);
   if (pendingFocus && pendingFocus.nonce !== revealedProject?.nonce) {
     const target = pendingFocus.workingDir;
-    if (mainListCollapsed) setMainListCollapsed(false);
+    const targetComparisonKey = projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`);
+    const hasTarget = pendingFocus.sessionId
+      ? mixedEntries.some((entry) => entrySessions(entry).some((session) => session.id === pendingFocus.sessionId))
+      : mixedEntries.some((entry) => entry.kind === 'project'
+        && projectComparisonKey(entry.project.projectKey) === targetComparisonKey);
+    if (shouldLocateRevealMainList({
+      collapsed: mainListCollapsed,
+      locateRevealed: locateReveal,
+      inboxMode: taskListMode === 'inbox',
+      hasTarget,
+    })) {
+      setInstantReveal(true);
+      setLocateReveal(true);
+    }
     setRevealedProject({
       nonce: pendingFocus.nonce,
       comparisonKey: projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`),
@@ -1265,14 +1280,18 @@ export function ProjectsSection({
         sectionToggle={
           taskListMode === 'tasks' && hasMainListContent
             ? {
-                collapsed: mainListCollapsed,
-                label: t(mainListCollapsed ? 'ccAgent.sidebar.mainListToggleExpand' : 'ccAgent.sidebar.mainListToggleCollapse'),
+                collapsed: mainListEffectiveCollapsed,
+                label: t(mainListEffectiveCollapsed ? 'ccAgent.sidebar.mainListToggleExpand' : 'ccAgent.sidebar.mainListToggleCollapse'),
                 onClick: toggleMainListCollapsed,
               }
             : null
         }
       />
-      <SectionCollapse collapsed={mainListCollapsed}>
+      <SectionCollapse
+        collapsed={mainListEffectiveCollapsed}
+        className={instantReveal ? 'duration-0' : undefined}
+        innerClassName={instantReveal ? 'duration-0' : undefined}
+      >
         {taskListMode === 'tasks' && hasMainListContent ? (
           <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
           {!deviceGroupingActive &&

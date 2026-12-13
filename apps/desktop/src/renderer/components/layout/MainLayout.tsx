@@ -169,7 +169,7 @@ import { useCorruptionRestoredToast } from '@/hooks/useCorruptionRestoredToast';
 import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
-import { requestMainListSectionExpand, requestProjectFocus } from '@/state/pendingProjectFocus';
+import { requestProjectFocus } from '@/state/pendingProjectFocus';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { applyAskDeepLink } from '@/features/cc-agent/lib/askDeepLink';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -752,7 +752,6 @@ export function MainLayout() {
   currentPathRef.current = `${location.pathname}${location.search}`;
   const navigateToOrdinarySession = useStableCallback(
     (sessionId: string, messageClientId?: string, isLatest: () => boolean = () => true, deviceId?: string) => {
-      requestMainListSectionExpand();
       const remoteSession =
         remoteProjectsStore.getVisibleMergedRemoteSessions().find((s) =>
           s.id === sessionId && (!deviceId || s.deviceLinkDeviceId === deviceId)) ?? null;
@@ -822,6 +821,7 @@ export function MainLayout() {
     consumeAlert: requestIslandEntryAlertDisposal,
     openOrdinary: (sessionId, messageClientId, isLatest, deviceId) =>
       sessionEntryDepsRef.current.navigateToOrdinarySession(sessionId, messageClientId, isLatest, deviceId),
+    locateOrdinarySession: (sessionId) => requestProjectFocus('', { sessionId }),
   }));
   navigateToSessionRef.current = navigateToSession;
   useSessionEntryLocationCommits(navigateToSession);
