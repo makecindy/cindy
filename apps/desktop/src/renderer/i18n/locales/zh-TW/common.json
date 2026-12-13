@@ -24240,7 +24240,7 @@
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先歸檔現有成員騰出名額。",
       "hardLimit": "已達 {{count}} 人上限。",
-      "hardLimitWithResolution": "目前已有 {{active}} 人，已達到或超過 {{limit}} 人上限。可歸檔成員，或在設定中調高上限。",
+      "hardLimitWithResolution": "目前已有 {{active}} 人，上限是 {{limit}} 人。可歸檔成員，或在設定中調高上限。",
       "reachesHardLimit": "新增後將達到 {{count}} 人上限。",
       "overHardLimit": "還可新增 {{available}} 人，請減少 {{excess}} 人。可歸檔成員，或在設定中調高上限。",
       "submitDeviceOffline": "{{name}} 已離線",

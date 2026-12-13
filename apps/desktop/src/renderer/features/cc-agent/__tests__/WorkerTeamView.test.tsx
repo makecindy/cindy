@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppearanceMotionContext } from '@/appearance/AppearanceMotionContext';
 import { Tooltip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import englishCommon from '@/i18n/locales/en/common.json';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
 import { listOrcaTeamFavorites, removeOrcaTeamFavorite, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
@@ -47,7 +48,11 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string, options?: {
     count?: number; available?: number; excess?: number; active?: number; limit?: number; name?: string;
   }) => {
-    if (key === 'orca.teamView.hardLimitWithResolution') return `${key} ${options?.active} ${options?.limit}`;
+    if (key === 'orca.teamView.hardLimitWithResolution') {
+      return englishCommon.orca.teamView.hardLimitWithResolution
+        .replace('{{active}}', String(options?.active))
+        .replace('{{limit}}', String(options?.limit));
+    }
     if (key === 'orca.teamView.overHardLimit') return `${key} ${options?.available} ${options?.excess}`;
     if (key === 'orca.teamView.submitDeviceOffline' || key === 'orca.teamView.submitDeviceNeedsUpdate') return `${key} ${options?.name}`;
     return options?.count === undefined ? key : `${key} ${options.count}`;
@@ -240,7 +245,7 @@ it.each([8, 9])('offers a resolution when %i active members already fill the tea
   render(<Planner onSubmit={vi.fn()} onOpenLimitSettings={vi.fn()} initiallyEmpty existingMembers={[]}
     limits={{ activeCount, softLimit: 5, hardLimit: 8 }} />);
   await user.click(screen.getByRole('button', { name: 'Open planner' }));
-  expect(screen.getByRole('status').textContent).toBe(`orca.teamView.hardLimitWithResolution ${activeCount} 8`);
+  expect(screen.getByRole('status').textContent).toBe(`The team has ${activeCount} members; the limit is 8. Archive a member or raise the limit in Settings.`);
   expect(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' })).toBeTruthy();
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 0' }).disabled).toBe(true);
 });
@@ -254,7 +259,7 @@ it.each([8, 9])('preserves both draft members when %i active members already fil
   const view = render(planner(8));
   await user.click(screen.getByRole('button', { name: 'Open planner' }));
 
-  expect(screen.getByRole('status').textContent).toBe(`orca.teamView.hardLimitWithResolution ${activeCount} 8`);
+  expect(screen.getByRole('status').textContent).toBe(`The team has ${activeCount} members; the limit is 8. Archive a member or raise the limit in Settings.`);
   const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
   expect(submit.disabled).toBe(true);
   await user.click(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' }));

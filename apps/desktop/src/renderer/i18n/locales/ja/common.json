@@ -24240,7 +24240,7 @@
       "limitsUnavailable": "チームの上限を取得できません。",
       "applyHardLimit": "適用すると上限の {{count}} 人を超えます。空きがあれば一人ずつ追加するか、既存のメンバーをアーカイブしてください。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
-      "hardLimitWithResolution": "現在のチームは {{active}} 人で、上限の {{limit}} 人に達しているか、超えています。メンバーをアーカイブするか、設定で上限を引き上げてください。",
+      "hardLimitWithResolution": "現在のチームは {{active}} 人で、上限は {{limit}} 人です。メンバーをアーカイブするか、設定で上限を引き上げてください。",
       "reachesHardLimit": "追加するとチームの上限（{{count}} 人）に達します。",
       "overHardLimit": "あと {{available}} 人追加できます。この下書きから {{excess}} 人減らしてください。メンバーをアーカイブするか、設定で上限を引き上げてください。",
       "submitDeviceOffline": "{{name}} はオフラインです",

@@ -24380,7 +24380,7 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
-      "hardLimitWithResolution": "The current team size ({{active}}) is at or above the limit ({{limit}}). Archive a member or raise the limit in Settings.",
+      "hardLimitWithResolution": "The team has {{active}} members; the limit is {{limit}}. Archive a member or raise the limit in Settings.",
       "reachesHardLimit": "Adding these members will reach the {{count}}-member limit.",
       "overHardLimit": "You can add {{available}} more. Remove {{excess}} from this draft. Archive an existing member or raise the limit in Settings.",
       "submitDeviceOffline": "{{name}} is offline",

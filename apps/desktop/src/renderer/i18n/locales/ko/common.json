@@ -24240,7 +24240,7 @@
       "limitsUnavailable": "팀 인원 제한을 가져올 수 없습니다.",
       "applyHardLimit": "적용하면 {{count}}명 제한을 초과합니다. 자리가 있으면 한 명씩 추가하거나 기존 구성원을 보관해 자리를 확보하세요.",
       "hardLimit": "팀 인원 한도인 {{count}}명에 도달했습니다.",
-      "hardLimitWithResolution": "현재 팀 인원은 {{active}}명으로, 한도인 {{limit}}명에 도달했거나 이를 초과했습니다. 멤버를 보관하거나 설정에서 인원 한도를 높이세요.",
+      "hardLimitWithResolution": "현재 팀 인원은 {{active}}명이고, 한도는 {{limit}}명입니다. 멤버를 보관하거나 설정에서 인원 한도를 높이세요.",
       "reachesHardLimit": "추가하면 팀 인원 한도인 {{count}}명에 도달합니다.",
       "overHardLimit": "{{available}}명을 더 추가할 수 있습니다. 이 초안에서 {{excess}}명을 줄이세요. 멤버를 보관하거나 설정에서 인원 한도를 높이세요.",
       "submitDeviceOffline": "{{name}}이(가) 오프라인 상태입니다",
