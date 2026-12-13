@@ -21,10 +21,14 @@ import { createBotDmThreadSource } from './botDmThreadSource.js';
 async function database(t: TestContext) {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dm-thread-')));
   const appData = process.env.CINDY_HOST_APP_DATA_DIR;
-  t.after(() => {
-    if (appData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
-    else process.env.CINDY_HOST_APP_DATA_DIR = appData;
-    fs.rmSync(base, { recursive: true, force: true });
+  const cleanup: Array<() => unknown> = [];
+  t.after(async () => {
+    try { for (const close of cleanup.reverse()) await close(); }
+    finally {
+      if (appData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = appData;
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
   process.env.CINDY_HOST_APP_DATA_DIR = base;
   const profile = path.join(base, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
@@ -39,11 +43,11 @@ async function database(t: TestContext) {
       profile: root, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused',
     }),
   }, () => state.held);
-  t.after(() => occupancy.release());
+  cleanup.push(() => occupancy.release());
   const lease = occupancy.admission;
   assert.ok(lease);
   const f = openForkDatabase(profile);
-  t.after(() => f.close());
+  cleanup.push(() => f.close());
   const published: unknown[] = [];
   const history = createHostEventPersistence({
     getOwner: getCurrentDbClientSnapshot, isCurrent: () => getCurrentDbClientSnapshot()?.client === f.client,
