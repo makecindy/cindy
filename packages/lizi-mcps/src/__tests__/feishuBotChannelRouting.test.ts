@@ -1,4 +1,4 @@
-import { PersonalFeishuCardPermissionError } from '@cindy/maker-shared/feishu-card-setup';
+import { feishuCardSetupLinks, PersonalFeishuCardPermissionError, ScheduledFeishuGroupPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -225,4 +225,35 @@ it.each([
       expect(message).not.toContain('https://');
     }
   } finally { await cleanup(); }
+});
+
+
+it.each([
+  ['feishu', 'cli_0123456789abcdef', 'https://open.feishu.cn'],
+  ['lark', 'cli_0123456789abcdef', 'https://open.larksuite.com'],
+  [undefined, undefined, undefined],
+])('reports an unsent scheduled group card and uses the current app link for %s', async (service, appId, origin) => {
+  const interactiveCard = vi.fn().mockRejectedValue(new ScheduledFeishuGroupPermissionError(service, appId));
+  const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
+  try {
+    const result = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'op' } });
+    const payload = JSON.parse((result.content as { text: string }[])[0]!.text);
+    expect(result.isError).toBe(true);
+    expect(payload).toMatchObject({
+      ok: false, errorCode: 'FEISHU_99991672',
+      message: expect.stringContaining('卡片没有发出。机器人需要「获取群组信息」类只读权限（im:chat:readonly）。'),
+    });
+    if (origin) {
+      expect(payload.message).toContain(`[开通权限](${origin}/app/${appId}/auth?q=im%3Achat%3Areadonly&op_from=openapi&token_type=tenant)`);
+    } else {
+      expect(payload.message).toContain('在开发者后台为当前绑定的应用开通权限');
+      expect(payload.message).not.toContain('https://');
+    }
+  } finally { await cleanup(); }
+});
+
+it('encodes multiple setup permissions in the same search query', () => {
+  const permissions = ['im:chat:readonly', 'cardkit:card:write'];
+  const link = feishuCardSetupLinks('feishu', 'cli_0123456789abcdef', permissions)?.app?.permission;
+  expect(new URL(link!).searchParams.get('q')).toBe(permissions.join(','));
 });

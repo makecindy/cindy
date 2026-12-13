@@ -8,7 +8,7 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
-import type { FeishuIM } from '@cindy/im';
+import { FeishuApiError, type FeishuIM } from '@cindy/im';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
 import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
@@ -301,6 +301,47 @@ it('preserves an unreadable grant file and leaves the scheduled result on the de
   expect(await fs.readFile(file, 'utf8')).toBe('{truncated');
 });
 
+
+it.each([false, true])('distinguishes a refused personal group preflight from an earlier unresolved send (replay=%s)', async (replay) => {
+  const appId = 'cli_0123456789abcdef';
+  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied' });
+  const native = vi.fn<FeishuToolTransport['callApi']>().mockRejectedValue(refusal);
+  if (replay) {
+    native.mockResolvedValueOnce({ data: { is_in_chat: true } })
+      .mockResolvedValueOnce({ data: { card_id: 'entity' } })
+      .mockRejectedValueOnce(new Error('CARD_SEND_UNKNOWN'));
+  }
+  personal = true;
+  detach = attachPersonalCards({
+    getBotAppId: () => appId, getCardSetupApp: () => ({ service: 'feishu', appId }),
+    getOwnerOpenId: () => 'owner', getStatus: () => ({ kind: 'connected' }),
+    cardBindingGeneration: () => 'generation', onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
+    callApi: native,
+  } as unknown as FeishuIM, 'personal-test', undefined, id => id === 'task' ? 'g/group' : undefined);
+
+  if (replay) {
+    const first = await begin();
+    try {
+      await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_SEND_UNKNOWN');
+      expect(native).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'POST', path: '/open-apis/im/v1/messages' }));
+      expect(readRunDeliveries()(runId)).toMatchObject({ card: 'UNKNOWN', pending: expect.any(Object) });
+    } finally { first.release(); }
+    native.mockClear();
+  }
+
+  const current = await begin();
+  try {
+    if (replay) {
+      await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+      expect(readRunDeliveries()(runId)).toMatchObject({ card: 'UNKNOWN', pending: expect.any(Object) });
+    } else {
+      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId });
+      expect(readRunDeliveries()(runId)).toEqual({ card: 'FEISHU_99991672' });
+      await expect(current.finish('result')).resolves.toContain('99991672');
+    }
+    expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/group/members/is_in_chat' });
+  } finally { current.release(); }
+});
 
 it('sends a desktop-bound plan to the personal topic and refuses to widen the target when the anchor disappears', async () => {
   const native = vi.fn<FeishuToolTransport['callApi']>(async args => {
