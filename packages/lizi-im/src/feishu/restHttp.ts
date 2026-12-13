@@ -67,7 +67,6 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
   if (result && typeof result === 'object') {
     const code = 'code' in result ? safeCode(result.code) : undefined;
     if (code === 99991672) {
-      // The SDK uses the same return type for a successful result and an HTTP 200 business error.
       return safeFailureBody(result as FeishuFailureBody) as R;
     }
     if ('msg' in result) {
