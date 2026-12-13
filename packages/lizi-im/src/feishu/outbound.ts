@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingCardWritePermission } from './restHttp.js';
+import { createFeishuRestHttp, createFeishuTenantRest, missingCardWritePermission } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
@@ -358,11 +358,12 @@ export function bindClient(c: BotCredentials): void {
   if (!sameBoundAccount(c)) clearAccountScopedOutboundState();
   S().lastBoundCreds = c;
   S().creds = c;
-  const redact = getScope().redactRestErrors;
-  const createHttp = () => {
-    const http = Lark.defaultHttpInstance as unknown as Lark.HttpInstance;
-    return redact ? createRedactedFeishuRestHttp(http) : http;
-  };
+  const scope = getScope();
+  const redact = scope.redactRestErrors;
+  const createHttp = () => createFeishuRestHttp(
+    Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+    { redactRestErrors: redact, requestGuard: scope.requestGuard },
+  );
   const rest = createFeishuTenantRest(createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});
@@ -862,6 +863,7 @@ export function isPinnedAccountCurrent(): boolean {
 }
 
 function ensureClient(): Lark.Client {
+  getScope().requestGuard?.assertCurrent();
   const pin = pinnedAccount.getStore();
   if (pin) {
     if (pin.epoch !== S().accountEpoch) {
