@@ -125,7 +125,13 @@ async function fixture(context: TestContext) {
     swapLedger() {
       const ledger = path.join(fs.realpathSync.native(profile), WRITER_ADMISSION_LEDGER_FILE);
       fs.copyFileSync(ledger, ledger + '.swap');
-      fs.renameSync(ledger + '.swap', ledger);
+      try { fs.renameSync(ledger + '.swap', ledger); }
+      catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code!)) throw error;
+        fs.rmSync(ledger + '.swap', { force: true });
+        context.skip('OS prevents replacement of the open SQLite ledger');
+        inner.release();
+      }
     },
   };
 }
