@@ -82,6 +82,8 @@ import {
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
   persistDialogueGroupCollapsedKeys,
+  loadMainListSectionCollapsed,
+  persistMainListSectionCollapsed,
   DIALOGUE_GROUP_ALL_KEY,
   type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
@@ -362,6 +364,13 @@ export function ProjectsSection({
   const projectDragEnabled = customProjectOrder;
   const projectKeysForOrderBaseline = allProjectKeysForOrder;
   const [showAllProjects, setShowAllProjects] = useCollapsibleShowAll(false);
+  const [mainListCollapsed, setMainListCollapsed] = useState(loadMainListSectionCollapsed);
+  useEffect(() => {
+    persistMainListSectionCollapsed(mainListCollapsed);
+  }, [mainListCollapsed]);
+  const toggleMainListCollapsed = useCallback(() => {
+    setMainListCollapsed((value) => !value);
+  }, []);
   const [makeCreateOpen, setMakeCreateOpen] = useState(false);
   const [expandedDeviceSections, setExpandedDeviceSections] = useState<ReadonlySet<string>>(
     new Set(),
@@ -642,6 +651,7 @@ export function ProjectsSection({
   } | null>(null);
   if (pendingFocus && pendingFocus.nonce !== revealedProject?.nonce) {
     const target = pendingFocus.workingDir;
+    if (mainListCollapsed) setMainListCollapsed(false);
     setRevealedProject({
       nonce: pendingFocus.nonce,
       comparisonKey: projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`),
@@ -1245,9 +1255,19 @@ export function ProjectsSection({
               }
             : null
         }
+        sectionToggle={
+          taskListMode === 'tasks' && hasMainListContent
+            ? {
+                collapsed: mainListCollapsed,
+                label: t(mainListCollapsed ? 'ccAgent.sidebar.mainListToggleExpand' : 'ccAgent.sidebar.mainListToggleCollapse'),
+                onClick: toggleMainListCollapsed,
+              }
+            : null
+        }
       />
-      {taskListMode === 'tasks' && hasMainListContent ? (
-        <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
+      <SectionCollapse collapsed={mainListCollapsed}>
+        {taskListMode === 'tasks' && hasMainListContent ? (
+          <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
           {!deviceGroupingActive &&
             visibleMixedEntries
               .filter((entry) => entry.kind === 'cindy-make-group')
@@ -1517,8 +1537,9 @@ export function ProjectsSection({
           {!deviceGroupingActive && projectsOverflow && (
             <ShowAllEntriesButton count={projectsTotal} onClick={() => setShowAllProjects(true)} />
           )}
-        </div>
-      ) : null}
+          </div>
+        ) : null}
+      </SectionCollapse>
       {taskListMode === 'inbox' && visibleProjectImports.length > 0 && (
         <div className="px-3 pt-1 pb-1">
           {renderProjectImportRows(visibleProjectImports, false)}

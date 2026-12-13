@@ -20296,6 +20296,8 @@
       "pinned": "ピン留め",
       "pinnedToggleExpand": "ピン留めを展開",
       "pinnedToggleCollapse": "ピン留めを折りたたむ",
+      "mainListToggleExpand": "すべてのタスクを展開",
+      "mainListToggleCollapse": "すべてのタスクを折りたたむ",
       "pinnedShowMore": "もっと見る",
       "viewStyle": "表示スタイルを切り替え",
       "viewStyleList": "テキスト",

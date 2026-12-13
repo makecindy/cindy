@@ -20296,6 +20296,8 @@
       "pinned": "置顶",
       "pinnedToggleExpand": "展开置顶",
       "pinnedToggleCollapse": "收起置顶",
+      "mainListToggleExpand": "展开全部任务",
+      "mainListToggleCollapse": "收起全部任务",
       "pinnedShowMore": "更多",
       "viewStyle": "切换显示样式",
       "viewStyleList": "文字",

@@ -41,6 +41,8 @@ import {
   persistDialogueGroupCollapsedKeys,
   loadPinnedSectionCollapsed,
   persistPinnedSectionCollapsed,
+  loadMainListSectionCollapsed,
+  persistMainListSectionCollapsed,
   persistStatus,
   persistProjects,
   persistGroupBy,
@@ -599,6 +601,19 @@ describe('pinnedSectionCollapsed（置顶段收起跨重启保留）', () => {
     expect(loadPinnedSectionCollapsed()).toBe(true);
     persistPinnedSectionCollapsed(false);
     expect(loadPinnedSectionCollapsed()).toBe(false);
+  });
+});
+
+describe('mainListSectionCollapsed（全部任务段收起跨重启保留）', () => {
+  beforeEach(() => installMemoryLocalStorage());
+  afterEach(() => uninstallLocalStorage());
+
+  it('defaults to expanded and restores the last toggle', () => {
+    expect(loadMainListSectionCollapsed()).toBe(false);
+    persistMainListSectionCollapsed(true);
+    expect(loadMainListSectionCollapsed()).toBe(true);
+    persistMainListSectionCollapsed(false);
+    expect(loadMainListSectionCollapsed()).toBe(false);
   });
 });
 

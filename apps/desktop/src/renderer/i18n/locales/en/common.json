@@ -20405,6 +20405,8 @@
       "pinned": "Pinned",
       "pinnedToggleExpand": "Expand pinned",
       "pinnedToggleCollapse": "Collapse pinned",
+      "mainListToggleExpand": "Expand all sessions",
+      "mainListToggleCollapse": "Collapse all sessions",
       "pinnedShowMore": "More",
       "viewStyle": "Switch view style",
       "viewStyleList": "Text",
