@@ -844,6 +844,41 @@ describe('model source second line', () => {
     }
   });
 
+  it('keeps Qianfan quota on its own runtime when the same connection uses Bailian Personal', async () => {
+    const mixed: ProviderView = {
+      ...provider('qianfan-and-bailian'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['codex', 'pi', 'claude-code'], routing: {
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header',
+          catalogPresetId: 'aliyun-bailian-token-plan-cn' },
+        'claude-code': { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => ({
+      status: 'ready', stale: false, snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 }
+        : { kind: 'bailian-personal-quota', usedPercent: 20, fetchedAt: now, resetsAt: now + 60_000 },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[mixed]} scope={local}>
+        <ModelSourceDetails providerId={mixed.id} label="Qianfan branch" modelId="ernie" agent="codex" />
+        <ModelSourceDetails providerId={mixed.id} label="Bailian branch" modelId="qwen" agent="pi" />
+        <ModelSourceDetails providerId={mixed.id} label="Unrelated endpoint" modelId="other" agent="claude-code" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
+      const [qianfan, bailian, other] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(qianfan?.textContent).toContain('75 / 100 credits');
+      expect(qianfan?.textContent).not.toContain('80%');
+      expect(bailian?.textContent).toContain('80%');
+      expect(other?.textContent).not.toMatch(/75%|80%/);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['no-credentials', 'invalid-response'] as const)('only falls back to the second MiMo route for missing credentials (%s)', async (error) => {
     const mixed: ProviderView = {
       ...provider('mixed-qianfan-mimo'), auth: { method: 'apiKey' }, access: { kind: 'api' },
@@ -880,7 +915,7 @@ describe('model source second line', () => {
     }
   });
 
-  it('renders bound Coding Plan quota in local model details and never reads it for a remote directory', async () => {
+  it('labels each local Bailian Coding Plan window in the title and skips remote directories', async () => {
     const coding: ProviderView = {
       ...provider('bailian-coding'),
       auth: { method: 'apiKey' },
@@ -893,7 +928,11 @@ describe('model source second line', () => {
       stale: false,
       snapshot: {
         kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now,
-        windows: [{ id: 'perWeek', remaining: 62, total: 100, resetsAt: now + 60_000 }],
+        windows: [
+          { id: 'per5Hour', remaining: 80, total: 100, resetsAt: now + 2 * 3_600_000 },
+          { id: 'perWeek', remaining: 60, total: 100, resetsAt: now + 2 * 86_400_000 },
+          { id: 'perBillMonth', remaining: 25, total: 100, resetsAt: now + 10 * 86_400_000 },
+        ],
       },
     }));
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
@@ -902,13 +941,19 @@ describe('model source second line', () => {
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
       expect(view.container.textContent).toContain('pro');
-      expect(view.container.textContent).toContain('62%');
+      const row = view.container.querySelector('[data-model-source-details]');
+      expect(row?.textContent).toContain('10天 25%');
+      expect(row?.textContent).not.toContain('limit_month_total');
+      const title = row?.getAttribute('title');
+      expect(title).toContain('providerAccountUsage.kimi.limit_5h · 2小时 · 剩余 80%');
+      expect(title).toContain('providerAccountUsage.kimi.limit_7d · 2天 · 剩余 60%');
+      expect(title).toContain('providerAccountUsage.kimi.limit_month_total · 10天 · 剩余 25%');
       view.unmount();
       const remote = render(
         <ModelSourceUsageProvider providers={[coding]} scope={{ deviceId: 'remote-peer' }}>{details(coding.id, 'qwen3')}</ModelSourceUsageProvider>,
       );
       await act(async () => {});
-      expect(remote.container.textContent).not.toContain('62%');
+      expect(remote.container.textContent).not.toContain('25%');
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
     } finally {
       cleanup();

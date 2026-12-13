@@ -106,6 +106,8 @@
     "fetchingPdf": "方自机取回 PDF…",
     "androidPdfHint": "Android 暂不能于 Cindy 内先览 PDF。请点下方「输出 / 分享」，择 PDF 阅读器开之。",
     "unsupportedType": "此类暂不能于手机上先览",
+    "unsupportedVideoFormat": "iOS 暂不能直演此影式。更新机上 Cindy 后可自转码，或点下方输出原卷。",
+    "playbackFailed": "此媒介未能播演，可再试或输出原卷。",
     "oversize": "卷逾先览之上限（{{size}}），可取下原卷观之",
     "oversizeUnknown": "过大",
     "binaryFile": "二进位之卷，不能以文字先览",

@@ -320,7 +320,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const cwd = session.cwd || os.homedir();
   const targetDir = path.join(resolveClaudeProjectsRoot(), sanitizeClaudeProjectKey(cwd));
   const target = path.join(targetDir, `${newId}.jsonl`);
-  await writeMigratedTranscript(createReadStream(file), target, { context, agent: 'cc' });
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { context, agent: 'cc' }, ctx.assertCurrent);
   const sidecar = path.join(path.dirname(file), oldId);
   for (const f of await walkFiles(sidecar, () => true, { maxDepth: 3 })) {
     const rel = path.relative(sidecar, f.file);
@@ -328,8 +328,9 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
     const dest = path.join(targetDir, newId, rel);
     await writeMigratedTranscript(
       createReadStream(f.file),
-      dest,
+      ctx.pathFor?.(dest) ?? dest,
       f.file.endsWith('.jsonl') ? { context, agent: 'cc' } : null,
+      ctx.assertCurrent,
     );
   }
   return { sdkSessionId: newId };

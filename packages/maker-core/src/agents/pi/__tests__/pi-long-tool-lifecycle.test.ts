@@ -140,7 +140,7 @@ vi.mock('../transport.js', async (importOriginal) => {
             if (rejectedPrompt) return;
             if (loseNextPrompt) return endOutput();
             output({ type: 'agent_start' });
-            if (restored && cmd.message === 'Continue') {
+            if (restored && cmd.message === 'Full access is now disabled. Follow the current task permissions.\\n\\nNo extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.\\n\\nContinue') {
               output({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
                 content: [{ type: 'text', text: restored }] } });
               output({ type: 'agent_settled' });
@@ -383,7 +383,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
     ] }));
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
-      type: 'status', data: expect.objectContaining({ status: 'Compacting context…' }),
+      type: 'status', data: expect.objectContaining({ status: 'Compacting...' }),
     })));
     expect(events).toContainEqual(expect.objectContaining({
       type: 'text', data: expect.objectContaining({ text: 'Build finished.', isFinal: true }),

@@ -13,6 +13,7 @@ import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
 import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
+import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
 import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/ghostSavedCredentials.ts';
 import { GhostConnectionManager } from '../../desktop/src/main/cindy-brain/ghostConnections.ts';
@@ -34,6 +35,8 @@ import { heldCredentialError, holdCredentialFetch } from './agent/held-credentia
 import { createLiziMcpProviders } from '@cindy/mcps';
 import { buildGhostHostCapabilities } from '@cindy/plugin-protocol';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
+import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import { listInstalledPlugins } from './plugins.mjs';
@@ -169,6 +172,43 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   } finally { await api.network.disposeAll(); }
 });
 
+test('Host assembly exchanges public and debug identity tokens through the plugin identity endpoint and keeps the organization endpoint', async () => {
+  const noop = () => {};
+  const posts = [];
+  const imports = new Proxy({
+    ConnectionTokenProvider, connectionTokenRequestFor,
+    createLogger: () => ({ warn: noop, info: noop }),
+  }, { get: (target, name) => name in target ? target[name] : /^[A-Z]/.test(String(name)) ? class {} : () => ({}) });
+  const module = { exports: {} };
+  credentialAssembly[0](name => name === 'node:module' ? { createRequire: () => ({ resolve: () => '/fixture/sqlite' }) }
+    : name.startsWith('node:') ? createRequire(import.meta.url)(name) : imports, module, module.exports);
+  const secret = { readGhostSecret: () => null, readGhostSecretStrict: () => null, storeGhostSecret: () => true,
+    removeGhostSecret: noop, readGhostSecretTail: () => null, revision: () => 'r', listGhostAccountReferenceKeys: () => [] };
+  const authorization = module.exports.createHostPluginAuthorization({ owner: 'owner', root: (...parts) => parts.join('/'),
+    current: () => true, assertCurrent: noop, getGhost: () => null, list: () => [], secret, kv: {}, identity: {},
+    account: { hasLogin: () => true, endpoint: () => 'https://auth.invalid', openExternal: noop,
+      post: async (service, route, body, allowedErrorCodes) => {
+        posts.push({ service, route, body, allowedErrorCodes });
+        return { token: 'synthetic-token', expiresIn: route.includes('plugin-identity') ? 600 : 1800, audience: body.audience };
+      } },
+    publish: noop, signal: new AbortController().signal });
+  const tokens = authorization.connectionTokens;
+  await tokens.getToken({ membershipId: 'member', audience: 'org:plugin-a' });
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:public:plugin-a', kind: 'public',
+    hostname: 'api.example.com', releaseId: 'release-1' });
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:dev:plugin-a', kind: 'debug', hostname: 'api.example.com' });
+  assert.deepEqual(posts.map(({ route, body }) => ({ route, body })), [
+    { route: '/api/auth/connections/token', body: { audience: 'org:plugin-a' } },
+    { route: '/api/auth/plugin-identity/token', body: { audience: 'cindy:public:plugin-a', host: 'api.example.com', releaseId: 'release-1' } },
+    { route: '/api/auth/plugin-identity/token', body: { audience: 'cindy:dev:plugin-a', host: 'api.example.com' } },
+  ]);
+  assert.deepEqual(posts[0].allowedErrorCodes, []);
+  assert.ok(posts[1].allowedErrorCodes.includes('ORG_NOT_ADOPTED'));
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:public:plugin-a', kind: 'public',
+    hostname: 'other.example.com', releaseId: 'release-1' });
+  assert.equal(posts.length, 4, 'a different host must not reuse the cached token');
+});
+
 test('while a desktop uses the profile, plugin OAuth renews and writes nothing', async () => {
   const records = new Map([
     ['target:account-accounts', JSON.stringify({ accounts: [{ id: 'acc1', status: 'connected' }], defaultAccountId: 'acc1' })],
@@ -241,6 +281,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
 test('page tools accept a null task without changing task-bound context', async t => {
   let runPageTool;
   let held = false;
+  let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
   const contexts = [], restored = [];
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
@@ -253,7 +294,8 @@ test('page tools accept a null task without changing task-bound context', async 
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
     createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
-    createAnswerPluginCall: () => ({ call: async () => ({}) }),
+    createAnswerPluginCall: ports => ({ call: () => answerStep(ports) }),
+    extractIpcError, throwIpcError,
     createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
@@ -269,7 +311,7 @@ test('page tools accept a null task without changing task-bound context', async 
   const localRequire = createRequire(import.meta.url), gatewayModule = { exports: {} };
   new Function('require', 'module', 'exports', built.outputFiles[0].text)(
     name => name.startsWith('node:') ? localRequire(name) : boundaries, gatewayModule, gatewayModule.exports);
-  gatewayModule.exports.createHostPluginGateway({
+  const gateway = gatewayModule.exports.createHostPluginGateway({
     runtime: {
       current: () => true,
       assertCurrent() {},
@@ -306,6 +348,26 @@ test('page tools accept a null task without changing task-bound context', async 
       {}, new AbortController().signal);
     assert.equal(result.isError, true);
     assert.deepEqual(JSON.parse(result.content[0].text), interrupted);
+  });
+
+  await t.test('answer tool failures preserve a retired profile lease without forwarding plugin errors', async () => {
+    let generation = 0;
+    const guard = () => {
+      if (generation !== 0) throwIpcError('PRECONDITION_FAILED', 'Plugin profile changed');
+    };
+    answerStep = async () => { throw new Error('fixture private plugin error'); };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] ANSWER_CALL_FAILED',
+    });
+    answerStep = async ports => {
+      await Promise.resolve();
+      generation += 2;
+      await ports.assertSession(session.id);
+      assert.fail('the stale guard must abort the call');
+    };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Plugin profile changed',
+    });
   });
 });
 

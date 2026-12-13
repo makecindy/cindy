@@ -434,6 +434,24 @@ export function omitGhostCardFormPreview(html: string): string {
   return removed ? serialize(doc) : html;
 }
 
+export const PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE = 'plugin-card-remote-session-links';
+
+export interface GhostCardSessionLink {
+  sessionId: string;
+  deviceId?: string;
+}
+
+const GHOST_CARD_SESSION_LINK_RE = /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})(?:\?device=([A-Za-z0-9_-]{1,128}))?$/;
+
+export function parseGhostCardSessionLink(url: string): GhostCardSessionLink | null {
+  if (typeof url !== 'string') return null;
+  const match = GHOST_CARD_SESSION_LINK_RE.exec(url);
+  if (!match) return null;
+  const [, sessionId, deviceId] = match;
+  if (deviceId === 'local') return null;
+  return deviceId ? { sessionId, deviceId } : { sessionId };
+}
+
 export function ghostCardSessionLinkId(url: string): string | null {
-  return typeof url === 'string' ? /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})$/.exec(url)?.[1] ?? null : null;
+  return parseGhostCardSessionLink(url)?.sessionId ?? null;
 }

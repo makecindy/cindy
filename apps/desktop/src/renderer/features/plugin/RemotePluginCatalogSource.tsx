@@ -30,6 +30,7 @@ import {
   validRunningEngineTurnCount,
 } from '@/cindy-brain/GhostInstallConsentHost';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
+import { consentPluginIdentitySource } from '../../../shared/ghostPermissionDetail';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 import type {
@@ -407,7 +408,8 @@ export function RemotePluginCatalogSource({
                 </p>}
                 <GhostInstallConsentContent facts={consent.facts} origin={consent.origin} communityMarket={consent.communityMarket}
                   capabilityOnly={consent.purpose === 'ui-capability'} originSourceChanged={consent.originSourceChanged === true}
-                  originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount} />
+                  originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount}
+                  identitySource={consentPluginIdentitySource(consent)} />
               </>,
               confirmText: t(
                 consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : interruptEngineTurns

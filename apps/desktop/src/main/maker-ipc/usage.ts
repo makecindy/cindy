@@ -132,7 +132,7 @@ const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
     await recordClaudeSubscriptionUsageSnapshot(snapshot);
   },
   clearSnapshot: async () => {
-    clearClaudeAccountCapacity('default');
+    clearClaudeAccountCapacity('default', undefined, 'usage-snapshot-cleared');
     await clearClaudeSubscriptionUsageSnapshot();
   },
   readCachedSnapshot: readClaudeSubscriptionUsageSnapshot,

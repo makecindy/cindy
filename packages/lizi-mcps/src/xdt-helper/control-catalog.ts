@@ -30,6 +30,7 @@ const helper = (key: string, domain: string, title: string, summary: string, too
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   'native.send_to_session': [
+    '创建普通任务', '新建普通任务', '创建任务', '新建任务', 'create a task', 'create task',
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
@@ -38,12 +39,18 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     '给伙伴发消息', 'send to session', 'message another task', 'send a message to another task', 'send a message to another session',
     'steer another task', 'steer a task',
   ],
+  'native.list_tasks': [
+    '我有哪些待处理问题', '待处理任务', '待处理列表', '看下待处理', '看下收件箱', '收件箱里有什么', '有哪些未读任务',
+    '哪些任务卡住了', '哪些任务出错了', '正在跑哪些任务', '伙伴有哪些待处理',
+    'task inbox', 'pending tasks', 'needs attention', 'unread tasks', 'list tasks',
+  ],
   'native.list_dispatched_tasks': [
     '派出的任务', '派出去的任务', '我派出的任务', '派出任务一览', '新建的任务怎么样了', '派出去的任务怎么样了',
     'dispatched tasks', 'tasks I created', 'delegated tasks status',
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
+  helper('models.available', 'models', '可用模型和常用情况', '按型号或来源查合并路由、混合组、直连、额度与重置时间。用 query 搜索，或传 overview=true 查看默认配置和近期用量。', ['list_available_models'], ['常用模型', '模型目录', '可用模型', '剩余额度', '重置时间', 'available models', 'model usage']),
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
   helper('models.subscription-usage', 'models', '订阅用量', '只读查询执行电脑上各 Claude/Codex 账号的套餐、额度窗口与更新时间；插件需声明用量读取权限。', ['get_subscription_usage'], ['usage', 'quota', '用量', '额度', '配额', '订阅', '账号', 'Claude', 'Codex']),
   helper('models.session-quota', 'models', '任务额度', '只读查询任务实际执行来源的额度窗口和余额。支持已授权的同账号电脑与供应商分享。', ['get_session_quota'], ['session quota', '任务额度', '会话额度', '远程额度', '分享额度']),
@@ -73,9 +80,10 @@ export const CONTROL_CATALOG: readonly Control[] = [
   { key: 'automations.schedule', domain: 'automations', title: '自动化设置与运行', summary: '时间、时区、模型、脚本、位置、暂停与恢复。', aliases: ['automation', 'schedule', 'cron', '自动化', '定时', '时间'], server: 'cindy_scheduler', tools: ['schedule_list', 'schedule_get', 'schedule_update', 'schedule_create', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_list_models'], notes: 'intervalMs 非空时优先于 cronExpr；改时间需同时核对时区和 nextFireAt。保存不会立即运行；run_now 是独立动作。' },
   helper('projects.management', 'projects', '项目管理', '查询、创建、修改和删除项目；可跨电脑按名称自动分配目录、从 GitHub/GitLab 链接克隆，设置名称、图标、项目目录和消息免打扰（跨电脑要求目标支持），并查询自动图标与来源。', ['list_projects', 'create_project', 'rename_project', 'get_project_icon', 'get_project_info', 'update_project_info', 'remove_project'], ['project', '项目', '工作目录']),
   helper('tasks.shared-progress', 'groups-and-sharing', '查看共享任务进度', '使用已加入的共享任务链接，读取同事任务的最新运行状态和对话记录。', ['get_shared_task_progress'], ['共享任务', '同事共享', '复制任务链接', '分析任务', '监控进度', '跟进进度', 'shared task', 'monitor progress']),
-  helper('tasks.history', 'tasks', '历史对话与任务记录检索', '按关键词、话题、时间或伙伴查找和读取 Cindy 历史对话、老会话与聊天记录（附任务链接 sessionUrl）；支持本机与同账号跨电脑，并可查离线伙伴云端私聊。', ['search_chat_history', 'list_sessions', 'get_chat_history'], ['老对话', '历史对话', '历史会话', '历史记录', '历史消息', '聊天记录', '对话记录', '历史任务', '以前聊过', '之前聊过', '查对话', '找对话', '搜对话', '查历史', '搜历史', '历史', 'chat history', 'old conversation', 'past conversation', 'session history', 'search history'], '查普通任务、老对话或伙伴私聊记录默认优先用此项；单任务最新回复与待答问题摘要见 native.get_task_digest；仅当用户明确指多人群聊时才用 groups.messages。'),
+  helper('tasks.inbox', 'tasks', '任务收件箱与实时待处理视图', '按收件箱视图（待处理 inbox、需关注 needs_attention、进行中 working、稍后处理 snoozed、全部 all）查询任务实时状态与汇总计数，可按伙伴 teammate_id 筛选并跨电脑查询（device="all"）；配套支持在桌面窗口打开任务与收件箱「完成」。', ['list_tasks', 'complete_sessions', 'open_session'], ['待处理', '收件箱', '待办', '未读', '需关注', '进行中', '任务列表', '卡住', '报错', '打开任务', '切换任务', '完成任务', '标记完成', 'inbox', 'pending', 'unread', 'needs attention', 'working', 'open task', 'open session', 'complete task'], '用户问「我有哪些待处理问题 / 收件箱有什么 / 哪些任务在等我」时优先调 list_tasks(view="inbox") 或 list_tasks(view="needs_attention")；按伙伴查看传 teammate_id。open_session 仅在具备桌面窗口的宿主可用。'),
+  helper('tasks.history', 'tasks', '历史对话与任务记录检索', '按关键词、话题、时间或伙伴查找和读取 Cindy 历史对话、老会话与聊天记录（附任务链接 sessionUrl）；支持本机与同账号跨电脑，并可查离线伙伴云端私聊。', ['search_chat_history', 'list_sessions', 'get_chat_history'], ['老对话', '历史对话', '历史会话', '历史记录', '历史消息', '聊天记录', '对话记录', '历史任务', '以前聊过', '之前聊过', '查对话', '找对话', '搜对话', '查历史', '搜历史', '历史', 'chat history', 'old conversation', 'past conversation', 'session history', 'search history'], '查普通任务、老对话或伙伴私聊记录默认优先用此项；查当前收件箱待处理/实时状态优先用 tasks.inbox（list_tasks）；单任务最新回复与待答问题摘要见 native.get_task_digest；仅当用户明确指多人群聊时才用 groups.messages。'),
   helper('tasks.runtime', 'tasks', '任务运行设置', '当前/指定任务（含同账号另一台电脑与协同 Worker）的 Harness、模型、智能路由与退出、权限、上下文窗口档位、运行状态及暂停、恢复、重试、压缩。', ['get_session_runtime', 'set_session_runtime', 'get_session_context_window', 'set_session_context_window', 'get_current_session_id', 'control_session'], ['task', 'session', '任务', '上下文窗口', '调整窗口', '窗口', '1M', '退出智能路由', '自动换来源', 'context window', '权限', 'harness', '暂停', '恢复', '重试', '压缩', 'pause', 'resume', 'retry', 'compact']),
-  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务；均可逆、不删数据。默认本机，也可操作同账号另一台电脑上的任务。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
+  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务。默认本机，也可操作同账号另一台电脑上的任务。收件箱「完成」与桌面主窗口打开任务见 tasks.inbox。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_tasks / list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
   helper('tasks.turn-notification', 'tasks', '当前轮次静默与恢复提醒', '把当前任务正在执行的这一轮设为静默（跳过完成通知、未读绿点、列表顶置与收件箱待处理），或在静默轮次内主动恢复提醒；失败或需要用户交互时自动提醒。', ['silence_current_turn', 'notify_current_turn'], ['静默', '免打扰', '不通知', '恢复提醒', '通知', '当前轮', 'silence', 'silent', 'notify', 'mute', 'quiet', 'turn']),
   helper('tasks.lifecycle', 'tasks', '删除、分叉与回退', '删除明确任务，从指定消息分叉或恢复检查点，沿用宿主历史与运行清理。', ['delete_session', 'fork_session', 'rewind_session'], ['删除任务', '分叉', '回退', '检查点', 'delete task', 'fork', 'rewind'], '删除与回退风险固定为逐次确认；跨电脑使用 deviceId::sessionId，结果不明时先查询，不能自动重发。'),
   { key: 'devices.ssh', domain: 'devices', title: 'SSH 连接与设备名字', summary: 'SSH 主机的查询、创建、改名、修改和移除。', aliases: ['ssh', '主机', '设备名字', '设备名', '改名'], server: 'cindy_ssh', tools: ['ssh_list_hosts', 'ssh_add_host', 'ssh_update_host', 'ssh_remove_host', 'ssh_reload_config'], notes: '显示名与连接 alias 区分；改名不修改远端机器 hostname。' },
@@ -160,6 +168,7 @@ export type ControlQuery = { key?: string; category?: string; toolQuery?: string
 interface ToolInfo { name: string; description: string; inputSchema?: unknown; }
 interface Deps {
   registry: XdtHelperToolRegistry;
+  taskOptions?: () => Promise<Record<string, unknown>>;
   allowedNames(): Promise<ReadonlySet<string>>;
   readRuntime?: RuntimeCapabilityReader;
   scopeKey(): string;
@@ -223,7 +232,8 @@ export function createControlReader(deps: Deps) {
       if (control.delegate) return { ok: true, control: { key: control.key, title: control.title, kind: 'delegate', summary: control.summary, availability: 'delegated', next: control.delegate } };
       const scoped = query.operation ? { ...control, tools: [query.operation] } : control;
       const found = await toolsFor(scoped, !!query.operation, allowed);
-      const operations = found.tools.map(tool => ({ name: tool.name, description: query.operation ? tool.description : tool.description.slice(0, 180),
+      const options = found.tools.some(tool => tool.name === 'send_to_session') ? await deps.taskOptions?.() : {};
+      const operations = found.tools.map(tool => ({ name: tool.name, ...(tool.name === 'send_to_session' ? options : {}), description: query.operation ? tool.description : tool.description.slice(0, 180),
         call: { server: control.server, tool: 'call_tool', args: { name: tool.name, ...(control.section ? { args: { section: control.section } } : {}) } },
         ...(query.operation ? { inputSchema: tool.inputSchema, schemaComplete: !!tool.inputSchema }
           : { describe: { server: 'cindy_helper', tool: 'call_tool', args: { name: 'get_capabilities', args: { scope: 'control', key: control.key, operation: tool.name } } } }),
@@ -267,6 +277,7 @@ export function createControlReader(deps: Deps) {
     }
     const page = matching.slice(offset, offset + 5);
     const items = await Promise.all(page.map(async item => ({ key: item.key, title: item.title, summary: item.summary,
+      ...(item.key === 'native.send_to_session' ? await deps.taskOptions?.() : {}),
       availability: item.delegate ? 'delegated' : (await toolsFor(item, false, allowed)).reason,
       next: next(item.key),
     })));

@@ -162,6 +162,7 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  viewState?: McpAppsHostDeps['viewState'];
   localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
   pendingTool?: boolean;
   sendMessage?: McpAppsHostDeps['sendMessage'];
@@ -257,6 +258,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     composerDrag: options.composerDrag ? () => true : undefined,
     composerCaller: options.composerCaller,
     localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
+    viewState: options.viewState,
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
     connection: () => connection,
@@ -1474,6 +1476,127 @@ it('keeps SDK negotiation hashes out of the initialized page hostContext', async
   expect(JSON.stringify(reply.result.hostContext)).not.toContain(hash);
 });
 
+it('delivers the hidden window context before pausing and rejects new calls until the visible context is restored', async () => {
+  let visible = true;
+  let changed = () => {};
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe(callback) { changed = callback; return () => {}; },
+    }),
+  });
+  const initial = await f.poll(0);
+  const cursor = initial.at(-1)!.seq;
+  visible = false;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const retention = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true);
+  const hidden = await f.poll(cursor);
+  expect(hidden).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: false, focused: false } } }),
+  }) }));
+  const delivered = vi.fn();
+  const waiting = f.poll(hidden.at(-1)!.seq).then(events => { delivered(events); return events; });
+  await f.dispatch({ jsonrpc: '2.0', id: 801, method: 'tools/call', params: { name: 'form', arguments: {} } });
+  expect(delivered).not.toHaveBeenCalled();
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  visible = true;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  await expect(retention).resolves.toBe(false);
+  const resumed = await waiting;
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: true, focused: true } } }),
+  }) }));
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 801, error: expect.anything() }) }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+});
+
+it.each([30_000, 60_000])('expires a hidden view after %i ms without extending an unconfirmed hidden window', async keepMs => {
+  let visible = true;
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  const viewId = keepMs === 30_000 ? f.viewId : (await f.host.openResource('renderer:1', 'task', {
+    id: 'named', title: 'Named', serverId: f.config.id, serverRevision: appServerRevision(f.config),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {})).viewId;
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true)).resolves.toBe(true);
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  visible = false;
+  vi.useFakeTimers();
+  await f.host.setSuspended('renderer:1', 'task', viewId, true, true);
+  const released = vi.fn();
+  const eviction = f.host.waitForRetentionRelease('renderer:1', 'task', viewId, Date.now(), true).then(released);
+  await vi.advanceTimersByTimeAsync(keepMs - 1);
+  expect(released).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await eviction;
+  expect(released).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its final state save and teardown reply', async reason => {
+  let visible = true;
+  const save = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, undefined, {
+    viewState: () => ({ read: async () => null, save }),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+  const initial = await f.poll(0);
+  vi.useFakeTimers();
+  visible = false;
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const earliest = Date.now();
+  const release = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, earliest, true);
+  const hidden = await f.poll(initial.at(-1)!.seq);
+  expect(hidden.at(-1)?.message).toMatchObject({
+    method: 'ui/notifications/host-context-changed', params: { cindy: { window: { visible: false } } },
+  });
+  const nextPoll = f.poll(hidden.at(-1)!.seq);
+  if (reason === 'expiry') {
+    await vi.advanceTimersByTimeAsync(30_000);
+  } else {
+    for (const caller of ['renderer:2', 'renderer:3']) {
+      const peer = await f.host.open(caller, 'task', 'card', {});
+      await f.host.setSuspended(caller, 'task', peer.viewId, true, true);
+      void f.host.waitForRetentionRelease(caller, 'task', peer.viewId, earliest, true, earliest);
+    }
+  }
+  await expect(release).resolves.toBe(true);
+  const closed = vi.fn();
+  const close = handleMcpAppOperation(f.host, 'renderer:1', 'task', {
+    op: 'teardown', viewId: f.viewId, retentionRelease: true,
+  }, { supply() {} }).then(closed);
+  const [event] = await nextPoll;
+  const teardown = event?.message;
+  if (!teardown || !('id' in teardown) || teardown.id === undefined) throw new Error('Missing teardown request');
+  expect(teardown).toMatchObject({ method: 'ui/resource-teardown' });
+  await f.dispatch({ jsonrpc: '2.0', method: 'tools/call', id: 81, params: { name: 'form', arguments: {} } });
+  await f.dispatch({ jsonrpc: '2.0', id: 'unrelated', result: {} });
+  expect(closed).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } });
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } });
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(f.poll(event.seq)).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 82, result: {} } })]);
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(closed).toHaveBeenCalledOnce();
+  await close;
+  await expect(f.poll(event.seq)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+});
+
 it('defers local tools and resource reads, pauses poll reads, and executes each once after resume', async () => {
   const f = await fixture('renderer:1', true);
   const assertPlugin = vi.spyOn(f.config.plugin!, 'assertCurrent');
@@ -1505,27 +1628,36 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it('evicts the least recently visible plugin across windows and forgets a resumed or closed view', async () => {
-  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+it.each([false, true])('evicts the least recently interacted with when a third window retains a view (window hidden=%s)', async windowHidden => {
+  const hiddenCallers = new Set<string>();
+  const { host, viewId } = await fixture('renderer:1', true, undefined, {
+    uninitialized: true,
+    localPluginEnvironment: caller => ({
+      read: () => {
+        const visible = !hiddenCallers.has(caller);
+        return { region: 'global', window: { visible, focused: visible } };
+      },
+      subscribe: () => () => {},
+    }),
+  });
+  vi.useFakeTimers();
   const offscreenSince = Date.now() - 100;
-  const retain = async (caller: string, id: string, since: number) => {
-    await host.setSuspended(caller, 'task', id, true);
-    return { evict: host.waitForRetentionRelease(caller, 'task', id, since) };
+  const retain = async (caller: string, id: string, since: number, interaction: number) => {
+    if (windowHidden) hiddenCallers.add(caller);
+    await host.setSuspended(caller, 'task', id, true, windowHidden);
+    return { evict: host.waitForRetentionRelease(caller, 'task', id, since, windowHidden, interaction) };
   };
-  const first = await retain('renderer:1', viewId, offscreenSince);
+  const first = await retain('renderer:1', viewId, offscreenSince, offscreenSince - 10);
+  const second = await host.open('renderer:2', 'task', 'card', {});
+  const idle = await retain('renderer:2', second.viewId, offscreenSince + 1, offscreenSince - 20);
+  const third = await host.open('renderer:3', 'task', 'card', {});
+  const recent = await retain('renderer:3', third.viewId, offscreenSince + 2, offscreenSince - 1);
+  await expect(idle.evict).resolves.toBe(true);
+  hiddenCallers.delete('renderer:1');
   await host.setSuspended('renderer:1', 'task', viewId, false);
   await expect(first.evict).resolves.toBe(false);
-  const others = [];
-  for (const caller of ['renderer:2', 'renderer:2', 'renderer:3', 'renderer:3']) {
-    const doc = await host.open(caller, 'task', 'card', {});
-    others.push(await retain(caller, doc.viewId, offscreenSince + others.length));
-  }
-  const returned = await retain('renderer:1', viewId, offscreenSince + 4);
-  await expect(others[0].evict).resolves.toBe(true);
-  await host.releaseCaller('renderer:2');
-  await expect(others[1].evict).resolves.toBe(false);
-  await host.revokePluginConnections('fixture');
-  await expect(Promise.all([others[2].evict, others[3].evict, returned.evict])).resolves.toEqual([false, false, false]);
+  await host.releaseCaller('renderer:3');
+  await expect(recent.evict).resolves.toBe(false);
 });
 
 it('a foreground plugin waits for actual teardown in its own full window even when suspension comes later', async () => {

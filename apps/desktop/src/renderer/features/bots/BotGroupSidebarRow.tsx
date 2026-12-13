@@ -29,7 +29,7 @@ import {
 } from './botGroupPresentation';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 import { botGroupUnreadCount } from './botReadState';
-import { formatBotListTimestamp } from './botListDisplay';
+import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import type { BotProfile } from './botStore';
 
 function waitingLaneActivity(
@@ -61,7 +61,7 @@ export function BotGroupSidebarRow({
   group: BotGroupSummary;
   bots: readonly BotProfile[];
   islandActivity: ReadonlyMap<string, AgentIslandSessionActivity>;
-  now: number;
+  now?: number;
   selected: boolean;
   pinned?: boolean;
   statusOverride?: TeammateStatus;
@@ -143,7 +143,7 @@ export function BotGroupSidebarRow({
 
   const mutedClass = selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
   const unread = botGroupUnreadCount(group);
-  const timestamp = formatBotListTimestamp(botGroupActivityAt(group), now, t);
+  const activityAt = botGroupActivityAt(group);
   const isExternalGroup = group.conversationKind !== 'direct' && group.external === true;
   const rowLabel = isExternalGroup ? `${group.name}, ${t('bots.groupChat.externalBadge')}` : group.name;
   return (
@@ -199,7 +199,7 @@ export function BotGroupSidebarRow({
               mutedClass,
             )}
           >
-            {timestamp}
+            <BotRelativeTimestamp timestampAt={activityAt} now={now} />
           </span>
         </span>
         <span id={subtitleId} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">

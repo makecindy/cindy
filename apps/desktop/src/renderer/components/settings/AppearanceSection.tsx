@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -28,6 +29,7 @@ import {
   useFontSettings,
 } from '@/hooks/useFontSettings';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
+import { useLimitedAppearanceMascot, useLimitedAppearancePreference, useSeasonalLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { getThemeFamilies, resolveFamilyVariant, type ThemeFamily } from '@/themes/families';
 import { resolveThemeValue } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
@@ -336,6 +338,12 @@ export function AppearanceSection() {
   const customized = (key: string, legacy: boolean) => customizedKeys ? customizedKeys.includes(key) : legacy;
   const { mode: sidebarViewMode, setMode: setSidebarViewMode } = useSidebarCardMode();
   const { mode: sidebarMainViewMode, setMode: setSidebarMainViewMode } = useSidebarMainViewMode();
+  const {
+    preference: limitedAppearancePreference,
+    setPreference: setLimitedAppearancePreference,
+  } = useLimitedAppearancePreference();
+  const seasonalEffect = useSeasonalLimitedAppearance();
+  const { shown: mascotShown, setShown: setMascotShown } = useLimitedAppearanceMascot();
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
@@ -612,6 +620,38 @@ export function AppearanceSection() {
               </div>
               }
             />
+
+            {seasonalEffect ? (
+              <SettingsRow
+                title={<span id={appearanceSettings.limitedAppearance.targetId}>{t(appearanceSettings.limitedAppearance.titleKey)}</span>}
+                trailing={
+                  <div className="flex items-center gap-4">
+                  {limitedAppearancePreference === seasonalEffect ? (
+                    <label className="flex cursor-pointer select-none items-center gap-2 whitespace-nowrap text-13 text-[var(--text-secondary)]">
+                      <Checkbox
+                        data-settings-search-action="Toggle the cat on the composer for the seasonal interface effect"
+                        checked={mascotShown}
+                        onChange={(event) => setMascotShown(event.target.checked)}
+                      />
+                      {t('settings.appearance.limitedAppearance.mascot')}
+                    </label>
+                  ) : null}
+                  <Select
+                    data-setting-id={appearanceSettings.limitedAppearance.id}
+                    label={t(appearanceSettings.limitedAppearance.titleKey)}
+                    value={limitedAppearancePreference === seasonalEffect ? seasonalEffect : 'off'}
+                    options={[
+                      { value: 'off', label: t('settings.appearance.limitedAppearance.options.off') },
+                      { value: seasonalEffect, label: t(`settings.appearance.limitedAppearance.options.${seasonalEffect}`) },
+                    ]}
+                    className="w-max min-w-[120px] shrink-0"
+                    contentClassName="w-max min-w-[var(--radix-select-trigger-width)]"
+                    onValueChange={(value) => setLimitedAppearancePreference(value === seasonalEffect ? seasonalEffect : 'off')}
+                  />
+                  </div>
+                }
+              />
+            ) : null}
 
             {window.electronAPI?.platform === 'darwin' ? (
               <SettingsRow

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +19,7 @@ export function packageNodeOptions(env) {
 }
 
 export const PLATFORM_ARCHS = Object.freeze({
-  win32: ['x64'],
+  win32: ['x64', 'arm64'],
   darwin: ['arm64', 'x64'],
   linux: ['x64', 'arm64'],
 });
@@ -51,7 +52,7 @@ export function isCiArtifactVersion(value) {
  * 解析 package-desktop.mjs 的命令行参数。非法输入直接 throw(编排层统一打印)。
  * 返回的 archs 是数组:显式 --arch 只打单架构;缺省时 darwin 双架构连打
  * (发布侧 canary/promote 对 mac 默认就是双架构,打包侧对齐),其它平台单 arch。
- * linux 额外要求目标 arch 等于宿主 arch——见下方 archFlag 分支的理由。
+ * linux 与 win32 额外要求目标 arch 等于宿主 arch——见下方 archFlag 分支的理由。
  * @param {string[]} argv  process.argv.slice(2)
  * @param {{ platform?: string, arch?: string }} [defaults]  默认取当前机器
  */
@@ -107,9 +108,9 @@ export function parsePackageArgs(argv, defaults = {}) {
     if (!supportedArchs.includes(archFlag)) {
       throw new Error(`platform ${out.platform} 不支持 arch: ${archFlag}(可选 ${supportedArchs.join('/')})`);
     }
-    if (out.platform === 'linux' && archFlag !== hostArch) {
+    if ((out.platform === 'linux' || out.platform === 'win32') && archFlag !== hostArch) {
       throw new Error(
-        `linux 不支持交叉打包(当前 ${hostArch},目标 ${archFlag});请在目标架构的机器上执行。`,
+        `${out.platform} 不支持交叉打包(当前 ${hostArch},目标 ${archFlag});请在目标架构的机器上执行。`,
       );
     }
     out.archs = [archFlag];
@@ -351,4 +352,65 @@ export function buildWindowsAuthenticodeAuditCommand(packagedDir, resourcesDir) 
     `$resourceBins = @(if (Test-Path -LiteralPath '${res}') { Get-ChildItem -Path '${res}' -Recurse -File | Where-Object { $_.Extension -in '.dll','.node' } })`,
     `@($rootExes + $resourceBins) | Get-AuthenticodeSignature | Where-Object { $_.Status -eq 'NotSigned' -or $_.Status -eq 'HashMismatch' } | ForEach-Object { $_.Status.ToString() + ' ' + $_.Path }`,
   ].join('; ');
+}
+
+function windowsSystemRoot(env = process.env) {
+  const candidates = [
+    env.SystemRoot,
+    env.SYSTEMROOT,
+    ...Object.entries(env)
+      .filter(([key]) => key.toLowerCase() === 'systemroot')
+      .map(([, value]) => value),
+  ];
+  for (const value of candidates) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return 'C:\\Windows';
+}
+
+export function resolveWindowsSystemTar(env = process.env, exists = fs.existsSync) {
+  const candidate = path.win32.join(windowsSystemRoot(env), 'System32', 'tar.exe');
+  return exists(candidate) ? candidate : null;
+}
+
+export function createWindowsHotfixZip({
+  packagedDir,
+  hotfixZipPath,
+  env = process.env,
+  existsSync = fs.existsSync,
+  readdirSync = fs.readdirSync,
+  rmSync = fs.rmSync,
+  execFileSyncImpl = execFileSync,
+  warn = console.warn,
+}) {
+  const entries = readdirSync(packagedDir).sort();
+  if (entries.length === 0) {
+    throw new Error(`packaged directory is empty: ${packagedDir}`);
+  }
+  rmSync(hotfixZipPath, { force: true });
+  const tarPath = resolveWindowsSystemTar(env, existsSync);
+  if (tarPath) {
+    try {
+      execFileSyncImpl(
+        tarPath,
+        ['-a', '-cf', hotfixZipPath, '-C', packagedDir, '--', ...entries],
+        { stdio: 'inherit', windowsHide: true },
+      );
+      return { method: 'tar', executable: tarPath };
+    } catch (err) {
+      rmSync(hotfixZipPath, { force: true });
+      warn(`WARN: native tar.exe failed (${err?.message ?? err}); falling back to PowerShell Compress-Archive`);
+    }
+  }
+  execFileSyncImpl(
+    'powershell',
+    [
+      '-NoProfile',
+      '-Command',
+      `Compress-Archive -Path '${escapePowerShellSingleQuoted(packagedDir)}\\*' -DestinationPath '${escapePowerShellSingleQuoted(hotfixZipPath)}'`,
+    ],
+    { stdio: 'inherit', windowsHide: true },
+  );
+  return { method: 'powershell', executable: 'powershell' };
 }

@@ -344,6 +344,9 @@ export const GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS: readonly string[] = [
   'code_challenge_method',
 ];
 
+export const GHOST_OAUTH_SCOPE_PARAMS = ['scope', 'user_scope'] as const;
+export type GhostOauthScopeParam = (typeof GHOST_OAUTH_SCOPE_PARAMS)[number];
+
 export interface GhostSecretOauthDecl {
   authorizeUrl: string;
   tokenUrl: string;
@@ -353,6 +356,7 @@ export interface GhostSecretOauthDecl {
   clientSecret?: string;
   scopes?: string[];
   scopeDelimiter?: ',';
+  scopeParam?: GhostOauthScopeParam;
   pkce?: boolean;
   extraAuthorizeParams?: Record<string, string>;
   identity?: {
@@ -2119,6 +2123,18 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
               reason: 'network.secrets[].oauth.scopeDelimiter 目前只支持 ","(缺省 = 空格拼接)',
             };
           }
+          if (
+            oa.scopeParam !== undefined &&
+            !GHOST_OAUTH_SCOPE_PARAMS.includes(oa.scopeParam as GhostOauthScopeParam)
+          ) {
+            return {
+              ok: false,
+              reason:
+                'network.secrets[].oauth.scopeParam 目前只支持 "scope" | "user_scope"(缺省 = "scope")',
+            };
+          }
+          const resolvedScopeParam: GhostOauthScopeParam =
+            (oa.scopeParam as GhostOauthScopeParam | undefined) ?? 'scope';
           let oaExtra: Record<string, string> | undefined;
           if (oa.extraAuthorizeParams !== undefined) {
             if (!isPlainObject(oa.extraAuthorizeParams)) {
@@ -2142,7 +2158,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
                   reason: `network.secrets[].oauth.extraAuthorizeParams 键 ${JSON.stringify(pk)} 必须是小写字母开头的 1–32 位小写/数字/下划线`,
                 };
               }
-              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk)) {
+              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk) || pk === resolvedScopeParam) {
                 return {
                   ok: false,
                   reason: `network.secrets[].oauth.extraAuthorizeParams 不允许声明协议保留参数 ${JSON.stringify(pk)}`,
@@ -2321,6 +2337,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
             ...(oaScopes !== undefined ? { scopes: oaScopes } : {}),
             ...(oa.scopeDelimiter !== undefined
               ? { scopeDelimiter: oa.scopeDelimiter as ',' }
+              : {}),
+            ...(oa.scopeParam !== undefined
+              ? { scopeParam: oa.scopeParam as GhostOauthScopeParam }
               : {}),
             ...(oa.pkce !== undefined ? { pkce: oa.pkce as boolean } : {}),
             ...(oaExtra !== undefined ? { extraAuthorizeParams: oaExtra } : {}),

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  isScopedPeer,
   isSharedTaskPeer,
   startSharedTaskListPoller,
   type SharedTaskOwnedItem,
@@ -34,7 +33,7 @@ import {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
   filterVisibleSharedTasks,
-  noteSharedTaskPeerPresenceDisabled,
+  handleSharedTaskHostPresence,
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 
@@ -145,12 +144,7 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
       if (current()) poller.refresh();
     });
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (!current() || isScopedPeer(snap.deviceId) || snap.online !== true) return;
-      if (snap.remoteControlEnabled === false) {
-        noteSharedTaskPeerPresenceDisabled(snap.deviceId);
-      } else {
-        clearSharedTaskHostRemoteDisabled(snap.deviceId);
-      }
+      if (current()) handleSharedTaskHostPresence(snap);
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
       if (current() && state.status === 'online') {

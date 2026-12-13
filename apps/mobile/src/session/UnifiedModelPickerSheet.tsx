@@ -271,9 +271,9 @@ export interface UnifiedMobileModelGroupQuickEffort {
   effort: string;
   effortLabel: string;
   recommendedEffort?: string;
-  customOption?: { label: string; onSelect(): void };
+  customOption?: { label: string; onSelect(): Promise<boolean | void> | boolean | void };
   hint?: string | null;
-  onChange(effort: string): void;
+  onChange(effort: string): Promise<boolean | void> | boolean | void;
 }
 
 export interface UnifiedMobileModelGroupOptions {
@@ -647,6 +647,12 @@ function UnifiedModelPickerSheetBody(
     };
   }, [p.visible, p.unified.scope, rememberRemote]);
   useEffect(() => {
+    if (!p.visible || !p.capabilities) return;
+    setCaps((current) =>
+      current[p.agentKind] === p.capabilities ? current : { ...current, [p.agentKind]: p.capabilities },
+    );
+  }, [p.visible, p.agentKind, p.capabilities]);
+  useEffect(() => {
     if (!p.visible) return;
     const openGen = opening.current;
     const pendingAgents = p.unified.agents.filter(
@@ -666,7 +672,7 @@ function UnifiedModelPickerSheetBody(
             loadedCapabilityAgentsRef.current.delete(agent);
         });
     }
-  }, [p.visible, p.unified.scope, rememberRemote, agentsKey]);
+  }, [p.visible, p.unified.scope, rememberRemote, agentsKey, p.capabilities]);
   const remoteCatalogs = p.unified.remote?.catalogs ?? NO_REMOTE_CATALOGS;
   const selectedDeviceId = p.unified.remote?.selectedDeviceId ?? null;
   const modelGroupOptions = p.unified.modelGroups;
@@ -2240,8 +2246,9 @@ function UnifiedModelPickerSheetBody(
   }, [pluginTarget, activePluginRow]);
   const transact = async (
     action: (isCurrent: () => boolean) => Promise<void>,
+    options?: { requirePrefsReady?: boolean },
   ) => {
-    if (lock.current || p.disabled || !prefs.ready) return;
+    if (lock.current || p.disabled || (options?.requirePrefsReady && !prefs.ready)) return;
     lock.current = true;
     const generation = opening.current;
     const isCurrent = () => generation === opening.current;
@@ -2283,17 +2290,21 @@ function UnifiedModelPickerSheetBody(
           modelId: mergedHit.candidate.model,
         };
         if (modelGroupOptions?.onPickMerged) {
-          if ((await modelGroupOptions.onPickMerged(mergedHit.route.id, concreteConfig)) !== false && isCurrent()) {
-            p.onClose();
-          }
+          const applied = await modelGroupOptions.onPickMerged(mergedHit.route.id, concreteConfig);
+          if (!isCurrent()) return;
+          if (applied !== false) p.onClose();
+          else setError(t("models.unified.saveFailed"));
           return;
         }
         const applied = await p.unified.onSelect(concreteConfig, {
           deviceId: mergedHit.candidate.agentDeviceId ?? null,
         });
-        if (applied && isCurrent()) {
+        if (!isCurrent()) return;
+        if (applied) {
           modelGroupOptions?.onAttach?.(mergedHit.route.id);
           p.onClose();
+        } else {
+          setError(t("models.unified.saveFailed"));
         }
         return;
       }
@@ -2301,9 +2312,13 @@ function UnifiedModelPickerSheetBody(
         row.config,
         { deviceId: row.remoteDevice?.deviceId ?? null },
       ];
-      if ((await p.unified.onSelect(config, source)) && isCurrent()) {
+      const applied = await p.unified.onSelect(config, source);
+      if (!isCurrent()) return;
+      if (applied) {
         modelGroupOptions?.onAttach?.(null);
         p.onClose();
+      } else {
+        setError(t("models.unified.saveFailed"));
       }
     });
   };
@@ -2321,14 +2336,19 @@ function UnifiedModelPickerSheetBody(
     if (!modelGroupOptions) return;
     void transact(async (isCurrent) => {
       const applied = await modelGroupOptions.onSelect(id);
-      if (applied !== false && isCurrent()) p.onClose();
+      if (!isCurrent()) return;
+      if (applied !== false) p.onClose();
+      else setError(t("models.unified.saveFailed"));
     });
   };
   const rowEffortOptions = modelGroupOptions?.rowEffort;
   const pickModelGroupEffort = rowEffortOptions
     ? (id: string, effort: string | null) => {
-        void transact(async () => {
-          await rowEffortOptions.onPick(id, effort);
+        void transact(async (isCurrent) => {
+          const applied = await rowEffortOptions.onPick(id, effort);
+          if (applied === false && isCurrent()) {
+            setError(t("models.unified.saveFailed"));
+          }
         });
       }
     : undefined;
@@ -2352,14 +2372,17 @@ function UnifiedModelPickerSheetBody(
             },
           ];
       await prefs.save({ ...prefs.value, favorites });
-    });
+    }, { requirePrefsReady: true });
   };
   const detachModelGroup = modelGroupOptions?.onDetach
     ? () => {
         const detach = modelGroupOptions.onDetach;
         if (!detach) return;
-        void transact(async () => {
-          await detach();
+        void transact(async (isCurrent) => {
+          const detached = await detach();
+          if (detached === false && isCurrent()) {
+            setError(t("models.unified.saveFailed"));
+          }
         });
       }
     : undefined;
@@ -2421,6 +2444,8 @@ function UnifiedModelPickerSheetBody(
           return next;
         });
         if (effort === undefined) p.onClose();
+      } else if (applied === false && isCurrent()) {
+        setError(t("models.unified.saveFailed"));
       }
     });
   };
@@ -2509,6 +2534,8 @@ function UnifiedModelPickerSheetBody(
           });
           setPluginTarget((current) => (current ? { ...current, effort: nextEffort } : current));
           setNotice(savedNotice);
+        } else if (applied === false && isCurrent()) {
+          setError(t("models.unified.saveFailed"));
         }
       });
       return;
@@ -2553,8 +2580,10 @@ function UnifiedModelPickerSheetBody(
           !(await (p.unified.onConfigure ?? p.unified.onSelect)(
             ...(boundRoute(row, config) ?? [config, { deviceId: remoteDevice.deviceId }]),
           ))
-        )
+        ) {
+          if (isCurrent()) setError(t("models.unified.saveFailed"));
           return;
+        }
         if (!isCurrent()) return;
         if (rememberRemote) {
           rememberRemoteParameters(
@@ -2626,7 +2655,10 @@ function UnifiedModelPickerSheetBody(
           : row.selected
             ? selection
             : undefined;
-      if (previousConfig && !(await apply(config))) return;
+      if (previousConfig && !(await apply(config))) {
+        if (isCurrent()) setError(t("models.unified.saveFailed"));
+        return;
+      }
       if (!isCurrent()) return;
       try {
         const enginePrefStored = routedEnginePrefIdentity(row.entry);
@@ -3455,7 +3487,9 @@ function UnifiedModelPickerSheetBody(
         onSelect: () => {
           void transact(async (isCurrent) => {
             const applied = await fallbackOption.onSelect();
-            if (applied !== false && isCurrent()) p.onClose();
+            if (!isCurrent()) return;
+            if (applied !== false) p.onClose();
+            else setError(t("models.unified.saveFailed"));
           });
         },
       }
@@ -3490,9 +3524,12 @@ function UnifiedModelPickerSheetBody(
                   modelId: wireModelId,
                   ...(isPluginEngineEffort(row.config.effort) ? { effort: row.config.effort } : {}),
                 });
-                if (applied !== false && isCurrent()) {
+                if (!isCurrent()) return;
+                if (applied !== false) {
                   modelGroupOptions?.onAttach?.(null);
                   p.onClose();
+                } else {
+                  setError(t("models.unified.saveFailed"));
                 }
               });
             },
@@ -3559,8 +3596,11 @@ function UnifiedModelPickerSheetBody(
                       onChange: (effort: string) => {
                         const onChange = modelGroupOptions.quickEffort?.onChange;
                         if (!onChange) return;
-                        void transact(async () => {
-                          await onChange(effort);
+                        void transact(async (isCurrent) => {
+                          const applied = await onChange(effort);
+                          if (applied === false && isCurrent()) {
+                            setError(t("models.unified.saveFailed"));
+                          }
                         });
                       },
                       ...(modelGroupOptions.quickEffort.customOption
@@ -3570,8 +3610,11 @@ function UnifiedModelPickerSheetBody(
                               onSelect: () => {
                                 const onSelect = modelGroupOptions.quickEffort?.customOption?.onSelect;
                                 if (!onSelect) return;
-                                void transact(async () => {
-                                  await onSelect();
+                                void transact(async (isCurrent) => {
+                                  const applied = await onSelect();
+                                  if (applied === false && isCurrent()) {
+                                    setError(t("models.unified.saveFailed"));
+                                  }
                                 });
                               },
                             },
@@ -3608,7 +3651,7 @@ function UnifiedModelPickerSheetBody(
             },
           }
         : {})}
-      busy={busy || !!p.disabled || !prefs.ready}
+      busy={busy || !!p.disabled}
       error={error ?? (
         selectedDeviceId === null
         && !modelGroupActive
@@ -3735,7 +3778,7 @@ function UnifiedModelPickerSheetBody(
                   setFavoriteEdit(null);
                   if (target) setTarget({ ...target, config });
                   setNotice(t("models.unified.favoriteUpdated"));
-                });
+                }, { requirePrefsReady: true });
               },
               onFavorite: () => {
                 if (!prefs.favoritesReady || favoriteEdit || favoriteSource === null)
@@ -3765,7 +3808,7 @@ function UnifiedModelPickerSheetBody(
                     if (isCurrent())
                       setNotice(t("models.unified.favoriteSaved"));
                   }
-                });
+                }, { requirePrefsReady: true });
               },
               onReset: () => change(recommendedConfig!, true),
             }
@@ -3861,7 +3904,7 @@ function UnifiedModelPickerSheetBody(
                   setPluginFavoriteEdit(null);
                   setPluginTarget((current) => (current ? { ...current, effort: nextEffort } : current));
                   setNotice(t("models.unified.favoriteUpdated"));
-                });
+                }, { requirePrefsReady: true });
               },
               onFavorite: () => {
                 if (!prefs.favoritesReady || pluginFavoriteEdit || pluginFavoriteSource === null) return;
@@ -3894,7 +3937,7 @@ function UnifiedModelPickerSheetBody(
                     );
                     if (isCurrent()) setNotice(t("models.unified.favoriteSaved"));
                   }
-                });
+                }, { requirePrefsReady: true });
               },
             }
           : undefined

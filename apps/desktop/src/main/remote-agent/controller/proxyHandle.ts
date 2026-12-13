@@ -1,3 +1,4 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import fsp from 'node:fs/promises';
 import {
   expandMessageContentSlashInvocation,
@@ -282,11 +283,12 @@ export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permis
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
   onEvent(event: unknown): void;
+  forkReadProjection(): RemoteEventProjection;
   emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
   onClosed(reason: string, message?: string, runId?: string): void;
-  onInterrupted(close: { reason: string; runId: string }, onUnsettled?: () => void): void;
+  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' }, onUnsettled?: () => void): void;
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
   afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
@@ -337,7 +339,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
   let interruption = 0;
-  let lastCloseDiagnostic: { reason: string; runId?: string } | null = null;
+  let lastCloseDiagnostic: { reason: string; runId?: string; recoveryReason?: string } | null = null;
 
   const hasActiveProductTurn = () => !abortRequested
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
@@ -793,6 +795,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       terminalEventDelivered,
       remoteCloseReason: lastCloseDiagnostic?.reason ?? null,
       remoteRunId: lastCloseDiagnostic?.runId ?? null,
+      remoteRecoveryReason: lastCloseDiagnostic?.recoveryReason ?? null,
     }),
     getUsageSnapshot: () => (state.usage && typeof state.usage === 'object'
       ? state.usage as UsageSnapshot
@@ -932,6 +935,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (disposed) return;
       queue.push(event);
     },
+    forkReadProjection: () => projection.fork(),
     onEvent(event) {
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
@@ -1069,7 +1073,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         return [];
       });
     },
-    onInterrupted({ reason, runId }, onUnsettled) {
+    onInterrupted({ reason, runId, endedRun }, onUnsettled) {
       if (disposed) return;
       const ownerOptions = sendOwnerOptions;
       const wasActive = activeTurn;
@@ -1079,6 +1083,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       activeTurn = false;
       state = { ...state, turnRunning: false, preparing: false };
       if (!running) return;
+      const interruptionReason = endedRun === 'native' ? REMOTE_RUN_ENDED_REASON
+        : endedRun === 'manual' ? REMOTE_RUN_MANUAL_RECOVERY_REASON : 'remote_agent_restarted';
+      if (endedRun) lastCloseDiagnostic = { reason, runId, recoveryReason: interruptionReason };
       interruption += 1;
       for (const projected of projection.flush()) queue.push(projected);
       queue.push(() => {
@@ -1089,11 +1096,13 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
         return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
-          message: '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
-          reason: 'remote_agent_restarted', isTerminal: true,
+          message: endedRun === 'manual'
+            ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
+            : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
+          reason: interruptionReason, isTerminal: true,
           remoteCloseReason: reason, remoteRunId: runId,
           sdkError: `Remote agent stream closed (${reason}); runId: ${runId}`,
-        } }), { type: 'done', source: eventSource, data: { reason: 'remote_agent_restarted' } }];
+        } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
     },
     onClosed(reason, message, runId = deps.client?.runId) {

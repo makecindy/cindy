@@ -24,7 +24,8 @@ import { provisionDecoupledWorkspace } from '../../../desktop/src/main/workspace
 import { setBotLinkedProject } from '../../../desktop/src/main/maker-ipc/botLinkedProjectStoreCore.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { iterateBotSkillRuntimeSummaries } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeSource.js';
-import { deleteBotSkillForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
+import { disposeBotSkillRuntimeCache } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
+import { collectBotOwnSkillMounts, deleteBotSkillForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { botSkillsDir, saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { BotCoreSkill, BotSkillDetail, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
@@ -293,6 +294,126 @@ test('Host keeps claimed legacy Home project skills visible until verified impor
   assert.equal(await fsp.readFile(source, 'utf8'), original);
   assert.deepEqual(JSON.parse(await fsp.readFile(receipt, 'utf8')), { schemaVersion: 1 });
   assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'project_tools')).body, body);
+});
+
+test('a deferred Home skill keeps precedence over a stale disabled shelf copy', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const oldHome = botProfileDir(host.profile, projectBot);
+  const home = botProfileDir(host.root, projectBot);
+  const workspace = teammateWorkspaceDir(host.root, projectBot);
+  const slug = 'home-tools';
+  const original = await writeShelfSkill(oldHome, slug, 'Original project procedure');
+  const shelf = path.join(host.root, 'bot-skills', projectBot);
+  const stale = await writeShelfSkill(shelf, slug, 'Obsolete disabled procedure');
+  await fsp.mkdir(path.join(shelf, 'disabled-skills'));
+  await fsp.rename(path.dirname(stale), path.join(shelf, 'disabled-skills', slug));
+  const disabled = await writeShelfSkill(oldHome, 'inactive', 'Disabled procedure');
+  await fsp.mkdir(path.join(oldHome, 'disabled-skills'));
+  await fsp.rename(path.dirname(disabled), path.join(oldHome, 'disabled-skills', 'inactive'));
+  const oldVersionReceipt = path.join(home, '.cindy-home-migration-v1.json');
+  await host.migrate();
+  const list = () => host.invoke<BotSkillSummary[]>('skills:list', projectBot);
+  assert.deepEqual((await list()).map(item => item.slug).sort(), [slug, 'inactive']);
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, slug)).body, 'Original project procedure');
+  await host.migrate();
+  assert.equal(fs.existsSync(oldVersionReceipt), false);
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, slug)).body, 'Original project procedure');
+  assert.equal(fs.existsSync(path.join(home, 'disabled-skills', slug)), false);
+  assert.equal(fs.existsSync(path.join(home, '.cindy-bot-skill-home-v1.json')), false);
+  await migrateLegacyBotProfileFolder(host.root, host.profile, projectBot);
+  assert.equal(fs.existsSync(oldVersionReceipt), true);
+  await host.reopen();
+  const mounts = await collectBotOwnSkillMounts(projectBot).finally(disposeBotSkillRuntimeCache);
+  const target = path.join(workspace, '.agents', 'skills', slug, 'SKILL.md');
+  assert.ok(mounts.skills.some(skill => skill.name === 'personal-skill-library'));
+  const catalog = await fsp.readFile(path.join(mounts.pluginRoot, 'catalog.jsonl'), 'utf8');
+  assert.deepEqual(catalog.trim().split('\n').map(line => JSON.parse(line).filePath), [target]);
+  await host.migrate();
+  assert.deepEqual(await fsp.readFile(target), await fsp.readFile(original));
+  assert.equal(fs.existsSync(oldVersionReceipt), true);
+  assert.equal(fs.existsSync(path.join(home, 'skills', slug)), false);
+  assert.equal((await list()).find(item => item.slug === 'inactive')?.enabled, false);
+  await host.invoke('skills:delete', projectBot, slug);
+  await host.reopen();
+  await host.migrate();
+  assert.equal(await host.invoke('skills:read', projectBot, slug), null);
+});
+
+test('a profile-first upgrade publishes the downgrade receipt with usable skills', async t => {
+  const host = await fixture(t);
+  for (const [id, project] of [[bot, false], [projectBot, true]] as const) {
+    await host.addBot(id, project);
+    const oldHome = botProfileDir(host.profile, id);
+    const home = botProfileDir(host.root, id);
+    const original = await writeShelfSkill(oldHome, 'original', 'Before the upgrade');
+    await fsp.mkdir(path.join(oldHome, 'memories'));
+    await fsp.writeFile(path.join(oldHome, 'memories', 'note.md'), 'Existing note');
+    await migrateLegacyBotProfileFolder(host.root, host.profile, id);
+    await fsp.unlink(path.join(home, 'memories', 'note.md'));
+    const root = project ? path.join(teammateWorkspaceDir(host.root, id), '.agents') : home;
+    assert.deepEqual(await fsp.readFile(path.join(root, 'skills', 'original', 'SKILL.md')), await fsp.readFile(original));
+    assert.equal(fs.existsSync(path.join(home, '.cindy-home-migration-v1.json')), true);
+    assert.equal(await migrateLegacyBotProfileFolder(host.root, host.profile, id), false);
+    assert.equal(fs.existsSync(path.join(home, 'memories', 'note.md')), false);
+  }
+});
+
+test('profile import repairs a missing provisioned workspace link before placing the legacy skill', async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const legacy = botProfileDir(host.profile, projectBot);
+  const original = await writeShelfSkill(legacy, 'original', 'Original procedure');
+  const drive = path.join(host.profile, 'fixture-drive');
+  await fsp.mkdir(drive);
+  const link = await provisionDecoupledWorkspace(host.root, projectBot, drive);
+  const physical = await fsp.realpath(link);
+  await fsp.unlink(link);
+  await migrateLegacyBotProfileFolder(host.root, host.profile, projectBot);
+  assert.equal(await fsp.realpath(link), physical);
+  assert.deepEqual(await fsp.readFile(path.join(physical, '.agents', 'skills', 'original', 'SKILL.md')), await fsp.readFile(original));
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'original')).body, 'Original procedure');
+});
+
+test('an offline project workspace leaves the profile and Home skill retryable together', async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const legacy = botProfileDir(host.profile, projectBot);
+  const home = botProfileDir(host.root, projectBot);
+  await writeShelfSkill(legacy, 'original', 'Original procedure');
+  await fsp.writeFile(path.join(legacy, 'SOUL.md'), 'Original profile');
+  const drive = path.join(host.profile, 'fixture-drive');
+  await fsp.mkdir(drive);
+  const workspace = await fsp.realpath(await provisionDecoupledWorkspace(host.root, projectBot, drive));
+  await fsp.rename(workspace, workspace + '-offline');
+  await assert.rejects(migrateLegacyBotProfileFolder(host.root, host.profile, projectBot), /workspace is unavailable/i);
+  for (const name of ['SOUL.md', '.cindy-home-migration-v1.json', '.cindy-bot-skill-home-v1.json']) {
+    assert.equal(fs.existsSync(path.join(home, name)), false);
+  }
+  await fsp.rename(workspace + '-offline', workspace);
+  await migrateLegacyBotProfileFolder(host.root, host.profile, projectBot);
+  assert.equal(await fsp.readFile(path.join(home, 'SOUL.md'), 'utf8'), 'Original profile');
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'original')).body, 'Original procedure');
+});
+
+test('settled v1 Homes do not replay an ambiguous project skill after upgrade', async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const legacy = botProfileDir(host.profile, projectBot);
+  const home = botProfileDir(host.root, projectBot);
+  const source = await writeShelfSkill(legacy, 'same-name', 'Original procedure');
+  const current = await writeShelfSkill(home, 'same-name', 'Current private procedure');
+  await fsp.writeFile(path.join(legacy, '.cindy-owner-claim-v1.json'), ownerClaimFor(host.root));
+  await fsp.mkdir(teammateWorkspaceDir(host.root, projectBot), { recursive: true });
+  for (const receipt of ['{"schemaVersion":1}', '{', '{"schemaVersion":2,"skillMigration":"separate"}']) {
+    await fsp.writeFile(path.join(home, '.cindy-home-migration-v1.json'), receipt);
+    await migrateLegacyBotProfileFolder(host.root, host.profile, projectBot);
+    await host.migrate();
+    assert.equal(await host.invoke('skills:read', projectBot, 'same-name'), null);
+    assert.equal(fs.existsSync(path.join(home, '.cindy-bot-skill-home-v1.json')), false);
+  }
+  assert.match(await fsp.readFile(current, 'utf8'), /Current private procedure/);
+  assert.match(await fsp.readFile(source, 'utf8'), /Original procedure/);
 });
 
 test('Host lists deferred legacy skills without following an old workspace link', { timeout: 60_000 }, async t => {
