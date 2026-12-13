@@ -271,9 +271,6 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
   }
 
   const staleRefreshPending = new Set<string>();
-  // Async by design: the member is skipped for this pick, the forced refresh lands
-  // in the background, and the next pick sees the fresh snapshot. Awaiting the
-  // refresh here would stall routing on remote read timeouts for every stale member.
   function triggerStaleRefresh(member: ProviderGroupMember) {
     if (!deps.refreshMemberUsage || staleRefreshPending.has(member.key)) return;
     staleRefreshPending.add(member.key);

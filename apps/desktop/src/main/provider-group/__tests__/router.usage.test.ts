@@ -497,7 +497,7 @@ describe('provider-group quota routing', () => {
 
   it('triggers one deduplicated background refresh for a stale member and picks it again once fresh', async () => {
     let finishRefresh!: () => void;
-    const refreshMemberUsage = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve; }));
+    const refreshMemberUsage = vi.fn((_member: ProviderGroupMember) => new Promise<void>((resolve) => { finishRefresh = resolve; }));
     const h = harness(undefined, { refreshMemberUsage });
     const remote = h.config.members[1].key;
     h.config.strategy = 'order';

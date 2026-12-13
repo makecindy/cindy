@@ -483,9 +483,6 @@ export function providerGroupClaudeQuotaSnapshotFresh(
   }
   if (!('claudeUsage' in member)) return null;
   if (providerGroupUsageSnapshot(member.claudeUsage, now) !== null) return true;
-  // A native-Claude provider outside the subscription pool has no working snapshot
-  // reader (the account-usage path only builds readers for xAI), so its snapshot is
-  // permanently missing rather than stopped. Treat it as not applicable, not stale.
   if (member.view?.auth?.native === 'claude' && member.member.providerId !== 'anthropic'
     && !member.view.subscriptionPool && !member.view.subscriptionAccountPool) return null;
   return false;

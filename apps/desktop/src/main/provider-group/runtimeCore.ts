@@ -205,7 +205,9 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       cacheLocal: true,
       readLocal: async (providerId, options) => {
         const pooled = await readPoolQuota(providerId, undefined, options?.fresh);
-        return pooled !== undefined ? pooled?.claudeUsage ?? null : claudeUsageReader?.(providerId, options) ?? null;
+        if (pooled !== undefined) return pooled?.claudeUsage ?? null;
+        if (options?.fresh) return claudeUsageReader?.(providerId, { fresh: true }) ?? null;
+        return claudeUsageReader?.(providerId) ?? null;
       },
       readRemote: async (deviceId, providerId, options) => {
         const pooled = await readPoolQuota(providerId, deviceId, options?.fresh);
