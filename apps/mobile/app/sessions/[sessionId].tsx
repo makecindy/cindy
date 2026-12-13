@@ -6857,7 +6857,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [conversationShareBusy, exportConversationSharePng, selectedShareMessages.length, shareSelectionActive, shareSelectionRevision, t]);
   async function send(options: {
-    keepFocus?: boolean;
     draftOverride?: string;
     documentOverride?: ComposerDocument;
     independentText?: string;
@@ -6972,7 +6971,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     const collapseComposerAfterSend = () => {
       setComposerVoiceHoldArmed(false);
-      if (options.keepFocus) return;
       composerInputRef.current?.blur();
       Keyboard.dismiss();
     };
@@ -8249,6 +8247,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const renderComposerInlineStop = () => composerShowInlineStop ? renderComposerStopButton() : null;
 
+  const submitComposer = () => {
+    playHaptic('commit');
+    void send();
+  };
+
   const renderComposerSendSlot = () => (
     <>
       {composerSendSlotIsStop ? (
@@ -8262,7 +8265,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           disabled={composerSendDisabled}
           hitSlop={COMPOSER_CONTROL_HIT_SLOP}
           onLayout={measureSendButtonTarget}
-          onPress={() => { playHaptic('commit'); void send(); }}
+          onPress={submitComposer}
           pressInFallback
           pressedStyle={styles.sendButtonPressed}
           style={[
@@ -8326,7 +8329,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
     return {
       onHardwareSubmit: composerShowSendButton && !composerSendSlotIsStop && !composerSendDisabled && !voiceIsBusy && !voiceStartPending
-        ? () => { void send({ keepFocus: true }); } : undefined,
+        ? submitComposer : undefined,
       headerStop: (
         <RouteActionButton
           accessibilityLabel={t('session.screen.stopSession')}
