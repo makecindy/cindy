@@ -733,5 +733,88 @@
       "disabled": "請先開啟自動傳送當機與異常診斷。",
       "failed": "傳送失敗，請稍後重試。"
     }
+  },
+  "mcp": {
+    "title": "MCP 伺服器",
+    "description": "遠端管理線上 Cindy 桌面端電腦上的自訂 HTTP / SSE MCP 伺服器。",
+    "refresh": "重新整理",
+    "retry": "重試",
+    "loading": "正在載入 MCP 伺服器…",
+    "deviceOffline": "這台電腦目前離線。",
+    "emptyDevices": "目前沒有可管理的電腦。",
+    "emptyServers": "尚未設定自訂 MCP 伺服器。",
+    "badges": {
+      "token": "已設權杖",
+      "headers": "{{count}} 個標頭"
+    },
+    "actions": {
+      "addServer": "新增自訂 MCP 伺服器",
+      "add": "新增",
+      "save": "儲存",
+      "edit": "編輯伺服器",
+      "setToken": "設定 Bearer 權杖",
+      "replaceToken": "更換 Bearer 權杖",
+      "removeToken": "移除 Bearer 權杖",
+      "addHeader": "新增或更新標頭",
+      "removeHeader": "移除標頭",
+      "removeNamedHeader": "移除標頭：{{header}}",
+      "delete": "刪除伺服器"
+    },
+    "editor": {
+      "addTitle": "新增 MCP 伺服器",
+      "editTitle": "編輯 MCP 伺服器",
+      "tokenTitle": "Bearer 權杖",
+      "headerTitle": "自訂標頭"
+    },
+    "fields": {
+      "url": "伺服器網址",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "名稱",
+      "namePlaceholder": "我的 MCP 伺服器",
+      "transport": "傳輸方式",
+      "token": "Bearer 權杖",
+      "tokenPlaceholder": "貼上 Bearer 權杖",
+      "headerName": "標頭名稱",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "標頭值",
+      "headerValuePlaceholder": "輸入標頭值"
+    },
+    "confirm": {
+      "endpointChangeTitle": "確認變更伺服器網址？",
+      "endpointChangeBody": "修改網址後，此 MCP 伺服器將改連至新端點。",
+      "removeTokenTitle": "移除 Bearer 權杖？",
+      "removeTokenBody": "確認移除「{{name}}」儲存的 Bearer 權杖？",
+      "removeHeaderTitle": "移除標頭？",
+      "removeHeaderBody": "確認從「{{name}}」移除標頭「{{header}}」？",
+      "deleteTitle": "刪除 MCP 伺服器？",
+      "deleteBody": "確認從這台電腦刪除「{{name}}」？"
+    },
+    "feedback": {
+      "added": "已新增 MCP 伺服器。",
+      "saved": "已更新 MCP 伺服器。",
+      "tokenSaved": "已更新 Bearer 權杖。",
+      "tokenRemoved": "已移除 Bearer 權杖。",
+      "headerSaved": "已儲存標頭。",
+      "headerRemoved": "已移除標頭。",
+      "deleted": "已刪除 MCP 伺服器。"
+    },
+    "errors": {
+      "loadDevicesFailed": "無法載入電腦清單。",
+      "hostUnsupported": "無頭 Host 裝置暫不支援遠端管理自訂 MCP。",
+      "updateRequired": "請先更新這台電腦上的 Cindy 以遠端管理 MCP 伺服器。",
+      "revoked": "這台電腦未開啟遠端控制或已撤銷授權。",
+      "unavailable": "暫時無法讀取這台電腦的 MCP 伺服器。",
+      "changed": "這台電腦上的 MCP 設定已變更，已重新整理清單，請確認後重試。",
+      "expired": "目前快照已過期，已重新整理清單，請重試。",
+      "clearCredentialsFirst": "變更伺服器網址前，請先移除 Bearer 權杖與自訂標頭。",
+      "invalidInput": "設定無效，請檢查欄位後重試。",
+      "invalidUrl": "請輸入有效的 http:// 或 https:// 網址（不含帳密與 # 片段）。",
+      "nameRequired": "請輸入伺服器名稱。",
+      "tokenRequired": "請輸入 Bearer 權杖。",
+      "invalidHeaderName": "請輸入有效的 HTTP 標頭名稱。",
+      "headerValueRequired": "請輸入標頭值。",
+      "unknownOutcome": "確認前連線中斷，已重新整理清單以檢視最新狀態。",
+      "actionFailed": "更新 MCP 伺服器失敗，請重試。"
+    }
   }
 }

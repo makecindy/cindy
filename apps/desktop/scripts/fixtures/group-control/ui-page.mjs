@@ -19,6 +19,16 @@ const CROWD = [
 ];
 const LONG_DEVICE = 'Mac Studio · A very long device name for layout verification';
 
+async function teammateAvatarBox(column) {
+  const avatar = column.locator(':scope > button > span[aria-hidden="true"]');
+  assert.equal(await avatar.count(), 1, 'Each teammate row has one avatar inside its member button');
+  const box = await avatar.boundingBox();
+  assert.ok(box, 'The teammate avatar is visible');
+  assert.equal(box.width, 28, 'Work and reply avatars are 28px wide');
+  assert.equal(box.height, 28, 'Work and reply avatars are 28px tall');
+  return box;
+}
+
 export default {
   name: 'group-chat',
   stubs: {
@@ -545,13 +555,13 @@ export default {
         const portrait = row.locator('article > div').first();
         const reply = row.getByTestId('bot-group-bubble');
         const author = row.locator('article > div').nth(1).locator(':scope > span').first();
-        const [recordBox, portraitBox, authorBox, replyBox] = await Promise.all([journal.boundingBox(), portrait.boundingBox(), author.boundingBox(), reply.boundingBox()]);
+        const [recordBox, portraitBox, authorBox, replyBox] = await Promise.all([journal.boundingBox(), teammateAvatarBox(portrait), author.boundingBox(), reply.boundingBox()]);
         assert.ok(portraitBox.y <= recordBox.y + 0.5, 'The shared avatar precedes the process, never below it');
         assert.ok(authorBox.y + authorBox.height <= recordBox.y + 0.5, 'The author header precedes the process');
         assert.ok(recordBox.y + recordBox.height <= replyBox.y + 0.5, 'The process precedes the reply body');
         assert.ok(Math.abs(recordBox.x - replyBox.x) <= 0.5, 'The group record and reply share the same content column');
         assert.equal(await row.locator('article [data-teammate-process]').count(), 1, 'Process and reply belong to the same message article');
-        assert.equal(await portrait.locator(':scope > span').count(), 1, 'Only the shared message identity owns an avatar');
+        assert.equal(await portrait.locator(':scope > *').count(), 1, 'Only the shared message identity owns an avatar');
         assert.equal(await row.locator('article').count(), 1, 'The record stays owned by one reply row');
       };
       await assertReplyOwnership();
@@ -692,14 +702,9 @@ export default {
         startedAtMs: definition.data.workNoStart ? null : Date.now() - 83_000, lastActivityAtMs: Date.now(), attention: false,
         gracefulStopState: state === 'stopping' ? 'requested' : 'none', source: 'live' }]);
       await page.getByTestId('bot-group-progress').first().waitFor();
-      const avatars = page.locator('[data-testid="bot-group-work"] > div:first-child > span');
-      assert.ok(await avatars.count(), 'running work shows its teammate avatar');
-      for (const avatar of await avatars.all()) {
-        const box = await avatar.boundingBox();
-        assert.ok(box, 'work avatar is visible');
-        assert.equal(box.width, 28, 'work avatar matches the final reply avatar width');
-        assert.equal(box.height, 28, 'work avatar matches the final reply avatar height');
-      }
+      const rows = page.getByTestId('bot-group-work');
+      assert.equal(await rows.count(), definition.data.workParallel ? 2 : 1, 'Each execution has a work row');
+      for (const row of await rows.all()) await teammateAvatarBox(row.locator(':scope > div:first-child'));
       if (definition.data.workQueuedStep) {
         const header = await page.getByTestId('bot-group-content-header').innerText();
         assert.ok(header.includes(await ui.t('bots.groupChat.header.speaking', { name: 'Nova' })));
@@ -725,8 +730,6 @@ export default {
         await timeline.getByRole('button', { name: await ui.t('bots.groupChat.progress.viewProcess'), exact: true }).last().waitFor();
       }
       if (ui.case === 'work-chronology') {
-        const rows = page.getByTestId('bot-group-work');
-        assert.equal(await rows.count(), 2);
         assert.equal(await rows.nth(1).getByRole('button', { name: await ui.t('bots.groupChat.progress.stop'), exact: true }).count(), 0);
         const order = await page.getByTestId('bot-group-timeline').evaluate(el => [...el.querySelectorAll('[data-testid="bot-group-work"], [data-bot-group-message-id]')].map(row => row.getAttribute('data-bot-group-message-id') ?? 'work'));
         assert.ok(order.indexOf('work') < order.lastIndexOf('m2'), 'earlier live work precedes later messages');

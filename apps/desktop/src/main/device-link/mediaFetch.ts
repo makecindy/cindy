@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { open, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { FILE_INLINE_MAX_BYTES } from '@cindy/device-link';
+import { FILE_INLINE_MAX_BYTES, FILE_PEER_MAX_BYTES } from '@cindy/device-link';
 
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as videoCacheStore from '../videoCacheStore.js';
@@ -15,6 +15,8 @@ import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
 import { readFileVersion } from './fileVersion.js';
+import { resolveCompatMp4ForFile } from './videoCompatCacheCore.js';
+import { createSingleFlightMap } from '../file-browser/exportUploadCacheCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { agentNetMediaCacheScope } from './agentNetMediaRouting.js';
 import {
@@ -43,6 +45,7 @@ interface UploadCacheEntry {
 }
 
 const uploadCache = new Map<string, UploadCacheEntry>();
+const inFlightUploads = createSingleFlightMap<{ key: string; size: number; contentType: string }>();
 
 export interface MediaFetchResult {
   ossKey: string;
@@ -308,15 +311,51 @@ export function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
 async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void): Promise<MediaFetchResult> {
   const record =
     arg && typeof arg === 'object'
-      ? (arg as { url?: unknown; skipCache?: unknown; thumbnail?: unknown; prepareOnly?: unknown; metadataOnly?: unknown })
+      ? (arg as {
+          url?: unknown;
+          skipCache?: unknown;
+          thumbnail?: unknown;
+          prepareOnly?: unknown;
+          metadataOnly?: unknown;
+          videoCompat?: unknown;
+          reusable?: unknown;
+        })
       : {};
-  const { absPath, mimeType, uploadExtHint, maxBytes, sourceVersion } = await resolveAuthorizedMedia(arg);
+  const authorized = await resolveAuthorizedMedia(arg);
   assertCurrent();
+  let { absPath, mimeType, uploadExtHint, sourceVersion, maxBytes } = authorized;
   const url = record.url as string;
+  const videoCompat = record.videoCompat === 'mp4' ? 'mp4' : undefined;
+  let compatVersion: string | undefined;
+  if (videoCompat === 'mp4') {
+    const resolvedMime =
+      mimeType ?? mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase());
+    const compat = await resolveCompatMp4ForFile(absPath, resolvedMime, sourceVersion).catch(() => null);
+    assertCurrent();
+    if (compat && compat.size <= FILE_PEER_MAX_BYTES) {
+      absPath = compat.absPath;
+      mimeType = compat.mimeType;
+      uploadExtHint = '.mp4';
+      sourceVersion = compat.sourceVersion;
+      compatVersion = compat.version;
+      if (maxBytes !== null) {
+        maxBytes = Math.min(FILE_PEER_MAX_BYTES, Math.max(maxBytes, compat.size));
+      }
+    }
+  }
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   const mediaScope = sharedTask?.author.sharedTaskId ?? sharedTaskMediaId();
   const transportScope = agentNetMediaCacheScope();
-  const cacheKey = (transportScope ? transportScope + '\0' : '') + (mediaScope ? `${mediaScope}:${url}` : url);
+  const streamReusable = record.reusable === true && url.startsWith('xdt-file://');
+  const ownerPrefix = streamReusable ? `${activeOwnerScopeKey()}\0` : '';
+  const compatSuffix = compatVersion ? `:${compatVersion}` : videoCompat ? ':mp4' : '';
+  const reusableSuffix = streamReusable ? ':reusable' : '';
+  const cacheKey =
+    ownerPrefix +
+    (transportScope ? transportScope + '\0' : '') +
+    (mediaScope ? `${mediaScope}:${url}` : url) +
+    compatSuffix +
+    reusableSuffix;
   const skipCache = record.skipCache === true;
   const prepareLocalFile = async (): Promise<MediaFetchResult> => {
     const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -328,7 +367,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       const result = {
         ossKey: '',
         size: before.size,
-        version: identity.version,
+        version: compatVersion ?? identity.version,
         mimeType:
           mimeType ??
           mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
@@ -345,7 +384,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
         offset += read.bytesRead;
       }
       const after = await file.stat();
-      if ((await readFileVersion(file, absPath, after, sourceVersion)).version !== result.version)
+      if (!compatVersion && (await readFileVersion(file, absPath, after, sourceVersion)).version !== result.version)
         throw new Error('REMOTE_FILE_CHANGED');
       log.debug(`media:fetch prepare → inline size=${before.size} mime=${result.mimeType}`);
       return { ...result, inlineBase64: bytes.toString('base64') };
@@ -396,7 +435,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
     return prepareLocalFile();
   }
 
-  const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://');
+  const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://') || streamReusable;
   const versioned = !cacheable && !/^(audio|video)\//.test(
     mimeType ?? mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
   );
@@ -412,9 +451,12 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   };
   const beforeUpload = versioned ? await readIdentity() : null;
   const st = beforeUpload?.stat ?? (cacheable ? await stat(absPath) : null);
+  const cacheMtimeMs = compatVersion ? 0 : (st?.mtimeMs ?? 0);
   if (cacheable && st) {
-    if (!skipCache) {
-      const hit = lookupUploadCache(cacheKey, st.size, st.mtimeMs, Date.now());
+    if (skipCache) {
+      uploadCache.delete(cacheKey);
+    } else {
+      const hit = lookupUploadCache(cacheKey, st.size, cacheMtimeMs, Date.now());
       if (hit) {
         log.debug(`media:fetch cache hit ${url.slice(0, 40)} → ossKey=${hit.ossKey}`);
         return { ossKey: hit.ossKey, mimeType: hit.mimeType, size: hit.size };
@@ -424,19 +466,24 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
 
   if (sharedTask && !sharedTask.isCurrent()) throw new Error('[PERMISSION_DENIED] Shared task access revoked');
   assertCurrent();
-  const uploaded = await withSharedTaskMedia(sharedTask?.author.sharedTaskId, () => uploadLocalFile(absPath, {
-    assertCurrent,
-    ...(maxBytes !== null ? { maxBytes } : {}),
-    ...(mimeType ? { contentType: mimeType } : {}),
-    ...(uploadExtHint ? { extHint: uploadExtHint } : {}),
-  }));
+  const runUpload = () =>
+    withSharedTaskMedia(sharedTask?.author.sharedTaskId, () => uploadLocalFile(absPath, {
+      assertCurrent,
+      ...(maxBytes !== null ? { maxBytes } : {}),
+      ...(mimeType ? { contentType: mimeType } : {}),
+      ...(uploadExtHint ? { extHint: uploadExtHint } : {}),
+    }));
+  const uploaded =
+    cacheable && st && !skipCache
+      ? await inFlightUploads.run(`${activeOwnerScopeKey()}\0${cacheKey}\0${st.size}\0${cacheMtimeMs}`, runUpload)
+      : await runUpload();
   if (cacheable && st) {
     rememberUpload(cacheKey, {
       ossKey: uploaded.key,
       mimeType: uploaded.contentType,
       size: uploaded.size,
       statSize: st.size,
-      statMtimeMs: st.mtimeMs,
+      statMtimeMs: cacheMtimeMs,
       uploadedAt: Date.now(),
     });
   }

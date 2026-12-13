@@ -227,8 +227,7 @@ import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, re
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
 import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
-import { listenForCutoverClient } from './agent/production-cutover.js';
-import { admitHostProfile } from './agent/handover-admission.js';
+import { captureCutoverStartup, startHostProfileCutover } from './agent/production-cutover.js';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
@@ -690,14 +689,18 @@ configureWindowsAtomicRename({
   sourceFile: hostRuntimeLayout().atomicRenameSource ?? undefined,
   cacheDir: path.join(profileDir, 'windows-atomic-rename'),
 });
+const cutoverStartup = await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
 mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 const serviceLease = acquireHostServiceLease(profileDir);
 if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
 const runtime: RuntimeState = { state: 'uninitialized', owner: null, storage: 'unopened' };
 let queueHeldForDesktop: (() => boolean) | undefined;
+let cutoverSignal: AbortSignal | undefined;
 const isHostProfileHeldSync = (): boolean =>
-  queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
-const profileOccupancy = await admitHostProfile(profileDir, process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, undefined, isHostProfileHeldSync);
+  cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
+const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
+  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release);
+cutoverSignal = profileOccupancy.signal;
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
 const instanceId = randomUUID();
@@ -1809,7 +1812,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     available: peer => deviceLink?.canAuthorize(peer) ?? false,
   });
 
-  platformClient = createPlatformClientBridge({ assertCurrent: plugins.assertCurrent, ownerId, profileDir: dataDir,
+  platformClient = createPlatformClientBridge({ assertCurrent: plugins.assertCurrent, ownerId, profileDir: profileOccupancy.clientRegistry(dataDir),
     uploadRoots: async id => {
       const meta = await agentGraph?.maker.getSessionMeta(id);
       return meta?.workDir && !meta.remoteHostId ? [meta.workDir] : [];
@@ -5761,7 +5764,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
     if (profileOccupancy.admission) {
-      closeCutoverSocket = await listenForCutoverClient(profileOccupancy.admission, { instanceId, baseUrl, pid: process.pid }, apiToken);
+      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
     removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId);
@@ -5871,7 +5874,7 @@ const stop = () => {
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
       await disposeOwnerRuntime();
     },
-    stopProxy: stopHostSystemProxySettings,
+    stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
     closeResources() {
       commitVolatileAppSession('signed-out', null, true);
       releaseOwnerBoundary();
@@ -5879,12 +5882,14 @@ const stop = () => {
       workdirProbeHostClient.dispose();
       runtimeLease?.release();
     },
-    releaseService,
-  }).catch((error) => {
+    releaseService: cutoverSignal ? () => {} : releaseService,
+  }).then(() => profileOccupancy.finishCleanShutdown(removeEndpoint)).catch((error) => {
     console.error('cindy-host shutdown failed:', error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  });
+  }).finally(() => profileOccupancy.closeAfterShutdown(releaseService));
 };
+cutoverSignal?.addEventListener('abort', stop, { once: true });
+if (cutoverSignal?.aborted) stop();
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 }

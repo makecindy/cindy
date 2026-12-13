@@ -23,7 +23,8 @@ export async function commitBotProfileDeletion(input: {
     input.assertCurrent?.();
   };
   return withDefaultBotProvisioningLock(ownerRoot, assertOwner, async () => {
-    await markDefaultBotOffered(ownerRoot);
+    const preSend = input.assertCurrent ? assertOwner : undefined;
+    await markDefaultBotOffered(ownerRoot, preSend);
     assertOwner();
     return client.tx('bots.deleteProfile', {
       botId: input.botId,
@@ -34,6 +35,6 @@ export async function commitBotProfileDeletion(input: {
       ...(input.oldProjectDir ? { oldProjectDir: input.oldProjectDir } : {}),
       ...(input.retainedProjectDir ? { retainedProjectDir: input.retainedProjectDir } : {}),
       at: Date.now(),
-    });
+    }, undefined, preSend);
   });
 }
