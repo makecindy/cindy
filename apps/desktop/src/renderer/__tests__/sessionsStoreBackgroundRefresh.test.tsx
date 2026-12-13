@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { useState } from 'react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
@@ -8,6 +9,10 @@ import type { ListStatusFilter } from '@/lib/sessionService';
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
+  get: vi.fn(),
+  setStatus: vi.fn(),
+  resolveStatusWriteTarget: vi.fn(),
+  restoreIfArchived: vi.fn(),
   disableOrca: vi.fn(),
   confirm: vi.fn(),
   warn: vi.fn(),
@@ -31,11 +36,35 @@ vi.mock('@/lib/makerTransport', () => ({
 
 vi.mock('@/lib/sessionService', () => ({
   list: mocks.list,
+  get: mocks.get,
   create: vi.fn(),
+  setStatus: mocks.setStatus,
+  resolveStatusWriteTarget: mocks.resolveStatusWriteTarget,
+  restoreIfArchived: mocks.restoreIfArchived,
+}));
+
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    closeSessionQuery: vi.fn(),
+    purgeSession: vi.fn(),
+    getRunningSnapshot: () => new Map(),
+  },
+}));
+
+vi.mock('@/lib/worktreeRemovalWarning', () => ({
+  summarizeWorktreesForRemoval: vi.fn(async () => ({
+    dirtyCount: 0,
+    gitOperationCount: 0,
+    unverifiedCount: 0,
+  })),
+}));
+
+vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
+  archiveScheduleWarningMany: vi.fn(async () => ''),
 }));
 
 vi.mock('@/lib/toast', () => ({
-  toast: { error: vi.fn(), warning: vi.fn() },
+  toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
 }));
 
 vi.mock('@/lib/logger', () => ({
@@ -53,7 +82,11 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { useCCSessionActions, useCCSessions } from '@/hooks/useCCSessions';
+import { emitRefresh } from '@/lib/sessionsBus';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useBulkSessionArchive } from '@/features/cc-agent/hooks/useBulkSessionArchive';
+import { useSessionGroupArchive } from '@/features/cc-agent/hooks/useSessionGroupArchive';
 import { useStopOrcaCollabWithoutNavigation } from '@/features/cc-agent/hooks/useStopOrcaCollab';
 import { useSyncActiveSessionList } from '@/features/cc-agent/hooks/useSyncActiveSessionList';
 import { loadSidebarCallback } from '@/features/cc-agent/__tests__/loadSidebarCallback';
@@ -103,11 +136,26 @@ async function captureUnhandledRejections(run: () => Promise<void>): Promise<unk
 describe('sessionsStore background refresh regression', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.list.mockReset();
     sessionsStore.reset();
     dataOwnerTesting.reset();
     setDataOwnerGeneration('owner-1', 1);
     mocks.confirm.mockResolvedValue(true);
     mocks.disableOrca.mockResolvedValue({ ok: true });
+    mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'local' });
+    mocks.get.mockImplementation(async (id: string) => session(id));
+    mocks.setStatus.mockImplementation(async (id: string, status: Session['status']) =>
+      session(id, { status }),
+    );
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        binding: { resolveSession: vi.fn(async () => ({ attached: false })) },
+        cleanupStagedChatAttachments: vi.fn(async () => undefined),
+        cleanupSessionImages: vi.fn(async () => undefined),
+        worktreeRemovalPreview: vi.fn(async () => ({ hasWorktree: false, dirty: false })),
+      },
+    });
   });
 
   afterEach(() => {
@@ -371,5 +419,171 @@ describe('sessionsStore background refresh regression', () => {
     expect(anchor).toBeNull();
     expect(toastSuccess).toHaveBeenCalledWith('ccAgent.sidebar.bulkSelection.deleted');
     expect(pendingStates).toEqual(['delete', null]);
+  });
+
+  it('keeps cached buckets subscribed to subsequent change notifications after useCCSessions and useCCSessionActions refreshSessions timeouts', async () => {
+    const keep = session('keep-1');
+    const created = session('created-after-timeout');
+    mocks.list.mockResolvedValueOnce([keep]);
+    await sessionsStore.ensureByFilter('active');
+
+    const hookView = renderHook(() => ({
+      sessionsHook: useCCSessions({ includeArchived: 'active' }),
+      actions: useCCSessionActions('active'),
+    }));
+
+    const timeout = dbTimeoutError();
+    mocks.list.mockRejectedValueOnce(timeout).mockRejectedValueOnce(timeout);
+    await expect(hookView.result.current.sessionsHook.refreshSessions()).rejects.toBe(timeout);
+    expect(sessionsStore.getByFilter('active')).toEqual([keep]);
+
+    await expect(hookView.result.current.actions.refreshSessions()).rejects.toBe(timeout);
+    expect(sessionsStore.getByFilter('active')).toEqual([keep]);
+
+    mocks.list.mockResolvedValueOnce([created, keep]);
+    act(() => emitRefresh());
+
+    await waitFor(() => {
+      expect(hookView.result.current.sessionsHook.sessions.map((item) => item.id)).toEqual([
+        'created-after-timeout',
+        'keep-1',
+      ]);
+    });
+  });
+
+  it('keeps real store cache alive for subsequent notifications when bulk archive, group archive, or bulk delete refreshSessions times out', async () => {
+    const keep = session('keep-1');
+    const target = session('target-1');
+    const afterBulkArchive = session('after-bulk-archive');
+    const afterGroupArchive = session('after-group-archive');
+    const afterBulkDelete = session('after-bulk-delete');
+    mocks.list.mockResolvedValueOnce([keep, target]);
+    await sessionsStore.ensureByFilter('active');
+
+    const timeout = dbTimeoutError();
+    const navigate = vi.fn();
+
+    const bulkView = renderHook(() => {
+      const sessionsHook = useCCSessions({ includeArchived: 'active' });
+      const [pending, setBulkActionPending] = useState<'archive' | 'delete' | null>(null);
+      const [selected, setSelectedSessionIds] = useState(new Set([target.id]));
+      const [, setAnchor] = useState<string | null>(target.id);
+      const archive = useBulkSessionArchive({
+        bulkActionPending: pending,
+        selectedSessions: [target],
+        runningSessionIds: new Set(),
+        confirmDialog: mocks.confirm,
+        patchLocal: sessionsHook.patchLocal,
+        refreshSessions: sessionsHook.refreshSessions,
+        viewedSessionId: target.id,
+        navigate,
+        setBulkActionPending,
+        setSelectedSessionIds,
+        setSelectionAnchorSessionId: setAnchor,
+      });
+      const groupArchive = useSessionGroupArchive({
+        sessions: sessionsHook.sessions,
+        status: 'active',
+        runningSessionIds: new Set(),
+        confirmDialog: mocks.confirm,
+        refreshSessions: sessionsHook.refreshSessions,
+        patchLocal: sessionsHook.patchLocal,
+        viewedSessionId: keep.id,
+        navigate,
+      });
+      return { sessionsHook, archive, groupArchive, selected };
+    });
+
+    mocks.list.mockRejectedValueOnce(timeout);
+    await act(async () => {
+      await bulkView.result.current.archive();
+    });
+    expect(bulkView.result.current.selected.size).toBe(0);
+    expect(sessionsStore.getByFilter('active')?.map((item) => item.id)).toEqual(['keep-1']);
+
+    mocks.list.mockResolvedValueOnce([afterBulkArchive, keep]);
+    act(() => emitRefresh());
+    await waitFor(() => {
+      expect(bulkView.result.current.sessionsHook.sessions.map((item) => item.id)).toEqual([
+        'after-bulk-archive',
+        'keep-1',
+      ]);
+    });
+
+    mocks.list.mockRejectedValueOnce(timeout);
+    await act(async () => {
+      await bulkView.result.current.groupArchive({
+        kind: 'dialogue',
+        sessions: [afterBulkArchive],
+      });
+    });
+    expect(sessionsStore.getByFilter('active')?.map((item) => item.id)).toEqual(['keep-1']);
+
+    mocks.list.mockResolvedValueOnce([afterGroupArchive, keep]);
+    act(() => emitRefresh());
+    await waitFor(() => {
+      expect(bulkView.result.current.sessionsHook.sessions.map((item) => item.id)).toEqual([
+        'after-group-archive',
+        'keep-1',
+      ]);
+    });
+
+    const handleBulkDelete = loadSidebarCallback('handleBulkDelete', {
+      bulkActionPending: null,
+      selectedSessions: [afterGroupArchive],
+      isRemoteSessionWriteBlocked: () => false,
+      toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
+      t: (key: string) => key,
+      handleClearSelection: vi.fn(),
+      summarizeWorktreesForRemoval: vi.fn(async () => ({
+        dirtyCount: 0,
+        gitOperationCount: 0,
+        unverifiedCount: 0,
+      })),
+      confirmDialog: vi.fn(async () => true),
+      getVisibleSidebarSessionIds: () => [afterGroupArchive.id, keep.id],
+      sidebarScrollRef: { current: null },
+      setBulkActionPending: vi.fn(),
+      makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() },
+      sessionService: {
+        resolveStatusWriteTarget: mocks.resolveStatusWriteTarget,
+        setStatus: mocks.setStatus,
+      },
+      remoteProjectsStore: { applyPatch: vi.fn() },
+      discardComposerDraft: vi.fn(),
+      cleanupSessionLayoutPrefs: vi.fn(),
+      window: {
+        electronAPI: {
+          cleanupSessionImages: vi.fn(async () => undefined),
+        },
+      },
+      log: { warn: mocks.warn, error: mocks.error },
+      isRemoteSessionDeletionUnknown: () => false,
+      refreshSessions: bulkView.result.current.sessionsHook.refreshSessions,
+      viewedSessionId: keep.id,
+      resolveSessionRemovalRedirect: vi.fn(async () => '/cc-agent'),
+      canRedirectAfterDelete: () => true,
+      navigate,
+      setSelectedSessionIds: vi.fn(),
+      setSelectionAnchorSessionId: vi.fn(),
+    }) as () => Promise<void>;
+
+    mocks.list.mockRejectedValueOnce(timeout);
+    await act(async () => {
+      await handleBulkDelete();
+    });
+    expect(sessionsStore.getByFilter('active')?.map((item) => item.id)).toEqual([
+      'after-group-archive',
+      'keep-1',
+    ]);
+
+    mocks.list.mockResolvedValueOnce([afterBulkDelete, keep]);
+    act(() => emitRefresh());
+    await waitFor(() => {
+      expect(bulkView.result.current.sessionsHook.sessions.map((item) => item.id)).toEqual([
+        'after-bulk-delete',
+        'keep-1',
+      ]);
+    });
   });
 });
