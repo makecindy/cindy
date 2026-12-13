@@ -6,6 +6,7 @@ import {
 } from '@cindy/maker-core';
 
 import type { CustomMcpConfig } from '../maker-host/custom-mcp-store.desktop.js';
+import { canonicalStdioEnvironment } from '../../shared/stdioMcp.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { AppServerConfig } from '../mcp-apps/connection.js';
 
@@ -69,7 +70,9 @@ export class CustomMcpProvider implements McpProvider {
       url: this.config.url,
       transport: this.config.transport,
       headers: this.buildHeaders() ?? null,
-      stdio: this.config.stdio ?? null,
+      stdio: this.config.stdio
+        ? { ...this.config.stdio, env: canonicalStdioEnvironment(this.config.stdio.env) }
+        : null,
       supportsApps: this.supportsApps,
     });
   }

@@ -33,6 +33,7 @@ import type { McpAppRecord, McpAppDocument } from '../../shared/mcpApps.js';
 import { MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_PAGE_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, compareMcpAppRetention, type McpAppRetentionOrder, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
 import type { McpAppMessageGuard, McpAppMessageSource } from './message.js';
 import { AppConnection, sharedPluginConnection, type AppServerConfig } from './connection.js';
+import { canonicalStdioEnvironment } from '../../shared/stdioMcp.js';
 import {
   appCsp,
   boundedAppRecord,
@@ -372,7 +373,7 @@ function canonicalStdioIdentity(stdio: AppServerConfig['stdio']): unknown {
     command: stdio.command,
     args: stdio.args,
     env: Object.fromEntries(
-      Object.entries(stdio.env).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+      Object.entries(canonicalStdioEnvironment(stdio.env)).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
     ),
   };
 }

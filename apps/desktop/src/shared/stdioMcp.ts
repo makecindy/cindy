@@ -4,6 +4,11 @@ export interface StdioMcpConfig {
   env: Record<string, string>;
 }
 
+export function canonicalStdioEnvironment(env: Record<string, string>, platform: string = process.platform): Record<string, string> {
+  if (platform !== 'win32') return { ...env };
+  return Object.fromEntries(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]));
+}
+
 export function isStdioMcpConfig(value: unknown): value is StdioMcpConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const c = value as Record<string, unknown>;

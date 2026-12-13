@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { canonicalStdioEnvironment } from '../../../shared/stdioMcp.js';
 import {
   AppConnection,
   localMcpEnvironment,
@@ -132,6 +133,12 @@ it('preserves explicit environment overrides under Windows and POSIX semantics',
   expect(posix.Path).toBe('separate-variable');
   expect(posix.PATH).toBe(inherited);
   expect(process.env.PATH).toBe(inherited);
+});
+
+it('folds Windows environment aliases to the value the child receives', () => {
+  expect(canonicalStdioEnvironment({ Path: 'first', PATH: 'last' }, 'win32')).toEqual({ PATH: 'last' });
+  expect(canonicalStdioEnvironment({ PATH: 'last', Path: 'first' }, 'win32')).toEqual({ PATH: 'first' });
+  expect(canonicalStdioEnvironment({ Path: 'first', PATH: 'last' }, 'linux')).toEqual({ Path: 'first', PATH: 'last' });
 });
 
 describe('MCP App tool list caching, coalescing and plugin connection reclamation', () => {
