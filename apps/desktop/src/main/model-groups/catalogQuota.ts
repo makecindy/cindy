@@ -1,0 +1,178 @@
+import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { unifiedModelKeyId, type ProviderView } from '@cindy/model-providers';
+import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
+import type { SubscriptionAccountUsage } from '../../shared/subscriptionAccounts.js';
+import { listPluginEnginePoolSources } from '../plugin-engine-accounts/runtime.js';
+import { claudeSource, pluginEngineUsageWindows, codexSource, subscriptionAccountUsageWindows, type MenubarBalanceReading } from '../menubar/collect.js';
+import { DAILY_SOFT_LIMIT_FACTOR, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolSummary } from '../menubar/snapshot.js';
+import { peekClaudeSubscriptionUsageSnapshot, peekCodexAccountUsageSnapshot } from '../usageBroadcasterCore.js';
+import type { ClaudeAccountUsageSnapshot } from '../usage/organizationAccountUsageCore.js';
+import { catalogRef, type CatalogContext, type Facts, type Source } from './modelCatalog.js';
+import { filterAcpQuotaWindowsForModel, scopedWindowApplies } from './resolver.js';
+
+export interface AccountReading {
+  id: string;
+  state: string;
+  usage?: SubscriptionAccountUsage | null;
+  windows?: MenubarWindowInput[];
+  updated?: number | null;
+  balances?: readonly { currency: string; amount: number }[];
+  payg?: boolean;
+  scope?: string;
+}
+
+export function pluginAccounts(s: Source, now: number, pool?: QuotaRoutingPoolSummary): AccountReading[] | null {
+  const live = listPluginEnginePoolSources(s.provider, s.model);
+  return live?.map(a => {
+    const usable = !a.paused && (a.admissible ?? a.usable);
+    const usage = usable ? a.usage : null;
+    const cached = pool?.accounts.find(item => item.id === a.id && !item.paused);
+    return { id: a.id, state: !usable ? 'unavailable' : a.usable ? 'ready' : 'limited',
+      updated: usage?.updatedAt, windows: usage ? pluginEngineUsageWindows(usage, now) : usable ? cached?.windows : [],
+      balances: usage?.balances?.map(b => ({ amount: Number(b.amount), currency: b.currency })) };
+  }) ?? null;
+}
+
+export interface QuotaCache {
+  now: number;
+  enterprise?: ClaudeAccountUsageSnapshot | null;
+  wallet?: MenubarBalanceReading | null;
+  accounts(source: Source, view?: ProviderView): AccountReading[] | null;
+  remote?(source: Source): AccountReading[] | null;
+  subscription?(source: Source): MenubarSubscriptionInput | undefined;
+  sharedOut?(provider: string): boolean | undefined;
+  received?(device: string, provider: string): ProviderShareInsights | null;
+}
+
+export function catalogQuota(providers: ProviderView[], cache: QuotaCache): CatalogContext['quota'] {
+  const now = cache.now;
+  return s => {
+    const local = s.device === 'local';
+    const shared = s.device.startsWith('share:');
+    const view = local ? providers.find(v => v.id === s.provider) : undefined;
+    const gateway = view?.id === 'xd' && view.source !== 'user';
+    const pools = new Map<string, Facts>();
+    const origin = shared ? 'received' : !local ? 'other_device' : view?.source === 'organization'
+      || (gateway && cache.enterprise) ? 'enterprise' : 'local';
+    const shared_out = local ? cache.sharedOut?.(s.provider) : undefined;
+    const result = (billing: string, reason?: string) => ({ origin, shared_out, billing, pools,
+      reason: reason ?? (pools.size ? undefined : 'not_cached') });
+    const add = (account: string, key: unknown, updated: number | null, facts: Facts) => {
+      const account_ref = catalogRef('account', s.device, s.provider, account);
+      const reset = facts.reset_at;
+      const stale = typeof reset === 'number' && reset <= now || typeof facts.expires_at === 'number' && facts.expires_at <= now;
+      const status = stale ? 'expired' : !updated ? 'age_unknown' : now - updated > 300_000 ? 'stale' : 'cached';
+      pools.set(catalogRef(account_ref, key), { account_ref, updated_at: updated, status, ...facts,
+        ...(stale ? { remaining: null, reason: 'expired' } : {}) });
+    };
+    if (view && (view.connected === false || view.suspended || view.removed || view.subscriptionPoolAlias))
+      return result('unknown', 'unavailable');
+    if (gateway) {
+      const quota = cache.enterprise;
+      if (quota) {
+        add('enterprise', 'budget', quota.fetchedAt, { unit: quota.currency, period: 'month', basis: 'server', limit: quota.maxBudget,
+          used: quota.spend, remaining: Math.max(0, quota.maxBudget - quota.spend),
+          reset_at: quota.budgetResetAt ? Date.parse(quota.budgetResetAt) : null });
+        if (quota.dailyLimitEnabled) add('enterprise', 'daily', quota.fetchedAt, { unit: quota.currency, period: 'day',
+          used: quota.todaySpend, suggested_limit: quota.maxBudget / 30 * DAILY_SOFT_LIMIT_FACTOR, limit: null, remaining: null, reason: 'limit_not_reported' });
+        return result('enterprise_budget');
+      }
+      const wallet = cache.wallet;
+      if (wallet && !wallet.quota) {
+        add('personal', 'wallet', wallet.observedAtMs, { unit: wallet.currency, remaining: wallet.available,
+          promo_expires_at: wallet.promoExpiry?.expiresAtMs, reset_at: null });
+        return result('personal_wallet');
+      }
+      return result('cindy_ai', 'balance_unavailable');
+    }
+    const windows = (account: AccountReading) => {
+      const { id, updated = null, state } = account;
+      if (account.payg) {
+        add(id, 'payg', updated, { state, billing: 'metered', reason: 'no_fixed_quota' });
+        return;
+      }
+      const usage = account.usage;
+      const bucket = matchCodexBucketEntryForModel(usage?.codex?.buckets, s.model, now);
+      const at = bucket?.[1].updatedAt ?? usage?.claude?.updatedAt ?? updated;
+      const rows = usage?.codex || usage?.claude
+        ? subscriptionAccountUsageWindows(usage.codex ? 'openai' : 'anthropic', usage, now, s.model)
+        : account.windows ?? [];
+      const before = pools.size;
+      for (const w of rows) {
+        if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
+        if (s.agent === 'acp') {
+          if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,
+            windowMs: w.windowMinutes * 60_000, label: w.label ?? undefined, models: w.models }],
+          { providerId: s.provider, model: s.model, modelName: s.label }, now).length) continue;
+        } else if (w.kind === 'scoped' && w.label && !scopedWindowApplies(w.label, s.model, s.label)) continue;
+        const unit = w.allowance?.unit ?? 'percent';
+        const key = [account.scope, bucket?.[0], w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs];
+        add(id, key, at, { state, unit, window: w.kind, minutes: w.windowMinutes || undefined,
+          remaining: w.allowance?.remaining ?? Math.max(0, 100 - w.usedPercent), limit: w.allowance?.total ?? 100,
+          reset_at: w.resetsAtMs, expires_at: w.expiresAtMs });
+      }
+      for (const b of account.balances ?? []) {
+        if (Number.isFinite(b.amount)) add(id, ['balance', b.currency], at, { state, unit: b.currency, remaining: b.amount });
+      }
+      const credits = usage?.codex?.credits;
+      if (credits?.balance?.trim() && Number.isFinite(Number(credits.balance))) {
+        add(id, 'credits', at, { state, unit: 'credits', remaining: Number(credits.balance) });
+      }
+      if (pools.size === before) add(id, ['unknown', s.model], at, { state, reason: 'no_applicable_window' });
+    };
+    if (shared) {
+      const info = cache.received?.(s.device, s.provider);
+      if (info && !info.capabilities.quota) return result('shared', 'disabled');
+      if (!info || info.status.quota !== 'ready' || !info.quota) return result('shared', info?.status.quota ?? 'not_authorized_or_offline');
+      const budget = info.memberBudget;
+      if (budget?.enabled) {
+        for (const rule of budget.rules) {
+          if (!rule.models.some(model => unifiedModelKeyId(model) === unifiedModelKeyId(s.model))) continue;
+          add('member', ['member', rule.id], null, { state: budget.state, unit: 'percent_of_member_tokens',
+            limit: rule.limitPercent, used: rule.usedPercent, blocked: rule.blocked,
+            window_start: budget.windowStart, window_end: budget.windowEnd, next_window_at: budget.nextWindowAt });
+        }
+      }
+      info.quota.accounts.forEach((row, index) => {
+        if (row.routing && !row.routing.models.includes(s.model)) return;
+        const id = String(index);
+        if (row.state !== 'ready') add(id, 'state', row.updatedAt, { state: row.state });
+        else if (row.balance) add(id, 'balance', row.updatedAt, { unit: row.balance.currency, remaining: row.balance.remaining,
+          limit: row.balance.total, reset_at: row.balance.resetsAt });
+        else windows({ id, state: row.state, updated: row.updatedAt, windows: row.windows.map(w => ({
+          ...w, usedPercent: 100 - w.remainingPercent, resetsAtMs: w.resetsAt, windowMinutes: w.windowMinutes ?? 0,
+        })) });
+      });
+      return result('shared', info.quota.partial ? 'partial' : undefined);
+    }
+    if (!local) {
+      const remote = cache.remote?.(s);
+      if (!remote) return result('unknown', 'remote_incomplete');
+      for (const account of remote) if (!s.account || account.id === s.account) windows(account);
+      return result(remote.some(a => a.payg) ? 'metered_possible' : 'subscription');
+    }
+    const accounts = cache.accounts(s, view);
+    if (accounts) {
+      for (const a of accounts) if (!s.account || s.account === a.id) windows(a);
+      return result(accounts.some(a => a.payg) ? 'metered_possible' : 'subscription');
+    }
+    if (s.account && s.account !== 'default') return result('unknown', 'account_unavailable');
+    let source = cache.subscription?.(s);
+    if (view?.id === 'anthropic' && !source) source = claudeSource(view, peekClaudeSubscriptionUsageSnapshot(), now);
+    if (view?.id === 'openai' && !source) source = codexSource(view, peekCodexAccountUsageSnapshot(view.id), now, s.model);
+    if (source) {
+      const bucket = matchCodexBucketEntryForModel(source.codexBuckets, s.model, now);
+      windows({ id: 'default', state: 'catalog', windows: bucket?.[1].windows ?? source.windows,
+        updated: bucket?.[1].updatedAtMs ?? source.updatedAtMs, scope: bucket?.[0] ?? source.routingAgent, balances: source.balances });
+      if (source.credits !== null) add('default', 'credits', source.updatedAtMs, { unit: 'credits', remaining: source.credits });
+      if (source.prepaidUsd !== null) add('default', 'prepaid', source.updatedAtMs, { unit: 'USD', remaining: source.prepaidUsd });
+      for (const b of source.quotaFacts?.balances ?? []) {
+        const expiry = source.windows.find(w => w.expiresAtMs === b.resetsAt && w.resetsAtMs === null)?.expiresAtMs;
+        add('default', [source.family, b.currency, b.resetsAt], source.updatedAtMs,
+          { unit: b.currency, remaining: b.remaining, limit: b.total, reset_at: expiry ? null : b.resetsAt, expires_at: expiry });
+      }
+      return result('subscription');
+    }
+    return view?.auth.method === 'apiKey' ? result('metered_possible', 'no_reported_quota') : result('unknown');
+  };
+}

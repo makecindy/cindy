@@ -247,6 +247,8 @@ import { cleanExpiredSessionImageTransfers } from '../../desktop/src/main/cindy-
 import { cleanupSessionRuntimeForTerminalStatus } from '../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main/git-snapshot/savepointCleanup.js';
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
+import { describeModelCatalog } from '../../desktop/src/main/model-groups/modelCatalog.js';
+import { hostCatalogContext } from './agent/catalog.js';
 import { createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { onProviderDisableChange, readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
@@ -1456,7 +1458,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     approval: orcaWorkerApproval,
     readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
-    readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    readProviderViews: async snapshotOnly => snapshotOnly
+      ? providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? []
+      : (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
     persistUserMessage: async (id, message) => { await insertSessionMessage(id, { ...message, role: 'user' }); },
     wireSession: session => inputQueue.startPorts().bindSession(session.id, session),
@@ -1618,6 +1622,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
+    taskModels: async params => {
+      const id = params.callerSessionId;
+      const canRead = () => id && toolOwnerCurrent() && inputQueue.isActiveInputAccountScoped(id) && !isSessionSharedTaskActive(id);
+      if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
+      const result = await orcaMcp.listTaskModels(params);
+      if (!result.ok || !params.overview) return result;
+      const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === currentDeviceId;
+      const context = local ? await hostCatalogContext(params.overview, id,
+        await providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? [], hostUsageService?.cachedEnterpriseQuota()) : undefined;
+      if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
+      return { ok: true, overview: describeModelCatalog(params, result, context) };
+    },
     current: toolOwnerCurrent, orca: orcaMcp.deps, getGhost: id => plugins?.getGhost(id) ?? null,
     getHostToolGhost: id => plugins?.getHostToolGhost(id) ?? null,
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },

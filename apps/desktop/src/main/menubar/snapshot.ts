@@ -289,7 +289,7 @@ const ROOMY_CELL_LIMIT = 4;
 const POOL_ACCOUNT_LIMIT = 6;
 const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
-const DAILY_SOFT_LIMIT_FACTOR = 4.5;
+export const DAILY_SOFT_LIMIT_FACTOR = 4.5;
 const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, copilot: 5, 'qianfan-personal': 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],

@@ -103,14 +103,16 @@ export interface AvailableModelGroupSummary {
 }
 
 export interface ListAvailableModelsDeps {
-  getSessionContext?: () => { sessionId?: string };
+  getSessionContext?: () => { sessionId?: string; hostCaller?: unknown };
   listAvailableModels: (params: {
     agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
     callerSessionId?: string;
+    overview?: { query: string; scenario: 'all' | 'project'; days: 7 | 30; offset: number };
     executionDeviceId?: string;
     agentDeviceId?: string | null;
   }) => Promise<ControlResult<{
     agentDeviceId?: string | null;
+    overview?: Record<string, unknown>;
     modelCatalogInvalidations?: true;
     backgroundCatalogInvalidations?: true;
     locations?: Array<{ agentDeviceId: string; name: string }>;
@@ -136,6 +138,7 @@ const DESCRIPTION = [
   'Codex 和 Claude Code 支持的 model 完全不同, 不可跨用。',
   '',
   '普通任务使用 device 选择任务电脑、provider_device_id 选择供应商位置；execution_device_id / agent_device_id 是兼容旧名。位置参数同时给新旧名时必须一致。',
+  '传 query（如 neon）或 overview=true 返回精简事实。choices 含匹配的合并路由、混合组和直连，select 为普通任务参数；按 sources、pools 引用读各成员额度。组可能调用其它型号。目录可用性不保证准入。历史计数不是明确偏好。时间戳为毫秒。next_offset 可继续查看。旧接口字段说明仅适用于未开启精简查询时。',
   '参数:',
   '- agent: 可选, codex / claude-code / pi / acp; 不传返全部(含 custom_routes 与 plugin_engines)',
   '- device: 可选，任务和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；local 为本机。旧名 execution_device_id 继续支持。',
@@ -174,6 +177,11 @@ export function registerListAvailableModelsTool(
     category: 'control',
     description: DESCRIPTION,
     inputShape: {
+      query: z.string().trim().min(1).max(128).optional().describe('查型号、组或来源，大小写不敏感'),
+      overview: z.boolean().optional().describe('只读精简目录、额度、默认和近期使用'),
+      scenario: z.enum(['all', 'project']).optional().describe('project 按项目任务统计，作为开发场景近似'),
+      days: z.union([z.literal(7), z.literal(30)]).optional().describe('最近使用天数，默认 7'),
+      offset: z.number().int().nonnegative().optional().describe('精简结果分页偏移'),
       device: z.string().trim().min(1).max(128).optional().describe('任务所在电脑，取 list_machines 的 machines.computers[].deviceId；查询在这台电脑创建任务可用的模型。省略保持当前任务的位置。'),
       provider_device_id: z.string().trim().min(1).max(128).optional().describe('模型供应商所在电脑；local 相对 device 指定的任务电脑。agent_device_id 为兼容旧名。'),
       agent: z
@@ -190,14 +198,19 @@ export function registerListAvailableModelsTool(
       execution_device_id: z.string().trim().min(1).max(128).optional()
         .describe('兼容旧名；优先用 device 指定任务电脑，查询它可用的模型与远程供应商'),
     },
-    handler: async ({ agent, agent_device_id, execution_device_id, device, provider_device_id }) => {
+    handler: async ({ query, overview, scenario, days, offset, agent, agent_device_id, execution_device_id, device, provider_device_id }) => {
       if ((device !== undefined && execution_device_id !== undefined && device !== execution_device_id)
         || (provider_device_id !== undefined && agent_device_id !== undefined && provider_device_id !== agent_device_id))
         return errorPayload('INVALID_ARGS', '设备参数与兼容旧名不一致，请只指定一个任务位置和一个供应商位置。');
       execution_device_id = device ?? execution_device_id;
       agent_device_id = provider_device_id ?? agent_device_id;
-      const callerSessionId = deps.getSessionContext?.().sessionId;
+      const context = deps.getSessionContext?.();
+      const callerSessionId = context?.sessionId;
+      const compact = query || overview || scenario || days || offset !== undefined;
+      if (compact && (!callerSessionId || context?.hostCaller))
+        return errorPayload('PERMISSION_DENIED', '精简查询只对获准的任务开放。');
       const result = await deps.listAvailableModels({
+        ...(compact ? { overview: { query: query ?? '', scenario: scenario ?? 'all', days: days ?? 7, offset: offset ?? 0 } } : {}),
         agent,
         ...(callerSessionId ? { callerSessionId } : {}),
         ...(execution_device_id !== undefined ? { executionDeviceId: execution_device_id } : {}),
@@ -208,9 +221,13 @@ export function registerListAvailableModelsTool(
           return errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`);
         }
         return errorPayload(
-          result.errorCode.startsWith('REMOTE_AGENT_') || result.errorCode === 'UNSUPPORTED_CAPABILITY' ? result.errorCode : 'INTERNAL',
+          result.errorCode === 'PERMISSION_DENIED' || result.errorCode.startsWith('REMOTE_AGENT_') || result.errorCode === 'UNSUPPORTED_CAPABILITY' ? result.errorCode : 'INTERNAL',
           result.message,
         );
+      }
+      if (compact) {
+        if (!result.overview) return errorPayload('UNSUPPORTED_CAPABILITY', '当前入口未提供精简查询，请省略精简参数查看原目录。');
+        return okPayload(result.overview);
       }
       const hasStructuredRoutes = result.customRoutes !== undefined || result.mergedProviderRoutes !== undefined;
       return okPayload({

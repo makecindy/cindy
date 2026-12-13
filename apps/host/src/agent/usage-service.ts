@@ -185,6 +185,7 @@ export type HostUsageAccountResult =
   | null;
 
 export interface HostUsageService {
+  cachedEnterpriseQuota(): ClaudeAccountUsageSnapshot | null;
   readApiKeyPresent(): { present: boolean };
   readToday(agentKind: unknown): Promise<AgentTodayUsage>;
   readAccount(agentKind: unknown, providerId?: unknown): Promise<HostUsageAccountResult>;
@@ -496,6 +497,10 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
   });
 
   return {
+    cachedEnterpriseQuota() {
+      assertCurrent();
+      return usagePorts?.readClaudeAccountUsageSnapshot?.() ?? null;
+    },
     readApiKeyPresent() {
       assertCurrent();
       return { present: Boolean(usagePorts?.readApiKey?.()) };
