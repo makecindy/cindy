@@ -34,8 +34,8 @@ import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 import {
   Profiler,
   useCallback,
-  useId,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -198,6 +198,8 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
+import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { requestNewWorkerWhenPanelVisible } from './lib/newWorkerShortcut';
 import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
@@ -3469,7 +3471,7 @@ function CCAgentSessionContent({
   const [collabWorker, setCollabWorker] = useState<CollabWorkerKind>('codex');
   const [enableBusy, setEnableBusy] = useState(false);
   const [requestEnableOrcaMember] = useState(createOrcaEnableRequest);
-  const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
+  const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'single'>(false);
   const collabEnabled = isOrcaLeadSessionView;
   const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;
   const leadAgentKind = normalizeOrcaDisplayAgentKind(session?.agentKind);
@@ -3778,10 +3780,10 @@ function CCAgentSessionContent({
     }
   }, [canNavigateSession, collabSessionId, paneFocused, teamEnableRun, teamProgressViewId, viewVisible]);
 
-  const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
-    allowCollabToggle && !enableBusy && !collabEnabled && !readOnly && session?.status === 'active' && session.id === collabSessionId
-    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode,
-  );
+  const collabEnableEligible = allowCollabToggle && !enableBusy && !collabEnabled && !readOnly
+    && session?.status === 'active' && session.id === collabSessionId;
+  const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
+    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode;
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -7792,7 +7794,21 @@ function CCAgentSessionContent({
         viewId={teamProgressViewId}
         viewVisible={viewVisible}
         eligible={teamEnableEligible}
-        leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
+        leadName={botChatIdentity?.name || leadPaneLabel}
+        taskTitle={session?.title && !isDefaultDraftSessionTitle(session.title) ? session.title : undefined}
+        onSwitchToSingle={(activeLeadId) => {
+          if (!activeLeadId) {
+            if (collabEnableEligible && collabPolicy.enabled && !collabPolicy.loading) {
+              setCreateWorkerOpen('single');
+            }
+            return;
+          }
+          const owner = getDataOwnerGeneration();
+          const isCurrent = () => mountedTeamLead.current === collabSessionId && isDataOwnerGenerationCurrent(owner);
+          void revealOrcaWorkersTab(activeLeadId).then(route => {
+            if (route === 'attached' && isCurrent()) return requestNewWorkerWhenPanelVisible(activeLeadId, isCurrent);
+          }).catch(error => log.warn('Could not open the single Worker form', error));
+        }}
         enableFirst={enableTeamFirst}
         onFirstCreated={onTeamFirstCreated}
         companionDraftKey={botChatIdentity ? composerDraftKey ?? undefined : undefined}
@@ -7802,7 +7818,8 @@ function CCAgentSessionContent({
           leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
           leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
         } : undefined}
-        open={createWorkerOpen}
+        open={Boolean(createWorkerOpen)}
+        openInSingleMode={createWorkerOpen === 'single'}
         onClose={() => setCreateWorkerOpen(false)}
         onCreate={form => {
           if (!collabSessionId) return;
