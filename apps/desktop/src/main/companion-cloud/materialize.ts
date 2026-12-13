@@ -14,7 +14,7 @@ import type { CompanionBotState, CompanionCloudState } from './state.js';
 import { readCompanionRowsWithVersions, storedValueHash, type CompanionCloudKeyVersion, type CompanionStore } from './store.js';
 import { errorCode, isOversizedMemoryRestoreError, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
 import {
-  COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
+  COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_GROUP_SETTINGS_PREFIX, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_TODO_PREFIX,
   COMPANION_WORKBENCH_KEY, TOMBSTONE_HASH, isCompanionProfileSnapshot, valueHash,
 } from './uploader.js';
@@ -66,6 +66,7 @@ export interface CompanionMaterializeHost {
     Promise<ReadonlyMap<string, CompanionAutomationRestoreResult> | void>;
   mergeProjectRules?: (botId: string, from: string, content: string, fence: CompanionWriteFence) => Promise<void>;
   applyProjectCarryover?: (botId: string, content: string, fence: CompanionWriteFence) => Promise<void>;
+  applyGroupSettings?: (botId: string, rows: Array<{ groupId: string; value: unknown }>, fence: CompanionWriteFence) => Promise<void>;
   applyLegacyTodos?: (botId: string, todos: unknown[], fence: CompanionWriteFence) => Promise<void>;
   ensureCanonicalSession: (
     botId: string,
@@ -342,6 +343,16 @@ export async function materializeCompanion(input: {
         } else {
           applied.set(key, { hash: row.value === null ? TOMBSTONE_HASH : valueHash(row.value), revision: row.revision });
         }
+      }
+    });
+  }
+  const groupSettingsRows = [...prefs].filter(([key]) => key.startsWith(COMPANION_GROUP_SETTINGS_PREFIX));
+  if (groupSettingsRows.length && host.applyGroupSettings) {
+    await apply('group-settings', groupSettingsRows.map(([key]) => key), async () => {
+      await step(() => host.applyGroupSettings!(botId,
+        groupSettingsRows.map(([key, row]) => ({ groupId: key.slice(COMPANION_GROUP_SETTINGS_PREFIX.length), value: row.value })), fence));
+      for (const [key, row] of groupSettingsRows) {
+        applied.set(key, { hash: row.value === null ? TOMBSTONE_HASH : valueHash(row.value), revision: row.revision });
       }
     });
   }
