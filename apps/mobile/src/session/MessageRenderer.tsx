@@ -5848,14 +5848,16 @@ function WorkGroupCard({
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const onActivatePreview = useCallback(() => {
+    inspectViewport?.(0);
     if (!liveHeadless) {
       onToggle();
       return;
     }
     if (!detailExpanded) onToggle();
     onExpandSummary();
-  }, [detailExpanded, liveHeadless, onExpandSummary, onToggle]);
+  }, [detailExpanded, inspectViewport, liveHeadless, onExpandSummary, onToggle]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
   const previewSteps = lines ?? liveActivities;
@@ -6061,6 +6063,11 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(`work-${item.key}`, false);
+  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const handleToggle = useCallback(() => {
+    inspectViewport?.(0);
+    toggleExpanded();
+  }, [inspectViewport, toggleExpanded]);
   const [measuredLineCount, setMeasuredLineCount] = useRecyclingState(1);
   const rawContent = item.message.body.trim();
   const canExpand = rawContent.includes('\n') || measuredLineCount > 1;
@@ -6070,7 +6077,7 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
       accessibilityRole="button"
       accessibilityState={{ expanded: canExpand ? expanded : undefined, selected: node?.live || undefined }}
       disabled={!canExpand}
-      onPress={canExpand ? toggleExpanded : undefined}
+      onPress={canExpand ? handleToggle : undefined}
       style={({ pressed }) => [
         styles.workThinkingRow,
         node && workStepLayout.header,
@@ -6261,13 +6268,15 @@ function FoldablePanel({
     () => setRecycledLocalExpanded((value) => !value),
     [setRecycledLocalExpanded],
   );
+  const inspectViewport = useContext(ProcessDisclosureViewport);
   const expanded = controlledExpanded ?? localExpanded;
   const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
   const toggleExpanded = useCallback(() => {
+    inspectViewport?.(0);
     playHaptic('selection');
     rawToggleExpanded();
-  }, [rawToggleExpanded]);
+  }, [inspectViewport, rawToggleExpanded]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {

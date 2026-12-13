@@ -5679,6 +5679,8 @@ export function MessageStream({
       reevaluateActiveQuestionAnchor();
     });
     observer.observe(el);
+    if (contentRef.current) observer.observe(contentRef.current);
+    if (itemsRef.current) observer.observe(itemsRef.current);
     return () => observer.disconnect();
   }, [reevaluateActiveQuestionAnchor]);
 
