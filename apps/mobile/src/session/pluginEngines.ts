@@ -1282,6 +1282,20 @@ function clearStaleReadRetry(deviceId: string): void {
   staleReadRetryAttempts.delete(deviceId);
 }
 
+function reserveControlledRetryBudget(
+  retryKey: string,
+  entry: { generation: number; attempt: number },
+): boolean {
+  if (!controlledRetryAttempts.has(retryKey) && controlledRetryAttempts.size >= MAX_CONTROLLED_BACKOFF_ENTRIES) {
+    const idleKey = [...controlledRetryAttempts.keys()].find((key) => !controlledRetryTimers.has(key));
+    if (idleKey === undefined) return false;
+    controlledRetryAttempts.delete(idleKey);
+  }
+  controlledRetryAttempts.delete(retryKey);
+  controlledRetryAttempts.set(retryKey, entry);
+  return true;
+}
+
 function scheduleControlledRetryAfterBackoff(
   retryKey: string,
   generation: number,
@@ -1292,11 +1306,7 @@ function scheduleControlledRetryAfterBackoff(
   const recorded = controlledRetryAttempts.get(retryKey);
   const attempt = recorded?.generation === generation ? recorded.attempt : 0;
   if (attempt >= CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.length) return;
-  controlledRetryAttempts.delete(retryKey);
-  controlledRetryAttempts.set(retryKey, { generation, attempt: attempt + 1 });
-  while (controlledRetryAttempts.size > MAX_CONTROLLED_BACKOFF_ENTRIES) {
-    controlledRetryAttempts.delete(controlledRetryAttempts.keys().next().value!);
-  }
+  if (!reserveControlledRetryBudget(retryKey, { generation, attempt: attempt + 1 })) return;
   const timer = setTimeout(() => {
     if (controlledRetryTimers.get(retryKey) === timer) controlledRetryTimers.delete(retryKey);
     work();

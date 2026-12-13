@@ -1096,6 +1096,38 @@ describe('a task running on a plugin engine', () => {
   });
 });
 
+it('stops accepting controlled catalogue retries once every retry budget slot holds an active timer', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-budget');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const failingMock = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    });
+    const failingInvoke = failingMock as unknown as RemoteInvoke;
+    const routeCount = 257;
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-budget-${index}`, 'studio', seedInvoke, { isActive: () => true });
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      invalidateControlledPluginEnginesCache(`host-budget-${index}`, 'studio');
+    }
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-budget-${index}`, 'studio', failingInvoke, { isActive: () => true });
+    }
+    expect(failingMock).toHaveBeenCalledTimes(routeCount);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(failingMock.mock.calls.length).toBeLessThanOrEqual(routeCount * 5);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('queues a trailing read when a join lands on an in-flight controlled read that then fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-inflight');
