@@ -223,6 +223,18 @@ type MacPasteTarget = {
   hwnd?: string;
   xid?: string;
   wmClass?: string[];
+  windowsOrigin?: WindowsOverlayOrigin;
+};
+
+type WindowsOverlayOrigin = {
+  window: BrowserWindow;
+  hwnd: string;
+  url: string;
+};
+
+type OverlayStart = {
+  shortcutInvokedAt: number;
+  windowsOrigin?: WindowsOverlayOrigin;
 };
 
 type MacPasteContext = {
@@ -318,7 +330,7 @@ let releaseOverlayCancel: (() => void) | null = null;
 let overlayWindow: BrowserWindow | null = null;
 let overlayLoaded = false;
 let overlayPresentationActive = false;
-let pendingOverlayStart: { shortcutInvokedAt: number } | null = null;
+let pendingOverlayStart: OverlayStart | null = null;
 let pendingModifierOverlaySubmit = false;
 let pendingModifierOverlaySuppressNextTap = false;
 let pendingModifierOverlaySuppressNextRelease = false;
@@ -1201,7 +1213,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     }
     const start = pendingOverlayStart;
     pendingOverlayStart = null;
-    startLoadedOverlaySession(window, start.shortcutInvokedAt);
+    startLoadedOverlaySession(window, start);
   });
 
   ipcMain.handle('voice-input:global-restore-target-focus', async (): Promise<VoiceInputGlobalResult> => {
@@ -1625,6 +1637,7 @@ function sendShortcutToFocusedWindowOrFallback(
   phase?: Extract<GlobalVoiceInputShortcutPhase, 'start'>,
 ): void {
   const id = `${invokedAt}-${++focusedWindowShortcutClaimSeq}`;
+  const windowsOrigin = process.platform === 'win32' ? captureWindowsOverlayOrigin(focusedWindow) : undefined;
   if (pendingFocusedWindowShortcutClaim) {
     if (pendingFocusedWindowShortcutClaim.modifierEndQueued) {
       pendingModifierOverlaySubmit = true;
@@ -1643,7 +1656,7 @@ function sendShortcutToFocusedWindowOrFallback(
       pendingModifierOverlaySuppressNextTap = !pending.modifierTapQueued && !pending.modifierEndQueued;
     }
     pendingFocusedWindowShortcutClaim = null;
-    void showOverlayWindow(invokedAt);
+    void showOverlayWindow(invokedAt, windowsOrigin);
   }, FOCUSED_WINDOW_SHORTCUT_CLAIM_TIMEOUT_MS);
   pendingFocusedWindowShortcutClaim = {
     id,
@@ -1735,7 +1748,7 @@ export function shouldRestoreOverlayPasteTarget(
 }
 
 async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<void> {
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && !options?.preservePasteTarget) {
     destroyOverlayWindow();
     return;
   }
@@ -1804,6 +1817,7 @@ function setOverlayIdlePresentationState(window: BrowserWindow): void {
   window.setBounds(OVERLAY_IDLE_BOUNDS);
   window.setAlwaysOnTop(false);
   if (process.platform !== 'darwin') {
+    if (process.platform === 'win32') window.setFocusable(false);
     window.setSkipTaskbar(true);
     return;
   }
@@ -1816,6 +1830,7 @@ function prepareOverlayForDisplay(window: BrowserWindow): void {
   if (window.isDestroyed()) return;
   overlayPresentationActive = true;
   window.setOpacity(1);
+  if (process.platform === 'win32') window.setFocusable(true);
   if (process.platform !== 'darwin') return;
   window.setHiddenInMissionControl(false);
   window.setFocusable(true);
@@ -1859,7 +1874,10 @@ function unregisterOverlayCancelShortcut(): void {
   releaseOverlayCancel = null;
 }
 
-async function showOverlayWindow(shortcutInvokedAt = Date.now()): Promise<void> {
+async function showOverlayWindow(
+  shortcutInvokedAt = Date.now(),
+  windowsOrigin?: WindowsOverlayOrigin,
+): Promise<void> {
   const existing = getOverlayWindow();
   if (existing && (existing.isVisible() || isOverlayPresentationOpen(existing))) {
     existing.webContents.send('voice-input:global-overlay-command', { type: 'submit' });
@@ -1871,10 +1889,11 @@ async function showOverlayWindow(shortcutInvokedAt = Date.now()): Promise<void> 
   });
 
   const window = existing ?? createOverlayWindow(shortcutInvokedAt);
-  pendingOverlayStart = { shortcutInvokedAt };
+  const start = { shortcutInvokedAt, windowsOrigin };
+  pendingOverlayStart = start;
   if (overlayLoaded) {
     pendingOverlayStart = null;
-    startLoadedOverlaySession(window, shortcutInvokedAt);
+    startLoadedOverlaySession(window, start);
   }
 }
 
@@ -2098,7 +2117,7 @@ function createDictionaryToastWindow(payload: DictionaryToastPayload): BrowserWi
   return window;
 }
 
-function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: number): void {
+function startLoadedOverlaySession(window: BrowserWindow, { shortcutInvokedAt, windowsOrigin }: OverlayStart): void {
   if (window.isDestroyed()) return;
 
   const presentationSeq = ++overlayPresentationSeq;
@@ -2121,6 +2140,7 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
         },
       }
       : undefined,
+    windowsOrigin,
   );
   void captureOverlayPromise
     .then((captured) => {
@@ -2136,10 +2156,11 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
 
   overlayPasteTarget = null;
   overlayPasteContext = null;
-  overlayPasteTargetPromise = captureOverlayPromise.then((captured) => captured?.target ?? null);
+  const pasteTargetPromise = captureOverlayPromise.then((captured) => captured?.target ?? null);
+  overlayPasteTargetPromise = pasteTargetPromise;
   void captureOverlayPromise
     .then((captured) => {
-      if (overlayWindow !== window || window.isDestroyed()) return;
+      if (overlayPasteTargetPromise !== pasteTargetPromise || window.isDestroyed()) return;
       overlayPasteTarget = captured?.target ?? null;
       overlayPasteContext = captured?.context ?? null;
       overlayPasteTargetPromise = null;
@@ -2149,7 +2170,7 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
       });
     })
     .catch((error) => {
-      if (overlayWindow !== window || window.isDestroyed()) return;
+      if (overlayPasteTargetPromise !== pasteTargetPromise || window.isDestroyed()) return;
       overlayPasteTargetPromise = null;
       log.warn('capture paste target failed', { error: stringifyError(error) });
     });
@@ -2528,12 +2549,13 @@ type CapturedOverlayTarget = {
 
 async function captureOverlayPasteTarget(
   options?: { onFocusedWindowFrame?: (frame: Rectangle | null, source: string) => void },
+  windowsOrigin?: WindowsOverlayOrigin,
 ): Promise<CapturedOverlayTarget | null> {
   if (process.platform === 'darwin') {
     return captureMacPasteTarget(options);
   }
   if (process.platform === 'win32') {
-    return captureWindowsPasteTarget(options);
+    return captureWindowsPasteTarget(options, windowsOrigin);
   }
   if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
     return captureLinuxX11PasteTarget(options);
@@ -2635,8 +2657,15 @@ async function focusLinuxX11PasteTarget(pasteTarget: MacPasteTarget | null | und
   }
 }
 
+function captureWindowsOverlayOrigin(window: BrowserWindow): WindowsOverlayOrigin {
+  const handle = window.getNativeWindowHandle();
+  const hwnd = handle.length === 8 ? handle.readBigInt64LE().toString() : handle.readInt32LE().toString();
+  return { window, hwnd, url: window.webContents.getURL() };
+}
+
 async function captureWindowsPasteTarget(
   options?: { onFocusedWindowFrame?: (frame: Rectangle | null, source: string) => void },
+  windowsOrigin?: WindowsOverlayOrigin,
 ): Promise<CapturedOverlayTarget | null> {
   const onFocusedWindowFrame = options?.onFocusedWindowFrame;
   try {
@@ -2648,13 +2677,16 @@ async function captureWindowsPasteTarget(
     if (onFocusedWindowFrame) {
       onFocusedWindowFrame(captured.frame, 'win32');
     }
+    if (windowsOrigin ? captured.target.hwnd !== windowsOrigin.hwnd : captured.target.pid === process.pid) {
+      return null;
+    }
     log.debug(PASTE_DEBUG_TAG, 'capture target result (win32)', {
       target: describePasteTarget(captured.target),
       context: summarizePasteContext(captured.context),
       hasFocusedWindowFrame: Boolean(captured.frame),
     });
     return {
-      target: captured.target,
+      target: windowsOrigin ? { ...captured.target, windowsOrigin } : captured.target,
       context: captured.context,
       frame: captured.frame,
     };
@@ -2667,6 +2699,26 @@ async function captureWindowsPasteTarget(
 }
 
 async function pasteTextToWindowsTarget(text: string, pasteTarget: MacPasteTarget | null): Promise<void> {
+  if (!pasteTarget?.hwnd) {
+    throw new PasteCommandError(
+      'Could not identify the target window for voice input paste.',
+      'windows_paste_target_unavailable',
+      'unavailable',
+    );
+  }
+  const origin = pasteTarget.windowsOrigin;
+  if (origin && (
+    origin.window.isDestroyed()
+    || origin.window.webContents.isDestroyed()
+    || origin.window.webContents.getURL() !== origin.url
+  )) {
+    throw new PasteCommandError(
+      'The target page changed before automatic input completed.',
+      'windows_paste_target_page_changed',
+      'unavailable',
+    );
+  }
+
   const pasteStartedAt = Date.now();
   const result = await executeWindowsGuardedPaste({
     text,
@@ -3264,23 +3316,25 @@ function pasteContextText(context: MacPasteContext | null | undefined): Record<s
 }
 
 async function resolveOverlayPasteTarget(): Promise<MacPasteTarget | null> {
-  if (process.platform !== 'darwin') return null;
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return null;
   if (overlayPasteTarget) {
     log.debug(PASTE_DEBUG_TAG, 'resolve target from cache', {
       target: describePasteTarget(overlayPasteTarget),
     });
     return overlayPasteTarget;
   }
-  if (!overlayPasteTargetPromise) {
+  const pendingTarget = overlayPasteTargetPromise;
+  if (!pendingTarget) {
     log.debug(PASTE_DEBUG_TAG, 'resolve target missing promise');
     return null;
   }
   try {
-    overlayPasteTarget = await overlayPasteTargetPromise;
+    const target = await pendingTarget;
+    if (overlayPasteTargetPromise !== pendingTarget && overlayPasteTarget !== target) return null;
     log.debug(PASTE_DEBUG_TAG, 'resolve target from promise', {
-      target: describePasteTarget(overlayPasteTarget),
+      target: describePasteTarget(target),
     });
-    return overlayPasteTarget;
+    return target;
   } catch (error) {
     log.warn('resolve paste target failed', { error: stringifyError(error) });
     return null;

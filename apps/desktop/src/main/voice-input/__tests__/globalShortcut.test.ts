@@ -16,9 +16,11 @@ const mocks = vi.hoisted(() => {
     isDestroyed: vi.fn(() => false),
     isVisible: vi.fn(() => true),
     isFocused: vi.fn(() => true),
+    getNativeWindowHandle: () => Buffer.from([42, 0, 0, 0, 0, 0, 0, 0]),
     webContents: {
       id: 42,
       isDestroyed: vi.fn(() => false),
+      getURL: () => focusedWindowMainFrame.url,
       send: vi.fn(),
       sendInputEvent: vi.fn(),
       mainFrame: focusedWindowMainFrame,
@@ -222,7 +224,15 @@ vi.mock('electron', () => ({
       }),
     },
   ),
-  clipboard: {},
+  clipboard: {
+    availableFormats: vi.fn(() => []),
+    readImage: vi.fn(() => ({ isEmpty: () => true })),
+    readBookmark: vi.fn(() => ({ title: '', url: '' })),
+    readHTML: vi.fn(() => ''),
+    readRTF: vi.fn(() => ''),
+    readText: vi.fn(() => ''),
+    writeText: vi.fn(),
+  },
   globalShortcut: {
     register: vi.fn((accelerator: string, callback: () => void) => {
       if (!mocks.registerShortcut(accelerator)) return false;
@@ -605,6 +615,104 @@ describe('voice input global shortcut registration', () => {
       'voice-input:global-shortcut-trigger',
       expect.objectContaining({ id: expect.any(String), phase: 'start' }),
     );
+  });
+
+  describe('Windows global overlay paste', () => {
+    const originalUrl = 'http://localhost:5173/index.html#/cc-agent/task-a';
+    const otherTaskUrl = 'http://localhost:5173/index.html#/cc-agent/task-b';
+
+    beforeEach(() => {
+      setPlatform('win32');
+      setTimeoutSpy?.mockRestore();
+      setTimeoutSpy = null;
+      vi.useFakeTimers();
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it.each([
+      { name: 'rejects a task switch before the overlay is ready', switchWhen: 'opening', expected: false },
+      { name: 'rejects a task switch before confirmation', switchWhen: 'recording', expected: false },
+      { name: 'allows confirmation in the original task', expected: true },
+      { name: 'allows returning to the original task before confirmation', switchWhen: 'returning', expected: true },
+      { name: 'rejects a different window captured after startup', wrongWindow: true, expected: false },
+      { name: 'rejects paste when the target could not be captured', missingTarget: true, expected: false },
+      { name: 'preserves paste into a captured external app', external: true, expected: true },
+    ])('$name', async ({ switchWhen, wrongWindow, missingTarget, external, expected }) => {
+      const { BrowserWindow, clipboard } = await import('electron');
+      const { windowsTextInsertionClient } = await import('../windowsTextInsertion.js');
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      const currentFrame = mocks.focusedWindow.webContents.mainFrame;
+      const previousUrl = currentFrame.url;
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocusedWindow = getFocusedWindow.getMockImplementation();
+      const target = {
+        processName: external ? 'notepad' : 'Cindy',
+        bundleId: external ? 'notepad' : 'Cindy',
+        pid: external ? process.pid + 1 : process.pid,
+        hwnd: wrongWindow || external ? '72' : '42',
+      };
+      const captureTarget = vi.spyOn(windowsTextInsertionClient, 'captureTarget')
+        .mockResolvedValue(missingTarget ? null : { target, context: null, frame: null });
+      const pasteVerified = vi.spyOn(windowsTextInsertionClient, 'pasteVerified')
+        .mockResolvedValue({ ok: true, outcome: 'command_issued', commandIssued: true });
+      const transcript = 'From the original task';
+      const readText = vi.mocked(clipboard.readText);
+      const writeText = vi.mocked(clipboard.writeText);
+      writeText.mockClear();
+      readText.mockReturnValueOnce('previous clipboard').mockReturnValueOnce(transcript);
+      try {
+        currentFrame.url = originalUrl;
+        getFocusedWindow.mockReturnValue(external ? null : mocks.focusedWindow as unknown as BrowserWindow);
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const shortcut: VoiceInputShortcut = {
+          trigger: 'keyboard',
+          code: 'F16',
+          key: 'F16',
+          modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+        };
+        await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, shortcut);
+        mocks.windowsListenerOptions.onTrigger?.('start');
+        if (switchWhen === 'opening') currentFrame.url = otherTaskUrl;
+        await vi.advanceTimersByTimeAsync(120);
+
+        const overlay = mocks.createdOverlayWindows[0] as {
+          webContents: { id: number };
+          setFocusable: ReturnType<typeof vi.fn>;
+        };
+        const event = { sender: overlay.webContents };
+        mocks.onHandlers.get('voice-input:global-overlay-ready')?.(event);
+        expect(captureTarget).toHaveBeenCalledOnce();
+        expect(overlay.setFocusable).toHaveBeenLastCalledWith(true);
+        if (switchWhen === 'recording' || switchWhen === 'returning') currentFrame.url = otherTaskUrl;
+        if (switchWhen === 'returning') currentFrame.url = originalUrl;
+
+        await mocks.handlers.get('voice-input:global-overlay-close')?.(event, { preservePasteTarget: true });
+        expect(overlay.setFocusable).toHaveBeenLastCalledWith(false);
+        const result = await mocks.handlers.get('voice-input:global-paste')?.(event, { text: transcript });
+        if (expected) {
+          expect(result).toEqual({ ok: true });
+          expect(pasteVerified).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+          expect(writeText).toHaveBeenCalledExactlyOnceWith(transcript, 'clipboard');
+        } else {
+          expect(result).toMatchObject({ ok: false, errorCode: 'unavailable' });
+          expect(pasteVerified).not.toHaveBeenCalled();
+          expect(writeText).not.toHaveBeenCalled();
+          mocks.handlers.get('voice-input:global-overlay-show-passive')?.(event);
+          expect(overlay.setFocusable).toHaveBeenLastCalledWith(true);
+        }
+      } finally {
+        currentFrame.url = previousUrl;
+        if (previousFocusedWindow) getFocusedWindow.mockImplementation(previousFocusedWindow);
+        readText.mockReset().mockReturnValue('');
+        pasteVerified.mockRestore();
+        captureTarget.mockRestore();
+      }
+    });
   });
 
   it('rejects a Windows F-key that another app already owns', async () => {

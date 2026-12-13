@@ -38,7 +38,7 @@ function draft(runId: string, text: string): VoiceInputRendererEvent {
   } };
 }
 
-function mount() {
+function mount(platform: 'darwin' | 'win32' = 'darwin') {
   let command!: (value: { type: 'start' | 'submit' | 'cancel' }) => void;
   let receive!: (value: VoiceInputRendererEvent) => void;
   const engines: Array<{ stop: ReturnType<typeof vi.fn>; drainBufferedAudio: ReturnType<typeof vi.fn> }> = [];
@@ -63,16 +63,72 @@ function mount() {
     muteSystemAudio: vi.fn().mockResolvedValue({ ok: true }), restoreSystemAudio: vi.fn().mockResolvedValue({ ok: true }),
     appendAudio: vi.fn(), drainAudioQueue: vi.fn().mockResolvedValue({ ok: true }),
     pasteIntoFocusedTarget: vi.fn().mockResolvedValue({ ok: true }),
+    restoreGlobalPasteTargetFocus: vi.fn().mockResolvedValue({ ok: true }),
     recordOverlayHistory: vi.fn().mockResolvedValue(null),
     updateOverlayHistory: vi.fn().mockResolvedValue(undefined),
   };
-  vi.stubGlobal('electronAPI', { platform: 'darwin', voiceInput: api });
+  vi.stubGlobal('electronAPI', { platform, voiceInput: api });
   const view = render(<VoiceInputOverlay />);
   return { ...view, api, engines, command: (type: 'start' | 'submit' | 'cancel') => command({ type }), receive: (event: VoiceInputRendererEvent) => receive(event) };
 }
 
 beforeEach(() => { vi.useFakeTimers(); mocks.capture.mockReset(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+async function clickSubmitWithChangedWindowsTarget() {
+  const h = mount('win32');
+  const text = 'From the original task';
+  h.api.pasteIntoFocusedTarget.mockResolvedValueOnce({
+    ok: false, error: 'The target page changed before automatic input completed.', errorCode: 'unavailable',
+  });
+  await act(async () => h.command('start'));
+  const submit = h.getByRole('button', { name: 'voiceInputOverlay.submit' });
+  await act(async () => { fireEvent.mouseDown(submit); });
+  expect(h.api.stop).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(submit); });
+  await act(async () => {
+    h.receive(draft('run-1', text));
+    h.receive({ type: 'state', runId: 'run-1', state: 'done' });
+  });
+
+  expect(h.api.pasteIntoFocusedTarget).toHaveBeenCalledExactlyOnceWith(text, undefined);
+  expect(h.api.showGlobalOverlay).toHaveBeenCalledOnce();
+  expect(h.getByText(text)).toBeTruthy();
+  return { h, text };
+}
+
+it('copies a transcript after a Windows paste rejection and closes the overlay', async () => {
+  const { h, text } = await clickSubmitWithChangedWindowsTarget();
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    await act(async () => { fireEvent.click(h.getByRole('button', { name: 'voiceInputOverlay.copy' })); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+    expect(h.api.restoreGlobalPasteTargetFocus).toHaveBeenCalledOnce();
+    expect(h.api.closeGlobalOverlay).toHaveBeenLastCalledWith(undefined);
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalledTimes(2);
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
+it('closes the Windows overlay by clicking cancel after a paste rejection', async () => {
+  const { h } = await clickSubmitWithChangedWindowsTarget();
+  await act(async () => { fireEvent.click(h.getByRole('button', { name: 'voiceInputOverlay.closeWithShortcut' })); });
+  expect(h.api.closeGlobalOverlay).toHaveBeenLastCalledWith(undefined);
+  expect(h.api.closeGlobalOverlay).toHaveBeenCalledTimes(2);
+  expect(h.api.pasteIntoFocusedTarget).toHaveBeenCalledOnce();
+});
+
+it('closes the Windows overlay by clicking cancel while recording', async () => {
+  const h = mount('win32');
+  await act(async () => h.command('start'));
+  await act(async () => { fireEvent.click(h.getByRole('button', { name: 'voiceInputOverlay.closeWithShortcut' })); });
+  expect(h.api.closeGlobalOverlay).toHaveBeenCalledExactlyOnceWith(undefined);
+  expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
+});
 
 describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', () => {
   it('updates the history selected by Main even when refinement arrives before the record receipt', async () => {

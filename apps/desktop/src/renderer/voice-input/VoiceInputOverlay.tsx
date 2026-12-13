@@ -8,7 +8,6 @@ import {
   useState,
   type FocusEvent as ReactFocusEvent,
   type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { Check, Copy, Settings, X } from 'lucide-react';
@@ -130,15 +129,8 @@ function preventOverlayButtonFocus(event: ReactFocusEvent<HTMLElement>): void {
   event.currentTarget.blur();
 }
 
-function beginOverlayButtonAction(event: ReactPointerEvent<HTMLElement>): void {
+function keepOverlayButtonUnfocused(event: ReactMouseEvent<HTMLElement>): void {
   event.preventDefault();
-  event.stopPropagation();
-  event.currentTarget.blur();
-}
-
-function suppressOverlayButtonClick(event: ReactMouseEvent<HTMLElement>): void {
-  event.preventDefault();
-  event.stopPropagation();
 }
 
 function normalizePasteErrorCode(errorCode: string | undefined): PasteErrorCode {
@@ -1879,11 +1871,8 @@ export function VoiceInputOverlay() {
                 compact
                 tabIndex={-1}
                 onFocus={preventOverlayButtonFocus}
-                onPointerDown={(event) => {
-                  beginOverlayButtonAction(event);
-                  useOriginalAndPaste();
-                }}
-                onClick={suppressOverlayButtonClick}
+                onMouseDown={keepOverlayButtonUnfocused}
+                onClick={useOriginalAndPaste}
               >
                 {t('voiceInputOverlay.useOriginal')}
               </Button>
@@ -1896,11 +1885,8 @@ export function VoiceInputOverlay() {
                   className="rounded-full p-1.5 text-[var(--cmd-palette-item-meta)] transition hover:bg-[var(--cmd-palette-item-hover)] hover:text-[var(--cmd-palette-item-text)] active:scale-95 disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-[var(--cmd-palette-item-meta)]"
                   disabled={state === 'submitting' || state === 'refining'}
                   onFocus={preventOverlayButtonFocus}
-                  onPointerDown={(event) => {
-                    beginOverlayButtonAction(event);
-                    void stopAndPaste();
-                  }}
-                  onClick={suppressOverlayButtonClick}
+                  onMouseDown={keepOverlayButtonUnfocused}
+                  onClick={() => { void stopAndPaste(); }}
                 >
                   <Check className="h-3.5 w-3.5" />
                 </button>
@@ -1914,11 +1900,8 @@ export function VoiceInputOverlay() {
                   tabIndex={-1}
                   className="rounded-full p-1.5 text-[var(--cmd-palette-item-meta)] transition hover:bg-[var(--cmd-palette-item-hover)] hover:text-[var(--cmd-palette-item-text)] active:scale-95"
                   onFocus={preventOverlayButtonFocus}
-                  onPointerDown={(event) => {
-                    beginOverlayButtonAction(event);
-                    void cancelAndClose();
-                  }}
-                  onClick={suppressOverlayButtonClick}
+                  onMouseDown={keepOverlayButtonUnfocused}
+                  onClick={() => { void cancelAndClose(); }}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1946,15 +1929,14 @@ export function VoiceInputOverlay() {
                   type="button"
                   tabIndex={-1}
                   onFocus={preventOverlayButtonFocus}
-                  onPointerDown={(event) => {
-                    beginOverlayButtonAction(event);
+                  onMouseDown={keepOverlayButtonUnfocused}
+                  onClick={() => {
                     void (codexRecovery
                       ? handleCodexRecovery()
                       : (canRetryRecognition && !hasSettingsRecovery)
                         ? retryRecognition()
                         : startRecording());
                   }}
-                  onClick={suppressOverlayButtonClick}
                   disabled={stopInFlight || codexRecoveryBusy || codexRecoveryPromptPending}
                 >
                   {codexRecovery
@@ -1975,11 +1957,8 @@ export function VoiceInputOverlay() {
                     type="button"
                     tabIndex={-1}
                     onFocus={preventOverlayButtonFocus}
-                    onPointerDown={(event) => {
-                      beginOverlayButtonAction(event);
-                      void startRecording();
-                    }}
-                    onClick={suppressOverlayButtonClick}
+                    onMouseDown={keepOverlayButtonUnfocused}
+                    onClick={() => { void startRecording(); }}
                     disabled={stopInFlight}
                   >
                     {t('voiceInputOverlay.recordAgain')}
@@ -2010,11 +1989,8 @@ export function VoiceInputOverlay() {
                 type="button"
                 tabIndex={-1}
                 onFocus={preventOverlayButtonFocus}
-                onPointerDown={(event) => {
-                  beginOverlayButtonAction(event);
-                  void cancelAndClose();
-                }}
-                onClick={suppressOverlayButtonClick}
+                onMouseDown={keepOverlayButtonUnfocused}
+                onClick={() => { void cancelAndClose(); }}
                 className="shrink-0"
               >
                 {t('commonUi.confirmDialog.cancel')}
@@ -2025,11 +2001,8 @@ export function VoiceInputOverlay() {
                 type="button"
                 tabIndex={-1}
                 onFocus={preventOverlayButtonFocus}
-                onPointerDown={(event) => {
-                  beginOverlayButtonAction(event);
-                  openPermissionPromptSettings();
-                }}
-                onClick={suppressOverlayButtonClick}
+                onMouseDown={keepOverlayButtonUnfocused}
+                onClick={openPermissionPromptSettings}
                 className="shrink-0"
               >
                 <Settings className="h-3.5 w-3.5" />
@@ -2049,11 +2022,8 @@ export function VoiceInputOverlay() {
               type="button"
               tabIndex={-1}
               onFocus={preventOverlayButtonFocus}
-              onPointerDown={(event) => {
-                beginOverlayButtonAction(event);
-                void openReadinessSettings();
-              }}
-              onClick={suppressOverlayButtonClick}
+              onMouseDown={keepOverlayButtonUnfocused}
+              onClick={() => { void openReadinessSettings(); }}
               className="shrink-0"
             >
               <Settings className="h-3.5 w-3.5" />
@@ -2074,11 +2044,8 @@ export function VoiceInputOverlay() {
                   type="button"
                   tabIndex={-1}
                   onFocus={preventOverlayButtonFocus}
-                  onPointerDown={(event) => {
-                    beginOverlayButtonAction(event);
-                    void openAccessibilitySettings();
-                  }}
-                  onClick={suppressOverlayButtonClick}
+                  onMouseDown={keepOverlayButtonUnfocused}
+                  onClick={() => { void openAccessibilitySettings(); }}
                   className="shrink-0"
                 >
                   <Settings className="h-3.5 w-3.5" />
@@ -2091,11 +2058,8 @@ export function VoiceInputOverlay() {
                 type="button"
                 tabIndex={-1}
                 onFocus={preventOverlayButtonFocus}
-                onPointerDown={(event) => {
-                  beginOverlayButtonAction(event);
-                  void copyPendingText();
-                }}
-                onClick={suppressOverlayButtonClick}
+                onMouseDown={keepOverlayButtonUnfocused}
+                onClick={() => { void copyPendingText(); }}
                 className="shrink-0"
               >
                 <Copy className="h-3.5 w-3.5" />
