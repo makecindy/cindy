@@ -15,6 +15,15 @@ export const DEFAULT_REMOTE_CATALOG_BUDGET_MS = 15_000;
 
 const PI_RUNTIME_METADATA_CATALOG_VERSION = 3;
 
+export interface CatalogRemoteEtag {
+  url: string;
+  etag: string;
+}
+
+export type ConditionalFetchTextResult =
+  | { status: "ok"; text: string; etag?: string | null }
+  | { status: "not-modified"; etag?: string | null };
+
 export interface CatalogSourceConfig {
   url?: string;
   baseUrl?: string;
@@ -23,10 +32,16 @@ export interface CatalogSourceConfig {
   remoteBudgetMs?: number;
   now?: () => number;
   disableFetch?: boolean;
+  conditionalEtag?: CatalogRemoteEtag | null;
 }
 
 export interface CatalogIO {
   fetchText?: (url: string, timeoutMs: number) => Promise<string>;
+  fetchConditionalText?: (
+    url: string,
+    timeoutMs: number,
+    options?: { ifNoneMatch?: string | null },
+  ) => Promise<ConditionalFetchTextResult>;
   readFile?: (path: string) => Promise<string | null>;
   readCache?: (scope: string) => Promise<string | null>;
   writeCache?: (scope: string, text: string) => Promise<string | void>;
@@ -53,6 +68,8 @@ export interface CatalogLoadResult {
   source: CatalogLoadSource;
   capabilityEvidence: CatalogCapabilityEvidence;
   unverifiedXdMediaKinds: readonly CatalogXdMediaKind[];
+  notModified?: true;
+  remoteEtag?: CatalogRemoteEtag | null;
 }
 
 function unverifiedXdMediaKindsForPrimary(
@@ -499,7 +516,22 @@ export async function loadCatalogWithSource(
 
   const url = resolveCatalogUrl(cfg);
   const fallbackUrl = resolveFallbackCatalogUrl(cfg);
-  if (!cfg.disableFetch && io.fetchText) {
+  const fetchRemote = async (
+    targetUrl: string,
+    timeoutMs: number,
+    ifNoneMatch?: string | null,
+  ): Promise<ConditionalFetchTextResult> => {
+    if (io.fetchConditionalText) {
+      return io.fetchConditionalText(
+        targetUrl,
+        timeoutMs,
+        ifNoneMatch ? { ifNoneMatch } : undefined,
+      );
+    }
+    const text = await io.fetchText!(targetUrl, timeoutMs);
+    return { status: "ok", text };
+  };
+  if (!cfg.disableFetch && (io.fetchConditionalText || io.fetchText)) {
     const remoteSources = cfg.url?.trim()
       ? url
         ? [{ url, allowLegacyModelMeta: false }]
@@ -524,7 +556,41 @@ export async function loadCatalogWithSource(
       const remainingMs = Math.max(0, deadline - now());
       if (remainingMs > 0) {
         try {
-          let text = await io.fetchText(remoteUrl, remainingMs);
+          const conditionalTag =
+            !allowLegacyModelMeta &&
+            cfg.conditionalEtag?.url === remoteUrl &&
+            cfg.conditionalEtag.etag.trim()
+              ? cfg.conditionalEtag.etag.trim()
+              : null;
+          let response = await fetchRemote(
+            remoteUrl,
+            remainingMs,
+            conditionalTag,
+          );
+          if (response.status === "not-modified") {
+            if (!conditionalTag) {
+              throw new Error("unexpected 304 without conditional ETag");
+            }
+            const nextEtag =
+              typeof response.etag === "string" && response.etag.trim()
+                ? response.etag.trim()
+                : conditionalTag;
+            log(io, "info", "remote catalog not modified", { url: logUrl });
+            return {
+              catalog: BUNDLED_CATALOG,
+              authorityCatalog: null,
+              source: "remote",
+              capabilityEvidence: "current",
+              unverifiedXdMediaKinds: [],
+              notModified: true,
+              remoteEtag: { url: remoteUrl, etag: nextEtag },
+            };
+          }
+          let text = response.text;
+          let responseEtag =
+            typeof response.etag === "string" && response.etag.trim()
+              ? response.etag.trim()
+              : null;
           let parsed = parseRemoteCatalog(text, allowLegacyModelMeta);
           if (new URL(remoteUrl).searchParams.get('registrySchemaVersion') === '6' &&
               (parsed.modelRegistry?.schemaVersion ?? 0) < 6) {
@@ -533,7 +599,15 @@ export async function loadCatalogWithSource(
             remoteUrl = legacyUrl.toString();
             const retryBudget = Math.max(0, deadline - now());
             if (!retryBudget) throw new Error('catalog negotiation budget exhausted');
-            text = await io.fetchText(remoteUrl, retryBudget);
+            response = await fetchRemote(remoteUrl, retryBudget);
+            if (response.status === "not-modified") {
+              throw new Error("unexpected 304 during schema negotiation");
+            }
+            text = response.text;
+            responseEtag =
+              typeof response.etag === "string" && response.etag.trim()
+                ? response.etag.trim()
+                : null;
             parsed = parseRemoteCatalog(text, allowLegacyModelMeta);
           }
           let capabilityEvidence: CatalogCapabilityEvidence =
@@ -631,6 +705,10 @@ export async function loadCatalogWithSource(
               capabilityEvidence === "current"
                 ? unverifiedXdMediaKindsForPrimary(parsed)
                 : ALL_XD_MEDIA_KINDS,
+            remoteEtag:
+              responseEtag && capabilityEvidence === "current" && !allowLegacyModelMeta
+                ? { url: remoteUrl, etag: responseEtag }
+                : null,
           };
         } catch (err) {
           log(io, "warn", "remote catalog read/parse failed, trying fallback", {

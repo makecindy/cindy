@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   _resetCodexProcessRegistryForTests,
+  normalizeProcessExecutable,
+  readInitialTaskHostIdentity,
   registerAgentProcess,
   registerCodexProcessRole,
   resolveAgentProcessRegistration,
@@ -54,5 +56,45 @@ describe('codex process registry', () => {
     expect(resolveAgentProcessRegistration(204)?.sessionId).toBe('session-a');
     registerAgentProcess(204, 'pi', 'task-host', 'session-b');
     expect(resolveAgentProcessRegistration(204)?.sessionId).toBe('session-b');
+  });
+
+  it('未采集到 OS 身份时不附带 osIdentity 键，并规范化 Windows 可执行路径', () => {
+    const dispose = registerAgentProcess(999_991, 'claude', 'task-host', 'claude-task');
+    try {
+      const registration = resolveAgentProcessRegistration(999_991);
+      expect(registration).not.toBeNull();
+      expect('osIdentity' in registration!).toBe(false);
+    } finally {
+      dispose();
+    }
+    expect(normalizeProcessExecutable('\\\\?\\C:\\Tools\\Node.EXE', 'win32')).toBe('c:\\tools\\node.exe');
+    expect(normalizeProcessExecutable('\\\\?\\UNC\\Server\\Share\\Node.EXE', 'win32')).toBe('\\\\server\\share\\node.exe');
+  });
+
+  it('Windows 原生身份探测失败时保持缺省不晚采样回填', () => {
+    expect(
+      readInitialTaskHostIdentity(4321, {
+        platform: 'win32',
+        readWindowsNative: () => ({ status: 'fallback' }),
+      }),
+    ).toBeNull();
+    expect(
+      readInitialTaskHostIdentity(4321, {
+        platform: 'win32',
+        readWindowsNative: () => ({ status: 'missing' }),
+      }),
+    ).toBeNull();
+    const ok = readInitialTaskHostIdentity(4321, {
+      platform: 'win32',
+      readWindowsNative: () => ({
+        status: 'ok',
+        creationTimeTicks: '639000000000000000',
+        executablePath: '\\\\?\\C:\\Tools\\Node.EXE',
+        commandLine: '"C:\\Tools\\Node.EXE" app.js',
+      }),
+    });
+    expect(ok?.start).toBe('639000000000000000');
+    expect(ok?.executable).toBe('c:\\tools\\node.exe');
+    expect(ok?.commandHash).toMatch(/^[0-9a-f]{64}$/);
   });
 });
