@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
+import { build } from 'esbuild';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { IMHost } from '@cindy/im';
 import type { WechatTransport } from '@cindy/wechat-ilink';
@@ -16,9 +19,13 @@ import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/bo
 import { addBotImConnectionRecord, listBotImConnections, readBotImConnection, removeBotImConnectionRecord, secretKeyPrefixFor, updateBotImConnectionRecord } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { readWechatChannelSettings, writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { createWechatMediaStaging } from '../../../desktop/src/main/im/wechat/mediaStagingCore.js';
+import { decodeWechatSilkToWav } from '../../../desktop/src/main/im/wechat/silkDecoder.js';
 import { createImPersonalBindings } from '../assembly/im-personal.js';
 import { WecomGroupNotificationCore } from '../../../desktop/src/main/wecomGroupNotificationCore.js';
 import { createPersonalAdoption } from '../../../desktop/src/main/im/shared/botImPersonalAdoptionCore.js';
+import { hostBlobStore, hostMediaIngest } from '../media-store.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostDomesticSources, createHostPersonalSources } from './im-electron-decoupled-sources.js';
 
 const webhook = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=dummy-key';
@@ -476,3 +483,88 @@ for (const operation of ['reset', 'switch', 'directory']) {
     assert.deepEqual([failed, fs.existsSync(file) && read(file).equals(before)], [true, true]);
   });
 }
+
+test('Host ESM WeChat media staging decodes SILK voice attachments without __dirname', async t => {
+  const f = fixture();
+  const sql = new Database(path.join(f.ownerRoot, 'wechat-media.sqlite'));
+  const db = createDbClientForHandle({ db: sql, drizzle: drizzle(sql) });
+  sql.exec(`CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER);
+    CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);`);
+  t.after(() => {
+    sql.close();
+    f.cleanup();
+  });
+
+  const desktopRequire = createRequire(new URL('../../../desktop/package.json', import.meta.url));
+  const { encode } = desktopRequire('silk-wasm') as {
+    encode(input: Uint8Array, sampleRate: number): Promise<{ data: Uint8Array }>;
+  };
+  const pcm = new Int16Array(480);
+  const encoded = await encode(new Uint8Array(pcm.buffer), 24_000);
+  const layout = hostRuntimeLayout();
+  assert.ok(fs.existsSync(layout.wechatSilkWorker));
+
+  const transport: WechatTransport = {
+    beginAuthorization: unexpected,
+    waitAuthorization: unexpected,
+    notifyStart: unexpected,
+    notifyStop: unexpected,
+    poll: unexpected,
+    sendMessage: unexpected,
+    getTypingTicket: unexpected,
+    setTyping: unexpected,
+    uploadMedia: unexpected,
+    sendMedia: unexpected,
+    async downloadMedia() {
+      return encoded.data;
+    },
+  };
+
+  for (const decodeSilkToWav of [
+    undefined,
+    (silk: Uint8Array, signal: AbortSignal) => decodeWechatSilkToWav(silk, signal, layout.wechatSilkWorker),
+  ]) {
+    const staging = createWechatMediaStaging({
+      ownerPath: (...parts) => path.join(f.ownerRoot, ...parts),
+      blobStore: hostBlobStore,
+      ingestMedia: params => hostMediaIngest.ingestMedia(params, db.drizzle),
+      decodeSilkToWav,
+    });
+    const staged = await staging.stageWechatTaskMedia({
+      bindingEpoch: 'epoch-1',
+      taskId: randomUUID(),
+      sessionId: 'wechat-session-1',
+      media: [{ kind: 'voice', voiceEncoding: 6, fileName: 'voice.silk' }],
+      transport,
+      signal: new AbortController().signal,
+      now: Date.now(),
+    });
+    assert.deepEqual(staged.unsupportedMedia, []);
+    assert.equal(staged.attachments.length, 1);
+    assert.equal(staged.attachments[0]?.mimeType, 'audio/wav');
+    const wavBytes = fs.readFileSync(staged.attachments[0]!.absPath);
+    assert.equal(wavBytes.subarray(0, 4).toString('ascii'), 'RIFF');
+    assert.equal(wavBytes.subarray(8, 12).toString('ascii'), 'WAVE');
+  }
+
+  const releaseRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-silk-layout-')));
+  t.after(() => fs.rmSync(releaseRoot, { recursive: true, force: true }));
+  const layoutBundle = path.join(releaseRoot, 'bin', 'runtime-layout.mjs');
+  await build({
+    entryPoints: [fileURLToPath(new URL('../runtime-layout.mjs', import.meta.url))],
+    outfile: layoutBundle,
+    platform: 'node',
+    format: 'esm',
+    bundle: true,
+    define: {
+      __CINDY_HOST_RELEASE__: JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        modules: process.versions.modules,
+        version: '1.0.0',
+      }),
+    },
+  });
+  const { hostRuntimeLayout: packagedLayout } = await import(pathToFileURL(layoutBundle).href);
+  assert.equal(packagedLayout().wechatSilkWorker, path.join(releaseRoot, 'bin', 'silk-worker.mjs'));
+});

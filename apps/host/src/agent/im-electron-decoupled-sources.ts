@@ -5,10 +5,12 @@ import { captureDomesticImOwnership, type DomesticImAuthority, type DomesticImSc
 import { domesticImChannels, runDomesticImOperation, type DomesticImChannel, type DomesticImPorts, type DomesticScreenOpener } from '../../../desktop/src/main/im/domesticImOperationsCore.js';
 import { createDomesticWechatOperations, WechatIM, type WechatIMDeps } from '../../../desktop/src/main/im/wechat/WechatIMCore.js';
 import { createWechatMediaStaging } from '../../../desktop/src/main/im/wechat/mediaStagingCore.js';
+import { decodeWechatSilkToWav } from '../../../desktop/src/main/im/wechat/silkDecoder.js';
 import { createPersonalReplyTarget, type PersonalReplyTransports, type PersonalReplyPorts } from '../../../desktop/src/main/im/shared/botImPersonalAdoptionCore.js';
 import { clearPersonalChannelChoice, listPersonalChannelsForCompanion, readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import type { PersonalChannelCoreDeps } from '../../../desktop/src/main/im/shared/personalChannelCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
 type Check = () => void;
 type Channel = Extract<DomesticImChannel, `wechatBot:${string}` | `wecomGroupNotification:${string}`>;
@@ -53,6 +55,7 @@ export interface HostDomesticSources {
   settings: Omit<Parameters<typeof createDomesticWechatOperations>[1], 'ownerRoot' | 'committed'>;
   fetch(input: string, init: RequestInit, beforeDispatch: Check): Promise<Response>;
   providers: Pick<DomesticImPorts, 'wecom' | 'dingtalk' | 'clearPersonalChannel'>;
+  decodeSilkToWav?: (silk: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>;
 }
 
 export function createHostDomesticSources(input: HostDomesticSources) {
@@ -78,6 +81,12 @@ export function createHostDomesticSources(input: HostDomesticSources) {
     ownerPath(...parts) { current(); return path.join(ownerRoot, ...parts); },
     blobStore: hostBlobStore,
     ingestMedia(params) { current(); return hostMediaIngest.ingestMedia(params, db.drizzle); },
+    decodeSilkToWav(silk, signal) {
+      current();
+      return input.decodeSilkToWav
+        ? input.decodeSilkToWav(silk, signal)
+        : decodeWechatSilkToWav(silk, signal, hostRuntimeLayout().wechatSilkWorker);
+    },
   }));
   const notifications = new WecomGroupNotificationCore((url, init, check) => {
     if (!check) throw new Error('Missing IM write admission');

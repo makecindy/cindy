@@ -32,8 +32,14 @@ export function createWechatMediaStaging(ports: {
   ownerPath(...parts: string[]): string;
   blobStore: Pick<ReturnType<typeof createBlobStore>, 'resolveSafe'>;
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
+  decodeSilkToWav?: (silk: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>;
 }) {
-  const { ownerPath: ownerScopedImUserDataPath, blobStore, ingestMedia } = ports;
+  const {
+    ownerPath: ownerScopedImUserDataPath,
+    blobStore,
+    ingestMedia,
+    decodeSilkToWav = decodeWechatSilkToWav,
+  } = ports;
   async function stageWechatTaskMedia(args: {
     assertCurrent?: () => void;
     bindingEpoch: string;
@@ -69,7 +75,7 @@ export function createWechatMediaStaging(ports: {
       }
       if (ref.kind === 'voice' && ref.voiceEncoding === 6) {
         try {
-          bytes = await decodeWechatSilkToWav(bytes, args.signal);
+          bytes = await decodeSilkToWav(bytes, args.signal);
         } catch (error) {
           args.assertCurrent?.();
           if (args.signal.aborted) throw error;
