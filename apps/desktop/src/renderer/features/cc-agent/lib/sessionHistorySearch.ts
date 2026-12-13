@@ -1,4 +1,6 @@
 import { findTextSearchHit, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
+import { markdownPreviewText } from '../../../../shared/markdownPreviewText';
 import { aroundMessagesFor, listMessagesFor } from '@/lib/makerTransport';
 import { mapServerMessages } from '@/lib/makerChatStore';
 
@@ -70,6 +72,7 @@ export async function* searchSessionHistory(
     const messages = mapServerMessages(candidates);
     for (const message of messages.reverse()) {
       if (
+        isSubagentInternalMessage(message) ||
         (botConversation &&
           message.role === 'assistant' &&
           message.botPrivateReply &&
@@ -79,7 +82,9 @@ export async function* searchSessionHistory(
         (message.role !== 'user' && message.role !== 'assistant')
       )
         continue;
-      const text = message.role === 'user' ? resolveUserDisplayText(message) : message.content;
+      const text = message.role === 'user'
+        ? resolveUserDisplayText(message)
+        : markdownPreviewText(message.content);
       const preview = keyword
         ? findTextSearchHit(
             { itemKey: message.id, sourceKey: message.clientId, label: message.role, text },

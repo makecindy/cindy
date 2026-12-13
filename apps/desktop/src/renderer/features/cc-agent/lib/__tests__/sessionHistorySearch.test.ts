@@ -6,7 +6,11 @@ import { searchSessionHistory } from '../sessionHistorySearch';
 vi.mock('@/lib/makerTransport', () => ({ listMessagesFor: vi.fn(), aroundMessagesFor: vi.fn() }));
 vi.mock('@/lib/makerChatStore', () => ({
   mapServerMessages: (rows: Message[]) =>
-    [...rows].reverse().map((row) => ({ ...row, botPrivateReply: row.agentMeta?.botPrivateReply })),
+    [...rows].reverse().map((row) => ({
+      ...row,
+      parentToolUseId: row.agentMeta?.parentUuid,
+      botPrivateReply: row.agentMeta?.botPrivateReply,
+    })),
 }));
 
 function message(n: number, role: Message['role'], content: string): Message {
@@ -99,4 +103,27 @@ it('reads truncated bodies by ID and preserves Unicode matches while excluding p
     hits.push(...page);
   expect(hits.map((hit) => hit.messageClientId)).toEqual(['client-3']);
   expect(aroundMessagesFor).toHaveBeenCalledWith('s', '3', { radius: 0 });
+});
+
+it('returns visible anchors and skips subagent internals with the same keyword', async () => {
+  vi.mocked(listMessagesFor).mockResolvedValueOnce([
+    { ...message(3, 'assistant', 'needle'), agentMeta: { parentUuid: 'toolu_child' } },
+    { ...message(2, 'user', 'needle'), agentMeta: { parentUuid: 'call_child' } },
+    message(1, 'assistant', 'needle'),
+  ]);
+  const hits = [];
+  for await (const page of searchSessionHistory('s', 'needle', new AbortController().signal))
+    hits.push(...page);
+  expect(hits.map((hit) => hit.messageClientId)).toEqual(['client-1']);
+});
+
+it('matches rendered assistant prose and preserves literal inline code', async () => {
+  const source = 'foo\\_bar AT&amp;T and `AT&amp;T`';
+  vi.mocked(listMessagesFor).mockResolvedValueOnce([message(7, 'assistant', source)]);
+  const hits = [];
+  for await (const page of searchSessionHistory('s', 'foo_bar AT&T', new AbortController().signal))
+    hits.push(...page);
+  expect(hits.map((hit) => [hit.messageClientId, hit.preview])).toEqual([
+    ['client-7', 'foo_bar AT&T and AT&amp;T'],
+  ]);
 });

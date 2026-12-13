@@ -7860,6 +7860,7 @@ function CCAgentSessionContent({
     >
       {viewVisible && paneFocused && sessionId && navigationMode !== 'sidebar-embedded' && (
         <SessionHistorySearch key={sessionId} sessionId={sessionId}
+          fromMsInclusive={sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined}
           historyRevision={isStreaming ? undefined : timelineMessages}
           botConversation={Boolean(botChatIdentity)} />
       )}

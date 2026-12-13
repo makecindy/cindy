@@ -8,9 +8,11 @@ import { searchSessionHistory, type SessionHistoryHit } from './lib/sessionHisto
 export function SessionHistorySearch({
   sessionId,
   historyRevision,
+  fromMsInclusive,
   botConversation = false,
 }: {
   sessionId: string;
+  fromMsInclusive?: number;
   historyRevision?: readonly unknown[];
   botConversation?: boolean;
 }) {
@@ -46,6 +48,7 @@ export function SessionHistorySearch({
       try {
         for await (const page of searchSessionHistory(sessionId, query.trim(), controller.signal, {
           botConversation,
+          fromMsInclusive,
         })) {
           if (!controller.signal.aborted) setHits((previous) => previous.concat(page));
         }
@@ -58,7 +61,7 @@ export function SessionHistorySearch({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [sessionId, query, open, historyRevision, botConversation]);
+  }, [sessionId, query, open, historyRevision, botConversation, fromMsInclusive]);
 
   function close() {
     setOpen(false);
