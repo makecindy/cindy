@@ -642,7 +642,7 @@ const callbackNames = [
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
   'repinAfterViewportExpand',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
-  'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'handleScroll',
+  'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'releaseTurnTopAnchor', 'handleScroll',
   'maybeTriggerHistoryTouch',
   'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleHistoryTouchStart', 'handleHistoryTouchEnd',
@@ -864,6 +864,7 @@ function productionHarness(options: {
     scrollMetricsRef,
     nearBottomRef,
     anchoredTurnTopKeyRef,
+    anchoredTurnTopTargetIndexRef,
     focusedItemKeyRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
@@ -1706,6 +1707,61 @@ function productionHarness(options: {
         viewOffset: 112,
         animated: false,
       }));
+    });
+
+    it('keeps short-session bottom follow intact when releaseTurnTopAnchor runs', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longQuestion = Array.from({ length: 20 }, (_, i) => `Placeholder line ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', longQuestion),
+        makeMessageItem('a1', 'assistant', '好的'),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 460;
+      h.scrollMetricsRef.current.offsetY = 0;
+
+      h.callbacks.releaseTurnTopAnchor();
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.userScrollForOlderRef.current).toBe(false);
+      expect(h.setIsAwayFromBottom).not.toHaveBeenCalled();
+
+      h.callbacks.handleContentSize(400, 720);
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.setIsAwayFromBottom).not.toHaveBeenCalled();
+
+      h.callbacks.releaseTurnTopAnchor();
+      h.callbacks.handleContentSize(400, 460);
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.userScrollForOlderRef.current).toBe(false);
+      expect(h.setIsAwayFromBottom).not.toHaveBeenCalled();
+    });
+
+    it('releases active turn-top anchor on manual disclosure without re-anchoring on subsequent layout updates', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 30 }, (_, i) => `Answer paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Question text'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 2000);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBe(0);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+
+      h.callbacks.releaseTurnTopAnchor();
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(false);
+
+      h.callbacks.handleContentSize(400, 2400);
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 520 } } } as any);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBeNull();
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
     });
   });
 });

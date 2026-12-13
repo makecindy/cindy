@@ -538,6 +538,7 @@ export const MessageHeavyContentVisibilityContext = createContext(true);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
+const TurnTopAnchorReleaseContext = createContext<(() => void) | null>(null);
 
 function useLatestHandler<A extends unknown[], R>(
   handler: ((...args: A) => R) | undefined,
@@ -944,6 +945,14 @@ export function MessageRenderer({
     anchoredTurnTopKeyRef.current = null;
     anchoredTurnTopTargetIndexRef.current = null;
   }
+  const releaseTurnTopAnchor = useCallback(() => {
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
+    if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+      anchoredTurnTopTargetIndexRef.current = null;
+    }
+  }, []);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const replyBaselineContentHeightRef = useRef<{ key: string; height: number } | null>(null);
   const isDraggingRef = useRef(false);
@@ -3452,6 +3461,7 @@ export function MessageRenderer({
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
     <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
+    <TurnTopAnchorReleaseContext.Provider value={releaseTurnTopAnchor}>
     <RichContentContext.Provider value={richContent}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
@@ -3605,6 +3615,7 @@ export function MessageRenderer({
     </TableDocumentListContext.Provider>
     </MessageListVisibilityContext.Provider>
     </RichContentContext.Provider>
+    </TurnTopAnchorReleaseContext.Provider>
     </ProcessDisclosureViewport.Provider>
     </SelectionQuoteContext.Provider>
   );
@@ -4284,7 +4295,7 @@ function MessageBubble({
   const measuredBodyLines =
     measuredBody && measuredBody.body === displayBubbleBody ? measuredBody.lines : null;
   const [longMessageExpanded, setLongMessageExpanded] = useRecyclingState(false);
-  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
   const collapseResolved = collapseMeasureEnabled
@@ -4694,7 +4705,7 @@ function MessageBubble({
           accessibilityLabel={longMessageExpanded ? t('message.renderer.collapseMessage') : t('message.renderer.expandMessage')}
           accessibilityRole="button"
           onPress={() => {
-            inspectViewport?.(0);
+            releaseTurnTopAnchor?.();
             setLongMessageExpanded((expanded) => !expanded);
           }}
           style={styles.collapseToggleText}
@@ -5872,16 +5883,16 @@ function WorkGroupCard({
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
-  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const onActivatePreview = useCallback(() => {
-    inspectViewport?.(0);
+    releaseTurnTopAnchor?.();
     if (!liveHeadless) {
       onToggle();
       return;
     }
     if (!detailExpanded) onToggle();
     onExpandSummary();
-  }, [detailExpanded, inspectViewport, liveHeadless, onExpandSummary, onToggle]);
+  }, [detailExpanded, liveHeadless, onExpandSummary, onToggle, releaseTurnTopAnchor]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
   const foldedChildren = useMemo(
@@ -6103,11 +6114,11 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(`work-${item.key}`, false);
-  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const handleToggle = useCallback(() => {
-    inspectViewport?.(0);
+    releaseTurnTopAnchor?.();
     toggleExpanded();
-  }, [inspectViewport, toggleExpanded]);
+  }, [releaseTurnTopAnchor, toggleExpanded]);
   const [measuredLineCount, setMeasuredLineCount] = useRecyclingState(1);
   const rawContent = item.message.body.trim();
   const canExpand = rawContent.includes('\n') || measuredLineCount > 1;
@@ -6308,15 +6319,15 @@ function FoldablePanel({
     () => setRecycledLocalExpanded((value) => !value),
     [setRecycledLocalExpanded],
   );
-  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const expanded = controlledExpanded ?? localExpanded;
   const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
   const toggleExpanded = useCallback(() => {
-    inspectViewport?.(0);
+    releaseTurnTopAnchor?.();
     playHaptic('selection');
     rawToggleExpanded();
-  }, [inspectViewport, rawToggleExpanded]);
+  }, [rawToggleExpanded, releaseTurnTopAnchor]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {
