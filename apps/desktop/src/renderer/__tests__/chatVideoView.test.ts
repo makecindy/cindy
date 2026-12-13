@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 vi.mock('react-i18next', () => ({
@@ -86,6 +86,29 @@ describe('ChatVideoView 加载失败', () => {
     view.rerender(video('xdt-file://local/?path=%2Ftask%2Ffilm%2Fclip.mp4'));
     expect(screen.queryByText('chat.media.videoUnavailable')).toBeNull();
     expect(view.container.querySelector('video')?.getAttribute('src')).toBe('xdt-file://local/?path=%2Ftask%2Ffilm%2Fclip.mp4');
+  });
+
+  it('远程视频播放失败后按退避自动重载，并保留手动重试入口', () => {
+    vi.useFakeTimers();
+    try {
+      const remoteSrc = 'cindy-remote-media://m/ZGV2LTE/Y2luZHktbWVkaWE6Ly9ibG9icy9hLm1wNA';
+      const view = render(
+        React.createElement(Tooltip.Provider, null,
+          React.createElement(ChatVideoView, { src: remoteSrc, filename: 'demo.mp4', variant: 'tool-output' })),
+      );
+      fireEvent.error(view.container.querySelector('video')!);
+      expect(screen.getByText('chat.media.videoUnavailable')).toBeTruthy();
+
+      act(() => vi.advanceTimersByTime(2000));
+      expect(view.container.querySelector('video')?.getAttribute('src')).toBe(remoteSrc);
+
+      fireEvent.error(view.container.querySelector('video')!);
+      const retryBtn = screen.getByRole('button', { name: 'chat.errorBanner.retry' });
+      fireEvent.click(retryBtn);
+      expect(view.container.querySelector('video')?.getAttribute('src')).toBe(remoteSrc);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

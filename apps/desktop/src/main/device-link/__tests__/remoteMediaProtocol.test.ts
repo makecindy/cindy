@@ -7,6 +7,7 @@ vi.mock('electron', () => ({
 }));
 
 const tryPeerFile = vi.hoisted(() => vi.fn());
+const tryPeerFileRange = vi.hoisted(() => vi.fn());
 const persistentGet = vi.hoisted(() => vi.fn(async () => null));
 const persistentPut = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../../cindy-media/integrationCache', () => ({ integrationCacheGet: vi.fn(), integrationCachePut: vi.fn() }));
@@ -20,7 +21,7 @@ vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),
   isDataOwnerBroadcastScopeCurrent: () => owner.current,
 }));
-vi.mock('../filePeer', () => ({ tryPeerFile }));
+vi.mock('../filePeer', () => ({ tryPeerFile, tryPeerFileRange }));
 
 const remoteInvoke = vi.hoisted(() => vi.fn());
 vi.mock('../index', () => ({ remoteInvoke }));
@@ -85,6 +86,7 @@ beforeEach(() => {
   owner.key = 'owner:1';
   persistentGet.mockResolvedValue(null);
   tryPeerFile.mockResolvedValue(null);
+  tryPeerFileRange.mockResolvedValue(null);
   lookup.mockReturnValue(undefined);
   evictEntry.mockReturnValue(true);
   blobResolveSafe.mockImplementation((url: string) => ({
@@ -1039,6 +1041,84 @@ describe('fetchRemoteMediaImageBytes', () => {
       expect(readSpy).toHaveBeenCalledTimes(2);
     } finally {
       readSpy.mockRestore();
+    }
+  });
+
+  it('splices an active video stream seamlessly onto OSS when a post-probe peer range falls back due to slow speed', async () => {
+    const hash = '9'.repeat(64);
+    const blobVideo = `cindy-media://blobs/${hash}.mp4`;
+    const remoteBlobVideo = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, blobVideo);
+    const probeSize = 256 * 1024;
+    const totalSize = probeSize + 32;
+    const version = '8'.repeat(64);
+    const probeBytes = Buffer.alloc(probeSize, 0x5a);
+    const tailBytes = Buffer.alloc(32, 0xa5);
+    const dispose = vi.fn(async () => {});
+    const cacheMap = new Map<string, { kind: 'stream'; ossKey: string; mimeType: string; size: number }>();
+
+    lookup.mockImplementation((dev: string, url: string) => cacheMap.get(`${dev}\0${url}`));
+    recordStream.mockImplementation((dev: string, url: string, ossKey: string, mimeType: string, size: number) => {
+      const entry = { kind: 'stream' as const, ossKey, mimeType, size };
+      cacheMap.set(`${dev}\0${url}`, entry);
+      return entry;
+    });
+    const nodeFs = await import('node:fs');
+    const readFileSpy = vi.spyOn(nodeFs.promises, 'readFile').mockImplementation(async (p: unknown) => {
+      if (p === '/tmp/probe-block') return probeBytes;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    tryPeerFileRange
+      .mockResolvedValueOnce({ path: '/tmp/probe-block', size: probeSize, mimeType: 'video/mp4', version, dispose })
+      .mockResolvedValueOnce(null);
+    remoteInvoke.mockImplementation(async (_dev: string, _ch: string, [req]: [{ prepareOnly?: boolean }]) => {
+      if (req.prepareOnly) {
+        return {
+          ok: true,
+          result: { ossKey: '', size: totalSize, mimeType: 'video/mp4', version, transferRequired: true },
+        };
+      }
+      return {
+        ok: true,
+        result: { ossKey: 'oss/slow-fallback.mp4', size: totalSize, mimeType: 'video/mp4', version },
+      };
+    });
+    openMediaStream.mockImplementation(async (_ossKey: string, range?: string) => {
+      if (range === `bytes=${probeSize}-${totalSize - 1}`) {
+        return new Response(new Uint8Array(tailBytes), {
+          status: 206,
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Content-Range': `bytes ${probeSize}-${totalSize - 1}/${totalSize}`,
+            'Content-Length': String(tailBytes.byteLength),
+          },
+        });
+      }
+      return new Response(new Uint8Array(tailBytes.subarray(0, 8)), {
+        status: 206,
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Range': `bytes ${probeSize}-${probeSize + 7}/${totalSize}`,
+          'Content-Length': '8',
+        },
+      });
+    });
+
+    try {
+      const firstRes = await handleRemoteMedia(remoteBlobVideo, 'bytes=0-');
+      expect(firstRes.status).toBe(206);
+      const full = Buffer.from(await firstRes.arrayBuffer());
+      expect(full.equals(Buffer.concat([probeBytes, tailBytes]))).toBe(true);
+      expect(tryPeerFileRange).toHaveBeenCalledTimes(2);
+      expect(recordStream).toHaveBeenCalledWith('dev-1', blobVideo, 'oss/slow-fallback.mp4', 'video/mp4', totalSize);
+      expect(releaseStream).toHaveBeenCalledTimes(1);
+
+      const seekRes = await handleRemoteMedia(remoteBlobVideo, `bytes=${probeSize}-${probeSize + 7}`);
+      expect(seekRes.status).toBe(206);
+      expect(Buffer.from(await seekRes.arrayBuffer())).toEqual(tailBytes.subarray(0, 8));
+      expect(tryPeerFileRange).toHaveBeenCalledTimes(2);
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    } finally {
+      readFileSpy.mockRestore();
     }
   });
 });

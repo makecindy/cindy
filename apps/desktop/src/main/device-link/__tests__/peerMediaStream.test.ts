@@ -118,3 +118,76 @@ it('cancels the active file read when the player abandons its response', async (
   await pending;
   expect(stream.isAvailable()).toBe(true);
 });
+it('hands off seamlessly to fallbackStream when a subsequent range fails after the 256 KiB probe succeeds', async () => {
+  const probeSize = PEER_STREAM_INITIAL_PROBE_BYTES;
+  const totalSize = probeSize + 16;
+  const videoMeta = { ...metadata, size: totalSize };
+  const probeData = Buffer.alloc(probeSize, 0x11);
+  const tailData = Buffer.alloc(16, 0x22);
+  bytes.mockResolvedValueOnce(probeData);
+  peer
+    .mockImplementationOnce(async (_device, _url, _invoke, range) => ({ path: range, dispose }))
+    .mockResolvedValueOnce(null);
+
+  const fallbackStream = vi.fn(async (rangeHeader: string) => {
+    expect(rangeHeader).toBe(`bytes=${probeSize}-${totalSize - 1}`);
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(tailData.subarray(0, 8));
+        controller.enqueue(tailData.subarray(8));
+        controller.close();
+      },
+    });
+  });
+
+  const stream = (await openRemotePeerMediaStream(
+    'device',
+    'cindy-media://video',
+    vi.fn(),
+    videoMeta,
+    () => true,
+    undefined,
+    fallbackStream,
+  ))!;
+  const response = await stream.serve('bytes=0-');
+  expect(response.status).toBe(206);
+  expect(response.headers.get('content-length')).toBe(String(totalSize));
+  const received = Buffer.from(await response.arrayBuffer());
+  expect(received.equals(Buffer.concat([probeData, tailData]))).toBe(true);
+  expect(fallbackStream).toHaveBeenCalledTimes(1);
+  expect(stream.isAvailable()).toBe(false);
+});
+it('cancels the fallbackStream reader when the player abandons the response mid-handoff', async () => {
+  const probeSize = PEER_STREAM_INITIAL_PROBE_BYTES;
+  const totalSize = probeSize + 64;
+  const videoMeta = { ...metadata, size: totalSize };
+  bytes.mockResolvedValueOnce(Buffer.alloc(probeSize, 0x33));
+  peer
+    .mockImplementationOnce(async (_device, _url, _invoke, range) => ({ path: range, dispose }))
+    .mockResolvedValueOnce(null);
+
+  const cancelFallback = vi.fn();
+  const fallbackStream = vi.fn(async () => new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(Buffer.alloc(16, 0x44));
+    },
+    cancel: cancelFallback,
+  }));
+
+  const stream = (await openRemotePeerMediaStream(
+    'device',
+    'cindy-media://video',
+    vi.fn(),
+    videoMeta,
+    () => true,
+    undefined,
+    fallbackStream,
+  ))!;
+  const response = await stream.serve('bytes=0-');
+  const reader = response.body!.getReader();
+  expect((await reader.read()).value?.byteLength).toBe(probeSize);
+  expect((await reader.read()).value?.byteLength).toBe(16);
+  await reader.cancel();
+  expect(cancelFallback).toHaveBeenCalledTimes(1);
+  expect(stream.isAvailable()).toBe(false);
+});

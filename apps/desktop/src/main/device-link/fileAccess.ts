@@ -13,7 +13,11 @@ import {
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openRemotePeerMediaStream, type PeerStreamFileResult } from './peerMediaStream';
+import {
+  openRemotePeerMediaStream,
+  type PeerStreamFallback,
+  type PeerStreamFileResult,
+} from './peerMediaStream';
 import { tryPeerFile, copyReceivedFile } from './filePeer';
 import { activeOwnerScopeKey } from '../appSessionState';
 import { captureFilePeerScope } from './filePeerScope';
@@ -39,6 +43,7 @@ export function readRemoteDeviceFile(
     maxBytes?: number;
     stream?: boolean;
     playback?: boolean;
+    playbackFallback?: PeerStreamFallback;
     preview?: FilePeerPreview;
     workdir?: string;
     relPath?: string;
@@ -164,7 +169,15 @@ export function readRemoteDeviceFile(
         return previous;
       }
       playbackStreams.delete(cacheKey);
-      const stream = await openRemotePeerMediaStream(device, url, invoke, metadata, isCurrent, options.signal);
+      const stream = await openRemotePeerMediaStream(
+        device,
+        url,
+        invoke,
+        metadata,
+        isCurrent,
+        options.signal,
+        options.playbackFallback,
+      );
       if (stream && !options.signal && stream.isAvailable()) {
         for (const [key, value] of playbackStreams) if (!value.isAvailable()) playbackStreams.delete(key);
         playbackStreams.set(cacheKey, stream);

@@ -1,4 +1,4 @@
-import type { PeerStreamFileResult } from './peerMediaStream';
+import type { PeerStreamFallback, PeerStreamFileResult } from './peerMediaStream';
 import { readRemoteDeviceFile } from './fileAccess';
 import { protocol, type CustomScheme } from 'electron';
 import fs from 'node:fs/promises';
@@ -63,6 +63,7 @@ function isNonImagePersistentUrl(url: string): boolean {
 }
 
 const activePeerStreams = new Map<string, PeerStreamFileResult>();
+const peerStreamFallbackInflight = new Map<string, Promise<StreamEntry | null>>();
 
 function peerStreamCacheKey(deviceId: string, origUrl: string): string {
   return `${activeOwnerScopeKey()}\0${deviceId}\0${origUrl}`;
@@ -279,6 +280,73 @@ function toEntry(
   return downloadLocalEntry(deviceId, origUrl, fetched, assertCurrent);
 }
 
+function createPeerStreamOssFallback(
+  deviceId: string,
+  origUrl: string,
+  guard?: () => void,
+): PeerStreamFallback {
+  const assertOwner = captureRemoteMediaOwner();
+  return async (rangeHeader, fallbackSignal, metadata) => {
+    guard?.();
+    assertOwner();
+    const streamKey = peerStreamCacheKey(deviceId, origUrl);
+    activePeerStreams.delete(streamKey);
+    const matchesMetadata = (entry: { size: number; version?: string }): boolean =>
+      entry.size === metadata.size &&
+      (!validFileVersion(entry.version) || entry.version === metadata.version);
+
+    const resolveStreamEntry = async (): Promise<StreamEntry | null> => {
+      const cached = cache.lookup(deviceId, origUrl);
+      if (cached?.kind === 'stream' && cached.size === metadata.size) return cached;
+      const pending = peerStreamFallbackInflight.get(streamKey);
+      if (pending) return pending;
+      const work = (async (): Promise<StreamEntry | null> => {
+        try {
+          const fetched = await invokeMediaFetch(deviceId, origUrl, false);
+          assertOwner();
+          guard?.();
+          if (!fetched.ossKey || !matchesMetadata(fetched)) return null;
+          return cache.recordStream(
+            deviceId,
+            origUrl,
+            fetched.ossKey,
+            fetched.mimeType,
+            fetched.size,
+          );
+        } catch (error) {
+          log.warn(`peer-stream OSS fallback fetch failed: ${String(error)}`);
+          return null;
+        }
+      })().finally(() => {
+        if (peerStreamFallbackInflight.get(streamKey) === work) {
+          peerStreamFallbackInflight.delete(streamKey);
+        }
+      });
+      peerStreamFallbackInflight.set(streamKey, work);
+      return work;
+    };
+
+    const streamEntry = await resolveStreamEntry();
+    if (!streamEntry || fallbackSignal.aborted) return null;
+    assertOwner();
+    guard?.();
+    const expectedRange = rangeHeader.replace(/^bytes=/i, '');
+    const expectedContentRange = `bytes ${expectedRange}/${metadata.size}`;
+    try {
+      const response = await serveStream(streamEntry, rangeHeader, fallbackSignal);
+      const contentRange = response.headers.get('Content-Range')?.trim();
+      if (response.status !== 206 || contentRange !== expectedContentRange || !response.body) {
+        await response.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      return response.body;
+    } catch (error) {
+      log.warn(`peer-stream OSS fallback stream open failed: ${String(error)}`);
+      return null;
+    }
+  };
+}
+
 async function fetchAndCache(
   deviceId: string,
   origUrl: string,
@@ -294,6 +362,7 @@ async function fetchAndCache(
     maxPeerBytes: LOCAL_BUFFER_MAX,
     stream: true,
     playback: true,
+    playbackFallback: createPeerStreamOssFallback(deviceId, origUrl, guard),
     ...(preview ? { preview } : {}),
     assertCacheCurrent,
   });
@@ -471,7 +540,13 @@ async function handleRemoteMedia(
       try {
         return await entry.serve(rangeHeader, signal);
       } catch (err) {
-        if (!entry.isAvailable()) activePeerStreams.delete(peerStreamCacheKey(deviceId, parsed.origUrl));
+        if (!entry.isAvailable()) {
+          activePeerStreams.delete(peerStreamCacheKey(deviceId, parsed.origUrl));
+          const promoted = cache.lookup(deviceId, parsed.origUrl);
+          if (promoted?.kind === 'stream' && !signal?.aborted) {
+            return await serveStream(promoted, rangeHeader, signal);
+          }
+        }
         throw err;
       }
     }
@@ -591,5 +666,8 @@ export const __testing = {
   serveLocal,
   serveStream,
   previewCacheUrl,
-  clearActivePeerStreams: () => activePeerStreams.clear(),
+  clearActivePeerStreams: () => {
+    activePeerStreams.clear();
+    peerStreamFallbackInflight.clear();
+  },
 };
