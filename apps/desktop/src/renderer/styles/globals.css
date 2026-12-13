@@ -1790,9 +1790,18 @@ body.resizing-pane [data-ghost-webview] {
       & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
         min-height: 32px;
       }
+      & > .work-group > div > :first-child:has(> [data-work-rhythm]) {
+        flex-wrap: wrap;
+      }
       & > .work-group > div > :first-child > [data-scroll-disclosure-header] {
         flex-shrink: 0;
         max-width: 100%;
+      }
+      & > .work-group > div > :first-child > [data-work-rhythm] {
+        flex: none;
+        max-width: calc(100% - 4px);
+        overflow-x: auto;
+        scrollbar-width: none;
       }
       & > .work-group > div > :not(:first-child) {
         width: 100cqw;

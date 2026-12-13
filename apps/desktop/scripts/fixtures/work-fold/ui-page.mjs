@@ -12,6 +12,7 @@ export default {
   notCovered: 'Full CCAgentSessionView, live streaming updates, remote Host lines, #msg= navigation and the mobile renderer',
   cases: {
     'automation-repeat': { about: 'Back-to-back automation runs keep each request aligned with its own work' },
+    'automation-long': { about: 'A narrow conversation with a long automation name keeps every stage visible', viewport: { width: 320, height: 720 } },
     automation: { about: 'Completed automation with independent request and work disclosures' },
     'automation-live': { about: 'Automation with a live timer and full-width work preview' },
     default: { about: 'Running: finished phases fold under one working line; the current narration and live steps stay below' },
@@ -61,6 +62,20 @@ export default {
       const a = await source.boundingBox();
       const b = await status.boundingBox();
       assert.ok(Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 1 && a.x + a.width <= b.x);
+      if (ui.case === 'automation-long') {
+        const rhythm = summary.locator('[data-work-rhythm]');
+        const failure = rhythm.locator('.work-rhythm-beat[data-error]');
+        const bar = await rhythm.boundingBox();
+        const beat = await failure.boundingBox();
+        assert.ok(await rhythm.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        const statusLabel = status.locator('.work-group-title');
+        assert.ok(bar.width >= beat.width && beat.x >= bar.x && beat.x + beat.width <= bar.x + bar.width);
+        assert.ok(await statusLabel.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        await rhythm.locator('[data-failed]').click();
+        await summary.locator('[data-located] [data-message-client-id="build-1"]').waitFor({ state: 'visible' });
+        await ui.capture('failed-step');
+        return;
+      }
       const name = source.locator('.automation-name');
       assert.equal(await name.innerText(), 'PR #18522');
       assert.ok(await name.evaluate((el) => el.scrollWidth <= el.clientWidth));

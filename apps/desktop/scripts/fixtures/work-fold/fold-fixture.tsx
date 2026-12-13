@@ -50,9 +50,10 @@ function rowsFor(scenario: string): ChatMessage[] {
       result('check-' + i, i * 20 + 12, 'Done'),
     ]);
   }
-  if (scenario === 'automation' || scenario === 'automation-live') {
-    const rows = rowsFor(scenario === 'automation' ? 'completed' : 'default');
-    return [{ ...rows[0], automationOrigin: { kind: 'scheduler', scheduleName: 'PR #18522', scheduleId: 'pr' } }, ...rows.slice(1)];
+  if (scenario === 'automation' || scenario === 'automation-live' || scenario === 'automation-long') {
+    const rows = rowsFor(scenario === 'automation-live' ? 'default' : 'completed');
+    const scheduleName = scenario === 'automation-long' ? 'Daily build verification and failure report' : 'PR #18522';
+    return [{ ...rows[0], automationOrigin: { kind: 'scheduler', scheduleName, scheduleId: 'pr' } }, ...rows.slice(1)];
   }
   if (scenario === 'generated-image') return generatedImage;
   if (scenario === 'single') return phases.slice(0, 7).filter((row) => row.clientId !== 'note-1');
