@@ -24076,6 +24076,7 @@
       "firstMessageSent": "第一句話已傳給 Lead。"
     },
     "teamProgress": {
+      "configurationUnavailable": "所選模型或協同設定已無法使用。",
       "title": "建立進度",
       "summary": "{{created}} / {{total}} 已就緒",
       "headingCreating": "正在建立 {{created}} / {{total}}",
@@ -24134,6 +24135,11 @@
       "taskComputer": "任務所在電腦"
     },
     "teamView": {
+      "appendTitle": "新增團隊成員",
+      "alreadyOnTeam": "已在團隊",
+      "existingCount_other": "已有 {{count}} 人",
+      "appendCount_other": "待新增 {{count}} 人",
+      "appendMembers_other": "新增 {{count}} 人",
       "localComputerDescription": "本機 · 這台電腦",
       "leadAssignsWork": "都由 Lead 分派工作",
       "anotherComputerHint": "選一台電腦來加入成員",
@@ -24218,6 +24224,7 @@
       "invalidMember": "請檢查標示的成員設定。",
       "permissionConflict": "這位成員的權限會受同批其他成員的選擇影響，請明確選擇權限。",
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
+      "applyHardLimit": "套用後會超過 {{count}} 人上限。有名額時可逐個新增，也可以先歸檔現有成員騰出名額。",
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
       "changeRole": "變更 {{name}} 的角色",

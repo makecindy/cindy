@@ -506,6 +506,7 @@ import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
 import { consumePendingRemoteCollab } from './remoteCollabHandoff';
 import { startNewTaskTeam } from './startNewTaskTeam';
+import { canShowOrcaLeadComposerTeam, OrcaLeadComposerTeam } from './OrcaLeadComposerTeam';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun, type OrcaTeamFirstRequest } from './OrcaTeamEnableDialog';
 import { OrcaTeamProgressViewContext } from './OrcaTeamEnableChatCard';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
@@ -1149,7 +1150,8 @@ function CCAgentSessionContent({
   }, [sessionId]);
   const isCompactRail = compact ?? location.pathname.startsWith('/cc-agent/files/');
   const isOrcaMode = orcaMode ?? location.pathname.startsWith('/cc-agent/orca/');
-  const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));
+  const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);
+  const ownsRoute = paneFocused && isPrimarySessionView;
   const ownsHardwareTaskActions =
     paneFocused &&
     (ownsRoute ||
@@ -3724,6 +3726,10 @@ function CCAgentSessionContent({
   const collabProjectionLeadId = collabEnabled ? collabSessionId : undefined;
   useWorkerProjectionOwner(collabProjectionLeadId);
   const collabWorkerProjection = useWorkerProjection(collabProjectionLeadId);
+  const showLeadTeamEntry = canShowOrcaLeadComposerTeam(session, rightSidebarDeviceLinkDeviceId,
+    (isPrimarySessionView || (isOrcaMode && showRsbToggle)) && viewVisible
+      && !readOnly && !remoteSessionUnavailable && !awaitingCreation
+      && session?.id === collabSessionId);
   useEffect(() => {
     if (!collabProjectionLeadId) return;
     const activeWorker = collabWorkerProjection.workers[0];
@@ -7538,6 +7544,22 @@ function CCAgentSessionContent({
                   denseToolbar={isCompactRail || embeddedDetail}
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
+                  leadTeamEntry={showLeadTeamEntry && collabSessionId && rightSidebarDeviceLinkDeviceId !== undefined ? (
+                    <OrcaLeadComposerTeam
+                      key={JSON.stringify([collabSessionId, rightSidebarDeviceLinkDeviceId])}
+                      leadSessionId={collabSessionId}
+                      leadTitle={session?.title || leadPaneLabel}
+                      deviceId={rightSidebarDeviceLinkDeviceId}
+                      roster={collabWorkerProjection}
+                      leadModel={leadModelDefaultFromSession(session)}
+                      leadPermissionMode={session?.permissionMode}
+                      leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}
+                      actualLeadAgentDeviceId={session?.agentDeviceId ?? null}
+                      remoteAgentDevices={remoteAgentDevices}
+                      catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
+                      excludeBotId={leadCompanion?.id ?? null}
+                    />
+                  ) : undefined}
                   collaboration={
                     (allowCollabToggle || (orcaMode && collabEnabled))
                       ? {
