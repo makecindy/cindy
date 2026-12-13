@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Termina completamente a versão anterior do Cindy. Se a transferência continuar sem concluir, reinicia o computador e tenta novamente.",
+    "WRITER_UPGRADE_REQUIRED": "Atualiza o Cindy e abre-o de novo para usar este perfil.",
+    "HOST_PROFILE_ADOPTED": "Este perfil passou a usar o serviço em segundo plano do Cindy. Fecha a aplicação anterior e abre o cliente atualizado do Cindy.",
+    "WRITER_STILL_RUNNING": "Outro processo do Cindy está a usar este perfil. Termina-o completamente e tenta novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a transferência. Fecha a aplicação anterior e confirma a localização do perfil antes de tentar novamente."
+  },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
     "note": "Leia o código QR ou abra a página da Google. A tarefa será retomada quando o Antigravity confirmar o acesso.",
@@ -2584,6 +2591,19 @@
       },
       "title": "Aspeto",
       "modeLabel": "Modo de aspeto",
+      "limitedAppearance": {
+        "label": "Efeitos da interface",
+        "mascot": "Gato festivo",
+        "options": {
+          "off": "Nenhum",
+          "christmas": "Natal branco"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desativar tudo",
+          "openSettings": "Abrir definições de aspeto"
+        }
+      },
       "appIcon": {
         "label": "Ícone da Dock",
         "description": "Escolha o ícone que a app utiliza na Dock",
@@ -11157,10 +11177,12 @@
         "stars_other": "{{count}} estrelas",
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
+        "howWasIt": "Como foi a experiência?",
+        "experiencePrompt": "Para que usou o plugin? O que ajudou ou dificultou a tarefa? (opcional)",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
-        "action": "Avaliar",
+        "action": "Escrever avaliação",
         "distribution": "Distribuição das classificações",
         "open": "Avaliar plugin",
         "collapse": "Fechar avaliação",
@@ -14128,6 +14150,7 @@
       "mask": {
         "toolAccess": "Acesso a ferramentas",
         "catchup": {
+          "mentionedYou": "Mencionaram-te",
           "title": "Menções a mim",
           "me": "Eu",
           "markAll": "Marcar tudo como lido",
@@ -18836,6 +18859,7 @@
       "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
+      "turnPolicyUnsupported": "Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "A tua mensagem não foi enviada. Seleciona «Tentar novamente» para a enviar sem alterações. Se enviares uma nova mensagem, esta substitui a anterior.",
@@ -20996,6 +21020,7 @@
         "delete": "Eliminar",
         "pin": "Fixar",
         "unpin": "Desafixar",
+        "markAsUnread": "Marcar como não lida",
         "muteNotifications": "Silenciar notificações",
         "unmuteNotifications": "Permitir notificações",
         "archived": "Arquivadas",
@@ -24510,7 +24535,8 @@
       "companionModel": "Modelo próprio do amigo",
       "leadMemberUpdates": "O líder receberá avisos sobre alterações na equipa e poderá consultar a lista completa de membros",
       "viewProgress": "Ver progresso",
-      "retryFailed": "Tentar criar novamente os membros que falharam"
+      "retryFailed": "Tentar criar novamente os membros que falharam",
+      "taskComputer": "Computador que executa a tarefa"
     },
     "teamView": {
       "localComputerDescription": "Local · Este computador",

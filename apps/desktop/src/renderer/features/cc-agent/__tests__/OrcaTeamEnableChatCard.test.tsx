@@ -135,6 +135,29 @@ it('updates the same local card in the background and retries only a definite fa
   expect(persist).not.toHaveBeenCalled();
 });
 
+it.each([
+  { scenario: 'named remote', leadDeviceId: 'studio', computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false }, label: 'Mac Studio' },
+  { scenario: 'unnamed remote', leadDeviceId: 'studio', computer: { name: 'Lead 所在电脑', platform: null, isCurrent: false, nameIsFallback: true }, label: '任务所在电脑' },
+  { scenario: 'remote without a canvas', leadDeviceId: 'studio', computer: undefined, label: '任务所在电脑' },
+  { scenario: 'local', leadDeviceId: undefined, computer: undefined, label: '本机' },
+])('shows the default execution computer for $scenario and preserves explicitly named devices', async ({ scenario, leadDeviceId, computer, label }) => {
+  const lead = `summary-device-${scenario}`;
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, leadDeviceId, members: members.slice(0, 2), enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId, canvas: computer ? { lead: { name: lead, computer }, devices: [], members: {} } : undefined })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const [defaultMember, explicitMember] = screen.getAllByRole('listitem');
+  expect(within(defaultMember).getByText(label)).toBeTruthy();
+  expect(within(explicitMember).getByText('Windows 工作站')).toBeTruthy();
+  await act(async () => {
+    receipt.resolve(created(lead, 1, false));
+    await finishing;
+  });
+});
+
 it.each([false, true])('shows the submitted companion model choice in progress and summary (explicit=%s)', async explicit => {
   const lead = `companion-model-${explicit}`;
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
