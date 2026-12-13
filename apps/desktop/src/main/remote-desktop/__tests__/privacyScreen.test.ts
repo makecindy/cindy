@@ -108,7 +108,7 @@ vi.mock('electron', () => ({
     setBounds(bounds: typeof this.bounds) {
       this.bounds = bounds;
     }
-    showInactive() {}
+    showInactive = vi.fn();
     focus = vi.fn();
     isVisible() {
       return true;
@@ -991,4 +991,94 @@ it('logs and keeps the Linux cover up without unhandled rejections when disablin
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+it('publishes excluded mask IDs only after the input watcher is ready and waits for in-flight prepare on concurrent set', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let resolveWatch!: (monitor: typeof f.monitor) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveWatch = resolve;
+      }),
+  );
+  const first = f.masks.set(true, () => true);
+  await settle();
+  expect(state.windows).toHaveLength(1);
+  const mask = state.windows[0];
+  expect(mask.showInactive).not.toHaveBeenCalled();
+  expect(f.excluded).not.toHaveBeenCalled();
+
+  let secondResolved = false;
+  const second = f.masks.set(true, () => true).then(() => {
+    secondResolved = true;
+  });
+  await settle();
+  expect(secondResolved).toBe(false);
+
+  resolveWatch(f.monitor);
+  await Promise.all([first, second]);
+  expect(secondResolved).toBe(true);
+  expect(f.excluded).toHaveBeenCalledExactlyOnceWith([mask.id]);
+  expect(f.excluded).toHaveBeenCalledBefore(mask.showInactive);
+  f.masks.stop();
+});
+
+it('does not restart privacy after explicit stop or real prepare failure while a concurrent set is waiting', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let resolveWatch!: (monitor: typeof f.monitor) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveWatch = resolve;
+      }),
+  );
+  const first = f.masks.set(true, () => true);
+  await settle();
+  const second = f.masks.set(true, () => true);
+  await settle();
+  await f.masks.set(false, () => true);
+  resolveWatch(f.monitor);
+  await expect(first).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  await expect(second).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  expect(f.masks.active).toBe(false);
+  expect(f.watch).toHaveBeenCalledOnce();
+
+  let rejectWatch!: (error: Error) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectWatch = reject;
+      }),
+  );
+  const failedFirst = f.masks.set(true, () => true);
+  await settle();
+  const failedSecond = f.masks.set(true, () => true);
+  await settle();
+  rejectWatch(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await expect(failedFirst).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  await expect(failedSecond).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(f.masks.active).toBe(false);
+  expect(f.watch).toHaveBeenCalledTimes(2);
+
+  let leaseOneAlive = true;
+  let resolveExpiredWatch!: (monitor: typeof f.monitor) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveExpiredWatch = resolve;
+      }),
+  );
+  const expiredFirst = f.masks.set(true, () => leaseOneAlive);
+  await settle();
+  const replacementSecond = f.masks.set(true, () => true);
+  await settle();
+  leaseOneAlive = false;
+  resolveExpiredWatch(f.monitor);
+  await expect(expiredFirst).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  await expect(replacementSecond).resolves.toBeUndefined();
+  expect(f.masks.active).toBe(true);
+  f.masks.stop();
 });

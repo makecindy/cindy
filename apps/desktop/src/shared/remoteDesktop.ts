@@ -54,6 +54,7 @@ export interface DesktopHostCommand {
   candidates?: RemoteDesktopIceCandidate[];
   after?: number;
   nativeCapture?: boolean;
+  preferNativeVideo?: boolean;
   continuousNativeCapture?: boolean;
   nativeAudio?: boolean;
   cursorOverlay?: boolean;
