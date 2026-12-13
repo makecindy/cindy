@@ -2508,7 +2508,7 @@ function CreateWorkerPopoverForm({
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
           devices={teamProgress?.canvas?.devices ?? teamDevices}
-          devicesReady={!executionDevicesEnabled || singleExecutionDevices !== null}
+          devicesReady={teamProgress?.canvas !== undefined || !executionDevicesEnabled || singleExecutionDevices !== null}
           roles={listedRoles}
           companions={eligibleCompanions}
           progress={teamProgress}

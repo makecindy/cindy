@@ -1417,7 +1417,7 @@ describe('CreateWorkerPopover', () => {
       customRoles: [],
     };
     const canvas: WorkerTeamCanvas = {
-      lead: { name: 'Lead' },
+      lead: { name: 'Lead', computer: { name: 'This computer', platform: null, isCurrent: true } },
       devices: [],
       members: {
         own: { name: 'Writing buddy', model: 'Incorrect fallback model', followsCompanionModel: true },
@@ -1454,10 +1454,11 @@ describe('CreateWorkerPopover', () => {
       });
       return <>
         <button onClick={() => setShown(true)}>Open progress</button>
-        <CreateWorkerPopover open={false} onClose={vi.fn()} onCreate={vi.fn()} leadSessionId={leadSessionId} teamProgress={progress} />
+        <CreateWorkerPopover open={false} onClose={vi.fn()} onCreate={vi.fn()} leadSessionId={leadSessionId} executionDevicesEnabled teamProgress={progress} />
       </>;
     }
     render(<Harness />);
+    expect(screen.getByTestId('worker-team-local-grid')).toBeTruthy();
     const single = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.single' });
     const team = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.team' });
     expect(single.disabled).toBe(true);
@@ -1495,6 +1496,7 @@ describe('CreateWorkerPopover', () => {
     expect(onDone).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: 'Open progress' }));
+    expect(screen.getByTestId('worker-team-local-grid')).toBeTruthy();
     const done = screen.getByRole('button', { name: 'orca.teamProgress.done' });
     expect(screen.queryByText('orca.teamProgress.checkingTeam')).toBeNull();
     await user.click(done);
