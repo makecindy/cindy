@@ -115,6 +115,13 @@ export function bindSessionRestoreAuthority(sources: () => SessionRestoreSources
       const assertExclusive = () => {
         if (sources().getMaker() !== maker) throwIpcError('PRECONDITION_FAILED', 'Host agent runtime changed');
         if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('OWNER_CHANGED', 'Restore request belongs to an inactive account');
+        if (snapshot.client.withMemberDatabase) {
+          const live = snapshot.client.withMemberDatabase(db => db.prepare(
+            'SELECT working_dir AS workingDir, remote_host_id AS remoteHostId FROM sessions WHERE id = ? LIMIT 1',
+          ).get(sessionId) as { workingDir: string | null; remoteHostId: string | null } | undefined);
+          if (!live || live.remoteHostId || !live.workingDir || physicalRoot(live.workingDir) !== root)
+            throwIpcError('PRECONDITION_FAILED', 'Session workspace binding changed');
+        }
         if (sources().isTurnPendingCompletion(sessionId)) busy();
         for (const session of maker.listActiveSessions()) {
           if (session.remoteHostId || physicalRoot(session.workDir) !== root) continue;

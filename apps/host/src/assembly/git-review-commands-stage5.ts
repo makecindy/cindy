@@ -113,7 +113,10 @@ function gitValue(root: string, ...args: string[]): string {
   }).trimEnd();
 }
 
-export function assembleGitReviewWrites(current: (sessionId: string) => GitReviewWriter | null) {
+export function assembleGitReviewWrites(
+  current: (sessionId: string) => GitReviewWriter | null,
+  revalidateScope?: (sessionId: string) => Promise<void>,
+) {
   let closing = false;
   const active = new Set<Promise<void>>();
   function capture(sessionId: string) {
@@ -298,6 +301,7 @@ export function assembleGitReviewWrites(current: (sessionId: string) => GitRevie
   const commands = createReviewWriteCommands(
     {
       async resolveScope(id) {
+        await revalidateScope?.(id);
         return current(id)?.scope ?? changed();
       },
       readStatus,

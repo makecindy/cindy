@@ -123,6 +123,9 @@ async function fixture(context: TestContext) {
     profile, work, alias, apply, note, state, database, replies, sessions, background, occupancy,
     observe(hook: ((check: number) => void) | undefined) { checks = 0; observe = hook; },
     retireMaker(next: typeof maker) { maker = next; },
+    moveSession(nextDir: string) {
+      db.prepare("UPDATE sessions SET working_dir = ?, project_dir = ? WHERE id = 'task'").run(nextDir, nextDir);
+    },
     revoke() { occupancy.release(); },
     revokeCaller() { callerAuthorized = false; },
     abortCall() { controller.abort(); },
@@ -284,4 +287,18 @@ test('after the rewrite lands caller revocation or abort refuses the receipt', a
     assert.equal(f.note(), 'old\n', kind);
     assert.equal(f.replies.at(-1)!(), false, kind);
   }
+});
+
+test('moving an idle session to another workspace before the rewrite leaves files and state untouched', async t => {
+  const writtenAt = await calibrate(t);
+  const f = await fixture(t);
+  const otherDir = path.join(path.dirname(f.work), 'moved-work');
+  fs.mkdirSync(otherDir);
+  f.observe(check => {
+    if (check === writtenAt - 4) f.moveSession(otherDir);
+  });
+  await assert.rejects(f.apply('undo'), /PRECONDITION_FAILED/);
+  f.observe(undefined);
+  assert.equal(f.note(), 'new\n');
+  assert.equal(await f.state(), 'applied');
 });

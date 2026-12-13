@@ -79,13 +79,14 @@ async function fixture(context: TestContext) {
   let running = false;
   let checks = 0;
   let observe: ((check: number) => void) | undefined;
+  let managedWorktree: string | null = null;
   const source = bindGitReviewWriteSource(() => ({
     sessionControl: { profile: lease.profile, current: () => lease },
     heldReason: writeAdmission.reason,
     holdGeneration: () => holdGeneration,
     readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
     isTurnRunning: () => { observe?.(++checks); return running; },
-    getWorktree: () => ({ getForSession: async () => null }),
+    getWorktree: () => ({ getForSession: async () => managedWorktree ? { path: managedWorktree } as never : null }),
   }));
   const replies: Array<() => boolean> = [];
   let callerAuthorized = true;
@@ -127,6 +128,10 @@ async function fixture(context: TestContext) {
   return {
     root, profile, repo, bare, other, call, replies, blockQueue, afterLanding, observeChecks, bareRef, openDb, client, lease,
     setRunning(value: boolean) { running = value; },
+    moveSession(nextDir: string) {
+      client.withMemberDatabase!(handle => handle.prepare("UPDATE sessions SET working_dir = ?, project_dir = ? WHERE id = 'task'").run(nextDir, nextDir));
+    },
+    setManagedWorktree(nextPath: string | null) { managedWorktree = nextPath; },
     revokeCaller() { callerAuthorized = false; },
     abortCall() { controller.abort(); },
     advanceHold() { hold = 'Desktop is using this profile'; holdGeneration++; hold = null; },
@@ -376,4 +381,55 @@ test('after a discard or push lands caller revocation or abort refuses delivery'
       assert.equal(f.replies.at(-1)!(), false, channel + ' ' + kind);
     }
   }
+});
+
+test('moving an idle session to another workspace or worktree while queued causes zero writes', async t => {
+  for (const channel of ['git-review:discard-file', 'git-review:push'] as const) {
+    for (const kind of ['working-dir', 'worktree'] as const) {
+      const f = await fixture(t);
+      const otherProject = path.join(f.root, 'other-project-' + kind);
+      fs.mkdirSync(otherProject, { recursive: true });
+      const scratch = path.join(f.repo, 'scratch.txt');
+      let payload: object = untracked('scratch.txt');
+      const originBefore = f.bareRef();
+      if (channel === 'git-review:push') {
+        fs.appendFileSync(path.join(f.repo, 'guide.md'), kind + '\n');
+        git(f.repo, 'commit', '-qam', kind);
+        payload = { sessionId: 'task' };
+      } else fs.writeFileSync(scratch, 'keep\n');
+      const queue = f.blockQueue();
+      const write = f.call(channel, payload);
+      await queue.queued();
+      if (kind === 'working-dir') f.moveSession(otherProject);
+      else f.setManagedWorktree(otherProject);
+      await queue.release();
+      await assert.rejects(write, /changed/);
+      if (channel === 'git-review:push') assert.equal(f.bareRef(), originBefore, kind);
+      else assert.equal(fs.readFileSync(scratch, 'utf8'), 'keep\n', kind);
+    }
+  }
+});
+
+test('moving an idle session at the final discard dispatch boundary leaves the former repo untouched', async t => {
+  const f = await fixture(t);
+  const otherProject = path.join(f.root, 'moved-project');
+  fs.mkdirSync(otherProject, { recursive: true });
+  const scratch = path.join(f.repo, 'pending-move.md');
+  fs.writeFileSync(scratch, 'calibration');
+  let unlinkedAt = 0;
+  const calibrated = f.observeChecks(check => { if (!unlinkedAt && !fs.existsSync(scratch)) unlinkedAt = check; });
+  await f.call('git-review:discard-file', untracked('pending-move.md'));
+  calibrated();
+  assert.ok(unlinkedAt > 1);
+  fs.writeFileSync(scratch, 'keep-in-old-repo');
+  let moved = false;
+  const finish = f.observeChecks(check => {
+    if (check !== unlinkedAt - 1) return;
+    moved = true;
+    f.moveSession(otherProject);
+  });
+  await assert.rejects(f.call('git-review:discard-file', untracked('pending-move.md')), /changed/);
+  finish();
+  assert.equal(moved, true);
+  assert.equal(fs.readFileSync(scratch, 'utf8'), 'keep-in-old-repo');
 });
