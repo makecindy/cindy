@@ -42,6 +42,13 @@ export function createHostModelRefreshSources(
       lease.assertCurrent();
       caller.assertAuthorized();
     };
+    const assertDeliveryCurrent = () => {
+      caller.signal.throwIfAborted();
+      assertHostTaskOwner(context.localDbAdmission, owner);
+      if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else lease.assertCurrent();
+      caller.assertAuthorized();
+    };
     assertCurrent();
     const payload = structuredClone(input);
     const remote = caller.remote;
@@ -62,7 +69,7 @@ export function createHostModelRefreshSources(
           const kind = source.subscription(id);
           if (kind) {
             const options = {
-              providerId: id, credentialMode: 'oauth-bearer' as const, assertCurrent, signal: caller.signal,
+              providerId: id, credentialMode: 'oauth-bearer' as const, assertCurrent, assertDeliveryCurrent, signal: caller.signal,
               onModelsListed: (models: Parameters<OwnerModelExecution['onCodexModels']>[1]) => {
                 assertCurrent();
                 return source.onCodexModels(id, models);
@@ -81,7 +88,7 @@ export function createHostModelRefreshSources(
       }, log);
       switch (command) {
         case 'maker:provider:models-refresh': return models.refresh(payload);
-        case 'maker:provider:models-auto-refresh': return models.autoRefresh(payload);
+        case 'maker:provider:models-auto-refresh': return models.autoRefresh(payload, { remote });
         case 'maker:provider:models-rediscover': return models.rediscover(payload);
         case 'model-groups:apply-switch-offer': {
           const result = await applyModelGroupSwitchOffer(payload, remote, () => (id, offer, hint) =>
@@ -92,13 +99,14 @@ export function createHostModelRefreshSources(
                 assertCurrent();
                 const projection = createSessionRuntimeProjection({
                   projectModelGroupBinding: source.projection.projectModelGroupBinding,
-                  broadcastSessionPatched: (...args) => { assertCurrent(); source.projection.broadcastSessionPatched(...args); },
+                  broadcastSessionPatched: (...args) => { assertDeliveryCurrent(); source.projection.broadcastSessionPatched(...args); },
                 });
                 return source.fallback(session, 1, Date.now(), true, () => { assertCurrent(); return true; },
                   plan.recovery, plan.fallbackReason, undefined, {
                     assertCurrent,
+                    assertDeliveryCurrent,
                     publishProjection: (sessionId, baseline) => {
-                      assertCurrent();
+                      assertDeliveryCurrent();
                       source.projection.observeControl(sessionId);
                       return projection.broadcastSessionRuntimeProjection(sessionId, baseline);
                     },
@@ -118,11 +126,7 @@ export function createHostModelRefreshSources(
       }
       try { return await receipt; }
       finally {
-        caller.signal.throwIfAborted();
-        assertHostTaskOwner(context.localDbAdmission, owner);
-        if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
-        else lease.assertCurrent();
-        caller.assertAuthorized();
+        assertDeliveryCurrent();
       }
     };
   };

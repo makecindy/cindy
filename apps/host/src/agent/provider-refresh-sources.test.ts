@@ -7,8 +7,16 @@ import Database from 'better-sqlite3';
 import { drizzle as nativeDrizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { applyAgentSwitchToSessionRowWithPorts } from '../../../desktop/src/main/localDb/agentSwitchRows.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.js';
+import {
+  createAgentSwitchBoundaryInsert,
+  createAgentSwitchDbApply,
+  createSwitchedSessionBootstrap,
+  readAgentSwitchSessionRow,
+} from '../../../desktop/src/main/maker-ipc/agentSwitchDepsCore.js';
+import { performSessionAgentSwitch, type MakerSessionAgentSwitchHandlerDeps } from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.js';
 import { ClaudeCodeAgent } from '../../../../packages/maker-core/src/agents/claude-code/index.js';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
@@ -31,7 +39,7 @@ function barrier() {
 }
 
 type Execution = ReturnType<Parameters<typeof createHostModelRefreshSources>[1]>;
-async function fixture(t: TestContext, switching?: Pick<Execution, 'offers' | 'fallback'>) {
+async function fixture(t: TestContext, switching?: Partial<Execution>) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-model-refresh-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'models.json');
@@ -335,3 +343,262 @@ test('Claude rechecks the request after authentication and before creating its p
   await assert.rejects(result, /request retired/);
   assert.equal(createDirectory.mock.callCount(), 0);
 });
+
+test('real Codex rediscovery delivers committed receipt across post-save hold and rejects revoked delivery', async t => {
+  for (const outcome of ['hold', 'revoked'] as const) {
+    const hosts = new Map();
+    const host = {
+      ensureStarted: async () => ({}),
+      request: async () => ({ data: [{ id: 'gpt-5' }], nextCursor: null }),
+    };
+    const agent = Object.assign(Object.create(CodexAgent.prototype), {
+      getHost: async () => host,
+      hosts,
+      acquireHostOperation: async (get: () => Promise<{ key: string }>) => {
+        const target = await get();
+        hosts.set(target.key, host);
+        return { ...target, release() {} };
+      },
+    }) as CodexAgent;
+    const f = await fixture(t, {
+      maker: { refreshAgentLocalModels: (_kind, opts) => agent.refreshLocalModels(opts) },
+    });
+    f.afterCommit.run = () => {
+      if (outcome === 'hold') f.state.hold++;
+      else f.state.authorized = false;
+    };
+    const receipt = f.capture('maker:provider:models-rediscover', 'subscription-a', f.caller);
+    if (outcome === 'hold') {
+      assert.deepEqual(await receipt(), { ok: true });
+      assert.deepEqual(await receipt(), { ok: true });
+      assert.equal(await readFile(f.file, 'utf8'), 'subscription-a');
+      f.state.leased = false;
+      await assert.rejects(receipt(), /lease expired/);
+    } else {
+      await assert.rejects(receipt(), /authorization revoked/);
+    }
+    assert.deepEqual(f.calls, ['publish']);
+  }
+});
+
+test('remote automatic refresh enforces model-selector-open and acknowledges without waiting', async t => {
+  const f = await fixture(t);
+  await assert.rejects(
+    f.capture('maker:provider:models-auto-refresh', 'providers-open', { ...f.caller, remote: true })(),
+    /INVALID_PARAMS/,
+  );
+  assert.deepEqual(f.calls, []);
+  const settled = barrier();
+  const f2 = await fixture(t, {
+    refresh: {
+      listProviders: async () => [{ id: 'anthropic', source: 'builtin', connected: true } as ProviderView],
+      async refreshProvider() {
+        f2.calls.push('dispatch');
+        f2.started.open();
+        await f2.release.promise;
+        try {
+          assert.equal(f2.state.hold, 0, 'profile held');
+          await writeFile(f2.file, 'anthropic');
+          f2.calls.push('publish');
+        } finally {
+          settled.open();
+        }
+      },
+    },
+  });
+  const receipt = f2.capture('maker:provider:models-auto-refresh', 'model-selector-open', { ...f2.caller, remote: true });
+  assert.deepEqual(await receipt(), { ok: true });
+  await f2.started.promise;
+  f2.state.hold++;
+  f2.release.open();
+  await settled.promise;
+  assert.equal(await readFile(f2.file, 'utf8'), 'initial');
+  assert.deepEqual(f2.calls, ['dispatch']);
+});
+
+for (const timing of ['afterCommitHold', 'afterCommitRevoked'] as const) {
+  test('real SQLite switch selection handles ' + timing + ' after commit without corrupting receipt', async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-model-refresh-'));
+    const file = path.join(dir, 'owner.sqlite');
+    const db = new Database(file);
+    const client = createDbClientForHandle({ db, drizzle: nativeDrizzle(db, { schema }) });
+    t.after(async () => { clearCurrentDbClient(client); db.close(); await rm(dir, { recursive: true, force: true }); });
+    const table = getTableConfig(schema.sessions);
+    db.exec('CREATE TABLE sessions (' + table.columns.map(c => '"' + c.name + '" ' + c.getSQLType()).join(',') + ')');
+    db.exec('CREATE TABLE bot_delegations(child_session_id TEXT, permission_snapshot_json TEXT)');
+    const provider = 'acp-plugin:test:harness';
+    db.prepare('INSERT INTO sessions(id,status,model,provider_id,agent_kind) VALUES (?,?,?,?,?)')
+      .run('session', 'active', 'old', provider, 'acp');
+    setCurrentDbClient(client, 'A');
+    const published: string[] = [];
+    let onAfterExec = () => {};
+    const originalExec = client.exec;
+    client.exec = async (sql, params, preSend) => {
+      const result = await originalExec(sql, params, preSend);
+      onAfterExec();
+      return result;
+    };
+    const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = (id, patch, options) => persistSessionFieldsWith({
+      captureOwnerScope: () => null, isOwnerScopeCurrent: () => true, broadcastSessionPatched: () => { published.push('patch'); },
+      applyContextWindowBudget: () => undefined,
+    }, id, patch, options);
+    const apply = createHandleSetModel(() => ({
+      agentSwitchPending: {}, maker: { getSession: () => undefined }, canApplyAutomaticRuntimeSelection: () => true,
+      captureSharedTaskSettingGuard: () => Object.assign(() => {}, { admit() {} }), assertReviewSettingsUnlocked: async () => {},
+      agentSwitchDeps: { admitPluginEngineTarget: () => ({ model: 'new', effort: '' }) },
+      persistSessionFields,
+    } as unknown as SessionRuntimeSelectionPorts));
+    const effective = { agentKind: 'acp' as const, model: 'old', providerId: provider, effort: null, fastMode: false };
+    const offer: ModelGroupSwitchOffer = { agentKind: 'acp', model: 'new', providerId: provider, groupName: 'g',
+      crossEngine: false, modelName: 'new', sourceName: 'Plugin', selection: { type: 'route', id: 'g' } };
+    const fallback = createSessionRuntimeFallback({
+      readSessionRuntimeProfiles: async () => ({ effective, control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 } }),
+      canApplyAutomaticRuntimeSelection: () => true, readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({ candidate: { ...effective, model: 'new' } }),
+      maker: { getSession: () => undefined },
+      applySessionRuntimeSelection: (
+        sid: string,
+        model: string,
+        pid: string | null | undefined,
+        sel: Parameters<typeof apply>[4],
+        opts: Parameters<typeof apply>[5],
+      ) => apply(sid, model, pid, undefined, sel, opts),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false, log: { info() {}, warn() {} },
+    } as unknown as Parameters<typeof createSessionRuntimeFallback>[0]);
+    const f = await fixture(t, { offers: { readOffer: async () => offer }, fallback });
+    onAfterExec = () => {
+      if (timing === 'afterCommitHold') f.state.hold++;
+      else f.state.authorized = false;
+    };
+    const receipt = f.capture('model-groups:apply-switch-offer', { sessionId: 'session', offer }, f.caller);
+    if (timing === 'afterCommitHold') {
+      assert.equal(await receipt(), 'switched');
+      assert.equal(await receipt(), 'switched');
+      assert.deepEqual(published, ['patch']);
+      f.state.leased = false;
+      await assert.rejects(receipt(), /lease expired/);
+    } else {
+      await assert.rejects(receipt(), /authorization revoked/);
+      assert.deepEqual(published, []);
+    }
+    assert.equal(db.prepare('SELECT model FROM sessions').pluck().get(), 'new');
+  });
+}
+
+for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'beforeBootstrap', 'afterSwitchHold'] as const) {
+  test('cross-engine switch guards SQL dispatch, broadcasts, boundary insert, and bootstrap: ' + stage, async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-model-refresh-'));
+    const file = path.join(dir, 'owner.sqlite');
+    const db = new Database(file);
+    const client = createDbClientForHandle({ db, drizzle: nativeDrizzle(db, { schema }) });
+    t.after(async () => {
+      clearSessionRuntimeControlState('session');
+      clearCurrentDbClient(client);
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const table = getTableConfig(schema.sessions);
+    db.exec('CREATE TABLE sessions (' + table.columns.map(c => '"' + c.name + '" ' + c.getSQLType()).join(',') + ')');
+    db.exec('CREATE TABLE bot_delegations(child_session_id TEXT, permission_snapshot_json TEXT)');
+    db.prepare('INSERT INTO sessions(id,status,model,provider_id,agent_kind,working_dir) VALUES (?,?,?,?,?,?)')
+      .run('session', 'active', 'gpt-5', 'openai', 'codex', dir);
+    setCurrentDbClient(client, 'A');
+    const events: string[] = [];
+    let revoke = () => {};
+    let holdAfterSwitch = () => {};
+    const originalExec = client.exec;
+    client.exec = async (sql, params, preSend) => {
+      await Promise.resolve();
+      if (stage === 'beforeSqlSend') revoke();
+      const result = await originalExec(sql, params, preSend);
+      if (stage === 'whileWaitingDb') revoke();
+      return result;
+    };
+    const agentSwitchDeps = {
+      getSessionRow: readAgentSwitchSessionRow,
+      getLiveSession: () => undefined,
+      closeSession: async () => {},
+      listMessagesForHandoff: async () => [],
+      applyAgentSwitchToDb: createAgentSwitchDbApply(
+        (sid, patch, commit, admission) => applyAgentSwitchToSessionRowWithPorts(sid, patch, {
+          captureOwnerScope: () => null,
+          isOwnerScopeCurrent: () => true,
+          broadcastSessionPatched: () => { events.push('patch'); },
+        }, commit, admission),
+        () => 200_000,
+      ),
+      setSessionProvider: () => { events.push('provider'); },
+      insertBoundaryMessage: createAgentSwitchBoundaryInsert(async (_sid, _body, _pub, admission) => {
+        if (stage === 'beforeBoundary') revoke();
+        admission?.assertCurrent?.();
+        events.push('boundary');
+      }),
+      applyResumeFallbackAtomically: async () => {},
+      setPendingHandoff: () => {},
+      bootstrapSwitchedSession: createSwitchedSessionBootstrap({
+        getActiveAppSession: () => ({ generation: 1 }),
+        buildCreateOptsWithStderr: opts => opts,
+        resolveSwitchedSessionVendorOptions: () => undefined,
+        synthesizeOrcaVendorOptionsFromDb: async () => {},
+        readSessionExtraDirsFromDb: async () => [],
+        directoryGrantsForRuntime: () => ({}),
+        readSessionWritableDirsFromDb: async () => [],
+        ensureRemoteReadyForSessionStart: async () => {
+          if (stage === 'beforeBootstrap') revoke();
+        },
+        bootstrapSession: async (_opts, assertAccess) => {
+          assertAccess?.();
+          events.push('bootstrap');
+        },
+        broadcastSessionCreated: () => { events.push('created'); },
+        log: { warn() {} },
+      }),
+      withCloseSuppressed: <T>(_sid: string, fn: () => Promise<T>) => fn(),
+      log: { info() {}, warn() {} },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const effective = { agentKind: 'codex' as const, model: 'gpt-5', providerId: 'openai', effort: null, fastMode: false };
+    const candidate = { agentKind: 'claude-code' as const, model: 'claude-sonnet-4-6', providerId: 'anthropic', effort: null, fastMode: false };
+    const offer: ModelGroupSwitchOffer = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'anthropic', groupName: 'g',
+      crossEngine: true, modelName: 'Sonnet', sourceName: 'Anthropic', selection: { type: 'route', id: 'g' } };
+    const fallback = createSessionRuntimeFallback({
+      readSessionRuntimeProfiles: async () => ({ effective, control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 } }),
+      canApplyAutomaticRuntimeSelection: () => true, readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({ candidate }),
+      maker: { getSession: () => undefined },
+      agentSwitchDeps,
+      performSessionAgentSwitch: async (
+        deps: Parameters<typeof performSessionAgentSwitch>[0],
+        params: Parameters<typeof performSessionAgentSwitch>[1],
+      ) => {
+        const result = await performSessionAgentSwitch(deps, params);
+        if (stage === 'afterSwitchHold') holdAfterSwitch();
+        return result;
+      },
+      runtimeSelectionRequiresModelWindowConfirmation: () => false, log: { info() {}, warn() {} },
+    } as unknown as Parameters<typeof createSessionRuntimeFallback>[0]);
+    const f = await fixture(t, { offers: { readOffer: async () => offer }, fallback });
+    revoke = () => { f.state.authorized = false; };
+    holdAfterSwitch = () => { f.state.hold++; };
+    const receipt = f.capture('model-groups:apply-switch-offer', { sessionId: 'session', offer }, f.caller);
+    if (stage === 'afterSwitchHold') {
+      assert.equal(await receipt(), 'switched');
+      assert.equal(await receipt(), 'switched');
+      assert.deepEqual(events, ['patch', 'provider', 'boundary', 'bootstrap', 'created']);
+      f.state.leased = false;
+      await assert.rejects(receipt(), /lease expired/);
+    } else {
+      await assert.rejects(receipt(), /authorization revoked/);
+      if (stage === 'beforeSqlSend') {
+        assert.equal(db.prepare('SELECT agent_kind FROM sessions').pluck().get(), 'codex');
+        assert.deepEqual(events, []);
+      } else if (stage === 'whileWaitingDb') {
+        assert.equal(db.prepare('SELECT agent_kind FROM sessions').pluck().get(), 'cc');
+        assert.deepEqual(events, []);
+      } else if (stage === 'beforeBoundary') {
+        assert.deepEqual(events, ['patch', 'provider']);
+      } else if (stage === 'beforeBootstrap') {
+        assert.deepEqual(events, ['patch', 'provider', 'boundary']);
+      }
+    }
+  });
+}

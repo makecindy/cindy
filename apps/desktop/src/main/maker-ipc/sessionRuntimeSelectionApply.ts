@@ -227,13 +227,18 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       recordSessionContextSnapshot,
     } = bindPorts();
     const admission = internalOptions.switchOfferAdmission;
+    const assertDelivery = admission?.assertDeliveryCurrent ?? admission?.assertCurrent;
     const broadcastSessionRuntimeProjection = admission?.publishProjection ?? publishProjection;
     const broadcastSessionPatched: typeof publishPatch = admission ? (...args) => {
-      admission.assertCurrent();
+      assertDelivery?.();
       publishPatch(...args);
     } : publishPatch;
     const persistSessionFields: typeof persistFields = admission
-      ? (id, patch, options) => persistFields(id, patch, { ...options, assertCurrent: admission.assertCurrent })
+      ? (id, patch, options) => persistFields(id, patch, {
+          ...options,
+          assertCurrent: admission.assertCurrent,
+          assertDeliveryCurrent: assertDelivery,
+        })
       : persistFields;
     if (typeof sessionId !== 'string' || typeof model !== 'string') {
       throwIpcError('INVALID_PARAMS', 'sessionId + model required');
@@ -321,12 +326,25 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         );
       }
     };
-    const supersededByOwnerBoundary = (): boolean => {
-      admission?.assertCurrent();
+    const assertPostCommitOwnerCurrent = (): void => {
+      assertSharedTaskCurrent();
+      if (assertDelivery) assertDelivery();
+      else internalOptions.assertSelectionCurrent?.();
+      if (!sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+        throwIpcError(
+          'PRECONDITION_FAILED',
+          'app session changed during runtime selection; request dropped',
+        );
+      }
+    };
+    const supersededByOwnerBoundary = (committed = false): boolean => {
+      if (committed) assertDelivery?.();
+      else admission?.assertCurrent();
       assertSharedTaskCurrent();
       if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) return false;
       if (internalOptions.source === 'user') {
-        assertRuntimeOwnerCurrent();
+        if (committed) assertPostCommitOwnerCurrent();
+        else assertRuntimeOwnerCurrent();
       }
       return true;
     };
@@ -522,7 +540,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             }
           }
         }
-        assertRuntimeOwnerCurrent();
+        assertPostCommitOwnerCurrent();
         const generation = internalOptions.source === 'fallback'
           ? acceptSessionRuntimeMutation({
               sessionId, source: 'fallback', deferred: false, previousProfile: internalOptions.previousProfile,
@@ -1805,7 +1823,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             agentSwitchIntentCanceled: true,
           });
         }
-        if (supersededByOwnerBoundary()) {
+        if (supersededByOwnerBoundary(persistedRoute)) {
           return { deferred: false, superseded: true };
         }
         let generation: number;

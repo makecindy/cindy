@@ -59,6 +59,7 @@ export type FallbackRuntimeSelection = (
 
 export interface SwitchOfferAdmission {
   assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
   publishProjection(sessionId: string, baseline?: SessionRuntimeProfile): Promise<void>;
 }
 
@@ -129,6 +130,11 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
     const offerIsCurrent = () => !switchOfferAdmission || (isCurrent() && sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch));
     const assertCurrent = () => { if (!offerIsCurrent()) throw new Error('Session fallback request expired'); };
+    const assertDeliveryCurrent = () => {
+      if (!switchOfferAdmission) return;
+      (switchOfferAdmission.assertDeliveryCurrent ?? assertCurrent)();
+      if (!sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) throw new Error('Session fallback request expired');
+    };
     let runtimeSession: RuntimeSession | null = null;
     let blockAutoResumeForModelWindowConfirmation = false;
     try {
@@ -339,24 +345,34 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               ...(usingGroup ? { persistRoute: true } : {}),
             },
           );
-          if (!offerIsCurrent()) return { deferred: false, superseded: true };
-          if (result.persistedRoute && !result.deferred && !result.superseded &&
-              sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+          const committedRoute = Boolean(result.persistedRoute && !result.deferred && !result.superseded);
+          if (committedRoute) assertDeliveryCurrent();
+          else if (!offerIsCurrent()) return { deferred: false, superseded: true };
+          if (committedRoute && sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
             const committedProviderId = result.effectiveProviderId === undefined ? selected.providerId : result.effectiveProviderId;
             step?.bindCommittedRoute?.({
               ...selected,
               model: result.effectiveModelId ?? selected.model,
               providerId: committedProviderId,
             });
-            assertCurrent();
-            await step?.localAccount?.commit().catch(() => undefined);
-            assertCurrent();
-            await releaseProviderGroup?.(sessionId, {
-              agentDeviceId: selected.agentDeviceId ?? null,
-              providerId: committedProviderId,
-            }).catch(() => undefined);
+            if (step?.localAccount) {
+              assertCurrent();
+              await step.localAccount.commit().catch(() => undefined);
+              assertDeliveryCurrent();
+            }
+            if (releaseProviderGroup) {
+              let canRelease = true;
+              try { assertCurrent(); } catch { assertDeliveryCurrent(); canRelease = false; }
+              if (canRelease) {
+                await releaseProviderGroup(sessionId, {
+                  agentDeviceId: selected.agentDeviceId ?? null,
+                  providerId: committedProviderId,
+                }).catch(() => undefined);
+              }
+            }
           }
-          if (!offerIsCurrent()) return { deferred: false, superseded: true };
+          if (committedRoute) assertDeliveryCurrent();
+          else if (!offerIsCurrent()) return { deferred: false, superseded: true };
           if (requireRouteChange && result.deferred && result.generation !== undefined &&
               cancelPendingSessionRuntimeMutation(sessionId, result.generation)) {
             const pendingCredential = getPendingCredentialSwitchTarget(sessionId);
@@ -385,7 +401,10 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               const effectiveRefusedTurnClientId = groupRecovery?.refusedTurnClientId;
               const switched = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId,
-                ...(switchOfferAdmission && { assertSelectionCurrent: assertCurrent }),
+                ...(switchOfferAdmission && {
+                  assertSelectionCurrent: assertCurrent,
+                  switchOfferAdmission: { assertCurrent, assertDeliveryCurrent },
+                }),
                 targetAgentKind: selected.agentKind,
                 agentDeviceId: selected.agentDeviceId ?? null,
                 model: selected.model,
@@ -405,13 +424,14 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                     commit: async () => {
                       assertCurrent();
                       await localAccount.commit();
-                      assertCurrent();
+                      assertDeliveryCurrent();
                       if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) step?.bindCommittedRoute?.(selected);
                     },
                   },
                 } : {}),
               });
-              if (!offerIsCurrent()) return null;
+              if (switched.switched && switched.engineReady) assertDeliveryCurrent();
+              else if (!offerIsCurrent()) return null;
               if (switched.switched && sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
                 if (!localAccount) step?.bindCommittedRoute?.(selected);
                 committedGeneration = acceptSessionRuntimeMutation({
@@ -491,7 +511,8 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             throw retryError;
           }
         }
-        if (!offerIsCurrent()) return { session: runtimeSession, outcome: 'superseded' };
+        if (result.persistedRoute && !result.deferred && !result.superseded) assertDeliveryCurrent();
+        else if (!offerIsCurrent()) return { session: runtimeSession, outcome: 'superseded' };
         if (runtimeSelectionRequiresModelWindowConfirmation(result)) {
           if (usingGroup && await advanceConfiguredRoute(selected)) continue;
           blockAutoResumeForModelWindowConfirmation = true;

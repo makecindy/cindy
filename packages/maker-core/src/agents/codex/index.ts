@@ -57,6 +57,7 @@ import {
   type PinnedSkillInvocation,
   type RefreshLocalModelsOptions,
   assertModelRefreshCurrent,
+  assertModelRefreshDeliveryCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
@@ -2911,7 +2912,7 @@ assertRouteCurrent();
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
       else await this.deps.onCodexLocalModelsListed(models);
-      assertModelRefreshCurrent(options);
+      assertModelRefreshDeliveryCurrent(options);
       return true;
     });
   }
