@@ -18,14 +18,24 @@ import { okStatus, prChecksSegments } from './sessionPrStripModel';
 
 const cache = new PrDetailsCache();
 
-export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClosed, onOpen }: {
+type DetailsProps = {
   row: HomeSessionPrInfo;
   deviceId?: string;
   visible: boolean;
-  onClose(): void;
-  onClosed(): void;
   onOpen(url: string, failedMessage: string): void;
-}) {
+};
+
+export function SessionPrDetailsSheet({ onClose, onClosed, ...props }: DetailsProps & { onClose(): void; onClosed(): void }) {
+  const { row, visible } = props;
+  const repo = row.ref.owner + '/' + row.ref.repo + ' ' + prNumberLabel(row.ref);
+  return (
+    <CompanionSheet visible={visible} onClose={onClose} onClosed={onClosed} title={repo} contentScrolls>
+      <SessionPrDetailsBody {...props} />
+    </CompanionSheet>
+  );
+}
+
+export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: DetailsProps) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { accountGeneration } = useAuth();
@@ -61,9 +71,7 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
     return () => clearInterval(timer);
   }, [running]);
   const open = (url: string) => onOpen(url, t('devices.glance.openFailed'));
-  const repo = row.ref.owner + '/' + row.ref.repo + ' ' + prNumberLabel(row.ref);
   return (
-    <CompanionSheet visible={visible} onClose={onClose} onClosed={onClosed} title={repo} contentScrolls>
       <View style={styles.body}>
         {!!status?.title && <Text style={styles.title}>{status.title}</Text>}
         <Text style={styles.secondary}>{status ? t('session.githubPrs.status.' + status.status) : t('session.githubPrs.statusUnavailable')}
@@ -105,7 +113,6 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
           </View>
         )}
       </View>
-    </CompanionSheet>
   );
 }
 
