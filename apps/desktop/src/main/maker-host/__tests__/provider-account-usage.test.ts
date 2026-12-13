@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { PROVIDER_QUOTA_REF } from '../../../shared/providerAccountUsage.js';
 import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
@@ -1240,17 +1241,38 @@ describe('Kimi Code subscription quota', () => {
     setAccountUsageOAuthReader(() => 'fixture-oauth-token', async () => {});
     fetcher.mockImplementation(async () => jsonRes(payload));
     const both = () => Promise.all([read(), readKimiCodingAccountUsage({ providerId: current.id, agent: 'pi' })]);
-    expect(await both()).toMatchObject([
+    const [codex, pi] = await both();
+    expect([codex, pi]).toMatchObject([
       { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'pi' },
     ]);
+    const ref = codex[PROVIDER_QUOTA_REF];
+    expect(ref).toMatch(/^[0-9a-f]{64}$/);
+    expect(pi[PROVIDER_QUOTA_REF]).toBe(ref);
+    expect(JSON.stringify(codex)).not.toContain(ref);
+    expect(structuredClone(pi)[PROVIDER_QUOTA_REF]).toBeUndefined();
     expect(fetcher).toHaveBeenCalledTimes(1);
     recordProviderAccountActivity(current.id);
     nowMs += 300_001;
-    await both();
+    expect((await both()).map(result => result[PROVIDER_QUOTA_REF])).toEqual([ref, ref]);
     expect(fetcher).toHaveBeenCalledTimes(2);
     invalidateKimiAccountUsage();
-    expect(await read()).toMatchObject({ status: 'ready' });
+    expect((await read())[PROVIDER_QUOTA_REF]).not.toBe(ref);
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['endpoint', 'credential'] as const)('keeps equal Kimi quota readings from different %s scopes separate', async difference => {
+    current.routing.codex = { ...current.routing.pi!, upstream: difference === 'endpoint'
+      ? 'https://api.kimi.ai/coding' : 'https://api.kimi.com/coding' };
+    current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
+    setAccountUsageOAuthReader((_id, agent) => difference === 'credential' && agent === 'pi' ? 'second-fixture' : 'first-fixture', async () => {});
+    fetcher.mockImplementation(async () => jsonRes(payload));
+    const results = await Promise.all(['codex', 'pi'].map(agent =>
+      readKimiCodingAccountUsage({ providerId: current.id, agent: agent as AgentKind })));
+    const refs = results.map(result => result[PROVIDER_QUOTA_REF]);
+    expect(results.map(result => result.status)).toEqual(['ready', 'ready']);
+    expect(refs.every(ref => typeof ref === 'string')).toBe(true);
+    expect(new Set(refs).size).toBe(2);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('refreshes OAuth through the host before reading its token, without using an API key', async () => {

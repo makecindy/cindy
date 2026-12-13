@@ -5,6 +5,12 @@
 @tailwind components;
 @tailwind utilities;
 
+@property --sidebar-scroll-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 @font-face {
   font-family: 'PingFang SC';
   src: local('PingFangSC-Regular');

@@ -333,6 +333,9 @@ export function isRowPaymentRequired(row: UnionModelRow): boolean {
 }
 
 function isRowUpstreamApplicationRequired(row: UnionModelRow): boolean {
+  if (row.byokOnlyModel) {
+    return row.byokOnlyModel.availability === 'requires_payment' && !!row.byokOnlyModel.upstreamAccess;
+  }
   return row.avail.some((agent) => {
     const model = row.byAgent[agent];
     return model?.availability === 'requires_payment' && !!model.upstreamAccess;
@@ -528,9 +531,9 @@ export function UnifiedModelList({
 
   const rowPriceDisplay = useCallback(
     (row: UnionModelRow): UnifiedRowPriceDisplay | null => {
-      const agent = row.avail[0];
-      const model = agent ? row.byAgent[agent] : undefined;
-      if (!agent || !model) return null;
+      const agent = row.byokOnlyModel ? null : row.avail[0];
+      const model = row.byokOnlyModel ?? (agent ? row.byAgent[agent] : undefined);
+      if (!model) return null;
       const price = pricePresentationOf(agent, model);
       const subscriptionRow =
         provider.access?.kind === 'subscription' &&
@@ -541,10 +544,15 @@ export function UnifiedModelList({
       if (price?.kind === 'free') return { kind: 'free' };
       if (price?.kind !== 'priced') return null;
       const basis = price.original ?? price.current;
-      const discountPct = price.discount !== undefined ? Math.round(price.discount * 100) : 0;
+      const discount = row.byokOnlyModel?.costDiscount ?? price.discount ?? 0;
+      const discounted = discount > 0 && discount < 1;
+      const basisOutput = row.byokOnlyModel && !price.original && discounted
+        ? basis.outputPerMtok / (1 - discount)
+        : basis.outputPerMtok;
+      const discountPct = Math.round(discount * 100);
       return {
         kind: 'tier',
-        tier: priceTierOf(basis.outputPerMtok, basis.currency),
+        tier: priceTierOf(basisOutput, basis.currency),
         symbol: basis.currency === 'CNY' ? '¥' : '$',
         ...(discountPct > 0 && discountPct < 100
           ? {
@@ -552,7 +560,7 @@ export function UnifiedModelList({
               paidPct: 100 - discountPct,
               title: t(
                 'newChat.modelSelector.pricing.discount',
-                modelPriceDiscountLabelValues(price.discount ?? 0),
+                modelPriceDiscountLabelValues(discount),
               ),
             }
           : {}),
@@ -623,7 +631,7 @@ export function UnifiedModelList({
       modelManagementState(provider, {
         ids: rowModelIds(row),
         capability: isCapabilityRow(row, provider.source === 'user'),
-        savedSelected: rowAnyEnabled(provider.id, row, provider.source === 'user', isEnabled),
+        savedSelected: Boolean(row.byokOnlyModel) || rowAnyEnabled(provider.id, row, provider.source === 'user', isEnabled),
         disabled: rowDisabledEffective(row),
         paymentRequired: isRowPaymentRequired(row),
       }),
@@ -960,9 +968,10 @@ export function UnifiedModelList({
       (row.aliasRows ?? [row]).every(member => member.avail.every(agent =>
         member.byAgent[agent]?.userModelConfig?.missingUpstream === true,
       ));
+    const label = localizedModelName(rep.name, t);
     const name = (
-      <span className="min-w-0 truncate text-14 font-medium" style={{ color }}>
-        {localizedModelName(rep.name, t)}
+      <span className="min-w-0 truncate text-14 font-medium" style={{ color }} title={row.byokOnlyModel ? label : undefined}>
+        {label}
       </span>
     );
     if (!absentFromAllRoutes) return name;
@@ -1002,16 +1011,6 @@ export function UnifiedModelList({
   );
 
   const renderModelRow = (row: UnionModelRow) => {
-    if (row.byokOnlyModel) return (
-      <div key={row.id} ref={focusedRow?.id === row.id ? focusRowRef : undefined}
-        tabIndex={focusedRow?.id === row.id ? -1 : undefined}
-        className="flex min-w-0 items-center justify-between gap-3 px-2 py-1.5">
-        <span className="min-w-0 truncate text-14 font-medium text-[var(--text-primary)]">
-          {localizedModelName(row.name, t)}
-        </span>
-        {rowAdvancedButton(row)}
-      </div>
-    );
     const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
     const capability = isCapabilityRow(row, provider.source === 'user');
     const state = rowState(row);
@@ -1027,11 +1026,12 @@ export function UnifiedModelList({
             ? 'cindy'
             : brand?.logoKind;
     const paymentRequired = isRowPaymentRequired(row);
+    const pluginModelDisabled = row.byokOnlyModel ? rowDisabledEffective(row) : false;
     const capabilityOn = capability && capabilityRowOn(row);
     const capabilityOff = capability && !capabilityOn && !paymentRequired;
     const missingAgents = provider.agents.filter((agent) => !row.avail.includes(agent));
     const capNote =
-      !capability && multiAgent && missingAgents.length > 0
+      !row.byokOnlyModel && !capability && multiAgent && missingAgents.length > 0
         ? t('settings.providers.models.capabilityNote', {
             agent: missingAgents.map((agent) => AGENT_LABEL[agent]).join(' / '),
           })
@@ -1123,8 +1123,16 @@ export function UnifiedModelList({
           </Badge>
         )}
         {!capability && (() => {
-          const { windows, currentEffort, mixedEfforts } = rowSettings(row, provider, source?.getEffort ?? getProviderModelEffort);
-          const price = facts.priced ? pricePresentationOf(row.avail[0], rep) : null;
+          const settings = row.byokOnlyModel ? {
+            windows: [rep.contextWindow > 0 && Number.isFinite(rep.contextWindow) ? rep.contextWindow.toLocaleString('en-US') : ''],
+            currentEffort: rep.defaultEffort,
+            mixedEfforts: [],
+          } : rowSettings(row, provider, source?.getEffort ?? getProviderModelEffort);
+          const { windows, currentEffort, mixedEfforts } = settings;
+          const declaredEfforts = row.byokOnlyModel && !currentEffort
+            ? rep.efforts.map(effort => t(`effortLevels.${effort}`)).join(' / ')
+            : undefined;
+          const price = facts.priced ? pricePresentationOf(row.byokOnlyModel ? null : row.avail[0], rep) : null;
           const quote = price?.kind === 'priced' ? price.current : null;
           const quoteTitle = quote?.source === 'subscription-reference'
             ? t('newChat.modelSelector.pricing.subscriptionEstimate')
@@ -1146,15 +1154,24 @@ export function UnifiedModelList({
                 </>
               )}
               <span data-model-fact="effort" title={mixedEfforts.length ? mixedEfforts.map(({ agent, value }) =>
-                `${AGENT_LABEL[agent]} · ${value ? t(`effortLevels.${value}`) : '—'}`).join('\n') : undefined}
-                className={cn(MODEL_FACT_CLASS, 'w-[104px]', mixedEfforts.length > 0 && 'underline decoration-dotted underline-offset-4', facts.priced ? '[@container(min-width:820px)]:block' : '[@container(min-width:620px)]:block')}>
-                {currentEffort ? t(`effortLevels.${currentEffort}`) : ''}
+                `${AGENT_LABEL[agent]} · ${value ? t(`effortLevels.${value}`) : '—'}`).join('\n') : declaredEfforts}
+                className={cn(MODEL_FACT_CLASS, 'w-[104px]', declaredEfforts && 'truncate', mixedEfforts.length > 0 && 'underline decoration-dotted underline-offset-4', facts.priced ? '[@container(min-width:820px)]:block' : '[@container(min-width:620px)]:block')}>
+                {currentEffort ? t(`effortLevels.${currentEffort}`) : declaredEfforts}
               </span>
             </>
           );
         })()}
         {rowAdvancedButton(row)}
-        {!visibilityControls ? null : capability ? (
+        {!visibilityControls ? null : row.byokOnlyModel ? (
+          <Switch
+            data-setting-id={providersSettings.providers.id}
+            disabled={paymentRequired || (pluginModelDisabled && !canReenableRow(row))}
+            checked={!pluginModelDisabled}
+            onCheckedChange={(checked) => void setRowDisabled(row, !checked)}
+            aria-label={localizedModelName(rep.name, t)}
+            title={t(pluginModelDisabled ? 'settings.providers.models.enableModel' : 'settings.providers.models.disableModel')}
+          />
+        ) : capability ? (
           <Switch
             data-capability-enable-switch
             data-setting-id={providersSettings.providers.id}
@@ -1479,7 +1496,8 @@ export function UnifiedModelList({
                   </div>
                   {!collapsed &&
                     disabledRows.map((row) => {
-                      const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
+                      if (row.byokOnlyModel) return renderModelRow(row);
+                      const rep = row.byAgent[row.avail[0]]!;
                       const paymentRequired = isRowPaymentRequired(row);
                       return (
                         <div

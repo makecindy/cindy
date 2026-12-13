@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/ca28d87556514ee3064471f6c48f7f928eaa24c89819d7a4ef77c001fb95b130",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/efe24626223a501dd0f7a16d784d1232d6afcf9f064eec832eae11e436c1cac6",
   "creationInfo": {
-    "created": "2026-12-12T06:34:58Z",
+    "created": "2026-12-13T12:09:18Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -1961,6 +1961,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/%40expo/xcpretty@4.4.7"
+        }
+      ]
+    },
+    {
+      "name": "@isaacs/nonrecursive-glob-match",
+      "SPDXID": "SPDXRef-Package-78d7f77828a0ab36",
+      "versionInfo": "1.1.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BlueOak-1.0.0",
+      "licenseDeclared": "BlueOak-1.0.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40isaacs/nonrecursive-glob-match@1.1.0"
         }
       ]
     },
@@ -5910,8 +5927,8 @@
     },
     {
       "name": "glob",
-      "SPDXID": "SPDXRef-Package-ab2c1f348522536f",
-      "versionInfo": "13.0.7",
+      "SPDXID": "SPDXRef-Package-a6e293c7f03e9e1b",
+      "versionInfo": "14.0.9",
       "downloadLocation": "https://github.com/isaacs/node-glob",
       "filesAnalyzed": false,
       "licenseConcluded": "BlueOak-1.0.0",
@@ -5921,7 +5938,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/glob@13.0.7"
+          "referenceLocator": "pkg:npm/glob@14.0.9"
         }
       ]
     },
@@ -7457,8 +7474,8 @@
     },
     {
       "name": "minimatch",
-      "SPDXID": "SPDXRef-Package-37b2e23b08106590",
-      "versionInfo": "10.2.5",
+      "SPDXID": "SPDXRef-Package-3de0170125af78fb",
+      "versionInfo": "11.0.12",
       "downloadLocation": "https://github.com/isaacs/minimatch",
       "filesAnalyzed": false,
       "licenseConcluded": "BlueOak-1.0.0",
@@ -7468,7 +7485,24 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/minimatch@10.2.5"
+          "referenceLocator": "pkg:npm/minimatch@11.0.12"
+        }
+      ]
+    },
+    {
+      "name": "minimatch",
+      "SPDXID": "SPDXRef-Package-2a529497ae758abf",
+      "versionInfo": "11.0.13",
+      "downloadLocation": "https://github.com/isaacs/minimatch",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BlueOak-1.0.0",
+      "licenseDeclared": "BlueOak-1.0.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/minimatch@11.0.13"
         }
       ]
     },
@@ -8018,8 +8052,8 @@
     },
     {
       "name": "path-scurry",
-      "SPDXID": "SPDXRef-Package-7e1a7627258dc65a",
-      "versionInfo": "2.0.2",
+      "SPDXID": "SPDXRef-Package-af853e8763ba308e",
+      "versionInfo": "3.0.3",
       "downloadLocation": "https://github.com/isaacs/path-scurry",
       "filesAnalyzed": false,
       "licenseConcluded": "BlueOak-1.0.0",
@@ -8029,7 +8063,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/path-scurry@2.0.2"
+          "referenceLocator": "pkg:npm/path-scurry@3.0.3"
         }
       ]
     },
@@ -10962,6 +10996,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-78d7f77828a0ab36"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-175f38ebda85ed6e"
     },
     {
@@ -12122,7 +12161,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ab2c1f348522536f"
+      "relatedSpdxElement": "SPDXRef-Package-a6e293c7f03e9e1b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -12577,7 +12616,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-37b2e23b08106590"
+      "relatedSpdxElement": "SPDXRef-Package-3de0170125af78fb"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-2a529497ae758abf"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -12742,7 +12786,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-7e1a7627258dc65a"
+      "relatedSpdxElement": "SPDXRef-Package-af853e8763ba308e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

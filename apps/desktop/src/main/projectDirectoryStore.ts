@@ -73,14 +73,18 @@ export function readAtResourceRootGrants(projects: readonly string[]) {
   return allowed;
 }
 
-export async function recordProjectRoot(identity: ProjectRootIdentity, assertCurrent: () => void): Promise<boolean> {
+export async function recordProjectRoot(identity: ProjectRootIdentity, assertCurrent: () => void,
+  onWriteDispatched?: () => void): Promise<boolean> {
   const key = rootKey(identity.path);
   let recorded = false;
   await store.updateAtomic(current => {
     if (current.value.roots[key]) return null;
     recorded = true;
     return { roots: { ...current.value.roots, [key]: identity } };
-  }, { assertWritable: assertCurrent });
+  }, { assertWritable() {
+    assertCurrent();
+    if (recorded) onWriteDispatched?.();
+  } });
   return recorded;
 }
 

@@ -1113,11 +1113,6 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
-    "title": "Diese Automatisierungen benötigen Node.js",
-    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",
@@ -1288,19 +1283,6 @@
   },
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
-  },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Terminal konnte nicht geöffnet werden",
-    "ended": "SSH-Verbindung beendet",
-    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
-    "reconnect": "Neu verbinden",
-    "retry": "Erneut versuchen",
-    "errors": {
-      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
-      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
-      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
@@ -5622,8 +5604,15 @@
         "begin": "Bot autorisieren",
         "retry": "Erneut autorisieren",
         "connecting": "Bot wird verbunden…",
-        "cardActionHint": "Ein per QR-Code erstellter Bot abonniert nur Nachrichtenereignisse. Für Kartenbuttons musst du das Kartenaktion-Ereignis in der Open Platform ergänzen.",
-        "cardActionHintAction": "Open Platform öffnen ↗"
+        "cardActionHint": "Zum Senden von Karten sind Kartenberechtigungen nötig. Für Kartenschaltflächen ist zusätzlich ein Karten-Callback erforderlich.",
+        "cardActionHintAction": "{{service}}-Entwicklerkonsole öffnen"
+      },
+      "cardSetup": {
+        "permission": "Kartenberechtigungen aktivieren",
+        "callback": "Karten-Callbacks einrichten",
+        "version": "Versionen verwalten",
+        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe.",
+        "permissionStep": "Aktiviere zum Senden von Karten die Berechtigung zum Erstellen und Aktualisieren von Karten (cardkit:card:write)."
       }
     },
     "wechatBot": {
@@ -13897,14 +13886,20 @@
       "resume": "Freund fortsetzen",
       "delete": "Endgültig löschen",
       "deleteTitle": "Freund endgültig löschen",
-      "deleteDescription": "Wenn du {{name}} endgültig löschst, werden Profil, Erinnerungen, Arbeitsverzeichnis, Kanalverbindungen und automatisierte Aufgaben des Freundes dauerhaft entfernt. Der Aufgabenverlauf und separate Worktrees bleiben erhalten.",
+      "deleteDescription": "Entfernt {{name}}, trennt Gruppenchats und externe IM-Kanäle und löscht den lokalen Ordner, Automatisierungen, Chatverlauf und Worktrees. Dies kann nicht rückgängig gemacht werden.",
       "working": "Wird aktualisiert…",
       "actionFailed": "Die Aktion wurde nicht abgeschlossen. Versuch es gleich noch einmal.",
       "deleteFailed": "Der Freund wurde nicht gelöscht.",
       "restart": "Freund neu starten",
       "restartDescription": "Stoppe den aktuellen Lauf und bereite einen Neustart vor. Gesprächsverlauf, Erinnerungen und Dateien bleiben erhalten.",
       "restarting": "Neustart läuft…",
-      "restarted": "Neu gestartet. Sende eine Nachricht, um fortzufahren."
+      "restarted": "Neu gestartet. Sende eine Nachricht, um fortzufahren.",
+      "deleteNamedTitle": "„{{name}}“ löschen?",
+      "deleteDescriptionKeepProject": "Entfernt {{name}} und trennt Gruppenchats sowie externe IM-Kanäle, behält aber den lokalen Ordner, Dateien und Automatisierungen als reguläres Projekt.",
+      "deleteOfflineDescription": "Entfernt {{name}} sofort und trennt Gruppenchats sowie externe IM-Kanäle. Sobald der ursprüngliche Computer wieder online ist, werden der lokale Ordner, Automatisierungen, Chatverlauf und Worktrees im Hintergrund gelöscht.",
+      "deleteOfflineDescriptionKeepProject": "Entfernt {{name}} sofort und trennt Gruppenchats sowie externe IM-Kanäle. Sobald der ursprüngliche Computer wieder online ist, werden der lokale Ordner, Dateien und Automatisierungen im Hintergrund als reguläres Projekt behalten.",
+      "keepLocalProject": "Lokalen Projektordner und Automatisierungen behalten",
+      "deleted": "Freund gelöscht"
     },
     "backToChat": "Zurück zum Chat",
     "memory": {
@@ -15411,6 +15406,13 @@
       "remove": "Entfernen",
       "removeAria": "{{platform}} entfernen",
       "empty": "Füge einen vorhandenen Bot hinzu oder verbinde unten dein persönliches WeChat. {{name}} antwortet dann dort.",
+      "feishuReply": {
+        "reactions": "Emoji-Reaktionen",
+        "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
+        "progressCard": "Fortschrittskarte",
+        "progressCardHint": "Wenn die Karte deaktiviert ist, wird der Fortschritt ausgeblendet und das Ergebnis als neue Nachricht gesendet.",
+        "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."
+      },
       "externalNote": "Nach der Verknüpfung nehmen Telegram und Feishu/Lark private Nachrichten nur vom Besitzer an. Für Gruppen gelten die jeweiligen Teilnahme-Einstellungen und die Tool-Berechtigungen von {{name}}. Getrennte Aufgaben teilen Dateien und Erinnerungen.",
       "sharedMemoryNote": "{{name}} nutzt Informationen von hier und aus anderen Unterhaltungen gemeinsam. Verwende einen anderen Freund, um Erinnerungen getrennt zu halten.",
       "groups": {
@@ -16053,6 +16055,7 @@
             },
             "preparingImage": "🎨 Das Bild wird entwickelt, einen Moment~",
             "preparingFile": "📦 Die Datei wird verpackt, gleich da~",
+            "answerBelow": "Antwort unten 👇",
             "fileSentOne": "🎉 Datei zugestellt – schau sie dir an!",
             "filesSent_other": "🎉 Alle {{count}} Dateien zugestellt~",
             "filesSent_one": "🎉 {{count}} Datei zugestellt~",
@@ -18172,6 +18175,11 @@
       "oneOffBadge": "Nur diesmal",
       "oneOffDefaultUnchanged": "Standard unverändert",
       "setAsDefault": "Als Standard",
+      "isolateOnDemand": "Bei Bedarf",
+      "isolateNow": "Sofort",
+      "onDemandHint": "Starte den Chat direkt. Ein separater Arbeitsbereich entsteht erst, wenn die Aufgabe das Projekt benötigt.",
+      "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
+      "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
       "perProjectScopeHint": "Pro Projekt gespeichert",
       "compareExistingTitle": "Bestehendes Worktree",
       "compareExistingNote": "In bestehender Kopie inkl. uncommitteter Änderungen weiterarbeiten",
@@ -18589,6 +18597,7 @@
       "label_other": "{{count}} neue Nachrichten"
     },
     "messageNavRail": {
+      "answeredQuestion": "Beantwortete Frage",
       "onlyMine": "Nur meine Fragen anzeigen",
       "showAll": "Alle Fragen anzeigen",
       "you": "Du",
@@ -18626,6 +18635,9 @@
       "turnCost": "Kosten dieser Runde",
       "turnCostEstimated": "Tokenwert dieser Runde (entsprechend API-Preis)",
       "turnCostEstimatedValue": "Wert: {{cost}}",
+      "videoSettlementPending": "Videoabrechnung ausstehend",
+      "videoSettlementCharged": "Videokosten {{cost}}",
+      "videoSettlementComplete": "Video abgerechnet",
       "turnTokens": "{{tokens}} Token",
       "userTurnCostDetailsTitle": "Anfragedetails",
       "relative": {
@@ -24201,7 +24213,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Zusammenarbeitsmodus",
+      "label": "Art der Mitgliedererstellung",
       "single": "Einzeln",
       "team": "Team",
       "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen",
@@ -24221,6 +24233,7 @@
       "teamCount_other": "Team · {{count}} Mitglieder"
     },
     "teamProgress": {
+      "configurationUnavailable": "Modell oder Mitgliedseinstellungen sind nicht mehr verfügbar. Wähle sie erneut aus.",
       "title": "Erstellungsfortschritt",
       "summary": "{{created}} / {{total}} bereit",
       "headingCreating": "Wird erstellt {{created}} / {{total}}",
@@ -24265,8 +24278,8 @@
       "partial": "Ein Teil des Teams ist bereit",
       "incomplete": "Teamerstellung unvollständig",
       "count": "{{ready}} / {{total}} bereit",
-      "readyWaiting": "Bereit · Wartet",
-      "readyWorking": "Bereit · Arbeit begonnen",
+      "readyWaiting": "Bereit · Wartet auf eine Aufgabe",
+      "readyWorking": "Bereit · Erste Aufgabe gesendet",
       "readyQueued": "Bereit · Erste Aufgabe in der Warteschlange",
       "failed": "Nicht erstellt: {{reason}}",
       "unconfirmed": "Nicht bestätigt: {{reason}}",
@@ -24276,17 +24289,27 @@
       "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
       "viewProgress": "Fortschritt ansehen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
-      "taskComputer": "Computer, auf dem die Aufgabe läuft"
+      "taskComputer": "Computer, auf dem die Aufgabe läuft",
+      "append": {
+        "creating": "Mitglieder werden hinzugefügt",
+        "finished": "Mitglieder hinzugefügt",
+        "partial": "Einige Mitglieder wurden hinzugefügt",
+        "incomplete": "Hinzufügen der Mitglieder nicht abgeschlossen"
+      }
     },
     "teamView": {
+      "appendTitle": "Mitglieder hinzufügen",
+      "alreadyOnTeam": "Bereits im Team",
+      "existingCount_one": "{{count}} im Team",
+      "appendCount_one": "{{count}} hinzuzufügen",
+      "appendMembers_one": "{{count}} Mitglied hinzufügen",
+      "existingCount_other": "{{count}} im Team",
+      "appendCount_other": "{{count}} hinzuzufügen",
+      "appendMembers_other": "{{count}} Mitglieder hinzufügen",
       "localComputerDescription": "Lokal · Dieser Computer",
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
       "anotherComputerHint": "Wähle einen Computer für ein weiteres Mitglied",
-      "onlyThisComputer": "Nur dieser Computer ist verfügbar. Alle Mitglieder werden hier ausgeführt.",
-      "alreadyOnTeam": "Bereits im Team",
-      "appendTitle": "Mitglieder zum Team hinzufügen",
-      "appendMembers_one": "{{count}} Mitglied hinzufügen",
-      "appendMembers_other": "{{count}} Mitglieder hinzufügen",
+      "onlyThisComputer": "Nur ein Computer ist verfügbar. Alle Mitglieder arbeiten auf diesem Computer.",
       "emptyTeam": "Noch keine Mitglieder",
       "taskDirectory": "Aufgabenverzeichnis",
       "followLeadProject": "Lead folgen",
@@ -24303,7 +24326,7 @@
         "new": "Neues gespeichertes Team",
         "saveNew": "Als neues Team speichern",
         "empty": "Noch keine gespeicherten Teams.",
-        "unavailable": "Auf diesem Computer lassen sich keine Teams speichern.",
+        "unavailable": "Auf dem Computer der Aufgabe lassen sich keine Teams speichern.",
         "customized": "Angepasst",
         "save": "Team speichern",
         "saved": "Team gespeichert",
@@ -24324,7 +24347,7 @@
           "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende das gespeicherte Team erneut an, sobald der Computer online ist.",
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
-        "blank": "Leere Zusammenstellung",
+        "blank": "Leeres Team",
         "modified": "Ungespeichert",
         "restore": "Gespeichertes Team wiederherstellen",
         "removeConfirmTitle": "Gespeichertes Team entfernen?",
@@ -24352,24 +24375,30 @@
       "removeComputer": "Computer {{name}} entfernen",
       "anotherComputer": "Anderen Computer verwenden",
       "memberSettings": "Mitgliedseinstellungen",
-      "planner": "Teamplanung",
       "engineAndModel": "Engine und Modell",
       "permission": "Berechtigungen",
       "memberPermissionLabel": "Berechtigung: {{mode}}",
       "removeSelectedMember": "Dieses Mitglied entfernen",
       "selectMember": "Mitglied zum Bearbeiten auswählen",
+      "addMemberToEdit": "Füge ein neues Mitglied hinzu, um seine Einstellungen zu bearbeiten",
       "selectMemberHint": "Hier kannst du Aufgabe, Modell, Berechtigungen, Projekt und Computer ändern. Ein Klick in einen freien Bereich hebt die Auswahl auf.",
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
       "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
       "permissionConflict": "Die Auswahl für andere Mitglieder in diesem Team kann diese Berechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus.",
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
+      "applyHardLimit": "Dies würde das Limit von {{count}} Mitgliedern überschreiten. Füge sie einzeln hinzu, wenn noch Platz ist, oder archiviere bestehende Mitglieder.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
+      "hardLimitWithResolution": "Das Team hat {{active}} Mitglieder. Das Limit liegt bei {{limit}}. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "reachesHardLimit": "Mit diesen Mitgliedern erreichst du das Limit von {{count}}.",
+      "overHardLimit": "Du kannst noch {{available}} hinzufügen. Entferne {{excess}} aus diesem Entwurf. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "submitDeviceOffline": "{{name}} ist offline",
+      "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
       "changeRole": "Rolle von {{name}} ändern",
       "start_one": "Zusammenarbeit starten · {{count}} Mitglied",
       "start_other": "Zusammenarbeit starten · {{count}} Mitglieder",
-      "close": "Teamplanung schließen"
+      "close": "Teamfenster schließen"
     },
     "createWorker": {
       "title": "Neuen Worker erstellen",
@@ -24421,7 +24450,7 @@
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
-      "leadComputer": "Computer des Leads",
+      "leadComputer": "Computer der Aufgabe",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Update erforderlich",
       "executionDeviceHint": "Es werden nur Computer dieses Kontos angezeigt, die online sind und auf denen die Fernsteuerung aktiviert ist.",
@@ -24460,7 +24489,7 @@
       "copyIdentifier": "Worker-ID kopieren",
       "identifierCopied": "Worker-ID kopiert",
       "identifierCopyFailed": "Worker-ID konnte nicht kopiert werden.",
-      "deviceLabel": "Ausführungsgerät",
+      "deviceLabel": "Ausführen auf",
       "modelLabel": "Modell",
       "statusAwaiting": "Handlungsbedarf",
       "status": {
@@ -24606,6 +24635,7 @@
       "budgetLimited": "Limit erreicht",
       "usageLimited": "Nutzung eingeschränkt",
       "capacityLimited": "Modelldienst ausgelastet",
+      "waiting": "Wartet",
       "networkWaiting": "Warte auf Netzwerk"
     },
     "turns": "{{used}} Runden",
@@ -24633,7 +24663,6 @@
     "capacityRetryAt": "Erneuter Versuch um {{time}}",
     "usageResumeNotice": "Nutzungslimit zurückgesetzt — Ziel wird weiterverfolgt",
     "capacityRetryNotice": "Modelldienst war ausgelastet — Ziel wird erneut versucht",
-    "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
     "complete": {
       "record": "Ziel erreicht · {{turns}} Runden · {{duration}}"
     },
@@ -24660,7 +24689,9 @@
       "failed": "Ziel konnte nicht festgelegt werden",
       "set": "Ziel festgelegt — wird verfolgt",
       "cleared": "Ziel entfernt"
-    }
+    },
+    "wake": "Ziel wecken",
+    "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
   "review": {
     "sessionTitle": "Review · {{title}}",
@@ -27464,6 +27495,10 @@
     "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
+    "hideAccounts": "Kontodaten ausblenden",
+    "hiddenAccountsHint": "Kontodaten sind ausgeblendet. Schalte die Option aus, um Routen zu bearbeiten.",
+    "privateRoute": "Route {{index}}",
+    "privateSource": "Quelle {{index}}",
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
@@ -27514,6 +27549,8 @@
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "mergedLabel_one": "{{name}} · Route ({{count}} Quelle)",
       "mergedLabel_other": "{{name}} · Route ({{count}} Quellen)",
+      "sourceCount_one": "{{name}} · {{count}} Quelle",
+      "sourceCount_other": "{{name}} · {{count}} Quellen",
       "routeDecides": "Die Route „{{name}}“ bestimmt, welche Quelle diese Aufgabe nutzt",
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
@@ -27923,7 +27960,44 @@
     "mutedToast": "Benachrichtigungen für dieses Projekt stummgeschaltet",
     "unmutedToast": "Benachrichtigungen für dieses Projekt erlaubt",
     "muteFailed": "Projektbenachrichtigungen konnten nicht aktualisiert werden. Bitte erneut versuchen.",
-    "alreadyMutedByProject": "Dieses Projekt ist bereits stummgeschaltet. In den Projekteinstellungen deaktivieren."
+    "alreadyMutedByProject": "Dieses Projekt ist bereits stummgeschaltet. In den Projekteinstellungen deaktivieren.",
+    "startingClone": "Klonen wird gestartet…",
+    "shallowClone": "Flaches Klonen",
+    "shallowCloneHint": "Nur den neuesten Commit laden (--depth 1). Schneller bei großen Repositorys.",
+    "importCompletedToast": "Projekt {{name}} ist bereit",
+    "importStatus": {
+      "failed": "Fehlgeschlagen"
+    },
+    "importActions": {
+      "cancel": "Klonen abbrechen",
+      "cancelFailed": "Klonen konnte nicht abgebrochen werden",
+      "retry": "Erneut klonen",
+      "dismiss": "Verwerfen"
+    },
+    "importProgress": {
+      "connecting": "Verbinde…",
+      "cancelling": "Wird abgebrochen…",
+      "phase": {
+        "enumerating": "Objekte zählen",
+        "counting": "Zählen",
+        "compressing": "Komprimieren",
+        "receiving": "Empfangen",
+        "resolving": "Auflösen",
+        "checkout": "Auschecken",
+        "filtering": "Dateien laden"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Klonen nach 5 Minuten ohne Fortschritt abgebrochen.",
+      "timeout": "Zeitüberschreitung beim Klonen.",
+      "authFailed": "Git-Authentifizierung fehlgeschlagen. Zugangsdaten oder SSH-Schlüssel prüfen.",
+      "notFound": "Repository nicht gefunden oder Zugriff verweigert.",
+      "networkError": "Netzwerkfehler beim Klonen des Repositorys.",
+      "diskFull": "Nicht genügend Speicherplatz zum Klonen dieses Repositorys.",
+      "directoryNotEmpty": "Zielordner existiert bereits und ist nicht leer.",
+      "tooManyImports": "Zu viele Klonvorgänge laufen gleichzeitig. Auf Abschluss warten oder einen abbrechen.",
+      "unknown": "Repository konnte nicht geklont werden. URL und Git-Zugriff prüfen."
+    }
   },
   "taskManagement": {
     "scope": "Nur für dieses Konto auf diesem Computer.",
@@ -28041,6 +28115,24 @@
       "noAttentionTasks": "Keine Aufgaben warten derzeit auf Rückmeldung",
       "notificationsMuted": "Benachrichtigungen für diese Aufgabe stummgeschaltet",
       "notificationsUnmuted": "Benachrichtigungen für diese Aufgabe aktiviert"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
+    "title": "Diese Automatisierungen benötigen Node.js",
+    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Terminal konnte nicht geöffnet werden",
+    "ended": "SSH-Verbindung beendet",
+    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
+    "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
+    "errors": {
+      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
+      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
+      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
     }
   },
   "cloudComputer": {

@@ -1,4 +1,4 @@
-import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -34,6 +34,8 @@ import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
   REVIEW_LIVE_DELIVERY,
+  ASYNC_QUESTION_ANSWER,
+  MAIN_OWNED_SEND_CONTEXT,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -56,6 +58,8 @@ import {
   type OneShotOptions,
   type PinnedSkillInvocation,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
+  assertModelRefreshDeliveryCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
@@ -179,6 +183,7 @@ import {
   supportsCodexResumeExcludeTurns,
   supportsCodexForkExcludeTurns,
   supportsCodexNativeTurnFork,
+  supportsCodexLocalAudioInput,
   supportsCodexPersistentEffort,
 } from './version-gates.js';
 import {
@@ -270,6 +275,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
@@ -302,6 +308,7 @@ import {
   type ItemGuardianApprovalReviewCompletedNotification,
   type ItemGuardianApprovalReviewStartedNotification,
   type GuardianWarningNotification,
+  type CodexModelListItem,
   type CodexModelListResponse,
   type CommandExecutionRequestApprovalParams,
   type CommandExecutionRequestApprovalResponse,
@@ -1240,9 +1247,58 @@ function userMessageText(content: UserMessage['content']): string {
     .join('\n');
 }
 
+export const CODEX_LOCAL_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
+
+const CODEX_NATIVE_AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.m4a', '.webm', '.ogg']);
+
+function isCodexNativeAudioFile(rawPath: string, mimeType?: string): boolean {
+  if (rawPath.startsWith('http://') || rawPath.startsWith('https://')) return false;
+  const normalizedMime = mimeType?.trim().toLowerCase();
+  if (normalizedMime?.startsWith('video/')) return false;
+  const base = basenameForMention(rawPath);
+  const dotIndex = base.lastIndexOf('.');
+  if (dotIndex <= 0) return false;
+  return CODEX_NATIVE_AUDIO_EXTENSIONS.has(base.slice(dotIndex).toLowerCase());
+}
+
+async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: string): Promise<string | null> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    const stat = await fs.stat(resolvedPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > CODEX_LOCAL_AUDIO_MAX_BYTES) return null;
+    const base = basenameForMention(resolvedPath);
+    const dotIndex = base.lastIndexOf('.');
+    const ext = dotIndex > 0 ? base.slice(dotIndex).toLowerCase() : '';
+    const normalizedMime = mimeType?.trim().toLowerCase();
+    if (ext === '.webm' && !normalizedMime?.startsWith('audio/')) {
+      const readLength = Math.min(stat.size, WEBM_HEADER_PEEK_BYTES);
+      const buffer = new Uint8Array(readLength);
+      handle = await fs.open(resolvedPath, 'r');
+      let totalRead = 0;
+      while (totalRead < readLength) {
+        const part = await handle.read(buffer, totalRead, readLength - totalRead, totalRead);
+        if (part.bytesRead === 0) break;
+        totalRead += part.bytesRead;
+      }
+      const bytes = totalRead === readLength ? buffer : buffer.subarray(0, totalRead);
+      if (!isAudioOnlyWebm(bytes, { allowPartialSegment: stat.size > readLength })) return null;
+    }
+    return resolvedPath;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+export interface ToAppServerInputOptions {
+  supportsLocalAudio?: boolean;
+}
+
 export async function toAppServerInput(
   content: UserMessage['content'],
   workingDir?: string,
+  options?: ToAppServerInputOptions,
 ): Promise<UserInput[]> {
   if (typeof content === 'string') {
     return [{ type: 'text', text: content }];
@@ -1250,15 +1306,27 @@ export async function toAppServerInput(
 
   const resizer = getDefaultImageResizer();
   const localImageJobs = new Map<number, Promise<string>>();
+  const localAudioJobs = new Map<number, Promise<string | null>>();
   content.forEach((block, idx) => {
-    if (block.type !== 'image') return;
-    const raw = block.path;
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return;
-    localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+    if (block.type === 'image') {
+      const raw = block.path;
+      if (raw.startsWith('http://') || raw.startsWith('https://')) return;
+      localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+      return;
+    }
+    if (block.type === 'file' && options?.supportsLocalAudio === true && isCodexNativeAudioFile(block.path, block.mimeType)) {
+      const resolvedPath = resolveMentionPath(block.path, workingDir);
+      localAudioJobs.set(idx, resolveVerifiedLocalAudioPath(resolvedPath, block.mimeType));
+    }
   });
   const resizedPaths = new Map<number, string>();
   for (const [idx, p] of localImageJobs) {
     resizedPaths.set(idx, await p);
+  }
+  const localAudioPaths = new Map<number, string>();
+  for (const [idx, p] of localAudioJobs) {
+    const resolved = await p;
+    if (resolved) localAudioPaths.set(idx, resolved);
   }
 
   type PlannedInput = UserInput | { type: 'referencedPathsPreamble' } | { type: 'requestText'; text: string };
@@ -1288,12 +1356,17 @@ export async function toAppServerInput(
         plannedInputs.push({ type: 'localImage', path: finalPath });
       }
     } else if (block.type === 'file') {
-      const ref = referencedPathForBlock(block.path, workingDir, 'file');
-      if (block.manualMergeAttachment) {
-        plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+      const audioPath = localAudioPaths.get(idx);
+      if (audioPath) {
+        plannedInputs.push({ type: 'localAudio', path: audioPath });
       } else {
-        referencedPaths.push(ref);
-        insertPreambleOnce();
+        const ref = referencedPathForBlock(block.path, workingDir, 'file');
+        if (block.manualMergeAttachment) {
+          plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+        } else {
+          referencedPaths.push(ref);
+          insertPreambleOnce();
+        }
       }
     } else if (block.type === 'mention') {
       if (!block.kind && isToolMentionPath(block.path)) {
@@ -1801,14 +1874,18 @@ export class CodexAgent extends BaseAgent {
     assertCurrent: () => void;
   }): Promise<void> {
     opts.assertCurrent();
-    const storage = opts.remoteHostId ? undefined : await this.deps.resolveCodexThreadStorage?.(opts.threadId, { readOnly: true });
-    if (!opts.remoteHostId && this.deps.resolveCodexThreadStorage && !storage) {
-      throw new Error('Codex archive storage is unavailable');
-    }
-    opts.assertCurrent();
+    const releaseThreadArchiveLock = !opts.remoteHostId
+      ? await this.acquireThreadArchiveLock(opts.threadId)
+      : undefined;
     let target: { key: string; host: AppServerHost } | undefined;
     let releaseTargetLease: (() => void) | null = null;
     try {
+      opts.assertCurrent();
+      const storage = opts.remoteHostId ? undefined : await this.deps.resolveCodexThreadStorage?.(opts.threadId, { readOnly: true });
+      if (!opts.remoteHostId && this.deps.resolveCodexThreadStorage && !storage) {
+        throw new Error('Codex archive storage is unavailable');
+      }
+      opts.assertCurrent();
       for (const [key, host] of [...this.hosts]) {
         if (this.archiveHostKeys.has(key) || !host.writerCandidate) continue;
         if (opts.remoteHostId ? key !== hostKey(opts.remoteHostId) : !key.startsWith('local')) continue;
@@ -1865,6 +1942,60 @@ export class CodexAgent extends BaseAgent {
       });
     } finally {
       releaseTargetLease?.();
+      releaseThreadArchiveLock?.();
+    }
+  }
+
+  private readonly threadArchiveLocks = new Map<string, Promise<void>>();
+
+  private async acquireThreadArchiveLock(
+    threadId: string,
+    signal?: AbortSignal,
+  ): Promise<() => void> {
+    signal?.throwIfAborted();
+    const previous = this.threadArchiveLocks.get(threadId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.threadArchiveLocks.set(threadId, tail);
+    void tail.finally(() => {
+      if (this.threadArchiveLocks.get(threadId) === tail) {
+        this.threadArchiveLocks.delete(threadId);
+      }
+    });
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      release();
+    };
+    try {
+      if (signal) {
+        await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          signal.addEventListener('abort', onAbort, { once: true });
+          previous.then(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, () => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          });
+        });
+      } else {
+        await previous;
+      }
+      signal?.throwIfAborted();
+      return releaseOnce;
+    } catch (error) {
+      releaseOnce();
+      throw error;
     }
   }
 
@@ -2880,6 +3011,7 @@ assertRouteCurrent();
   }
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
+    assertModelRefreshCurrent(options);
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
     if (!credentialMode) return this.refreshLocalModelsWithinDeadline(options);
@@ -2917,13 +3049,18 @@ assertRouteCurrent();
   ): Promise<boolean> {
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
-    const key = codexLocalAuthHostIdentity(
-      nativeSubscriptionAccount ? `local-account:${nativeSubscriptionAccount.id}:models` : options?.providerId ? `local-account:${options.providerId}:models` : credentialMode
-        ? localControlPlaneHostKey(credentialMode) : hostKey(),
-      credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
-    );
+    const key = credentialMode
+      ? codexLocalAuthHostIdentity(
+          nativeSubscriptionAccount
+            ? `local-account:${nativeSubscriptionAccount.id}:models`
+            : options?.providerId
+              ? `local-account:${options.providerId}:models`
+              : localControlPlaneHostKey(credentialMode),
+          credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
+        )
+      : hostKey();
     return this.withHostOperation(async () => ({
-      key: credentialMode ? key : hostKey(),
+      key,
       host: credentialMode
         ? await this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
@@ -2935,7 +3072,9 @@ assertRouteCurrent();
         })
         : (await this.getUtilityHost()).host,
     }), async (host) => {
+      assertModelRefreshCurrent(options);
       const init = await host.ensureStarted();
+      assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
@@ -2943,6 +3082,7 @@ assertRouteCurrent();
       let cursor: string | null = null;
       try {
         do {
+          assertModelRefreshCurrent(options);
           const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
             Method.ModelList,
             {
@@ -2972,11 +3112,13 @@ assertRouteCurrent();
         throw error;
       }
 
+      assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
       if (options?.onModelsListed) await options.onModelsListed(models);
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
       else await this.deps.onCodexLocalModelsListed(models);
+      assertModelRefreshDeliveryCurrent(options);
       return true;
     });
   }
@@ -3579,8 +3721,27 @@ assertRouteCurrent();
       && !isLikelyValidThreadId(opts.resumeSessionId)) {
       throw new AgentStartupStoppedError(new Error('Native history requires a valid Codex thread id'));
     }
-    const signal = this.routeResolutionAbort.signal;
+    const signal = opts.startupSignal
+      ? AbortSignal.any([this.routeResolutionAbort.signal, opts.startupSignal])
+      : this.routeResolutionAbort.signal;
+    const shouldLockThreadArchive = Boolean(
+      opts.resumeSessionId
+      && !opts.remoteHostId
+      && !opts.deviceHosted?.guestHome
+      && !opts[LOCAL_AGENT_CLIENT]?.storageDirectory
+      && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly,
+    );
+    let releaseThreadArchiveLock: (() => void) | undefined;
+    if (shouldLockThreadArchive) {
+      try {
+        releaseThreadArchiveLock = await this.acquireThreadArchiveLock(opts.resumeSessionId!, signal);
+      } catch (error) {
+        if (signal.aborted) throw new AgentStartupStoppedError(signal.reason);
+        throw error;
+      }
+    }
     let retriedResume = false;
+    try {
     for (let attempt = 0; ; attempt++) {
       const startup = {
         signal, threadDispatched: false, retriedResume,
@@ -3639,6 +3800,9 @@ assertRouteCurrent();
         if (resourcesReleased) throw new AgentStartupResourcesReleasedError(error);
         throw error;
       }
+    }
+    } finally {
+      releaseThreadArchiveLock?.();
     }
   }
 
@@ -4180,7 +4344,7 @@ assertRouteCurrent();
         yieldContinuationIdleWaiters.push(resolve);
       });
     };
-    const emitCancelledYieldProductDone = (): void => {
+    const emitCancelledProductDone = (): void => {
       eventQueue.push({
         type: 'done',
         data: {
@@ -4499,7 +4663,7 @@ assertRouteCurrent();
       attempt: number;
       automaticRecoveryAttempted: boolean;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
-      timer: ReturnType<typeof setTimeout> | null;
+      timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
       isCancelled: () => boolean;
       launchedPermissionMode: PermissionMode;
@@ -4952,7 +5116,7 @@ assertRouteCurrent();
       ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
       ...(imQuery ? [IM_WORKTREE_TOOL] : []),
-      ...(imQuery?.invoke ? [{ type: 'function' as const, ...PROJECT_QUERY_TOOL }] : []),
+      ...(imQuery?.invoke ? [{ type: 'function' as const, ...(imQuery.snapshot ? SNAPSHOT_QUERY_TOOL : PROJECT_QUERY_TOOL) }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
@@ -5082,8 +5246,8 @@ assertRouteCurrent();
     };
     const getSessionHost = async (): Promise<AppServerHost> => {
       if (opts.remoteHostId) return await this.getHost(opts.remoteHostId, credentialMode);
-      await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(currentHostKey), startupRouteSignal);
-      startupRouteSignal.throwIfAborted();
+      await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(currentHostKey), startup.signal);
+      startup.signal.throwIfAborted();
       if (!routeSelection.isCurrent()) throw new CodexRouteSelectionChangedError();
       acquireHostBindingLeaseIfNeeded();
       return await this.getHost(opts.remoteHostId, credentialMode, {
@@ -6681,29 +6845,38 @@ assertRouteCurrent();
       return undefined;
     }
 
+    const supportsLocalAudioInput = (): boolean => {
+      if (opts.remoteHostId || hostedGuest) return false;
+      if (!supportsCodexLocalAudioInput(initResp.userAgent)) return false;
+      const modelId = mutableCatalogModel ?? mutableModel;
+      return this.deps.resolveCodexModelSupportsAudioInput?.(mutableProviderId, modelId) === true;
+    };
+
     const toTurnInput = async (
       content: UserMessage['content'],
       pinnedSkill?: PinnedSkillInvocation,
       sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
+      const inputOptions: ToAppServerInputOptions = { supportsLocalAudio: supportsLocalAudioInput() };
       if (hardReadOnly) {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
         if (reviewMode) {
           await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
-          return toAppServerInput(content, opts.workingDir);
+          return toAppServerInput(content, opts.workingDir, inputOptions);
         }
         return toAppServerInput(
           await confineReadOnlyMessageContent(content, opts.workingDir, reviewReadGrants),
           opts.workingDir,
+          inputOptions,
         );
       }
       if (typeof content !== 'string') {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation requires a text command');
         }
-        return toAppServerInput(content, opts.workingDir);
+        return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
       const slash = parseLeadingSlashToken(
@@ -7904,8 +8077,8 @@ assertRouteCurrent();
       return pending;
     };
 
-    const ensureSchedulerMcpForResumedThread = (): Promise<void> | null => {
-      if (reviewMode || !threadMayHaveRollout) return null;
+    const ensureSchedulerMcpForResumedThread = (signal: AbortSignal): Promise<void> | null => {
+      if (reviewMode || !threadMayHaveRollout || signal.aborted) return null;
       const config = currentThreadWorkspaceConfig().config;
       if ((typeof config?.['mcp_servers.cindy_scheduler.url'] !== 'string' &&
           typeof config?.['mcp_servers.cindy_scheduler.command'] !== 'string') ||
@@ -7923,11 +8096,11 @@ assertRouteCurrent();
             if (seenCursors.size >= 5) throw new Error('Codex MCP status pagination exceeded five pages');
             const remainingMs = deadline - Date.now();
             if (remainingMs <= 0) return false;
-            const status: CodexMcpServerStatusListResponse = await host.request<CodexMcpServerStatusListResponse>(
+            const status: CodexMcpServerStatusListResponse = await awaitCodexRouteSelection(host.request<CodexMcpServerStatusListResponse>(
               Method.McpServerStatusList,
               { cursor, limit: 100, detail: 'toolsAndAuthOnly', threadId, serverName: 'cindy_scheduler' },
               { timeoutMs: remainingMs },
-            );
+            ), signal);
             const scheduler = status.data.find((server) => server.name === 'cindy_scheduler');
             if (scheduler && Object.hasOwn(scheduler.tools, 'list_tools') &&
               Object.hasOwn(scheduler.tools, 'call_tool')) return true;
@@ -7940,20 +8113,22 @@ assertRouteCurrent();
         try {
           available = await hasScheduler(Date.now() + 10_000);
         } catch (error) {
+          if (signal.aborted) return;
           log.warn('scheduler MCP verification failed', {
             threadId,
             error: error instanceof Error ? error.message : String(error),
           });
           return;
         }
-        if (available) return;
+        if (available || signal.aborted) return;
         log.warn('expected scheduler MCP is missing from Codex thread; cold-resuming', { threadId });
         await ensureContextLimitForNextTurn(undefined, true, false);
         const startupDeadline = Date.now() + 10_000;
-        while (!closed && Date.now() < startupDeadline) {
+        while (!closed && !signal.aborted && Date.now() < startupDeadline) {
           try {
             available = await hasScheduler(startupDeadline);
           } catch (error) {
+            if (signal.aborted) return;
             log.warn('scheduler MCP verification after cold resume failed', {
               threadId,
               error: error instanceof Error ? error.message : String(error),
@@ -7966,7 +8141,7 @@ assertRouteCurrent();
             await new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, remainingMs)));
           }
         }
-        if (!available) {
+        if (!available && !signal.aborted) {
           log.warn('scheduler MCP remains unavailable after Codex thread cold resume', { threadId });
         }
       };
@@ -11460,7 +11635,7 @@ assertRouteCurrent();
     const cancelOverloadRetry = (reason: string): void => {
       const state = overloadRetry;
       if (!state?.timer) return;
-      clearTimeout(state.timer);
+      clearTimeout(state.timer.handle);
       state.timer = null;
       log.info('codex overload retry cancelled', { reason, threadId });
     };
@@ -11618,6 +11793,18 @@ assertRouteCurrent();
       logMessage: 'codex overload retry stopped — settling logical turn',
     });
 
+    const yieldCapacityBackoffToDesktopSteer = (sendOpts?: SendOptions): void => {
+      const state = overloadRetry;
+      if (state?.timer?.kind !== 'capacity' || state.sendGen !== sendGeneration || state.isCancelled()) return;
+      if (state.inFlight || isTurnInFlight || currentTurnId || isTurnStartPending) return;
+      if (interactionContinuation || yieldContinuationInFlight || activeYieldContinuationClaim()) return;
+      const input = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      if (input?.origin.kind !== 'desktop' || !input.rawChannelText?.trim()) return;
+      if (sendOpts?.[ASYNC_QUESTION_ANSWER] || !isAutoReviewNewUserInput(sendOpts)) return;
+      discardOverloadRetry('desktop steer during capacity backoff');
+      emitCancelledProductDone();
+    };
+
     const scheduleTurnReplayRetry = (
       deadTurnId: string | null,
       policy: TurnReplayRetryPolicy = CAPACITY_RETRY_POLICY,
@@ -11723,7 +11910,7 @@ assertRouteCurrent();
           threadId,
         });
       }
-      state.timer = setTimeout(() => {
+      const timer = setTimeout(() => {
         state.timer = null;
         if (closed || overloadRetry !== state) return;
         const continueHistory = continueSummaryHistory
@@ -11753,6 +11940,7 @@ assertRouteCurrent();
           });
         });
       }, delayMs);
+      state.timer = { kind: policy.kind, handle: timer };
       return { attempt, maxAttempts: policy.maxAttempts };
     };
 
@@ -13692,6 +13880,7 @@ assertRouteCurrent();
         }
         const steeredTurnId = currentTurnId;
         if (!isTurnInFlight || !steeredTurnId) {
+          yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
         const input = await toTurnInput(message.content);
@@ -13921,7 +14110,7 @@ assertRouteCurrent();
         const cancelledYield = cancelActiveYieldContinuation('aborted');
         if ((cancelledYield && isTurnStartPending) ||
           (cancelledInteraction && (!currentTurnId || isTurnStartPending))) {
-          emitCancelledYieldProductDone();
+          emitCancelledProductDone();
         }
         clearReconnectStall();
         const retryState = overloadRetry;
@@ -14543,10 +14732,17 @@ assertRouteCurrent();
     };
 
     if (opts.resumeSessionId && threadMayHaveRollout) {
-      const schedulerRefresh = ensureSchedulerMcpForResumedThread();
+      const schedulerRefresh = ensureSchedulerMcpForResumedThread(startup.signal);
       if (schedulerRefresh) await schedulerRefresh;
     }
-    await reportExpectedRuntimeMcpAvailability();
+    if (!startup.signal.aborted) {
+      await reportExpectedRuntimeMcpAvailability(undefined, startup.signal).catch((error: unknown) => {
+        if (!startup.signal.aborted) throw error;
+      });
+    }
+    if (startup.signal.aborted) {
+      log.info('Codex startup cancelled after thread dispatch; skipped post-start MCP checks', { threadId });
+    }
     return handle;
   }
 
@@ -14713,6 +14909,10 @@ assertRouteCurrent();
     let stage: CodexForkStage = 'source-prepare';
     let operationFailed = false;
     let forkFailure: CodexForkError | undefined;
+    let sourceLocationHome: string | undefined;
+    let sourceTemporarilyUnarchived = false;
+    let restoreSourceArchiveCheck: (() => void) | undefined;
+    let onSourceRearchived: ((archivedPath: string) => void) | undefined;
     const createdThreadIds = new Set<string>();
     const cleanupCreatedThreads = async (): Promise<void> => {
       if (!forkHost || createdThreadIds.size === 0) return;
@@ -14729,8 +14929,47 @@ assertRouteCurrent();
       }
       createdThreadIds.clear();
     };
+    const restoreArchivedSourceThread = async (): Promise<void> => {
+      if (!sourceTemporarilyUnarchived) return;
+      if (!forkHost || forkHostRetired || !opts.shouldRestoreArchivedSource) {
+        sourceTemporarilyUnarchived = false;
+        return;
+      }
+      try {
+        const assertRestoreCurrent = () => {
+          forkRouteSignal.throwIfAborted();
+          restoreSourceArchiveCheck?.();
+        };
+        assertRestoreCurrent();
+        const shouldRestore = await opts.shouldRestoreArchivedSource();
+        assertRestoreCurrent();
+        if (!shouldRestore) {
+          sourceTemporarilyUnarchived = false;
+          return;
+        }
+        const archivedPath = await syncCodexArchiveState(
+          (method, requestParams) => forkHost!.request(method, requestParams, {
+            timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+            beforeDispatch: assertRestoreCurrent,
+          }),
+          opts.sourceSdkSessionId, true, assertRestoreCurrent,
+        );
+        sourceTemporarilyUnarchived = false;
+        assertRestoreCurrent();
+        if (sourceLocationHome) {
+          await this.deps.recordCodexThreadLocation?.(opts.sourceSdkSessionId, sourceLocationHome, archivedPath);
+        }
+        onSourceRearchived?.(archivedPath);
+      } catch (error) {
+        log.warn('failed to restore source thread archive state after fork', {
+          sourceSdkSessionId: opts.sourceSdkSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
     const retireForkHost = async (throwOnShutdownFailure: boolean): Promise<void> => {
       if (!forkHost || forkHostRetired) return;
+      await restoreArchivedSourceThread();
       forkHostRetired = true;
       await this.retireHostKey(forkHostKey, 'Codex fork host is single-use', {
         failIfActive: false,
@@ -14748,9 +14987,13 @@ assertRouteCurrent();
       forkHostKey,
       note: 'Codex 精确 fork: 独立一次性 host 上 thread/fork 后按需 thread/rollback 新 thread 尾部 turn',
     });
+    let releaseThreadArchiveLock: (() => void) | undefined;
     try {
       const guestCodexHome = opts.hostedGuestHome ? path.join(opts.hostedGuestHome, 'codex') : undefined;
       if (guestCodexHome && !opts.providerId) throw new Error('shared-provider Codex fork requires the shared provider');
+      if (!guestCodexHome && !opts.remoteHostId) {
+        releaseThreadArchiveLock = await this.acquireThreadArchiveLock(opts.sourceSdkSessionId, forkRouteSignal);
+      }
       const subscriptionHistoryHome = nativeSubscriptionAccount?.historyDir;
       const resolvedForkStorage = guestCodexHome
         ? undefined
@@ -14839,6 +15082,16 @@ assertRouteCurrent();
               nativeSubscriptionAccount?.assertCurrent();
               writer?.assertCurrent();
             };
+            const assertArchiveMutationCurrent = () => {
+              forkRouteSignal.throwIfAborted();
+              nativeSubscriptionAccount?.assertCurrent();
+              writer?.assertCurrent();
+            };
+            sourceLocationHome = !guestCodexHome && !sourceCodexHome ? (forkSqliteHome ?? forkCodexHome) : undefined;
+            restoreSourceArchiveCheck = assertArchiveMutationCurrent;
+            onSourceRearchived = (archivedPath: string) => {
+              preparedSourcePath = archivedPath;
+            };
             const requestForkWithUnarchive = async (
               buildParams: () => ThreadForkParams,
               options: { markDispatched: boolean; timeoutMs?: number },
@@ -14875,17 +15128,30 @@ assertRouteCurrent();
               try {
                 return await send();
               } catch (error) {
-                if (!sourceCodexHome || !preparedSourcePath || !isExactArchivedThreadForkError(error, opts.sourceSdkSessionId)) {
+                if (
+                  guestCodexHome
+                  || (sourceCodexHome && !preparedSourcePath)
+                  || !isExactArchivedThreadForkError(error, opts.sourceSdkSessionId)
+                ) {
                   throw error;
                 }
+                if (options.markDispatched) forkDispatched = false;
                 assertForkCurrent();
-                preparedSourcePath = await syncCodexArchiveState(
+                if (!sourceCodexHome && opts.shouldRestoreArchivedSource) {
+                  sourceTemporarilyUnarchived = true;
+                }
+                const restoredPath = await syncCodexArchiveState(
                   (method, requestParams) => host.request(method, requestParams, {
                     timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
-                    beforeDispatch: assertForkCurrent,
+                    beforeDispatch: assertArchiveMutationCurrent,
                   }),
-                  opts.sourceSdkSessionId, false, assertForkCurrent,
+                  opts.sourceSdkSessionId, false, assertArchiveMutationCurrent,
                 );
+                if (sourceLocationHome) {
+                  await this.deps.recordCodexThreadLocation?.(opts.sourceSdkSessionId, sourceLocationHome, restoredPath);
+                }
+                preparedSourcePath = restoredPath;
+                assertForkCurrent();
                 return await send();
               }
             };
@@ -15056,6 +15322,7 @@ assertRouteCurrent();
           }
         } finally {
           releaseForkLease?.();
+          releaseThreadArchiveLock?.();
         }
       }
     }

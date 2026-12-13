@@ -1101,11 +1101,6 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
-    "title": "下列自动化须用 Node.js",
-    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",
@@ -1276,19 +1271,6 @@
   },
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
-  },
-  "deviceTerminal": {
-    "title": "终端",
-    "openFailed": "终端未能开启",
-    "ended": "SSH 连接已终",
-    "disconnected": "连接已断（退出码 {{code}}）",
-    "reconnect": "重连",
-    "retry": "再试",
-    "errors": {
-      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
-      "SSH_NOT_FOUND": "本机未见 ssh 指令",
-      "SPAWN_FAILED": "终端未能启动"
-    }
   },
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
@@ -5560,8 +5542,15 @@
         "begin": "开始授权",
         "retry": "重新授权",
         "connecting": "正连接机器人…",
-        "cardActionHint": "扫码所建之机器人默认只订阅消息事件，卡片按钮须另于开放平台添事件订阅",
-        "cardActionHintAction": "启开放平台 ↗"
+        "cardActionHint": "发卡须有卡片权限，用钮还须设卡片回调。",
+        "cardActionHintAction": "启{{service}}开发者后台"
+      },
+      "cardSetup": {
+        "permission": "开卡片权限",
+        "callback": "设卡片回调",
+        "version": "理版本",
+        "releaseHint": "依后台之示发布新版，须审则俟其通过。",
+        "permissionStep": "发卡还须开「创建与更新卡片」（cardkit:card:write）权限。"
       }
     },
     "wechatBot": {
@@ -13828,14 +13817,20 @@
       "resume": "恢复同伴",
       "delete": "永删之",
       "deleteTitle": "永久删除同伴",
-      "deleteDescription": "删 {{name}} 后，同伴之数据、记忆、工作目录、通道连接与自运差事皆将移除，不可复原。差事历史与独立 worktree 则存。",
+      "deleteDescription": "删 {{name}} 后，除其同伴之名，断群聊与外道，并尽清本机目录、自运、对话与 worktree。此举不可复原。",
       "working": "方更…",
       "actionFailed": "操作未竟，请稍后再试。",
       "deleteFailed": "删除未竟。",
       "restart": "重启同伴",
       "restartDescription": "止当前之行而重备，言谈录、记忆与卷皆存。",
       "restarting": "方重启…",
-      "restarted": "已重启，遣讯即可续之。"
+      "restarted": "已重启，遣讯即可续之。",
+      "deleteNamedTitle": "删「{{name}}」乎？",
+      "deleteDescriptionKeepProject": "删 {{name}} 后，除其同伴之名，断群聊与外道，然仍留本机目录、卷宗与自运，作常务项目续用。",
+      "deleteOfflineDescription": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台尽清本机目录、自运、对话与 worktree。",
+      "deleteOfflineDescriptionKeepProject": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台留其本机目录、卷宗与自运为常务项目。",
+      "keepLocalProject": "保留本机项目目录与自运",
+      "deleted": "同伴已删"
     },
     "backToChat": "归言谈",
     "memory": {
@@ -15341,6 +15336,13 @@
       "remove": "除",
       "removeAria": "除 {{platform}}",
       "empty": "增君已有之机器人，或于下方接个人微信，{{name}} 即于彼处回复。",
+      "feishuReply": {
+        "reactions": "表情回应",
+        "reactionsHint": "收讯即以表情应之。",
+        "progressCard": "工作进度卡",
+        "progressCardHint": "关之则不示进度，事毕另发新讯以告其果。",
+        "saveFailed": "未能存之，请再试。"
+      },
       "externalNote": "Telegram 与飞书/Lark 既绑定，私讯惟受已系用户。群讯依各平台参与之设，工具循 {{name}} 之权柄。差事虽分，资料与记忆共用。",
       "sharedMemoryNote": "{{name}} 将合用此处与他处言谈之信息。欲隔记忆，请换一同伴。",
       "groups": {
@@ -15974,6 +15976,7 @@
             },
             "preparingImage": "🎨 方冲其图，少待~",
             "preparingFile": "📦 方封其卷，旋即送达~",
+            "answerBelow": "答在其下 👇",
             "fileSentOne": "🎉 卷已送达，请查收！",
             "filesSent_other": "🎉 {{count}} 卷皆已送达~",
             "emptyReply": "_(未有所答)_",
@@ -18077,6 +18080,11 @@
       "oneOffBadge": "仅此番",
       "oneOffDefaultUnchanged": "默认未改",
       "setAsDefault": "设为默认",
+      "isolateOnDemand": "需时乃建",
+      "isolateNow": "即建",
+      "onDemandHint": "先交谈，及需用项目，乃建独立工作区。",
+      "immediateHint": "先备独立工作区，再启任务。",
+      "slowProjectHint": "此项目备之甚久，宜需时乃建。",
       "perProjectScopeHint": "仅记于本案",
       "compareExistingTitle": "已有 worktree",
       "compareExistingNote": "入旧副本续改，留未提交改动",
@@ -18519,6 +18527,7 @@
       "label_other": "新讯 {{count}} 条"
     },
     "messageNavRail": {
+      "answeredQuestion": "已答之问",
       "onlyMine": "但观吾问",
       "showAll": "尽显诸问",
       "you": "君",
@@ -18556,6 +18565,9 @@
       "turnCost": "本轮所耗",
       "turnCostEstimated": "本轮 token 之值(依 API 单价折算)",
       "turnCostEstimatedValue": "值 {{cost}}",
+      "videoSettlementPending": "视频结算中",
+      "videoSettlementCharged": "视频实扣 {{cost}}",
+      "videoSettlementComplete": "视频已结算",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "本轮细目",
       "relative": {
@@ -24063,7 +24075,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "协同之式",
+      "label": "建员之法",
       "single": "单人",
       "team": "团队",
       "newHint": "新用：一举布众员于数机",
@@ -24082,6 +24094,7 @@
       "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
+      "configurationUnavailable": "模型或成员之设已不可用，请另择。",
       "title": "创建进度",
       "summary": "{{created}} / {{total}} 已就绪",
       "headingCreating": "正建 {{created}} / {{total}}",
@@ -24126,8 +24139,8 @@
       "partial": "团队已置数员",
       "incomplete": "团队未置毕",
       "count": "{{ready}} / {{total}} 员已置",
-      "readyWaiting": "已置 · 候命",
-      "readyWorking": "已置 · 已任事",
+      "readyWaiting": "已置 · 待授事",
+      "readyWorking": "已置 · 首务已发",
       "readyQueued": "已置 · 首务已列次",
       "failed": "未置：{{reason}}",
       "unconfirmed": "待核：{{reason}}",
@@ -24137,16 +24150,24 @@
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
       "retryFailed": "再试未置之员",
-      "taskComputer": "任务所在之机"
+      "taskComputer": "任务所在之机",
+      "append": {
+        "creating": "方增员",
+        "finished": "员已增",
+        "partial": "部分员已增",
+        "incomplete": "增员未毕"
+      }
     },
     "teamView": {
+      "appendTitle": "为团队增员",
+      "alreadyOnTeam": "已在团队",
+      "existingCount_other": "已有 {{count}} 人",
+      "appendCount_other": "待增 {{count}} 人",
+      "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "择一机以增员",
-      "onlyThisComputer": "今惟此机可用，诸员皆在此运行",
-      "alreadyOnTeam": "已在团队",
-      "appendTitle": "为团队增员",
-      "appendMembers_other": "增 {{count}} 人",
+      "onlyThisComputer": "今惟一机可用，诸员皆运行于其上",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
       "followLeadProject": "从 Lead",
@@ -24159,11 +24180,11 @@
       "addMemberHint": "择一职即增其员，细目于右改之。",
       "favorites": {
         "title": "常用团队",
-        "navigation": "常用团队与通用范式",
+        "navigation": "常用团队与范式",
         "new": "新常用团队",
         "saveNew": "另存为新常用团队",
         "empty": "尚无常用团队。",
-        "unavailable": "此任事之机暂不可存常用团队。",
+        "unavailable": "差事所在之机暂不可存常用团队。",
         "customized": "已自定",
         "save": "存为常用团队",
         "saved": "已存为常用团队",
@@ -24184,7 +24205,7 @@
           "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此常用团队。",
           "worktree": "请选择可用之 worktree 分支。"
         },
-        "blank": "空白编排",
+        "blank": "空白团队",
         "modified": "有改未存",
         "restore": "复所存团队之旧",
         "removeConfirmTitle": "移常用团队乎？",
@@ -24196,7 +24217,7 @@
         "saveOptions": "存录选项",
         "saveAsNew": "另存为新常用团队"
       },
-      "templates": "通用范式",
+      "templates": "范式",
       "modifiedTemplate": "已改",
       "developmentReview": "营造与审阅",
       "developmentTest": "营造与试验",
@@ -24212,24 +24233,30 @@
       "removeComputer": "撤机 {{name}}",
       "anotherComputer": "另择一机",
       "memberSettings": "成员之设",
-      "planner": "团队编排",
       "engineAndModel": "引擎与模型",
       "permission": "权限",
       "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除此成员",
       "selectMember": "择一员以设之",
+      "addMemberToEdit": "添新员，乃可设之",
       "selectMemberHint": "于此改其任事、模型、权限、项目及所用之机。点空处，可释所选。",
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暂不可用",
       "invalidMember": "请察所标之成员设置。",
       "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
       "limitsUnavailable": "暂不可知人数之限。",
+      "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
+      "hardLimitWithResolution": "今有 {{active}} 员，以 {{limit}} 员为限。可归档一员，或于设置中调高其限。",
+      "reachesHardLimit": "既添，则至 {{count}} 员之限。",
+      "overHardLimit": "尚可添 {{available}} 员，请减 {{excess}} 员。可归档一员，或于设置中调高其限。",
+      "submitDeviceOffline": "{{name}} 已离线",
+      "submitDeviceNeedsUpdate": "{{name}} 须更新",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之职",
       "start_one": "启协作 · {{count}} 员",
       "start_other": "启协作 · {{count}} 员",
-      "close": "闭团队编排"
+      "close": "闭团队之窗"
     },
     "createWorker": {
       "title": "立新 Worker",
@@ -24281,7 +24308,7 @@
       "moreSettings": "其余规制",
       "executionDeviceLabel": "行于何机",
       "thisComputer": "此机",
-      "leadComputer": "Lead 所在之机",
+      "leadComputer": "差事所在之机",
       "deviceOnline": "在线",
       "deviceNeedsUpdate": "版旧须更",
       "executionDeviceHint": "唯列同名籍、在线且已启远程控制之机。",
@@ -24320,7 +24347,7 @@
       "copyIdentifier": "录 Worker 识别码",
       "identifierCopied": "已录 Worker 识别码",
       "identifierCopyFailed": "未能录 Worker 识别码。",
-      "deviceLabel": "执行之装置",
+      "deviceLabel": "运行之机",
       "modelLabel": "模型",
       "statusAwaiting": "待处置",
       "status": {
@@ -24465,6 +24492,7 @@
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
       "capacityLimited": "模型繁忙",
+      "waiting": "等待中",
       "networkWaiting": "候网络复通"
     },
     "turns": "{{used}} 轮",
@@ -24492,7 +24520,6 @@
     "capacityRetryAt": "{{time}} 再试",
     "usageResumeNotice": "耗用已复，续推目标",
     "capacityRetryNotice": "模型服务繁忙，方再试目标",
-    "networkResumeNotice": "网络已复，续推目标",
     "complete": {
       "record": "目标已达 · {{turns}} 轮 · 历时 {{duration}}"
     },
@@ -24519,7 +24546,9 @@
       "failed": "设目标未成",
       "set": "目标已设，自此推进",
       "cleared": "目标已清"
-    }
+    },
+    "wake": "唤醒目标",
+    "networkResumeNotice": "网络已复，续推目标"
   },
   "review": {
     "sessionTitle": "审 · {{title}}",
@@ -27307,6 +27336,10 @@
     "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
+    "hideAccounts": "隐名籍",
+    "hiddenAccountsHint": "名籍已隐，复显可改径。",
+    "privateRoute": "径 {{index}}",
+    "privateSource": "源 {{index}}",
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",
@@ -27356,6 +27389,7 @@
       "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
+      "sourceCount_other": "{{name}} · {{count}} 源",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
@@ -27763,7 +27797,44 @@
     "mutedToast": "已启此业讯免扰",
     "unmutedToast": "已闭此业讯免扰",
     "muteFailed": "改此业免扰未成，请重试。",
-    "alreadyMutedByProject": "所属之业已启免扰，请于业设中闭之。"
+    "alreadyMutedByProject": "所属之业已启免扰，请于业设中闭之。",
+    "startingClone": "正在启动克隆…",
+    "shallowClone": "浅克隆",
+    "shallowCloneHint": "仅拉取最新一次提交（--depth 1），大型仓库克隆更快。",
+    "importCompletedToast": "项目「{{name}}」已就绪",
+    "importStatus": {
+      "failed": "失败"
+    },
+    "importActions": {
+      "cancel": "取消克隆",
+      "cancelFailed": "无法取消克隆",
+      "retry": "重新克隆",
+      "dismiss": "移除"
+    },
+    "importProgress": {
+      "connecting": "正在连接…",
+      "cancelling": "正在取消…",
+      "phase": {
+        "enumerating": "枚举对象",
+        "counting": "统计对象",
+        "compressing": "压缩对象",
+        "receiving": "接收数据",
+        "resolving": "解析增量",
+        "checkout": "检出文件",
+        "filtering": "下载文件"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "克隆超过 5 分钟无进展，已自动中止。",
+      "timeout": "克隆超时。",
+      "authFailed": "Git 认证失败，请检查凭据或 SSH 密钥。",
+      "notFound": "仓库不存在或无权访问。",
+      "networkError": "克隆仓库时网络中断。",
+      "diskFull": "磁盘空间不足，无法完成克隆。",
+      "directoryNotEmpty": "目标文件夹已存在且不为空。",
+      "tooManyImports": "同时进行的克隆任务过多，请等待完成或取消其中一项。",
+      "unknown": "无法克隆仓库，请检查链接和 Git 访问权限。"
+    }
   },
   "taskManagement": {
     "scope": "仅用於本机当前名籍之差事。",
@@ -27881,6 +27952,24 @@
       "noAttentionTasks": "今无待办差事",
       "notificationsMuted": "已静此差事报讯",
       "notificationsUnmuted": "已复此差事报讯"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
+    "title": "下列自动化须用 Node.js",
+    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "终端未能开启",
+    "ended": "SSH 连接已终",
+    "disconnected": "连接已断（退出码 {{code}}）",
+    "reconnect": "重连",
+    "retry": "再试",
+    "errors": {
+      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
+      "SSH_NOT_FOUND": "本机未见 ssh 指令",
+      "SPAWN_FAILED": "终端未能启动"
     }
   },
   "cloudComputer": {

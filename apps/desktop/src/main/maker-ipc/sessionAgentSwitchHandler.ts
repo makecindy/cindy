@@ -1,3 +1,4 @@
+import type { AgentSwitchWriteAdmission } from '../localDb/agentSwitchRows.js';
 import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 
@@ -354,6 +355,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       permissionMode?: string;
     },
     modelChoiceCommit?: SessionModelChoiceCommit,
+    admission?: AgentSwitchWriteAdmission,
   ): Promise<void>;
   setSessionProvider(sessionId: string, providerId: string | null): void;
   supersedePendingCredentialSwitch?(sessionId: string): void;
@@ -361,11 +363,12 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent, publication?: {
     beforePublish(): void;
     onPublished(): void;
-  }): Promise<string>;
+  }, admission?: AgentSwitchWriteAdmission): Promise<string>;
   applyResumeFallbackAtomically(
     sessionId: string,
     clientId: string,
     content: AgentSwitchBoundaryContent,
+    admission?: AgentSwitchWriteAdmission,
   ): Promise<void>;
   setPendingHandoff(
     sessionId: string,
@@ -383,7 +386,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     model: string;
     thinking: boolean;
   }): void;
-  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean }): Promise<void>;
+  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean; assertCurrent?: () => void }): Promise<void>;
   withCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   pendingSwitches?: PendingAgentSwitchRegistry;
   onPendingSwitchChanged?(
@@ -707,8 +710,12 @@ export async function relocateForFreshStart(
   const historyPage = normalizeHandoffHistoryResult(await deps.listMessagesForHandoff(sessionId));
   const source = historyPage.messages;
   const targetEngineKind = dbToMakerEngineKind(dbKind);
+  const fromAgentDeviceId = params.from ? params.from.agentDeviceId : row.agentDeviceId ?? null;
+  const fromProviderId = params.from ? params.from.providerId : row.providerId;
   const handoffOptions: BuildHandoffOptions = {
-    fromLabel: `${engineLabel} (on a different computer)`,
+    fromLabel: fromAgentDeviceId === agentDeviceId && !params.sharedRelocation
+      ? engineLabel
+      : `${engineLabel} (on a different computer)`,
     toLabel: engineLabel,
     fromAgentKind: targetEngineKind,
     toAgentKind: targetEngineKind,
@@ -730,8 +737,6 @@ export async function relocateForFreshStart(
     ...(await switchCompanionRecall(deps, sessionId)),
   };
   const full = buildHandoff(source, handoffOptions);
-  const fromAgentDeviceId = params.from ? params.from.agentDeviceId : row.agentDeviceId ?? null;
-  const fromProviderId = params.from ? params.from.providerId : row.providerId;
   const assertCurrent = () => {
     params.assertCurrent?.();
     if (deps.readOwnerGeneration?.() !== ownerGeneration) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
@@ -888,11 +893,22 @@ function bootstrapSwitchedSessionWithThinking(
   sessionId: string,
   thinkingEnabled: boolean | undefined,
   nativeHistoryResume = false,
+  assertCurrent?: () => void,
 ): Promise<void> {
-  if (nativeHistoryResume) return deps.bootstrapSwitchedSession(sessionId, { thinkingEnabled, nativeHistoryResume: true });
-  return thinkingEnabled === undefined
-    ? deps.bootstrapSwitchedSession(sessionId)
-    : deps.bootstrapSwitchedSession(sessionId, { thinkingEnabled });
+  if (nativeHistoryResume) {
+    return deps.bootstrapSwitchedSession(sessionId, {
+      thinkingEnabled,
+      nativeHistoryResume: true,
+      ...(assertCurrent ? { assertCurrent } : {}),
+    });
+  }
+  if (thinkingEnabled === undefined && !assertCurrent) {
+    return deps.bootstrapSwitchedSession(sessionId);
+  }
+  return deps.bootstrapSwitchedSession(sessionId, {
+    ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
+    ...(assertCurrent ? { assertCurrent } : {}),
+  });
 }
 
 function validateAgentSwitchRequest(params: {
@@ -956,6 +972,7 @@ export async function performSessionAgentSwitch(
     runtimeSource?: 'agent';
     configStaged?: boolean;
     assertSelectionCurrent?: () => void;
+    switchOfferAdmission?: AgentSwitchWriteAdmission;
     localWindowRequest?: boolean;
     requireLiveRemoteAdmission?: true;
     modelChoiceCommit?: SessionModelChoiceCommit;
@@ -1123,10 +1140,17 @@ export async function performSessionAgentSwitch(
       : requestedAgentDeviceId;
   let groupResolvedToCurrentPosition = false;
   let commitProviderGroupBinding: (() => Promise<void>) | undefined;
+  const switchWriteAdmission = params.switchOfferAdmission;
+  const assertSwitchCurrent = () => {
+    params.assertSelectionCurrent?.();
+    switchWriteAdmission?.assertCurrent?.();
+  };
   async function commitBindingAfterSwitch(): Promise<void> {
+    assertSwitchCurrent();
     try {
       await commitProviderGroupBinding?.();
     } catch (error) {
+      assertSwitchCurrent();
       deps.log.warn('agent-switch: provider group binding save failed after switch committed', {
         sessionId,
         err: error instanceof Error ? error.message : String(error),
@@ -1136,10 +1160,12 @@ export async function performSessionAgentSwitch(
   async function clearBindingAfterSwitch(
     options?: { keepLocalBinding?: { agentDeviceId: string | null; providerId: string } },
   ): Promise<void> {
+    assertSwitchCurrent();
     try {
       if (options) await deps.clearProviderGroupBinding?.(sessionId, options);
       else await deps.clearProviderGroupBinding?.(sessionId);
     } catch (error) {
+      assertSwitchCurrent();
       deps.log.warn('agent-switch: provider group binding clear failed after switch committed', {
         sessionId,
         err: error instanceof Error ? error.message : String(error),
@@ -1594,10 +1620,12 @@ export async function performSessionAgentSwitch(
       assertProbeOwner();
       await closeFailedNativeSession();
       assertProbeOwner();
-      await deps.applyAgentSwitchToDb(sessionId, {
+      const restorePatch = {
         agentKind: fromDbKind, model: row.model ?? model, providerId: row.providerId,
         sdkSessionId: sourceNativeId, agentDeviceId: currentAgentDeviceId,
-      });
+      };
+      if (switchWriteAdmission) await deps.applyAgentSwitchToDb(sessionId, restorePatch, undefined, switchWriteAdmission);
+      else await deps.applyAgentSwitchToDb(sessionId, restorePatch);
       assertProbeOwner();
       deps.setSessionProvider(sessionId, row.providerId);
       assertTransferCurrent();
@@ -1633,14 +1661,16 @@ export async function performSessionAgentSwitch(
     }
 
     if (probeQuotaNativeResume && relocatedNativeId) {
-      await deps.applyAgentSwitchToDb(sessionId, {
+      const probePatch = {
         agentKind: toDbKind, model, providerId: normalizedProviderId,
         sdkSessionId: relocatedNativeId, agentDeviceId: targetAgentDeviceId,
-      });
+      };
+      if (switchWriteAdmission) await deps.applyAgentSwitchToDb(sessionId, probePatch, undefined, switchWriteAdmission);
+      else await deps.applyAgentSwitchToDb(sessionId, probePatch);
       if (normalizedProviderId !== undefined) deps.setSessionProvider(sessionId, normalizedProviderId);
       try {
         assertTransferCurrent();
-        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, true);
+        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, true, switchWriteAdmission?.assertCurrent);
         assertTransferCurrent();
         if (deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');
@@ -1667,15 +1697,15 @@ export async function performSessionAgentSwitch(
       await params.beforeMutation?.();
     }
     if (rebuildingRoute) assertTransferCurrent();
-    params.assertSelectionCurrent?.();
+    assertSwitchCurrent();
     params.onRelocationMutationStart?.();
     const rollbackAccount = await params.localSubscriptionAccount?.prepare?.();
     try {
       if (rollbackAccount) {
         throwIfAgentSwitchAborted(signal);
-        params.assertSelectionCurrent?.();
+        assertSwitchCurrent();
       }
-      await deps.applyAgentSwitchToDb(sessionId, pluginTarget
+      const switchPatch: Parameters<MakerSessionAgentSwitchHandlerDeps['applyAgentSwitchToDb']>[1] = pluginTarget
         ? {
             agentKind: toDbKind,
             model,
@@ -1697,7 +1727,14 @@ export async function performSessionAgentSwitch(
             ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
-          }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));
+          };
+      if (switchWriteAdmission) {
+        await deps.applyAgentSwitchToDb(sessionId, switchPatch, modelChoiceCommit, switchWriteAdmission);
+      } else if (modelChoiceCommit) {
+        await deps.applyAgentSwitchToDb(sessionId, switchPatch, modelChoiceCommit);
+      } else {
+        await deps.applyAgentSwitchToDb(sessionId, switchPatch);
+      }
     } catch (error) {
       await rollbackAccount?.().catch(() => {
         deps.log.warn('agent-switch: subscription binding rollback failed', { sessionId });
@@ -1705,6 +1742,7 @@ export async function performSessionAgentSwitch(
       if (nativeBootstrapReady) await restoreNativeProbeSource(error);
       throw error;
     }
+    assertSwitchCurrent();
     if (params.supersedePendingSelection && deps.pendingSwitches) {
       if (deps.pendingSwitches.get(sessionId) === supersededSelection) {
         deps.pendingSwitches.forget?.(sessionId);
@@ -1740,9 +1778,11 @@ export async function performSessionAgentSwitch(
       await clearBindingAfterSwitch(keepLocalBinding ? { keepLocalBinding } : undefined);
     }
     if (params.applyNow === true && params.localSubscriptionAccount) {
+      assertSwitchCurrent();
       try {
         await params.localSubscriptionAccount.commit();
       } catch (error) {
+        assertSwitchCurrent();
         deps.log.warn('agent-switch: subscription account binding failed after switch committed', {
           sessionId,
           err: error instanceof Error ? error.message : String(error),
@@ -1847,15 +1887,20 @@ export async function performSessionAgentSwitch(
       ...(stripAfterRefusedUserClientId[0] ? { refusedTurnClientId: stripAfterRefusedUserClientId[0] } : {}),
       attribution: switchAttribution,
     };
+    assertSwitchCurrent();
     let boundaryClientId: string | null = null;
     try {
-      boundaryClientId = await deps.insertBoundaryMessage(sessionId, boundaryContent);
+      boundaryClientId = switchWriteAdmission
+        ? await deps.insertBoundaryMessage(sessionId, boundaryContent, undefined, switchWriteAdmission)
+        : await deps.insertBoundaryMessage(sessionId, boundaryContent);
     } catch (err) {
+      assertSwitchCurrent();
       deps.log.warn('agent-switch: boundary message insert failed (degraded)', {
         sessionId,
         err: err instanceof Error ? err.message : String(err),
       });
     }
+    assertSwitchCurrent();
     const retry = !relocatedNativeId
       ? (parked
         ? parkedDeltaReplay
@@ -1874,13 +1919,15 @@ export async function performSessionAgentSwitch(
     let resumed = !!(relocatedNativeId || parked);
     let retryPending = false;
     if ((toDbKind !== 'acp' || parked) && !nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
+      assertSwitchCurrent();
       try {
-        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, !!relocatedNativeId);
+        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, !!relocatedNativeId, switchWriteAdmission?.assertCurrent);
         if (rebuildingRoute) assertTransferCurrent();
         if (relocatedNativeId && deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');
         }
       } catch (err) {
+        assertSwitchCurrent();
         if (rebuildingRoute) assertTransferCurrent();
         if (relocatedNativeId || parked) {
           if (relocatedNativeId) {
@@ -1912,15 +1959,26 @@ export async function performSessionAgentSwitch(
           };
           let fallbackCommitted = false;
           if (boundaryClientId) {
+            assertSwitchCurrent();
             try {
-              await deps.applyResumeFallbackAtomically(
-                sessionId,
-                boundaryClientId,
-                fallbackBoundaryContent,
-              );
+              if (switchWriteAdmission) {
+                await deps.applyResumeFallbackAtomically(
+                  sessionId,
+                  boundaryClientId,
+                  fallbackBoundaryContent,
+                  switchWriteAdmission,
+                );
+              } else {
+                await deps.applyResumeFallbackAtomically(
+                  sessionId,
+                  boundaryClientId,
+                  fallbackBoundaryContent,
+                );
+              }
               fallbackCommitted = true;
             } catch (err2) {
-              await deps.pendingSwitches?.set(sessionId, {
+              assertSwitchCurrent();
+              const pendingIntent: PendingAgentSwitchIntent = {
                 ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
                 ...(params.configStaged === true ? { configStaged: true } : {}),
                 targetAgentKind,
@@ -1934,7 +1992,12 @@ export async function performSessionAgentSwitch(
                   handoff: fullHandoff,
                   handoffClearEpoch: handoffGeneration,
                 },
-              });
+              };
+              if (switchWriteAdmission?.assertCurrent) {
+                await deps.pendingSwitches?.set(sessionId, pendingIntent, { assertSelectionCurrent: switchWriteAdmission.assertCurrent });
+              } else {
+                await deps.pendingSwitches?.set(sessionId, pendingIntent);
+              }
               engineReady = false;
               retryPending = true;
               deps.log.warn('agent-switch: atomic resume fallback failed; intent retained for retry', {
@@ -1943,7 +2006,8 @@ export async function performSessionAgentSwitch(
               });
             }
           } else {
-            await deps.pendingSwitches?.set(sessionId, {
+            assertSwitchCurrent();
+            const pendingIntent: PendingAgentSwitchIntent = {
               ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
               ...(params.configStaged === true ? { configStaged: true } : {}),
               targetAgentKind,
@@ -1957,7 +2021,12 @@ export async function performSessionAgentSwitch(
                 handoff: fullHandoff,
                 handoffClearEpoch: handoffGeneration,
               },
-            });
+            };
+            if (switchWriteAdmission?.assertCurrent) {
+              await deps.pendingSwitches?.set(sessionId, pendingIntent, { assertSelectionCurrent: switchWriteAdmission.assertCurrent });
+            } else {
+              await deps.pendingSwitches?.set(sessionId, pendingIntent);
+            }
             engineReady = false;
             retryPending = true;
             deps.log.warn('agent-switch: resume fallback has no boundary row; intent retained for retry', {
@@ -1973,9 +2042,11 @@ export async function performSessionAgentSwitch(
             deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
           }
           if (fallbackCommitted && toDbKind !== 'acp') {
+            assertSwitchCurrent();
             try {
-              await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled);
+              await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, false, switchWriteAdmission?.assertCurrent);
             } catch (err2) {
+              assertSwitchCurrent();
               engineReady = false;
               bootstrapError = err2 instanceof Error ? err2.message : String(err2);
               deps.log.warn('agent-switch: fresh bootstrap after resume fallback failed', {

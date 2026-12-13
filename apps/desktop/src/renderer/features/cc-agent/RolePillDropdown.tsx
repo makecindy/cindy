@@ -51,7 +51,10 @@ import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
 import { shouldShowWorkerLabel } from './workerLabel';
+import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
 import { clearWorkerAttention, useWorkerAttentionSnapshot } from './lib/workerAttentionStore';
+
+export { workerDeviceName } from './workerArchive';
 
 const WorkerEngineDeviceContext = createContext<string | undefined>(undefined);
 
@@ -83,13 +86,6 @@ const WORKER_EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh
 function workerEffortLabel(t: (key: string) => string, effort: string | null): string | null {
   if (!effort || !WORKER_EFFORT_LEVELS.has(effort)) return null;
   return t(`effortLevels.${effort}`);
-}
-
-export function workerDeviceName(
-  t: (key: string) => string,
-  device: WorkerExecutionDevice,
-): string {
-  return device.deviceName ?? t('orca.rolePill.unknownDevice');
 }
 
 type WorkerProjectLabel = { name: string; path: string };
@@ -435,43 +431,13 @@ function storeWorkerListLayout(layout: WorkerListLayout): void {
   }
 }
 
-function getWorkerArchiveDisplayName(worker: WorkerInfo): string {
-  return shouldShowWorkerLabel(worker.role, worker.label)
-    ? `${worker.role} #${worker.label}`
-    : worker.role;
-}
-
 function useRequestArchiveWorker(onArchiveWorker: (workerId: string) => void) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
 
-  return useCallback(
-    async (target: WorkerInfo) => {
-      const displayName = getWorkerArchiveDisplayName(target);
-      const ok = await confirm({
-        title: t('newChat.collaboration.archiveWorkerConfirmTitleName', {
-          name: displayName,
-          defaultValue: 'Archive worker {{name}}?',
-        }),
-        description: target.executionDevice
-          ? t('orca.rolePill.archiveRemoteWorkerConfirmDesc', {
-              device: workerDeviceName(t, target.executionDevice),
-            })
-          : t('newChat.collaboration.archiveWorkerConfirmDesc', {
-              defaultValue:
-                'This stops the worker SDK session and hides it from the sidebar. History is kept as archived. There is no restore action in the current UI; create a new worker if you archived it by mistake.',
-            }),
-        confirmText: t('newChat.collaboration.archiveWorkerConfirmConfirm', {
-          defaultValue: 'Archive worker',
-        }),
-        cancelText: t('newChat.collaboration.archiveWorkerConfirmCancel', {
-          defaultValue: 'Cancel',
-        }),
-      });
-      if (ok) onArchiveWorker(target.workerId);
-    },
-    [confirm, onArchiveWorker, t],
-  );
+  return useCallback(async (target: WorkerInfo) => {
+    if (await confirmWorkerArchive(confirm, t, target)) onArchiveWorker(target.workerId);
+  }, [confirm, onArchiveWorker, t]);
 }
 
 function clearTimerRef(ref: { current: number | null }): void {

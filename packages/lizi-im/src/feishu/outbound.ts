@@ -11,9 +11,9 @@ import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingCardWritePermission } from './restHttp.js';
+import { createFeishuRestHttp, createFeishuTenantRest, missingCardWritePermission } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
-import { decodeLaneUserId } from './codec.js';
+import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
@@ -358,11 +358,12 @@ export function bindClient(c: BotCredentials): void {
   if (!sameBoundAccount(c)) clearAccountScopedOutboundState();
   S().lastBoundCreds = c;
   S().creds = c;
-  const redact = getScope().redactRestErrors;
-  const createHttp = () => {
-    const http = Lark.defaultHttpInstance as unknown as Lark.HttpInstance;
-    return redact ? createRedactedFeishuRestHttp(http) : http;
-  };
+  const scope = getScope();
+  const redact = scope.redactRestErrors;
+  const createHttp = () => createFeishuRestHttp(
+    Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+    { redactRestErrors: redact, requestGuard: scope.requestGuard },
+  );
   const rest = createFeishuTenantRest(createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});
@@ -508,6 +509,11 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
   return true;
 }
 
+export type ReplyPin =
+  | { messageId: string; replyInThread: boolean }
+  | { chatId: string }
+  | { topicBefore: number };
+
 type SendTarget =
   | { kind: 'open_id'; id: string }
   | { kind: 'chat_id'; id: string }
@@ -530,22 +536,30 @@ function threadReplyAllowed(messageId: string): boolean {
   return !S().threadReplyUnsupported.has(messageId);
 }
 
-function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): SendTarget | null {
+function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): SendTarget | null {
   if (userId.startsWith('feishu-topic:')) {
     return resolveSendTarget('', { ...opts, threadTs: userId });
   }
   const lane = decodeLaneUserId(userId);
-  if (!lane && opts?.threadTs) {
-    if (opts.threadTs.startsWith('feishu-topic:')) {
-      const match = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(opts.threadTs);
-      if (!match) throw new Error('Invalid Feishu topic scope');
-      return { kind: 'reply', messageId: match[1]!, replyInThread: true, requireThread: true,
-        expectedThread: { threadId: match[2]!, chatId: match[3]! } };
+  if (opts?.threadTs?.startsWith('feishu-topic:')) {
+    const match = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(opts.threadTs);
+    if (!match || (lane && (lane.threadId !== match[2] || lane.chatId !== match[3]))) {
+      throw new Error('Invalid Feishu topic scope');
     }
+    return { kind: 'reply', messageId: match[1]!, replyInThread: true, requireThread: true,
+      expectedThread: { threadId: match[2]!, chatId: match[3]! } };
+  }
+  if (!lane && opts?.threadTs) {
     if (!opts.threadTs.startsWith('om_')) throw new Error('Invalid Feishu reply message id');
     return replyTarget(opts.threadTs, true);
   }
   if (!lane) return { kind: 'open_id', id: userId };
+  if (opts?.replyTo) {
+    if ('topicBefore' in opts.replyTo) return null;
+    return 'chatId' in opts.replyTo
+      ? { kind: 'chat_id', id: opts.replyTo.chatId }
+      : replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread, Boolean(lane.threadId));
+  }
 
   const state = S().laneAnchors.get(userId) ?? {
     queue: [],
@@ -571,6 +585,33 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     return { kind: 'reply', messageId: state.held };
   }
   return { kind: 'chat_id', id: lane.chatId };
+}
+
+export function advanceRoundAnchor(userId: string): ReplyPin | null {
+  const lane = decodeLaneUserId(userId);
+  if (!lane) return null;
+  const state = S().laneAnchors.get(userId) ?? {
+    queue: [],
+    held: null,
+    quotedHeld: false,
+    inThreadReply: false,
+  };
+  S().laneAnchors.set(userId, state);
+  if (state.queue.length === 0) {
+    if (lane.threadId) {
+      return state.held ? { messageId: state.held, replyInThread: state.inThreadReply } : { topicBefore: Date.now() };
+    }
+    if (state.held && !state.quotedHeld) {
+      state.quotedHeld = true;
+      return { messageId: state.held, replyInThread: false };
+    }
+    return { chatId: lane.chatId };
+  }
+  state.held = state.queue.shift() ?? null;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = state.held !== null && !lane.threadId;
+  state.inThreadReply = false;
+  return state.held ? { messageId: state.held, replyInThread: false } : null;
 }
 
 const REPLY_IN_THREAD_UNSUPPORTED_CODE = 230072;
@@ -740,24 +781,131 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
-async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): Promise<SendTarget> {
+interface GroupTopicMessage {
+  message_id?: string;
+  chat_id?: string;
+  thread_id?: string;
+  root_id?: string;
+  deleted?: boolean;
+}
+
+function matchesGroupTopic(message: GroupTopicMessage, chatId: string, threadId?: string): boolean {
+  return !message.deleted && message.chat_id === chatId && isFeishuMessageId(message.message_id) &&
+    isFeishuTopicId(message.thread_id) && (threadId === undefined || message.thread_id === threadId);
+}
+
+export async function readGroupTopicThreadId(
+  chatId: string, messageId: string, reply?: { rootId?: string; parentId?: string },
+): Promise<string | undefined> {
+  const hintId = reply?.rootId ?? reply?.parentId;
+  if (!isFeishuMessageId(messageId) || (reply && !isFeishuMessageId(hintId))) return;
+  const client = ensureClient();
+  const epoch = S().accountEpoch;
+  const deadline = new AbortController();
+  const current = () => !deadline.signal.aborted && client === S().client && epoch === S().accountEpoch;
+  const matches = (item: GroupTopicMessage, id: string) =>
+    !item.deleted && item.message_id === id && item.chat_id === chatId;
+  const get = async (id: string) => {
+    if (!current()) return;
+    const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+      method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(id), signal: deadline.signal,
+    });
+    return current() && res.code === 0 ? res.data?.items?.[0] : undefined;
+  };
+  const lookup = async () => {
+    const message = await get(messageId).catch(() => undefined);
+    if (!current() || (message && !matches(message, messageId))) return;
+    if (message?.root_id && reply?.rootId && message.root_id !== reply.rootId) return;
+    if (isFeishuTopicId(message?.thread_id)) return message.thread_id;
+    if (!reply) return;
+    const rootId = message?.root_id || reply?.rootId;
+    const candidate = rootId || hintId;
+    if (!isFeishuMessageId(candidate) || candidate === messageId) return;
+    const hint = await get(candidate);
+    if (!current() || !hint || !matches(hint, candidate) || !isFeishuTopicId(hint.thread_id)) return;
+    const threadId = hint.thread_id;
+    if (message?.thread_id && message.thread_id !== threadId) return;
+    const listed = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+      method: 'GET', url: 'open-apis/im/v1/messages',
+      params: { container_id_type: 'thread', container_id: threadId, page_size: 50, sort_type: 'ByCreateTimeDesc' },
+      signal: deadline.signal,
+    });
+    if (!current() || listed.code !== 0) return;
+    const match = listed.data?.items?.find(item => matches(item, messageId) &&
+      (!item.thread_id || item.thread_id === threadId) && (!rootId || !item.root_id || item.root_id === rootId));
+    return match ? threadId : undefined;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => { deadline.abort(); resolve(undefined); }, 3000);
+  });
+  try {
+    return await Promise.race([lookup().catch(() => undefined), timeout]);
+  } finally { clearTimeout(timer); }
+}
+
+export async function resolveGroupTopicReplyAnchor(
+  userId: string, assertCurrent?: () => void | Promise<void>,
+): Promise<string | undefined> {
+  const lane = decodeLaneUserId(userId);
+  if (!lane || !isFeishuTopicId(lane.threadId)) return;
+  const client = ensureClient();
+  const epoch = S().accountEpoch;
+  const current = async () => {
+    if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+    await assertCurrent?.();
+    if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+  };
+  const anchors = S().laneAnchors.get(userId);
+  const candidate = anchors?.queue.at(-1) ?? anchors?.held;
+  if (candidate && isFeishuMessageId(candidate)) {
+    await current();
+    const threadId = await readGroupTopicThreadId(lane.chatId, candidate).catch(() => undefined);
+    await current();
+    if (threadId === lane.threadId) return candidate;
+  }
+
+  await current();
+  const res = await client.im.v1.message.list({
+    params: { container_id_type: 'thread', container_id: lane.threadId, sort_type: 'ByCreateTimeDesc', page_size: 50 },
+  }).catch(() => undefined);
+  await current();
+  if (res?.code !== 0) return;
+  return res.data?.items?.find(message => matchesGroupTopic(message, lane.chatId, lane.threadId))?.message_id;
+}
+
+async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {
   let target = resolveSendTarget(userId, opts);
   const lane = decodeLaneUserId(userId);
   if (!target && lane?.threadId) {
     const epoch = S().accountEpoch;
-    const res = await ensureClient().im.v1.message.list({
-      params: { container_id_type: 'thread', container_id: lane.threadId,
-        sort_type: 'ByCreateTimeDesc', page_size: 50 },
-    });
-    if (epoch !== S().accountEpoch) throw new Error('Feishu account replaced during anchor recovery');
-    ensureClient();
-    if (res.code !== 0) throw new Error(`Feishu topic anchor lookup failed: ${res.code}`);
-    const anchor = res.data?.items?.find((item) =>
-      !item.deleted && item.message_id?.startsWith('om_') &&
-      item.thread_id === lane.threadId && item.chat_id === lane.chatId);
+    const pin = opts?.replyTo;
+    const cutoff = pin && 'topicBefore' in pin ? pin.topicBefore : undefined;
+    let pageToken: string | undefined;
+    let anchorId: string | undefined;
+    do {
+      const res = await ensureClient().im.v1.message.list({
+        params: { container_id_type: 'thread', container_id: lane.threadId,
+          sort_type: 'ByCreateTimeDesc', page_size: 50, ...(pageToken ? { page_token: pageToken } : {}) },
+      });
+      if (epoch !== S().accountEpoch) throw new Error('Feishu account replaced during anchor recovery');
+      ensureClient();
+      if (res.code !== 0) throw new Error(`Feishu topic anchor lookup failed: ${res.code}`);
+      anchorId = res.data?.items?.find((item) =>
+        !item.deleted && item.message_id?.startsWith('om_') &&
+        item.thread_id === lane.threadId && item.chat_id === lane.chatId &&
+        (cutoff === undefined || Number(item.create_time) <= cutoff))?.message_id;
+      if (cutoff === undefined) break;
+      if (anchorId) return replyTarget(anchorId, false, true);
+      const next = res.data?.page_token;
+      if (!res.data?.has_more || !next || next === pageToken) {
+        throw new Error(`[feishu/outbound] no reply anchor for topic lane ...${userId.slice(-8)} — message dropped`);
+      }
+      pageToken = next;
+    } while (pageToken);
     target = resolveSendTarget(userId, opts);
-    if (!target && anchor?.message_id) {
-      pushReplyAnchor(userId, anchor.message_id);
+    if (!target && anchorId) {
+      pushReplyAnchor(userId, anchorId);
       target = resolveSendTarget(userId, opts);
     }
   }
@@ -771,7 +919,7 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
 
 async function withSendTarget<T>(
   userId: string,
-  opts: { advanceRound?: boolean; threadTs?: string } | undefined,
+  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin } | undefined,
   send: (target: SendTarget) => Promise<T>,
 ): Promise<T> {
   return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
@@ -810,6 +958,7 @@ export function isPinnedAccountCurrent(): boolean {
 }
 
 function ensureClient(): Lark.Client {
+  getScope().requestGuard?.assertCurrent();
   const pin = pinnedAccount.getStore();
   if (pin) {
     if (pin.epoch !== S().accountEpoch) {
@@ -1193,12 +1342,14 @@ export async function patchCardRaw(messageId: string, cardJson: unknown): Promis
 export async function sendCardRaw(
   userId: string,
   cardJson: unknown,
-  opts?: { threadTs?: string; advanceRound?: boolean },
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; assertCurrent?: () => void },
 ): Promise<{ messageId: string }> {
   return withSendTarget(userId, { advanceRound: true, ...opts }, (target) => createMessage(
     target,
     'interactive',
     JSON.stringify(cardJson),
+    undefined,
+    opts?.assertCurrent,
   ));
 }
 
