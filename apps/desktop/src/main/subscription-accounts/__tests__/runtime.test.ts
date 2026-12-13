@@ -224,6 +224,7 @@ vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remote 
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => [h.owner, ...parts].join('/'),
   activeOwnerScopeKey: () => h.owner,
+  getDataOwnerLifetime: () => 1,
   isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
 }));
 vi.mock('../../maker-host/nativeProviderAuthBinding.js', () => ({
@@ -363,6 +364,7 @@ import {
   readLegacySubscriptionPoolUsage,
   readSubscriptionSessionUsage,
   readSubscriptionTaskUsage,
+  readBoundSubscriptionBelowReserve,
   readSubscriptionSessionAccount,
   canSwitchHostedSubscriptionAccount,
   readSubscriptionPoolAccountUsages,
@@ -1855,6 +1857,27 @@ it('explains an unbound task blocked by a model limit and a signed-out account',
   const lease = await acquireSubscriptionAccount('anthropic', 'claude-opus-5-5', []);
   expect(lease?.accountId).toBe('default');
   lease?.release();
+});
+
+it('keeps reserve checks in both account previews and actual assignment', async () => {
+  const model = 'claude-sonnet-5';
+  const now = Date.now();
+  h.usage.mockImplementation(async (_kind: string, dir: string) => ({ claudeUsage: {
+    updatedAt: now,
+    fiveHour: { utilization: dir.endsWith('default') ? 95 : 20, resetsAt: now / 1000 + 3600 },
+    sevenDay: null, scoped: [],
+  } }));
+  const reservePercent = 10;
+
+  expect(await readSubscriptionPoolScheduling('anthropic', model)).toMatchObject({ accounts: 2, minWindowLeft: 5 });
+  expect(await readSubscriptionPoolScheduling('anthropic', model, { reservePercent })).toMatchObject({
+    accounts: 1, minWindowLeft: 80,
+  });
+  const lease = await acquireSubscriptionAccount('anthropic', model, [], false, { reservePercent });
+  expect(lease?.accountId).toBe('second');
+  lease?.release();
+  await expect(acquireSubscriptionAccount('anthropic', model, [], false, { reservePercent, accountId: 'default' }))
+    .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
 });
 
 it('reads round capacity without advancing the account cursor or reserving a slot', async () => {
@@ -7232,6 +7255,13 @@ describe('native account assignment on the executing computer', () => {
 
     h.pools.anthropic!.accounts = h.pools.anthropic!.accounts.filter(a => a.id !== 'second');
     expect(await readSubscriptionTaskUsage('anthropic', { sessionId: 'task-1', providerId })).toBeNull();
+  });
+
+  it('exempts a bound API-key member of a mixed pool from the route reserve', async () => {
+    h.apiMembers = [{ ...account('key-fixture'), connectionId: 'openai-key-fixture', providerId: 'openai' }];
+    h.bindings.set('task:bound-key', { providerId: 'openai', accountId: 'key-fixture' });
+    await expect(readBoundSubscriptionBelowReserve('openai', 'bound-key', 'gpt-5', 10)).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('openai', 'unbound', 'gpt-5', 10)).resolves.toBeUndefined();
   });
 
   it('forces fresh usage on post-limit task lookup and preserves pre-pool default fallback', async () => {

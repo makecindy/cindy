@@ -103,24 +103,26 @@ function deferred<T>() {
 function Probe({
   device,
   session = 'task',
+  running = false,
 }: {
   device: string;
   session?: string;
+  running?: boolean;
 }) {
   views.set(
     device,
-    useSessionResourceCards(device, device, session, 'host-feature', false),
+    useSessionResourceCards(device, device, session, 'host-feature', running),
   );
   return null;
 }
-async function render(session = 'task', second = false) {
+async function render(session = 'task', second = false, running = false) {
   root ??= createRoot(document.createElement('div'));
   await act(async () =>
     root!.render(
       createElement(
         'div',
         {},
-        createElement(Probe, { device: 'mac', session }),
+        createElement(Probe, { device: 'mac', session, running }),
         second ? createElement(Probe, { device: 'pc' }) : null,
       ),
     ),
@@ -439,5 +441,14 @@ describe('host task cards on Mobile', () => {
     expect(views.get('mac')?.resources).toEqual([]);
     expect(views.get('mac')?.blocked).toBe(false);
     expect(h.get).not.toHaveBeenCalled();
+  });
+  it('does not re-fetch manifest or cards when running toggles', async () => {
+    await render('task', false, false);
+    const manifestsBefore = h.manifest.mock.calls.length;
+    const getsBefore = h.get.mock.calls.length;
+    await render('task', false, true);
+    await render('task', false, false);
+    expect(h.manifest).toHaveBeenCalledTimes(manifestsBefore);
+    expect(h.get).toHaveBeenCalledTimes(getsBefore);
   });
 });
