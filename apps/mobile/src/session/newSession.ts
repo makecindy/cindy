@@ -212,6 +212,7 @@ export function resolvePermissionModeForNewSessionAgent(
 }
 
 export interface NewSessionStoredPreferences {
+  worktreeModeByProject?: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode>;
   agentKind: NewSessionAgentKind | null;
   device: NewSessionDeviceOption | null;
   workspaceKind: NewSessionWorkspaceKind | null;

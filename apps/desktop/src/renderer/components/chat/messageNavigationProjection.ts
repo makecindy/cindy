@@ -1,4 +1,5 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
 import { deriveNavRailEntries, type NavRailEntry } from './messageNavRailModel';
 import { isStreamingTextOnlyUpdate } from './streamingMessageProjection';
 
@@ -23,7 +24,8 @@ function sameTailEntries(
       entry.id !== next.id ||
       !sameSender(entry, next) ||
       entry.preview !== next.preview ||
-      entry.isAutomation !== next.isAutomation ||
+      entry.isAnswer !== next.isAnswer ||
+      entry.responderName !== next.responderName ||
       entry.attachmentsOnly !== next.attachmentsOnly ||
       entry.answerExcerpt !== next.answerExcerpt
     ) {
@@ -39,7 +41,7 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
     | {
         messages: readonly ChatMessage[];
         entries: NavRailEntry[];
-        tailStart: number;
+        tail: readonly ChatMessage[];
         prefixCount: number;
       }
     | undefined;
@@ -50,24 +52,36 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
     }
     if (previous?.messages === messages) return previous.entries;
     if (previous && isStreamingTextOnlyUpdate(previous.messages, messages)) {
-      if (derive === deriveNavRailEntries && messages[messages.length - 1].role === 'thinking') {
+      const lastMessage = messages[messages.length - 1];
+      if (derive === deriveNavRailEntries && lastMessage.role === 'thinking') {
         previous = { ...previous, messages };
         return previous.entries;
       }
-      const tail = derive(messages.slice(previous.tailStart));
-      const entries = sameTailEntries(previous.entries, previous.prefixCount, tail)
+      const tail = [...previous.tail.slice(0, -1), lastMessage];
+      const tailEntries = derive(tail);
+      const entries = sameTailEntries(previous.entries, previous.prefixCount, tailEntries)
         ? previous.entries
-        : [...previous.entries.slice(0, previous.prefixCount), ...tail];
-      previous = { ...previous, messages, entries };
+        : [...previous.entries.slice(0, previous.prefixCount), ...tailEntries];
+      previous = { ...previous, messages, entries, tail };
       return entries;
     }
+    const ordered = placeAnsweredAskUserMessages(messages);
     const tailStart = Math.max(
       0,
-      messages.findLastIndex((row) => row.role === 'user' && row.delivery !== 'steer'),
+      ordered.findLastIndex((row) => row.role === 'user' && row.delivery !== 'steer'),
     );
-    const entries = derive(messages);
-    const tailCount = tailStart === 0 ? entries.length : derive(messages.slice(tailStart)).length;
-    previous = { messages, entries, tailStart, prefixCount: entries.length - tailCount };
+    const entries = derive(ordered);
+    const tail = ordered.slice(tailStart);
+    const tailIds = new Set(tail.map((row) => row.clientId));
+    const prefixCount = entries.findIndex((entry) => tailIds.has(entry.id));
+    const tailEntryStart = prefixCount < 0 ? entries.length : prefixCount;
+    const canProjectTail = tailStart === 0 || sameTailEntries(entries, tailEntryStart, derive(tail));
+    previous = {
+      messages,
+      entries,
+      tail: canProjectTail ? tail : ordered,
+      prefixCount: canProjectTail ? tailEntryStart : 0,
+    };
     return entries;
   };
 }

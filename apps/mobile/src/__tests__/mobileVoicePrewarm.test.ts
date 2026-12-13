@@ -324,4 +324,64 @@ describe('mobileVoicePrewarm', () => {
     await starting;
     expect(seen).toEqual([{ type: 'connected', at: 5678 }]);
   });
+
+  it('does not run a second connect round when an in-flight prewarm fails after claim', async () => {
+    const provider = new FakeProvider();
+    createCindyCredential.mockReturnValue(CREDENTIAL);
+    createProvider.mockReturnValue(provider);
+
+    prewarmMobileVoiceStart('device-1', AUTH);
+    await settle();
+
+    const claimed = await takePrewarmedMobileVoiceAsr('device-1');
+    const starting = claimed!.asr.start();
+    await settle();
+    expect(provider.startCalls).toBe(1);
+
+    const failure = new Error('all candidates timed out');
+    provider.failStart(failure);
+    await expect(starting).rejects.toBe(failure);
+    expect(provider.startCalls).toBe(1);
+  });
+
+  it('does not restart the inner provider when stopped while prewarm is in flight', async () => {
+    const provider = new FakeProvider();
+    createCindyCredential.mockReturnValue(CREDENTIAL);
+    createProvider.mockReturnValue(provider);
+
+    prewarmMobileVoiceStart('device-1', AUTH);
+    await settle();
+
+    const claimed = await takePrewarmedMobileVoiceAsr('device-1');
+    const starting = claimed!.asr.start();
+    await claimed!.asr.stop();
+    provider.failStart(new Error('stopped'));
+    await expect(starting).rejects.toThrow('stopped');
+    expect(provider.startCalls).toBe(1);
+  });
+
+  it('does not duplicate connected when a multi-listener provider emits after consumer attaches', async () => {
+    const callbacks: Array<(event: AsrEvent) => void> = [];
+    let release!: () => void;
+    const provider: AsrProvider = {
+      start: () => new Promise<void>((resolve) => {
+        release = () => {
+          callbacks.forEach((cb) => cb({ type: 'connected', at: 9012 }));
+          resolve();
+        };
+      }),
+      stop: async () => undefined,
+      appendAudio: () => undefined,
+      flushAudio: async () => undefined,
+      onEvent: (cb) => { callbacks.push(cb); },
+    };
+    const startPromise = provider.start();
+    const wrapped = __testing.withPrewarmedStart(provider, startPromise);
+    const seen: AsrEvent[] = [];
+    wrapped.onEvent((event) => seen.push(event));
+    const starting = wrapped.start();
+    release();
+    await starting;
+    expect(seen).toEqual([{ type: 'connected', at: 9012 }]);
+  });
 });

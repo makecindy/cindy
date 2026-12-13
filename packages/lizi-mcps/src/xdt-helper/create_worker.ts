@@ -1,3 +1,4 @@
+import type { SavedTeamWorkerCreation } from '../orca/savedTeamCreation.js';
 import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
@@ -36,7 +37,12 @@ type CreateWorkerErrorCode =
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
   | 'REMOTE_WORKDIR_UNAVAILABLE'
-  | 'DELIVERY_UNKNOWN';
+  | 'DELIVERY_UNKNOWN'
+  | 'USER_CANCELLED'
+  | 'CONFIRM_TIMEOUT'
+  | 'PERMISSION_DENIED'
+  | 'TEAM_ENDED_SKIPPED'
+  | 'CONFLICT';
 
 export const LOCAL_AGENT_DEVICE = 'local';
 
@@ -113,7 +119,7 @@ export interface CreateWorkerDeps extends OrcaRosterReceipt {
     model?: string;
     providerId?: string;
     modelGroup?: string;
-    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
     fast?: boolean | 'ultrafast';
     label: string;
     workingDir?: string;
@@ -123,6 +129,7 @@ export interface CreateWorkerDeps extends OrcaRosterReceipt {
     initialTask?: string;
     initialTaskImages?: string[];
     retryRejectedInitialTask?: boolean;
+    savedTeam?: SavedTeamWorkerCreation;
   }) => Promise<CreateWorkerControlResult>;
 }
 
@@ -174,7 +181,7 @@ export const createWorkerSpecSchema = z.object({
     .optional()
     .describe('可选，自定义路由 / 模型组 id(取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id；跨电脑建 Worker 时先查目标 execution_device_id 的 list_available_models)。按路由自动选路并持续托管该 Worker；不能与 agent / model / provider_id / agent_device_id 同传，可搭配 execution_device_id / effort / fast。'),
   effort: z
-    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
     .optional()
     .describe('可选, reasoning/thinking 强度。Codex GPT worker 支持 low/medium/high/xhigh，部分模型(如 GPT-5.6 Sol)还支持 max/ultra；Claude 支持到 max。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选档。'),
   fast: z

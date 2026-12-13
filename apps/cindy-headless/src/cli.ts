@@ -30,7 +30,7 @@ function providerApiFlag(): 'anthropic-messages' | 'openai-responses' | 'openai-
 function effortFlag(): HeadlessProfile['model']['effort'] | undefined {
   const value = flag('--effort');
   if (value === undefined) return undefined;
-  if (!['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value)) throw new Error('--effort is not supported');
+  if (!['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(value)) throw new Error('--effort is not supported');
   return value as HeadlessProfile['model']['effort'];
 }
 
@@ -97,6 +97,7 @@ async function main(): Promise<void> {
   if (command === 'plan') {
     const manifestPath = requireFlag('--manifest');
     const outputPath = requireFlag('--output');
+    if (['--manifest', '--output', '--paired', '--scheduled'].includes(outputPath)) throw new Error('--output is required');
     if (args.includes('--paired')) {
       const manifest = validatePairedManifest(validateManifest(JSON.parse(await readFile(manifestPath, 'utf8'))));
       const { writeFile } = await import('node:fs/promises');
@@ -106,7 +107,7 @@ async function main(): Promise<void> {
       const { writeFile } = await import('node:fs/promises');
       await writeFile(outputPath, JSON.stringify(args.includes('--scheduled') ? expandScheduledPlan(manifest) : expandPlan(manifest), null, 2) + '\n');
     }
-    console.log(JSON.stringify({ ok: true, output: requireFlag('--output') }));
+    console.log(JSON.stringify({ ok: true, output: outputPath }));
     return;
   }
   if (command === 'paired-summary') {

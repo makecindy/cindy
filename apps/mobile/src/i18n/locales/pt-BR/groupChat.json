@@ -385,6 +385,8 @@
       "saving": "Salvando…",
       "saveFailed": "Não foi possível salvar as notificações. Tente novamente."
     },
+    "botReplyInThread": "Respostas de bots em conversas",
+    "botReplyInThreadHint": "A Cindy do grupo e os amigos respondem na conversa da mensagem original. As conversas existentes não mudam.",
     "topicModeSection": "Modo tópicos",
     "topicMode": "Modo tópicos",
     "topicModeHint": "Organiza o feed principal em tópicos. As respostas ficam dentro de cada tópico e não podem ser compartilhadas no feed principal.",
@@ -567,6 +569,7 @@
   "mask": {
     "toolAccess": "Acesso a ferramentas",
     "catchup": {
+      "mentionedYou": "Mencionaram você",
       "title": "Menções a mim",
       "me": "Eu",
       "markAll": "Marcar todas como lidas",

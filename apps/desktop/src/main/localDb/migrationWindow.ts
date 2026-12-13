@@ -67,6 +67,7 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
     };
     let bound: [MigrationScope, string] | undefined;
     const valid: MigrationScopeCheck = (scope, instanceId) => {
+      if (abort.signal.aborted) return false;
       bound = [scope, instanceId];
       const status = current(scope, instanceId);
       if (typeof status === 'boolean') {
@@ -81,9 +82,11 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
         invalidate();
         return false;
       }
-      if (!openingResolved && !openingTimer) {
+      if (!openingAttachment) {
         openingAttachment = status;
-        openingAttachment?.addEventListener('abort', invalidate, { once: true });
+        openingAttachment.addEventListener('abort', invalidate, { once: true });
+      }
+      if (!openingResolved && !openingTimer) {
         openingTimer = setTimeout(invalidate, Math.ceil(remaining));
       }
       if (!original()) return false;

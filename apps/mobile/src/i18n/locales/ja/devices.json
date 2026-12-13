@@ -226,14 +226,14 @@
     "agentNetUpgrade": {
       "enableTitle": "このコンピューターで Agent-Net を有効化",
       "enableDescription": "「{{name}}」は旧 Device Link を使用中です。Agent-Net を有効にすると高速で暗号化された接続になります。",
-      "enableManualDescription": "「{{name}}」は旧 Device Link を使用中です。コンピューターで「設定 → リモート操作」から Agent-Net を有効にしてください。",
+      "enableManualDescription": "「{{name}}」は旧 Device Link を使用中です。コンピューターで「設定 → リモート接続」から Agent-Net を有効にしてください。",
       "updateTitle": "Agent-Net のため Cindy を更新",
       "updateDescription": "「{{name}}」は古いバージョンで旧 Device Link を使用中です。Cindy を更新して Agent-Net を有効にしてください。",
       "openSettings": "コンピューターで Agent-Net 設定を開く",
       "openSettingsShort": "開く",
       "opening": "開いています…",
-      "openedOnComputer": "「{{name}}」でリモート操作設定を開きました。",
-      "openFailed": "設定を開けませんでした。コンピューターで「設定 → リモート操作」を開いてください。",
+      "openedOnComputer": "「{{name}}」でリモート接続設定を開きました。",
+      "openFailed": "設定を開けませんでした。コンピューターで「設定 → リモート接続」を開いてください。",
       "dismiss": "閉じる"
     }
   },
@@ -1145,7 +1145,10 @@
       "discord": "Discord"
     },
     "voice": "音声通話",
-    "wallpaper": "壁紙"
+    "wallpaper": "壁紙",
+    "keepLocalProject": "ローカルプロジェクトと自動化を残す",
+    "deleteDescriptionPurge": "{{name}} を削除すると、グループチャットや外部 IM 連携が解除され、ローカルフォルダ、自動化、チャット履歴、worktree も完全に削除されます。この操作は取り消せません。",
+    "deleteDescriptionKeepProject": "{{name}} を削除し、グループチャットや外部 IM 連携を解除しますが、ローカルプロジェクトフォルダ、ファイル、自動化は通常のプロジェクトとして残ります。"
   },
   "companionImport": {
     "title": "仲間をインポート",
@@ -1282,7 +1285,12 @@
     "switchConflict": "{{name}} のメインのパソコンはすでに変更されているため、移しませんでした",
     "homeOutdated": "メインのパソコン「{{device}}」の Cindy が古いバージョンです。更新するか、そのパソコンで変更してください",
     "homeUnreachable": "「{{device}}」に接続できません。オンラインで、「同一アカウントのデバイスによる操作を許可」がオンになっている必要があります",
-    "sendUnreachable": "メッセージがメインのパソコン「{{device}}」に届いていません。オフラインの可能性があります。別のパソコンで続けられます。"
+    "sendUnreachable": "メッセージがメインのパソコン「{{device}}」に届いていません。オフラインの可能性があります。別のパソコンで続けられます。",
+    "deleteAction": "仲間を削除",
+    "deleteTitle": "「{{name}}」を削除しますか？",
+    "deleteConfirm": "仲間を削除",
+    "deleteDescriptionPurge": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、自動化、チャット履歴、worktree をバックグラウンドで自動削除します。",
+    "deleteDescriptionKeepProject": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、ファイル、自動化を通常のプロジェクトとして自動的に残します。"
   },
   "sessionImport": {
     "entry": "ほかのツールからインポート",
