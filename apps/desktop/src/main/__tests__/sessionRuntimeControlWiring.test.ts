@@ -2317,6 +2317,12 @@ describe('Desktop recovery assembly ordering and fences', () => {
     expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
   });
 
+  it('forwards host remote session handoff capability when building ACP send_to_session hints', () => {
+    expect(registerSource).toMatch(
+      /const supportsRemoteSessionHandoff = options\.supportsRemoteSessionHandoff === true;\s*const readSendToSessionHint = o\.agentKind === 'acp'\s*\? \(\) => readSessionAcpSendToSessionHint\(session!, o\.reviewMode, supportsRemoteSessionHandoff\)/,
+    );
+  });
+
   it('reads an active companion role only while its link and profile are active', async () => {
     const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
     expect(await deps.getSessionRow('s')).toMatchObject({ botRole: 'canonical' });

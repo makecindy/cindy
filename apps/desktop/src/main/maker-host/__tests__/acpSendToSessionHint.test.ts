@@ -17,6 +17,10 @@ describe('ACP buddy delivery capability', () => {
     const authorizeCall = vi.fn();
     expect(await readAcpSendToSessionHint(fixture({ sendToSession, authorizeCall })))
       .toEqual({ agentKind: 'acp', supportsRemote: false });
+    expect(await readAcpSendToSessionHint({ ...fixture({ sendToSession, authorizeCall }), supportsRemote: true }))
+      .toEqual({ agentKind: 'acp', supportsRemote: true });
+    expect(await readAcpSendToSessionHint({ ...fixture({ sendToSession, authorizeCall }), supportsRemote: false }))
+      .toEqual({ agentKind: 'acp', supportsRemote: false });
     expect(sendToSession).not.toHaveBeenCalled();
     expect(authorizeCall).not.toHaveBeenCalled();
   });
@@ -27,6 +31,7 @@ describe('ACP buddy delivery capability', () => {
       const input = fixture({ ...(state === 'missing-port' ? {} : { sendToSession }),
         resolveSurface: async () => state === 'restricted' ? 'restricted' : 'default' });
       expect(await readAcpSendToSessionHint({ ...input,
+        supportsRemote: true,
         reviewMode: state === 'review', hasAcceptedHelper: () => state !== 'no-bridge',
         isCurrent: () => state !== 'stale',
         context: { ...input.context, ...(state === 'remote' ? { remoteHostId: 'fixture-host' } : {}) },

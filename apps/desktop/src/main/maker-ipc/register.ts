@@ -11058,8 +11058,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       releaseDeferredGuestSwitch = undefined;
       assertResumeRecoveryCurrent();
     }
+    const supportsRemoteSessionHandoff = options.supportsRemoteSessionHandoff === true;
     const readSendToSessionHint = o.agentKind === 'acp'
-      ? () => readSessionAcpSendToSessionHint(session!, o.reviewMode)
+      ? () => readSessionAcpSendToSessionHint(session!, o.reviewMode, supportsRemoteSessionHandoff)
       : undefined;
     Object.assign(session, {
       readSendToSessionHint,
@@ -11067,7 +11068,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         agentKind: o.agentKind,
         remoteHostId: o.remoteHostId,
         reviewMode: o.reviewMode,
-        supportsRemote: options.supportsRemoteSessionHandoff === true,
+        supportsRemote: supportsRemoteSessionHandoff,
       }),
       sessionReadHint: resolveAgentSessionReadHint({
         agentKind: o.agentKind,
