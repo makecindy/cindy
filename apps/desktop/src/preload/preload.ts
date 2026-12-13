@@ -12,7 +12,9 @@ import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './live
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
 import {
+  GLOBAL_VOICE_TASK_DRAFT_CHANNEL,
   readVoiceGlobalShortcutSupportedFromArgv,
+  type GlobalVoiceTaskDraft,
   type VoiceInputDataSnapshot,
 } from '../shared/voiceInputData';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
@@ -818,6 +820,18 @@ const fanOutVoiceInputEvent = createIpcFanOut('voice-input:event');
 const fanOutVoiceInputGlobalShortcutTrigger = createIpcFanOut(
   'voice-input:global-shortcut-trigger',
 );
+const globalVoiceTaskDraftHandlers = new Set<(draft: GlobalVoiceTaskDraft) => boolean>();
+ipcRenderer.on(GLOBAL_VOICE_TASK_DRAFT_CHANNEL, (event, draft: GlobalVoiceTaskDraft) => {
+  const port = event.ports[0];
+  if (!port) return;
+  try {
+    const inserted = draft.url === location.href && Date.now() < draft.expiresAt &&
+      Array.from(globalVoiceTaskDraftHandlers).some((handler) => handler(draft));
+    port.postMessage(inserted);
+  } finally {
+    port.close();
+  }
+});
 const fanOutVoiceInputGlobalOverlayCommand = createIpcFanOut('voice-input:global-overlay-command');
 const fanOutVoiceInputDictionaryLearningEvidence = createIpcFanOut(
   VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
@@ -2334,6 +2348,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     consumeShortcutRecoveryFailure: () =>
       ipcRenderer.invoke('voice-input:consume-shortcut-recovery-failure'),
     onGlobalShortcutTrigger: fanOutVoiceInputGlobalShortcutTrigger,
+    onGlobalTaskDraft: (handler: (draft: GlobalVoiceTaskDraft) => boolean) => {
+      globalVoiceTaskDraftHandlers.add(handler);
+      return () => { globalVoiceTaskDraftHandlers.delete(handler); };
+    },
     claimGlobalShortcutTrigger: (id: string): void =>
       ipcRenderer.send('voice-input:global-shortcut-claim', { id }),
     onGlobalOverlayCommand: fanOutVoiceInputGlobalOverlayCommand,

@@ -5,6 +5,7 @@ import {
   clipboard,
   globalShortcut,
   ipcMain,
+  MessageChannelMain,
   screen,
   shell,
   systemPreferences,
@@ -32,6 +33,7 @@ import { onQuit } from '../lifecycle.js';
 import {
   assertTrustedAppRendererEvent,
   guardTrustedAppRendererIpcOnEvent,
+  isTrustedCindyRendererWindow,
 } from '../security/trustedAppRenderer.js';
 import {
   canGlobalVoiceInputOverlayStartDictation,
@@ -47,6 +49,7 @@ import {
   resolvePreferredSystemLocale,
 } from '../../shared/locale.js';
 import {
+  GLOBAL_VOICE_TASK_DRAFT_CHANNEL,
   createVoiceGlobalShortcutSupportedArgument,
   createVoiceOverlayAuthPersistedHintArgument,
   createVoiceOverlayOsReleaseArgument,
@@ -56,6 +59,7 @@ import {
   supportsGlobalVoiceShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
+  type GlobalVoiceTaskDraft,
   type VoiceInputSettings,
   type VoiceInputShortcut,
 } from '../../shared/voiceInputData.js';
@@ -945,9 +949,11 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
 
   ipcMain.handle(
     'voice-input:global-paste',
-    async (_event, payload: { text?: string; rawTranscriptText?: string } | undefined): Promise<VoiceInputGlobalResult> => {
-      const text = payload?.text ?? '';
-      const rawTranscriptText = payload?.rawTranscriptText?.trim() || undefined;
+    async (event, payload: { text?: string; rawTranscriptText?: string } | undefined): Promise<VoiceInputGlobalResult> => {
+      const text = typeof payload?.text === 'string' ? payload.text : '';
+      const rawTranscriptText = typeof payload?.rawTranscriptText === 'string'
+        ? payload.rawTranscriptText.trim() || undefined
+        : undefined;
       if (!text.trim()) {
         return {
           ok: false,
@@ -962,7 +968,12 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         hasPendingTargetCapture: Boolean(overlayPasteTargetPromise),
       });
       try {
-        await pasteTextToFocusedTarget(text, rawTranscriptText);
+        await pasteTextToFocusedTarget(
+          text,
+          rawTranscriptText,
+          Boolean(event.senderFrame) && isGlobalVoiceInputOverlaySender(event.sender) &&
+            event.senderFrame === event.sender.mainFrame,
+        );
         return { ok: true };
       } catch (error) {
         const presentation = getPasteErrorPresentation(error);
@@ -1830,7 +1841,7 @@ function prepareOverlayForDisplay(window: BrowserWindow): void {
   if (window.isDestroyed()) return;
   overlayPresentationActive = true;
   window.setOpacity(1);
-  if (process.platform === 'win32') window.setFocusable(true);
+  if (process.platform === 'win32') window.setFocusable(overlayPasteTargetPromise === null);
   if (process.platform !== 'darwin') return;
   window.setHiddenInMissionControl(false);
   window.setFocusable(true);
@@ -2152,28 +2163,31 @@ function startLoadedOverlaySession(window: BrowserWindow, { shortcutInvokedAt, w
     ? startFocusedDisplayQuery(preferredFrameArrived, () => bestFocusedWindowFrame)
     : null;
   positionOverlayWindow(window);
-  prepareOverlayForDisplay(window);
 
   overlayPasteTarget = null;
   overlayPasteContext = null;
-  const pasteTargetPromise = captureOverlayPromise.then((captured) => captured?.target ?? null);
-  overlayPasteTargetPromise = pasteTargetPromise;
-  void captureOverlayPromise
+  const pasteTargetPromise: Promise<MacPasteTarget | null> = captureOverlayPromise
+    .catch((error) => {
+      log.warn('capture paste target failed', { error: stringifyError(error) });
+      return null;
+    })
     .then((captured) => {
-      if (overlayPasteTargetPromise !== pasteTargetPromise || window.isDestroyed()) return;
-      overlayPasteTarget = captured?.target ?? null;
+      const target = captured?.target ?? null;
+      if (overlayPasteTargetPromise !== pasteTargetPromise || window.isDestroyed()) return target;
+      overlayPasteTarget = target;
       overlayPasteContext = captured?.context ?? null;
       overlayPasteTargetPromise = null;
+      if (process.platform === 'win32' && overlayWindow === window && overlayPresentationActive) {
+        window.setFocusable(true);
+      }
       log.debug(PASTE_DEBUG_TAG, 'captured target for overlay', {
         target: describePasteTarget(overlayPasteTarget),
         context: summarizePasteContext(overlayPasteContext),
       });
-    })
-    .catch((error) => {
-      if (overlayPasteTargetPromise !== pasteTargetPromise || window.isDestroyed()) return;
-      overlayPasteTargetPromise = null;
-      log.warn('capture paste target failed', { error: stringifyError(error) });
+      return target;
     });
+  overlayPasteTargetPromise = pasteTargetPromise;
+  prepareOverlayForDisplay(window);
 
   overlayEscapePresentedSeq = ++escapeLayerSeq;
   registerOverlayCancelShortcut();
@@ -2352,7 +2366,11 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
   };
 }
 
-async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string): Promise<void> {
+async function pasteTextToFocusedTarget(
+  text: string,
+  rawTranscriptText: string | undefined,
+  fromOverlay: boolean,
+): Promise<void> {
   const toastAnchor = captureOverlayToastAnchor();
   const pasteTarget = await resolveOverlayPasteTarget();
   log.debug(PASTE_DEBUG_TAG, 'paste start', {
@@ -2366,7 +2384,7 @@ async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string
     return;
   }
   if (process.platform === 'win32') {
-    await pasteTextToWindowsTarget(text, pasteTarget);
+    await pasteTextToWindowsTarget(text, pasteTarget, fromOverlay);
     return;
   }
   if (process.platform === 'linux') {
@@ -2698,7 +2716,50 @@ async function captureWindowsPasteTarget(
   }
 }
 
-async function pasteTextToWindowsTarget(text: string, pasteTarget: MacPasteTarget | null): Promise<void> {
+function taskIdForWindowsOverlayOrigin(url: string): string | undefined {
+  const hash = url.includes('#') ? url.slice(url.indexOf('#')) : '';
+  const match = /^#\/cc-agent\/([^/?#]+)\/?(?:\?|$)/.exec(hash);
+  if (!match || match[1] === 'new') return undefined;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return undefined;
+  }
+}
+
+function insertWindowsTaskDraft(
+  origin: WindowsOverlayOrigin,
+  sessionId: string,
+  text: string,
+): Promise<boolean> {
+  const { window, url } = origin;
+  if (!window.isFocused()) focusActiveInlineVoiceInputWindow(window);
+  const timeoutMs = 1000;
+  const draft: GlobalVoiceTaskDraft = { url, sessionId, text, expiresAt: Date.now() + timeoutMs };
+  const { port1, port2 } = new MessageChannelMain();
+  return new Promise<boolean>((resolve) => {
+    const finish = (inserted: boolean) => {
+      clearTimeout(timeout);
+      port1.close();
+      resolve(inserted);
+    };
+    const timeout = setTimeout(() => finish(false), timeoutMs);
+    port1.once('message', ({ data }) => finish(data === true));
+    port1.start();
+    try {
+      window.webContents.postMessage(GLOBAL_VOICE_TASK_DRAFT_CHANNEL, draft, [port2]);
+    } catch {
+      port2.close();
+      finish(false);
+    }
+  });
+}
+
+async function pasteTextToWindowsTarget(
+  text: string,
+  pasteTarget: MacPasteTarget | null,
+  fromOverlay: boolean,
+): Promise<void> {
   if (!pasteTarget?.hwnd) {
     throw new PasteCommandError(
       'Could not identify the target window for voice input paste.',
@@ -2717,6 +2778,21 @@ async function pasteTextToWindowsTarget(text: string, pasteTarget: MacPasteTarge
       'windows_paste_target_page_changed',
       'unavailable',
     );
+  }
+
+  const sessionId = origin ? taskIdForWindowsOverlayOrigin(origin.url) : undefined;
+  if (origin && sessionId) {
+    if (
+      !fromOverlay || !isTrustedCindyRendererWindow(origin.window) ||
+      !await insertWindowsTaskDraft(origin, sessionId, text)
+    ) {
+      throw new PasteCommandError(
+        'Could not insert voice input into the original task draft.',
+        'windows_task_draft_unavailable',
+        'unavailable',
+      );
+    }
+    return;
   }
 
   const pasteStartedAt = Date.now();

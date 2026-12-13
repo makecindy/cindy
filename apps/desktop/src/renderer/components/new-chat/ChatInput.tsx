@@ -2709,6 +2709,22 @@ export function ChatInput({
   }, [editor, sessionId]);
 
   useEffect(() => {
+    if (!editor || !sessionId || !storageKey || disableAutofocus || !focusOnStorageKeyChange) return;
+    return window.electronAPI.voiceInput?.onGlobalTaskDraft?.((draft) => {
+      if (
+        draft.sessionId !== sessionId || draft.url !== window.location.href ||
+        storageKeyForDraftRef.current !== storageKey || editor.isDestroyed ||
+        composerMutationLockedRef.current || !editor.isEditable || editor.view.composing
+      ) return false;
+      const content = plainTextToComposerDocument(draft.text).content;
+      if (!content?.length) return false;
+      const inserted = editor.chain().focus(editor.isFocused ? undefined : 'end').insertContent(content).run();
+      if (inserted) markComposerVoiceDictation(storageKey);
+      return inserted;
+    });
+  }, [disableAutofocus, editor, focusOnStorageKeyChange, sessionId, storageKey]);
+
+  useEffect(() => {
     if (!editor || !sessionId) return;
     return subscribePromptInsert(sessionId, (request) => {
       if (request.targetSessionId !== sessionId || editor.isDestroyed) return false;

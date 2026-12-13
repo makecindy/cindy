@@ -2230,6 +2230,9 @@ interface ElectronAPI {
     onGlobalShortcutTrigger: (
       callback: (payload?: { id?: string; phase?: 'start' | 'tap' | 'end' }) => void,
     ) => () => void;
+    onGlobalTaskDraft: (
+      callback: (draft: import('../shared/voiceInputData').GlobalVoiceTaskDraft) => boolean,
+    ) => () => void;
     claimGlobalShortcutTrigger: (id: string) => void;
     onGlobalOverlayCommand: (
       callback: (command: { type: 'start' | 'submit' | 'cancel' }) => void,

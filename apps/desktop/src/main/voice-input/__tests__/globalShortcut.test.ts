@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
 import { getEffectiveAppShortcuts, type AppShortcutCombo } from '../../../shared/appShortcuts';
-import type { VoiceInputShortcut } from '../../../shared/voiceInputData.js';
+import { GLOBAL_VOICE_TASK_DRAFT_CHANNEL, type VoiceInputShortcut } from '../../../shared/voiceInputData.js';
 import type { GlobalVoiceInputIpcDeps } from '../global.js';
 
 const mocks = vi.hoisted(() => {
@@ -17,10 +17,16 @@ const mocks = vi.hoisted(() => {
     isVisible: vi.fn(() => true),
     isFocused: vi.fn(() => true),
     getNativeWindowHandle: () => Buffer.from([42, 0, 0, 0, 0, 0, 0, 0]),
+    isMinimized: vi.fn(() => false),
+    isAlwaysOnTop: vi.fn(() => false),
+    setAlwaysOnTop: vi.fn(),
+    show: vi.fn(),
+    focus: vi.fn(),
     webContents: {
       id: 42,
       isDestroyed: vi.fn(() => false),
       getURL: () => focusedWindowMainFrame.url,
+      postMessage: vi.fn<(_channel: string, _draft: unknown, _ports: Array<{ reply: (inserted: boolean) => void }>) => void>(),
       send: vi.fn(),
       sendInputEvent: vi.fn(),
       mainFrame: focusedWindowMainFrame,
@@ -138,7 +144,7 @@ const mocks = vi.hoisted(() => {
       setFocusable: vi.fn(),
       loadURL: vi.fn(),
       loadFile: vi.fn(),
-      webContents: { id: 200, isDestroyed: vi.fn(() => false), send: vi.fn(), on: vi.fn(), once: vi.fn() },
+      webContents: { id: 200, mainFrame: {}, isDestroyed: vi.fn(() => false), send: vi.fn(), on: vi.fn(), once: vi.fn() },
     };
     createdOverlayWindows.push(window);
     return window;
@@ -251,6 +257,20 @@ vi.mock('electron', () => ({
       mocks.onHandlers.set(channel, handler);
     }),
   },
+  MessageChannelMain: class {
+    private reply?: (message: { data: boolean }) => void;
+
+    port1 = {
+      once: (_event: string, callback: (message: { data: boolean }) => void) => { this.reply = callback; },
+      start: vi.fn(),
+      close: vi.fn(),
+    };
+
+    port2 = {
+      reply: (inserted: boolean) => this.reply?.({ data: inserted }),
+      close: vi.fn(),
+    };
+  },
   screen: {
     getAllDisplays: vi.fn(() => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } }]),
     getCursorScreenPoint: vi.fn(() => ({ x: 0, y: 0 })),
@@ -342,6 +362,7 @@ vi.mock('../VoiceInputDataStore.js', () => ({
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: mocks.assertTrustedAppRenderer,
+  isTrustedCindyRendererWindow: (window: unknown) => window === mocks.focusedWindow,
   guardTrustedAppRendererIpcOnEvent: mocks.guardTrustedAppRendererIpcOn,
 }));
 
@@ -637,12 +658,15 @@ describe('voice input global shortcut registration', () => {
     it.each([
       { name: 'rejects a task switch before the overlay is ready', switchWhen: 'opening', expected: false },
       { name: 'rejects a task switch before confirmation', switchWhen: 'recording', expected: false },
-      { name: 'allows confirmation in the original task', expected: true },
+      { name: 'restores focus and inserts directly into the original task draft', expected: true },
+      { name: 'keeps the transcript when the task editor rejects insertion', draftReply: false, expected: false },
+      { name: 'keeps the transcript when the task editor does not respond', noDraftReply: true, expected: false },
       { name: 'allows returning to the original task before confirmation', switchWhen: 'returning', expected: true },
       { name: 'rejects a different window captured after startup', wrongWindow: true, expected: false },
       { name: 'rejects paste when the target could not be captured', missingTarget: true, expected: false },
       { name: 'preserves paste into a captured external app', external: true, expected: true },
-    ])('$name', async ({ switchWhen, wrongWindow, missingTarget, external, expected }) => {
+      { name: 'keeps the overlay unfocusable after a keyboard confirmation hides it during capture', earlyConfirm: true, expected: true },
+    ])('$name', async ({ switchWhen, wrongWindow, missingTarget, external, earlyConfirm, draftReply, noDraftReply, expected }) => {
       const { BrowserWindow, clipboard } = await import('electron');
       const { windowsTextInsertionClient } = await import('../windowsTextInsertion.js');
       const { registerGlobalVoiceInputIpc } = await import('../global.js');
@@ -656,11 +680,17 @@ describe('voice input global shortcut registration', () => {
         pid: external ? process.pid + 1 : process.pid,
         hwnd: wrongWindow || external ? '72' : '42',
       };
-      const captureTarget = vi.spyOn(windowsTextInsertionClient, 'captureTarget')
-        .mockResolvedValue(missingTarget ? null : { target, context: null, frame: null });
+      const capture = Promise.withResolvers<Awaited<ReturnType<typeof windowsTextInsertionClient.captureTarget>>>();
+      const captureTarget = vi.spyOn(windowsTextInsertionClient, 'captureTarget').mockReturnValue(capture.promise);
       const pasteVerified = vi.spyOn(windowsTextInsertionClient, 'pasteVerified')
         .mockResolvedValue({ ok: true, outcome: 'command_issued', commandIssued: true });
       const transcript = 'From the original task';
+      const { postMessage } = mocks.focusedWindow.webContents;
+      postMessage.mockReset();
+      if (!noDraftReply) {
+        postMessage.mockImplementation((_channel, _draft, [port]) => port.reply(draftReply ?? true));
+      }
+      mocks.focusedWindow.focus.mockClear();
       const readText = vi.mocked(clipboard.readText);
       const writeText = vi.mocked(clipboard.writeText);
       writeText.mockClear();
@@ -681,34 +711,65 @@ describe('voice input global shortcut registration', () => {
         await vi.advanceTimersByTimeAsync(120);
 
         const overlay = mocks.createdOverlayWindows[0] as {
-          webContents: { id: number };
+          webContents: { id: number; mainFrame: object };
           setFocusable: ReturnType<typeof vi.fn>;
+          showInactive: ReturnType<typeof vi.fn>;
         };
-        const event = { sender: overlay.webContents };
+        const event = { sender: overlay.webContents, senderFrame: overlay.webContents.mainFrame };
         mocks.onHandlers.get('voice-input:global-overlay-ready')?.(event);
         expect(captureTarget).toHaveBeenCalledOnce();
-        expect(overlay.setFocusable).toHaveBeenLastCalledWith(true);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(overlay.showInactive).toHaveBeenCalledOnce();
+        expect(overlay.setFocusable).not.toHaveBeenCalledWith(true);
         if (switchWhen === 'recording' || switchWhen === 'returning') currentFrame.url = otherTaskUrl;
         if (switchWhen === 'returning') currentFrame.url = originalUrl;
 
-        await mocks.handlers.get('voice-input:global-overlay-close')?.(event, { preservePasteTarget: true });
-        expect(overlay.setFocusable).toHaveBeenLastCalledWith(false);
-        const result = await mocks.handlers.get('voice-input:global-paste')?.(event, { text: transcript });
+        const confirm = async () => {
+          await mocks.handlers.get('voice-input:global-overlay-close')?.(event, { preservePasteTarget: true });
+          expect(overlay.setFocusable).toHaveBeenLastCalledWith(false);
+          mocks.focusedWindow.isFocused.mockReturnValueOnce(false);
+          return mocks.handlers.get('voice-input:global-paste')?.(event, { text: transcript });
+        };
+        const earlyPaste = earlyConfirm ? confirm() : null;
+        if (earlyPaste) await vi.advanceTimersByTimeAsync(0);
+        capture.resolve(missingTarget ? null : { target, context: null, frame: null });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(overlay.setFocusable).toHaveBeenLastCalledWith(!earlyConfirm);
+
+        const pendingResult = earlyPaste ?? confirm();
+        if (noDraftReply) await vi.advanceTimersByTimeAsync(1100);
+        const result = await pendingResult;
         if (expected) {
           expect(result).toEqual({ ok: true });
+        } else {
+          expect(result).toMatchObject({ ok: false, errorCode: 'unavailable' });
+          mocks.handlers.get('voice-input:global-overlay-show-passive')?.(event);
+          expect(overlay.setFocusable).toHaveBeenLastCalledWith(true);
+        }
+        if (external) {
           expect(pasteVerified).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
           expect(writeText).toHaveBeenCalledExactlyOnceWith(transcript, 'clipboard');
         } else {
-          expect(result).toMatchObject({ ok: false, errorCode: 'unavailable' });
           expect(pasteVerified).not.toHaveBeenCalled();
           expect(writeText).not.toHaveBeenCalled();
-          mocks.handlers.get('voice-input:global-overlay-show-passive')?.(event);
-          expect(overlay.setFocusable).toHaveBeenLastCalledWith(true);
+        }
+        if (!external && (expected || noDraftReply || draftReply === false)) {
+          expect(mocks.focusedWindow.focus).toHaveBeenCalledOnce();
+          expect(postMessage).toHaveBeenCalledExactlyOnceWith(
+            GLOBAL_VOICE_TASK_DRAFT_CHANNEL,
+            { url: originalUrl, sessionId: 'task-a', text: transcript, expiresAt: expect.any(Number) },
+            [expect.objectContaining({ reply: expect.any(Function) })],
+          );
+        } else {
+          expect(mocks.focusedWindow.focus).not.toHaveBeenCalled();
+          expect(postMessage).not.toHaveBeenCalled();
         }
       } finally {
         currentFrame.url = previousUrl;
         if (previousFocusedWindow) getFocusedWindow.mockImplementation(previousFocusedWindow);
         readText.mockReset().mockReturnValue('');
+        postMessage.mockReset();
+        mocks.focusedWindow.isFocused.mockReset().mockReturnValue(true);
         pasteVerified.mockRestore();
         captureTarget.mockRestore();
       }
