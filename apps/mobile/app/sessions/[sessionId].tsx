@@ -8247,6 +8247,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const renderComposerInlineStop = () => composerShowInlineStop ? renderComposerStopButton() : null;
 
+  const submitComposer = () => {
+    playHaptic('commit');
+    void send();
+  };
+
   const renderComposerSendSlot = () => (
     <>
       {composerSendSlotIsStop ? (
@@ -8260,7 +8265,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           disabled={composerSendDisabled}
           hitSlop={COMPOSER_CONTROL_HIT_SLOP}
           onLayout={measureSendButtonTarget}
-          onPress={() => { playHaptic('commit'); void send(); }}
+          onPress={submitComposer}
           pressInFallback
           pressedStyle={styles.sendButtonPressed}
           style={[
@@ -8323,6 +8328,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
 
     return {
+      onHardwareSubmit: composerShowSendButton && !composerSendSlotIsStop && !composerSendDisabled && !voiceIsBusy && !voiceStartPending
+        ? submitComposer : undefined,
       headerStop: (
         <RouteActionButton
           accessibilityLabel={t('session.screen.stopSession')}
@@ -14688,7 +14695,7 @@ function SessionHeaderBar({
   const headerInsets = headerWindow.insets;
   const listOnly = !!onOpenSessionList && headerWindow.height > headerWindow.width;
   const nativeTitleMaxWidth = sessionNavigationTitleMaxWidth({
-    barWidth: headerWindow.width - headerInsets.left - headerInsets.right,
+    barWidth: headerWindow.width - Math.max(headerInsets.left, headerWindow.windowControls?.width ?? 0) - headerInsets.right,
     additionalListButton: !!onOpenSessionList && !listOnly, detailsOnly: workerHeader, statusRowReserve,
   });
   const sessionListButton = onOpenSessionList ? (
@@ -15282,6 +15289,7 @@ interface SessionComposerControlState {
   composerVoicePlacement: ReturnType<typeof resolveMobileComposerVoiceButtonPlacement> | undefined;
 }
 interface SessionComposerControls {
+  onHardwareSubmit?: () => void;
   headerStop: ReactNode;
   detachedAttachment: ReactNode;
   toolbar: ReactNode;
@@ -15794,6 +15802,7 @@ function SessionComposerInput({
                         inputFrameRef={composerResize.textFrameRef}
                         collapseProgress={composerResize.collapseProgress}
                         inputFrameMinHeight={Platform.OS !== 'ios' && voiceIsListening ? MOBILE_COMPOSER_MIN_TOUCH_TARGET : undefined}
+                        onHardwareSubmit={controls.onHardwareSubmit}
                         inputElement={
                           <ComposerRichInput
                             ref={composerInputRef}

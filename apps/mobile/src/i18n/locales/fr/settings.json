@@ -733,5 +733,88 @@
       "disabled": "Activez d’abord les diagnostics de plantage et d’erreur.",
       "failed": "Échec de l’envoi. Réessayez plus tard."
     }
+  },
+  "mcp": {
+    "title": "Serveurs MCP",
+    "description": "Gérez les serveurs MCP HTTP ou SSE personnalisés configurés sur vos ordinateurs Cindy en ligne.",
+    "refresh": "Actualiser",
+    "retry": "Réessayer",
+    "loading": "Chargement des serveurs MCP…",
+    "deviceOffline": "Cet ordinateur est hors ligne.",
+    "emptyDevices": "Aucun ordinateur disponible pour le moment.",
+    "emptyServers": "Aucun serveur MCP personnalisé configuré.",
+    "badges": {
+      "token": "Jeton Bearer",
+      "headers": "{{count}} en-tête(s)"
+    },
+    "actions": {
+      "addServer": "Ajouter un serveur MCP personnalisé",
+      "add": "Ajouter",
+      "save": "Enregistrer",
+      "edit": "Modifier le serveur",
+      "setToken": "Définir le jeton Bearer",
+      "replaceToken": "Remplacer le jeton Bearer",
+      "removeToken": "Supprimer le jeton Bearer",
+      "addHeader": "Ajouter ou modifier un en-tête",
+      "removeHeader": "Supprimer l’en-tête",
+      "removeNamedHeader": "Supprimer l’en-tête : {{header}}",
+      "delete": "Supprimer le serveur"
+    },
+    "editor": {
+      "addTitle": "Ajouter un serveur MCP",
+      "editTitle": "Modifier le serveur MCP",
+      "tokenTitle": "Jeton Bearer",
+      "headerTitle": "En-tête personnalisé"
+    },
+    "fields": {
+      "url": "URL du serveur",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Nom",
+      "namePlaceholder": "Mon serveur MCP",
+      "transport": "Transport",
+      "token": "Jeton Bearer",
+      "tokenPlaceholder": "Collez le jeton Bearer",
+      "headerName": "Nom de l’en-tête",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Valeur de l’en-tête",
+      "headerValuePlaceholder": "Saisissez la valeur"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Modifier l’URL du serveur ?",
+      "endpointChangeBody": "La modification de l’URL reconnectera ce serveur MCP à la nouvelle adresse.",
+      "removeTokenTitle": "Supprimer le jeton Bearer ?",
+      "removeTokenBody": "Supprimer le jeton Bearer enregistré pour « {{name}} » ?",
+      "removeHeaderTitle": "Supprimer l’en-tête ?",
+      "removeHeaderBody": "Supprimer l’en-tête « {{header}} » de « {{name}} » ?",
+      "deleteTitle": "Supprimer le serveur MCP ?",
+      "deleteBody": "Supprimer « {{name}} » de cet ordinateur ?"
+    },
+    "feedback": {
+      "added": "Serveur MCP ajouté.",
+      "saved": "Serveur MCP mis à jour.",
+      "tokenSaved": "Jeton Bearer mis à jour.",
+      "tokenRemoved": "Jeton Bearer supprimé.",
+      "headerSaved": "En-tête enregistré.",
+      "headerRemoved": "En-tête supprimé.",
+      "deleted": "Serveur MCP supprimé."
+    },
+    "errors": {
+      "loadDevicesFailed": "Impossible de charger vos ordinateurs.",
+      "hostUnsupported": "La gestion à distance des serveurs MCP personnalisés n’est pas prise en charge sur les appareils Host sans interface.",
+      "updateRequired": "Mettez à jour Cindy sur cet ordinateur pour gérer les serveurs MCP à distance.",
+      "revoked": "Le contrôle à distance est désactivé ou révoqué sur cet ordinateur.",
+      "unavailable": "Impossible de charger les serveurs MCP depuis cet ordinateur.",
+      "changed": "La configuration MCP a changé sur cet ordinateur. Liste actualisée — vérifiez et réessayez.",
+      "expired": "Cette vue a expiré. Liste actualisée — veuillez réessayer.",
+      "clearCredentialsFirst": "Supprimez d’abord le jeton Bearer et les en-têtes personnalisés avant de modifier l’URL.",
+      "invalidInput": "Configuration invalide. Vérifiez les champs et réessayez.",
+      "invalidUrl": "Saisissez une URL http:// ou https:// valide sans identifiants ni #.",
+      "nameRequired": "Saisissez un nom de serveur.",
+      "tokenRequired": "Saisissez un jeton Bearer.",
+      "invalidHeaderName": "Saisissez un nom d’en-tête HTTP valide.",
+      "headerValueRequired": "Saisissez une valeur d’en-tête.",
+      "unknownOutcome": "Connexion interrompue avant confirmation. Liste actualisée pour vérifier l’état actuel.",
+      "actionFailed": "Impossible de mettre à jour le serveur MCP. Veuillez réessayer."
+    }
   }
 }

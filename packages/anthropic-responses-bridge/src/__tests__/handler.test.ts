@@ -119,6 +119,22 @@ describe('createResponsesHandler', () => {
     ]);
   });
 
+  it('never sends a saved Codex persistent preference as a Claude bridge reasoning effort', async () => {
+    const efforts: string[] = [];
+    const handler = createResponsesHandler({
+      providers: [providerConfig({
+        upstreamBase: 'https://chatgpt.com/backend-api/codex',
+        supportedReasoningEfforts: () => ['high', 'xhigh', 'max', 'ultra', 'persistent'],
+      })],
+      fetchImpl: async (_url, init) => {
+        efforts.push(JSON.parse(String(init?.body)).reasoning.effort);
+        return new Response(sse(OK_SSE), { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    await invoke(handler, { model: 'chatgpt/gpt-6.3-astra', messages: [] }, { prefs: { reasoningEffort: 'persistent' } });
+    expect(efforts).toEqual(['max']);
+  });
+
   it.each(['max', 'ultra'])('honors declared %s capability without changing legacy providers', async (effort) => {
     const seen: Array<{ reasoning: { effort: string } }> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
