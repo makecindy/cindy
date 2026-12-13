@@ -105,6 +105,16 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const check = () => {
     if (!isCurrent()) throw new ProviderConfigOwnerChangedError();
   };
+  const profileHeld = () => options.isProfileHeld?.() === true;
+  const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
+  const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
+  const captureProfileGuard = (): (() => void) => {
+    const generationAtStart = holdGeneration();
+    return () => {
+      check();
+      if (profileHeld() || holdGeneration() !== generationAtStart) throw new CustomProviderMigrationHeldError();
+    };
+  };
   const key = (logical: string) => { check(); return prefix + logical; };
   const readStrict = (logical: string): string | null => {
     let encrypted: string;
@@ -116,7 +126,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const oauthStorage: GenericOAuthStorage = {
     read: id => { check(); try { return readStrict(providerOAuthStorageKey(id)); } catch { return null; } },
     readStrict: id => readStrict(providerOAuthStorageKey(id)),
-    write: (id, value) => { options.credentials.write(key(providerOAuthStorageKey(id)), value); return true; },
+    write: (id, value, assertCommit) => { options.credentials.write(key(providerOAuthStorageKey(id)), value, assertCommit); return true; },
     remove: id => { options.credentials.remove(key(providerOAuthStorageKey(id))); return true; },
   };
   const builtinStore: Pick<ProviderSecretStore, 'get' | 'set' | 'remove'> = {
@@ -124,8 +134,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     set: (id, value) => { options.credentials.write(key(providerSecretStorageKey(id)), value); return true; },
     remove: id => { options.credentials.remove(key(providerSecretStorageKey(id))); return { success: true }; },
   };
-  const oauth = createGenericOAuthService({ fetchImpl: holdCredentialFetch(hostOutbound.outboundFetch,
-    () => options.isProfileHeld?.() === true, 'this provider sign-in is not renewed') });
+  const oauth = createGenericOAuthService({
+    fetchImpl: holdCredentialFetch(hostOutbound.outboundFetch, profileHeld, 'this provider sign-in is not renewed'),
+    captureRefreshGuard: captureProfileGuard,
+  });
   oauth.configureGenericOAuth({ storage: oauthStorage, openExternal: options.openExternal });
   const grok = holdGrokLoginWrites(createGrokOAuthService({ outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal,
     genericOAuthSecretIo: oauthStorage, getProviderSecretStore: () => builtinStore }), {
@@ -138,16 +150,6 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     readStatus: holdClaudeStatusProbe(readClaudeCliLoginStatusBySpawn, () => options.isProfileHeld?.() === true),
   });
   const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed });
-  const profileHeld = () => options.isProfileHeld?.() === true;
-  const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
-  const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
-  const captureMigrationGuard = (): (() => void) => {
-    const generationAtStart = holdGeneration();
-    return () => {
-      check();
-      if (profileHeld() || holdGeneration() !== generationAtStart) throw new CustomProviderMigrationHeldError();
-    };
-  };
   const readForMutation = <T>(logical: string, parse: (plain: string) => T): T | null | typeof UNRECOVERABLE_PROVIDER_CREDENTIAL => {
     let encrypted: string;
     try { encrypted = fs.readFileSync(path.join(options.profileDir, 'safe-storage', `${key(logical)}.enc`), 'utf8'); }
@@ -200,7 +202,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     try {
       const configs = await headers.listCustomProvidersWithSecureHeaders({
         migrate: listOptions.migrate !== false && !profileHeld(),
-        assertWritable: listOptions.assertWritable ?? captureMigrationGuard(),
+        assertWritable: listOptions.assertWritable ?? captureProfileGuard(),
       }); check();
       if (generation !== listGeneration) return configs;
       setCustomProviderConfigs(configs);
@@ -361,16 +363,20 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   setAccountUsageProviderReader(id => isCurrent() && !profileHeld() ? getActiveCatalog().providers.find(provider => provider.id === id) : undefined);
   setAccountUsageKeyReader(readKey);
   setAccountUsageFetch((input, init) => {
-    const assertAccessible = captureMigrationGuard();
+    const assertAccessible = captureProfileGuard();
     assertAccessible();
     return hostOutbound.outboundFetch(input, init, assertAccessible);
   });
   setCopilotUsageCredentialReader(provider => provider.auth.oauth
     ? oauth.readCopilotUsageCredential(storedCustomProviderId(provider.id), provider.auth.oauth) : null);
   setAccountUsageOAuthReader(id => oauth.readCachedGenericOAuthAccessToken(storedCustomProviderId(id), undefined), async id => {
-    check();
+    const assertCurrent = captureProfileGuard();
+    assertCurrent();
     const descriptor = getActiveCatalog().providers.find(provider => provider.id === id)?.auth.oauth;
-    if (descriptor && !profileHeld()) await oauth.refreshGenericOAuthIfNeeded(storedCustomProviderId(id), descriptor);
+    if (descriptor) {
+      await oauth.refreshGenericOAuthIfNeeded(storedCustomProviderId(id), descriptor);
+      assertCurrent();
+    }
   });
   setCustomProviderHeaderReader(readHeaders);
   setOAuthTokenReader(id => {
