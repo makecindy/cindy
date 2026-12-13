@@ -459,7 +459,7 @@ describe('local-db:messages:list cursor', () => {
     }
   });
 
-  it.each([7, 8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
+  it.each([5, 7, 8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
     const sqlite = createDb();
     try {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');

@@ -181,7 +181,7 @@ async function readHistoryPage(
             lt(messages.createdAt, earliest.createdAt),
             and(eq(messages.createdAt, earliest.createdAt), lt(messageRowid, earliest.rowid)),
           ),
-          or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery),
+          or(inArray(messages.role, ['ask_user', 'plan_review', 'error', 'agent_switch']), answeredDelivery),
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messageRowid))
