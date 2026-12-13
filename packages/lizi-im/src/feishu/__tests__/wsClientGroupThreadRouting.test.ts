@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { pendingTopicLeaseCountForTest, resetDualDeliveryForTest } from '../dualDelivery.js';
 import { feishuEvents } from '../events.js';
 import type { IMMessageEvent } from '../../types.js';
 
@@ -169,6 +170,7 @@ function collectMessages(): IMMessageEvent[] {
 beforeEach(async () => {
   await wsClient.stop({ announceOffline: false, reason: 'test-reset' });
   wsClient.resetInboundDedupeForTest();
+  resetDualDeliveryForTest();
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
@@ -185,6 +187,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+  resetDualDeliveryForTest();
   feishuEvents.removeAllListeners('message');
   vi.useRealTimers();
 });
@@ -246,19 +249,21 @@ describe('feishu group thread routing', () => {
     expect(events[0].groupContextLane).toBeUndefined();
   });
 
-  it.each([true, false])('双投递的两个消息按各自位置分流，同 ID 重投去重（原生字段=%s）', async native => {
+  it.each(['native', 'lookup', 'slow lookup'])('双投递只派一次话题轮次（%s）', async evidence => {
     const events = collectMessages();
     await connect();
+    vi.useFakeTimers();
+    const lookup = Promise.withResolvers<string>();
     const topic = groupTopicMessage('同步回答', 'omt_existing') as {
       message: Record<string, unknown>;
     };
     topic.message.create_time = '1788000000000';
     topic.message.message_id = 'om_topic_copy';
-    if (!native) {
+    if (evidence !== 'native') {
       delete topic.message.thread_id;
       topic.message.root_id = 'om_existing_root';
       topic.message.parent_id = 'om_existing_root';
-      mocks.readGroupTopicThreadId.mockResolvedValueOnce('omt_existing');
+      mocks.readGroupTopicThreadId.mockReturnValueOnce(lookup.promise);
     }
     const flat = groupMainFlowMessage('同步回答', 'om_flat_copy') as {
       message: Record<string, unknown>;
@@ -266,18 +271,22 @@ describe('feishu group thread routing', () => {
     flat.message.create_time = '1788000000000';
 
     const flatHandling = mocks.eventHandlers['im.message.receive_v1'](flat);
-    await mocks.eventHandlers['im.message.receive_v1'](topic);
-    await flatHandling;
+    const topicHandling = mocks.eventHandlers['im.message.receive_v1'](topic);
+    if (evidence === 'slow lookup') {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(events).toHaveLength(0);
+    }
+    lookup.resolve('omt_existing');
+    await Promise.all([flatHandling, topicHandling]);
 
-    await mocks.eventHandlers['im.message.receive_v1'](topic);
-    await mocks.eventHandlers['im.message.receive_v1'](flat);
-    expect(events.map(event => [event.messageId, event.senderId]).sort()).toEqual([
-      ['om_flat_copy', 'g/oc_chat1'], ['om_topic_copy', 'g/oc_chat1/omt_existing'],
+    expect(events.map(event => [event.messageId, event.senderId])).toEqual([
+      ['om_topic_copy', 'g/oc_chat1/omt_existing'],
     ]);
+    expect(mocks.readGroupTopicThreadId).toHaveBeenCalledTimes(evidence === 'native' ? 0 : 1);
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
 
-  it('keeps distinct same-millisecond messages in one topic', async () => {
+  it('does not register a reply anchor for a topic delivery that loses the route lease', async () => {
     const events = collectMessages();
     await connect();
     const topicA = groupTopicMessage('同步回答', 'omt_existing') as {
@@ -296,13 +305,15 @@ describe('feishu group thread routing', () => {
       mocks.eventHandlers['im.message.receive_v1'](topicB),
     ]);
 
-    expect(events.map(event => event.messageId)).toEqual(['om_topic_a', 'om_topic_b']);
-    expect(mocks.pushReplyAnchor.mock.calls).toEqual([
-      ['g/oc_chat1/omt_existing', 'om_topic_a'], ['g/oc_chat1/omt_existing', 'om_topic_b'],
-    ]);
+    expect(events).toHaveLength(1);
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledTimes(1);
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith(
+      'g/oc_chat1/omt_existing',
+      events[0].messageId,
+    );
   });
 
-  it('drops a topic delivery with nothing to relay', async () => {
+  it('releases the topic lease when a topic delivery has nothing to relay', async () => {
     const events = collectMessages();
     await connect();
     const empty = groupTopicImageMessage('omt_existing', 'om_empty_image') as {
@@ -315,6 +326,7 @@ describe('feishu group thread routing', () => {
 
     expect(events).toHaveLength(0);
     expect(mocks.openThread).not.toHaveBeenCalled();
+    expect(pendingTopicLeaseCountForTest()).toBe(0);
   });
 
   it('纯 @bot 的话题消息仍召唤一轮，正文与召唤事实分开', async () => {
@@ -332,6 +344,7 @@ describe('feishu group thread routing', () => {
     expect(events[0].senderId).toBe('g/oc_chat1/omt_existing');
     expect(events[0]).toMatchObject({ text: '', invoked: true });
     expect(mocks.openThread).not.toHaveBeenCalled();
+    expect(pendingTopicLeaseCountForTest()).toBe(0);
   });
 
   it('群主流纯 @bot 在群主流起一轮; @ 在句尾时只剥掉 @bot', async () => {
@@ -352,7 +365,7 @@ describe('feishu group thread routing', () => {
     expect(events[0].senderId).toBe('g/oc_chat1');
   });
 
-  it('drops in-flight topic delivery when the account is replaced during attachment download', async () => {
+  it('abandons the topic lease when the account is replaced during attachment download', async () => {
     const events = collectMessages();
     let releaseDownload: ((value: {
       attachments: IMMessageEvent['attachments'];
@@ -390,6 +403,7 @@ describe('feishu group thread routing', () => {
     await wsClient.stop({
       announceOffline: false,
       reason: 'test-switch-account',
+      nextAccount: { appId: 'cli_other_bot', service: 'feishu' },
     });
     await handling;
     wsClient.setBotOpenIdForTest(BOT);
@@ -401,9 +415,10 @@ describe('feishu group thread routing', () => {
     await connecting;
 
     expect(events).toHaveLength(0);
+    expect(pendingTopicLeaseCountForTest()).toBe(0);
   });
 
-  it('drops in-flight topic delivery during account replacement', async () => {
+  it('abandons the topic lease in the stop/start gap during account replacement', async () => {
     const events = collectMessages();
     let releaseDownload: ((value: {
       attachments: IMMessageEvent['attachments'];
@@ -449,9 +464,10 @@ describe('feishu group thread routing', () => {
     await handling;
 
     expect(events).toHaveLength(0);
+    expect(pendingTopicLeaseCountForTest()).toBe(0);
   });
 
-  it('accepts a redelivery after same-account reconnect', async () => {
+  it('keeps the topic lease across same-account reconnect during attachment download', async () => {
     const events = collectMessages();
     let releaseDownload: ((value: {
       attachments: IMMessageEvent['attachments'];
@@ -489,21 +505,16 @@ describe('feishu group thread routing', () => {
     await wsClient.stop({
       announceOffline: false,
       reason: 'test-reconnect',
+      nextAccount: credentials,
     });
     await handling;
     await connect();
 
     expect(events).toHaveLength(0);
-    mocks.downloadAttachments.mockResolvedValueOnce({
-      attachments: [{ kind: 'image', absPath: '/tmp/cindy-feishu-topic.png', originalName: 'topic.png', mimeType: 'image/png' }],
-      unsupported: [],
-    });
-    await mocks.eventHandlers['im.message.receive_v1'](groupTopicImageMessage('omt_existing', 'om_topic_img_reconnect'));
-    expect(events).toHaveLength(1);
-    expect(events[0].senderId).toBe('g/oc_chat1/omt_existing');
+    expect(pendingTopicLeaseCountForTest()).toBe(1);
   });
 
-  it('drops in-flight topic delivery when credentials are cleared during attachment download', async () => {
+  it('abandons the topic lease when credentials are cleared during attachment download', async () => {
     const events = collectMessages();
     let releaseDownload: ((value: {
       attachments: IMMessageEvent['attachments'];
@@ -541,10 +552,12 @@ describe('feishu group thread routing', () => {
     await wsClient.stop({
       announceOffline: false,
       reason: 'test-credentials-cleared',
+      discardPendingTopicLeases: true,
     });
     await handling;
 
     expect(events).toHaveLength(0);
+    expect(pendingTopicLeaseCountForTest()).toBe(0);
   });
 
 });
