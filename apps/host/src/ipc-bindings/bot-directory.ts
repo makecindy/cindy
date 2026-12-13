@@ -67,6 +67,8 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       organizerBotId: 'required',
       supportsGroupAssistant: 'optional',
       assistantEnabled: 'optional',
+      supportsBotReplyInThread: 'optional',
+      botReplyInThread: 'optional',
       supportsTopicMode: 'optional',
       chatMode: 'optional',
       topicPostPermission: 'optional',

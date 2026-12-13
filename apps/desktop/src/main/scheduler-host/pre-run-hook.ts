@@ -237,10 +237,15 @@ function stderrFailureReason(stderr: string, truncated: boolean): string {
     } catch {
     }
   }
-  const rawHead = text.split(/\r?\n/, 1)[0] ?? '';
-  if (!NODE_CRASH_LOCATION.test(rawHead)) return firstLine(text);
-  const errorLine = text.split(/\r?\n/).find(line => NODE_ERROR_LINE.test(line));
-  return firstLine(errorLine ?? rawHead);
+  const lines = text.split(/\r?\n/);
+  const location = lines.findIndex(line => NODE_CRASH_LOCATION.test(line));
+  if (location < 0) return firstLine(text);
+  const error = lines.findIndex(line => NODE_ERROR_LINE.test(line));
+  if (error <= location) return firstLine(text);
+  if (location > 0 && (truncated || text.startsWith('{')
+    || !lines.slice(location + 1, error).some(line => /^\s*\^+\s*$/.test(line))
+    || !/^\s+at \S/.test(lines[error + 1] ?? ''))) return firstLine(text);
+  return firstLine(lines[error]);
 }
 
 const POSIX_SHELL = '/bin/sh';

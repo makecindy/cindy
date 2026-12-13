@@ -9,6 +9,7 @@ import { eq } from 'drizzle-orm';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { GoalController, toPayload } from '../../../desktop/src/main/goal-host/controller.js';
+import { onUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.js';
 import { GoalStorage, type GoalDrizzleDb } from '../../../desktop/src/main/goal-host/storage.js';
 import { writeGoalEdit } from '../../../desktop/src/main/goal-host/writeGoalEdit.js';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.js';
@@ -108,6 +109,7 @@ export function createHostGoalRuntime(deps: {
     };
     const controller = new GoalController({
       sleepGate: OFF_SLEEP_WORK_GATE,
+      onIntervention: onUiSessionIntervention,
       storage: new GoalStorage(() => {
         if (retired || deps.getOwner() !== owner) throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
         return owner.client.drizzle;
@@ -199,7 +201,8 @@ export function createHostGoalRuntime(deps: {
       const owner = readOwner(ingress);
       const state = await new GoalStorage(() => owner.client.drizzle).get(id);
       if (readOwner(ingress) !== owner) throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
-      return state ? toPayload(state) : null;
+      const scope = current && current.owner === owner ? current : undefined;
+      return state ? toPayload(state, scope?.controller.waitingSince(id) ?? null) : null;
     },
     async set(inputGoal: SetGoalInput, ingress: HostIpcOwnerStamp, signal: AbortSignal) {
       const scope = scopeFor(ingress);

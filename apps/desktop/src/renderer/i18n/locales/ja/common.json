@@ -1101,11 +1101,6 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
-    "title": "次の自動化には Node.js が必要です",
-    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",
@@ -1277,19 +1272,6 @@
   "appBadge": {
     "attentionCount": "対応が必要なタスク：{{count}}"
   },
-  "deviceTerminal": {
-    "title": "ターミナル",
-    "openFailed": "ターミナルを開けませんでした",
-    "ended": "SSH 接続が終了しました",
-    "disconnected": "切断されました (終了コード {{code}})",
-    "reconnect": "再接続",
-    "retry": "再試行",
-    "errors": {
-      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
-      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
-      "SPAWN_FAILED": "ターミナルを起動できませんでした"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "ロック画面の操作",
     "windowsready": "現在の Cindy で有効です。Cindy を再起動すると管理者の再承認が必要です。",
@@ -1357,6 +1339,10 @@
     "zoomOut": "縮小",
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
+    "followWindow": "アクティブなウインドウに追従",
+    "moveWindowHere": "アクティブなウインドウをこの画面に移動",
+    "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",
+    "moveWindowFailed": "ウインドウを移動できません。ディスプレイを切り替えてください。",
     "gestureHint": "ピンチで拡大縮小。2本指でスクロール、画面移動モードではパン。長押しして移動するとドラッグします。",
     "textPlaceholder": "コンピューターに文字を入力",
     "sendText": "文字を送信",
@@ -1377,6 +1363,7 @@
     "directConnection": "パソコンに直接接続",
     "videoRelay": "サーバー経由の映像",
     "screenshotRelay": "サーバー経由のスクリーンショット",
+    "networkRoundTrip": "往復時間 {{value}} ms",
     "packetLoss": "パケット損失 {{value}}",
     "shortcut": {
       "open": "リモートデスクトップを開く",
@@ -12744,6 +12731,14 @@
       "styleTweaksSubmitting": "コメントを送信中…",
       "styleReset": "リセット",
       "styleTextLabel": "テキスト",
+      "bookmarks": {
+        "title": "マイブックマーク",
+        "add": "ブックマークに追加",
+        "edit": "ブックマークを編集",
+        "remove": "削除",
+        "empty": "ページを開き、アドレスバーの ☆ をクリックしてブックマークに追加します。",
+        "failed": "ブックマークにアクセスできません。もう一度お試しください。"
+      },
       "moreTools": "その他",
       "openInSystemBrowser": "システムブラウザで開く",
       "copyLink": "リンクをコピー",
@@ -14802,6 +14797,8 @@
               "resume": "再開"
             }
           },
+          "botReplyInThread": "ボットがスレッドで返信",
+          "botReplyInThreadHint": "グループの Cindy と仲間が元のメッセージのスレッドに返信します。既存のスレッドには影響しません。",
           "topicModeSection": "トピックモード",
           "topicMode": "トピックモード",
           "topicModeHint": "メインタイムラインの各投稿がトピックとなり、返信はそのトピック内にまとまります。グループオーナーと管理者はいつでも切り替えられます。",
@@ -16511,8 +16508,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 新しく始めましょう — これまでの会話はクリアしました。最初からどうぞ〜",
-          "help": "🤖 できることはこちらです:\n\n/new         新しく始める（現在の会話コンテキストをクリア）\n/project     プロジェクトフォルダを切り替えて作業（bot 側で実行し、デスクトップは引き継ぎません）\n/model       モデルを切り替える\n/permission  権限モードを調整する（auto / bypass / ask など）\n/ctr         デスクトップ版のプロジェクトをリモート操作する（操作中にもう一度送るとタスクを切り替え）\n/exctr       リモート操作を終了して個別チャットに戻る\n/help        できることを表示する\n\n実行中の処理を止めたいときは `!stop` を送ってください。現在の実行をすぐに中止し、順番待ちのメッセージも取り消します。タスクは残るので、続きから再開できます。\n\n普段はそのままメッセージを送ってください。ちゃんと聞いています〜",
+          "new": "🌱 新しいタスクを作成しました。これまでのメッセージは元のタスクに残ります。",
+          "help": "🤖 できることはこちらです:\n\n/new         新しいタスクを作成（メッセージは元のタスクに残ります）\n/project     プロジェクトフォルダを切り替えて作業（bot 側で実行し、デスクトップは引き継ぎません）\n/model       モデルを切り替える\n/permission  権限モードを調整する（auto / bypass / ask など）\n/ctr         デスクトップ版のプロジェクトをリモート操作する（操作中にもう一度送るとタスクを切り替え）\n/exctr       リモート操作を終了して個別チャットに戻る\n/help        できることを表示する\n\n実行中の処理を止めたいときは `!stop` を送ってください。現在の実行をすぐに中止し、順番待ちのメッセージも取り消します。タスクは残るので、続きから再開できます。\n\n普段はそのままメッセージを送ってください。ちゃんと聞いています〜",
           "unknownCommand": "`{{cmd}}` というコマンドはわかりませんでした 🤔\n使えるコマンド: /new、/model、/permission、/ctr、/exctr、/help",
           "detachedBySlash": "🚪 リモート操作を終了しました。個別チャットに戻ります。またデスクトップ版を操作したいときは /ctr を送ってください",
           "detachedByRevoke": "⚠️ デスクトップ版でリモート操作が解除されました。以降のメッセージは個別チャットに戻ります。",
@@ -18513,6 +18510,7 @@
       "label_other": "{{count}} 件の新着"
     },
     "messageNavRail": {
+      "answeredQuestion": "回答済みの質問",
       "onlyMine": "自分の質問だけ表示",
       "showAll": "すべての質問を表示",
       "you": "あなた",
@@ -18607,6 +18605,7 @@
       "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
+      "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
       "turnPolicyUnsupported": "このエンジンは、このチャットで必要なメッセージごとの権限確認に対応していません。Codex など別のエンジンに切り替え、元のチャットから再送してください。",
       "chooseAnotherModel": "別のモデルを選ぶ",
       "replyFailed": "返信を完了できませんでした",
@@ -24128,12 +24127,16 @@
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
       "anotherComputerHint": "コンピューターを選んでメンバーを追加",
       "onlyThisComputer": "利用できるのはこのコンピューターだけです。メンバーはここで動作します。",
+      "alreadyOnTeam": "チームに参加済み",
+      "appendTitle": "チームメンバーを追加",
+      "appendMembers_other": "{{count}} 人を追加",
       "emptyTeam": "メンバーはまだいません",
       "taskDirectory": "タスクのディレクトリ",
       "followLeadProject": "Lead に従う",
       "companionModel": "仲間のモデル",
       "acpEngine": "ACP",
       "companionBadge": "仲間",
+      "fillInitialTask": "よく使う初期タスクを入力：{{task}}",
       "waitForLead": "初期タスクのないメンバーは、Lead からの指示を待ちます。",
       "closeAddMember": "メンバー追加を閉じる",
       "addMemberHint": "役割を選んでメンバーを追加し、右側で設定を調整します。",
@@ -24166,12 +24169,18 @@
         },
         "blank": "空の編成",
         "modified": "未保存",
-        "saveChanges": "チームの変更を保存",
         "restore": "保存済みチームの内容に戻す",
-        "removeModifiedWarning": "このチームには未保存の変更があります。保存済みチームから削除すると、その変更も失われます。",
-        "keepFavorite": "そのままにする"
+        "removeConfirmTitle": "保存済みチームを削除しますか？",
+        "removeConfirmBody": "「{{name}}」が保存済みチームから削除されます。作成済みのチームやメンバーには影響しません。",
+        "removeConfirm": "削除",
+        "update": "保存済みチームを更新",
+        "updateNamed": "保存済みチーム「{{name}}」を更新",
+        "updateMenu": "「{{name}}」を更新",
+        "saveOptions": "保存オプション",
+        "saveAsNew": "新しいチームとして保存"
       },
       "templates": "共通テンプレート",
+      "modifiedTemplate": "変更あり",
       "developmentReview": "開発とレビュー",
       "developmentTest": "開発とテスト",
       "delivery": "開発から納品まで",
@@ -24189,6 +24198,7 @@
       "planner": "チーム構成",
       "engineAndModel": "エンジンとモデル",
       "permission": "権限",
+      "memberPermissionLabel": "権限：{{mode}}",
       "removeSelectedMember": "このメンバーを削除",
       "selectMember": "メンバーを選択して設定",
       "selectMemberHint": "タスク、モデル、権限、プロジェクト、実行コンピューターを変更できます。キャンバスの空白をクリックすると選択を解除できます。",
@@ -24438,6 +24448,7 @@
       "budgetLimited": "上限到達",
       "usageLimited": "利用上限",
       "capacityLimited": "モデルサービスが混雑",
+      "waiting": "待機中",
       "networkWaiting": "ネットワーク復旧待ち"
     },
     "turns": "{{used}} ターン",
@@ -24465,7 +24476,6 @@
     "capacityRetryAt": "{{time}} に再試行",
     "usageResumeNotice": "利用枠が回復しました。目標を再開します",
     "capacityRetryNotice": "モデルサービスが混雑していました。目標を再試行します",
-    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します",
     "complete": {
       "record": "目標達成 · {{turns}} ターン · {{duration}}"
     },
@@ -24492,7 +24502,9 @@
       "failed": "目標の設定に失敗しました",
       "set": "目標を設定しました。自動で進めます",
       "cleared": "目標をクリアしました"
-    }
+    },
+    "wake": "目標を起こす",
+    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {
     "sessionTitle": "レビュー · {{title}}",
@@ -27831,6 +27843,7 @@
       "footerOpenProject": "タスクを表示",
       "footerBack": "戻る",
       "footerClose": "閉じる",
+      "footerSwitchStatus": "切替",
       "sections": {
         "projects": "プロジェクト",
         "tasks": "タスク",
@@ -27852,6 +27865,24 @@
       "noAttentionTasks": "確認待ちのタスクはありません",
       "notificationsMuted": "このタスクの通知をミュートしました",
       "notificationsUnmuted": "このタスクの通知ミュートを解除しました"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
+    "title": "次の自動化には Node.js が必要です",
+    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
+  },
+  "deviceTerminal": {
+    "title": "ターミナル",
+    "openFailed": "ターミナルを開けませんでした",
+    "ended": "SSH 接続が終了しました",
+    "disconnected": "切断されました (終了コード {{code}})",
+    "reconnect": "再接続",
+    "retry": "再試行",
+    "errors": {
+      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
+      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
+      "SPAWN_FAILED": "ターミナルを起動できませんでした"
     }
   },
   "cloudComputer": {

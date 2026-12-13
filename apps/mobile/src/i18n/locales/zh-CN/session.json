@@ -11,6 +11,7 @@
     "all": "全部",
     "mine": "我的",
     "showAll": "显示全部提问",
+    "answeredQuestion": "回答提问",
     "onlyMine": "只看我的提问"
   },
   "githubPrs": {

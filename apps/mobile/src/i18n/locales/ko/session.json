@@ -11,6 +11,7 @@
     "all": "전체",
     "mine": "내 질문",
     "showAll": "모든 질문 보기",
+    "answeredQuestion": "답변한 질문",
     "onlyMine": "내 질문만 보기"
   },
   "githubPrs": {
