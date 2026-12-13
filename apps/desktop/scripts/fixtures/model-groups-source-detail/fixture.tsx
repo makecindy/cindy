@@ -225,8 +225,8 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, retiring }: {
-  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean; retiring: boolean;
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, retiring, allClosed }: {
+  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean; retiring: boolean; allClosed: boolean;
 }) {
   const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo));
   const { options, localProvidersLoaded } = useSourceOptions();
@@ -238,8 +238,8 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
   const alignmentRoute = useState<ModelGroupSourceRoute>(() => ({
     ...route, sources: [
-      { providerId: 'openai', accountId: 'default', weight: 1, ...(retiring ? { off: true } : {}) },
-      { providerId: 'openai', accountId: 'second', weight: 3 },
+      { providerId: 'openai', accountId: 'default', weight: 1, ...(retiring || allClosed ? { off: true } : {}) },
+      { providerId: 'openai', accountId: 'second', weight: 3, ...(allClosed ? { off: true } : {}) },
     ],
   }))[0];
   const visibleRoute = alignment ? alignmentRoute : persistedSources ? { ...route, sources: persistedSources } : route;
@@ -345,7 +345,7 @@ void mountPage({
     });
     let applied = false;
     const alignmentPlan = async (): Promise<ModelGroupAlignmentPlanView> => {
-      const blocked = ctx.data.alignmentState === 'blocked';
+      const blocked = ['blocked', 'all-closed', 'running'].includes(ctx.data.alignmentState);
       const retiring = ctx.data.alignmentState === 'retiring';
       const first = modelGroupSourceKey({ providerId: 'openai', accountId: 'default' });
       const second = modelGroupSourceKey({ providerId: 'openai', accountId: 'second' });
@@ -376,6 +376,7 @@ void mountPage({
         { key: second, actual: applied ? 5 : 2, projected: blocked ? 2 : 5, target: 6 },
       ];
       const moves = proposed.map(task => ({ sessionId: task.sessionId, title: task.title, from: first, to: second, targetKey }));
+      requestAnimationFrame(() => requestAnimationFrame(() => Object.assign(window, { alignmentFixtureReady: true })));
       return { planId, total: 8, unassigned: 0, sources, aligned: applied, moves: applied ? [] : moves,
         blocked: blocked ? ['running', 'context'] : [], details: {
           older: 4, otherComputers: 2,
@@ -421,6 +422,6 @@ void mountPage({
         reason: '按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅',
       }} />
     </main>
-  ) : <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} retiring={ctx.data.alignmentState === 'retiring'} mixedTier={ctx.data.mode === 'mixed-tier'}
+  ) : <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} retiring={ctx.data.alignmentState === 'retiring'} allClosed={ctx.data.alignmentState === 'all-closed'} mixedTier={ctx.data.mode === 'mixed-tier'}
     showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'} creditsDemo={ctx.data.mode === 'credits'} />,
 });

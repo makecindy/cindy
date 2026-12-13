@@ -27281,16 +27281,14 @@
   },
   "modelGroups": {
     "alignment": {
+      "entry_other": "새 설정에 맞춰 조정할 수 있는 작업 {{count}}개 · 보기",
+      "title_other": "새 설정에 맞춰 작업 {{count}}개 조정",
+      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 그대로 둡니다.",
+      "plannedTarget": "적용 후 → {{target}}",
       "pendingEntry_other": "전환 대기 {{count}}개 · 보기",
-      "actual": "실제 {{ratio}}",
-      "target": "{{ratio}}로 변경",
       "otherComputers_other": "다른 컴퓨터의 작업 {{count}}개 제외",
-      "retiring_other": "꺼진 {{source}}에 작업 {{count}}개가 남아 있음",
-      "retireAction": "옮기기",
-      "retireTitle": "꺼진 {{source}}의 작업 옮기기",
       "pendingTitle": "소스 전환 대기",
       "pendingDescription_other": "전환 대기 {{count}}개 · 각 작업의 다음 메시지에서 전환",
-      "description_other": "최근 24시간 동안 사용한 작업 {{count}}개 기준 · {{moves}}개 이동 · 다음 메시지에서 전환",
       "error": "분배를 업데이트하지 못했습니다. 최신 계획을 확인하고 다시 시도하세요.",
       "apply": "분배 적용",
       "cancel": "취소",
@@ -27301,15 +27299,13 @@
       "waiting": "다음 메시지를 기다리는 중",
       "taskCount_other": "{{count}}개",
       "unchanged": "유지 {{count}}개({{reasons}})",
-      "older_other": "더 오래된 작업 {{count}}개는 유지합니다. 캐시가 만료된 작업과 짧은 대화가 우선이며 실행 중인 작업은 이동하지 않습니다.",
-      "sourceTarget": "· 목표 {{count}}개",
+      "older_other": "이전 작업 {{count}}개는 이번에 조정하지 않습니다.",
       "sourceUnknown": "사용할 수 없는 소스",
-      "blockedTitle": "아직 이동할 수 없는 작업이 있습니다",
       "reason": {
         "cache-expired": "캐시 만료",
         "shorter": "짧은 대화",
         "account-only": "계정만 변경",
-        "balance": "현재 분배 조정"
+        "balance": "새 설정에 맞춰 조정"
       },
       "stay": {
         "context": "대상 컨텍스트 창이 작음",
@@ -27317,7 +27313,6 @@
         "engine": "엔진이 다름",
         "running": "실행 중",
         "at-target": "이미 목표 소스 사용 중",
-        "recently-aligned": "최근 이동함",
         "pending": "이미 전환 예정",
         "unassigned": "미할당",
         "not-needed": "이동 불필요"
@@ -27328,18 +27323,9 @@
         "engine": "{count}개: 엔진이 다름",
         "running": "{count}개: 실행 중",
         "at-target": "{count}개: 이미 목표 소스 사용 중",
-        "recently-aligned": "{count}개: 최근 이동함",
         "pending": "{count}개: 이미 전환 예정",
         "unassigned": "{count}개: 미할당",
         "not-needed": "{count}개: 이동 불필요"
-      },
-      "blocked": {
-        "context": "대상 컨텍스트 창에 들어가지 않는 대화가 있습니다.",
-        "unavailable": "대상 소스를 사용할 수 없습니다.",
-        "engine": "같은 엔진 안에서만 이동할 수 있습니다.",
-        "running": "실행 중인 작업이 있습니다.",
-        "recently-aligned": "최근 24시간 안에 이동한 작업이 있습니다.",
-        "pending": "다른 전환이 예정된 작업이 있습니다."
       }
     },
     "title": "스마트 라우팅",

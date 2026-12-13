@@ -23,9 +23,11 @@ export default {
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
     'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
-    'alignment-retiring': { about: 'Disabled source still has tasks and takes precedence over a ratio deviation', data: { mode: 'alignment', alignmentState: 'retiring' } },
+    'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
+    'alignment-all-closed': { about: 'No move entry when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
+    'alignment-running': { about: 'No move entry when all tasks are running', data: { mode: 'alignment', alignmentState: 'running' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
@@ -38,51 +40,40 @@ export default {
     }
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
-      await entry.waitFor();
-      const retiring = ui.case === 'alignment-retiring';
-      if (retiring) {
-        assert.equal(await entry.getAttribute('data-model-group-alignment-entry'), 'retiring');
-        assert.match(await entry.textContent(), /关掉的 .+ 上还有 2 个任务.*换走/);
-      }
-      if (ui.case === 'alignment-preview' || retiring) await ui.capture('entry');
-      await entry.click();
-      const dialog = page.getByRole('dialog');
-      await dialog.getByRole('heading', { name: retiring ? /换走关掉的 .+ 上的任务/
-        : await ui.t('modelGroups.alignment.target', { ratio: '1 : 3' }) }).waitFor();
-      await dialog.getByText(/不含其他电脑上的 2 个任务/).waitFor();
-      if (retiring) {
-        await ui.capture('confirmation');
+      const count = ui.case === 'alignment-retiring' ? 2 : 3;
+      if (['alignment-blocked', 'alignment-all-closed', 'alignment-running'].includes(ui.case)) {
+        await page.waitForFunction(() => window.alignmentFixtureReady);
+        assert.equal(await entry.count(), 0);
         return;
       }
-      if (ui.case === 'alignment-blocked') {
-        await dialog.locator('[data-alignment-blocked]').waitFor();
-        assert.equal(await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).isDisabled(), true);
-        const unchanged = dialog.getByRole('button', { name: /不动的 8 个/ });
-        await unchanged.waitFor();
-        await unchanged.click();
-        assert.equal(await dialog.getByText('目标来源放不下', { exact: true }).count(), 3);
-        await unchanged.click();
-        await ui.capture('blocked');
-      } else if (ui.case === 'alignment-pending') {
+      await entry.waitFor();
+      assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count }));
+      if (ui.case === 'alignment-preview') await ui.capture('entry');
+      await entry.click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) }).waitFor();
+      await dialog.getByText(await ui.t('modelGroups.alignment.applyDescription'), { exact: true }).waitFor();
+      const planned = dialog.locator('[data-provider-task-planned-target]');
+      assert.equal(await planned.count(), count);
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
+      assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      if (ui.case === 'alignment-pending') {
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
         const pending = page.locator('[data-model-group-alignment-entry="pending"]');
         await pending.waitFor();
         await ui.capture('pending-entry');
         await pending.click();
         await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.pendingTitle') }).waitFor();
+        assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 3);
+        assert.equal(await planned.count(), 0);
         await ui.capture('pending');
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.undo') }).click();
-        await page.locator('[data-model-group-alignment-entry="deviation"]').waitFor();
+        await page.locator('[data-model-group-alignment-entry="proposed"]').waitFor();
       } else {
-        assert.equal(await dialog.locator('[data-provider-task-next-turn="pendingSwitch"]').count(), 3);
-        assert.equal(await dialog.getByText('GPT-6.2-Sol', { exact: true }).count(), 3);
-        assert.equal(await dialog.locator('[data-provider-task-next-turn="pendingSwitch"]').filter({ hasText: 'GPT-6.2-Sol' }).count(), 3);
-        await dialog.getByText('· 目标 2', { exact: true }).waitFor();
-        const staying = dialog.locator('button[aria-expanded=false]');
         assert.equal(await dialog.getByText('检查跨端消息').count(), 0);
-        await staying.click();
+        await dialog.locator('button[aria-expanded=false]').click();
         await dialog.getByText('检查跨端消息').waitFor();
-        await staying.count();
         await dialog.locator('button[aria-expanded=true]').click();
         await ui.capture('confirmation');
       }

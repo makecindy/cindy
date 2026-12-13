@@ -135,10 +135,11 @@ function ProviderTaskRowFrame({ sessionId, readIntent, children }: { sessionId: 
   return <div className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">{children}</div>;
 }
 
-export function ProviderTaskListRow({ row, fallback, statusText, onClose, renderRoutingLabel }: {
+export function ProviderTaskListRow({ row, fallback, statusText, planned = false, onClose, renderRoutingLabel }: {
   row: Omit<ProviderTaskRow, 'session' | 'filterModel' | 'currentModel'> & Partial<Pick<ProviderTaskRow, 'session' | 'currentModel'>> & { modelName?: string };
   fallback?: { sessionId: string; title: string; model: string };
   statusText?: string;
+  planned?: boolean;
   onClose: () => void;
   renderRoutingLabel?: (routeId?: string) => ReactNode;
 }) {
@@ -154,7 +155,7 @@ export function ProviderTaskListRow({ row, fallback, statusText, onClose, render
     const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
     const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
     const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
-    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
+    const nextTurnText = nextTurn ? t(planned ? 'modelGroups.alignment.plannedTarget' : `${key}.nextTurnTarget`, {
       target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
     }) : undefined;
     return <ProviderTaskRowFrame sessionId={id} readIntent={shown && !!session && !session.remoteHostId}>
@@ -182,7 +183,7 @@ export function ProviderTaskListRow({ row, fallback, statusText, onClose, render
           </div>
         </div>
       </div>
-      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
+      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={planned ? undefined : nextTurn?.kind} data-provider-task-planned-target={planned || undefined}>
         <span className="min-w-0 break-words">{nextTurnText}</span>
         {nextTurn?.routing && renderRoutingLabel?.(nextTurn.routing.routeId)}
       </div>}

@@ -75,11 +75,11 @@ export interface ModelGroupAlignmentPlanView {
   sources: { key: string; actual: number; target: number | null; projected: number }[];
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
-  blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'recently-aligned' | 'pending')[];
+  blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'pending')[];
   details?: ModelGroupAlignmentDetails;
 }
 
-export type ModelGroupAlignmentStayReason = 'running' | 'at-target' | 'recently-aligned' | 'pending' | 'unassigned' | 'context' | 'unavailable' | 'engine' | 'not-needed';
+export type ModelGroupAlignmentStayReason = 'running' | 'at-target' | 'pending' | 'unassigned' | 'context' | 'unavailable' | 'engine' | 'not-needed';
 export type ModelGroupAlignmentMoveReason = 'cache-expired' | 'shorter' | 'account-only';
 
 export interface ModelGroupAlignmentTaskView {
