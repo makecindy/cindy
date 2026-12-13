@@ -224,9 +224,11 @@ export const telegramIm = createPersonalTelegramTransport(host, {
   translate: key => t(key),
 });
 export const dingtalkIm = createDingTalkIM(host, {
+  get captureOwnership() { return regionalClientGate.personalOwnership('dingtalk'); },
   fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
 });
 export const wecomIm: WecomIM = createWecomIM(host, {
+  get captureOwnership() { return regionalClientGate.personalOwnership('wecom'); },
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   admitMember: (chatId) => personalChatMembersAllowed('wecom', wecomIm.getConfigState().botId ?? '', chatId),
 });

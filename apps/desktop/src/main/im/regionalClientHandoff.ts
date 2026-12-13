@@ -9,6 +9,10 @@ export function regionalPlatformOf(name: string): RegionalPlatform | null {
   return PLATFORMS.includes(head) ? head as RegionalPlatform : null;
 }
 
+export async function quiesceRegionalSessions(sessions: readonly { channel: string; disposeAllSessions(): Promise<void> }[]) {
+  await Promise.all(sessions.filter(session => regionalPlatformOf(session.channel)).map(session => session.disposeAllSessions()));
+}
+
 export interface RegionalTransport {
   readonly platform: RegionalPlatform;
   identity(): string | null;
@@ -39,7 +43,12 @@ type Phase = 'idle' | 'booting' | 'local' | 'draining' | 'quarantined' | 'remote
 type Check = () => void;
 type Ownership = ReturnType<typeof createRegionalOwnership>;
 type Lease = NonNullable<ReturnType<Ownership['recover']>['lease']>;
-interface Entry { transport: RegionalTransport; live: boolean; closed: boolean; claim?: { releaseAfterClose(): void }; closing?: Promise<void> }
+interface Entry {
+  transport: RegionalTransport;
+  live: boolean;
+  claims: Map<string, ReturnType<Lease['reserveCredential']> & { confirmClosed(): void }>;
+  closing?: Promise<void>;
+}
 interface Pending { op: string; epoch: number; finish: 'drained' | 'abort'; resume: Phase; job?: Promise<RegionalReceipt> }
 interface TeammateTransport { im: { init(): Promise<void>; dispose(strict?: boolean): Promise<void> } }
 
@@ -57,6 +66,7 @@ export function createRegionalClientGate() {
   let generation = 0;
   let pending: Pending | undefined;
   const entries = new Set<Entry>();
+  const personal = new Map<RegionalPlatform, Entry>();
   const inflight = new Set<Promise<unknown>>();
   const counts = { starts: 0, closes: 0, conflicts: 0 };
 
@@ -69,7 +79,7 @@ export function createRegionalClientGate() {
       if (covered.size !== PLATFORMS.length || ports!.personal.length !== PLATFORMS.length) refuse('REGIONAL_TRANSPORT_UNAVAILABLE');
     },
     assertDrained() {
-      if (phase !== 'draining' || inflight.size || [...entries].some(entry => entry.live || entry.claim || entry.closing))
+      if (phase !== 'draining' || inflight.size || [...entries].some(entry => entry.live || entry.claims.size || entry.closing))
         refuse('REGIONAL_IM_NOT_DRAINED');
     },
     assertActive() {
@@ -110,40 +120,81 @@ export function createRegionalClientGate() {
   }
 
   function register(transport: RegionalTransport): Entry {
-    const entry: Entry = { transport, live: false, closed: true };
+    const entry: Entry = { transport, live: false, claims: new Map() };
     entries.add(entry);
     return entry;
+  }
+
+  function releasePrevious(entry: Entry, keep: string | null) {
+    for (const [identity, claim] of entry.claims) {
+      if (identity === keep) continue;
+      claim.confirmClosed();
+      claim.releaseAfterClose();
+      entry.claims.delete(identity);
+    }
+  }
+
+  function reserve(entry: Entry, identity: string) {
+    if (entry.closing || !entries.has(entry)) refuse();
+    const current = entry.claims.get(identity);
+    if (current) return current.assertCurrent();
+    startup?.();
+    let closed = false;
+    const claim = lease!.reserveCredential(entry.transport.platform, identity, () => {
+      if (!closed) refuse('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    });
+    entry.claims.set(identity, { ...claim, confirmClosed() { closed = true; } });
+    entry.live = true;
+    counts.starts += 1;
+  }
+
+  function personalEntry(platform: RegionalPlatform) {
+    return personal.get(platform) ?? refuse('REGIONAL_TRANSPORT_UNAVAILABLE');
+  }
+
+  function personalOwnership(platform: RegionalPlatform) {
+    if (!ports) return undefined;
+    return () => {
+      const assertCurrent = capture(true);
+      const entry = personalEntry(platform);
+      return {
+        signal: lease!.signal,
+        assertCurrent,
+        reserveCredential(identity: string | null) {
+          assertCurrent();
+          if (identity !== null) reserve(entry, identity);
+          return () => {
+            assertCurrent();
+            releasePrevious(entry, identity);
+            entry.live = identity !== null;
+          };
+        },
+      };
+    };
   }
 
   async function startEntry(entry: Entry, starting = false): Promise<void> {
     const check = capture(starting);
     if (entry.live || entry.closing) return;
     const identity = entry.transport.identity();
-    if (!identity) return;
-    startup?.();
-    try {
-      entry.claim = lease!.reserveCredential(entry.transport.platform, identity, () => {
-        if (!entry.closed) refuse('IM_TRANSPORT_CLOSE_UNCONFIRMED');
-      });
-    } catch {
-      check();
-      counts.conflicts += 1;
-      return;
-    }
-    entry.live = true;
-    entry.closed = false;
-    counts.starts += 1;
+    if (identity) {
+      try {
+        reserve(entry, identity);
+      } catch {
+        check();
+        counts.conflicts += 1;
+        return;
+      }
+    } else if (personal.get(entry.transport.platform) !== entry) return;
     await entry.transport.start();
     check();
   }
 
   function closeEntry(entry: Entry): Promise<void> {
     entry.closing ??= entry.transport.close().then(() => {
-      entry.closed = true;
+      releasePrevious(entry, null);
       entry.live = false;
       counts.closes += 1;
-      entry.claim?.releaseAfterClose();
-      entry.claim = undefined;
     }).finally(() => { entry.closing = undefined; });
     return entry.closing;
   }
@@ -154,9 +205,11 @@ export function createRegionalClientGate() {
     try {
       await p.quiesce();
       while (inflight.size) await Promise.allSettled([...inflight]);
+      await p.serialize(async () => undefined);
+      const closed = await Promise.allSettled([...entries].map(closeEntry));
+      if (closed.some(result => result.status === 'rejected')) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+      await p.quiesce();
       return await p.serialize(async () => {
-        const closed = await Promise.allSettled([...entries].map(closeEntry));
-        if (closed.some(result => result.status === 'rejected')) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
         const receipt = o[job.finish](p.control, job.op, job.epoch);
         phase = job.resume;
         pending = undefined;
@@ -232,7 +285,14 @@ export function createRegionalClientGate() {
       if (ports) refuse('REGIONAL_HANDOFF_ENABLED');
       ownership = createRegionalOwnership('desktop', next.identity, next.lifetime, evidence);
       ports = next;
-      for (const transport of next.personal) register(transport);
+      for (const transport of next.personal) personal.set(transport.platform, register(transport));
+    },
+    personalOwnership,
+    stopPersonal(platform: RegionalPlatform, fallback: () => Promise<void>) {
+      return run(platform, () => ports ? closeEntry(personalEntry(platform)) : fallback());
+    },
+    startPersonal(platform: RegionalPlatform, fallback: () => Promise<void>) {
+      return run(platform, () => ports ? startEntry(personalEntry(platform)) : fallback());
     },
     enabled: () => ports !== undefined,
     phase: () => phase,
@@ -266,12 +326,22 @@ export function createRegionalClientGate() {
       const original = transport.im;
       const entry = register({
         platform, identity,
-        start: () => original.init(),
+        start: () => Reflect.apply(original.init, original, [true]),
         close: () => original.dispose(true),
       });
       const im = new Proxy(original, {
         get(target, key) {
-          if (key === 'init') return () => startEntry(entry);
+          if (key === 'init' || key === 'initStrict') return () => run(platform, () => startEntry(entry));
+          if ((platform === 'wecom' && key === 'setConfig') || (platform === 'dingtalk' && key === 'saveCredentials')) {
+            return async (payload: unknown, ...args: unknown[]) => run(platform, async check => {
+              const id = payload && typeof payload === 'object' && Reflect.get(payload, platform === 'wecom' ? 'botId' : 'appKey');
+              if (typeof id !== 'string' || !id.trim() || entry.live) refuse();
+              reserve(entry, id.trim());
+              const result = await Reflect.apply(Reflect.get(target, key), target, [payload, ...args]);
+              check();
+              return result;
+            });
+          }
           if (key === 'dispose') return () => closeEntry(entry).then(() => { entries.delete(entry); });
           const value: unknown = Reflect.get(target, key);
           return typeof value === 'function' ? value.bind(target) : value;

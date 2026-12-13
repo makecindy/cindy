@@ -16,7 +16,7 @@ import {
   sessionRuntimeControlOwnerEpochMatches,
 } from '../maker-ipc/sessionRuntimeControl.js';
 import { sessions } from '../localDb/schema';
-import { regionalClientGate, type RegionalClientPorts } from './regionalClientHandoff.js';
+import { regionalClientGate, quiesceRegionalSessions, type RegionalClientPorts } from './regionalClientHandoff.js';
 import {
   im,
   clientModeIm,
@@ -255,8 +255,8 @@ export function startImOrchestrators(): void {
       wecom: {
         identity: () => wecomIm.getConfigState().botId,
         isBusy: () => getImOrchestrator('wecom')?.turnRunner.hasActiveWork() === true,
-        stop: () => regionalClientGate.run('wecom', () => wecomIm.dispose()),
-        start: () => regionalClientGate.run('wecom', () => wecomIm.init()),
+        stop: () => regionalClientGate.stopPersonal('wecom', () => wecomIm.dispose()),
+        start: () => regionalClientGate.startPersonal('wecom', () => wecomIm.init()),
         clear: () => regionalClientGate.run('wecom', async () => {
           await wecomIm.clearCredentials();
         }),
@@ -264,8 +264,8 @@ export function startImOrchestrators(): void {
       dingtalk: {
         identity: () => dingtalkIm.getPublicState().appKey,
         isBusy: () => getImOrchestrator('dingtalk')?.turnRunner.hasActiveWork() === true,
-        stop: () => regionalClientGate.run('dingtalk', () => dingtalkIm.dispose()),
-        start: () => regionalClientGate.run('dingtalk', () => dingtalkIm.init()),
+        stop: () => regionalClientGate.stopPersonal('dingtalk', () => dingtalkIm.dispose()),
+        start: () => regionalClientGate.startPersonal('dingtalk', () => dingtalkIm.init()),
         clear: () => regionalClientGate.run('dingtalk', () => dingtalkIm.clearCredentials()),
       },
       discord: {
@@ -551,15 +551,15 @@ export function enableRegionalClientHandoff(
   regionalClientGate.enable({
     ...ports,
     personal: [
-      { platform: 'dingtalk', identity: secret('dingtalk-bot-app-key'), start: () => dingtalkIm.init(), close: () => dingtalkIm.dispose(true) },
-      { platform: 'wecom', identity: secret('wecom-bot-id'), start: () => wecomIm.init(), close: () => wecomIm.dispose(true) },
+      { platform: 'dingtalk', identity: secret('dingtalk-bot-app-key'), start: () => dingtalkIm.init(true), close: () => dingtalkIm.dispose(true) },
+      { platform: 'wecom', identity: secret('wecom-bot-id'), start: () => wecomIm.init(true), close: () => wecomIm.dispose(true) },
       { platform: 'wechat', identity: () => 'personal', start: () => wechatIm.init(), close: () => wechatIm.dispose() },
     ],
     imStarted: () => connectionLifecycle.isStarted(),
     serialize: operation => connectionLifecycle.exclusive(operation),
     quiesce: async () => {
       wechatIm.cancelAuthorization();
-      await Promise.all((['wechat', 'wecom', 'dingtalk'] as const).map(channel => getImOrchestrator(channel)?.disposeAllSessions()));
+      await quiesceRegionalSessions(listImOrchestrators());
     },
   });
 }

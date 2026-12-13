@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { createSerializedConnectionLifecycle } from '../connectionLifecycle.js';
-import { createRegionalClientGate, type RegionalPlatform, type RegionalProxy } from '../regionalClientHandoff.js';
+import { createRegionalClientGate, quiesceRegionalSessions, type RegionalPlatform, type RegionalProxy } from '../regionalClientHandoff.js';
 import { createRegionalOwnership, type RegionalEvidence } from '../regionalOwnershipCore.js';
 
 const roots: string[] = [];
@@ -238,4 +238,82 @@ it('fences a failed reclaim, closes what started and returns to the prior holder
   personal.wechat.startError = false;
   expect((await gate.reclaim('retry', 1)).epoch).toBe(2);
   expect(gate.phase()).toBe('local');
+});
+
+it('lets inbound work queued during close finish and stops late sessions before releasing', async () => {
+  const { gate, personal, lifecycle, net } = fixture();
+  await gate.reclaim('boot', 0);
+  const close = personal.dingtalk.close;
+  let inbound = false;
+  personal.dingtalk.close = async () => {
+    await lifecycle.runWhileStarted(async () => { inbound = true; });
+    await close();
+  };
+  const transfer = gate.handover('handoff', 1);
+  await settle();
+  expect(inbound).toBe(true);
+  expect((await transfer).phase).toBe('drained');
+  expect(net.quiesced).toBe(2);
+});
+
+it('awaits both personal and teammate sessions and leaves unrelated channels running', async () => {
+  const done = deferred();
+  const stopped: string[] = [];
+  const jobs = ['wecom', 'wecom', 'dingtalk', 'wechat', 'feishu'].map((channel, i) => ({
+    channel, async disposeAllSessions() {
+      if (i === 1) await done.promise;
+      stopped.push(channel);
+    },
+  }));
+  let released = false;
+  const drain = quiesceRegionalSessions(jobs).then(() => { released = true; });
+  await settle();
+  expect(released).toBe(false);
+  expect(stopped).toEqual(['wecom', 'dingtalk', 'wechat']);
+  done.resolve();
+  await drain;
+  expect(stopped.at(-1)).toBe('wecom');
+});
+
+it('requires confirmed teammate startup during reclaim and aborts on failure', async () => {
+  const { gate } = fixture();
+  gate.wrapTeammate('wecom', { im: {
+    async init(strict?: boolean) { if (strict) throw new Error('not ready'); },
+    async dispose() {},
+  } }, () => 'teammate');
+  await expect(gate.reclaim('boot', 0)).rejects.toThrow('not ready');
+  await settle();
+  expect(gate.phase()).toBe('idle');
+  expect(gate.counts().live).toBe(0);
+});
+
+it.each(['wecom', 'dingtalk'] as const)('guards %s adds, personal replacements and reconnects until confirmed close', async platform => {
+  const { gate, personal } = fixture();
+  const calls: string[] = [];
+  const teammate = () => gate.wrapTeammate(platform, { im: {
+    async init() {}, async dispose() {},
+    async setConfig({ botId }: { botId: string }) { calls.push(botId); },
+    async saveCredentials({ appKey }: { appKey: string }) { calls.push(appKey); },
+  } }, () => null);
+  const add = (item: ReturnType<typeof teammate>, id: string) => platform === 'wecom'
+    ? item.im.setConfig({ botId: id }) : item.im.saveCredentials({ appKey: id });
+  const first = teammate();
+  const other = teammate();
+  await gate.reclaim('boot', 0);
+  const old = personal[platform].identity()!;
+  await expect(add(first, old)).rejects.toThrow();
+  await add(first, 'taken');
+  const owner = gate.personalOwnership(platform)!();
+  expect(() => owner.reserveCredential('taken')).toThrow();
+  owner.reserveCredential(old)();
+  const confirm = owner.reserveCredential('new');
+  await expect(add(other, old)).rejects.toThrow();
+  await expect(add(other, 'new')).rejects.toThrow();
+  confirm();
+  await add(other, old);
+  expect(calls).toEqual(['taken', old]);
+  await first.im.dispose();
+  owner.reserveCredential('taken')();
+  expect((await gate.handover('handoff', 1)).phase).toBe('drained');
+  expect(() => owner.reserveCredential('late')).toThrow();
 });
