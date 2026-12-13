@@ -317,6 +317,27 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const watchedRemoteDrafts = new Set<{ deviceId: string; sessionKey: string }>();
   const clearEpochByKey = new Map<string, number>();
   const inFlightLocalClearsByKey = new Map<string, number>();
+  const pendingLocalClearRecordsByKey = new Map<string, Map<number, {
+    record: ComposerDraftRecord;
+    op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment';
+    rejected?: boolean;
+  }>>();
+  const localClearBatchByKey = new Map<string, {
+    unconfirmed: boolean;
+    clearRevision: number | undefined;
+    clearRevisionAtStart: number;
+    rejected: boolean;
+    count: number;
+    carriedUnconfirmed: boolean;
+  }>();
+  const pendingLocalClearRecoveriesByKey = new Map<string, {
+    ownerAtStart: string;
+    generation: number;
+    clearRevisionAtStart: number;
+    count: number;
+    carriedUnconfirmed: boolean;
+  }>();
+  let localClearRecoveryRunToken: object | null = null;
   const localClearRevisionByKey = new Map<string, number>();
   const inFlightTextByKey = new Map<string, DraftTextWrite>();
   const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; allowDuringIme: boolean; clearEpoch: number; localOwner?: DataOwnerGeneration }>();
@@ -560,6 +581,37 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return { text, plain, richKey, pending, hasPendingLocalTextTimer };
   }
 
+  function stashLocalClearRecord(
+    revKey: string,
+    record: ComposerDraftRecord,
+    op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment',
+    rejected = false,
+  ): void {
+    let stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
+    if (!stashedByRevision) {
+      stashedByRevision = new Map();
+      pendingLocalClearRecordsByKey.set(revKey, stashedByRevision);
+    }
+    stashedByRevision.set(record.revision, { record, op, rejected });
+    if (stashedByRevision.size > 32) {
+      let latestTextRevision: number | undefined;
+      for (const [revision, entry] of stashedByRevision) {
+        if ((entry.op === 'setText' || entry.op === 'hydrate')
+          && (latestTextRevision === undefined || revision > latestTextRevision)) {
+          latestTextRevision = revision;
+        }
+      }
+      let oldestPrunableRevision: number | undefined;
+      for (const revision of stashedByRevision.keys()) {
+        if (revision === latestTextRevision) continue;
+        if (oldestPrunableRevision === undefined || revision < oldestPrunableRevision) {
+          oldestPrunableRevision = revision;
+        }
+      }
+      if (oldestPrunableRevision !== undefined) stashedByRevision.delete(oldestPrunableRevision);
+    }
+  }
+
   function applyRecord(
     record: ComposerDraftRecord,
     op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment',
@@ -569,11 +621,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, remoteDeviceId);
     if (!isDraftSnapshotCurrent(revKey, record.revision)) return;
+    if (!remoteDeviceId && record.revision <= (localClearRevisionByKey.get(revKey) ?? -1)) return;
     const pending = pendingRemoteClearsByKey.get(key);
     if (pending && pending.deviceId === remoteDeviceId) {
       if (!pending.latestRecord || record.revision > pending.latestRecord.revision) {
         pending.latestRecord = record;
       }
+      return;
+    }
+    if (!remoteDeviceId && ((inFlightLocalClearsByKey.get(revKey) ?? 0) > 0
+      || pendingLocalClearRecoveriesByKey.has(revKey))) {
+      stashLocalClearRecord(revKey, record, op);
       return;
     }
     lastRevisionByKey.set(revKey, record.revision);
@@ -682,6 +740,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     lastRevisionByKey.set(revKey, revision);
+    localClearRevisionByKey.set(revKey, Math.max(localClearedRev, revision));
     bumpClearEpoch(key);
     if (remoteDeviceId) rememberSyncedText(revKey, revision, '', 'null');
     else syncedTextByHostKey.delete(revKey);
@@ -761,6 +820,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (syncedTextByHostKey.get(revKey)?.retained) return;
     } else bumpClearEpoch(key);
     lastRevisionByKey.set(revKey, revision);
+    localClearRevisionByKey.set(
+      revKey,
+      Math.max(localClearRevisionByKey.get(revKey) ?? 0, revision),
+    );
     rememberSyncedText(revKey, revision, '', 'null', {
       richKey: JSON.stringify(adapter.getDraftSnapshot(localKey).text ?? null),
       edit: localEdits.get(key) ?? 0,
@@ -1206,41 +1269,57 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     await refreshLocalProjection(ownerId, prefix, generation);
   }
 
-  async function refreshLocalProjection(ownerId: string, prefix: string, generation: number): Promise<void> {
-    if (localProjectionConnection === null || !isOwnerGenerationCurrent(ownerId, generation)) return;
+  async function refreshLocalProjection(ownerId: string, prefix: string, generation: number): Promise<'ok' | 'stale' | 'failed'> {
+    if (localProjectionConnection === null || !isOwnerGenerationCurrent(ownerId, generation)) return 'failed';
     const localOwner = captureLocalDraftOwner(ownerId);
-    if (usesDesktopDraftOwnerStamp() && !localOwner) return;
+    if (usesDesktopDraftOwnerStamp() && !localOwner) return 'failed';
     const request = ++listRequest;
     const revisions = new Map(lastRevisionByKey);
     const isCurrent = () => request === listRequest && isRequestOwnerCurrent(ownerId, generation, localOwner);
     try {
       const api = typeof window === 'undefined' ? undefined : window.electronAPI?.composerDraft;
-      if (!api) return;
+      if (!api) return 'failed';
       const listed = await api.list();
-      if (!isCurrent()) return;
+      if (!isCurrent()) return 'stale';
       const local = (sessionKey: string) => {
         const key = fromHostDraftSessionKey(sessionKey);
         return key === NEW_MAKER_DRAFT_KEY || !(adapter.resolveRemoteSessionDeviceId?.(key) || knownRemoteDeviceByKey.has(prefix + key));
       };
+      const listedDraftSessionKeys = new Set(listed.drafts.map((draft) => draft.sessionKey));
       for (const draft of listed.drafts) {
-        const seen = lastRevisionByKey.get(hostRevisionKey(prefix + fromHostDraftSessionKey(draft.sessionKey)));
-        if (local(draft.sessionKey) && (seen === undefined || draft.revision > seen)) applyRecord(draft, 'hydrate');
+        const revisionKey = hostRevisionKey(prefix + fromHostDraftSessionKey(draft.sessionKey));
+        const seen = lastRevisionByKey.get(revisionKey);
+        const syncedRevision = syncedTextByHostKey.get(revisionKey)?.revision;
+        if (local(draft.sessionKey)
+          && (seen === undefined || draft.revision > seen
+            || (draft.revision === seen && syncedRevision !== draft.revision))) {
+          applyRecord(draft, 'hydrate');
+        }
       }
       for (const [sessionKey, clearedAt] of Object.entries(listed.clearedBySessionKey ?? {})) {
         const key = fromHostDraftSessionKey(sessionKey);
         const revisionKey = hostRevisionKey(prefix + key);
         const seen = revisions.get(revisionKey);
         if (isHostClearConsumed(revisionKey, clearedAt)) continue;
+        if (listedDraftSessionKeys.has(sessionKey)) continue;
         if (seen !== undefined && seen === lastRevisionByKey.get(revisionKey) && seen <= listed.revision
           && local(sessionKey)) {
           recordConsumedHostClear(revisionKey, listed.revision, clearedAt);
           if (canWithdrawProjection(key)) applyClearEvent(sessionKey, listed.revision);
           else retainLocalDraftOverClear(sessionKey, listed.revision);
+        } else if (seen === undefined && local(sessionKey)) {
+          recordConsumedHostClear(revisionKey, listed.revision, clearedAt);
+          localClearRevisionByKey.set(
+            revisionKey,
+            Math.max(localClearRevisionByKey.get(revisionKey) ?? 0, listed.revision),
+          );
         }
       }
+      return 'ok';
     } catch (err) {
       if (isCurrent()) hydratedOwners.delete(prefix);
       log.warn('composer draft host hydration failed', err);
+      return isCurrent() ? 'failed' : 'stale';
     }
   }
 
@@ -1730,6 +1809,21 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
 
     inFlightLocalClearsByKey.set(revKey, (inFlightLocalClearsByKey.get(revKey) ?? 0) + 1);
+    const carriedUnconfirmed = pendingLocalClearRecoveriesByKey.delete(revKey);
+    let batch = localClearBatchByKey.get(revKey);
+    if (!batch) {
+      batch = {
+        unconfirmed: false,
+        clearRevision: undefined,
+        clearRevisionAtStart: localClearRevisionByKey.get(revKey) ?? 0,
+        rejected: false,
+        count: 1,
+        carriedUnconfirmed,
+      };
+      localClearBatchByKey.set(revKey, batch);
+    } else {
+      batch.count += 1;
+    }
     try {
       const res = await invokeMutate(target, {
         op: 'clear',
@@ -1738,8 +1832,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: clearedAt,
       }, localOwner);
-      if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
+      if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) {
+        batch.unconfirmed = true;
+        return;
+      }
       if (res) {
+        if (res.draft) {
+          batch.rejected = true;
+          stashLocalClearRecord(revKey, res.draft, 'hydrate', true);
+        } else {
+          batch.clearRevision = batch.clearRevision === undefined
+            ? res.revision
+            : Math.max(batch.clearRevision, res.revision);
+        }
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
         if (!res.draft && res.clearedAt !== undefined) recordConsumedHostClear(revKey, res.revision, res.clearedAt);
         if (res.applied) {
@@ -1748,15 +1853,136 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             Math.max(localClearRevisionByKey.get(revKey) ?? 0, res.revision),
           );
         }
+      } else {
+        batch.unconfirmed = true;
       }
     } catch (err) {
+      batch.unconfirmed = true;
       log.debug('pushClear failed', { localKey, error: String(err) });
     } finally {
       if (isOwnerGenerationCurrent(ownerAtStart, generation)) {
         const nextCount = (inFlightLocalClearsByKey.get(revKey) ?? 0) - 1;
-        if (nextCount > 0) inFlightLocalClearsByKey.set(revKey, nextCount);
-        else inFlightLocalClearsByKey.delete(revKey);
+        if (nextCount > 0) {
+          inFlightLocalClearsByKey.set(revKey, nextCount);
+        } else {
+          inFlightLocalClearsByKey.delete(revKey);
+          finishLocalClearBatch(revKey, ownerAtStart, generation);
+        }
       }
+    }
+  }
+
+  function finishLocalClearBatch(revKey: string, ownerAtStart: string, generation: number): void {
+    const batch = localClearBatchByKey.get(revKey);
+    if (batch) localClearBatchByKey.delete(revKey);
+    if (!batch?.unconfirmed && batch?.clearRevision !== undefined) {
+      pendingLocalClearRecoveriesByKey.delete(revKey);
+      const stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
+      if (stashedByRevision) pendingLocalClearRecordsByKey.delete(revKey);
+      const candidates = [...(stashedByRevision?.values() ?? [])]
+        .sort((left, right) => left.record.revision - right.record.revision);
+      for (const candidate of candidates) {
+        if (candidate.record.revision > batch.clearRevision) {
+          applyRecord(candidate.record, candidate.op);
+        }
+      }
+      return;
+    }
+    if (!batch?.unconfirmed && batch?.rejected) {
+      pendingLocalClearRecoveriesByKey.delete(revKey);
+      const stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
+      if (stashedByRevision) pendingLocalClearRecordsByKey.delete(revKey);
+      const candidates = [...(stashedByRevision?.values() ?? [])]
+        .sort((left, right) => left.record.revision - right.record.revision);
+      for (const candidate of candidates) {
+        applyRecord(candidate.record, candidate.op);
+      }
+      return;
+    }
+    recoverLocalClearBatch(
+      revKey,
+      ownerAtStart,
+      generation,
+      batch?.clearRevisionAtStart ?? 0,
+      batch?.count ?? 1,
+      batch?.carriedUnconfirmed ?? false,
+    );
+  }
+
+  function recoverLocalClearBatch(
+    revKey: string,
+    ownerAtStart: string,
+    generation: number,
+    clearRevisionAtStart: number,
+    count: number,
+    carriedUnconfirmed: boolean,
+  ): void {
+    pendingLocalClearRecoveriesByKey.set(revKey, {
+      ownerAtStart,
+      generation,
+      clearRevisionAtStart,
+      count,
+      carriedUnconfirmed,
+    });
+    if (localClearRecoveryRunToken) return;
+    const runToken = {};
+    localClearRecoveryRunToken = runToken;
+    void runLocalClearRecoveries(runToken);
+  }
+
+  function settleLocalClearRecovery(
+    revKey: string,
+    entry: {
+      ownerAtStart: string;
+      generation: number;
+      clearRevisionAtStart: number;
+      count: number;
+      carriedUnconfirmed: boolean;
+    },
+    outcome: 'ok' | 'failed',
+  ): void {
+    if (!isOwnerGenerationCurrent(entry.ownerAtStart, entry.generation)) return;
+    if ((inFlightLocalClearsByKey.get(revKey) ?? 0) > 0) return;
+    const stashedByRevision = pendingLocalClearRecordsByKey.get(revKey);
+    if (stashedByRevision) pendingLocalClearRecordsByKey.delete(revKey);
+    if (!stashedByRevision) return;
+    const floor = localClearRevisionByKey.get(revKey) ?? -1;
+    if (outcome === 'failed'
+      && !(entry.count === 1 && !entry.carriedUnconfirmed && floor > entry.clearRevisionAtStart)) return;
+    const candidates = [...stashedByRevision.values()]
+      .sort((left, right) => left.record.revision - right.record.revision);
+    for (const candidate of candidates) {
+      if (candidate.record.revision > floor) {
+        applyRecord(candidate.record, candidate.op);
+      }
+    }
+  }
+
+  async function runLocalClearRecoveries(runToken: object): Promise<void> {
+    try {
+      for (;;) {
+        if (localClearRecoveryRunToken !== runToken) return;
+        const entries = [...pendingLocalClearRecoveriesByKey.entries()];
+        if (entries.length === 0) return;
+        const first = entries[0][1];
+        const outcome = await refreshLocalProjection(
+          first.ownerAtStart,
+          adapter.getOwnerPrefix(),
+          first.generation,
+        );
+        if (localClearRecoveryRunToken !== runToken) return;
+        if (outcome === 'stale') {
+          if (pendingLocalClearRecoveriesByKey.size === 0) return;
+          continue;
+        }
+        for (const [revKey, entry] of entries) {
+          if (pendingLocalClearRecoveriesByKey.get(revKey) !== entry) continue;
+          pendingLocalClearRecoveriesByKey.delete(revKey);
+          settleLocalClearRecovery(revKey, entry, outcome);
+        }
+      }
+    } finally {
+      if (localClearRecoveryRunToken === runToken) localClearRecoveryRunToken = null;
     }
   }
 
@@ -2067,6 +2293,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     watchedRemoteDrafts.clear();
     clearEpochByKey.clear();
     inFlightLocalClearsByKey.clear();
+    pendingLocalClearRecordsByKey.clear();
+    localClearBatchByKey.clear();
+    pendingLocalClearRecoveriesByKey.clear();
+    localClearRecoveryRunToken = null;
     localClearRevisionByKey.clear();
     consumedHostClearByRevKey.clear();
     liveHostDraftFloorByRevKey.clear();
