@@ -2328,6 +2328,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       efforts: model?.efforts ?? [],
       defaultEffort: model?.defaultEffort ?? null,
       effortsUnknown: model ? model.effortsUnknown === true : true,
+      preferModelDefault: !effectiveRemoteHostId && !draftModelChosenByUser && !savedDraft.defaultTupleCustomized,
     });
   }, [
     sshCodexDraftHostId,
@@ -2341,6 +2342,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     modelPresetVersion,
     localAlternate,
     activeRestoredWorkdir?.builtin?.effort,
+    effectiveRemoteHostId,
+    draftModelChosenByUser,
+    savedDraft.defaultTupleCustomized,
   ]);
 
   const resolveDraftFast = useCallback(
@@ -5412,6 +5416,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ? wtDefaultSource.sourceBranch
       : '');
   const wtSourceReady = wtBranchPreferenceReady && !!wtEffectiveSourceBranch;
+  const draftLeadWorktreePath = wtExistingWorktree?.path;
+  const localTeamLeadProject = useMemo(() => ({
+    workingDir: effectiveWorkingDir,
+    worktreePath: draftLeadWorktreePath,
+    projects: projectPickerOptions,
+  }), [effectiveWorkingDir, draftLeadWorktreePath, projectPickerOptions]);
+
   const wtRef = useRef({
     enabled: effectiveWtEnabledForDraft,
     oneOff: wtOneOff !== null && !wtExistingWorktree,
@@ -9918,6 +9929,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             leadName: deriveOptimisticSessionTitle({ text: composerDocPlainText(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text) }) || t('ccAgent.common.newSession'),
             newTask: {
               draftKey: NEW_MAKER_DRAFT_KEY,
+              leadProject: !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId ? localTeamLeadProject : undefined,
               seedDraft: readLegacyTeamMember(collab),
               recheckMembers: teamMembersToRecheck,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>

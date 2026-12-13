@@ -293,6 +293,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
   const listener = source.slice(source.indexOf("server.on('error'"), source.indexOf('let shuttingDown ='));
   const ports = {
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
+    profileOccupancy: { admission: null }, apiToken: 'fixture-token', listenForCutoverClient: async () => () => {},
     migrationProgress: { finish() {} },
     process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} }, memoryUsage: process.memoryUsage },
     createLogger: () => ({ info() {}, warn }),

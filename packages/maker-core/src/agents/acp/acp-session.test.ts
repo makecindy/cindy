@@ -63,6 +63,7 @@ import { createAsyncQueue } from '../shared/async-queue.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import type { Logger } from '../../interfaces/logger.js';
 import { Session } from '../../session.js';
+import { buildClaudeSystemPromptAppend } from '../claude-code/index.js';
 
 type Handler = (params: AcpRecord) => unknown;
 
@@ -3559,6 +3560,20 @@ describe('AcpAgent (the acp engine)', () => {
     await handle.setModel?.('default');
     expect(handle.model).toBe('first');
     await handle.close();
+  });
+
+  it('shares compressed and fallback roster text with the native Claude briefing', () => {
+    const roster = [
+      '<ghost-roster>',
+      '{"id":"art","name":"Art","command":"art","recall":"生成或编辑图片时使用。"}',
+      '{"id":"archive","name":"Archive","brief":"任务归档。"}',
+      '{"id":"sync","name":"Sync","brief":"可以同步文件。可以导出文件。"}',
+      '</ghost-roster>',
+    ].join('\n');
+    const acp = renderPluginEngineCapabilityBriefing({ pluginRoster: roster, skills: [] }, ['cindy']);
+    const native = buildClaudeSystemPromptAppend({ ghostRosterPrompt: roster });
+    expect(acp).toBe(roster);
+    expect(native).toBe([buildClaudeSystemPromptAppend({}), acp].filter(Boolean).join('\n\n'));
   });
 
   it('defuses slash-command mentions in host briefings and handoffs without touching paths, URLs or user text', async () => {
