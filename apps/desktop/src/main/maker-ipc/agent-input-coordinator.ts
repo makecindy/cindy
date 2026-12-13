@@ -564,6 +564,7 @@ export interface AgentInputCoordinatorDeps {
   noteSessionClearBoundary?: (sessionId: string, clearedAt: string | number) => void;
   transferQueueAttachments?: (sessionId: string, from: string, to: string) => void;
   onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; expired?: true; sealDelivery?: true }) => void;
+  onAutoResumeDispatchFailed?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   describeQueueBehindDispatch?: (
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -6971,12 +6972,8 @@ export class AgentInputCoordinator {
             return;
           }
           latest.activeTurn = null;
-          this.discardAutoResumeBeforeDispatch(sessionId, head);
-          this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(
-            sessionId,
-            errorMessage(err),
-            parseAgentErrorCode(errorMessage(err))?.code,
-          );
+          const message = errorMessage(err);
+          this.failAutoResumeBeforeDispatch(sessionId, head, { message, code: parseAgentErrorCode(message)?.code });
           this.emit(sessionId);
           this.deps.onQueueEmptied?.(sessionId);
           return;
@@ -7291,17 +7288,11 @@ export class AgentInputCoordinator {
           return;
         }
         latest.activeTurn = null;
-        this.discardAutoResumeBeforeDispatch(sessionId, item);
         const failureCode =
           parseAgentErrorCode(result.message)?.code ??
           (result.kind === 'host-send' ? result.code : undefined);
         const failureReason = result.kind === 'host-send' ? result.code : result.reason;
-        this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(
-          sessionId,
-          message,
-          failureCode,
-          failureReason,
-        );
+        this.failAutoResumeBeforeDispatch(sessionId, item, { message, code: failureCode, reason: failureReason });
         this.emit(sessionId);
         this.deps.onQueueEmptied?.(sessionId);
         return;
@@ -8256,14 +8247,8 @@ export class AgentInputCoordinator {
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
-    this.discardAutoResumeBeforeDispatch(sessionId, item);
     const parsedCode = parseAgentErrorCode(message)?.code;
-    this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(
-      sessionId,
-      message,
-      parsedCode,
-      parsedCode,
-    );
+    this.failAutoResumeBeforeDispatch(sessionId, item, { message, code: parsedCode, reason: parsedCode });
     this.emit(sessionId);
     this.deps.onQueueEmptied?.(sessionId);
   }
@@ -8451,6 +8436,21 @@ export class AgentInputCoordinator {
     this.discardReplayFollowers(sessionId, item);
   }
 
+  private failAutoResumeBeforeDispatch(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    signals?: { message: string; code?: string; reason?: string },
+  ): void {
+    const recovery = this.pendingAutoResumeRecoveries.get(item.clientId)?.recovery;
+    this.discardAutoResumeBeforeDispatch(sessionId, item);
+    if (signals) {
+      this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(sessionId, signals.message, signals.code, signals.reason);
+    }
+    if (recovery && this.isUsageLimitRecoveryLeaseCurrent(sessionId, recovery)) {
+      this.deps.onAutoResumeDispatchFailed?.(sessionId, item);
+    }
+  }
+
   private discardReplayFollowers(sessionId: string, head: AgentInputQueuedMessage): void {
     const replay = this.replayBatches.get(head);
     if (!replay) return;
@@ -8508,7 +8508,7 @@ export class AgentInputCoordinator {
     state.pendingQueue = state.pendingQueue.filter((queued) => queued.clientId !== item.clientId);
     this.removePendingCompactWaitClientId(state, item.clientId);
     this.clearCredentialSwitchWait(state);
-    this.discardAutoResumeBeforeDispatch(sessionId, item);
+    this.failAutoResumeBeforeDispatch(sessionId, item);
     log.warn('auto-resume dispatch budget exhausted while provider stayed busy', {
       sessionId,
       clientId: item.clientId,
@@ -9623,7 +9623,7 @@ export class AgentInputCoordinator {
     return true;
   }
 
-  leaseUsageLimitRecovery(sessionId: string, token: number): object | null {
+  leaseUsageLimitRecovery(sessionId: string, token?: number): object | null {
     const state = this.states.get(sessionId);
     if (!state || state.activeTurn !== null || !isUsageLimitCandidateCurrent(state, token)) return null;
     return state.recovery;

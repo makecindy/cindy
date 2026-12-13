@@ -1042,7 +1042,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const wiring = loadNetworkRecoverySettingsWiring({
       agentInputCoordinatorHolder: coordinator,
       savedNetworkRecoveryWaits: new Map(),
-      settleUndispatchedChildTaskFailureFromProjection: settle,
+      settleTerminalChildTaskFailure: settle,
     });
     const h = createHarness({
       isCurrent: (id, token) => coordinator.isNetworkRecoveryWaitCurrent(id, token),

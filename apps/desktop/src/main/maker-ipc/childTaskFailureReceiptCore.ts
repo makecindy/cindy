@@ -296,6 +296,7 @@ export async function deliverChildTaskFailureReceipt(
 export interface DeferredChildTaskFailureEntry<Db = unknown> {
   readonly owner: ProductTurnFailureOwner;
   readonly failureKind: ChildTaskTerminalFailureKind;
+  readonly recoveryLease: object;
   readonly db: Db;
 }
 
@@ -309,9 +310,6 @@ export function createDeferredChildTaskFailureTracker<Db = unknown>() {
       const entry = pending.get(sessionId);
       if (entry) pending.delete(sessionId);
       return entry;
-    },
-    peek(sessionId: string): DeferredChildTaskFailureEntry<Db> | undefined {
-      return pending.get(sessionId);
     },
     clear(sessionId: string): void {
       pending.delete(sessionId);

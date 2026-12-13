@@ -275,12 +275,12 @@ describe('deliverChildTaskFailureReceipt', () => {
   it('tracks deferred usage-limit child task failures with at-most-once take semantics', () => {
     const tracker = createDeferredChildTaskFailureTracker<string>();
     const owner = { sessionId: 'child', instanceId: 'i1', generation: 1 } as never;
-    tracker.defer('child', { owner, failureKind: 'quota-exceeded', db: 'db-1' });
-    expect(tracker.peek('child')?.failureKind).toBe('quota-exceeded');
-    expect(tracker.take('child')?.db).toBe('db-1');
+    const recoveryLease = {};
+    tracker.defer('child', { owner, failureKind: 'quota-exceeded', db: 'db-1', recoveryLease });
+    expect(tracker.take('child')).toEqual({ owner, failureKind: 'quota-exceeded', db: 'db-1', recoveryLease });
     expect(tracker.take('child')).toBeUndefined();
-    tracker.defer('child', { owner, failureKind: 'model-unavailable', db: 'db-1' });
+    tracker.defer('child', { owner, failureKind: 'model-unavailable', db: 'db-1', recoveryLease });
     tracker.clearAll();
-    expect(tracker.peek('child')).toBeUndefined();
+    expect(tracker.take('child')).toBeUndefined();
   });
 });
