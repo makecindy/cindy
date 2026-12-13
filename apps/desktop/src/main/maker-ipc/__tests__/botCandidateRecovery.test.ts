@@ -1233,10 +1233,15 @@ describe('model group failure handling', () => {
     })).toBe('connection');
     expect(modelGroupFailureScope({
       reason: 'turn-failed',
-      message: 'usage_limit',
+      message: 'usage-limit-exceeded',
     })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: 'usage_limit',
+    })).toBe('transient');
     expect(modelGroupSwitchCause({ message: 'usage_limit_reached' }, 'connection')).toBe('usage-limit');
-    expect(modelGroupSwitchCause({ message: 'usage_limit' }, 'connection')).toBe('usage-limit');
+    expect(modelGroupSwitchCause({ message: 'usage_limit_exceeded' }, 'connection')).toBe('usage-limit');
+    expect(modelGroupSwitchCause({ message: 'usage_limit' }, 'connection')).toBe('failed');
   });
 
   it('treats ACP 404 Requested entity was not found as recoverable transient candidate failure', () => {

@@ -804,7 +804,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           fastExplicit:
             (internalOptions.source === 'user' && internalOptions.configStaged !== true) ||
             internalOptions.fastExplicit === true,
-          allowFixedEffortPlaceholder: internalOptions.source === 'user',
+          allowFixedEffortPlaceholder: internalOptions.source === 'user' || internalOptions.source === 'fallback',
         });
         if (!axes.ok && axes.reason === 'effort-unavailable') {
           throwIpcError(

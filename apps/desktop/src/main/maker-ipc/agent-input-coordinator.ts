@@ -7994,8 +7994,11 @@ export class AgentInputCoordinator {
 
   wakeSession(sessionId: string, reason: string): void {
     const state = this.states.get(sessionId);
-    if (state?.recovery
-      && (reason === 'credential-switch-applied-inline' || reason === 'pending-credential-switch-applied')) {
+    if (state && state.recovery && reason === 'pending-credential-switch-applied'
+      && state.autoResumePending === null
+      && !isProviderGroupSwitchHoldLive(state)
+      && !isUsageLimitWaitLive(state)
+      && !isNetworkRecoveryWaitLive(state)) {
       void this.retryLastError(sessionId).catch((err) => {
         log.warn('wake retry after applied switch failed', {
           sessionId,

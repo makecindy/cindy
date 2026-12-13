@@ -152,8 +152,9 @@ describe('matchesDeterministicUsageExhaustionText', () => {
     'Your quota has been exceeded',
     'You exceeded your current quota',
     'usage limit',
-    'usage_limit',
     'usage_limit_reached',
+    'usage_limit_exceeded',
+    'usage-limit-reached',
     'account budget exhausted',
     'session budget exhausted',
     'usage budget has been exceeded',
@@ -178,6 +179,12 @@ describe('matchesDeterministicUsageExhaustionText', () => {
     'retry budget exceeded',
     'exhausted daemon retry budget',
     'exceeded retry limit, last status: 429 Too Many Requests',
+    'usage_limit',
+    'usage-limit',
+    'usage_limit_warning',
+    'x-usage-limit-remaining: 4321',
+    '{"error":"bad_request","usage_limit":500,"usage":12}',
+    '400 {"error":{"message":"invalid parameter","param":"usage_limit"}}',
   ])('does not treat transient or retry exhaustion as usage exhaustion: %s', (message) => {
     expect(matchesDeterministicUsageExhaustionText(message)).toBe(false);
   });
@@ -318,6 +325,18 @@ describe('redactSensitiveText', () => {
       extractNonSecretErrorSignals('API Error: Request rejected (429) · {"error":{"type":"usage_limit_reached"}}'),
     ).toEqual({ errorStatus: 429, usageLimit: true });
     expect(extractNonSecretErrorSignals('usage_limit_reached')).toEqual({
+      usageLimit: true,
+    });
+    expect(extractNonSecretErrorSignals('usage-limit-exceeded')).toEqual({
+      usageLimit: true,
+    });
+    expect(extractNonSecretErrorSignals('usage_limit')).toEqual({
+      usageLimit: false,
+    });
+    expect(extractNonSecretErrorSignals('x-usage-limit-remaining: 4321')).toEqual({
+      usageLimit: false,
+    });
+    expect(extractNonSecretErrorSignals('rate_limit_exceeded')).toEqual({
       usageLimit: true,
     });
   });

@@ -504,7 +504,7 @@ const DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS = [
   /\binsufficient.{0,12}\b(?:balance|credit|funds)\b/i,
   /\bquota\b.{0,24}\b(?:exhausted|exceeded|reached)\b/i,
   /\b(?:exhausted|exceeded|reached)\b.{0,24}\bquota\b/i,
-  /\busage[\s_-]+limit(?:[\s_-]+(?:reached|exceeded))?\b/i,
+  /\busage[\s_-]+limit[\s_-]+(?:reached|exceeded)\b|\busage\s+limit\b/i,
   /\b(?:exceeded[-_]?budget|budget[-_]?exceeded)\b/i,
   /\b(?:account|session|usage)\s+budget\b.{0,16}\b(?:exhausted|exceeded)\b/i,
   /\b(?:exhausted|exceeded)\b.{0,16}\b(?:account|session|usage)\s+budget\b/i,
@@ -551,7 +551,7 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
     ) ?? /\brequest\s+rejected\s*\(\s*(401|402|403|404|429|529)\s*\)/i.exec(input);
   const usageLimit =
     !isProviderSafetyRefusalError(input) &&
-    /(?:^|[\s,{;])(?:rate[\s_-]+limit(?:ed|s|ing)?|usage[\s_-]+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|usage_limit_reached|usage_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
+    /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|usage[\s_-]+limit[\s_-]+(?:reached|exceeded)|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
       input.replace(/\brequest inline media budget exceeded\b/gi, ' '),
     );
 

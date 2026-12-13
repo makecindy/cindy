@@ -7654,13 +7654,59 @@ describe('AgentInputCoordinator send transaction', () => {
     });
 
     h.sendToAgent.mockResolvedValueOnce(sendSuccess());
-    h.coordinator.wakeSession(sid, 'credential-switch-applied-inline');
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-applied');
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'never dispatched' });
     expect(latestProjection(h.projections).recovery).toBeNull();
     expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('automatic fallback wake does not pre-empt the pending auto-resume', async () => {
+    const TAKEOVER = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
+    const h = createHarness();
+    const sid = 'auto-resume-vs-wake';
+    h.setResumableTurnErrorTakeover(TAKEOVER);
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('q-auto', 'original task'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', TAKEOVER.error, { sdkError: 'server_error' });
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+    h.coordinator.wakeSession(sid, 'credential-switch-applied-inline');
+    const agentSwitch = { from: 'A', to: 'B', cause: 'usage-limit' as const };
+    const outcome = await h.coordinator.autoRetryLastError(sid, TAKEOVER.sessionTotal, { agentSwitch });
+    await flush();
+    expect(outcome).toBe('resumed');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage).toMatchObject({
+      autoResume: true,
+      autoResumeInfo: { agentSwitch },
+    });
+  });
+
+  it('applied credential-switch wake does not pre-empt the pending auto-resume', async () => {
+    const TAKEOVER = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
+    const h = createHarness();
+    const sid = 'pending-applied-wake-vs-auto-resume';
+    h.setResumableTurnErrorTakeover(TAKEOVER);
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('q-auto-pending', 'original task'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', TAKEOVER.error, { sdkError: 'server_error' });
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-applied');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(await h.coordinator.autoRetryLastError(sid, TAKEOVER.sessionTotal)).toBe('resumed');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
   it('enqueue after a terminal error abandons the active-turn retry and dispatches the new message', async () => {

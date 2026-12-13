@@ -684,8 +684,11 @@ export function resolveSessionRuntimeAxes(params: {
   if (
     params.effortExplicit &&
     effort !== null &&
-    params.model.efforts.length > 0 &&
-    !params.model.efforts.includes(effort)
+    !params.model.efforts.includes(effort) &&
+    !(
+      params.allowFixedEffortPlaceholder === true &&
+      params.model.efforts.length === 0
+    )
   ) {
     return { ok: false, reason: 'effort-unavailable' };
   }
