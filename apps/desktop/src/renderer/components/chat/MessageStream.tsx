@@ -5632,9 +5632,46 @@ export function MessageStream({
     restoreViewportSnapshot(snapshot);
   }, [isLoadingMore, refreshViewportAnchor, restoreViewportSnapshot]);
 
+  const reevaluateActiveQuestionAnchor = useCallback((): boolean => {
+    if (
+      turnTopAnchoredKeyRef.current === null ||
+      isNearBottomRef.current ||
+      restoringRef.current ||
+      scrollbarDragStartTopRef.current !== null ||
+      performance.now() < suppressHeightCompensationUntilRef.current
+    ) {
+      return false;
+    }
+    const el = scrollRef.current;
+    const span = latestTurnReplySpanRef.current;
+    if (!el || !itemsRef.current || !span?.questionKey) return false;
+    if (lastViewportTopRef.current?.viewportTopKey !== span.questionKey) return false;
+    const questionEl = findRenderItemElement(itemsRef.current, span.questionKey);
+    const startEl = findRenderItemElement(itemsRef.current, span.startKey);
+    if (!questionEl || !startEl) return false;
+    const questionRect = questionEl.getBoundingClientRect();
+    const startRect = startEl.getBoundingClientRect();
+    if (questionRect.height <= 0 || startRect.height <= 0) return false;
+    const readableViewportHeight = Math.max(
+      0,
+      el.clientHeight - Math.max(0, bottomPaddingRef.current || 0),
+    );
+    if (
+      !shouldAnchorTurnToQuestion({
+        leadHeightPx: startRect.top - questionRect.top,
+        readableViewportHeightPx: readableViewportHeight,
+      })
+    ) {
+      pinToBottom(true);
+      return true;
+    }
+    return false;
+  }, [pinToBottom]);
+
   useLayoutEffect(() => {
+    if (reevaluateActiveQuestionAnchor()) return;
     compensateMessageHeight();
-  }, [visibleRenderItems, bottomPadding, compensateMessageHeight]);
+  }, [visibleRenderItems, bottomPadding, compensateMessageHeight, reevaluateActiveQuestionAnchor]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -5700,10 +5737,12 @@ export function MessageStream({
         return;
       }
       lastPinHeight = -1;
+      if (reevaluateActiveQuestionAnchor()) return;
       compensateMessageHeight();
       refreshHiddenChildViewportAnchor();
     });
     ro.observe(content);
+    if (scrollRef.current) ro.observe(scrollRef.current);
     if (itemsRef.current) ro.observe(itemsRef.current);
     return () => {
       content.removeEventListener(CARD_EXPAND_TOGGLE_EVENT, onCardExpandToggle);
@@ -5715,6 +5754,7 @@ export function MessageStream({
     refreshViewportAnchor,
     refreshHiddenChildViewportAnchor,
     compensateMessageHeight,
+    reevaluateActiveQuestionAnchor,
     beginProgrammaticScroll,
     finishProgrammaticScroll,
     unpinAutoFollowForUserUpIntent,

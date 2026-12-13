@@ -769,7 +769,7 @@ function productionHarness(options: {
     nearBottomRef,
     anchoredTurnTopKeyRef,
     anchoredTurnTopTargetIndexRef,
-    isFoldableBlockExpanded,
+    expandedBlockMemory: { isFoldableBlockExpanded },
     focusedItemKeyRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,

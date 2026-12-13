@@ -160,7 +160,8 @@ import {
 } from '@legendapp/list/react-native';
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
-import { isFoldableBlockExpanded, useFoldableExpandedState } from '@/session/expandedBlockMemory';
+import * as expandedBlockMemory from '@/session/expandedBlockMemory';
+import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { WorkOverviewLine, WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
@@ -2226,8 +2227,14 @@ export function MessageRenderer({
       scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
     );
     const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
+    const readBlockExpanded =
+      typeof expandedBlockMemory !== 'undefined'
+      && 'isFoldableBlockExpanded' in expandedBlockMemory
+      && typeof expandedBlockMemory.isFoldableBlockExpanded === 'function'
+        ? expandedBlockMemory.isFoldableBlockExpanded
+        : undefined;
     const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
-      isBlockExpanded: typeof isFoldableBlockExpanded === 'function' ? isFoldableBlockExpanded : undefined,
+      isBlockExpanded: readBlockExpanded,
       getMeasuredPositionAtIndex:
         listState && typeof listState.positionAtIndex === 'function'
           ? (idx) => listState.positionAtIndex(idx)
