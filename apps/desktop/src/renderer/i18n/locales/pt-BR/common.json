@@ -13997,14 +13997,20 @@
       "resume": "Retomar amigo",
       "delete": "Excluir permanentemente",
       "deleteTitle": "Excluir amigo permanentemente",
-      "deleteDescription": "Excluir {{name}} remove permanentemente o perfil, a memória, o diretório de trabalho, as conexões de canais e as tarefas automatizadas do amigo. O histórico de tarefas e os worktrees separados são mantidos.",
+      "deleteDescription": "Remove {{name}}, desconecta chats em grupo e canais de IM externos e limpa a pasta local, automações, histórico e worktrees. Esta ação não pode ser desfeita.",
       "working": "Atualizando…",
       "actionFailed": "A ação não foi concluída. Tente novamente em instantes.",
       "deleteFailed": "O amigo não foi excluído.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Interrompa a execução atual e prepare um novo início. O histórico da conversa, as memórias e os arquivos são mantidos.",
       "restarting": "Reiniciando…",
-      "restarted": "Reiniciado. Envie uma mensagem para continuar."
+      "restarted": "Reiniciado. Envie uma mensagem para continuar.",
+      "deleteNamedTitle": "Excluir “{{name}}”?",
+      "deleteDescriptionKeepProject": "Remove {{name}} e desconecta chats em grupo e canais de IM externos, mantendo a pasta local, os arquivos e as automações como projeto comum.",
+      "deleteOfflineDescription": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele limpará em segundo plano a pasta local, automações, histórico e worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele manterá em segundo plano a pasta local, os arquivos e as automações como projeto comum.",
+      "keepLocalProject": "Manter pasta do projeto local e automações",
+      "deleted": "Amigo excluído"
     },
     "backToChat": "Voltar à conversa",
     "memory": {
@@ -18797,6 +18803,9 @@
       "turnCost": "Custo deste turno",
       "turnCostEstimated": "Valor dos tokens neste turno (equivalente ao preço da API)",
       "turnCostEstimatedValue": "Equivalente a {{cost}}",
+      "videoSettlementPending": "Liquidação do vídeo pendente",
+      "videoSettlementCharged": "Cobrança do vídeo {{cost}}",
+      "videoSettlementComplete": "Vídeo liquidado",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "Detalhes da solicitação",
       "relative": {
@@ -24485,6 +24494,7 @@
       "teamCount_other": "Equipe · {{count}} membros"
     },
     "teamProgress": {
+      "configurationUnavailable": "O modelo selecionado ou as configurações de colaboração não estão disponíveis.",
       "title": "Progresso da criação",
       "summary": "{{created}} / {{total}} prontos",
       "headingCreating": "Criando {{created}} / {{total}}",
@@ -24543,6 +24553,17 @@
       "taskComputer": "Computador que executa a tarefa"
     },
     "teamView": {
+      "appendTitle": "Adicionar membros à equipe",
+      "alreadyOnTeam": "Já faz parte da equipe",
+      "existingCount_one": "{{count}} na equipe",
+      "appendCount_one": "{{count}} a adicionar",
+      "appendMembers_one": "Adicionar {{count}} membro",
+      "existingCount_many": "{{count}} na equipe",
+      "appendCount_many": "{{count}} a adicionar",
+      "appendMembers_many": "Adicionar {{count}} membros",
+      "existingCount_other": "{{count}} na equipe",
+      "appendCount_other": "{{count}} a adicionar",
+      "appendMembers_other": "Adicionar {{count}} membros",
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
       "anotherComputerHint": "Escolha um computador para adicionar um membro",
@@ -24631,6 +24652,7 @@
       "invalidMember": "Verifique as configurações do membro destacado.",
       "permissionConflict": "As permissões escolhidas para outros membros deste lote podem alterar a permissão deste membro. Escolha uma permissão para ele.",
       "limitsUnavailable": "O limite de membros está indisponível.",
+      "applyHardLimit": "Aplicar esta opção excederia o limite de {{count}} membros. Adicione um de cada vez se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipe atingido ({{count}}).",
       "lead": "Lead · {{name}}",
       "changeRole": "Alterar a função de {{name}}",
@@ -27777,6 +27799,10 @@
     "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto para instalar."
   },
   "modelGroups": {
+    "hideAccounts": "Ocultar dados da conta",
+    "hiddenAccountsHint": "Os dados da conta estão ocultos. Desative a opção para editar as rotas.",
+    "privateRoute": "Rota {{index}}",
+    "privateSource": "Origem {{index}}",
     "title": "Roteamento inteligente",
     "description": "Combine fontes que você já tem em Provedores em uma única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide qual fonte usar.",
     "routes": "Rotas",

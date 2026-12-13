@@ -9,7 +9,7 @@ import { scrollRangeIntoView } from '@/lib/scrollRangeIntoView';
 import { historyAfter } from './historyAfter';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
@@ -71,6 +71,7 @@ export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import {
   computePinnedScrollTop,
+  shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
 } from '@cindy/maker-shared/turn-top-anchor';
 import { selectLatestTurnReplySpanFromRenderItems } from './turnTopAnchorDesktop';
@@ -446,6 +447,7 @@ interface MessageStreamProps {
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   workingDir: string;
   assistantAvatar?: ReactNode;
+  liveAssistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
   botUnreadBoundaryAt?: number | null;
   onBotReadThrough?: (at: number) => void;
@@ -2989,6 +2991,7 @@ export function MessageStream({
   onDiagnoseError,
   workingDir,
   assistantAvatar,
+  liveAssistantAvatar,
   simplifiedBotConversation = false,
   botUnreadBoundaryAt = null,
   onBotReadThrough,
@@ -3526,6 +3529,12 @@ export function MessageStream({
         : null,
     [simplifiedBotConversation, visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
   );
+  const liveBotAvatarKey = useMemo(
+    () => (simplifiedBotConversation && liveAssistantAvatar
+      ? latestBotAvatarItemKey(visibleMetadataItems, botContinuationKeys)
+      : null),
+    [simplifiedBotConversation, liveAssistantAvatar, visibleMetadataItems, botContinuationKeys],
+  );
 
   const floorViewId = useMemo(() => `floor-${++floorViewSeq}`, []);
   useEffect(() => {
@@ -3706,6 +3715,7 @@ export function MessageStream({
   const latestTurnReplyKeyRef = useRef<string | null>(null);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
+  const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
   if (hasTerminalError && latestTurnReplyKey) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
@@ -5211,6 +5221,7 @@ export function MessageStream({
       el.clientHeight > 0;
     let anchorTopInContent: number | null = null;
     let replyHeightPx: number | null = null;
+    let resolvedAnchorKey: string | null = span?.startKey ?? null;
     if (allowTopAnchor && itemsRef.current && span) {
       const startEl = findRenderItemElement(itemsRef.current, span.startKey);
       if (startEl) {
@@ -5221,13 +5232,35 @@ export function MessageStream({
               ? findRenderItemElement(itemsRef.current, span.endKey)
               : null;
           const endRect = endEl ? endEl.getBoundingClientRect() : null;
-          const spanHeight =
+          const containerTop = el.getBoundingClientRect().top;
+          const replyBottom =
             endRect && endRect.height > 0
-              ? Math.max(startRect.height, endRect.bottom - startRect.top)
-              : startRect.height;
-          replyHeightPx = spanHeight;
-          anchorTopInContent =
-            startRect.top - el.getBoundingClientRect().top + el.scrollTop;
+              ? Math.max(startRect.bottom, endRect.bottom)
+              : startRect.bottom;
+          const readableViewportHeight = Math.max(
+            0,
+            el.clientHeight - Math.max(0, bottomPaddingRef.current || 0),
+          );
+          const questionEl = span.questionKey
+            ? findRenderItemElement(itemsRef.current, span.questionKey)
+            : null;
+          const questionRect = questionEl ? questionEl.getBoundingClientRect() : null;
+          const leadHeightPx =
+            questionRect && questionRect.height > 0
+              ? startRect.top - questionRect.top
+              : -1;
+          const useQuestionAnchor =
+            questionRect !== null &&
+            questionRect.height > 0 &&
+            shouldAnchorTurnToQuestion({
+              leadHeightPx,
+              readableViewportHeightPx: readableViewportHeight,
+            });
+          const anchorRect = useQuestionAnchor ? questionRect : startRect;
+          resolvedAnchorKey =
+            useQuestionAnchor && span.questionKey ? span.questionKey : span.startKey;
+          replyHeightPx = Math.max(anchorRect.height, replyBottom - anchorRect.top);
+          anchorTopInContent = anchorRect.top - containerTop + el.scrollTop;
         }
       }
     }
@@ -5244,6 +5277,9 @@ export function MessageStream({
       if (typeof turnTopAnchoredKeyRef !== 'undefined') {
         turnTopAnchoredKeyRef.current = latestReplyKey;
       }
+      if (typeof turnTopAnchoredTargetKeyRef !== 'undefined') {
+        turnTopAnchoredTargetKeyRef.current = resolvedAnchorKey;
+      }
       const generation = beginProgrammaticScroll();
       suppressScrollbarActivation(el);
       el.scrollTop = pinned.scrollTop;
@@ -5255,11 +5291,11 @@ export function MessageStream({
       if (fromLayout) reconcileMessageViewport();
       else syncMessageViewport();
       const applyAnchoredReplyTopSnapshot = () => {
-        if (!span || !itemsRef.current) {
+        if (!resolvedAnchorKey || !itemsRef.current) {
           refreshViewportAnchor();
           return;
         }
-        const startTarget = findRenderItemElement(itemsRef.current, span.startKey);
+        const startTarget = findRenderItemElement(itemsRef.current, resolvedAnchorKey);
         if (!startTarget || !el) {
           refreshViewportAnchor();
           return;
@@ -5268,7 +5304,7 @@ export function MessageStream({
         const containerRect = el.getBoundingClientRect();
         const rootCId = readViewportChildAnchorClientId(startTarget);
         lastViewportTopRef.current = {
-          viewportTopKey: span.startKey,
+          viewportTopKey: resolvedAnchorKey,
           offset: containerRect.top - startTargetRect.top,
           ...(rootCId ? { messageClientId: rootCId, messageOffset: containerRect.top - startTargetRect.top } : {}),
         };
@@ -5286,11 +5322,20 @@ export function MessageStream({
       return;
     }
 
+    const wasTurnTopAnchored =
+      typeof turnTopAnchoredKeyRef !== 'undefined' && turnTopAnchoredKeyRef.current !== null;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
     }
+    if (typeof turnTopAnchoredTargetKeyRef !== 'undefined') {
+      turnTopAnchoredTargetKeyRef.current = null;
+    }
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
+    }
+    if (wasTurnTopAnchored) {
+      isNearBottomRef.current = true;
+      setIsNearBottom(true);
     }
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
@@ -5614,6 +5659,58 @@ export function MessageStream({
     restoreViewportSnapshot(snapshot);
   }, [isLoadingMore, refreshViewportAnchor, restoreViewportSnapshot]);
 
+  const reevaluateActiveQuestionAnchor = useCallback((): boolean => {
+    if (
+      turnTopAnchoredKeyRef.current === null ||
+      isNearBottomRef.current ||
+      restoringRef.current ||
+      scrollbarDragStartTopRef.current !== null ||
+      performance.now() < suppressHeightCompensationUntilRef.current
+    ) {
+      return false;
+    }
+    const el = scrollRef.current;
+    const span = latestTurnReplySpanRef.current;
+    if (!el || !itemsRef.current || !span?.questionKey) return false;
+    if (turnTopAnchoredTargetKeyRef.current !== span.questionKey) return false;
+    const questionEl = findRenderItemElement(itemsRef.current, span.questionKey);
+    const startEl = findRenderItemElement(itemsRef.current, span.startKey);
+    if (!questionEl || !startEl) return false;
+    const questionRect = questionEl.getBoundingClientRect();
+    const startRect = startEl.getBoundingClientRect();
+    if (questionRect.height <= 0 || startRect.height <= 0) return false;
+    const readableViewportHeight = Math.max(
+      0,
+      el.clientHeight - Math.max(0, bottomPaddingRef.current || 0),
+    );
+    if (
+      !shouldAnchorTurnToQuestion({
+        leadHeightPx: startRect.top - questionRect.top,
+        readableViewportHeightPx: readableViewportHeight,
+      })
+    ) {
+      pinToBottom(true);
+      return true;
+    }
+    return false;
+  }, [pinToBottom]);
+
+  useLayoutEffect(() => {
+    reevaluateActiveQuestionAnchor();
+  }, [bottomPadding, reevaluateActiveQuestionAnchor]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      reevaluateActiveQuestionAnchor();
+    });
+    observer.observe(el);
+    if (contentRef.current) observer.observe(contentRef.current);
+    if (itemsRef.current) observer.observe(itemsRef.current);
+    return () => observer.disconnect();
+  }, [reevaluateActiveQuestionAnchor]);
+
   useLayoutEffect(() => {
     compensateMessageHeight();
   }, [visibleRenderItems, bottomPadding, compensateMessageHeight]);
@@ -5624,6 +5721,12 @@ export function MessageStream({
     const onCardExpandToggle = (event: Event, preserveHeader = true) => {
       suppressHeightCompensationUntilRef.current = performance.now() + CARD_EXPAND_PIN_SUPPRESS_MS;
       restoringRef.current = false;
+      if (typeof turnTopAnchoredKeyRef !== 'undefined' && turnTopAnchoredKeyRef.current !== null) {
+        turnTopAnchoredKeyRef.current = null;
+        if (typeof setIsTurnTopAnchored !== 'undefined') {
+          setIsTurnTopAnchored(false);
+        }
+      }
       const header =
         preserveHeader && event.target instanceof Element ? event.target.closest('button') : null;
       const container = scrollRef.current;
@@ -6313,6 +6416,9 @@ export function MessageStream({
       ) : undefined,
     [assistantAvatar, simplifiedBotConversation],
   );
+  const botAvatarFor = (key: string) => botContinuationKeys.has(key)
+    ? botReplyColumnSpacer
+    : key === liveBotAvatarKey ? liveAssistantAvatar : assistantAvatar;
   const renderBotArtifacts = useCallback(
     (content: ReactNode, renderItemKey?: string) => (
       <div data-render-item-key={renderItemKey}>
@@ -6645,9 +6751,7 @@ export function MessageStream({
                           startsUnread={botUnreadBoundaryKey === item.key}
                           groupTimestamp={botTimeGroupsByRow.get(item.key)}
                           compact={false}
-                          companionAvatar={simplifiedBotConversation
-                            ? botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar
-                            : undefined}
+                          companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
                         />
                       );
                     }
@@ -6754,7 +6858,7 @@ export function MessageStream({
                           msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
                         }
                         localFileRefs={localFileRefs}
-                        assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
+                        assistantAvatar={botAvatarFor(item.key)}
                         simplifiedBotConversation={simplifiedBotConversation}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
                         sessionSource={sessionSource}

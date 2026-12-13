@@ -42,7 +42,7 @@ export interface SharedTaskResources {
   owner: string;
   deviceId: string;
   profile: string;
-  admission: DomainAdmissionLease;
+  admission: DomainAdmissionLease & { assertDeliveryCurrent?(): void };
   assertOwner: Check;
   db: DbClient;
   network: HostSharingNetwork;
@@ -80,7 +80,7 @@ function scheduleCloseRetry(token: symbol, stop: () => Promise<void>, delay = 10
   closeRetry = { token, timer };
 }
 
-export async function startHostSharedTasks(resources: SharedTaskResources) {
+export async function startHostSharedTasks(resources: SharedTaskResources, options: { waitForRollback?: boolean } = {}) {
   const r = { ...resources };
   const root = fs.lstatSync(r.admission.profile, { bigint: true });
   const realm = r.network.realm, serverRoot = r.network.serverRoot;
@@ -114,20 +114,23 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
   let generation: number | undefined;
   let host: SharedTaskHost | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
+  const released = Promise.withResolvers<void>();
   let stopped = false;
   let stopping: Promise<void> | undefined;
-  const lifetime = () => {
-    admission();
+  const lifetime = (published = false) => {
+    if (published && typeof r.admission.assertDeliveryCurrent === 'function') r.admission.assertDeliveryCurrent();
+    else admission();
     r.assertOwner();
     checkFile();
     if (realm !== r.network.realm || serverRoot !== r.network.serverRoot) denied();
     if (stopped || binding !== token || !lock.isHeld()) denied();
   };
-  const check = () => {
-    lifetime();
+  const verify = (published: boolean) => {
+    lifetime(published);
     if (connection && (connection.owner !== r.owner || connection.realm !== realm || connection.generation() !== generation || connection.deviceId() !== r.deviceId || !connection.hasCapability(SHARED_TASK_CAPABILITY))) denied();
     operation.getStore()?.();
   };
+  const check = () => verify(false);
   const track = <T>(work: () => Promise<T>) => {
     const flight = Promise.resolve().then(() => { check(); return work(); });
     pending.add(flight);
@@ -153,11 +156,21 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
         if (pendingClose === stop) pendingClose = null;
         clearCloseRetry(token);
       }
+      released.resolve();
     }
   })().catch(error => {
     if (lock.isHeld()) stopping = undefined;
     throw error;
   });
+  async function rollback() {
+    try { await stop(); } catch {
+      if (binding === token) {
+        pendingClose = stop;
+        scheduleCloseRetry(token, stop);
+      }
+    }
+    if (options.waitForRollback) await released.promise;
+  }
   try {
     check();
     const db = {
@@ -288,29 +301,31 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
     }, 5000);
     timer.unref();
 
-    function invoke<T>(caller: SharedTaskCaller, localOnly: boolean, work: () => Promise<T>) {
+    function invoke<T>(caller: SharedTaskCaller, localOnly: boolean, work: (receipt: { published: boolean }) => Promise<T>) {
+      const receipt = { published: false };
       return track(() => operation.run(() => {
         if (caller.owner !== r.owner || caller.kind !== 'document' && (localOnly || caller.kind !== 'paired')) denied();
         caller.assertCurrent();
-      }, async () => { check(); const result = await work(); check(); return result; }));
+      }, async () => { check(); const result = await work(receipt); verify(receipt.published); return result; }));
     }
     let delegationGeneration = 0;
-    const settings = {
-      readGuestDelegation: () => { check(); return r.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true; },
+    const settings = (receipt = { published: false }) => ({
+      readGuestDelegation: () => { verify(receipt.published); return r.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true; },
       async writeGuestDelegation(value: boolean) {
         await r.settings.updateDeviceLinkSetting('sharedTaskGuestDelegation', () => { check(); return value; }, undefined,
           (file, serialized) => {
             sharingVaultFiles.publish(r.profile, file, serialized, check);
+            receipt.published = true;
             if (!value) delegationGeneration++;
           });
       },
-    };
+    });
     return {
-      stop,
+      stop, rollback, released: () => !lock.isHeld(),
       'maker:shared-task': (caller: SharedTaskCaller, raw: unknown) => invoke(caller, false,
         () => executeSharedTaskHostCommand(raw, { available: () => link.hasCapability(SHARED_TASK_CAPABILITY), host: () => authority })),
-      'shared-task:account': (caller: SharedTaskCaller, raw: unknown) => invoke(caller, true, () => isSharedTaskSettingsCommand(raw)
-        ? executeSharedTaskSettingsCommand(raw, settings)
+      'shared-task:account': (caller: SharedTaskCaller, raw: unknown) => invoke(caller, true, receipt => isSharedTaskSettingsCommand(raw)
+        ? executeSharedTaskSettingsCommand(raw, settings(receipt))
         : executeSharedTaskAccountCommand(raw, tasks, r.owner, { hostedIds: () => authority.hostedSharedTaskIds(), closeHosted: id => authority.close(id) })),
       authorizeTransport(request: DelegationRequest) {
         return track(async () => {
@@ -329,7 +344,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
         const generation = delegationGeneration;
         const current = () => {
           check();
-          if (generation !== delegationGeneration || !captured?.isCurrent() || !settings.readGuestDelegation()) denied();
+          if (generation !== delegationGeneration || !captured?.isCurrent() || !settings().readGuestDelegation()) denied();
         };
         current();
         return current;
@@ -387,12 +402,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources) {
       },
     };
   } catch (error) {
-    try { await stop(); } catch {
-      if (binding === token) {
-        pendingClose = stop;
-        scheduleCloseRetry(token, stop);
-      }
-    }
+    await rollback();
     throw error;
   }
 }
