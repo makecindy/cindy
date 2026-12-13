@@ -15037,6 +15037,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
 
     if (!targetSessionId) {
+      const creationSource = origin?.kind === 'scheduler' ? 'scheduler' : undefined;
       const silentCreateArchive: QuietTurnArchiveInput | undefined =
         params.silent === true
           ? (params.quietArchiveOnSilentComplete ?? {
@@ -15294,6 +15295,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await assertTaskActionCurrent();
             const { row: openedRow } = await openSession({
               id: provisionedSessionId,
+              source: creationSource,
               deferGitInit: true,
               body: {
                 title: newTitle,
@@ -15524,6 +15526,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
         const createOpts = buildCreateOptsWithStderr({
+          creationSource,
           ...(handoffWorktree ? { id: handoffWorktree.sessionId } : {}),
           ...(preparedModelGroup ? { modelGroupStart: preparedModelGroup.token } : {}),
           agentKind: inherited.agentKind,
