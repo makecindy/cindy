@@ -119,7 +119,10 @@ export function createGroupRoomsExecutionRuntime(ports: GroupRoomsPorts) {
         if (ports.holdGeneration() !== start.holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Group writer changed');
       } }, check => ports.local(check));
       const method = localCommands[channel as keyof typeof localCommands];
-      result = commands[method](input, scope);
+      result = commands[method](input, scope).catch(error => {
+        if (!commands.hasDispatchedEffect()) stages.delete('result');
+        throw error;
+      });
       stages.set('result', { result, uncertain: false });
     }
     try { return structuredClone(await result); }

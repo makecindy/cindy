@@ -84,6 +84,12 @@ export const txFailure = (error: unknown): BotGroupFailure => {
 };
 
 export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCurrent?: () => void, canFinalize?: () => boolean) {
+  let dispatched = false;
+  const beforeEffect = () => {
+    assertCurrent?.();
+    dispatched = true;
+  };
+  const preSend = assertCurrent && beforeEffect;
   const finalize = canFinalize ?? (() => { assertCurrent?.(); return true; });
   const { now, createId, captureScope, emit, serialize, readGroup, readMembers, latestMessages,
     cancelRound, cancelPlanning, haltStep, stopPlan, startRound } = deps;
@@ -117,7 +123,7 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
     const groupId = createId();
     try {
       assertCurrent?.();
-      await getDbClient().tx('botGroups.create', { groupId, name, botIds, now: now() }, undefined, assertCurrent);
+      await getDbClient().tx('botGroups.create', { groupId, name, botIds, now: now() }, undefined, preSend);
     } catch (error) {
       assertCurrent?.();
       return txFailure(error);
@@ -176,10 +182,13 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
     }
     assertCurrent?.();
     const scope = captureScope();
-    const updated = await drizzleForWrite(getDbClient(), assertCurrent).update(botGroups)
+    const client = getDbClient();
+    const update = drizzleForWrite(client, preSend).update(botGroups)
       .set(patch)
       .where(eq(botGroups.id, groupId))
-      .returning({ id: botGroups.id }).all();
+      .returning({ id: botGroups.id });
+    if (!client.drizzleWithPreSend) beforeEffect();
+    const updated = await update.all();
     if (updated.length === 0) return failure('NOT_FOUND', '群聊不存在');
     if (finalize()) emit(groupId, 'updated', scope);
     return { ok: true };
@@ -204,11 +213,20 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
       assertCurrent?.();
       const runtime = deps.runtime(groupId);
       const speakers = runtime?.round?.speakers;
-      if (speakers && removed.some((botId) => speakers.has(botId))) await cancelRound(groupId, scope);
+      if (speakers && removed.some((botId) => speakers.has(botId))) {
+        beforeEffect();
+        await cancelRound(groupId, scope);
+      }
       assertCurrent?.();
-      if (runtime?.planning && removed.includes(runtime.planning.organizerBotId)) cancelPlanning(groupId);
+      if (runtime?.planning && removed.includes(runtime.planning.organizerBotId)) {
+        beforeEffect();
+        cancelPlanning(groupId);
+      }
       assertCurrent?.();
-      if (runtime?.step && removed.includes(runtime.step.botId)) await stopPlan(groupId, scope);
+      if (runtime?.step && removed.includes(runtime.step.botId)) {
+        beforeEffect();
+        await stopPlan(groupId, scope);
+      }
       let archived: string[];
       try {
         assertCurrent?.();
@@ -218,7 +236,7 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
           routeKey: botGroupLaneRouteKey(groupId),
           planRouteKeyPrefix: botGroupPlanRouteKeyPrefix(groupId),
           now: now(),
-        }, undefined, assertCurrent)).archivedSessionIds;
+        }, undefined, preSend)).archivedSessionIds;
       } catch (error) {
         assertCurrent?.();
         return txFailure(error);
@@ -237,7 +255,7 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
     return serialize(groupId, async () => {
       assertCurrent?.();
       const scope = captureScope();
-      assertCurrent?.();
+      beforeEffect();
       await cancelRound(groupId, scope);
       assertCurrent?.();
       cancelPlanning(groupId);
@@ -251,7 +269,7 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
           routeKey: botGroupLaneRouteKey(groupId),
           planRouteKeyPrefix: botGroupPlanRouteKeyPrefix(groupId),
           now: now(),
-        }, undefined, assertCurrent)).archivedSessionIds;
+        }, undefined, preSend)).archivedSessionIds;
       } catch (error) {
         assertCurrent?.();
         return txFailure(error);
@@ -284,12 +302,14 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
       const responders = parseMentions(latest.mentionsJson).botIds.filter((id) => active.has(id));
       if (responders.length === 0) return failure('MEMBER_UNAVAILABLE', '上一轮的伙伴都已不可用');
       assertCurrent?.();
+      const scope = captureScope();
+      beforeEffect();
       startRound({
         groupId,
         responders,
         mentions: { all: false, botIds: [] },
         parallelFirstCircle: false,
-        scope: captureScope(),
+        scope,
       });
       return { ok: true } as const;
     });
@@ -301,6 +321,7 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
     return serialize(groupId, async () => {
       assertCurrent?.();
       const scope = captureScope();
+      beforeEffect();
       await cancelRound(groupId, scope);
       assertCurrent?.();
       if (cancelPlanning(groupId)) emit(groupId, 'round', scope);
@@ -310,5 +331,5 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
     });
   };
 
-  return { createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound };
+  return { createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound, hasDispatchedEffect: () => dispatched };
 }

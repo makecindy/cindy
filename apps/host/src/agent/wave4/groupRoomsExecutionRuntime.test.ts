@@ -354,18 +354,57 @@ test('thread delivery after hold does not schedule another cursor, post or notif
     });
 });
 
+test('a lost local transaction response cannot dispatch the same creation again', async t => {
+  const f = await fixture(t, true);
+  const id = randomUUID();
+  const run = () => f.run('maker:bot-group:create', create, id);
+  let attempts = 0;
+  f.state.before = () => { attempts++; };
+  f.state.afterTx = () => { f.hold(); throw Error('response lost'); };
+  await assert.rejects(run());
+  assert.equal(f.db.drizzle.select().from(botGroups).all().length, 1);
+  f.state.held = false;
+  await assert.rejects(run());
+  assert.equal(attempts, 1);
+});
+
+test('local member changes retry before dispatch while a committed update cannot overwrite a later rename', async t => {
+  const f = await fixture(t, true);
+  await f.run('maker:bot-group:create', create);
+  const membersId = randomUUID();
+  const setMembers = () => f.run('maker:bot-group:set-members', { groupId, botIds: ['two', 'three'] }, membersId);
+  f.state.before = f.hold;
+  await assert.rejects(setMembers(), { code: 'PRECONDITION_FAILED' });
+  f.state.before = () => {};
+  f.state.held = false;
+  assert.deepEqual(await setMembers(), { ok: true });
+  assert.deepEqual(f.db.drizzle.select().from(botGroupMembers).all().map(m => m.botId).sort(), ['three', 'two']);
+  const updateId = randomUUID();
+  const rename = () => f.run('maker:bot-group:update', { groupId, name: 'First' }, updateId);
+  const first = rename();
+  assert.equal(f.db.drizzle.select().from(botGroups).all()[0].name, 'First');
+  f.state.writable = false;
+  await assert.rejects(first, /WRITE_REVOKED/);
+  f.state.writable = true;
+  await f.run('maker:bot-group:update', { groupId, name: 'Later' });
+  await assert.rejects(rename(), /WRITE_REVOKED/);
+  assert.equal(f.db.drizzle.select().from(botGroups).all()[0].name, 'Later');
+});
+
 test('local SQLite commits survive hold with no subsequent side effect or cloud fallback', async t => {
   const f = await fixture(t, true);
   const groups = () => f.db.drizzle.select().from(botGroups).all();
+  const id = randomUUID();
+  const run = () => f.run('maker:bot-group:create', create, id);
   f.state.before = f.hold;
-  await assert.rejects(f.run('maker:bot-group:create', create));
+  await assert.rejects(run(), { code: 'PRECONDITION_FAILED' });
   assert.equal(f.state.held, true);
   assert.deepEqual(groups(), []);
   f.state.held = false;
   f.state.before = () => {};
   f.state.afterTx = f.hold;
-  const id = randomUUID();
-  const created = await f.run('maker:bot-group:create', create, id);
+  const [created, duplicate] = await Promise.all([run(), run()]);
+  assert.deepEqual(duplicate, created);
   assert.deepEqual(created, { ok: true, groupId });
   assert.equal(groups().length, 1);
   assert.deepEqual(await f.run('maker:bot-group:create', create, id), created);
