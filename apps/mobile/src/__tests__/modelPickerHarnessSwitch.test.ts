@@ -592,18 +592,19 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
   }
 });
 
-it.each(['fresh', 'writing', 'settled', 'push', 'plugin'] as const)(
+it.each(['fresh', 'writing', 'settled', 'push', 'plugin', 'binding', 'model', 'push-during-recheck'] as const)(
   'keeps the latest intent when the reconnect read returns after %s', async (event) => {
     const sessionId = 'reconnect-' + event;
     const deviceId = 'desk';
     const read = createDeferred<unknown>();
-    const maker = { getSessionAgentSwitchIntent: vi.fn(() => read.promise) };
+    const recheck = createDeferred<unknown>();
+    const maker = { getSessionAgentSwitchIntent: vi.fn(() => recheck.promise).mockReturnValueOnce(read.promise) };
     const next = { targetAgentKind: 'codex', model: 'next', providerId: 'openai' };
     const plugin = { targetAgentKind: 'acp', model: 'plugin-next', providerId: 'acp-plugin:test:engine' };
     const env = {
       deviceId, sessionId, maker, remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites,
       getMobileAuthOwner, isMobileAuthOwnerCurrent, sessionAgentSwitchIntentPatch,
-      creationBlocksReads: false, sessionAgentSwitchSupported: true, connectionEpoch: 1,
+      creationBlocksReads: false, sessionAgentSwitchSupported: true, connectionEpoch: 1, mobileDebugLog: vi.fn(),
       agentSwitchIntentLoadSeqRef: { current: 0 }, openLink: async () => {},
       withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
       useEffect: (start: () => void) => start(),
@@ -632,15 +633,31 @@ it.each(['fresh', 'writing', 'settled', 'push', 'plugin'] as const)(
           sessionId, patch: { agentSwitchIntent: event === 'plugin' ? plugin : next },
         });
       }
+      const recheckNeeded = event === 'binding' || event === 'model' || event === 'push-during-recheck';
+      if (recheckNeeded) {
+        remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+          sessionId, patch: event === 'model' ? { model: 'current' } : { modelGroupBinding: null },
+        });
+      }
       const previous = { ...next, model: 'previous' };
       read.resolve(event === 'settled' ? null : previous);
-      await read.promise;
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(maker.getSessionAgentSwitchIntent).toHaveBeenCalledTimes(recheckNeeded ? 2 : 1);
+      if (recheckNeeded) {
+        expect(remoteSessionStore.getSessions().find(item => item.id === sessionId)?.agentSwitchIntent).toBeFalsy();
+        if (event === 'push-during-recheck') {
+          remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+            sessionId, patch: { agentSwitchIntent: next },
+          });
+        }
+        recheck.resolve(plugin);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
       const row = remoteSessionStore.getSessions().find(item => item.id === sessionId)!;
+      const expectPlugin = event === 'plugin' || event === 'binding' || event === 'model';
       expect(row.agentSwitchIntent?.model ?? row.pluginEngineSwitchIntent?.model)
-        .toBe(event === 'fresh' ? 'previous' : event === 'plugin' ? 'plugin-next' : 'next');
-      if (event === 'plugin') expect(row.agentSwitchIntent).toBeNull();
+        .toBe(event === 'fresh' ? 'previous' : expectPlugin ? 'plugin-next' : 'next');
+      if (expectPlugin) expect(row.agentSwitchIntent).toBeNull();
     } finally {
       finish?.();
       remoteSessionStore.clear();

@@ -1196,7 +1196,7 @@ function existingTaskPicker(scenario: {
   targetKind: string; targetProvider: string; targetDevice?: string;
 }) {
   const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
-  const start = source.indexOf('  const switchSessionByModelGroup = useCallback(');
+  const start = source.indexOf('  const refreshSessionGroupBinding = useCallback(');
   const callback = source.slice(start, source.indexOf('  const detachSessionModelGroup =', start));
   const compiled = ts.transpileModule(callback + '\nreturn switchSessionByModelGroup;', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -1206,7 +1206,8 @@ function existingTaskPicker(scenario: {
     ...(scenario.targetDevice ? { agentDeviceId: scenario.targetDevice } : {}),
   } };
   const bind = vi.fn(async (request: { deferSelection?: unknown }) => request.deferSelection ? { deferred: true } : {});
-  const maker = { bindModelGroupSession: bind, commitModelGroupDecision: vi.fn(async () => {}) };
+  const readBinding = vi.fn(async (): Promise<unknown> => ({ selection: { type: 'route', id: 'r' }, routeName: 'Daily' }));
+  const maker = { bindModelGroupSession: bind, getModelGroupSessionBinding: readBinding, commitModelGroupDecision: vi.fn(async () => {}) };
   let currentModel = 'A';
   const selectComposerPluginEngine = vi.fn(async (selection: { modelId: string }) => { currentModel = selection.modelId; return true; });
   const deps = {
@@ -1220,12 +1221,18 @@ function existingTaskPicker(scenario: {
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], getMobileAuthOwner, isMobileAuthOwnerCurrent,
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
     noteSafetyRefusalModelSwitched: vi.fn(),
-    refreshSessionGroupBinding: vi.fn(),
+    parseHostModelGroupSessionBinding,
+    sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(),
+    SESSION_MODEL_SELECTION_FIELDS: ['modelGroupBinding'],
+    remoteSessionStore: {
+      noteLocalSessionMutation: vi.fn(), applySessionPatch: vi.fn(),
+      getSessionDeviceId: () => 'desk', getSessions: vi.fn<() => unknown[]>(() => []),
+    },
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
-  return { pick, bind, result, deps, model: () => currentModel };
+  return { pick, bind, readBinding, result, deps, model: () => currentModel };
 }
 
 it.each(['failed', 'saved', 'changed-device'] as const)('waits for same-ACP binding acknowledgement: %s', async outcome => {
@@ -1255,6 +1262,49 @@ it.each(['failed', 'saved', 'changed-device'] as const)('waits for same-ACP bind
     vi.useRealTimers();
   }
 });
+
+it.each(['saved', 'old-route', 'missing', 'read-error', 'wrong-effort', 'changed-device', 'superseded', 'matching-push', 'conflicting-push'] as const)(
+  'verifies an empty existing-task bind receipt against the desktop: %s', async outcome => {
+    const { pick, bind, readBinding, deps } = existingTaskPicker({
+      runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null,
+      targetKind: 'acp', targetProvider: 'acp-plugin:test:engine',
+    });
+    bind.mockResolvedValueOnce({});
+    let finish!: () => void;
+    const reading = new Promise<void>(started => {
+      readBinding.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => {
+          if (outcome === 'read-error') return reject(new Error('offline'));
+          resolve(outcome === 'missing' ? null : {
+            selection: { type: 'route', id: outcome === 'old-route' ? 'previous' : 'r' },
+            routeName: 'Daily', taskEffort: true, taskEffortLevel: outcome === 'wrong-effort' ? 'low' : 'high',
+          });
+        };
+        started();
+      }));
+    });
+    const selection = pick('r', { taskEffort: true, effort: 'high' });
+    await reading;
+    expect(readBinding).toHaveBeenCalledExactlyOnceWith('task');
+    expect(deps.showTransientNotice).not.toHaveBeenCalled();
+    if (outcome === 'changed-device') deps.deviceIdRef.current = 'other';
+    const pushed = outcome === 'matching-push' || outcome === 'conflicting-push';
+    if (pushed) {
+      deps.remoteSessionStore.getSessions.mockReturnValue([{ id: 'task', modelGroupBinding: {
+        selection: { type: 'route', id: outcome === 'matching-push' ? 'r' : 'new' },
+        routeName: 'Daily', taskEffort: true, taskEffortLevel: 'high',
+      } }]);
+    }
+    if (pushed || outcome === 'superseded') deps.sessionMetaWriteGuard.advanceSnapshotFences('task', ['modelGroupBinding']);
+    finish();
+    const success = outcome === 'saved' || outcome === 'matching-push';
+    expect(await selection).toBe(success);
+    expect(deps.showTransientNotice.mock.calls.some(([key]) => key === 'models.modelGroups.picker.switched')).toBe(success);
+    if (pushed || outcome === 'changed-device' || outcome === 'superseded') {
+      expect(deps.remoteSessionStore.applySessionPatch).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it.each([
   { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
