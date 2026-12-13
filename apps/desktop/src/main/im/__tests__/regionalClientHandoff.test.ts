@@ -172,6 +172,8 @@ it('quarantines an unconfirmed close, keeps the lock and retries through the sam
   await expect(host.take(h, 'handoff', 2)).rejects.toThrow();
   expect(() => gate.run('dingtalkBot:save', () => 1)).toThrow();
   await expect(gate.handover('another', 1)).rejects.toThrow();
+  await expect(gate.handover('handoff', 0)).rejects.toThrow();
+  expect(gate.phase()).toBe('quarantined');
   await expect(gate.reclaim('boot-again', 1)).rejects.toThrow();
   const busy = deferred();
   void lifecycle.exclusive(() => busy.promise);
@@ -249,6 +251,30 @@ it('reclaims under a new generation only after the host aborts and releases the 
   await expect(gate.reclaim('back', 2)).rejects.toThrow();
   expect(net.peak).toBe(1);
   expect((await gate.handover('finish', receipt.epoch)).phase).toBe('drained');
+});
+
+it('rejects stale handovers without draining the reclaimed lease or its connections', async () => {
+  const { gate, host, h, hostState, net } = fixture();
+  await gate.reclaim('boot', 0);
+  await gate.handover('old', 1);
+  await host.take(h, 'old', 2);
+  hostState.drained = true;
+  host.abort(h, 'old', 2);
+  const current = await gate.reclaim('back', 2);
+  const before = gate.counts();
+  const quiesced = net.quiesced;
+  const check = gate.run('wecom', assertCurrent => assertCurrent);
+  await expect(gate.handover('old', 1)).rejects.toThrow();
+  await expect(gate.handover('old', current.epoch)).rejects.toThrow();
+  await expect(gate.handover('back', current.epoch)).rejects.toThrow();
+  await expect(gate.handover('next', 1)).rejects.toThrow();
+  expect(gate.phase()).toBe('local');
+  expect(check).not.toThrow();
+  expect(net.quiesced).toBe(quiesced);
+  expect(gate.counts()).toEqual(before);
+  expect((await gate.handover('next', current.epoch)).phase).toBe('drained');
+  expect((await host.take(h, 'next', current.epoch + 1)).lease).toBeDefined();
+  host.releaseRetired();
 });
 
 it('fences a failed reclaim, closes what started and returns to the prior holder state', async () => {

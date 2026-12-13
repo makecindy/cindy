@@ -231,12 +231,13 @@ export function createRegionalClientGate() {
   async function handover(op: string, epoch: number): Promise<RegionalReceipt> {
     const { ports: p, ownership: o } = required();
     if (pending) {
-      if (pending.op !== op) refuse();
+      if (pending.op !== op || (pending.finish === 'drained' && lease?.epoch !== epoch)) refuse();
       return retry(pending);
     }
     if (phase === 'remote') return o.query(p.control, op) ?? refuse();
-    if (phase !== 'local') refuse();
+    if (phase !== 'local' || !lease || epoch !== lease.epoch) refuse();
     const prepared = o.prepare(p.control, op, epoch);
+    if (prepared.phase !== 'prepare' || prepared.epoch !== lease.epoch + 1 || !lease.signal.aborted) refuse();
     pending = { op, epoch: prepared.epoch, finish: 'drained', resume: 'remote' };
     return retry(pending);
   }
