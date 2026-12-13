@@ -312,6 +312,7 @@ export interface SessionClickModifiers {
   ctrlKey: boolean;
   altKey?: boolean;
   button?: number;
+  session?: Session;
 }
 
 export type SessionClickHandler = (id: string, modifiers?: SessionClickModifiers) => void;
@@ -466,7 +467,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     infoPrRef != null,
     infoWorktree != null,
   );
-  const ownAttentionKind = useSessionAttentionKind(session.id);
+  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
@@ -478,6 +479,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const pendingIssueConfirm = useSidebarIssueConfirm(
     session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,
   );
+  const rowHasAttentionNotification = session.deviceLinkDeviceId
+    ? ownAttentionKind !== undefined ||
+      orcaWorkerAttentionKind !== undefined ||
+      remoteSchedule?.hasUnreadRun === true
+    : hasAttentionNotification ||
+      orcaWorkerAttentionKind !== undefined ||
+      remoteSchedule?.hasUnreadRun === true;
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
@@ -494,7 +502,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       ? remoteActivity?.phase === 'running' || remoteWorkerRunning || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
     hasAttentionNotification: inboxRemoteRank === undefined
-      ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true
+      ? rowHasAttentionNotification
       : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
@@ -668,6 +676,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     });
 
@@ -681,6 +690,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     });
 
@@ -1035,6 +1045,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             metaKey: e.metaKey,
             ctrlKey: e.ctrlKey,
             altKey: e.altKey,
+            session,
           });
         }
       }}
@@ -1053,7 +1064,9 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         'group relative flex h-8 w-full items-center rounded-full',
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',
         'select-none',
-        'pl-3 pr-2',
+        showInlineProjectIcon && infoPrRef
+          ? 'pl-[clamp(3px,calc(100%_-_117px),12px)] pr-[clamp(2px,calc(100%_-_118px),8px)]'
+          : 'pl-3 pr-2',
         'text-left text-sm font-medium',
         !isEditing && 'cursor-pointer',
         isActive
@@ -1080,7 +1093,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           session={session}
           isRunning={leftIconRunning}
           isAttached={isAttached}
-          hasAttentionNotification={hasAttentionNotification}
+          hasAttentionNotification={rowHasAttentionNotification}
           isActive={isActive}
           showAttentionDot={false}
         />
@@ -1118,7 +1131,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           data-split-group-drag-handle={splitDragHandleActive ? 'true' : undefined}
           data-no-drag={splitDragHandleActive ? 'true' : undefined}
           draggable={splitDragHandleActive}
-          className="min-w-0 flex flex-1 items-center gap-1.5"
+          className={cn(
+            'min-w-0 flex flex-1 items-center overflow-x-clip',
+            showInlineProjectIcon && infoPrRef
+              ? 'gap-x-[clamp(1px,calc(25%_-_5px),6px)]'
+              : 'gap-1.5',
+          )}
         >
           {!hasAutomationMeta ? null : boundSchedules.length > 0 ? (
             <ScheduleBindingBadge
@@ -1168,6 +1186,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               data-project-source
               className={cn(
                 'inline-flex min-w-0 items-center gap-1 text-xs font-normal',
+                showInlineProjectIcon && 'min-w-[14px]',
                 isActive
                   ? 'text-sidebar-item-active-foreground/70'
                   : 'text-[var(--cmd-palette-item-meta)]',
@@ -1340,6 +1359,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
+            hasUnreadOrBusyState={
+              rightStatusKind === 'done' ||
+              rightStatusKind === 'awaiting' ||
+              rightStatusKind === 'error' ||
+              rightStatusKind === 'running'
+            }
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>

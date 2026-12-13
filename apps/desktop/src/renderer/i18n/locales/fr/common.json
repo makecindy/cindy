@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Quittez complètement l’ancienne version de Cindy. Si le transfert reste impossible, redémarrez l’ordinateur puis réessayez.",
+    "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
+    "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
+    "WRITER_STILL_RUNNING": "Un autre processus Cindy utilise ce profil. Quittez-le complètement, puis réessayez.",
+    "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le transfert. Fermez l’ancienne application et vérifiez l’emplacement du profil avant de réessayer."
+  },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
     "note": "Scannez le code ou ouvrez la page Google. La tâche reprendra dès qu’Antigravity aura confirmé l’accès.",
@@ -2584,6 +2591,19 @@
       },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
+      "limitedAppearance": {
+        "label": "Effets d’interface",
+        "mascot": "Chat festif",
+        "options": {
+          "off": "Aucun",
+          "christmas": "Noël blanc"
+        },
+        "menu": {
+          "hideMascot": "Masquer le chat",
+          "closeAll": "Tout désactiver",
+          "openSettings": "Ouvrir les réglages d’apparence"
+        }
+      },
       "appIcon": {
         "label": "Icône du Dock",
         "description": "Choisissez l’icône utilisée par l’app dans le Dock",
@@ -11157,10 +11177,12 @@
         "stars_other": "{{count}} étoiles",
         "stars_many": "{{count}} étoiles",
         "textOptional": "Texte de l’avis (facultatif)",
+        "howWasIt": "Comment ça s’est passé ?",
+        "experiencePrompt": "Quel usage en avez-vous fait ? Qu’est-ce qui vous a aidé ou gêné ? (facultatif)",
         "submit": "Publier l’avis",
         "update": "Mettre à jour l’avis",
         "cancel": "Annuler",
-        "action": "Évaluer",
+        "action": "Donner mon avis",
         "distribution": "Répartition des notes",
         "open": "Évaluer le plugin",
         "collapse": "Fermer l’avis",
@@ -14128,6 +14150,7 @@
       "mask": {
         "toolAccess": "Accès aux outils",
         "catchup": {
+          "mentionedYou": "Vous ont mentionné",
           "title": "Mentions me concernant",
           "me": "Moi",
           "markAll": "Tout marquer comme lu",
@@ -16732,8 +16755,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 On repart de zéro : la conversation précédente a été effacée. Allons-y !",
-          "help": "🤖 Voici ce que je peux faire :\n\n/new         Repartir de zéro (efface le contexte de la conversation actuelle)\n/project     Travailler dans un dossier de projet (exécuté ici dans le bot, sans prendre le contrôle du bureau)\n/model       Changer de modèle\n/permission  Ajuster le mode d'autorisation (auto / bypass / ask, etc.)\n/ctr         Contrôler à distance un projet de l'app de bureau (renvoyez la commande pendant le contrôle pour changer de tâche)\n/exctr       Mettre fin au contrôle à distance et revenir à nos messages privés\n/help        Voir ce que je sais faire\n\nUne exécution en cours à arrêter ? Envoyez simplement `!stop` : j'interromps aussitôt l'exécution en cours et j'annule les messages en attente. La tâche est conservée, vous pourrez la reprendre.\n\nSinon, écrivez-moi tout simplement, je vous écoute~",
+          "new": "🌱 Nouvelle tâche créée. Les messages restent dans la tâche précédente.",
+          "help": "🤖 Voici ce que je peux faire :\n\n/new         Créer une tâche (les messages précédents sont conservés)\n/project     Travailler dans un dossier de projet (exécuté ici dans le bot, sans prendre le contrôle du bureau)\n/model       Changer de modèle\n/permission  Ajuster le mode d'autorisation (auto / bypass / ask, etc.)\n/ctr         Contrôler à distance un projet de l'app de bureau (renvoyez la commande pendant le contrôle pour changer de tâche)\n/exctr       Mettre fin au contrôle à distance et revenir à nos messages privés\n/help        Voir ce que je sais faire\n\nUne exécution en cours à arrêter ? Envoyez simplement `!stop` : j'interromps aussitôt l'exécution en cours et j'annule les messages en attente. La tâche est conservée, vous pourrez la reprendre.\n\nSinon, écrivez-moi tout simplement, je vous écoute~",
           "unknownCommand": "Je ne reconnais pas la commande `{{cmd}}` 🤔\nCommandes que je comprends : /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Contrôle à distance terminé : retour à nos messages privés. Envoyez /ctr pour reprendre le contrôle de l'app de bureau",
           "detachedByRevoke": "⚠️ Vous avez repris la main depuis l'app de bureau. Les prochains messages reviennent dans nos messages privés.",
@@ -18836,6 +18859,7 @@
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
+      "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
       "chooseAnotherModel": "Choisir un autre modèle",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
@@ -20996,6 +21020,7 @@
         "delete": "Supprimer",
         "pin": "Épingler",
         "unpin": "Désépingler",
+        "markAsUnread": "Marquer comme non lu",
         "muteNotifications": "Couper les notifications",
         "unmuteNotifications": "Autoriser les notifications",
         "archived": "Archivée",
@@ -24510,7 +24535,8 @@
       "companionModel": "Modèle de l’ami",
       "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
       "viewProgress": "Voir la progression",
-      "retryFailed": "Réessayer pour les membres en échec"
+      "retryFailed": "Réessayer pour les membres en échec",
+      "taskComputer": "Ordinateur qui exécute la tâche"
     },
     "teamView": {
       "localComputerDescription": "Local · Cet ordinateur",
