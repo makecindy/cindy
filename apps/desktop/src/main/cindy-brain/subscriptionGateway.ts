@@ -31,6 +31,7 @@ import {
   type GhostEventInteractionActivityData,
   type GhostEventThinkingData,
   type GhostEventTurnEndData,
+  type GhostTurnUsageSegment,
   type GhostEventTurnStartData,
   type GhostMessageHookData,
   type GhostPipeEventPush,
@@ -1300,9 +1301,128 @@ export class GhostActivityTracker {
   }
 }
 
+const USAGE_REQUEST_KEYS = ['segments', 'usageSegments', 'usageParts'] as const;
+
+function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSegment {
+  const num = (...keys: string[]): number | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+    }
+    return undefined;
+  };
+  const nested =
+    typeof rec.usage === 'object' && rec.usage !== null && !Array.isArray(rec.usage)
+      ? (rec.usage as Record<string, unknown>)
+      : undefined;
+  const nestedNum = (...keys: string[]): number | undefined => {
+    if (!nested) return undefined;
+    for (const key of keys) {
+      const value = nested[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+    }
+    return undefined;
+  };
+  const str = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'string' && value.length > 0) return value;
+    }
+    return undefined;
+  };
+  const bool = (...keys: string[]): boolean | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'boolean') return value;
+    }
+    return undefined;
+  };
+  const inputTokens =
+    num('inputTokens', 'input_tokens', 'promptTokens') ??
+    nestedNum('inputTokens', 'input_tokens', 'promptTokens');
+  const outputTokens =
+    num('outputTokens', 'output_tokens', 'completionTokens') ??
+    nestedNum('outputTokens', 'output_tokens', 'completionTokens');
+  const cacheReadTokens =
+    num('cacheReadTokens', 'cache_read_input_tokens', 'cachedInputTokens', 'cachedTokens') ??
+    nestedNum(
+      'cacheReadTokens',
+      'cache_read_input_tokens',
+      'cachedInputTokens',
+      'cachedTokens',
+    );
+  const cacheCreationTokens =
+    num('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens') ??
+    nestedNum('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
+  const cacheCreate1hTokens =
+    num('cacheCreate1hTokens') ?? nestedNum('cacheCreate1hTokens');
+  const reasoningTokens =
+    num('reasoningTokens', 'reasoning_tokens') ?? nestedNum('reasoningTokens', 'reasoning_tokens');
+  const model = str('model', 'usageModel');
+  const modelConfirmed = bool('modelConfirmed');
+  const complete = bool('complete');
+  const requestBoundaryUnknown = bool('requestBoundaryUnknown');
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(cacheCreate1hTokens !== undefined ? { cacheCreate1hTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(modelConfirmed !== undefined ? { modelConfirmed } : {}),
+    ...(complete !== undefined ? { complete } : {}),
+    ...(requestBoundaryUnknown !== undefined ? { requestBoundaryUnknown } : {}),
+  };
+}
+
+function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegment[] | undefined {
+  let rows: unknown[] | undefined;
+  for (const key of USAGE_REQUEST_KEYS) {
+    const candidate = u[key];
+    if (Array.isArray(candidate) && candidate.length > 0) {
+      rows = candidate;
+      break;
+    }
+  }
+  if (!rows) return undefined;
+  const hasInputSignal = (rec: Record<string, unknown>): boolean => {
+    const finiteNumber = (key: string): boolean =>
+      typeof rec[key] === 'number' && Number.isFinite(rec[key]);
+    if (
+      finiteNumber('inputTokens') ||
+      finiteNumber('input_tokens') ||
+      finiteNumber('promptTokens')
+    ) {
+      return true;
+    }
+    const nested = rec.usage;
+    if (typeof nested !== 'object' || nested === null || Array.isArray(nested)) return false;
+    const inner = nested as Record<string, unknown>;
+    return (
+      (typeof inner.inputTokens === 'number' && Number.isFinite(inner.inputTokens)) ||
+      (typeof inner.input_tokens === 'number' && Number.isFinite(inner.input_tokens)) ||
+      (typeof inner.promptTokens === 'number' && Number.isFinite(inner.promptTokens))
+    );
+  };
+  const cleaned: GhostTurnUsageSegment[] = [];
+  for (const row of rows) {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+    const rec = row as Record<string, unknown>;
+    if (!hasInputSignal(rec)) continue;
+    cleaned.push(projectUsageSegmentRow(rec));
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage'] {
   if (typeof raw !== 'object' || raw === null) return undefined;
-  const u = raw as Record<string, unknown>;
+  const data = raw as Record<string, unknown>;
+  const usageObj =
+    typeof data.usage === 'object' && data.usage !== null && !Array.isArray(data.usage)
+      ? (data.usage as Record<string, unknown>)
+      : undefined;
+  const u = { ...(usageObj ?? {}), ...data };
   const pick = (...keys: string[]): number | undefined => {
     for (const k of keys) {
       const v = u[k];
@@ -1319,11 +1439,13 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     'cachedTokens',
   );
   const cacheCreationTokens = pick('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
+  const requests = normalizeUsageRequests(u);
   const usage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(requests !== undefined ? { requests } : {}),
   };
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
@@ -1336,7 +1458,11 @@ function mergeTurnUsage(
     usage: GhostEventTurnEndData['usage'],
   ): GhostEventTurnEndData['usage'] => {
     if (!usage) return undefined;
-    const entries = Object.entries(usage).filter(([, value]) => value > 0);
+    const entries = Object.entries(usage).filter(([, value]) =>
+      Array.isArray(value)
+        ? value.length > 0
+        : typeof value === 'number' && value > 0,
+    );
     return entries.length > 0
       ? (Object.fromEntries(entries) as NonNullable<GhostEventTurnEndData['usage']>)
       : undefined;
@@ -1345,6 +1471,10 @@ function mergeTurnUsage(
   right = compact(right);
   if (!left) return right;
   if (!right) return left;
+  const requests: NonNullable<GhostEventTurnEndData['usage']>['requests'] = [
+    ...(left.requests ?? []),
+    ...(right.requests ?? []),
+  ];
   const merged = {
     inputTokens: (left.inputTokens ?? 0) + (right.inputTokens ?? 0),
     outputTokens: (left.outputTokens ?? 0) + (right.outputTokens ?? 0),
@@ -1352,9 +1482,10 @@ function mergeTurnUsage(
     cacheCreationTokens:
       (left.cacheCreationTokens ?? 0) + (right.cacheCreationTokens ?? 0),
   };
-  return Object.fromEntries(
+  const positive = Object.fromEntries(
     Object.entries(merged).filter(([, value]) => value > 0),
   ) as NonNullable<GhostEventTurnEndData['usage']>;
+  return requests.length > 0 ? { ...positive, requests } : positive;
 }
 
 const TURN_END_GRACE_MS = 500;
@@ -1365,6 +1496,8 @@ export class GhostTurnTranslator {
   private endedAt = 0;
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private continuationUsage: GhostEventTurnEndData['usage'];
+  private pendingEndReason: GhostEventTurnEndData['endReason'] | null = null;
+  private pendingUsage: GhostEventTurnEndData['usage'];
   private startedAgent: string | null = null;
 
   constructor(
@@ -1388,11 +1521,7 @@ export class GhostTurnTranslator {
 
     if (isTurnContinuationBoundaryEvent(ev)) {
       if (this.state !== 'idle' && ev.type === 'done') {
-        const usage = normalizeTurnUsage(
-          typeof ev.data === 'object' && ev.data !== null
-            ? (ev.data as { usage?: unknown }).usage
-            : undefined,
-        );
+        const usage = normalizeTurnUsage(ev.data);
         this.continuationUsage = mergeTurnUsage(this.continuationUsage, usage);
       }
       return;
@@ -1401,7 +1530,12 @@ export class GhostTurnTranslator {
     if (ev.type === 'status') {
       const isRunning = readStatusIsRunning(ev) === true;
       if (isRunning) {
-        if (this.state === 'closing') this.finish(base, 'interrupted', undefined);
+        if (this.state === 'closing')
+          this.finish(
+            base,
+            this.pendingEndReason ?? 'interrupted',
+            mergeTurnUsage(this.continuationUsage, this.pendingUsage),
+          );
         if (this.state === 'idle') {
           this.state = 'running';
           this.startedAt = now();
@@ -1414,7 +1548,7 @@ export class GhostTurnTranslator {
         this.endedAt = now();
         this.graceTimer = setTimeout(() => {
           this.graceTimer = null;
-          if (this.state === 'closing') this.finish(base, 'interrupted', undefined);
+          if (this.state === 'closing') this.finish(base, 'interrupted', this.continuationUsage);
         }, this.opts.graceMs ?? TURN_END_GRACE_MS);
       }
       return;
@@ -1427,8 +1561,20 @@ export class GhostTurnTranslator {
           ? ev.data as { isTerminal?: unknown; usage?: unknown }
           : undefined;
       if (ev.type === 'error' && data?.isTerminal === false) return;
-      const usage = normalizeTurnUsage(data?.usage);
-      this.finish(base, ev.type === 'error' ? 'error' : 'completed', mergeTurnUsage(this.continuationUsage, usage));
+      const usage = normalizeTurnUsage(data);
+      if (ev.type === 'error') {
+        this.startDeferredEnd(base, 'error', usage);
+        return;
+      }
+      if (this.state === 'closing' && (this.pendingEndReason !== null || this.pendingUsage)) {
+        this.finish(
+          base,
+          this.pendingEndReason ?? 'completed',
+          mergeTurnUsage(this.continuationUsage, usage ?? this.pendingUsage),
+        );
+        return;
+      }
+      this.finish(base, 'completed', mergeTurnUsage(this.continuationUsage, usage));
     }
   }
 
@@ -1442,8 +1588,8 @@ export class GhostTurnTranslator {
         agent: this.startedAgent ?? agent,
         ...(model !== undefined ? { model } : {}),
       },
-      'interrupted',
-      undefined,
+      this.pendingEndReason ?? 'interrupted',
+      mergeTurnUsage(this.continuationUsage, this.pendingUsage),
     );
   }
 
@@ -1451,6 +1597,28 @@ export class GhostTurnTranslator {
     if (!this.graceTimer) return;
     clearTimeout(this.graceTimer);
     this.graceTimer = null;
+  }
+
+  private startDeferredEnd(
+    base: GhostEventTurnStartData,
+    endReason: 'error',
+    usage: GhostEventTurnEndData['usage'],
+  ): void {
+    this.clearGraceTimer();
+    this.state = 'closing';
+    this.endedAt = this.opts.now();
+    this.pendingEndReason = endReason;
+    this.pendingUsage = usage;
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = null;
+      if (this.state === 'closing') {
+        this.finish(
+          base,
+          this.pendingEndReason ?? 'error',
+          mergeTurnUsage(this.continuationUsage, this.pendingUsage),
+        );
+      }
+    }, this.opts.graceMs ?? TURN_END_GRACE_MS);
   }
 
   private finish(
@@ -1463,6 +1631,8 @@ export class GhostTurnTranslator {
     this.state = 'idle';
     this.startedAgent = null;
     this.continuationUsage = undefined;
+    this.pendingUsage = undefined;
+    this.pendingEndReason = null;
     this.opts.sink.turnEnd({
       ...base,
       durationMs: Math.max(0, endAt - this.startedAt),

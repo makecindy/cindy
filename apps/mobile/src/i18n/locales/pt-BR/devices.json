@@ -226,14 +226,14 @@
     "agentNetUpgrade": {
       "enableTitle": "Ativar o Agent-Net neste computador",
       "enableDescription": "“{{name}}” ainda usa o Device Link legado. Ative o Agent-Net para conexões criptografadas mais rápidas.",
-      "enableManualDescription": "“{{name}}” ainda usa o Device Link legado. Abra Configurações → Controle Remoto nesse computador para ativar o Agent-Net.",
+      "enableManualDescription": "“{{name}}” ainda usa o Device Link legado. Abra Configurações → Conexão remota nesse computador para ativar o Agent-Net.",
       "updateTitle": "Atualize o Cindy para usar o Agent-Net",
       "updateDescription": "“{{name}}” está em uma versão antiga com Device Link. Atualize o Cindy nesse computador para ativar o Agent-Net.",
       "openSettings": "Abrir configurações do Agent-Net no computador",
       "openSettingsShort": "Abrir",
       "opening": "Abrindo…",
-      "openedOnComputer": "Configurações de Controle Remoto abertas em “{{name}}”.",
-      "openFailed": "Não foi possível abrir as configurações. Abra Configurações → Controle Remoto no computador.",
+      "openedOnComputer": "Configurações de Conexão remota abertas em “{{name}}”.",
+      "openFailed": "Não foi possível abrir as configurações. Abra Configurações → Conexão remota no computador.",
       "dismiss": "Dispensar"
     }
   },

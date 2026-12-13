@@ -2653,6 +2653,115 @@ describe('pi translator', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('ignores Pi 1.9.1 entry_appended and session_info_changed events without warning or disturbing active turn state', () => {
+    const warn = vi.fn();
+    const logger: Logger = { ...noopLogger, warn };
+    const ctx = createPiTranslateContext(logger);
+    const { queue, events } = makeQueue();
+
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      translatePiEvent(
+        ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'hello' } }),
+        queue,
+        ctx,
+      );
+
+      const eventCountBefore = events.length;
+      const generationBefore = ctx.turnGeneration;
+      const replyPhaseBefore = ctx.replyPhase;
+
+      translatePiEvent(
+        ev({
+          type: 'entry_appended',
+          entry: {
+            type: 'custom',
+            id: 'e1',
+            parentId: null,
+            timestamp: '2026-12-12T08:18:00.000Z',
+            customType: 'cindy-subagent-delivery',
+            data: { runId: 'run-1', state: 'pending' },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'session_info_changed', name: 'Renamed session' }), queue, ctx);
+      translatePiEvent(ev({ type: 'session_info_changed', name: undefined }), queue, ctx);
+
+      expect(events).toHaveLength(eventCountBefore);
+      expect(warn).not.toHaveBeenCalled();
+      expect(ctx.isStreaming).toBe(true);
+      expect(ctx.turnSettled).toBe(false);
+      expect(ctx.turnGeneration).toBe(generationBefore);
+      expect(ctx.replyPhase).toBe(replyPhaseBefore);
+
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }], stopReason: 'stop' },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'turn_end' }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_end', messages: [], willRetry: false }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled', aborted: false }), queue, ctx);
+
+      const settledEventCount = events.length;
+      translatePiEvent(
+        ev({
+          type: 'entry_appended',
+          entry: {
+            type: 'custom',
+            id: 'e2',
+            parentId: 'e1',
+            timestamp: '2026-12-12T08:19:00.000Z',
+            customType: 'cindy-native-subagent-call',
+            data: { toolCallId: 'call-1' },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'session_info_changed', name: 'Idle rename' }), queue, ctx);
+
+      expect(events).toHaveLength(settledEventCount);
+      expect(warn).not.toHaveBeenCalled();
+      expect(events.find((event) => event.type === 'done')).toMatchObject({
+        type: 'done',
+        data: expect.objectContaining({
+          type: 'pi/agent_settled',
+          status: 'completed',
+          result: 'hello',
+        }),
+      });
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('keeps warning when an unknown Pi RPC event type is dropped', () => {
+    const warn = vi.fn();
+    const logger: Logger = { ...noopLogger, warn };
+    const ctx = createPiTranslateContext(logger);
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(
+      ev({ type: 'future_unhandled_pi_event', payload: { ok: true } }),
+      queue,
+      ctx,
+    );
+
+    expect(events).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('pi translator: unhandled event dropped', {
+      type: 'future_unhandled_pi_event',
+    });
+  });
+
   describe('delegated (subagent) usage accounting', () => {
     const progressEvent = (taskId: string, usage: Record<string, number>, extra: Record<string, unknown> = {}) =>
       ev({
