@@ -626,8 +626,13 @@ void mountPage({
         orcaWorkflows: {
           ...(teamEntry || draftProjects ? {
             listWorkersByLeads: async () => ({ 'fixture-lead': appendEntry ? appendWorkers : teamWorkers }),
-            getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ctx.case === 'append-composer-limit' ? 2 : ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
+            getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ['append-composer-limit', 'append-composer-archive'].includes(ctx.case) ? 2 : ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
             getByLeadSession: async () => null,
+            archiveWorker: async (_leadSessionId: string, workerId: string) => {
+              const index = appendWorkers.findIndex(member => member.id === workerId);
+              if (index === -1) throw new Error('Fixture worker not found');
+              appendWorkers.splice(index, 1);
+            },
             createWorker: async ({ label, role, workerPermissionMode, initialTask }: { label: string; role: string; workerPermissionMode?: string; initialTask?: string }) => {
               if (appendEntry) {
                 appendWrites.push({ label, workerPermissionMode, initialTask });
