@@ -104,13 +104,11 @@ export function savedTeamBatchMembers(
     };
     const parsed = createWorkerSpecSchema.safeParse(input);
     const incompatibleDialogue = member.workerDialogue && (workingDir !== undefined || member.worktree || member.executionDeviceId);
-    const incompatibleModelLocation = member.modelGroup && member.agentDeviceId;
-    if (!parsed.success || incompatibleDialogue || incompatibleModelLocation) {
+    if (!parsed.success || incompatibleDialogue) {
       return {
         role: member.role, label, agent: member.agent, approval,
         templateError: !parsed.success ? parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('；')
-          : incompatibleDialogue ? '独立对话不能同时使用项目目录、工作树或远端执行设备。'
-          : '使用模型组时不能同时指定 Agent 位置。',
+          : '独立对话不能同时使用项目目录、工作树或远端执行设备。',
       };
     }
     return {

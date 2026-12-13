@@ -710,6 +710,26 @@ it('starts a team from one saved member and adds twenty in order without dispatc
     expect(lifecycle.sendToWorker).not.toHaveBeenCalled();
   }));
 
+it('uses the model group for a saved member regardless of its previous Agent device', () =>
+  withFixture(async ({ call, lifecycle, team, worker, authorizeCall }) => {
+    team.active = worker.teamId;
+    worker.session.agentDeviceId = 'previous-model-device';
+    const saved = await call('save_team', { name: 'Model group', use_current_team: true });
+    expect(saved).toMatchObject({ ok: true, saved_team: { members: [
+      { model_group: 'review', agent_device_id: 'previous-model-device' },
+    ] } });
+    authorizeCall.mockClear();
+    lifecycle.createWorker.mockResolvedValue({ ok: true, workerId: 'new-worker', workerSessionId: 'new-session' });
+
+    expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
+      ok: true, success_count: 1, failure_count: 0, results: [{ role: 'reviewer', status: 'created' }],
+    });
+    expect(authorizeCall.mock.calls[0]?.[0].args).toMatchObject({ workers: [{ model_group: 'review' }] });
+    expect(authorizeCall.mock.calls[0]?.[0].args).not.toHaveProperty('workers.0.agent_device_id');
+    expect(lifecycle.createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ modelGroup: 'review' }));
+    expect(lifecycle.createWorker.mock.calls[0]?.[0]).not.toHaveProperty('agentDeviceId');
+  }));
+
 it('keeps created members and reports model, directory, and device failures separately', () =>
   withFixture(async ({ call, lifecycle, team, worker }) => {
     team.active = worker.teamId;
