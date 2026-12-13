@@ -5669,9 +5669,22 @@ export function MessageStream({
   }, [pinToBottom]);
 
   useLayoutEffect(() => {
-    if (reevaluateActiveQuestionAnchor()) return;
+    reevaluateActiveQuestionAnchor();
+  }, [bottomPadding, reevaluateActiveQuestionAnchor]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      reevaluateActiveQuestionAnchor();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [reevaluateActiveQuestionAnchor]);
+
+  useLayoutEffect(() => {
     compensateMessageHeight();
-  }, [visibleRenderItems, bottomPadding, compensateMessageHeight, reevaluateActiveQuestionAnchor]);
+  }, [visibleRenderItems, bottomPadding, compensateMessageHeight]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -5737,12 +5750,10 @@ export function MessageStream({
         return;
       }
       lastPinHeight = -1;
-      if (reevaluateActiveQuestionAnchor()) return;
       compensateMessageHeight();
       refreshHiddenChildViewportAnchor();
     });
     ro.observe(content);
-    if (scrollRef.current) ro.observe(scrollRef.current);
     if (itemsRef.current) ro.observe(itemsRef.current);
     return () => {
       content.removeEventListener(CARD_EXPAND_TOGGLE_EVENT, onCardExpandToggle);
@@ -5754,7 +5765,6 @@ export function MessageStream({
     refreshViewportAnchor,
     refreshHiddenChildViewportAnchor,
     compensateMessageHeight,
-    reevaluateActiveQuestionAnchor,
     beginProgrammaticScroll,
     finishProgrammaticScroll,
     unpinAutoFollowForUserUpIntent,
