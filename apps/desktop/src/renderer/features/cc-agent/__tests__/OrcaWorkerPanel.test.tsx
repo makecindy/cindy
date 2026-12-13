@@ -4,13 +4,17 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { clearStickySessionOrigin } from '@/features/device-link/stickySessionOrigin';
 import { OrcaWorkerPanel } from '../OrcaWorkerPanel';
+import { isTeamEnableRunBlocking, orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
 import { requestNewWorkerFromShortcut, requestNewWorkerWhenPanelVisible } from '../lib/newWorkerShortcut';
 import { OrcaWorkersTabBody } from '../../right-sidebar/plugins/orca-workers/OrcaWorkersTabBody';
 
 const mocks = vi.hoisted(() => ({
   hardLimit: 2,
   refreshCreationState: vi.fn(),
+  revalidateWorkersProjection: vi.fn(),
   setCreateOpen: vi.fn(),
   toastError: vi.fn(),
   toolbarProps: {} as Record<string, unknown>,
@@ -37,10 +41,13 @@ vi.mock('react-router-dom', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-router-dom')>(),
   useNavigate: () => vi.fn(),
 }));
-vi.mock('react-i18next', async importOriginal => ({
-  ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', async importOriginal => {
+  const t = (key: string) => key;
+  return {
+    ...await importOriginal<typeof import('react-i18next')>(),
+    useTranslation: () => ({ t }),
+  };
+});
 vi.mock('@/hooks/useAgentIslandSettings', () => ({ isAgentIslandSupported: () => false }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => mocks.sidebarWindow }));
 vi.mock('@/lib/sessionsStore', () => ({
@@ -72,6 +79,7 @@ const origins = vi.hoisted(() => {
 });
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: origins.store,
+  getSessionDeviceId: origins.store.getSessionDeviceId,
 }));
 vi.mock('@/hooks/useWindowVisible', () => ({
   useWindowVisible: () => mocks.windowVisible,
@@ -85,6 +93,7 @@ vi.mock('../hooks/useStopOrcaCollab', () => ({
 }));
 vi.mock('../hooks/workerProjectionStore', () => ({
   useWorkerProjectionOwner: vi.fn(),
+  revalidateWorkersProjection: mocks.revalidateWorkersProjection,
   revalidateActiveWorkersProjection: mocks.refreshProjection,
   revalidateActiveWorkerSettings: mocks.refreshSettings,
 }));
@@ -206,6 +215,85 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
         expect(mocks.createProps.teamEnable).toBeUndefined();
       }
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ['replacement', 'toolbar'],
+    ['replacement', 'shortcut'],
+    ['failed read', 'shortcut'],
+    ['original team', 'toolbar'],
+    ['mixed roster', 'toolbar'],
+  ] as const)('checks the old append receipt against %s before opening from the %s', async (rosterState, entry) => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    setDataOwnerGeneration('append-retirement-test');
+    const leadSessionId = 'retired-append-lead';
+    const deviceId = 'remote-lead-device';
+    origins.map.set(leadSessionId, deviceId);
+    try {
+      const existing = {
+        workerId: 'old-member', sessionId: 'old-member-session', teamId: 'old-team', leadSessionId,
+        role: 'developer', label: 'developer', agent: 'codex' as const, model: 'gpt-5.5', status: 'idle' as const,
+      };
+      const replacement = { ...existing, workerId: 'new-member', sessionId: 'new-member-session', teamId: 'new-team' };
+      const original = { teamId: existing.teamId, workers: [existing] };
+      const append = vi.fn(async () => ({
+        status: 'uncertain' as const, leadSessionId, error: { code: 'OTHER' as const, cause: new Error('Lost receipt') },
+      }));
+      const members: TeamEnableMember[] = [{
+        id: 'first', displayName: 'Reviewer',
+        form: { role: 'reviewer', agent: 'codex', model: 'gpt-5.5', providerId: null, initialTask: '' },
+      }];
+      const run = orcaTeamEnableRuns.start({
+        leadSessionId, leadDeviceId: deviceId, expectedTeamId: original.teamId, members,
+        readActiveTeamState: async () => ({ ...original, hardLimit: 5 }),
+        readRoster: async () => original,
+        append,
+      }, { members: [], pinnedDevices: [], customRoles: [] }, undefined, {
+        viewId: 'previous-view', appendTeam: { id: original.teamId, existingMembers: [] },
+      })!;
+      await run.queue.start();
+      expect(run.queue.getSnapshot().members[0].progress.status).toBe('uncertain');
+      orcaTeamEnableRuns.background('previous-view');
+
+      mocks.revalidateWorkersProjection.mockResolvedValue({
+        status: rosterState === 'failed read' ? 'failed' : 'applied',
+        workers: rosterState === 'original team' ? [existing]
+          : rosterState === 'mixed roster' ? [existing, replacement] : [replacement],
+      });
+      mocks.refreshCreationState.mockResolvedValue({ status: 'applied', workers: [replacement], hardLimit: 5 });
+      render(<OrcaWorkerPanel leadSessionId={leadSessionId} deviceId={deviceId} viewVisible />);
+
+      await act(async () => {
+        if (entry === 'shortcut') await requestNewWorkerFromShortcut(leadSessionId);
+        else (mocks.toolbarProps.onOpenCreate as () => void)();
+      });
+
+      await waitFor(() => {
+        if (rosterState === 'replacement') {
+          expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
+          expect(mocks.createProps.appendTeam).toMatchObject({ id: 'new-team', existingMembers: [{ id: 'new-member' }] });
+          expect(mocks.createProps.openInSingleMode).toBe(entry === 'shortcut');
+          expect(isTeamEnableRunBlocking(run)).toBe(false);
+          expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+        } else {
+          expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+          expect(isTeamEnableRunBlocking(run)).toBe(true);
+          expect(mocks.refreshCreationState).not.toHaveBeenCalled();
+          expect(mocks.setCreateOpen).not.toHaveBeenCalledWith(true);
+        }
+      });
+      expect(mocks.revalidateWorkersProjection).toHaveBeenCalledExactlyOnceWith(leadSessionId);
+      expect(run.queue.getSnapshot().members[0].progress.status).toBe('uncertain');
+      expect(append).toHaveBeenCalledOnce();
+    } finally {
+      cleanup();
+      mocks.revalidateWorkersProjection.mockReset();
+      origins.map.delete(leadSessionId);
+      clearStickySessionOrigin(leadSessionId);
+      setDataOwnerGeneration(null);
       vi.unstubAllEnvs();
     }
   });
