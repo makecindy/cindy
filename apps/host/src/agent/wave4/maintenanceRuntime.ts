@@ -62,6 +62,17 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
     const held = ports.heldReason();
     if (held) throw holdError(held);
   }
+  function writer(check: () => void) {
+    const generation = ports.queue.profileHoldGeneration();
+    return {
+      assertAuthorized: check,
+      assertWritable() {
+        check();
+        write();
+        if (ports.queue.profileHoldGeneration() !== generation) unavailable('Maintenance writer changed');
+      },
+    };
+  }
   deliver();
   const policyStore = worktreeMaintenancePolicyStore(userData);
   const leaf = createHostMaintenanceLeafCommands({
@@ -99,15 +110,7 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
     handlers: restore.handlers,
     forCall(call: Call) {
       const check = document(call);
-      const generation = ports.queue.profileHoldGeneration();
-      const grant = {
-        assertAuthorized: check,
-        assertWritable() {
-          check();
-          write();
-          if (ports.queue.profileHoldGeneration() !== generation) unavailable('Maintenance writer changed');
-        },
-      };
+      const grant = writer(check);
       return {
         getPolicy() {
           check();
@@ -128,7 +131,7 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
     },
     startTidy() {
       if (retired) unavailable('Original account or writer retired');
-      leaf.startTidy({ assertAuthorized: deliver, assertWritable: write });
+      leaf.startTidy(() => writer(deliver));
       tidyRunning = true;
     },
     retire() {

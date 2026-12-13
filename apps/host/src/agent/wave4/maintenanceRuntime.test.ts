@@ -99,6 +99,7 @@ async function fixture(context: TestContext, options: { inspectModel?: boolean }
   let observe: ((check: number) => void) | undefined;
   let checks = 0;
   let idle: { rescan(): void } | null = null;
+  let duringTidy: (() => void) | undefined;
   const demoted: string[] = [];
   const warnings: string[] = [];
   const agent = { listActiveSessions: () => [], getSession: () => undefined };
@@ -118,7 +119,7 @@ async function fixture(context: TestContext, options: { inspectModel?: boolean }
     idleMaintenance: () => idle,
     tidy: {
       getMaker: () => null,
-      demotedBotIds: () => { demoted.push('read'); return []; },
+      demotedBotIds: () => { demoted.push('read'); duringTidy?.(); return []; },
       sessionPatched() {},
       log: { info() {}, warn: (message, fields) => { warnings.push(`${message}: ${String(fields?.error)}`); } },
       ...(options.inspectModel ? { inspectModel: async () => ({ authenticated: false }) as never } : {}),
@@ -144,6 +145,7 @@ async function fixture(context: TestContext, options: { inspectModel?: boolean }
     leaseReads: () => leaseReads,
     observe(hook: ((check: number) => void) | undefined) { checks = 0; observe = hook; },
     attachIdle(next: { rescan(): void } | null) { idle = next; },
+    duringTidy(hook: (() => void) | undefined) { duringTidy = hook; },
     setHold(value: string | null) { if (value) holdGeneration++; hold = value; },
     dropLease() { lease = null; },
     renewSession() { configureHostOwner({ userDataDir: profile, ownerId: OWNER }); },
@@ -295,6 +297,22 @@ test('background tidy ticks skip a held profile without a sticky refusal and res
   const commands = f.runtime.forCall(f.call());
   await until(async () => f.demoted.length > 0 && !(await commands.tidyStatus()).running, 'resumed tidy run');
   assert.deepEqual([f.demoted.length, f.warnings.length, fs.existsSync(f.tidyFile)], [1, 1, true]);
+});
+
+test('a background tidy run that saw a hold come and go refuses its remaining writes while the next interval runs fresh', async t => {
+  const f = await fixture(t, { inspectModel: true });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  f.runtime.startTidy();
+  f.duringTidy(() => { f.setHold('Desktop is using this profile'); f.setHold(null); });
+  t.mock.timers.tick(5 * 60_000);
+  await until(() => f.warnings.length > 0, 'interrupted tidy run');
+  assert.match(f.warnings[0], /Maintenance writer changed/);
+  assert.equal(f.demoted.length, 1);
+  f.duringTidy(undefined);
+  t.mock.timers.tick(6 * 60 * 60_000 - 5 * 60_000);
+  const commands = f.runtime.forCall(f.call());
+  await until(async () => f.demoted.length > 1 && !(await commands.tidyStatus()).running, 'fresh tidy run');
+  assert.deepEqual([f.demoted.length, f.warnings.length], [2, 1]);
 });
 
 test('the runtime exposes only the restore, policy and tidy surfaces and never the startup, scan or run controls', async t => {

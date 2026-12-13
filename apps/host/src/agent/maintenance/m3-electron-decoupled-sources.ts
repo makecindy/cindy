@@ -38,12 +38,12 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     throwIpcError('PRECONDITION_FAILED', 'Maintenance account unavailable');
   const storage = worktreeMaintenancePolicyStore(profile);
   const context = new AsyncLocalStorage<{ grant: MaintenanceGrant; refusal?: { error: unknown } }>();
-  let background: MaintenanceGrant | null = null;
+  let background: (() => MaintenanceGrant) | null = null;
   function inspectModel() {
     return ports.inspectModel ?? throwIpcError('PRECONDITION_FAILED', 'Tidy model inspection unavailable');
   }
   function authorized() {
-    const request = context.getStore() ?? (background ? { grant: background } : undefined);
+    const request = context.getStore();
     if (!request || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey()
       || isAppSessionBoundaryPending() || profile !== getUserDataDir())
       throwIpcError('PRECONDITION_FAILED', 'Maintenance account changed');
@@ -72,6 +72,17 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     assertWritable: writable,
     log: ports.log,
     globalSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
+    async scheduled(run) {
+      const issue = background ?? throwIpcError('PRECONDITION_FAILED', 'Memory tidy scheduler stopped');
+      const grant = issue();
+      const current = () => { if (background !== issue) throwIpcError('PRECONDITION_FAILED', 'Memory tidy scheduler stopped'); };
+      return context.run({
+        grant: {
+          assertAuthorized() { current(); grant.assertAuthorized(); },
+          assertWritable() { current(); grant.assertWritable(); },
+        },
+      }, run);
+    },
     async listLocalTeammates() {
       authorized();
       const rows = await db.client.query<{ id: string; name: string; config: string | null }>(
@@ -135,9 +146,9 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
       inspectModel();
       return coordinator.run({ manual: true });
     }),
-    startTidy(grant: MaintenanceGrant) {
+    startTidy(grant: () => MaintenanceGrant) {
       inspectModel();
-      context.run({ grant }, writable);
+      context.run({ grant: grant() }, writable);
       background = grant;
       coordinator.start();
     },
