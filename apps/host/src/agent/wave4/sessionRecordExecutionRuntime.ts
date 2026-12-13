@@ -1,7 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { createMediaPublicationLock } from '../../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
 import { withSessionMediaRefLock } from '../../../../desktop/src/main/cindy-media/ledger.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
@@ -14,11 +12,11 @@ import { createHistoryExecutors } from '../../../../desktop/src/main/localDb/ipc
 import { createSessionExecutors, createSessionPatcher, createStatusWriteLock,
   type SessionPatchEffects } from '../../../../desktop/src/main/localDb/ipc/sessionRecordsExecutionCore.js';
 import { invalidateSessionGetFlight } from '../../../../desktop/src/main/localDb/ipc/sessionGetSingleFlight.js';
-import { sessions, mediaBlobs, mediaRefs } from '../../../../desktop/src/main/localDb/schema.js';
+import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { withSendToSessionLock } from '../../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { RecordCaller, RecordOwner } from '../../assembly/account-record-operations-stage5.js';
-import { hostBlobStore, hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../../media-store.js';
+import { hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../../media-store.js';
 
 type Check = () => void;
 type Effects = SessionPatchEffects<RecordOwner>;
@@ -166,23 +164,12 @@ export function createSessionRecordExecutionRuntime(ports: SessionRecordRuntimeP
         return publication.withRootLock(() => withSessionMediaRefLock(db.drizzle, id, async () => {
           guard();
           const admitted: Parameters<typeof run>[0] = guard;
-          admitted.commitMedia = (handle, row) => {
-            const ledger = drizzle(handle);
-            for (const url of hostChatAttachments.collectCindyMediaUrls(row.content)) {
-              guard();
-              const blob = hostBlobStore.parseBlobUrl(url);
-              if (!blob || !hostBlobStore.hasContainedBlobSync(blob.hash, blob.ext))
-                throwIpcError('NOT_FOUND', 'Attachment unavailable');
-              const key = and(eq(mediaBlobs.hash, blob.hash), eq(mediaBlobs.ext, blob.ext));
-              if (!ledger.select().from(mediaBlobs).where(key).get()) throwIpcError('NOT_FOUND', 'Unknown attachment');
-              ledger.update(mediaBlobs).set({ isCache: false }).where(key).run();
-              if (ledger.select().from(mediaRefs).where(and(eq(mediaRefs.hash, blob.hash),
-                eq(mediaRefs.refKind, 'session-attachment'), eq(mediaRefs.refId, id))).get()) continue;
-              ledger.insert(mediaRefs).values({ id: randomUUID(), hash: blob.hash, refKind: 'session-attachment',
-                refId: id, originSessionId: id, originKind: row.role === 'user' || row.role === 'ask_user' ? 'user' : 'tool',
-                createdAt: Date.now() }).run();
-            }
-          };
+          admitted.commitMedia = (handle, row) => hostChatAttachments.commitMessageMediaRefsSync({
+            sessionId: id,
+            role: row.role,
+            content: row.content,
+            assertStillValid: guard,
+          }, handle);
           return run(admitted);
         }));
       },
