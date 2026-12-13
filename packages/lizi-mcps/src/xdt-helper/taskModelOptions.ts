@@ -3,8 +3,11 @@ import type { ListAvailableModelsDeps, ModelDescriptor } from './list_available_
 type Catalog = Extract<Awaited<ReturnType<ListAvailableModelsDeps['listAvailableModels']>>, { ok: true }>;
 type Choice = { select: Record<string, string>; [field: string]: unknown };
 
-const validId = (id: string, limit = 128) =>
-  typeof id === 'string' && id.length > 0 && id.length <= limit && id.trim() === id && !/[@\p{C}<>`]/u.test(id);
+const safeIdText = (id: string, limit: number) =>
+  typeof id === 'string' && id.length > 0 && id.length <= limit && id.trim() === id && !/[\p{C}<>`]/u.test(id);
+const validId = (id: string, limit = 128) => safeIdText(id, limit) && !id.includes('@');
+const validModelId = (id: string) => safeIdText(id, 128)
+  && !/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}\b/u.test(id);
 const label = (value: string) => value.replace(/\S+@\S+/gu, '…').replace(/[\p{C}\p{Z}<>`]/gu, ' ').trim().slice(0, 56);
 
 export function taskModelOptions(catalog: Catalog, device: string, location = 'local') {
@@ -28,7 +31,7 @@ export function taskModelOptions(catalog: Catalog, device: string, location = 'l
   }
   function* builtin(agent_kind: string, models?: ModelDescriptor[]): Generator<Choice> {
     for (const entry of models ?? []) {
-      if (!validId(entry.id) || !entry.providers?.length) continue;
+      if (!validModelId(entry.id) || !entry.providers?.length) continue;
       const select = { ...target, provider_device_id, agent_kind, model: entry.id };
       if (!local || provider_device_id !== 'local') {
         yield { select, source: '目标位置解析，不能指定连接' };
@@ -49,7 +52,7 @@ export function taskModelOptions(catalog: Catalog, device: string, location = 'l
     for (const engine of catalog.pluginEngines ?? []) {
       if (!engine.available || !validId(engine.providerId) || !engine.providerId.startsWith('acp-plugin:')) continue;
       for (const model of engine.models) {
-        if (validId(model.id)) yield {
+        if (validModelId(model.id)) yield {
           select: { ...target, provider_device_id, agent_kind: 'acp', provider_id: engine.providerId, model: model.id },
           source: label(engine.name),
         };

@@ -90,6 +90,24 @@ it('bounds untrusted display text and never splices or clips selection IDs', () 
   expect(taskModelOptions({ ...snapshot, agentDeviceId: 'unexpected' }, 'studio')).toEqual({});
 });
 
+it('keeps namespaced model IDs without exposing email-shaped model or connection IDs', () => {
+  const snapshot = catalog('local');
+  const models = ['@cf/openai/gpt-oss-120b', 'workers-ai/@cf/openai/gpt-oss-120b'];
+  snapshot.codex = [...models, 'path/person@example.test', 'line\nbreak'].map(id => ({
+    id, label: 'Model', providers: [{ id: 'workers-ai', name: 'Cloudflare' }, { id: 'person@example.test', name: 'Private' }],
+  }));
+  snapshot.pluginEngines[0].models = ['org/model@preview', 'model:user@example.test'].map(id => ({ id, label: 'Engine model' }));
+  for (const device of ['local', 'studio']) {
+    const options = taskModelOptions(snapshot, device).create_options;
+    const concrete = options?.choices.map(choice => choice.select).filter(select => select.model);
+    expect(concrete).toHaveLength(3);
+    expect(concrete).toEqual(expect.arrayContaining(models.map(model => expect.objectContaining({ model, agent_kind: 'codex' }))));
+    expect(concrete).toContainEqual(expect.objectContaining({ model: 'org/model@preview', agent_kind: 'acp' }));
+    expect(JSON.stringify(options)).not.toContain('example.test');
+    expect(JSON.stringify(options)).not.toContain('line\\nbreak');
+  }
+});
+
 it('keeps provider location separate from the execution computer and excludes unrelated local group IDs', () => {
   const data = taskModelOptions({ ...catalog('local'), agentDeviceId: 'supplier' }, 'studio', 'supplier');
   expect(data.create_options?.choices.map(choice => choice.select)).toEqual([
