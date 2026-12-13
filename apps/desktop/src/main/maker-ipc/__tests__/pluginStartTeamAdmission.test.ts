@@ -131,7 +131,8 @@ describe('public start_team Full access admission', () => {
 });
 
 describe('saved-team start checks the Desktop preference at the write', () => {
-  const preferenceWrite = source.slice(source.indexOf('  const applyWorkerPermissionModePreference ='), source.indexOf('  ipcMain.on(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY'));
+  const preferenceWriteStart = source.indexOf('  const applyWorkerPermissionModePreference =');
+  const preferenceWrite = source.slice(preferenceWriteStart, source.indexOf('\n  };', preferenceWriteStart) + '\n  };'.length);
   const start = source.slice(source.indexOf('  const startOrcaTeamForCaller ='), source.indexOf('  const pluginPermissionRequests ='));
   const wired = ts.transpileModule(`${preferenceWrite}
 ${start}
