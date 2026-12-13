@@ -56,6 +56,7 @@ vi.mock('react-native-safe-area-context', async () => ({
 vi.mock('expo-router', () => {
   const router = {};
   return {
+    Stack: { Screen: () => null },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
     useIsFocused: () => true,

@@ -13,6 +13,7 @@ import { toast } from '@/lib/toast';
 
 import type {
   ModelPriceOverrideDesiredQuote,
+  ModelPriceOverrideTarget,
   ModelPriceOverrideView,
 } from '../../../shared/modelPriceOverride';
 import type { UnionModelRow } from './UnifiedModelList';
@@ -84,12 +85,22 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   const { t } = useTranslation();
   const pricingSetting = useSettingDefinition(providersSettings.modelPricing, t);
   const [agent, setAgent] = useState<AgentKind>(row.avail[0]);
-  const [view, setView] = useState<ModelPriceOverrideView | null>(null);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [loadedQuote, setLoadedQuote] = useState<{
+    target: ModelPriceOverrideTarget;
+    view: ModelPriceOverrideView;
+  } | null>(null);
+  const [draft, setForm] = useState<FormState>(EMPTY_FORM);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const loadedTarget = loadedQuote?.target;
+  const matchesRow = loadedTarget?.providerId === provider.id &&
+    row.avail.includes(loadedTarget.agent) && row.byAgent[loadedTarget.agent]?.id === loadedTarget.modelId;
+  const view = inline && !matchesRow ? null : loadedQuote?.view ?? null;
+  const displayedAgent = inline && matchesRow ? loadedTarget.agent : agent;
+  const pricingPending = loading || displayedAgent !== agent;
+  const form = view ? draft : EMPTY_FORM;
   const isSubscription =
-    (subscriptionPricing?.(agent) ?? false) ||
+    (subscriptionPricing?.(displayedAgent) ?? false) ||
     provider.access?.kind === 'subscription' ||
     view?.effective?.source === 'subscription-reference' ||
     view?.reference?.source === 'subscription-reference';
@@ -153,17 +164,18 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     if (!open || !target) return;
     let cancelled = false;
     setLoading(true);
-    setView(null);
-    setForm(EMPTY_FORM);
+    if (!inline) setLoadedQuote(null);
     void maker()
       .getModelPriceOverride(target)
       .then((next) => {
         if (cancelled) return;
-        setView(next);
+        setLoadedQuote({ target, view: next });
         setForm(formFromView(next));
       })
       .catch(() => {
-        if (!cancelled) toast.error(t('settings.providers.models.priceOverride.loadFailed'));
+        if (cancelled) return;
+        setLoadedQuote(null);
+        toast.error(t('settings.providers.models.priceOverride.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -171,10 +183,10 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     return () => {
       cancelled = true;
     };
-  }, [open, target, t]);
+  }, [open, target, t, inline]);
 
   const save = async () => {
-    if (!target || !view || !canWriteCurrency || loading || (inline && (pendingRef.current || !view.editable))) return false;
+    if (!target || !view || !canWriteCurrency || pricingPending || (inline && (pendingRef.current || !view.editable))) return false;
     const inputPerMtok = parseRequiredPrice(form.input);
     const outputPerMtok = parseRequiredPrice(form.output);
     const cacheReadPerMtok = parseOptionalPrice(form.cacheRead);
@@ -210,7 +222,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     try {
       const next = await maker().setModelPriceOverride(target, desired);
       if (mutationEpochRef.current !== epoch) return false;
-      setView(next);
+      setLoadedQuote({ target, view: next });
       setForm(formFromView(next));
       toast.success(t('settings.providers.models.priceOverride.saved'));
       if (!inline) onOpenChange(false);
@@ -225,7 +237,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   };
 
   const reset = async () => {
-    if (!target || (inline && (pendingRef.current || !view?.editable))) return;
+    if (!target || (inline && (pricingPending || pendingRef.current || !view?.editable))) return;
     if (inline && view && !view.override) {
       restoreResetFocus();
       setForm(formFromView(view));
@@ -236,7 +248,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     try {
       const next = await maker().resetModelPriceOverride(target);
       if (mutationEpochRef.current !== epoch) return;
-      setView(next);
+      setLoadedQuote({ target, view: next });
       setForm(formFromView(next));
       restoreResetFocus();
       toast.success(t('settings.providers.models.priceOverride.resetDone'));
@@ -255,11 +267,11 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   );
 
   if (inline) {
-    const unavailable = loading || !view?.editable;
+    const unavailable = pricingPending || !view?.editable;
     const dirty = view && JSON.stringify(form) !== JSON.stringify(formFromView(view));
-    const details = !isSubscription && (typeof referenceDetails === 'function' ? referenceDetails(agent) : referenceDetails);
+    const details = !isSubscription && (typeof referenceDetails === 'function' ? referenceDetails(displayedAgent) : referenceDetails);
     return (
-      <section {...pricingSetting.anchorProps} data-model-price-editor className="pt-5" aria-busy={saving}
+      <section {...pricingSetting.anchorProps} data-model-price-editor className="pt-5" aria-busy={saving || pricingPending}
         aria-label={t('settings.providers.models.advanced.pricing')}
         onBlur={(event) => {
           if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
@@ -290,7 +302,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
               : 'settings.providers.models.subscription',
           )}
         </p>}
-        {row.avail.length > 1 && <SegmentedControl className="mt-1.5" value={agent} disabled={saving || loading}
+        {row.avail.length > 1 && <SegmentedControl className="mt-1.5" value={displayedAgent} disabled={saving || pricingPending}
           aria-label={t('settings.providers.custom.fields.protocols')}
           data-settings-search-action="Choose which engine quote to edit"
           onValueChange={(next) => {

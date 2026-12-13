@@ -138,6 +138,17 @@ const ASYNC_CONNECT_SETTLE_MS = 15_000;
 let deps: BotImConnectionRuntimeDeps | null = null;
 const { instances, releaseInstance, stopBotImConnections } = createBotImConnectionRuntimeCore(message => log.warn(message));
 let ipcRegistered = false;
+let retiring = false;
+const pendingStarts = new Set<Promise<void>>();
+
+export function beginBotImRetirement(): Promise<void> {
+  retiring = true;
+  return Promise.all([addQueue, ...pendingStarts]).then(() => undefined);
+}
+
+function assertCanConnect(): void {
+  if (retiring) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
+}
 
 export function configureBotImConnectionRuntime(next: BotImConnectionRuntimeDeps): void {
   deps = next;
@@ -174,6 +185,7 @@ function broadcastChanged(): void {
 }
 
 function instantiate(record: BotImConnectionRecord): LiveInstance {
+  assertCanConnect();
   const transport = requireDeps().create(record);
   const offStatus = transport.im.onStatusChange((status) => {
     const routingIdentity = routingIdentityOf(transport, status);
@@ -194,8 +206,9 @@ function instantiate(record: BotImConnectionRecord): LiveInstance {
 }
 
 export async function startBotImConnections(): Promise<void> {
+  assertCanConnect();
   if (!deps) return;
-  await Promise.all(listBotImConnections().map(async (record) => {
+  const start = Promise.all(listBotImConnections().map(async (record) => {
     if (instances.has(record.id)) return;
     try {
       const live = instantiate(record);
@@ -203,7 +216,9 @@ export async function startBotImConnections(): Promise<void> {
     } catch (err) {
       log.error(`bot im connection ${record.id} (${record.channel}) start failed: ${String(err)}`);
     }
-  }));
+  })).then(() => undefined);
+  pendingStarts.add(start);
+  try { await start; } finally { pendingStarts.delete(start); }
 }
 
 export { stopBotImConnections };
@@ -412,12 +427,14 @@ async function addBotImConnectionNow(
   input: BotImConnectionAddInput,
   options: BotImConnectionAddOptions,
 ): Promise<BotImConnectionAddResult> {
+  assertCanConnect();
   assertDesktopImWritable(input.channel);
   if (options.shouldProceed && !options.shouldProceed()) {
     throw throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
   }
   await assertBotImConnectionAddable(input, options);
 
+  assertCanConnect();
   let record = await addBotImConnectionRecord({
     botId: input.botId,
     channel: input.channel,
@@ -607,6 +624,7 @@ export async function updateBotIMessageConfig(id: string, input: unknown): Promi
   if (!connection || connection.channel !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
   return withBotProfileLocks([connection.botId], () => {
     const run = addQueue.then(async () => {
+      assertCanConnect();
       const record = readBotImConnection(id);
       if (!record || record.channel !== 'imessage' || record.botId !== connection.botId) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
       if (await readBotProfileStatus(record.botId) !== 'active') throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE');
@@ -628,6 +646,7 @@ export async function updateBotIMessageConfig(id: string, input: unknown): Promi
       } catch { throwIpcError('INVALID_PARAMS', 'BLUEBUBBLES_INVALID_CONFIG'); }
       const duplicate = findBotImConnectionByIdentity('imessage', config.serverUrl);
       if (duplicate && duplicate.id !== id) throwIpcError('PRECONDITION_FAILED', IDENTITY_IN_USE_CODE.imessage);
+      assertCanConnect();
       const live = instances.get(id) ?? instantiate(record);
       if (live.transport.kind !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
       try { await live.transport.im.updateCredentials({ ...config, password: p.password as string | undefined }); }
