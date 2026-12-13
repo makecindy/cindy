@@ -25,13 +25,23 @@ export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
 
-type GitAdmission = { assertCurrent(): void; bindCwd?: (directory: string) => string };
+type GitScope = { assertCurrent(): void; bindCwd?: (directory: string) => string };
+type GitAdmission = GitScope & { committedRead?: GitScope; readingResult?: boolean };
 const worktreeAdmission = new AsyncLocalStorage<GitAdmission>();
 
 export function withWorktreeGitAdmission<T>(
-  assertCurrent: () => void, run: () => Promise<T>, bindCwd?: GitAdmission['bindCwd'],
+  assertCurrent: () => void, run: () => Promise<T>, bindCwd?: GitAdmission['bindCwd'], committedRead?: GitScope,
 ): Promise<T> {
-  return worktreeAdmission.run({ assertCurrent, bindCwd }, run);
+  return worktreeAdmission.run({ assertCurrent, bindCwd, committedRead }, run);
+}
+
+export async function readCommittedGitResult<T>(read: (readOnly: boolean) => Promise<T>): Promise<T> {
+  const scope = worktreeAdmission.getStore()?.committedRead;
+  if (!scope) return read(false);
+  scope.assertCurrent();
+  const result = await worktreeAdmission.run({ ...scope, readingResult: true }, () => read(true));
+  scope.assertCurrent();
+  return result;
 }
 
 export interface GitExecResult {
@@ -314,7 +324,7 @@ function execFileOnce(
     let child: ChildProcess;
     try {
       const bind = worktreeAdmission.getStore()?.bindCwd;
-      if (bind) {
+      if (bind && (cwd || !(args.length === 1 && args[0] === '--version'))) {
         if (!cwd) throw new Error('Missing authorized Git directory');
         const bound = bind(cwd);
         const opened = statSync(bound, { bigint: true });
@@ -695,7 +705,8 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
-  const assertCurrent = worktreeAdmission.getStore()?.assertCurrent;
+  const admission = worktreeAdmission.getStore();
+  const assertCurrent = admission?.assertCurrent;
   if (assertCurrent) {
     const assertBeforeSpawn = opts?.assertBeforeSpawn;
     opts = {
@@ -703,7 +714,8 @@ export async function gitExec(
       assertBeforeSpawn: () => { assertBeforeSpawn?.(); assertCurrent(); },
       repairSafeDirectory: false,
       disableAutoMaintenance: true,
-      extraEnv: { ...opts?.extraEnv, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+      ...(admission?.readingResult && { disableFsMonitor: true, reuseBuiltinFsMonitor: false }),
+      extraEnv: { ...opts?.extraEnv, ...(admission?.readingResult && { GIT_OPTIONAL_LOCKS: '0' }), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
     };
   }
   const operation = currentOperationBudget();
