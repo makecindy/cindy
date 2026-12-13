@@ -312,6 +312,7 @@ export function ChatThreadListPanel({
   groupId,
   threads,
   messages,
+  selfActorId,
   round,
   members,
   filter,
@@ -333,6 +334,7 @@ export function ChatThreadListPanel({
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
   messages?: readonly BotGroupMessageView[];
+  selfActorId?: string;
   round?: BotGroupRoundView;
   members: readonly BotGroupMemberView[];
   filter: BotGroupThreadFilter;
@@ -785,8 +787,8 @@ export function ChatThreadListPanel({
     if (serverIndexEnabled && debouncedQuery) {
       return filterBotGroupThreads(effectiveThreads, 'all', '');
     }
-    return filterBotGroupThreads(includeRunningThreadRoots(effectiveThreads, runningIds, messages), filter, query);
-  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, serverIndexEnabled]);
+    return filterBotGroupThreads(includeRunningThreadRoots(effectiveThreads, runningIds, messages, selfActorId), filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, selfActorId, serverIndexEnabled]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery

@@ -1053,6 +1053,7 @@ export function includeRunningThreadRoots(
   threads: readonly BotGroupThreadSummary[],
   runningIds: ReadonlySet<string>,
   messages: readonly BotGroupMessageView[] | undefined,
+  selfActorId?: string,
 ): readonly BotGroupThreadSummary[] {
   if (!runningIds.size || !messages?.length) return threads;
   const missing = new Set(runningIds);
@@ -1069,6 +1070,7 @@ export function includeRunningThreadRoots(
       rootText: title || file?.name || '',
       rootKind: !title && file ? (file.category === 'image' ? 'image' : 'file') : undefined,
       rootCreatedAt: root.createdAt, participated: root.isSelf === true,
+      mentionedMe: !!selfActorId && !root.isSelf && !root.mentions.all && root.mentions.botIds.includes(selfActorId),
       replyCount: 0, unread: { count: 0, mentioned: false }, lastReply: null,
     });
     missing.delete(root.id);

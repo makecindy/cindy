@@ -426,6 +426,7 @@ export function GroupThreadListTabBody({
       groupId={group.id}
       threads={group.threads ?? []}
       members={group.members}
+      selfActorId={group.selfActorId}
       messages={group.messages}
       round={group.round}
       filter={filter}

@@ -929,6 +929,12 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     ]);
     expect(rows.map(item => item.rootId)).toEqual(['first', 'other']);
     expect(filterBotGroupThreads(rows, 'mine', 'report').recent).toMatchObject([{ rootId: 'first', rootText: 'Report' }]);
+    const named = { ...root, isSelf: false, mentions: { all: false, botIds: ['viewer'] } };
+    const mine = (message: BotGroupMessageView, viewer: string) =>
+      filterBotGroupThreads(includeRunningThreadRoots([], ids, [message], viewer), 'mine', '');
+    expect(mine(named, 'viewer').recent).toMatchObject([{ rootId: 'first', mentionedMe: true, unread: { count: 0 } }]);
+    expect(mine(named, 'other').recent).toEqual([]);
+    expect(mine({ ...named, mentions: { ...named.mentions, all: true } }, 'viewer').recent).toEqual([]);
     const indexed = [thread({ rootId: 'first' })];
     expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
     expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);

@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { GeometryContext, PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { BotGroupThreadListSheet } from '@/session/BotGroupThreadListSheet';
 import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
+import { goBackGuarded } from '@/utils/backGuard';
 import { useTheme } from '@/theme';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 
@@ -51,15 +52,16 @@ function ThreadIndexPreview() {
       ...(read ? [{ ...quiet, rootId: 'first', rootText: '整理本周反馈', rootAuthorName: 'Jo', replyCount: 1,
         lastReply: { authorName: 'Nova', text: '汇总完成，已按平台分组', createdAt: now } }] : []),
     ]}
+    selfActorId="viewer"
     messages={[{
-      id: 'first', isSelf: true, kind: 'message', authorKind: 'user', authorName: 'Jo', authorBotId: null,
+      id: 'first', isSelf: false, kind: 'message', authorKind: 'user', authorName: 'Jo', authorBotId: null,
       sequence: 1, createdAt: now - 3600000, content: '整理本周反馈', replyCount: read ? 1 : 0,
-      mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [],
+      mentions: { all: false, botIds: ['viewer'] }, noticeCode: null, planId: null, files: [], attachments: [],
     }]}
     round={{ status: 'running', canContinue: false, speakers: [
       { botId: 'assistant', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: read ? null : 'first' },
     ] }}
     identityFor={(botId, name) => ({ botId, name: name ?? botId })}
     onSelect={(id, focus) => { if (id === 'review' && focus === 'check') setRead(true); }}
-    onClose={() => router.back()} />;
+    onClose={() => goBackGuarded(router)} />;
 }

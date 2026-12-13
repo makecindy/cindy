@@ -169,6 +169,7 @@ export function BotGroupThreadListSheet({
   threadMutationSignature,
   threads,
   messages,
+  selfActorId,
   round,
   filter,
   onFilterChange,
@@ -186,6 +187,7 @@ export function BotGroupThreadListSheet({
   threadMutationSignature?: string;
   threads: readonly BotGroupThreadSummary[];
   messages?: readonly BotGroupMessageView[];
+  selfActorId?: string;
   round?: BotGroupRoundView;
   filter: BotGroupThreadFilter;
   onFilterChange(next: BotGroupThreadFilter): void;
@@ -618,8 +620,8 @@ export function BotGroupThreadListSheet({
     if (serverIndexEnabled && debouncedQuery) {
       return filterBotGroupThreads(effectiveThreads, 'all', '');
     }
-    return filterBotGroupThreads(includeRunningThreadRoots(effectiveThreads, runningIds, messages), filter, query);
-  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, serverIndexEnabled]);
+    return filterBotGroupThreads(includeRunningThreadRoots(effectiveThreads, runningIds, messages, selfActorId), filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, selfActorId, serverIndexEnabled]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery

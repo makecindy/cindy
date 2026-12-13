@@ -32,10 +32,11 @@ function ThreadIndex() {
     <main className="flex h-screen" data-ui-page-subject>
       <ChatThreadListPanel
         embedded groupId="preview" threads={threads} members={[]} filter={filter} onFilterChange={setFilter}
+        selfActorId="viewer"
         messages={[{
-          id: 'first', isSelf: true, kind: 'message', authorKind: 'user', authorName: 'Jo', authorBotId: null,
+          id: 'first', isSelf: false, kind: 'message', authorKind: 'user', authorName: 'Jo', authorBotId: null,
           sequence: 1, createdAt: now - 3600000, content: '整理本周反馈', replyCount: read ? 1 : 0,
-          mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [],
+          mentions: { all: false, botIds: ['viewer'] }, noticeCode: null, planId: null, files: [], attachments: [],
         }]}
         round={{ status: 'running', canContinue: false, speakers: [
           { botId: 'assistant', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: read ? null : 'first' },
