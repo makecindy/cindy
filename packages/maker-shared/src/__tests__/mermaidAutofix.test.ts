@@ -83,6 +83,19 @@ describe('repairMermaidSource', () => {
     expect(repairMermaidSource('// note\n' + chart + 'X → Z')).toBe('%% note\n' + chart + 'X --> Z');
   });
 
+  it.each([
+    'subgraph "S\n1" [first → second]\nA\nend',
+    'subgraph "S"　[first → second]\nA\nend',
+    'A -->\n\n|first\n→ second| B',
+    'A -->\n%% note\n|first\n→ second| B',
+    'subgraph "S" [first → second]\nA\nend',
+    'A -->\n|first\n→ second| B',
+  ])('保留带引号的分组 ID 或换行连线后的标签 (%s)', (content) => {
+    const chart = 'flowchart TD\n' + content;
+    expect(repairMermaidSource('// note\n' + chart)).toBe('%% note\n' + chart);
+    expect(repairMermaidSource('// note\n' + chart + '\nX → Z')).toBe('%% note\n' + chart + '\nX --> Z');
+  });
+
   it('不把普通连线里的竖线当成下一条边的标签开头', () => {
     const chart = 'flowchart TD\nA--a|b-->B\nC["a\nf(→)"]-->|g|D\nX → Z';
     expect(repairMermaidSource(chart)).toBe('flowchart TD\nA--a|b-->B\nC["a\nf(→)"]-->|"g"|D\nX --> Z');
@@ -103,9 +116,9 @@ describe('repairMermaidSource', () => {
     expect(repairMermaidSource('// note\n' + chart + 'X → Z')).toBe('%% note\n' + chart + 'X --> Z');
   });
 
-  it('修复同一行分组标题后的连线', () => {
-    expect(repairMermaidSource('// note\nflowchart TD\nsubgraph S; A → B; end')).toBe(
-      '%% note\nflowchart TD\nsubgraph S; A --> B; end',
+  it.each(['S', '"S"'])('修复同一行分组标题 %s 后的连线', (id) => {
+    expect(repairMermaidSource('// note\nflowchart TD\nsubgraph ' + id + '; A → B; end')).toBe(
+      '%% note\nflowchart TD\nsubgraph ' + id + '; A --> B; end',
     );
   });
 
@@ -114,9 +127,23 @@ describe('repairMermaidSource', () => {
     expect(repairMermaidSource(prefix + 'C → D')).toBe(prefix + 'C --> D');
   });
 
-  it('前置注释和管道边标签的括号不阻断后续连线修复', () => {
-    expect(repairMermaidSource('// note\nflowchart LR\nA -->|hello (world)| B → C')).toBe(
-      '%% note\nflowchart LR\nA -->|"hello (world)"| B --> C',
+  it.each(['', '\n  '])('前置注释和管道边标签的括号不阻断后续连线修复 (%j)', (gap) => {
+    expect(repairMermaidSource('// note\nflowchart LR\nA -->' + gap + '|hello (world)| B → C')).toBe(
+      '%% note\nflowchart LR\nA -->' + gap + '|"hello (world)"| B --> C',
+    );
+  });
+
+  it('只转换连线和跨行标签之间的注释', () => {
+    const tail = '\n|first\n// keep → second| B';
+    expect(repairMermaidSource('// note\nflowchart TD\nA -->\n// gap' + tail + ' → C')).toBe(
+      '%% note\nflowchart TD\nA -->\n%% gap' + tail + ' --> C',
+    );
+  });
+
+  it('换行后的连线目标不与下一条边的标签合并', () => {
+    const edge = 'D --> \r\n  |first\r\n→ second| E';
+    expect(repairMermaidSource('// note\nflowchart TD\nA -->\nB → C\n' + edge + ' → F')).toBe(
+      '%% note\nflowchart TD\nA -->\nB --> C\n' + edge + ' --> F',
     );
   });
 

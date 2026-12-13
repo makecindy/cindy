@@ -146,7 +146,7 @@ function repairFlowchart(source: string, leadingComment = false): string {
     return repairLines(source, true);
   }
   const baseTokens = /^[^\S\r\n]*(?:%%|\/\/)[^\n]*|(?<directive>(?:^|;)[^\S\r\n]*(?:acc(?:Title|Descr)[^\S\r\n]*:[^\n]*|accDescr[^\S\r\n]*\{[^}]*\}|(?:click|classDef|class|style|linkStyle)[^\S\r\n]+(?:"[^"\r\n]*"|[^";\r\n])*))|"[^"]*"|"[^"\n]*|\|[^|\n]+\||:::[\p{L}\p{N}\p{M}_]+(?:[.-]+[\p{L}\p{N}\p{M}_]+)*|(?<![^\s;])[^\s"@;]+@(?=[^\S\r\n]*[xo<]?(?:--|==|-\.|\.+-|~~~))|--+[-xo>]|--|==+[=xo>]|==|(?<!\.)-?\.+-[xo>]?|-\.|~~~+|(?<=[\p{L}\p{N}\p{M}_.!,?#$%*+/:&'`\\-])(?:@\{|\([^()[\]{}"\n]*\)|\[[^()[\]{}"\n]*\]|\{[^()[\]{}"\n]*\}|\({2,3}|\(\[|\[[[(/\\]|\{\{|[({[>])/gmu;
-  const groupTitle = /(?<title>(?:^|;)[ \t]*subgraph[ \t]+[^";[\r\n]*\[?)/;
+  const groupTitle = /(?<title>(?:^|;)[^\S\r\n]*subgraph[^\S\r\n]+(?:"[^"]*"|[^";[\r\n])*\[?)/;
   const tokens = leadingComment
     ? new RegExp(groupTitle.source + '|' + baseTokens.source, baseTokens.flags)
     : baseTokens;
@@ -154,7 +154,7 @@ function repairFlowchart(source: string, leadingComment = false): string {
   let result = '';
   let start = 0;
   let edgeLabelEnd: RegExp | undefined;
-  const pipeLabel = /[ \t]*\|(?:"[^"]*"|[^"|])+\|/y;
+  const pipeLabel = /\s*(?:(?:%%|\/\/)[^\n]*\n\s*)*(\|(?:"[^"]*"|[^"|])+\|)/y;
   let edgeLabelStart = 0;
   const repairUntil = (end: number) => repairLines(source.slice(start, end), true, start === 0);
 
@@ -200,9 +200,9 @@ function repairFlowchart(source: string, leadingComment = false): string {
       }
       if (/^(?:--|==|\.|-\.|~~~)/.test(token)) {
         pipeLabel.lastIndex = tokens.lastIndex;
-        const label = pipeLabel.exec(source)?.[0];
+        const label = pipeLabel.exec(source)?.[1];
         if (label && (/["\n]/.test(label) || !/[(){}[\]]/.test(label))) {
-          preserve(tokens.lastIndex, pipeLabel.lastIndex);
+          preserve(pipeLabel.lastIndex - label.length, pipeLabel.lastIndex);
         }
       }
     }
