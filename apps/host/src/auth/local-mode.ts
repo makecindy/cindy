@@ -157,6 +157,14 @@ export function isHostOwnerReady(state: {
   return state.authenticated;
 }
 
+export function isHostRuntimeLivenessOpen(state: {
+  localOwner: boolean;
+  authClosed: boolean;
+  shuttingDown: boolean;
+}): boolean {
+  return !state.shuttingDown && (state.localOwner || !state.authClosed);
+}
+
 export async function verifyPersistedCloudOwner(
   owner: string,
   ports: {

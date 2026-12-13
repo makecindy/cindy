@@ -32,6 +32,7 @@ import { retainDbClient, waitForRetainedDbClient } from '../../desktop/src/main/
 import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.ts';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.ts';
 import { createMigrationProgress } from './assembly/migration-progress.ts';
+import { isHostRuntimeLivenessOpen } from './auth/local-mode.ts';
 
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 test('owner storage closes only after retained auxiliary usage has settled', async () => {
@@ -100,6 +101,7 @@ function setup(overrides = {}) {
     startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
     getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
     LOCAL_PROFILE_DATA_OWNER_ID: 'local-v1',
+    isHostRuntimeLivenessOpen,
     getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },

@@ -25,7 +25,7 @@ import { createOwnerBoundaryStop } from '../owner-boundary.ts';
 import { projectHostAuthState } from '../../auth-state.ts';
 import { hostAccountVaultLock } from '../../auth/refresh.mjs';
 import {
-  hasLocalModeTransition, isHostOwnerReady, readHostStartupMode, verifyPersistedCloudOwner,
+  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, readHostStartupMode, verifyPersistedCloudOwner,
 } from '../../auth/local-mode.ts';
 import { createHostConfirmations } from '../../host-confirmations.ts';
 import { createEventHub } from '../../events.mjs';
@@ -680,6 +680,10 @@ test('real isOwnerReady allows local business and exit while startup recovery va
     const entered = await invokeWith()({} as never, 'enter-local');
     assert.equal(entered.mode, 'local');
     assert.equal(authenticated, false);
+    assert.equal(authClosed, true);
+    assert.equal(isHostRuntimeLivenessOpen({ localOwner: true, authClosed, shuttingDown: false }), true);
+    assert.equal(isHostRuntimeLivenessOpen({ localOwner: false, authClosed, shuttingDown: false }), false);
+    assert.equal(isHostRuntimeLivenessOpen({ localOwner: true, authClosed, shuttingDown: true }), false);
     assert.equal(localRuntimePending, true);
     assert.equal(await readProvidersStatus(), 409);
     assert.equal((await openEvents()).status, 409);

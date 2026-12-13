@@ -117,7 +117,8 @@ import { createHostAccountSwitcher } from './auth/account-switch.ts';
 import { createHostLoginFlow } from './auth/login-flow.ts';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 import {
-  hasLocalModeTransition, isHostOwnerReady, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup, verifyPersistedCloudOwner,
+  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup,
+  verifyPersistedCloudOwner,
 } from './auth/local-mode.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
 import { getOrCreateHostDeviceId } from './auth/device-identity.mjs';
@@ -2134,7 +2135,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         agentGraph !== null &&
         activeOwnerScopeKey() === resumeScope &&
         !isAppSessionBoundaryPending() &&
-        !authClosed &&
+        isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) &&
         !inputQueue.isHeldForDesktop();
       const runner = new StartupQueuedInputResumeRunner({
         isCurrent,
@@ -2178,7 +2179,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (telegramOwner && telegramGraph) {
     const stamp = activeOwnerScopeKey();
     const telegramCurrent = () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
-      && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
+      && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending()
+      && isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown });
     const officialIdentity = currentDeviceId;
     const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
     let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
@@ -2278,7 +2280,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       };
     });
   }
-  completeLiveStartup({ credentials, current: () => !authClosed && !shuttingDown && toolOwnerCurrent()
+  completeLiveStartup({ credentials, current: () => isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) && toolOwnerCurrent()
     && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
     && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot() });
 }
