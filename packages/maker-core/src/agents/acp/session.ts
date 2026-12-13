@@ -1961,8 +1961,8 @@ export class AcpSession {
         const wasTrackedToolBeforeUpdate = Boolean(
           updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
         );
-        if (this.turn && !replay && isToolCall && updatedToolCallId) {
-          this.registerTurnToolCall(this.turn, updatedToolCallId);
+        if (!replay && isToolCall && updatedToolCallId) {
+          this.registerToolCall(updatedToolCallId);
         }
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
         this.emit(translatedEvents);
@@ -2010,9 +2010,10 @@ export class AcpSession {
     }
   }
 
-  private registerTurnToolCall(turn: ActiveTurn, toolCallId: string): void {
+  private registerToolCall(toolCallId: string): void {
     this.cancelledToolCallIds.delete(toolCallId);
-    if (!turn.carriedToolCallIds?.has(toolCallId)) {
+    const turn = this.turn;
+    if (turn && !turn.carriedToolCallIds?.has(toolCallId)) {
       (turn.startedToolCallIds ??= new Set()).add(toolCallId);
     }
   }
@@ -3123,7 +3124,7 @@ export class AcpSession {
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
     if (!child && this.turn) {
-      if (fields) this.registerTurnToolCall(this.turn, fields.toolCallId);
+      if (fields) this.registerToolCall(fields.toolCallId);
       const awaitingChanged = !wasTrackedBeforePermission
         ? this.clearAwaitingOpenTools(this.turn)
         : false;

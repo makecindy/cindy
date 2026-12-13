@@ -2198,6 +2198,42 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it('accepts an explicit background declaration of a cancelled tool ID after the next prompt ends', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Tool A', status: 'in_progress' });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      const beforeBackground = events.length;
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Background tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'background result' });
+      await session.close();
+      await ended;
+
+      expect(events.slice(beforeBackground).filter(event =>
+        event.type === 'tool_use' || event.type === 'tool_result_full' || event.type === 'tool_result',
+      )).toMatchObject([
+        { type: 'tool_use', turnScope: 'background', data: { toolUseId: 'reused', toolName: 'Background tool' } },
+        { type: 'tool_result_full', turnScope: 'background', data: { toolUseId: 'reused', fullText: 'background result', isError: false } },
+        { type: 'tool_result', turnScope: 'background', data: { toolUseIds: ['reused'], summary: 'done' } },
+      ]);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it.each(['notification', 'permission request'] as const)('reuses a cancelled tool ID first registered by %s without mixing in child results', async (registration) => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
