@@ -93,6 +93,7 @@ export function createHostServer(input) {
   let stopFlight;
   const ownerRequests = new Set();
   let logoutFlight;
+  let logoutGeneration = 0;
   let authDrain;
   const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
@@ -109,6 +110,7 @@ export function createHostServer(input) {
   const logout = () => {
     if (logoutFlight) return logoutFlight;
     ownerDrainGeneration++;
+    logoutGeneration++;
     const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
     const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
@@ -150,6 +152,36 @@ export function createHostServer(input) {
         if (!deps.instanceId || expectedInstance !== deps.instanceId) {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
+      }
+      if (url.pathname === '/api/auth/enter-local' || url.pathname === '/api/auth/exit-local') {
+        const remote = request.socket.remoteAddress;
+        if (request.method !== 'POST' || !isTrustedNativeClient() || request.headers.origin !== undefined ||
+            request.headers.cookie !== undefined || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
+        if (!deps.localMode) { send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return; }
+        const ingressLogout = logoutGeneration;
+        const assertLive = () => {
+          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
+            throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
+        };
+        const body = await readJson(request, 512);
+        assertLive();
+        if (!body || Object.keys(body).length !== 1 || typeof body.document !== 'string' ||
+            !/^[a-zA-Z0-9-]{1,128}$/.test(body.document)) {
+          send(response, 400, { error: 'INVALID_PARAMS' }); return;
+        }
+        if (ownerPaused || ingressOwnerDrain !== ownerDrainGeneration) {
+          send(response, 409, { error: 'PRECONDITION_FAILED' }); return;
+        }
+        const document = deps.localMode.captureDocument(body.document);
+        const check = () => { assertLive(); document.assertCurrent(); };
+        check();
+        const state = url.pathname === '/api/auth/enter-local'
+          ? await deps.localMode.enterLocal(check) : await deps.localMode.exitLocal(check);
+        check();
+        send(response, 200, { instance: deps.instanceId, document: body.document, state });
+        return;
       }
       if (request.method === 'POST' && url.pathname === MODEL_DOCUMENT_CONTROL) {
         if (!isTrustedNativeClient()) { send(response, 403, { error: 'unauthorized' }); return; }
@@ -420,6 +452,7 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
+              ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
               onReplyFinished: release => replyCleanup.push(release),
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),

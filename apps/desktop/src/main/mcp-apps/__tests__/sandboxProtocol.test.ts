@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, writeFile, symlink, rm, truncate, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createPluginAssets } from '../pluginAssets.js';
+import { createPageAssets, createPluginAssets } from '../pluginAssets.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app, protocol, session, type WebContents } from 'electron';
 import { runInNewContext } from 'node:vm';
@@ -67,15 +67,18 @@ const document = {
   prefersBorder: true,
 };
 describe('MCP App local protocol isolation', () => {
-  it('reports document loading only for a resource with bound document readiness', async () => {
+  it('only installs the resource loading and interaction scripts when requested', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
     registerMcpAppProtocol();
     supplyMcpAppDocument(document);
     supplyMcpAppDocument({ ...document, viewId: 'document-task', readyWhen: 'document-load' });
+    supplyMcpAppDocument({ ...document, viewId: 'local-plugin' }, 'renderer:1', undefined, undefined, undefined, undefined, true);
     const load = async (id: string) => (await handler(new Request('cindy-mcp-app://' + id + '-view/resource'))).text();
     expect(await load('document-task')).toContain('data-cindy-resource-presented');
     expect(await load(document.viewId)).not.toContain('data-cindy-resource-presented');
+    expect(await load(document.viewId)).not.toContain('data-cindy-retention-interaction');
+    expect(await load('local-plugin')).toContain('data-cindy-retention-interaction');
   });
   it('gives remotely mounted documents the same authenticated bridge and releases their Main binding', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
@@ -92,6 +95,36 @@ describe('MCP App local protocol isolation', () => {
     unmountRemoteAppDocument(id, 'renderer:1');
     clearMcpAppDocuments();
     expect(dispose).toHaveBeenCalledOnce();
+  });
+  it('authenticates the remote package entry and does not install local interaction tracking', async () => {
+    let handler!: (request: Request) => Promise<Response> | Response;
+    vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+    registerMcpAppProtocol();
+    const html = '<!doctype html><html><head></head><body>Remote page</body></html>';
+    const assets = createPageAssets('/__cindy/assets/index.html', Buffer.byteLength(html), () => {}, () => undefined);
+    const id = mountRemoteAppDocument({ ...document, html }, 'renderer:1', undefined, undefined, undefined, assets);
+    const url = `cindy-mcp-app://${id}-view${assets.entryPath}`;
+    const details = {
+      url, method: 'GET', webContentsId: 1,
+      frame: { url, parent: { url: `cindy-mcp-app://${id}/sandbox` } }, requestHeaders: {},
+    };
+    for (const request of [
+      { ...details, frame: { url: 'file:///host.html' } },
+      { ...details, frame: { url, parent: { url: 'cindy-mcp-app://other/sandbox' } } },
+      { ...details, webContentsId: 2 },
+    ]) {
+      const denied = vi.fn();
+      state.beforeHeaders!(request as never, denied);
+      expect(denied).toHaveBeenCalledExactlyOnceWith({ cancel: true });
+    }
+    expect((await handler(new Request(url))).status).toBe(404);
+    const authorized = vi.fn();
+    state.beforeHeaders!(details as never, authorized);
+    const response = await handler(new Request(url, { headers: authorized.mock.calls[0][0].requestHeaders }));
+    expect(response.status).toBe(200);
+    const actual = await response.text();
+    expect(actual).toContain('Remote page');
+    expect(actual).not.toContain('data-cindy-retention-interaction');
   });
   it('serves only bounded files from a declared directory to its current resource frame', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'view-assets-'));

@@ -19,12 +19,14 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
   'send' | 'sendGuarded' | 'scrubUnauthorizedPending' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
     relayStalled?(deviceId?: string): void;
+    directStalled?(deviceId?: string): void;
     on(event: string, listener: (...args: any[]) => void): void;
     once(event: string, listener: (...args: any[]) => void): void;
     removeListener(event: string, listener: (...args: any[]) => void): void;
     useSessions?(config: SessionConfig): void;
     lastKnownCertificateFor?(id: string): DeviceCertificate | undefined;
     networkChanged?(): void;
+    refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
     relayConnected?(): boolean;
     relayRttMs?(): number | null;
@@ -228,6 +230,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a network change');
     this.worker.postMessage({ type: 'network-changed' });
   }
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.worker.postMessage({ type: 'refresh-local-candidates' });
+  }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
     this.worker.postMessage({ type: 'set-stun-servers', servers: [...servers] });
@@ -239,6 +244,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a relayed request timeout');
     }
     this.worker.postMessage({ type: 'relay-stalled', ...(deviceId ? { deviceId } : {}) });
+  }
+  directStalled(deviceId?: string): void {
+    if (this.closed || !deviceId) return;
+    this.worker.postMessage({ type: 'direct-stalled', deviceId });
   }
   private lastDirectoryRefreshAt = -Infinity;
   refreshDirectory(): void {

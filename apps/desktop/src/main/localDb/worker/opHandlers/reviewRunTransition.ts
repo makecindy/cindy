@@ -1,12 +1,13 @@
 import type Database from 'better-sqlite3';
-import { readReviewRunMeta, type ReviewRunMeta } from '../../../../shared/reviewRun.js';
+import { readReviewRunMeta, type ReviewRunMeta, type ReviewDelivery } from '../../../../shared/reviewRun.js';
 import type { ReviewStartReceipt } from './reviewStartReceiptTx.js';
 
 export type ReviewRunStep =
   | { step: 'link' }
   | { step: 'accept'; prompt: string; basis: { version: 1; [field: string]: unknown } }
   | { step: 'dispatch' }
-  | { step: 'finish'; status: 'completed' | 'failed'; result: string; completedAt: number; failureCode?: ReviewRunMeta['failureCode']; error?: string }
+  | { step: 'delivery'; result: Exclude<ReviewDelivery, 'unknown'> }
+  | { step: 'finish'; needsDelivery?: boolean; status: 'completed' | 'failed'; result: string; completedAt: number; failureCode?: ReviewRunMeta['failureCode']; error?: string }
   | { step: 'interrupt'; completedAt: number; inactiveChildOnly?: boolean }
   | { step: 'recover'; completedAt: number }
   | { step: 'release' };
@@ -18,6 +19,19 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
     if (!terminal || !r.holderToken) return false;
     db.prepare('DELETE FROM messages WHERE session_id=? AND client_id=? AND content=?').run(key[0], leaseKey, r.holderToken);
     db.prepare('UPDATE review_start_receipts SET holder_token=NULL, revision=revision+1 WHERE source_session_id=? AND operation_id=?').run(...key);
+    return true;
+  }
+  if (cmd.step === 'delivery') {
+    if (r.phase !== 'completed' || (cmd.result !== 'delivered' && cmd.result !== 'not-sent')) return false;
+    const changed = db.prepare(`UPDATE messages SET agent_meta=json_set(agent_meta,'$.reviewRun.delivery',?)
+      WHERE session_id=? AND client_id=? AND role='assistant' AND rewind_at IS NULL
+      AND json_extract(agent_meta,'$.reviewRun.runId')=? AND json_extract(agent_meta,'$.reviewRun.startedAt')=?
+      AND json_extract(agent_meta,'$.reviewRun.sourceSessionId')=? AND json_extract(agent_meta,'$.reviewRun.reviewerSessionId')=?
+      AND json_extract(agent_meta,'$.reviewRun.status')='completed' AND json_extract(agent_meta,'$.reviewRun.delivery')='unknown'`)
+      .run(cmd.result, r.sourceSessionId, r.cardId, r.operationId, r.createdAt, r.sourceSessionId, r.childId);
+    if (!changed.changes) return false;
+    db.prepare("UPDATE review_start_receipts SET outcome=json_set(outcome,'$.transfer',?),revision=revision+1 WHERE source_session_id=? AND operation_id=?")
+      .run(cmd.result, ...key);
     return true;
   }
   if (terminal) return false;
@@ -67,12 +81,13 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
     if (r.phase !== 'reserved' && card && meta) {
       const terminalMeta: ReviewRunMeta = { ...meta, completedAt: cmd.completedAt,
         status: phase === 'completed' ? 'completed' : 'failed',
+        ...(cmd.step === 'finish' && cmd.needsDelivery && phase === 'completed' ? { delivery: 'unknown' } : {}),
         ...(cmd.step === 'finish' ? { failureCode: cmd.failureCode, error: cmd.error } : { failureCode: 'interrupted' }) };
       db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.reviewRun',json(?)), content=? WHERE id=?")
         .run(JSON.stringify(terminalMeta), cmd.step === 'finish' ? cmd.result : '', card.id);
     }
     db.prepare('UPDATE review_start_receipts SET outcome=? WHERE source_session_id=? AND operation_id=?')
-      .run(JSON.stringify({ version: 1, owner: r.ownerJson && JSON.parse(r.ownerJson), phase, priorPhase: r.phase, transfer: 'not-sent' }), ...key);
+      .run(JSON.stringify({ version: 1, owner: r.ownerJson && JSON.parse(r.ownerJson), phase, priorPhase: r.phase, transfer: cmd.step === 'finish' && cmd.needsDelivery && phase === 'completed' ? 'unknown' : 'not-sent' }), ...key);
   }
   db.prepare('UPDATE review_start_receipts SET phase=?,revision=revision+1 WHERE source_session_id=? AND operation_id=?').run(phase, ...key);
   return true;

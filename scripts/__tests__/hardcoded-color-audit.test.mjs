@@ -529,17 +529,17 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
   assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
-  assert.deepEqual(host.strategy.matrix.shard, [1, 2, 3]);
-  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/3)');
+  assert.deepEqual(host.strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/4)');
   assert.equal(host['timeout-minutes'], 20);
   assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
-    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/3');
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4');
   const hostAcceptanceShards = {
     'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 2',
-    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 3",
+    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 4",
     'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 3',
     'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 3',
-    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 2',
+    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 4',
     'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 1",
     'pnpm --filter @cindy/host typecheck': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
     'pnpm check:host-channels': "matrix.os == 'ubuntu-latest' && matrix.shard == 2",
@@ -807,4 +807,59 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
   assert.deepEqual(run('const A = "flex [border-radius:6px]";'), ['block']);
   assert.deepEqual(run('<div className="[border-radius:8px]" />'), []);
   assert.deepEqual(run('const h = "CSS example: border-radius: 6px";'), ['report']);
+});
+
+test('Host channel coverage base uses HEAD^1 for PR merge commits and EVENT_BASE for merge_group and push', (t) => {
+  if (!bash) return t.skip('Git Bash is unavailable on this host');
+  const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
+  const step = workflow.jobs['host-regressions'].steps.find(s => s.id === 'channel-base');
+  assert.ok(step);
+  assert.equal(step.env.EVENT_NAME, '${{ github.event_name }}');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-base-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  const runnerTemp = path.join(dir, 'runner-temp');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(runnerTemp);
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { env: gitEnv, encoding: 'utf8' }).trim();
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'v1\n');
+  git('add', 'base.txt');
+  git('commit', '--no-gpg-sign', '-m', 'stale base');
+  const staleBase = git('rev-parse', 'HEAD');
+  git('checkout', '-b', 'pr-branch');
+  fs.writeFileSync(path.join(repo, 'pr.txt'), 'pr\n');
+  git('add', 'pr.txt');
+  git('commit', '--no-gpg-sign', '-m', 'pr change');
+  git('checkout', 'main');
+  fs.writeFileSync(path.join(repo, 'main.txt'), 'latest\n');
+  git('add', 'main.txt');
+  git('commit', '--no-gpg-sign', '-m', 'latest main');
+  const latestMain = git('rev-parse', 'HEAD');
+  git('merge', '--no-ff', '--no-gpg-sign', 'pr-branch', '-m', 'synthetic pr merge');
+  const resolveBase = (eventName, eventBase) => {
+    const outFile = path.join(dir, `${eventName}.out`);
+    fs.writeFileSync(outFile, '');
+    const res = spawnSync(bash, ['-e', '-c', step.run], {
+      cwd: repo,
+      env: { ...gitEnv, EVENT_NAME: eventName, EVENT_BASE: eventBase, GITHUB_OUTPUT: outFile, RUNNER_TEMP: runnerTemp },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, `${eventName}: ${res.stderr}`);
+    const match = /^sha=([0-9a-f]+)$/m.exec(fs.readFileSync(outFile, 'utf8'));
+    assert.ok(match, eventName);
+    return match[1];
+  };
+  assert.equal(resolveBase('pull_request', staleBase), latestMain);
+  assert.equal(resolveBase('pull_request_target', staleBase), latestMain);
+  assert.equal(resolveBase('merge_group', staleBase), staleBase);
+  assert.equal(resolveBase('push', staleBase), staleBase);
+  assert.equal(fs.existsSync(path.join(runnerTemp, 'channel-report')), true);
 });

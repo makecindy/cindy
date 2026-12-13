@@ -466,7 +466,7 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 3$/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 4$/m);
 });
 
 test("Desktop package PR paths and runner classification cover the packaged native ABI smoke entries", () => {

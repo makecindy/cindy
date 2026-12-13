@@ -1,3 +1,7 @@
+import { messages } from '../../desktop/src/main/localDb/schema.js';
+import { imText } from '../../desktop/src/main/im/shared/imText.js';
+import { createId } from '@paralleldrive/cuid2';
+import { sql } from 'drizzle-orm';
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
 import { supersedeRetriedUserTurnWithPorts } from '../../desktop/src/main/localDb/retriedUserTurnSupersede.js';
 import { readVisiblePiUserEntry, patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
@@ -13,6 +17,59 @@ import {
 import type { CurrentDbClientSnapshot } from "../../desktop/src/main/localDb/client/current.js";
 import type { AgentMeta } from "../../desktop/src/renderer/lib/ccAgent.types.js";
 import { hostChatAttachments } from "./media-store.js";
+
+export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle'], publishMessage?: (message: ReturnType<typeof messageToCamel>) => void) {
+  const pending = new Set<string>();
+  const key = (id: string, clientId: string) => JSON.stringify([id, clientId]);
+  const prefix = 'im-queued-claim:';
+  const claimed = sql`role = 'message_tombstone' AND rewind_at = 1 AND client_id GLOB 'im-queued-claim:*'`;
+  const withoutLockWait = <T>(write: () => T) => {
+    const previous = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout;
+    try { db.run(sql`PRAGMA busy_timeout = 0`); return write(); }
+    finally { db.run(sql.raw('PRAGMA busy_timeout = ' + previous)); }
+  };
+  const store = {
+    claim(id: string, clientId: string) {
+      const receipt = createId();
+      withoutLockWait(() => db.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+        VALUES (${receipt}, ${id}, ${prefix + clientId}, 'message_tombstone', '{}', ${Date.now()}, 1)`));
+      return (startedAt?: number) => withoutLockWait(() => db.transaction(tx => {
+        if (!startedAt || !tx.run(sql`DELETE FROM messages WHERE id = ${receipt} AND ${claimed}`).changes) throw new Error('SESSION_CLOSED');
+        tx.run(sql`UPDATE sessions SET active_turn_started_at = ${startedAt} WHERE id = ${id}`);
+      }));
+    },
+    rejected: (id: string, clientId: string) => pending.has(key(id, clientId)) || !!db.get(sql`SELECT 1 FROM messages
+      WHERE session_id = ${id} AND client_id = ${clientId} AND role = 'message_tombstone'`),
+    write(id: string, clientId: string, failure: { code: string; message: string }, notify: boolean) {
+      const now = Date.now();
+      return db.transaction(tx => {
+        tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+          SELECT ${createId()}, id, ${clientId}, 'message_tombstone', '{}', ${now}, ${now} FROM sessions WHERE id = ${id}
+          ON CONFLICT(session_id, client_id) DO UPDATE SET role = 'message_tombstone', rewind_at = excluded.rewind_at`);
+        const update = tx.update(messages).set({ role: 'error', content: JSON.stringify({ ...failure, isTerminal: true }), rewindAt: null })
+          .where(sql`session_id = ${id} AND client_id = ${prefix + clientId} AND ${claimed}`);
+        if (notify) return update.returning().get();
+        update.run();
+      });
+    },
+    reject(id: string, clientId: string, _startedAt: number | undefined, failure: { code: string; message: string }, notify = false) {
+      const input = key(id, clientId);
+      pending.add(input);
+      let row;
+      try {
+        row = withoutLockWait(() => store.write(id, clientId, failure, notify && !!publishMessage));
+        pending.delete(input);
+      } catch { createLogger('im:claims').warn('IM rejection deferred to owner startup'); }
+      if (row) publishMessage?.(messageToCamel(row));
+    },
+    recover() {
+      const rows = withoutLockWait(() => db.all<{ session_id: string; client_id: string }>(sql`SELECT session_id, client_id FROM messages WHERE ${claimed}`));
+      for (const row of rows) store.reject(row.session_id, row.client_id.slice(prefix.length), undefined,
+        { code: 'SESSION_CLOSED', message: imText('logic.errors.sessionClosedMidTurn') });
+    },
+  };
+  return store;
+}
 
 export function createHostMessageStore(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;

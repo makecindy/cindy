@@ -1,5 +1,6 @@
 import { remoteAgentErrorCode, type RemoteAgentKind } from '@cindy/device-link';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
+import type { NativeDecisionUsage } from '../../shared/decisionModels.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
 
 export interface RemoteDecisionUsage {
@@ -12,6 +13,7 @@ export interface RemoteDecisionOutput {
   providerId: string;
   answers: Record<string, unknown>;
   usage?: RemoteDecisionUsage;
+  nativeUsage?: NativeDecisionUsage;
 }
 
 export interface RemoteDecisionFailure {
@@ -181,7 +183,10 @@ export function createRemoteDecisionJobs() {
         if (outcome.ok) {
           job.state = {
             status: 'complete',
-            result: { model: outcome.model, providerId: outcome.providerId, answers: outcome.answers },
+            result: {
+              model: outcome.model, providerId: outcome.providerId, answers: outcome.answers,
+              ...(outcome.nativeUsage ? { nativeUsage: outcome.nativeUsage } : {}),
+            },
           };
           return;
         }

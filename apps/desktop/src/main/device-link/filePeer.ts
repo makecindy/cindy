@@ -1,3 +1,4 @@
+import { parsePeerInvoke, consumePeerBlock, settlePeerReply, writePeerBlock } from './filePeerIngressCore.js';
 import { app, ipcMain } from 'electron';
 import { randomUUID, createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
@@ -7,7 +8,6 @@ import {
   createFileReadQueue,
   createPeerTransferCooldown,
   canUsePeerInvoke,
-  canServePeerInvoke,
   type InvokeResultPayload,
   uploadPeerAttachment,
   FILE_PEER_CHUNK_BYTES,
@@ -27,10 +27,13 @@ import {
   validFileVersion,
   type FileTransferPath,
   FILE_PEER_CHANNEL,
+  parseFilePeerPreview,
   parseFilePeerRequest,
   parseFilePeerFile,
   type FilePeerFile,
+  type FilePeerPreview,
   type FilePeerRequest,
+  type NormalizedFilePeerPreview,
   shortDeviceRef,
 } from '@cindy/device-link';
 import { FILE_PEER_LOCAL, type FilePeerCommand } from '../../shared/filePeer';
@@ -38,6 +41,12 @@ import { registerRtcTraffic } from './linkTraffic.desktop';
 import { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { loadDesktopIceServers } from '../remote-desktop/iceConfig';
 import { resolveAuthorizedMedia } from './mediaFetch';
+import {
+  ensureCompatMp4,
+  isWebmVideoSource,
+  setDesktopWebmTranscoder,
+  VIDEO_COMPAT_TRANSCODE_TIMEOUT_MS,
+} from './videoCompatCacheCore';
 import {
   THUMB_INPUT_MAX_BYTES,
   THUMB_RENDER_TIMEOUT_MS,
@@ -66,6 +75,7 @@ type Owner = ReturnType<typeof captureDataOwnerBroadcastScope>;
 interface Connection {
   peer: string;
   owner: Owner;
+  abort: AbortController;
   timer?: ReturnType<typeof setTimeout>;
   incoming: boolean;
   opening?: boolean;
@@ -113,6 +123,7 @@ interface Outgoing {
   reprobeAt?: number;
   rpcActive?: number;
   stream?: boolean;
+  closeNotified?: boolean;
 }
 const outgoing = new Map<string, Outgoing>();
 let streamTransport: (peer: string) => boolean = () => false;
@@ -135,7 +146,14 @@ function refreshPreviewCacheOwner() {
   }
 }
 const cooldown = createPeerTransferCooldown();
-type ReceivedFile = { path: string; size: number; mimeType: string; version?: string; dispose(): Promise<void> };
+type ReceivedFile = {
+  path: string;
+  size: number;
+  mimeType: string;
+  version?: string;
+  preview?: boolean;
+  dispose(): Promise<void>;
+};
 let cooldownOwner: Owner | undefined;
 function refreshCooldownOwner() {
   if (!cooldownOwner || !isDataOwnerBroadcastScopeCurrent(cooldownOwner)) {
@@ -146,6 +164,17 @@ function refreshCooldownOwner() {
 const connections = new Map<string, Connection>();
 const sources = new Map<string, Source>();
 const sinks = new Map<string, Sink>();
+interface TranscodeHandle {
+  file: FileHandle;
+  size?: number;
+  closed: boolean;
+  pending: number;
+  onDrain?: () => void;
+}
+const TRANSCODE_CONNECTION_ID = '00000000-0000-0000-0000-000000000000';
+const transcodeSources = new Map<string, TranscodeHandle>();
+const transcodeSinks = new Map<string, TranscodeHandle>();
+const transcodeJobs = new Set<string>();
 const replies = new Map<
   string,
   {
@@ -154,6 +183,7 @@ const replies = new Map<
     reject(error: Error): void;
     timer: ReturnType<typeof setTimeout>;
     probe?: boolean;
+    current(): boolean;
   }
 >();
 let finishDataTraffic: ReturnType<typeof registerRtcTraffic> | undefined;
@@ -174,7 +204,9 @@ function probeStats(connection: string, budgetMs = 5_000): Promise<string | null
       resolve(null);
     }, budgetMs);
     timer.unref();
+    const original = connections.get(connection);
     replies.set(id, {
+      current: () => !!original && connections.get(connection) === original && isDataOwnerBroadcastScopeCurrent(original.owner),
       connection,
       resolve: (value) => resolve(value ?? null),
       reject: () => resolve(null),
@@ -303,7 +335,13 @@ function track(id: string, peer: string, incoming: boolean) {
   if (connections.size >= 4) throw new Error('FILE_PEER_BUSY');
   const timer = setTimeout(() => stopConnection(id, 'idle'), FILE_PEER_IDLE_MS);
   timer.unref();
-  connections.set(id, { peer, incoming, owner: captureDataOwnerBroadcastScope(), timer });
+  connections.set(id, {
+    peer,
+    incoming,
+    owner: captureDataOwnerBroadcastScope(),
+    abort: new AbortController(),
+    timer,
+  });
 }
 function notifyPeerClose(invoke: Invoke, peer: string, remote: string): void {
   try {
@@ -313,10 +351,37 @@ function notifyPeerClose(invoke: Invoke, peer: string, remote: string): void {
   } catch {
   }
 }
+function notifyOutgoingClose(out: Outgoing, invoke: Invoke, peer: string, remote: string): void {
+  if (out.closeNotified) return;
+  out.closeNotified = true;
+  notifyPeerClose(invoke, peer, remote);
+}
+function raceConnectionAbort<T>(conn: Connection, work: Promise<T>): Promise<T> {
+  const signal = conn.abort.signal;
+  if (signal.aborted) {
+    work.catch(() => undefined);
+    return Promise.reject(new Error('FILE_PEER_CLOSED'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('FILE_PEER_CLOSED'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 function stopConnection(id: string, reason: string) {
   const c = connections.get(id);
   if (!c) return;
   connections.delete(id);
+  c.abort.abort(new Error('FILE_PEER_CLOSED'));
   const unfinished = [...sources.values()].filter((s) => s.connection === id && s.offset < s.size);
   const detail = `conn=${short(id)} peer=${short(c.peer)} incoming=${c.incoming} reason=${reason}`;
   if (unfinished.length)
@@ -329,8 +394,11 @@ function stopConnection(id: string, reason: string) {
   const out = outgoing.get(c.peer);
   if (out?.id === id) {
     outgoing.delete(c.peer);
-    if (out.remote && isDataOwnerBroadcastScopeCurrent(c.owner) && reason !== 'session-closed')
-      notifyPeerClose(out.invoke, c.peer, out.remote);
+    if (reason === 'session-closed') {
+      out.closeNotified = true;
+    } else if (out.remote && isDataOwnerBroadcastScopeCurrent(c.owner)) {
+      notifyOutgoingClose(out, out.invoke, c.peer, out.remote);
+    }
   }
   for (const [ticket, source] of sources)
     if (source.connection === id) {
@@ -357,7 +425,7 @@ function stopConnection(id: string, reason: string) {
       clearTimeout(p.timer);
       p.reject(new Error('FILE_PEER_CLOSED'));
     }
-  if (!connections.size) {
+  if (!connections.size && !transcodeJobs.size) {
     try {
       host.dispose(finishDataTraffic);
     } finally {
@@ -374,6 +442,15 @@ export function stopFilePeers(peer?: string) {
   if (!peer) {
     previewCache.clear();
     previewCacheOwner = undefined;
+    for (const [key, p] of [...replies]) {
+      if (p.connection !== TRANSCODE_CONNECTION_ID) continue;
+      replies.delete(key);
+      clearTimeout(p.timer);
+      p.reject(new Error('FILE_PEER_CLOSED'));
+    }
+    if (!connections.size && transcodeJobs.size) {
+      host.dispose(finishDataTraffic);
+    }
   }
   for (const [id, c] of [...connections]) if (!peer || peer === c.peer) stopConnection(id, 'stop');
 }
@@ -408,8 +485,11 @@ async function streamCommand(c: FilePeerCommand): Promise<string | undefined> {
   if (c.action === 'invoke') {
     const stopKeepAlive = keepAlive(c.connection);
     try {
-      const response = await conn.send(conn.peer, FILE_PEER_CHANNEL, [{ action: 'stream-rpc', connection: conn.remote, payload: c.payload,
-        ...(c.body !== undefined ? { body: c.body } : {}), ...(c.timeoutMs ? { timeoutMs: c.timeoutMs } : {}) }]);
+      const response = await raceConnectionAbort(
+        conn,
+        conn.send(conn.peer, FILE_PEER_CHANNEL, [{ action: 'stream-rpc', connection: conn.remote, payload: c.payload,
+          ...(c.body !== undefined ? { body: c.body } : {}), ...(c.timeoutMs ? { timeoutMs: c.timeoutMs } : {}) }]),
+      );
       touch(c.connection);
       if (!response.ok || typeof response.result !== 'string') throw new Error('FILE_PEER_UNAVAILABLE');
       return response.result;
@@ -433,8 +513,9 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
   const pending: Array<{ offset: number; bytes: number; data: Promise<string> }> = [];
   let next = 0, queuedEnd = false;
   const fill = () => {
+    if (conn.abort.signal.aborted) return;
     const limit = filePeerStreamReadsInFlight(streamPath(conn.peer));
-    while (pending.length < limit && !queuedEnd) {
+    while (pending.length < limit && !queuedEnd && !conn.abort.signal.aborted) {
       const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, c.size - next);
       const data = read(next, Math.max(1, bytes));
       data.catch(() => undefined);
@@ -446,7 +527,7 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
   fill();
   while (pending.length) {
     const block = pending.shift()!;
-    const base64 = await block.data;
+    const base64 = await raceConnectionAbort(conn, block.data);
     if (block.bytes === 0) {
       if (base64 !== '') throw new Error('FILE_PEER_BLOCK');
       return;
@@ -479,7 +560,10 @@ function sendCommand(c: FilePeerCommand): Promise<string | undefined> {
           : FILE_PEER_COMMAND_TIMEOUT_MS,
     );
     timer.unref();
-    replies.set(id, { connection: c.connection, resolve, reject, timer });
+    const original = connections.get(c.connection);
+    replies.set(id, { connection: c.connection, resolve, reject, timer,
+      current: () => !!original && connections.get(c.connection) === original && isDataOwnerBroadcastScopeCurrent(original.owner),
+    });
     try {
       contents.send(FILE_PEER_LOCAL.COMMAND, id, c);
     } catch {
@@ -621,12 +705,45 @@ async function handleFilePeerRequest(
       const identity = await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion);
       let version = identity.version;
       touch(r.connection);
+      const ext = (authorized.uploadExtHint ?? path.extname(authorized.absPath)).replace(/^\./, '').toLowerCase();
+      let mimeType = authorized.mimeType ??
+        (ext === 'html' || ext === 'htm' ? 'text/html' : mimeOf(ext));
+      let activePath = authorized.absPath;
+      let activeSourceVersion = authorized.sourceVersion;
+      if (r.videoCompat === 'mp4' && isWebmVideoSource(mimeType, authorized.absPath)) {
+        const stopCompatKeepAlive = keepAlive(r.connection);
+        const compat = await ensureCompatMp4({
+          absPath: authorized.absPath,
+          sourceVersion: version,
+          size: stat.size,
+          mimeType,
+        }).finally(stopCompatKeepAlive);
+        touch(r.connection);
+        if (compat && compat.size <= FILE_PEER_MAX_BYTES) {
+          let compatFile: FileHandle | null = null;
+          try {
+            compatFile = await fs.open(compat.absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+            const compatStat = await compatFile.stat();
+            if (!compatStat.isFile() || compatStat.size !== compat.size || compatStat.size > FILE_PEER_MAX_BYTES) {
+              throw new Error('FILE_PEER_SIZE');
+            }
+            const nextFile = compatFile;
+            compatFile = null;
+            await file.close();
+            file = nextFile;
+            stat = compatStat;
+            version = compat.version;
+            mimeType = compat.mimeType;
+            activePath = compat.absPath;
+            activeSourceVersion = compat.sourceVersion;
+          } catch {
+            if (compatFile) await compatFile.close().catch(() => {});
+          }
+        }
+      }
       if (r.range && (r.range.version !== version || r.range.end >= stat.size))
         throw new Error('FILE_PEER_CHANGED');
       const ticket = randomUUID();
-      const ext = (authorized.uploadExtHint ?? path.extname(authorized.absPath)).replace(/^\./, '').toLowerCase();
-      const mimeType = authorized.mimeType ??
-        (ext === 'html' || ext === 'htm' ? 'text/html' : mimeOf(ext));
       if (
         r.preview &&
         !r.range &&
@@ -705,9 +822,9 @@ async function handleFilePeerRequest(
         size: r.range ? r.range.end - r.range.start + 1 : stat.size,
         start: r.range?.start ?? 0,
         fileSize: stat.size,
-        absPath: authorized.absPath,
+        absPath: activePath,
         version,
-        sourceVersion: authorized.sourceVersion,
+        sourceVersion: activeSourceVersion,
         offset: 0,
         busy: false,
         openedAt: Date.now(),
@@ -728,50 +845,26 @@ async function handleFilePeerRequest(
   }
 }
 
-async function serveRpc(id: unknown, text: unknown, body: unknown): Promise<string> {
-  if (
-    typeof id !== 'string' ||
-    typeof text !== 'string' ||
-    text.length > 4 * 1024 * 1024 ||
-    (body !== undefined &&
-      (!(body instanceof Uint8Array) || !body.length || body.length > RPC_BODY_MAX_BYTES))
-  )
-    throw new Error('FILE_PEER_DENIED');
+async function serveRpc(id: unknown, text: unknown, body: unknown, check?: () => void): Promise<string> {
+  if (typeof id !== 'string') throw new Error('FILE_PEER_DENIED');
   const c = touch(id);
-  const payload = JSON.parse(text);
-  if (
-    !c.incoming ||
-    !c.invoke ||
-    typeof payload.channel !== 'string' ||
-    !Array.isArray(payload.args) ||
-    !canServePeerInvoke(payload.channel, payload.args)
-  )
-    throw new Error('FILE_PEER_DENIED');
-  if (body !== undefined) {
-    const request = (payload.args[0] as { action?: unknown; request?: unknown }).request as
-      Record<string, unknown> | undefined;
-    if (
-      payload.channel !== FILE_PEER_CHANNEL ||
-      !request ||
-      typeof request !== 'object' ||
-      request.op !== 'write' ||
-      request.data !== undefined
-    )
-      throw new Error('FILE_PEER_DENIED');
-    request.data = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-  }
+  if (!c.incoming || !c.invoke) throw new Error('FILE_PEER_DENIED');
+  const payload = parsePeerInvoke(text, body);
   const stopKeepAlive = keepAlive(id);
   let result: unknown;
   try {
+    check?.();
     result = await c.invoke(payload.channel, payload.args);
   } finally {
     stopKeepAlive();
   }
+  check?.();
+  if (connections.get(id) !== c) throw new Error('FILE_PEER_CLOSED');
   touch(id);
   return JSON.stringify(result);
 }
 
-async function readSource(connection: unknown, ticket: unknown, offset: unknown, requestedBytes: unknown = FILE_PEER_CHUNK_BYTES): Promise<string> {
+async function readSource(connection: unknown, ticket: unknown, offset: unknown, requestedBytes: unknown = FILE_PEER_CHUNK_BYTES, check?: () => void): Promise<string> {
   if (
     typeof connection !== 'string' ||
     typeof ticket !== 'string' ||
@@ -779,56 +872,58 @@ async function readSource(connection: unknown, ticket: unknown, offset: unknown,
     (requestedBytes as number) < 1 || (requestedBytes as number) > FILE_PEER_WRITE_BATCH_BYTES
   )
     throw new Error('FILE_PEER_BLOCK');
+  if (connection === TRANSCODE_CONNECTION_ID && typeof ticket === 'string') {
+    const jobSource = transcodeSources.get(ticket);
+    const sourceSize = jobSource?.size ?? -1;
+    if (!jobSource || jobSource.closed || (offset as number) < 0 || (offset as number) > sourceSize) {
+      throw new Error('FILE_PEER_BLOCK');
+    }
+    const remaining = sourceSize - (offset as number);
+    if (remaining <= 0) return '';
+    const count = Math.min(requestedBytes as number, remaining);
+    const buffer = Buffer.alloc(count);
+    jobSource.pending += 1;
+    try {
+      const { bytesRead } = await jobSource.file.read(buffer, 0, count, offset as number);
+      check?.();
+      return buffer.subarray(0, bytesRead).toString('base64');
+    } finally {
+      jobSource.pending -= 1;
+      if (jobSource.closed && jobSource.pending === 0) jobSource.onDrain?.();
+    }
+  }
   const s = sources.get(ticket);
   if (!s || s.connection !== connection || s.busy || offset !== s.offset)
     throw new Error('FILE_PEER_BLOCK');
-  touch(connection);
-  s.busy = true;
-  try {
-    const bytes = Buffer.alloc(Math.min(requestedBytes as number, s.size - s.offset));
-    if (s.previewBytes) {
-      if (bytes.length) {
-        s.previewBytes.copy(bytes, 0, s.offset, s.offset + bytes.length);
-      }
-    } else {
-      const file = s.file;
-      if (!file) throw new Error('FILE_PEER_CLOSED');
-      const stat = await file.stat();
-      if (stat.size !== s.fileSize) throw new Error('FILE_PEER_CHANGED');
-      const current = await readFileVersion(file, s.absPath, stat, s.sourceVersion);
-      if (current.version !== s.version) throw new Error('FILE_PEER_CHANGED');
-      if (bytes.length) {
-        if (current.bytes) {
-          current.bytes.copy(bytes, 0, s.start + s.offset, s.start + s.offset + bytes.length);
-        } else {
-          const read = await file.read(bytes, 0, bytes.length, s.start + s.offset);
-          if (read.bytesRead !== bytes.length) throw new Error('FILE_PEER_CHANGED');
-        }
-      }
-    }
+  const original = touch(connection);
+  const assertCurrent = () => {
+    check?.();
+    if (sources.get(ticket) !== s || connections.get(connection) !== original)
+      throw new Error('FILE_PEER_CLOSED');
     touch(connection);
-    if (sources.get(ticket) !== s) throw new Error('FILE_PEER_CLOSED');
-    s.offset += bytes.length;
-    for (const pending of replies.values())
-      if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
-    if (!bytes.length) {
-      sources.delete(ticket);
-      s.previewBytes = undefined;
-      touch(connection);
-      if (s.file) await s.file.close();
-      log.debug(
-        `send done conn=${short(connection)} size=${s.size} ms=${Date.now() - s.openedAt}`,
-      );
-    }
-    return bytes.toString('base64');
+  };
+  try {
+    return await consumePeerBlock(s, offset, requestedBytes as number, assertCurrent, async eof => {
+      for (const pending of replies.values())
+        if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
+      if (eof) {
+        sources.delete(ticket);
+        s.previewBytes = undefined;
+        touch(connection);
+        if (s.file) await s.file.close();
+        log.debug(`send done conn=${short(connection)} size=${s.size} ms=${Date.now() - s.openedAt}`);
+      }
+    }, () => {
+      check?.();
+      if (connections.get(connection) !== original || !isDataOwnerBroadcastScopeCurrent(original.owner))
+        throw new Error('FILE_PEER_CLOSED');
+    });
   } catch (error) {
     log.warn(
       `send failed conn=${short(connection)} sent=${s.offset}/${s.size}B error=${errorText(error)}`,
     );
-    stopConnection(connection, 'read-failed');
+    if (connections.get(connection) === original) stopConnection(connection, 'read-failed');
     throw error;
-  } finally {
-    s.busy = false;
   }
 }
 
@@ -840,75 +935,175 @@ function readStreamBlock(connection: string, ticket: string, offset: number, max
   return block;
 }
 
-async function writeSink(id: unknown, offset: unknown, base64: unknown): Promise<void> {
-  if (typeof id !== 'string' || typeof base64 !== 'string' || base64.length > Math.ceil(FILE_PEER_WRITE_BATCH_BYTES / 3) * 4)
-    throw new Error('FILE_PEER_BLOCK');
-  const s = sinks.get(id),
-    bytes = Buffer.from(base64, 'base64');
-  if (
-    !s ||
-    s.busy ||
-    offset !== s.offset ||
-    bytes.length > FILE_PEER_WRITE_BATCH_BYTES ||
-    s.offset + bytes.length > s.size ||
-    bytes.toString('base64') !== base64
-  )
-    throw new Error('FILE_PEER_BLOCK');
-  touch(s.connection);
-  s.busy = true;
-  try {
-    const written = await s.file.write(bytes, 0, bytes.length, s.offset);
+async function writeSink(id: unknown, offset: unknown, base64: unknown, check?: () => void): Promise<void> {
+  if (typeof id !== 'string') throw new Error('FILE_PEER_BLOCK');
+  const transcodeSink = transcodeSinks.get(id);
+  if (transcodeSink) {
+    if (transcodeSink.closed || !Number.isSafeInteger(offset) || (offset as number) < 0 || typeof base64 !== 'string') {
+      throw new Error('FILE_PEER_BLOCK');
+    }
+    const bytes = Buffer.from(base64, 'base64');
+    transcodeSink.pending += 1;
+    try {
+      await transcodeSink.file.write(bytes, 0, bytes.byteLength, offset as number);
+      check?.();
+      return;
+    } finally {
+      transcodeSink.pending -= 1;
+      if (transcodeSink.closed && transcodeSink.pending === 0) transcodeSink.onDrain?.();
+    }
+  }
+  const s = sinks.get(id);
+  if (!s) throw new Error('FILE_PEER_BLOCK');
+  const original = connections.get(s.connection);
+  const assertCurrent = () => {
+    check?.();
+    if (sinks.get(id) !== s || original !== connections.get(s.connection)) throw new Error('FILE_PEER_CLOSED');
     touch(s.connection);
-    if (written.bytesWritten !== bytes.length || sinks.get(id) !== s)
-      throw new Error('FILE_PEER_CLOSED');
-    s.offset += bytes.length;
-    s.reportProgress();
-    for (const pending of replies.values())
-      if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
+  };
+  await writePeerBlock(s, offset, base64, assertCurrent);
+  assertCurrent();
+  s.reportProgress();
+  for (const pending of replies.values())
+    if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
+}
+
+async function ensureTranscodeHost(): Promise<void> {
+  if (!host.contents) {
+    if (!starting) {
+      starting = host.start().finally(() => {
+        starting = null;
+      });
+    }
+    await starting;
+  } else if (starting) {
+    await starting;
+  }
+}
+
+async function closeTranscodeHandle(entry: TranscodeHandle | undefined, handle: FileHandle | undefined): Promise<void> {
+  if (entry) {
+    entry.closed = true;
+    if (entry.pending > 0) {
+      await new Promise<void>((resolve) => {
+        entry.onDrain = resolve;
+      });
+    }
+  }
+  if (handle) await handle.close().catch(() => {});
+}
+
+async function transcodeWebmViaFilePeerHost(
+  inputPath: string,
+  outputPath: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) throw new Error('VIDEO_COMPAT_ABORTED');
+  const jobId = randomUUID();
+  const ticket = randomUUID();
+  const sink = randomUUID();
+  let readHandle: FileHandle | undefined;
+  let writeHandle: FileHandle | undefined;
+  let sourceEntry: TranscodeHandle | undefined;
+  let sinkEntry: TranscodeHandle | undefined;
+  transcodeJobs.add(jobId);
+  try {
+    readHandle = await fs.open(inputPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    writeHandle = await fs.open(
+      outputPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    const st = await readHandle.stat();
+    if (!st.isFile() || st.size <= 0) throw new Error('FILE_PEER_SIZE');
+    sourceEntry = { file: readHandle, size: st.size, closed: false, pending: 0 };
+    sinkEntry = { file: writeHandle, closed: false, pending: 0 };
+    transcodeSources.set(ticket, sourceEntry);
+    transcodeSinks.set(sink, sinkEntry);
+    await ensureTranscodeHost();
+    if (signal.aborted) throw new Error('VIDEO_COMPAT_ABORTED');
+    const contents = host.contents;
+    if (!contents || contents.isDestroyed()) throw new Error('FILE_PEER_CLOSED');
+    await new Promise<void>((resolve, reject) => {
+      const id = randomUUID();
+      let settled = false;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        replies.delete(id);
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        if (err) reject(err);
+        else resolve();
+      };
+      const timer = setTimeout(() => finish(new Error('FILE_PEER_TIMEOUT')), VIDEO_COMPAT_TRANSCODE_TIMEOUT_MS);
+      timer.unref();
+      const onAbort = () => finish(new Error('VIDEO_COMPAT_ABORTED'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      replies.set(id, {
+        connection: TRANSCODE_CONNECTION_ID,
+        current: () => !signal.aborted && transcodeJobs.has(jobId),
+        resolve: () => finish(),
+        reject: (err) => finish(err instanceof Error ? err : new Error(String(err))),
+        timer,
+      });
+      try {
+        contents.send(FILE_PEER_LOCAL.COMMAND, id, {
+          action: 'transcode-webm',
+          connection: TRANSCODE_CONNECTION_ID,
+          ticket,
+          size: st.size,
+          sink,
+        });
+      } catch {
+        finish(new Error('FILE_PEER_CLOSED'));
+      }
+    });
   } finally {
-    s.busy = false;
+    transcodeSources.delete(ticket);
+    transcodeSinks.delete(sink);
+    transcodeJobs.delete(jobId);
+    await Promise.all([
+      closeTranscodeHandle(sourceEntry, readHandle),
+      closeTranscodeHandle(sinkEntry, writeHandle),
+    ]);
+    if (!connections.size && !transcodeJobs.size) {
+      host.dispose(finishDataTraffic);
+    }
   }
 }
 
 export function registerFilePeerIpc() {
+  setDesktopWebmTranscoder(transcodeWebmViaFilePeerHost);
   ipcMain.handle(FILE_PEER_LOCAL.INVOKE, async (e, id: unknown, text: unknown, body: unknown) => {
     host.assertSender(e);
-    return serveRpc(id, text, body);
+    return serveRpc(id, text, body, () => host.assertSender(e));
   });
   finishDataTraffic = registerRtcTraffic(host, FILE_PEER_LOCAL);
   ipcMain.handle(FILE_PEER_LOCAL.CLOSED, (e, id: unknown, reason: unknown) => {
+    if (host.retiringSender(e)) return;
     host.assertSender(e);
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('FILE_PEER_CLOSED');
     stopConnection(id, reason === 'failed' || reason === 'closed' || reason === 'disconnect-timeout'
       ? `transport-${reason}` : 'transport-closed');
   });
   ipcMain.handle(FILE_PEER_LOCAL.REPLY, (e, id: unknown, ok: unknown, value: unknown) => {
+    if (host.retiringSender(e)) return;
     host.assertSender(e);
-    if (
-      typeof id !== 'string' ||
-      typeof ok !== 'boolean' ||
-      (value !== undefined && (typeof value !== 'string' || value.length > 4 * 1024 * 1024))
-    )
-      throw new Error('FILE_PEER_REPLY');
-    const pending = replies.get(id);
-    if (!pending) return;
-    replies.delete(id);
-    clearTimeout(pending.timer);
-    if (ok) pending.resolve(value as string | undefined);
-    else pending.reject(new Error('FILE_PEER_UNAVAILABLE'));
+    settlePeerReply(replies, id, ok, value);
   });
   ipcMain.handle(
     FILE_PEER_LOCAL.READ,
     async (e, connection: unknown, ticket: unknown, offset: unknown, requestedBytes: unknown = FILE_PEER_CHUNK_BYTES) => {
       host.assertSender(e);
-      return readSource(connection, ticket, offset, requestedBytes);
+      return readSource(connection, ticket, offset, requestedBytes, () => host.assertSender(e));
     },
   );
   ipcMain.handle(
     FILE_PEER_LOCAL.WRITE,
     async (e, id: unknown, offset: unknown, base64: unknown) => {
       host.assertSender(e);
-      return writeSink(id, offset, base64);
+      return writeSink(id, offset, base64, () => host.assertSender(e));
     },
   );
   app.on('before-quit', () => stopFilePeers());
@@ -927,7 +1122,9 @@ export function tryPeerFile(
   signal?: AbortSignal,
   onProgress?: (received: number, total: number) => void,
   metadata?: FileVersionMetadata,
+  preview?: FilePeerPreview,
 ) {
+  const normalizedPreview = parseFilePeerPreview(preview);
   const isCurrent = captureFilePeerScope(peer);
   refreshCooldownOwner();
   return queuePeerRead(
@@ -953,8 +1150,18 @@ export function tryPeerFile(
         }
       }
       if (!isCurrent()) throw new Error('FILE_PEER_CANCELLED');
-      const result = await receivePeerFile(peer, url, invoke, signal, onProgress);
-      if (result && cache && metadata && !signal?.aborted && isCurrent() &&
+      const result = await receivePeerFile(
+        peer,
+        url,
+        invoke,
+        signal,
+        onProgress,
+        undefined,
+        undefined,
+        false,
+        normalizedPreview,
+      );
+      if (result && !result.preview && cache && metadata && !signal?.aborted && isCurrent() &&
         result.version === metadata.version && result.size === metadata.size)
         await cache.put(result.path).catch(() => undefined);
       if (signal?.aborted || !isCurrent()) {
@@ -997,7 +1204,7 @@ async function reprobeFilePath(peer: string, out: Outgoing, invoke: Invoke, sign
     outgoing.set(peer, candidate);
     promoted = true;
     stopConnection(out.id, 'better-file-path');
-    if (out.remote) notifyPeerClose(out.invoke, peer, out.remote);
+    if (out.remote) notifyOutgoingClose(out, out.invoke, peer, out.remote);
     log.debug(`route reprobe promoted peer=${short(peer)} path=direct`);
     return candidate;
   } catch (error) {
@@ -1010,7 +1217,7 @@ async function reprobeFilePath(peer: string, out: Outgoing, invoke: Invoke, sign
     if (!promoted) {
       stopConnection(candidate.id, 'route-probe-finished');
       if (candidate.remote && isDataOwnerBroadcastScopeCurrent(owner))
-        notifyPeerClose(invoke, peer, candidate.remote);
+        notifyOutgoingClose(candidate, invoke, peer, candidate.remote);
     }
   }
 }
@@ -1024,6 +1231,7 @@ async function receivePeerFile(
   candidate?: Outgoing,
   range?: FilePeerRange,
   pluginPackage = false,
+  preview?: NormalizedFilePeerPreview,
 ) {
   refreshCooldownOwner();
   if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
@@ -1129,7 +1337,12 @@ async function receivePeerFile(
       return null;
     }
     if (range && !out.rangeReads) { complete = true; return null; }
-    const request = { action: 'open', connection: remote, url, ...(range ? { range } : {}) };
+    const request = {
+      action: 'open',
+      connection: remote,
+      url,
+      ...(range ? { range } : preview ? { preview } : {}),
+    };
     const opened: InvokeResultPayload = range ? JSON.parse(String(await command({ action: 'invoke', connection: id,
       payload: JSON.stringify({ channel: FILE_PEER_CHANNEL, args: [request] }) })))
       : await invoke(peer, FILE_PEER_CHANNEL, [request]);
@@ -1162,12 +1375,13 @@ async function receivePeerFile(
     receiving.reportProgress();
     step = 'receive';
     const transferStartedAt = Date.now();
-    const watch = createFileTransferWatchdog();
+    const watch = createFileTransferWatchdog(Date.now, { totalBytes: file.size });
     const watchdog = setInterval(() => {
       if (signal?.aborted || !isCurrent()) return;
       const reason = watch(receiving.offset);
       if (reason) {
-        log.debug(`slow file fallback peer=${short(peer)} path=${out.path ?? 'unknown'} reason=${reason} written=${receiving.offset}/${file.size}`);
+        const activePath = out.stream ? (streamPath(peer) ?? 'unknown') : (out.path ?? 'unknown');
+        log.debug(`slow file fallback peer=${short(peer)} path=${activePath} reason=${reason} written=${receiving.offset}/${file.size}`);
         stopConnection(id, reason);
       }
     }, FILE_PEER_PROGRESS_SAMPLE_MS);
@@ -1221,6 +1435,7 @@ async function receivePeerFile(
       size: file.size,
       mimeType: file.mimeType,
       version: file.version,
+      ...(file.preview ? { preview: true } : {}),
       dispose: () => fs.rm(ownedDirectory, { recursive: true, force: true }),
     };
   } catch (error) {
@@ -1237,7 +1452,7 @@ async function receivePeerFile(
     if (!complete) {
       stopConnection(id, 'incomplete');
       if (outgoing.get(peer) === out) outgoing.delete(peer);
-      if (remote && isDataOwnerBroadcastScopeCurrent(owner)) notifyPeerClose(invoke, peer, remote);
+      if (remote && isDataOwnerBroadcastScopeCurrent(owner)) notifyOutgoingClose(out, invoke, peer, remote);
     }
     if (directory) await fs.rm(directory, { recursive: true, force: true });
   }

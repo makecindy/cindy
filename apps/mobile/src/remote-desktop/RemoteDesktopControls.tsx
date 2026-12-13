@@ -61,6 +61,7 @@ export function RemoteDesktopControls({
   showMouseButtons,
   onShowMouseButtons,
   onDisplay,
+  windowActions,
   presentation,
   video,
   security,
@@ -84,6 +85,11 @@ export function RemoteDesktopControls({
   showMouseButtons: boolean;
   onShowMouseButtons(value: boolean): void;
   onDisplay(id: string): void;
+  windowActions?: {
+    follow: boolean;
+    onFollow(value: boolean): void;
+    onMove(): void;
+  };
   presentation: {
     canPip: boolean;
     canAudio: boolean;
@@ -503,6 +509,31 @@ export function RemoteDesktopControls({
                           )}
                         </Pressable>
                       ))}
+                  </>
+                )}
+                {canChooseDisplay && controlling && !viewOnly && windowActions && (
+                  <>
+                    <View style={styles.row}>
+                      <Text style={[styles.rowTitle, styles.expand]}>
+                        {t("remoteDesktop.followWindow")}
+                      </Text>
+                      <NativeSwitch
+                        seedColor={colors.inputCaret}
+                        accessibilityLabel={t("remoteDesktop.followWindow")}
+                        value={windowActions.follow}
+                        onValueChange={windowActions.onFollow}
+                      />
+                    </View>
+                    <Pressable
+                      style={styles.displayOption}
+                      disabled={video.busy || controlDisabled}
+                      accessibilityRole="button"
+                      onPress={windowActions.onMove}
+                    >
+                      <Text style={styles.rowTitle}>
+                        {t("remoteDesktop.moveWindowHere")}
+                      </Text>
+                    </Pressable>
                   </>
                 )}
               </View>

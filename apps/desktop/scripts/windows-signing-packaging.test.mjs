@@ -40,7 +40,6 @@ function createFakePackagedDir() {
     'resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.3.node',
     'resources/app.asar.unpacked/node_modules/@parcel/watcher-win32-x64/watcher.node',
     'resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node',
-    'resources/app.asar.unpacked/node_modules/loudness/impl/windows/adjust_get_current_system_volume_vista_plus.exe',
     'resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty.node',
     'resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe',
     'resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty/conpty.dll',

@@ -199,12 +199,12 @@ export class McpAppController {
   }
   private suspended = false;
   private visibilityDelivery: Promise<void> = Promise.resolve();
-  suspend(): Promise<void> {
+  suspend(windowHidden = false): Promise<void> {
     if (this.document?.transport !== 'sandbox' || this.closing || this.suspended) return this.visibilityDelivery;
     this.suspended = true;
     const viewId = this.document.viewId;
     return this.visibilityDelivery = this.visibilityDelivery.then(async () => {
-      if (!this.closing) await this.invoke(this.sessionId, { op: 'suspend', viewId });
+      if (!this.closing) await this.invoke(this.sessionId, { op: 'suspend', viewId, ...(windowHidden ? { windowHidden: true } : {}) });
     });
   }
   resume(): Promise<void> {

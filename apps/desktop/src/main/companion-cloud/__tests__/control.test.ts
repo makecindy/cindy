@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { valueHash } from '../uploader.js';
 import { materializeCompanion } from '../materialize.js';
 import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
@@ -7,6 +8,8 @@ import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { CompanionCloudActionResult } from '../../../shared/companionCloud.js';
 import { createCompanionHomeRegistry } from '../homes.js';
+import { companionFailureCode } from '../control.js';
+import { SessionModelUnavailableError } from '../../maker-ipc/sessionExecutionSelection.js';
 import { restoreCloudAvatar } from '../avatarRestore.js';
 import { readTranscriptPage } from '../room.js';
 import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
@@ -73,6 +76,59 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
     ...(options.paused ? { paused: options.paused } : {}) });
   return { runtime, actors, calls, local, state, files, refresh, publish, onShadowChanged, host, log };
 }
+
+it.each(['empty', 'stale'])('keeps restored memory when an upload with %s local data resumes after a failed manual takeover', async localData => {
+  const key = 'companion.memory.v1:user_restored.md';
+  const memory = { filename: 'user_restored.md', content: 'cloud memory' };
+  let cloudMemory: unknown = memory;
+  const seeding = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let holdSeed = true;
+  let readLocal = false;
+  const t = setup({ home: 'desk', readValues: async botId => {
+    readLocal = true;
+    return botId === 'bot_mia' && localData === 'stale' ? [{ key, value: { ...memory, content: 'old local memory' } }] : [];
+  }, handler: async (route, method, data, actorId) => {
+    if (route === '/preferences' && method === 'GET') {
+      if (holdSeed && readLocal) {
+        holdSeed = false;
+        seeding.resolve();
+        await release.promise;
+      }
+      return [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 },
+        ...(actorId === 'actor-1' ? [{ key, value: cloudMemory, revision: 2 }] : [])];
+    }
+    if (route === '/preferences' && method === 'POST') {
+      const row = data as { key: string; value: unknown };
+      if (row.key === key && actorId === 'actor-1') cloudMemory = row.value;
+      return { revision: 3 };
+    }
+    if (route === '/conversations') return { id: ROOM };
+    if (method === 'PATCH') return {};
+    throw new Error(`unexpected ${method} ${route}`);
+  } });
+  vi.spyOn(t.local.host, 'ensureCanonicalSession').mockRejectedValue(new Error('SESSION_MODEL_UNAVAILABLE'));
+  const syncing = t.runtime.syncNow();
+  await seeding.promise;
+  t.actors[0]!.homeDeviceId = 'laptop';
+  t.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
+  const taking = t.runtime.takeOver('bot_mia');
+  try {
+    await vi.waitFor(() => expect(t.calls.some(call => call.method === 'PATCH')).toBe(true));
+    await new Promise<void>(resolve => setImmediate(resolve));
+  } finally {
+    release.resolve();
+  }
+  await syncing;
+  expect((await taking).ok).toBe(false);
+  expect(cloudMemory).toEqual(memory);
+  expect(t.local.memories.get(memory.filename)).toBe(memory.content);
+  const persisted = memoryState(t.files.get('state.json')).state.bot('bot_mia');
+  expect(persisted?.demoted).toBe(true);
+  expect(persisted?.prefs[key]).toMatchObject({ local: true, hash: valueHash(memory) });
+  await t.runtime.syncNow();
+  expect(cloudMemory).toEqual(memory);
+});
 
 it('retries the same pending mirror batch after the account cooldown without advancing the cursor early', async () => {
   vi.useFakeTimers();
@@ -429,8 +485,67 @@ describe('take over', () => {
         expect(t.runtime.needsModelSetup('bot_mia')).toBe(needsSetup);
         expect(t.state.isDemoted('bot_mia')).toBe(attempt < 3);
       }
-      expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model')).toHaveLength(1);
+      expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model'))
+        .toEqual([['Companion take-over waiting for a local model', { actorId: 'actor-1', code: 'BOT_MODEL_REQUIRED' }]]);
       expect(t.state.bot('bot_mia')?.roomId).toBe(ROOM);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  it('surfaces structured model unavailable codes on explicit and automatic take-over when provider route is missing', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup({ home: 'desk' });
+      const staleRoute = Object.assign(
+        new SessionModelUnavailableError('所选供应商连接不可用。请在任务中重新选择模型。'),
+        { code: 'PROVIDER_ROUTE_UNAVAILABLE' },
+      );
+      const unnamedModelError = new SessionModelUnavailableError('尚未选择任务模型。');
+      const fsError = Object.assign(new Error('missing file'), { code: 'ENOENT' });
+      const netError = Object.assign(new Error('socket down'), { code: 'ECONNREFUSED' });
+      vi.mocked(t.local.host.ensureCanonicalSession)
+        .mockRejectedValueOnce(staleRoute)
+        .mockRejectedValueOnce(unnamedModelError)
+        .mockRejectedValueOnce(missingBotModelError())
+        .mockRejectedValueOnce(fsError)
+        .mockRejectedValueOnce(netError)
+        .mockRejectedValueOnce(staleRoute);
+
+      expect(companionFailureCode('MODEL_UNAVAILABLE')).toBe('MODEL_UNAVAILABLE');
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'PROVIDER_ROUTE_UNAVAILABLE', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'MODEL_UNAVAILABLE', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'BOT_MODEL_REQUIRED', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'FAILED' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'ENOENT', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'OFFLINE' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over waiting for a local model', {
+        actorId: 'actor-1', code: 'PROVIDER_ROUTE_UNAVAILABLE',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
@@ -1140,6 +1255,208 @@ describe('transfer', () => {
     expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
   });
 
+  it.each(['filesystem error', 'wrapped validation error'] as const)('retries an unchanged memory whose filename resembles an oversize error (%s)', async errorShape => {
+    vi.useFakeTimers();
+    try {
+      const filename = 'reference_notes-shard-too-large.md';
+      const key = `companion.memory.v1:${filename}`;
+      const t = setup({
+        home: 'desk',
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key, value: { filename, content: 'short note' }, revision: 2 },
+          ];
+          if (route.startsWith('/preferences?key=') && method === 'GET') {
+            return [{ key, value: { filename, content: 'short note' }, revision: 2 }];
+          }
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      const message = `EBUSY: resource busy, open '${filename}'`;
+      const error = errorShape === 'filesystem error'
+        ? Object.assign(new Error(message), { code: 'EBUSY' })
+        : createIpcError('INVALID_PARAMS', message);
+      vi.mocked(t.local.host.restoreMemory)
+        .mockImplementationOnce(async () => { throw error; })
+        .mockImplementation(async (_bot, file, raw) => { t.local.memories.set(file, raw); });
+
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over will retry', {
+        actorId: 'actor-1', code: 'RESTORE_INCOMPLETE',
+      });
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.local.host.restoreMemory).toHaveBeenCalledTimes(2);
+      expect(t.local.memories.get(filename)).toBe('short note');
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  it('blocks repeated oversized memory downloads and prompts for a model after the memory changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const key = 'companion.memory.v1:project_huge.md';
+      let memRevision = 17;
+      let memContent = 'x'.repeat(9032);
+      let storeBlobDownloads = 0;
+      const storeTransfer = {
+        putBlob: vi.fn(async () => {}),
+        getBlob: vi.fn(async () => {
+          storeBlobDownloads += 1;
+          return Buffer.from(JSON.stringify({ companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent } }));
+        }),
+      };
+      const t = setup({
+        home: 'desk',
+        store: { enabled: () => true, transfer: storeTransfer },
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') {
+            return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+          }
+          if (route.startsWith('/preferences?key=') && method === 'GET') {
+            return [];
+          }
+          if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+            return {
+              entries: [{
+                key, revision: memRevision, cursor: String(memRevision), hash: 'h', size: 100, deleted: false, blob: true,
+              }],
+              cursor: String(memRevision),
+              hasMore: false,
+            };
+          }
+          if (route.startsWith('/companion-store/blob?key=') && method === 'GET') {
+            const bytes = Buffer.from(JSON.stringify({ companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent } }));
+            return { url: 'https://blob.invalid/huge', size: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') };
+          }
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      vi.mocked(t.local.host.restoreMemory).mockImplementation(async (_bot, filename, raw) => {
+        if (filename === 'project_huge.md' && raw.length > 8192) {
+          throw createIpcError('INVALID_PARAMS', `memory:shard-too-large body ${raw.length} bytes > 硬上限 8192`);
+        }
+        t.local.memories.set(filename, raw);
+      });
+
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(t.state.bot('bot_mia')?.restoreBlockedKeys).toContain(key);
+      expect(storeBlobDownloads).toBe(1);
+      expect(t.local.host.restoreMemory).toHaveBeenCalledTimes(1);
+      expect(t.log.warn.mock.calls.filter(([msg]) => msg === 'Companion take-over blocked by oversized memory until cloud content changes')).toHaveLength(1);
+      expect(t.log.warn.mock.calls.filter(([msg]) => msg === 'Companion take-over will retry')).toHaveLength(0);
+
+      for (let i = 0; i < 3; i += 1) {
+        await vi.advanceTimersByTimeAsync(65_000);
+        await t.runtime.reconcile([]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(storeBlobDownloads).toBe(1);
+      expect(t.local.host.restoreMemory).toHaveBeenCalledTimes(1);
+      expect(t.log.warn.mock.calls.filter(([msg]) => msg === 'Companion take-over will retry')).toHaveLength(0);
+
+      memRevision = 18;
+      memContent = 'short note';
+      vi.mocked(t.local.host.ensureCanonicalSession).mockRejectedValueOnce(Object.assign(
+        new SessionModelUnavailableError('???????????'),
+        { code: 'PROVIDER_ROUTE_UNAVAILABLE' },
+      ));
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(storeBlobDownloads).toBe(2);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over waiting for a local model', {
+        actorId: 'actor-1', code: 'PROVIDER_ROUTE_UNAVAILABLE',
+      });
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+      expect(t.local.memories.get('project_huge.md')).toBe('short note');
+      expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  it('resumes automatically when cloud oversized memory is fixed mid-materialize without stalling on live re-read', async () => {
+    vi.useFakeTimers();
+    try {
+      const key = 'companion.memory.v1:project_huge.md';
+      let memRevision = 17;
+      let memContent = 'x'.repeat(9032);
+      let changesCalls = 0;
+      const storeTransfer = {
+        putBlob: vi.fn(async () => {}),
+        getBlob: vi.fn(async () => Buffer.from(JSON.stringify({
+          companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent },
+        }))),
+      };
+      const t = setup({
+        home: 'desk',
+        store: { enabled: () => true, transfer: storeTransfer },
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') {
+            return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+          }
+          if (route.startsWith('/preferences?key=') && method === 'GET') return [];
+          if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+            changesCalls += 1;
+            return {
+              entries: [{
+                key, revision: memRevision, cursor: String(memRevision), hash: 'h', size: 100, deleted: false, blob: true,
+              }],
+              cursor: String(memRevision),
+              hasMore: false,
+            };
+          }
+          if (route.startsWith('/companion-store/blob?key=') && method === 'GET') {
+            const bytes = Buffer.from(JSON.stringify({
+              companionStore: 1, prefRevision: 0, value: { filename: 'project_huge.md', content: memContent },
+            }));
+            return { url: 'https://blob.invalid/huge', size: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') };
+          }
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      vi.mocked(t.local.host.restoreMemory).mockImplementation(async (_bot, filename, raw) => {
+        if (filename === 'project_huge.md' && raw.length > 8192) {
+          memRevision = 18;
+          memContent = 'trimmed note';
+          throw createIpcError('INVALID_PARAMS', `memory:shard-too-large body ${raw.length} bytes > 硬上限 8192`);
+        }
+        t.local.memories.set(filename, raw);
+      });
+
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(changesCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+      expect(t.local.memories.get('project_huge.md')).toBe('trimmed note');
+      expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
   const largeFrontmatter = `---\r\nname: large\r\ndescription: ${'x'.repeat(71_560)}\r\n---\r\n\r\nsmall\r\n`;
 
   it.each([
@@ -1716,126 +2033,39 @@ describe('installation guard', () => {
     await vi.waitFor(() => expect(t.state.isDemoted('bot_mia')).toBe(false));
     expect(t.runtime.isShadowed('bot_mia')).toBe(false);
   });
+
+  it('treats a disk-cloned installationId whose cloud record belongs to another deviceId as handed and updates deviceId', async () => {
+    const t = guarded({ installationId: 'install-a', deviceId: 'old-mac' });
+    t.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.waitFor(() => expect(t.runtime.installConfirmed('bot_mia')).toBe(true));
+    await vi.waitFor(() => expect(t.local.host.updateProfile).toHaveBeenCalledOnce());
+    expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string; value?: unknown }).key === 'companion.install.v1'
+      && JSON.stringify((call.data as { value: unknown }).value) === JSON.stringify({ installationId: 'install-a', deviceId: 'desk' }))).toBe(true);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+  });
 });
 
-describe('merging copies of Cindy', () => {
-  function mergeSetup(options: { sourceHome: string; flush?: ReturnType<typeof vi.fn>; turnActive?: () => boolean;
-    canonicalSession?: CompanionCloudHost['canonicalSession']; paused?: (botId: string) => boolean }) {
-    const order: string[] = [];
-    const flush = options.flush ?? vi.fn(async () => { order.push('flush'); return { ok: true as const }; });
-    const homeLink = { version: vi.fn(async () => 2), targets: vi.fn(async () => []), handOver: vi.fn(async () => ({ ok: true as const })), flush };
-    const t = setup({ home: 'desk', homeLink, ...(options.turnActive ? { turnActive: options.turnActive } : {}),
-      ...(options.canonicalSession ? { canonicalSession: options.canonicalSession } : {}),
-      ...(options.paused ? { paused: options.paused } : {}), handler: (route, method) => {
-      if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 }] : { revision: 1 };
-      if (route === '/conversations') return { id: ROOM };
-      if (route.includes('/messages?')) return [];
-      if (route.endsWith('/import')) return {};
-      if (method === 'PATCH') { order.push(`patch ${route}`); return {}; }
-      throw new Error(`unexpected ${method} ${route}`);
-    } });
+describe('flushing copies of Cindy', () => {
+  function flushSetup(options: { sourceHome: string; turnActive?: () => boolean }) {
+    const t = setup({ home: 'desk', turnActive: options.turnActive });
     t.actors.splice(0, t.actors.length,
       { id: 'actor-keep', kind: 'bot', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'desk' },
       { id: 'actor-from', kind: 'bot', externalId: 'bot_lap', name: 'Cindy', avatar: null, homeDeviceId: options.sourceHome });
-    return { ...t, order, flush };
+    return t;
   }
-
-  it('has the other copy\'s computer send what it has not sent yet before reading it, and retires it last', async () => {
-    const t = mergeSetup({ sourceHome: 'laptop' });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: true, merged: 1 });
-    expect(t.flush).toHaveBeenCalledWith('laptop', 'bot_lap');
-    expect(t.order).toEqual(['flush', 'flush', 'patch /actors/actor-from']);
-  });
-
-  it('merges an absent, demoted source homed here after proving there is no local data', async () => {
-    const t = mergeSetup({ sourceHome: 'desk' });
-    t.state.update('bot_lap', 'actor-from', entry => { entry.demoted = true; });
-    const probe = vi.fn(async () => false);
-    Object.assign(t.host, { hasLocalData: probe });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: true, merged: 1 });
-    expect(probe).toHaveBeenCalledTimes(2);
-    expect(t.order).toEqual(['patch /actors/actor-from']);
-    expect(t.local.host.createProfile).not.toHaveBeenCalled();
-  });
-
-  it('does not treat a previously synced local copy as a never-restored cloud copy', async () => {
-    const t = mergeSetup({ sourceHome: 'desk' });
-    t.state.update('bot_lap', 'actor-from', entry => { entry.demoted = true; entry.prefsSeeded = true; });
-    Object.assign(t.host, { hasLocalData: async () => false });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'FAILED' });
-    expect(t.order).toEqual([]);
-  });
-
-  it.each(['present', 'unreadable', 'unsupported', 'appeared-before-retire'])('preserves the source when local data is %s', async mode => {
-    const t = mergeSetup({ sourceHome: 'desk' });
-    t.state.update('bot_lap', 'actor-from', entry => { entry.demoted = true; });
-    let reads = 0;
-    if (mode !== 'unsupported') Object.assign(t.host, { hasLocalData: async () => {
-      if (mode === 'unreadable') throw new Error('EACCES');
-      return mode === 'present' || ++reads > 1;
-    } });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'FAILED' });
-    expect(t.order).toEqual([]);
-    expect(t.actors.find(actor => actor.id === 'actor-from')?.disabled).not.toBe(true);
-  });
-
-  it('does not merge while the other copy is still replying, and leaves it active', async () => {
-    const flush = vi.fn(async () => ({ ok: false as const, code: 'BUSY' }));
-    const t = mergeSetup({ sourceHome: 'laptop', flush });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'BUSY' });
-    expect(t.order).toEqual([]);
-  });
-
-  it('sends a copy homed here itself, and waits while it is busy', async () => {
-    let busy = true;
-    const t = mergeSetup({ sourceHome: 'desk', turnActive: () => busy });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'BUSY' });
-    busy = false;
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: true, merged: 1 });
-    expect(t.flush).not.toHaveBeenCalled();
-  });
-
-  it('leaves the copies active when the kept Cindy has no task here to take the conversation', async () => {
-    const t = mergeSetup({ sourceHome: 'laptop', canonicalSession: async () => null });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: false });
-    expect(t.order).toEqual(['flush']);
-  });
-
-  it('re-checks every copy right before retiring it, and stops when one got busy meanwhile', async () => {
-    let calls = 0;
-    const flush = vi.fn(async () => (++calls === 1 ? { ok: true as const } : { ok: false as const, code: 'BUSY' }));
-    const t = mergeSetup({ sourceHome: 'laptop', flush });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'BUSY' });
-    expect(flush).toHaveBeenCalledTimes(2);
-    expect(t.order.filter(step => step.startsWith('patch'))).toEqual([]);
-  });
 
   it('does not count a copy as sent when a turn started during its flush', async () => {
     let checks = 0;
-    const t = mergeSetup({ sourceHome: 'desk', turnActive: () => ++checks > 1 });
+    const t = flushSetup({ sourceHome: 'desk', turnActive: () => ++checks > 1 });
     expect(await t.runtime.flushHere('bot_lap')).toEqual({ ok: false, code: 'BUSY' });
   });
 
-  it('stops the merge when a copy\'s main task cannot be told, instead of counting its history as sent', async () => {
-    const t = mergeSetup({ sourceHome: 'desk', canonicalSession: async (botId) => {
-      if (botId === 'bot_lap') throw new Error('COMPANION_TASK_CONFLICT');
-      return 'session-1';
-    } });
-    expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: false });
-    expect(t.order.filter(step => step.startsWith('patch'))).toEqual([]);
-  });
-
-  it('asks to resume a paused copy, kept or merged, instead of failing part way', async () => {
-    const source = mergeSetup({ sourceHome: 'desk', paused: (botId) => botId === 'bot_lap' });
-    expect(await source.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'PAUSED' });
-    runtime?.dispose();
-    const kept = mergeSetup({ sourceHome: 'laptop', paused: (botId) => botId === 'cindy-default' });
-    expect(await kept.runtime.mergeCindy('cindy-default', ['bot_lap'])).toEqual({ ok: false, code: 'PAUSED' });
-    expect(kept.flush).not.toHaveBeenCalled();
-  });
-
   it('answers a flush request only as the copy\'s home', async () => {
-    const t = mergeSetup({ sourceHome: 'laptop' });
+    const t = flushSetup({ sourceHome: 'laptop' });
+    expect(t.runtime).not.toHaveProperty('mergeCindy');
+    expect(t.runtime).not.toHaveProperty('mergeCindyHere');
     expect(await t.runtime.flushHere('bot_lap')).toEqual({ ok: false, code: 'HOME_CONFLICT' });
     expect(await t.runtime.flushHere('cindy-default')).toEqual({ ok: true });
   });

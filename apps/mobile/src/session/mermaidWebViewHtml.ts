@@ -80,7 +80,7 @@ export function buildMermaidWebViewHtml(
   const firstFrameHtml = deferSource
     ? ''
     : `<pre>${escapeHtmlText(trimmed) || escapeHtmlText(emptyDiagramLabel)}</pre>`;
-  const exhaustFallback = deferSource ? 'showSource();' : '';
+  const exhaustFallback = deferSource || theme.preview ? 'showSource();' : '';
   const serializedSource = serializeForScript(trimmed);
   const repaired = repairMermaidSource(trimmed);
   const serializedRepaired = serializeForScript(
@@ -157,6 +157,9 @@ export function buildMermaidWebViewHtml(
         root.appendChild(notice);
       }
       root.appendChild(pre);
+      if (${theme.preview === true} && window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'mermaid-export', id: 'inline-preview', ok: false }));
+      }
     }
 
     function snapshotPreview() {
@@ -241,7 +244,7 @@ export function buildMermaidWebViewHtml(
             ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
             var dataUrl = canvas.toDataURL('image/png');
-            post({ type: 'mermaid-export', id: id, ok: true, base64: dataUrl.slice('data:image/png;base64,'.length) });
+            post({ type: 'mermaid-export', id: id, ok: true, width: canvas.width, height: canvas.height, base64: dataUrl.slice('data:image/png;base64,'.length) });
           } catch (e) {
             post({ type: 'mermaid-export', id: id, ok: false, error: String((e && e.message) || e) });
           }

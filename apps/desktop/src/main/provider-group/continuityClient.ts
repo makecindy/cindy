@@ -263,7 +263,7 @@ export function createGroupContinuityClient(deps: {
       const currentResult = (result: ProviderGroupRemotePick) => ownerCurrent()
         && scopeKey() === localScope && (result.kind === 'member' ? current() : true);
       const key = JSON.stringify([localScope, owner, input.sessionId, input.providerId, input.agentKind, input.model,
-        [...input.exclude].sort(), input.quotaRebalance ?? null, input.allowOffline === true]);
+        [...input.exclude].sort(), input.quotaRebalance ?? null, input.reservePercent ?? null, input.allowOffline === true]);
       const flight = sessionFlights.get(key);
       if (flight?.current()) {
         const result = await flight.promise;

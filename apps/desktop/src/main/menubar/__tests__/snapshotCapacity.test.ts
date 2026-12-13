@@ -139,7 +139,7 @@ describe('menubar snapshot capacity presentation', () => {
         model, name: model.name, logoSvg: '', members: [{ providerId: account.providerId, name: 'Codex', logoSvg: '', models: [model] }],
       })),
     }] });
-    expect(view.routing?.nodes['r:daily']?.cell.value).toBe('94');
+    expect(view.routing?.nodes['r:daily']?.cell.value).toBe('96');
   });
 
   it.each([false, true])('uses the invited bucket for an account also listed on its own (reversed: %s)', (reversed) => {
@@ -519,5 +519,48 @@ describe('menubar snapshot capacity presentation', () => {
       { sourceId: 'glm', ready: true, fullValue: 0, valueLabel: 'fact.capacityTokensOnly(tokens=42M)', meta: '50%' },
     ]);
     expect(view.details.anthropic!.facts.some((fact) => fact.label === 'fact.nextRecovery')).toBe(false);
+  });
+
+  it('keeps menubar detail values, recovery facts, and model-scoped routes consistent on per-model Antigravity windows', () => {
+    const pro = { id: 'gemini-3.1-pro-high', name: 'Gemini 3.1 Pro' };
+    const agy: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'acp-plugin:agy:1',
+      providerId: 'acp-plugin:agy',
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'a@example.com',
+      plan: 'Google AI Pro',
+      logoSvg: '',
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW,
+      windows: [
+        { kind: 'session', label: 'Gemini Models · 5h', models: ['gemini-3.1-pro-high'], usedPercent: 100, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'session', label: 'Gemini Models · 5h', models: ['gemini-3-flash'], usedPercent: 0, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'week', label: 'Gemini Models · weekly', models: ['gemini-3.1-pro-high', 'gemini-3-flash'], usedPercent: 92, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Claude and GPT models · weekly', models: ['claude-opus-4-6-thinking'], usedPercent: 100, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+      ],
+    };
+
+    const view = buildMenubarView({
+      ...makeInput([agy]),
+      routes: [{
+        kind: 'custom',
+        id: 'pro-route',
+        name: 'Pro Route',
+        sources: [{
+          model: pro,
+          name: 'Google Gemini',
+          logoSvg: '',
+          members: [{ providerId: agy.providerId, name: 'Google Gemini', logoSvg: '', models: [pro] }],
+        }],
+      }],
+    });
+    expect(view.routing?.nodes['r:pro-route']?.cell).toMatchObject({ value: '0', cycleFill: 0.08 });
+    const geminiGroup = view.details['acp-plugin:agy:1']?.groups?.find((group) => group.label === 'Gemini');
+    expect(geminiGroup?.bigValue).toBe('0');
+    expect(geminiGroup?.facts.find((fact) => fact.label === 'fact.nextRecovery')?.value).toBe('fact.nextRecoveryUnlock(percent=8)');
   });
 });

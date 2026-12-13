@@ -663,4 +663,61 @@ describe('MobileVoiceCallController', () => {
     ).toBe(false);
     await olderHost.controller.end();
   });
+
+  it('throttles playback level bursts and skips silence no-ops while tracking played position and zero settle', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    const listener = vi.fn();
+    h.controller.subscribe(listener);
+
+    const silentChunk: MobileRealtimeAudioChunk = {
+      pcm16: new ArrayBuffer(640),
+      trace: { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 },
+    };
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(100);
+      h.getAudioCallbacks()!.onChunk(silentChunk);
+    }
+    expect(listener).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(100);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(640));
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.5, playedMs: 100 });
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0.5 });
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(20);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.8, playedMs: 220 });
+    expect(h.controller.getSnapshot().level).toBe(0.5);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(45);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.51, playedMs: 265 });
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.85, playedMs: 310 });
+    expect(h.controller.getSnapshot().level).toBe(0.85);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    vi.advanceTimersByTime(10);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0, playedMs: 320 });
+    expect(h.controller.getSnapshot().level).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    vi.mocked(h.audioHandle.stopPlayback).mockResolvedValueOnce(null as unknown as { itemId: string; playedMs: number });
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-2', level: 0.6, playedMs: 420 });
+    vi.advanceTimersByTime(10);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-2', level: 0.9, playedMs: 520 });
+    await h.controller.interrupt();
+    const interruptCall = h.invokes.find((i) => (i.args?.[0] as { op?: string })?.op === 'interrupt');
+    expect(interruptCall?.args?.[0]).toMatchObject({
+      op: 'interrupt',
+      position: { itemId: 'item-2', playedMs: 520 },
+    });
+    await h.controller.end();
+  });
 });

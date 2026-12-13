@@ -108,16 +108,19 @@ const REGION_CONFIG = {
     scheme: 'cindycn',
     iosBundleIdentifier: 'com.xd.cindycn',
     androidPackage: 'com.xd.cindycn',
+    universalLinkHost: 'cindy.cn',
   },
   global: {
     scheme: 'cindy',
     iosBundleIdentifier: 'com.xd.cindy',
     androidPackage: 'com.xd.cindy',
+    universalLinkHost: 'cindy.app',
   },
   dev: {
     scheme: 'cindydev',
     iosBundleIdentifier: 'com.xd.cindydev',
     androidPackage: 'com.xd.cindydev',
+    universalLinkHost: null,
   },
 };
 
@@ -248,6 +251,7 @@ module.exports = (context = {}) => {
     }
     regional = { ...builtInRegional, iosBundleIdentifier, androidPackage };
   }
+  const universalLinkHost = usesLocalRegionConfig ? null : builtInRegional.universalLinkHost;
   const regionGoogle = regionBuildConfig?.google;
   const regionTapdb = regionBuildConfig?.tapdb;
   resolveAppStoreId(region);
@@ -261,10 +265,39 @@ module.exports = (context = {}) => {
       ...baseConfig.ios,
       bundleIdentifier: regional.iosBundleIdentifier,
       usesAppleSignIn: true,
+      ...(universalLinkHost && regional.iosBundleIdentifier === builtInRegional.iosBundleIdentifier
+        ? {
+            associatedDomains: [
+              ...new Set([
+                ...(baseConfig.ios?.associatedDomains || []),
+                `applinks:${universalLinkHost}`,
+              ]),
+            ],
+          }
+        : {}),
     },
     android: {
       ...baseConfig.android,
       package: regional.androidPackage,
+      ...(universalLinkHost && regional.androidPackage === builtInRegional.androidPackage
+        ? {
+            intentFilters: [
+              ...(baseConfig.android?.intentFilters || []),
+              {
+                action: 'VIEW',
+                autoVerify: true,
+                data: [
+                  {
+                    scheme: 'https',
+                    host: universalLinkHost,
+                    pathPrefix: '/app/login',
+                  },
+                ],
+                category: ['BROWSABLE', 'DEFAULT'],
+              },
+            ],
+          }
+        : {}),
       ...(process.env.CINDY_ANDROID_GOOGLE_SERVICES_FILE?.trim()
         ? { googleServicesFile: process.env.CINDY_ANDROID_GOOGLE_SERVICES_FILE.trim() } : {}),
     },

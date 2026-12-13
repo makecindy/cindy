@@ -23,7 +23,7 @@ import { startReviewOwnerLiveness } from '../../../desktop/src/main/reviewer/rev
 import { hasReviewOwnerProcessEnded } from '../../../desktop/src/main/reviewer/reviewRunRecovery.js';
 import type { IpcHandler } from '../../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
 
-const [profile, mode, source, operationId, pause] = process.argv.slice(2);
+const [profile, mode, source, operationId, pause, instanceId, ...exitedInstances] = process.argv.slice(2);
 const owner = { dataOwnerId: 'review-test', ownerGeneration: 1 };
 async function checkpoint(point: string) {
   if (point !== pause) return;
@@ -111,6 +111,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   }) as typeof db.tx;
   setCurrentDbClient(db, owner.dataOwnerId);
   setSessionOpeningModelAdmission(async body => body);
+  if (mode === 'window') return (await import('./window-review-host.js')).serveReviewWindow(profile, source, opened, db);
   if (mode === 'seed') {
     sqlite.prepare('INSERT INTO sessions (id,created_at,updated_at) VALUES (?,1,1)').run(source);
     process.send!({ file: sqlite.name });
@@ -122,8 +123,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   const closed = Promise.withResolvers<void>();
   const closeEntered = Promise.withResolvers<void>();
   const logEvent = (event: string) => appendFileSync(path.join(profile,'received'), operationId + ' ' + event + '\n');
-  const processOwner = { instanceId: mode + '-' + process.pid, processId: process.pid,
-    ...(pause === 'createCard' ? { liveness: (await startReviewOwnerLiveness()).identity } : {}) };
+  const processOwner = { instanceId, processId: process.pid, liveness: (await startReviewOwnerLiveness()).identity };
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
   const maker = new Maker({ logger, storage: new OwnerSessionStorage({ db: () => db }), agents: { [reviewerKind]: {
     kind: reviewerKind, capabilities: {},
@@ -148,7 +148,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
     serverDeps: { async createSession() { throw new Error('public create called'); } },
     isPiSelectionInvalid: () => false, assertProviderExecutionSupported() {}, async admitLocalRoute() {} };
   let holdGeneration = 0;
-  const ports = { processOwner, userDataDir: profile, runtime, currentSession: (id: string) => replaced ? undefined : maker.getSession(id),
+  const ports = { processOwner, isRetiredAndDrained: (id: string) => exitedInstances.includes(id), userDataDir: profile, runtime, currentSession: (id: string) => replaced ? undefined : maker.getSession(id),
     admission: { readOwnerStamp: () => admissionOwner, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => holdGeneration,
       assertWritable() { if (held || probe?.held) throw Object.assign(new Error('Profile held'), { code: 'PRECONDITION_FAILED' }); } },
     readResult: async () => {
@@ -174,6 +174,11 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   });
   if (mode === 'host' || mode === 'observe' || probe) {
     const run = createPrivateReviewRun(ports, { sourceSessionId: source, operationId, childId, owner, prepare,
+      ...(pause === 'transfer' && { async deliver(_input: unknown, check: () => void) {
+        check();
+        logEvent('delivery');
+        return 'delivered' as const;
+      } }),
       assertSource() { if (pause === 'unauthorized') throw new Error('source denied'); }, basis: { version: 1, source } }, abort.signal);
     if (pause === 'owner') owner.ownerGeneration += 2;
     if (pause === 'hold') holdGeneration += 2;
@@ -235,6 +240,6 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   await closed.promise;
   process.send!({ done: operationId });
 }
-main().then(() => { if (mode !== 'grant') process.disconnect!(); }, error => {
+main().then(() => { if (mode !== 'grant' && process.connected) process.disconnect!(); }, error => {
   process.send!({ error: String(error), cause: String(error.cause) }); process.disconnect!();
 });

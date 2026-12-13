@@ -46,6 +46,7 @@ import * as realBroadcastTap from '../broadcast-tap';
 import { hasBroadcastTapListener, tapWindowBroadcast } from '../broadcast-tap';
 import { createBroadcastTap } from '../broadcastTapCore';
 import { MAX_SHARED_TASK_TOPICS } from '../sharedTaskDispatch';
+import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { RECOVERY_CHECKPOINT_MARKER } from '../../maker-ipc/recoveryCoordinator';
 import { TASK_TAG_CHANNEL } from '../../localDb/ipc/taskTagService';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
@@ -119,6 +120,30 @@ describe('provider share Worker project boundary', () => {
     state.access = ACCESS;
     await expect(runInvoke(GUEST, { channel: 'maker:worker:project-context', args: ['lead'] }))
       .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
+});
+
+describe('task PR reference listing', () => {
+  it('serves same-account controllers only listable tasks and denies provider share guests', async () => {
+    const { __testing: registry } = await import('../invoke-registry');
+    const channel = 'git-context:pr-refs:list-all';
+    const refs = [{ id: 'r1', sessionId: 'task' }, { id: 'r2', sessionId: 'background' }];
+    const list = vi.fn(async () => refs);
+    registry.register(channel, list);
+    setRemoteBotSessionLookup(async (id) => id === 'task' ? 'ordinary' : 'background');
+    try {
+      await expect(runInvoke('same-account-controller', { channel, args: [] }))
+        .resolves.toEqual({ ok: true, result: [refs[0]] });
+      expect(list).toHaveBeenCalledTimes(1);
+      state.access = ACCESS;
+      list.mockClear();
+      await expect(runInvoke(GUEST, { channel, args: [] }))
+        .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      setRemoteBotSessionLookup(null);
+      registry.reset();
+    }
   });
 });
 

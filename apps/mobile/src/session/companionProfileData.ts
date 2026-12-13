@@ -63,7 +63,7 @@ function sanitizeGroupEffort(value: unknown): string | undefined {
   if (!trimmed) return undefined;
   if (MODEL_GROUP_EFFORTS.some(effort => effort === trimmed)) return trimmed;
   if (trimmed === 'minimal') return 'low';
-  if (trimmed === 'ultra') return 'max';
+  if (trimmed === 'ultra' || trimmed === 'persistent') return 'max';
   return undefined;
 }
 export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[] | undefined {

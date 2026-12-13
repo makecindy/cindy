@@ -1,3 +1,4 @@
+import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -18,7 +19,8 @@ import {
   resolveSessionGitDirLive,
   type SessionGitDirResult,
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
-import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
@@ -126,7 +128,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     result: {
       isGitRepo: 'required', isInsideWorktree: 'required', gitInstalled: 'required',
       currentBranch: 'optional', repoRoot: 'optional', supportsRecoveryKeyDiscard: 'optional',
-      supportsCheckout: 'optional',
+      supportsCheckout: 'optional', supportsOnDemand: 'optional', recommendOnDemand: 'optional',
     } satisfies ResultFields<DetectCwdResp>,
   },
   'worktree:list-branches': {
@@ -186,7 +188,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -197,7 +199,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result[].pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -486,7 +488,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     }),
     'git-context:pr-refs:list-all': (_args, ctx) => read(ctx, (admission) => {
       if (!admission.client.userId) return null;
-      return listAllPrRefs(admission.client.client).then(normalizePrRefs);
+      const remote = ctx.caller !== 'local' || isDeviceLinkInvoke();
+      return (remote ? listRemoteListablePrRefs : listAllPrRefs)(admission.client.client).then(normalizePrRefs);
     }),
     'worktree:branch-sync-status': (args, ctx) => read(ctx, async (admission) => {
       const request: BranchSyncRequest = parseBranchSyncRequest(args[0]);
@@ -535,7 +538,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       }
       ctx.signal.throwIfAborted();
       const detected = await detectHostWorktreeForRead(physical, input.budget);
-      return { ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
+      return checkoutAdvice({ ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
     }),
     'worktree:list-branches': (args, ctx) => withRepository(args, ctx, (repo, input) =>
       deps.getWorktree().browse.listBranches(repo.physical, input.budget), { allowRegisteredProjects: true }),

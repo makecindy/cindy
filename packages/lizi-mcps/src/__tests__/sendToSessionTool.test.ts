@@ -1311,6 +1311,250 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(shared).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
     expect(sendToSharedTask).not.toHaveBeenCalled();
   });
+
+  it('supports delivery="steer" on existing local and remote tasks, maps receipts, and rejects create/shared targets', async () => {
+    const sendToSession = vi.fn<SendToSessionCallback>()
+      .mockResolvedValueOnce({
+        ok: true,
+        targetSessionId: UUID,
+        agentKind: 'codex',
+        wakeKind: 'steered',
+        queuedMessageId: 'steer-1',
+        targetTitle: 'Active Local',
+        targetLastUserSendAt: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        targetSessionId: UUID,
+        agentKind: 'codex',
+        wakeKind: 'queued',
+        queuedMessageId: 'fallback-1',
+        steerFallbackReason: 'INPUT_BOUNDARY_BUSY',
+        targetTitle: 'Active Local',
+        targetLastUserSendAt: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        targetSessionId: UUID,
+        agentKind: 'codex',
+        wakeKind: 'queued',
+        queuedMessageId: 'uncertain-1',
+        steerFallbackReason: 'STEER_UNCERTAIN',
+        targetTitle: 'Active Local',
+        targetLastUserSendAt: null,
+      });
+    const sendToRemoteSession = vi.fn<SendToRemoteSessionCallback>()
+      .mockResolvedValueOnce({
+        ok: true,
+        agentKind: 'claude-code',
+        wakeKind: 'steered',
+        queuedMessageId: 'remote-steer-1',
+        targetTitle: 'Remote Active',
+        targetLastUserSendAt: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        agentKind: 'claude-code',
+        wakeKind: 'queued',
+        queuedMessageId: 'remote-fallback-1',
+        steerFallbackReason: 'STEER_UNSUPPORTED',
+        targetTitle: 'Remote Old',
+        targetLastUserSendAt: null,
+      });
+    const sendToSharedTask = vi.fn<NonNullable<SendToSessionDeps['sendToSharedTask']>>();
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-steer', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession,
+      sendToRemoteSession,
+      sendToSharedTask,
+    });
+
+    const createRejected = parse(await registry.call('send_to_session', { message: 'new task', delivery: 'steer' }));
+    expect(createRejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+    const sharedRejected = parse(await registry.call('send_to_session', {
+      target_session_id: 'cindy://session/shared?device=scoped',
+      message: 'redirect shared',
+      delivery: 'steer',
+    }));
+    expect(sharedRejected).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(sendToSharedTask).not.toHaveBeenCalled();
+
+    const localSteered = parse(await registry.call('send_to_session', {
+      target_session_id: UUID,
+      message: 'Stop refactoring A, fix B instead',
+      delivery: 'steer',
+    }));
+    expect(sendToSession).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      targetSessionId: UUID,
+      delivery: 'steer',
+    }));
+    expect(localSteered).toMatchObject({
+      ok: true,
+      wake_kind: 'already-active',
+      steered: true,
+      queued_message_id: 'steer-1',
+    });
+    expect(localSteered).not.toHaveProperty('steer_fallback_reason');
+
+    const localFallback = parse(await registry.call('send_to_session', {
+      target_session_id: UUID,
+      message: 'Adjust test filter',
+      delivery: 'steer',
+    }));
+    expect(localFallback).toMatchObject({
+      ok: true,
+      wake_kind: 'queued',
+      queued_message_id: 'fallback-1',
+      steer_fallback_reason: 'INPUT_BOUNDARY_BUSY',
+    });
+    expect(localFallback).not.toHaveProperty('steered');
+    expect(localFallback.note).toContain('自动转入队列');
+
+    const localUncertain = parse(await registry.call('send_to_session', {
+      target_session_id: UUID,
+      message: 'Urgent stop',
+      delivery: 'steer',
+    }));
+    expect(localUncertain).toMatchObject({
+      ok: true,
+      wake_kind: 'queued',
+      queued_message_id: 'uncertain-1',
+      steer_fallback_reason: 'STEER_UNCERTAIN',
+    });
+    expect(localUncertain.note).toContain('暂停队列');
+
+    const remoteSteered = parse(await registry.call('send_to_session', {
+      target_session_id: `mac-2::${UUID}`,
+      message: 'Switch branch now',
+      delivery: 'steer',
+    }));
+    expect(sendToRemoteSession).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      deviceId: 'mac-2',
+      sessionId: UUID,
+      delivery: 'steer',
+    }));
+    expect(remoteSteered).toMatchObject({
+      ok: true,
+      wake_kind: 'already-active',
+      steered: true,
+      queued_message_id: 'remote-steer-1',
+    });
+
+    const remoteFallback = parse(await registry.call('send_to_session', {
+      target_session_id: `mac-2::${UUID}`,
+      message: 'Switch branch on old host',
+      delivery: 'steer',
+    }));
+    expect(remoteFallback).toMatchObject({
+      ok: true,
+      wake_kind: 'queued',
+      queued_message_id: 'remote-fallback-1',
+      steer_fallback_reason: 'STEER_UNSUPPORTED',
+    });
+    expect(remoteFallback.note).toContain('自动转入队列');
+  });
+
+  it('includes queue_position and other_queued_messages on queued receipts when readable, and omits them when out of scope', async () => {
+    const queueMessages = [
+      {
+        queuedMessageId: 'q-prev',
+        position: 0,
+        source: 'user' as const,
+        sourceLabel: null,
+        enqueuedAtMs: 1000,
+        content: 'earlier user task\nwith details',
+        consuming: true,
+      },
+      {
+        queuedMessageId: 'q-new',
+        position: 1,
+        source: 'session' as const,
+        sourceLabel: 'caller-1',
+        enqueuedAtMs: 2000,
+        content: 'new queued message',
+        consuming: false,
+      },
+    ];
+    const listSessionQueue = vi.fn(async () => ({ ok: true as const, messages: queueMessages }));
+    const canInspectQueue = vi.fn(async (targetId: string) => targetId !== 'private-target');
+    const sendToSession = vi.fn(async (params: { targetSessionId?: string }) => ({
+      ok: true as const,
+      targetSessionId: params.targetSessionId ?? 'target-1',
+      agentKind: 'codex' as const,
+      wakeKind: 'queued' as const,
+      queuedMessageId: 'q-new',
+      targetTitle: 'Target',
+      targetLastUserSendAt: null,
+    }));
+    const sendToRemoteSession = vi.fn(async () => ({
+      ok: true as const,
+      agentKind: 'codex' as const,
+      wakeKind: 'queued' as const,
+      queuedMessageId: 'q-new',
+      targetTitle: 'Remote Target',
+      targetLastUserSendAt: null,
+    }));
+
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'caller-1', agentKind: 'codex', workingDir: '/repo' }),
+      sendToSession,
+      sendToRemoteSession,
+      listSessionQueue,
+      canInspectQueue,
+    });
+
+    const localQueued = parse(await registry.call('send_to_session', {
+      target_session_id: 'target-1',
+      message: 'new queued message',
+    }));
+    expect(localQueued).toMatchObject({
+      ok: true,
+      wake_kind: 'queued',
+      queued_message_id: 'q-new',
+      queue_position: 1,
+      queued_count: 2,
+      other_queued_messages: [
+        {
+          queued_message_id: 'q-prev',
+          position: 0,
+          source: 'user',
+          starts: 'earlier user task with details',
+          consuming: true,
+        },
+      ],
+    });
+    expect(listSessionQueue).toHaveBeenCalledWith('target-1');
+
+    const remoteQueued = parse(await registry.call('send_to_session', {
+      target_session_id: 'studio::r-1',
+      message: 'new queued message',
+    }));
+    expect(remoteQueued).toMatchObject({
+      ok: true,
+      wake_kind: 'queued',
+      queued_message_id: 'q-new',
+      queue_position: 1,
+      queued_count: 2,
+    });
+    expect(listSessionQueue).toHaveBeenCalledWith('studio::r-1', 'caller-1');
+
+    listSessionQueue.mockClear();
+    const restricted = parse(await registry.call('send_to_session', {
+      target_session_id: 'private-target',
+      message: 'new queued message',
+    }));
+    expect(restricted).toMatchObject({
+      ok: true,
+      wake_kind: 'queued',
+      queued_message_id: 'q-new',
+    });
+    expect(restricted).not.toHaveProperty('queue_position');
+    expect(restricted).not.toHaveProperty('other_queued_messages');
+    expect(listSessionQueue).not.toHaveBeenCalled();
+  });
 });
 
 describe('silence_current_turn & notify_current_turn', () => {

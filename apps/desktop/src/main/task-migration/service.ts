@@ -1,3 +1,4 @@
+import { createWaitingDeviceMoves, currentDeviceOperation, routeTaskCopy, withDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -73,6 +74,7 @@ import {
   type IncomingMove,
 } from './journal';
 import { setTaskMoveRunningProbe } from './moveFence';
+import { createMoveScope, isWaitingMoveRecord } from './moveScopeCore';
 import {
   readTaskMoveBindings,
   type MovedBindingTarget,
@@ -167,7 +169,8 @@ export interface TaskMoveHost {
   selfName(): string;
 }
 let moveHost: TaskMoveHost | undefined;
-const waitingMoves = new Map<string, string>();
+type WaitingMove = { recordId: string; sessionId: string; scope: Scope };
+const waitingMoves = createWaitingDeviceMoves<Scope>();
 const settling = new Set<string>();
 export function setTaskMoveHost(host: TaskMoveHost): void {
   moveHost = host;
@@ -211,28 +214,21 @@ function selfId(): string {
   if (!id) throw new Error('MIGRATION_NOT_CONNECTED');
   return id;
 }
-function captureScope() {
-  const scope = migrationScope(),
-    db = getDbClient();
-  const caller = getDeviceLinkInvokeContext();
-  const assertCurrent = () => {
-    scope.assertCurrent();
-    if (db !== tryGetDbClient()) throw new Error('MIGRATION_OWNER_CHANGED');
-    if (caller) {
-      const settings = readDeviceLinkSettings();
-      if (
-        caller.sharedTask ||
-        isSharedTaskPeer(caller.controllerDeviceId) ||
-        !settings.remoteControlEnabled ||
-        settings.revokedControllers.includes(caller.controllerDeviceId)
-      )
-        throw new Error('MIGRATION_ACCESS_REVOKED');
-    }
-  };
-  assertCurrent();
-  return { ...scope, db, assertCurrent };
+function captureScope(checkRequest?: () => void) {
+  return createMoveScope({
+    journal: migrationScope(),
+    db: getDbClient(),
+    currentDb: () => tryGetDbClient(),
+    caller: getDeviceLinkInvokeContext(),
+    executor: moveHost,
+    currentExecutor: () => moveHost,
+    readSettings: () => readDeviceLinkSettings(),
+    isSharedTaskPeer,
+    checkRequest,
+    checkOperation: currentDeviceOperation(),
+  });
 }
-type Scope = ReturnType<typeof captureScope>;
+type Scope = ReturnType<ReturnType<typeof captureScope>['forBackground']>;
 async function projects(scope: Scope): Promise<string[]> {
   const rows = await scope.db.query<{ path: string }>(
     'SELECT path FROM recent_workdirs ORDER BY last_used_at DESC LIMIT 100',
@@ -1080,6 +1076,7 @@ function launch(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
     { label: 'task-migration', waitMs: 0 },
     async (lock) => {
       if (!lock.held) return;
+      copyScope.assertCurrent();
       const current = scope.read(record.sessionId);
       if (!current || current.kind !== 'outgoing' || current.id !== record.id) return;
       try {
@@ -1184,24 +1181,28 @@ async function finalizeMove(scope: Scope, id: string, sessionId: string): Promis
   const host = moveHost;
   const members = moveMembers(record);
   const to = record.targetDeviceName ?? host.deviceName(record.targetDeviceId) ?? '';
-  for (const member of members)
-    await host
-      .writeDivider(member, `task-move:${record.id}:out`, {
-        direction: 'out',
-        from: host.selfName(),
-        to,
-      })
+  for (const member of members) {
+    scope.assertCurrent();
+    await withDeviceOperation(scope.assertCurrent, () => host.writeDivider(member, `task-move:${record.id}:out`, {
+      direction: 'out',
+      from: host.selfName(),
+      to,
+    }))
       .catch((error) => log.warn('task move divider failed', { moveId: record.id, error }));
+  }
+  scope.assertCurrent();
   let settled: { moved: TaskMoveBinding[]; paused: TaskMoveBinding[] } = { moved: [], paused: [] };
   try {
-    settled = await host.bindings.settle(members, record.restoredBindings);
+    settled = await withDeviceOperation(scope.assertCurrent, () => host.bindings.settle(members, record.restoredBindings));
   } catch (error) {
     log.warn('task move could not settle bindings', { moveId: record.id, error });
   }
-  for (const member of members)
+  for (const member of members) {
+    scope.assertCurrent();
     await host
       .closeRuntime(member)
       .catch((error) => log.warn('task move could not close the runtime', { moveId: record.id, error }));
+  }
   scope.assertCurrent();
   const latest = scope.read(sessionId);
   if (latest?.kind !== 'outgoing' || latest.id !== id) return;
@@ -1213,35 +1214,23 @@ async function finalizeMove(scope: Scope, id: string, sessionId: string): Promis
   });
 }
 
-function watchWaitingMove(record: MigrationHandoff) {
-  for (const id of moveMembers(record)) waitingMoves.set(id, record.sessionId);
+function watchWaitingMove(record: MigrationHandoff, scope: Scope) {
+  return waitingMoves.watch(record, moveMembers(record), scope);
 }
-function unwatchWaitingMove(leadId: string) {
-  for (const [member, lead] of waitingMoves) if (lead === leadId) waitingMoves.delete(member);
-}
-async function settleWaitingMove(leadId: string): Promise<void> {
+
+async function settleWaitingMove(pending: WaitingMove): Promise<void> {
+  const { scope, sessionId: leadId } = pending;
   if (settling.has(leadId)) return;
   settling.add(leadId);
   try {
-    let scope: Scope;
-    try {
-      scope = captureScope();
-    } catch {
-      return;
-    }
+    if (!waitingMoves.resume(pending)) return;
     const record = scope.read(leadId);
-    if (
-      record?.kind !== 'outgoing' ||
-      !record.move ||
-      !record.waitingForTurn ||
-      record.stage !== 'preparing'
-    ) {
-      unwatchWaitingMove(leadId);
+    if (!isWaitingMoveRecord(record, pending.recordId)) {
+      waitingMoves.release(leadId, pending);
       return;
     }
     const host = moveHost;
     if (running.has(`${scope.root}:${leadId}`) || !sourceBoundary || !host) return;
-    watchWaitingMove(record);
     const members = moveMembers(record);
     let keep: string | null = null;
     if (await host.hasInputSince(members, record.waitingForTurn)) keep = 'MIGRATION_KEPT_HERE';
@@ -1291,7 +1280,7 @@ async function settleWaitingMove(leadId: string): Promise<void> {
       ),
     );
     if (next) launch(scope, next);
-    if (keep || next) unwatchWaitingMove(leadId);
+    if (keep || next) waitingMoves.release(leadId, pending);
   } catch (error) {
     log.warn('task move could not settle its wait', { sessionId: leadId, code: errorCode(error) });
   } finally {
@@ -1887,7 +1876,9 @@ async function activate(scope: Scope, record: IncomingMigration) {
         ...(from ? { folders: { from, to: member.workingDir } } : {}),
       });
     }
-    const restored = await moveHost.bindings.restore(active.move.bindings, members);
+    const { bindings } = moveHost;
+    const bundle = active.move.bindings;
+    const restored = await withDeviceOperation(scope.assertCurrent, () => bindings.restore(bundle, members));
     scope.assertCurrent();
     active = { ...active, move: { ...active.move, restored } };
   }
@@ -2066,13 +2057,13 @@ async function arriveMoved(scope: Scope, sessionId: string): Promise<void> {
             from: move.sourceDeviceName ?? '',
             to: host.selfName(),
           };
-          await host.writeDivider(current.sessionId, `task-move:${current.id}:in`, {
+          await withDeviceOperation(scope.assertCurrent, () => host.writeDivider(current.sessionId, `task-move:${current.id}:in`, {
             ...divider,
             ...(move.model ? { model: move.model } : {}),
-          });
+          }));
           for (const worker of current.workers ?? []) {
             scope.assertCurrent();
-            await host.writeDivider(worker.sessionId, `task-move:${current.id}:in`, divider);
+            await withDeviceOperation(scope.assertCurrent, () => host.writeDivider(worker.sessionId, `task-move:${current.id}:in`, divider));
           }
           scope.assertCurrent();
           move.divided = true;
@@ -2097,7 +2088,7 @@ async function arriveMoved(scope: Scope, sessionId: string): Promise<void> {
           )
           .map((goal) => members.get(goal.sessionId))
           .filter((id): id is string => !!id);
-        if (runningGoals.length) await host.bindings.resumeGoals(runningGoals);
+        if (runningGoals.length) await withDeviceOperation(scope.assertCurrent, () => host.bindings.resumeGoals(runningGoals));
         scope.assertCurrent();
         scope.save({ ...current, move: { ...move, continued: true } });
       },
@@ -2136,9 +2127,9 @@ async function moveInfo(scope: Scope, sessionId: string): Promise<TaskMigrationV
   };
 }
 
-export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationView> {
+export async function requestTaskMigration(raw: unknown, check?: () => void): Promise<TaskMigrationView> {
   const request = parseTaskMigrationRequest(raw),
-    scope = captureScope();
+    scope = captureScope(check);
   if (request.action === 'move-project') {
     if (!moveProjectOnHost) throw new Error('MIGRATION_HOST_NOT_READY');
     const result = await moveProjectOnHost(
@@ -2244,11 +2235,10 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
       !running.has(`${scope.root}:${record.sessionId}`)
     ) {
       if (record.waitingForTurn && record.stage === 'preparing') {
-        watchWaitingMove(record);
-        void settleWaitingMove(record.sessionId);
+        void settleWaitingMove(watchWaitingMove(record, scope.forBackground()));
       }
       if (record.stage === 'complete' && !record.finalized)
-        void finalizeMove(scope, record.id, record.sessionId).catch((error) =>
+        void finalizeMove(scope.forBackground(), record.id, record.sessionId).catch((error) =>
           log.warn('task move could not finish', { moveId: record.id, code: errorCode(error) }),
         );
     }
@@ -2337,7 +2327,7 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
             await cleanupOutgoing(scope, record);
             scope.assertCurrent();
             saveOutgoing(scope, cancelled);
-            if (record.move) unwatchWaitingMove(record.sessionId);
+            if (record.move) waitingMoves.release(record.sessionId);
             return view(scope, cancelled);
           }
 
@@ -2430,11 +2420,14 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
   );
   if (finishedMove) {
     const done = finishedMove;
-    await finalizeMove(scope, done.id, done.sessionId);
-    return view(scope, scope.read(done.sessionId));
+    const settlement = scope.forBackground();
+    await finalizeMove(settlement, done.id, done.sessionId);
+    settlement.assertCurrent();
+    return view(settlement, settlement.read(done.sessionId));
   }
   if (waiting) {
-    watchWaitingMove(waiting);
+    scope.assertCurrent();
+    const pending = watchWaitingMove(waiting, scope.forBackground());
     if (move?.whenRunning === 'stop' && moveHost) {
       const host = moveHost;
       const moveId = waiting.id;
@@ -2442,17 +2435,16 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
         moveMembers(waiting)
           .filter(isMemberBusy)
           .map((id) =>
-            host
-              .stopTurn(id, moveId)
+            withDeviceOperation(scope.assertCurrent, () => host.stopTurn(id, moveId))
               .catch((error) => log.warn('task move could not stop the turn', { error })),
           ),
       );
     }
-    setImmediate(() => void settleWaitingMove(waiting!.sessionId));
+    setImmediate(() => void settleWaitingMove(pending));
     return view(scope, scope.read(waiting.sessionId));
   }
   if (nextCopy) {
-    launch(scope, nextCopy);
+    launch(scope.forBackground(), nextCopy);
     return view(scope, nextCopy);
   }
   return result;
@@ -2467,19 +2459,16 @@ export function registerTaskMigrationIpc(
   ipcMain.handle(TASK_MIGRATION_LOCAL_CHANNEL, async (event, device: unknown, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const request = parseTaskMigrationRequest(raw);
-    if (request.action === 'receive' || request.action === 'receipt' || request.action === 'cancel-receive')
-      throwIpcError('PERMISSION_DENIED', 'MIGRATION_ACCESS_REVOKED');
+    const frame = event.senderFrame;
+    const check = () => {
+      assertTrustedAppRendererEvent(event);
+      if (frame !== event.senderFrame) throw new Error('MIGRATION_ACCESS_REVOKED');
+    };
     try {
-      if (device == null || device === getSelfDeviceId())
-        return await requestTaskMigration(request);
-      if (
-        typeof device !== 'string' ||
-        !/^[a-zA-Z0-9_-]{1,128}$/.test(device) ||
-        isSharedTaskPeer(device)
-      )
-        throw new Error('MIGRATION_TARGET_INVALID');
-      return await invoke(device, request, captureScope());
+      return await routeTaskCopy(request, device, getSelfDeviceId, isSharedTaskPeer,
+        req => requestTaskMigration(req, check), (id, req) => invoke(id, req, captureScope(check)), check);
     } catch (error) {
+      if ((error as { code?: string })?.code === 'PERMISSION_DENIED') throw error;
       throwIpcError('PRECONDITION_FAILED', errorCode(error));
     }
   });

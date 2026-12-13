@@ -106,6 +106,8 @@
     "fetchingPdf": "パソコンから PDF を取得中…",
     "androidPdfHint": "Android では Cindy 内で PDF をプレビューできません。下の「書き出し / 共有」をタップし、PDF リーダーを選んで開いてください。",
     "unsupportedType": "この種類はスマートフォンではまだプレビューできません",
+    "unsupportedVideoFormat": "この動画形式は iOS で直接再生できません。接続先のパソコンの Cindy を更新するか、元のファイルを書き出してください。",
+    "playbackFailed": "このメディアを再生できませんでした。再試行するか、元のファイルを書き出してください。",
     "oversize": "ファイルがプレビュー上限（{{size}}）を超えています。オリジナルをダウンロードして表示できます",
     "oversizeUnknown": "大きすぎます",
     "binaryFile": "バイナリファイルのため、テキストとしてプレビューできません",

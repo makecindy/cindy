@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { withMaintenanceAnchor, openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readlinkSync, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -110,6 +112,20 @@ async function syncDirectory(dir: string): Promise<void> {
   }
 }
 
+const journalContext = new AsyncLocalStorage<{ ownerRoot: string; directory: MaintenanceDirectory }>();
+
+async function withJournal<T>(ownerRoot: string, create: boolean, run: (directory: MaintenanceDirectory) => Promise<T>) {
+  const active = journalContext.getStore();
+  if (active?.ownerRoot === ownerRoot) return run(active.directory);
+  const directory = openMaintenanceDirectory(path.join(ownerRoot, 'workspace-migrations'), {
+    createTail: create ? Number.POSITIVE_INFINITY : undefined,
+  });
+  try {
+    return await withMaintenanceAnchor(directory.path, path.join(ownerRoot, 'workspace-migrations'),
+      () => journalContext.run({ ownerRoot, directory }, () => run(directory)));
+  } finally { directory.close(); }
+}
+
 async function save(
   ownerRoot: string,
   receipt: Receipt,
@@ -117,38 +133,38 @@ async function save(
 ): Promise<void> {
   const { journal } = locations(ownerRoot, receipt.botId);
   assertCurrent?.();
-  await fs.mkdir(path.dirname(journal), { recursive: true, mode: 0o700 });
-  const temporary = `${journal}.${randomUUID()}.tmp`;
-  try {
-    assertCurrent?.();
-    const handle = await fs.open(temporary, 'wx', 0o600);
+  return withJournal(ownerRoot, true, async directory => {
+    const destination = path.join(directory.path, path.basename(journal));
+    const temporary = `${destination}.${randomUUID()}.tmp`;
     try {
-      await handle.writeFile(`${JSON.stringify(receipt)}\n`);
-      await handle.sync();
+      assertCurrent?.();
+      const handle = await fs.open(temporary, 'wx', 0o600);
+      try {
+        await handle.writeFile(`${JSON.stringify(receipt)}\n`);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      assertCurrent?.();
+      await fs.rename(temporary, destination);
+      await syncDirectory(directory.path);
+      startupWarnings.delete(journal);
     } finally {
-      await handle.close();
+      await fs.rm(temporary, { force: true }).catch(() => undefined);
     }
-    assertCurrent?.();
-    await fs.rename(temporary, journal);
-    await syncDirectory(path.dirname(journal));
-    startupWarnings.delete(journal);
-  } finally {
-    await fs.rm(temporary, { force: true }).catch(() => undefined);
-  }
+  });
 }
 
 async function locked<T>(ownerRoot: string, run: () => Promise<T>, beforeAttempt?: () => void): Promise<T> {
-  const directory = path.join(ownerRoot, 'workspace-migrations');
   beforeAttempt?.();
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  return withCrossProcessLock(
-    path.join(directory, '.mutation.lock'),
+  return withJournal(ownerRoot, true, directory => withCrossProcessLock(
+    path.join(directory.path, '.mutation.lock'),
     { label: 'workspace-migration', beforeAttempt },
     async (status) => {
       if (!status.held) throw new Error('MIGRATION_BUSY');
       return run();
     },
-  );
+  ));
 }
 
 async function read(ownerRoot: string, botId: string): Promise<Receipt | null> {
@@ -161,8 +177,15 @@ async function readJournal(
   journal: string,
   botId?: string,
 ): Promise<Receipt | null> {
-  if (!(await entry(journal))) return null;
-  const bytes = await readBoundedFileNoFollow(journal, 16 * 1024);
+  const bytes = await withJournal(ownerRoot, false, async directory => {
+    const name = path.join(directory.path, path.basename(journal));
+    if (!(await entry(name))) return undefined;
+    return readBoundedFileNoFollow(name, 16 * 1024);
+  }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (bytes === undefined) return null;
   if (!bytes) throw new Error('MIGRATION_RECEIPT_UNREADABLE');
   const value = JSON.parse(bytes.toString('utf8')) as Receipt;
   if (
@@ -354,7 +377,7 @@ export async function requestWorkspaceMove(
     signal?.throwIfAborted();
     assertCurrent();
   };
-  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal, bindMaintenance));
+  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal, bindMaintenance), assertLive);
 }
 
 async function requestMove(
@@ -377,34 +400,33 @@ async function requestMove(
   const identity = await readDesktopProcessIdentity(process.pid);
   assertCurrent();
   if (existing) {
-    const history = path.join(
-      ownerRoot,
-      'workspace-migrations',
-      'history',
-      createHash('sha256').update(botId).digest('hex'),
-    );
-    await fs.mkdir(history, { recursive: true, mode: 0o700 });
-    const historyFile = path.join(history, `${existing.id}.json`);
-    const contents = JSON.stringify(existing);
-    const file = await fs
-      .open(historyFile, 'wx', 0o600)
-      .catch(async (error: NodeJS.ErrnoException) => {
-        if (
-          error.code !== 'EEXIST' ||
-          (await readBoundedFileNoFollow(historyFile, 16 * 1024))?.toString('utf8') !== contents
-        )
-          throw error;
-        return null;
-      });
-    if (file) {
+    await withJournal(ownerRoot, true, async directory => {
+      const pinned = openMaintenanceDirectory(path.sep + path.join('history', createHash('sha256').update(botId).digest('hex')), { createTail: 2, parent: directory });
+      const history = pinned.path;
       try {
-        await file.writeFile(contents);
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-    }
-    await syncDirectory(history);
+        const historyFile = path.join(history, `${existing.id}.json`);
+        const contents = JSON.stringify(existing);
+        const file = await fs
+          .open(historyFile, 'wx', 0o600)
+          .catch(async (error: NodeJS.ErrnoException) => {
+            if (
+              error.code !== 'EEXIST' ||
+              (await readBoundedFileNoFollow(historyFile, 16 * 1024))?.toString('utf8') !== contents
+            )
+              throw error;
+            return null;
+          });
+        if (file) {
+          try {
+            await file.writeFile(contents);
+            await file.sync();
+          } finally {
+            await file.close();
+          }
+        }
+        await syncDirectory(history);
+      } finally { pinned.close(); }
+    });
   }
   const receipt: Receipt = {
     version: 1,
@@ -433,7 +455,7 @@ export async function withWorkspaceMaintenanceLaunch<T>(
   return locked(ownerRoot, async () => {
     const directory = path.join(ownerRoot, 'workspace-migrations');
     const receipts: MaintenanceReceiptIdentity[] = [];
-    for (const name of await fs.readdir(directory)) {
+    for (const name of await withJournal(ownerRoot, false, d => fs.readdir(d.path))) {
       if (!name.endsWith('.json')) continue;
       const receipt = await readJournal(ownerRoot, path.join(directory, name));
       if (receipt && receipt.processToken.startsWith(managedTokenPrefix) && receipt.phase !== 'cancelled'
@@ -470,7 +492,7 @@ export async function cancelWorkspaceMove(
     assertCurrent();
     if (receipt) await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
     return workspaceMoveStatus(ownerRoot, botId);
-  });
+  }, assertCurrent);
 }
 
 export async function withWorkspaceMoveDeletion<T>(
@@ -489,7 +511,7 @@ export async function withWorkspaceMoveDeletion<T>(
       if (receipt?.phase === 'pending')
         await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
     });
-  });
+  }, assertCurrent);
 }
 
 async function sameDirectory(dir: string, identity: string | undefined): Promise<boolean> {
@@ -742,7 +764,7 @@ export async function recoverWorkspaceMovesAtStartup(
   checkMaintenance?: WorkspaceMaintenanceCheck,
 ): Promise<void> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
-  const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
+  const names = await withJournal(ownerRoot, false, d => fs.readdir(d.path)).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
@@ -806,6 +828,8 @@ export async function recoverWorkspaceMovesAtStartup(
             progressJob = beginWorkspaceMigrationStartupProgress(
               receipt.id,
               Math.max(1, runnableCount),
+              Date.now,
+              ownerRoot,
             );
           } else {
             progressJob.update({

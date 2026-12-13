@@ -9,7 +9,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
-import { createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
+import { consumeHostReviewerStart, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
 import { reconcilePrivateReview } from './private-review-run.js';
 import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
 import { createHostMessageStore } from '../message-store.js';
@@ -53,7 +53,7 @@ async function fixture(t: TestContext) {
       if (existing) return existing;
       const session = { id: opts.id, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} } as Session;
       live.set(session.id, session);
-      observer?.onCreated(session);
+      observer?.onCreated?.(session);
       state.spawns++;
       state.afterStart();
       return session;
@@ -314,6 +314,24 @@ test('private reviewer creation distinguishes the four locked row outcomes and p
   await assert.rejects(create(f.ports), (error: Error & { row?: string }) => error.row === 'existing');
   assert.deepEqual(await f.db.drizzle.select().from(sessions), before);
   assert.equal(f.state.spawns, 0);
+});
+
+test('a private reviewer startup grant matches one local child row once', async t => {
+  const f = await fixture(t);
+  const graph = f.ports.getAgentGraph()!;
+  const row = { source: 'review', parentSessionId: 'source', status: 'active' };
+  const createSession: Maker['createSession'] = async (opts, ...rest) => {
+    const consume = (facts: Parameters<typeof consumeHostReviewerStart>[2]) => consumeHostReviewerStart(f.input.id, opts, facts);
+    assert.throws(() => consumeHostReviewerStart(f.input.id, JSON.parse(JSON.stringify(opts)), row), /UNSUPPORTED_CAPABILITY/);
+    for (const change of [{ parentSessionId:'other' }, { status:'archived' }, { remoteHostId:'ssh' }, { agentDeviceId:'device' },
+      { orcaRole:'worker' }, { orcaRemoteLead:'lead' }, { botId:'bot' }, { source:'cindy-make' }, { source:'cindy-make-merge' }])
+      assert.throws(() => consume({ ...row, ...change }), /UNSUPPORTED_CAPABILITY/);
+    assert.equal(consume(row), true);
+    assert.throws(() => consume(row), /UNSUPPORTED_CAPABILITY/);
+    return graph.maker.createSession(opts, ...rest);
+  };
+  await createHostSessionUnderLock({ ...f.ports, getAgentGraph: () => ({ maker:{ createSession } }) },
+    { ...f.input, workingDir:f.profile }, f.input.id, { assertCurrent() {} }, { parentId:'source', readPaths:[] });
 });
 
 test('same-process account retirement requires proof the original instance has drained', async t => {

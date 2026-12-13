@@ -1,9 +1,10 @@
+import { runPartitionQuotaAction, type PartitionQuotaAdapter } from '../maker-ipc/providerCredentialCommandsCore.js';
 import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
-import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
-import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
+import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBailianQuotaInvalidation, type BailianPersonalUsageAdapter } from './provider-account-usageCore.js';
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -148,15 +149,10 @@ type BailianUsageAdapter = {
   connect(owner: string): Promise<ProviderAccountUsageResult>;
   disconnect(owner: string): Promise<ProviderAccountUsageResult>;
 };
-let bailianUsageAdapter: BailianUsageAdapter | undefined;
-type QianfanUsageAdapter = {
-  read(owner: string, providerId: string, force: boolean): Promise<ProviderAccountUsageResult>;
-  connect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
-  disconnect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
-};
-let qianfanUsageAdapter: QianfanUsageAdapter | undefined;
+let bailianUsageAdapter: BailianPersonalUsageAdapter | undefined;
+let qianfanUsageAdapter: PartitionQuotaAdapter | undefined;
 
-export function setQianfanPersonalUsageAdapter(adapter: QianfanUsageAdapter | undefined): void {
+export function setQianfanPersonalUsageAdapter(adapter: PartitionQuotaAdapter | undefined): void {
   qianfanUsageAdapter = adapter;
 }
 
@@ -177,11 +173,8 @@ export async function readQianfanPersonalUsage(request: ProviderAccountUsageRequ
   if (!owner.dataOwnerId || !isQianfanPersonalProvider(provider, agent) || !qianfanUsageAdapter) return { status: 'unsupported' };
   const signature = JSON.stringify(provider);
   const adapter = qianfanUsageAdapter;
-  const result = action ? await adapter[action](scope, providerId) : await adapter.read(scope, providerId, request.forceRefresh === true);
-  if (scope !== JSON.stringify(ownerStampReader()) || signature !== JSON.stringify(providerReader(providerId))) {
-    return { status: 'unsupported' };
-  }
-  return { ...result, dashboardUrl: QIANFAN_PERSONAL_DASHBOARD };
+  return runPartitionQuotaAction(adapter, request, action, scope,
+    () => adapter === qianfanUsageAdapter && scope === JSON.stringify(ownerStampReader()) && signature === JSON.stringify(providerReader(providerId)));
 }
 type BailianCodingAdapter = BailianUsageAdapter & { clear(): Promise<boolean> };
 let bailianCodingAdapter: BailianCodingAdapter | undefined;
@@ -226,7 +219,7 @@ function currentCodingBindingStamp(providerId: string): string | undefined {
     return isBailianCodingUsageRoute(route) ? [{ agent, key: keyReader(providerId, agent), endpoint: route?.upstream }] : [];
   });
   if (!routes.length || routes.some(route => !route.key) || new Set(routes.map(route => route.key)).size !== 1) return undefined;
-  return createHash('sha256').update(JSON.stringify([owner, providerId, routes])).digest('hex');
+  return internUsageIdentity(codingBindingIdentities, JSON.stringify([owner, providerId, routes]));
 }
 async function readBailianCodingUsage(request: ProviderAccountUsageRequest, action?: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult> {
   const dashboardUrl = BAILIAN_CODING_DASHBOARD;
@@ -321,29 +314,28 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   if (result.status === 'unavailable' && (result.error === 'auth' || result.error === 'no-credentials')) codingBinding = undefined;
   return { ...result, dashboardUrl, ...(codingBinding === binding ? { bailianCodingBinding: { state: 'confirmed' as const } } : {}) };
 }
-export function setBailianPersonalUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
+const bailianPersonal = createBailianPersonalAccountUsage({
+  readProvider: id => providerReader(id),
+  readKey: (id, agent) => keyReader(id, agent),
+  readOwner: () => ownerStampReader(),
+  getAdapter: () => bailianUsageAdapter,
+});
+export const bailianPersonalConnectionStamp = bailianPersonal.connectionStamp;
+
+export function setBailianPersonalUsageAdapter(adapter: BailianPersonalUsageAdapter | undefined): void {
   bailianUsageAdapter = adapter;
 }
-export async function mutateBailianPersonalUsage(providerId: string, action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult> {
-  if (hasBailianCodingRoute(providerReader(providerId))) return readBailianCodingUsage({ providerId }, action, confirmationId);
-  if (action === 'confirm') return { status: 'unsupported' };
-  return readBailianPersonalUsage({ providerId }, action);
-}
-async function readBailianPersonalUsage(
-  request: ProviderAccountUsageRequest,
-  action?: 'connect' | 'disconnect',
+export function mutateBailianPersonalUsage(
+  providerId: string,
+  action: 'connect' | 'confirm' | 'disconnect',
+  confirmationId?: string,
+  invalidate?: () => void,
 ): Promise<ProviderAccountUsageResult> {
-  const owner = ownerStampReader();
-  const provider = providerReader(request.providerId);
-  const eligible = (p: Provider | undefined) => p?.source === 'user' && p.auth.method === 'apiKey' &&
-    (request.agent ? [p.routing[request.agent]] : Object.values(p.routing)).some(isBailianPersonalUsageRoute);
-  if (!owner.dataOwnerId || !eligible(provider) || !bailianUsageAdapter) return { status: 'unsupported' };
-  const scope = JSON.stringify(owner);
-  const result = action
-    ? await bailianUsageAdapter[action](scope)
-    : await bailianUsageAdapter.read(scope, request.forceRefresh === true);
-  if (scope !== JSON.stringify(ownerStampReader()) || !eligible(providerReader(request.providerId))) return { status: 'unsupported' };
-  return { ...result, dashboardUrl: BAILIAN_PERSONAL_DASHBOARD };
+  return withBailianQuotaInvalidation(action, providerId, bailianPersonalConnectionStamp, async () => {
+    if (hasBailianCodingRoute(providerReader(providerId))) return readBailianCodingUsage({ providerId }, action, confirmationId);
+    if (action === 'confirm') return { status: 'unsupported' };
+    return bailianPersonal.read({ providerId }, action);
+  }, invalidate);
 }
 let fetchImpl: typeof fetch = globalThis.fetch;
 
@@ -382,10 +374,24 @@ interface CacheRecord {
 }
 
 const cache = new Map<string, CacheRecord>();
+const usageIdentities = new Map<string, string>();
+const codingBindingIdentities = new Map<string, string>();
+let nextUsageIdentity = 0n;
 const providerActivitySeq = new Map<string, number>();
 let activitySequence = 0;
 let deepSeekReadOrder = 0;
 const commandCodeSubscriptionRetryAt = new Map<string, number>();
+
+function internUsageIdentity(identities: Map<string, string>, value: string): string {
+  const id = identities.get(value) ?? (++nextUsageIdentity).toString();
+  identities.delete(value);
+  identities.set(value, id);
+  if (identities.size > MAX_CACHE_ENTRIES) {
+    const oldest = identities.keys().next().value;
+    if (oldest !== undefined) identities.delete(oldest);
+  }
+  return id;
+}
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
   cache.delete(cacheKey);
@@ -821,9 +827,8 @@ export async function readProviderAccountUsage(
   }
   const isMimoTokenPlan = hasMimoTokenPlanRoute(provider, request.agent);
   if ((isStepFunPlan || isMimoTokenPlan || isCopilotUsageProvider(provider, request.agent)) && !allowLocalOnly) return { status: 'unsupported' };
-  if (!isStepFunPlan && provider?.source === 'user' && provider.auth.method === 'apiKey' &&
-    (request.agent ? [provider.routing[request.agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute)) {
-    return allowLocalOnly ? readBailianPersonalUsage(request) : { status: 'unsupported' };
+  if (!isStepFunPlan && hasBailianPersonalUsageRoute(provider, request.agent)) {
+    return allowLocalOnly ? bailianPersonal.read(request) : { status: 'unsupported' };
   }
   const hasKimiRoute = isKimiCodingProvider(provider, request.agent);
   const providerScope = `${ownerStamp.dataOwnerId}:${ownerStamp.generation}:${request.providerId}`;
@@ -833,6 +838,7 @@ export async function readProviderAccountUsage(
   const ownerCurrent = () => JSON.stringify(ownerStampReader()) === JSON.stringify(ownerStamp)
     && JSON.stringify(providerReader(request.providerId)) === config;
   if (hasKimiRoute && provider?.auth.method === 'oauth') {
+    if (!allowLocalOnly) return { status: 'unsupported' };
     try { await prepareOAuth(request.providerId); }
     catch {
       kimiIdentities.delete(scope);
@@ -851,18 +857,21 @@ export async function readProviderAccountUsage(
   const kimi = integrationId === 'kimi-coding-quota-v1';
   const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
-  const fingerprint = createHash('sha256').update(key).digest('hex');
+  const credential = `credential:${key}`;
+  const credentialId = internUsageIdentity(usageIdentities, credential);
   if (kimi) {
-    const identity = createHash('sha256').update(JSON.stringify([config, endpoint, resolution.agent, fingerprint])).digest('hex');
+    const identity = internUsageIdentity(usageIdentities, `kimi:${JSON.stringify([config, endpoint, resolution.agent, credentialId])}`);
     if (kimiIdentities.get(scope)?.identity !== identity) kimiIdentities.set(scope, { identity });
   }
   const generation = kimiIdentities.get(scope);
-  const current = () => ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
+  const current = () => ownerCurrent() && usageIdentities.get(credential) === credentialId
+    && (!kimi || kimiIdentities.get(scope) === generation)
     && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution);
 
   const accountQuotaKey = shareRead ? JSON.stringify([
-    integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, fingerprint, kimi ? epoch : resolution.generation ?? null,
+    integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, credentialId, kimi ? epoch : resolution.generation ?? null,
   ]) : undefined;
+  const cacheKey = accountQuotaKey ?? providerUsageCacheKey(request.providerId, resolution, ownerStamp, credentialId);
   const previous = accountQuotaKey ? quotaInFlight.get(accountQuotaKey) : undefined;
   const activityKey = activityScopeKey(ownerStamp, request.providerId);
   const caller = { current, activity: () => providerActivitySeq.get(activityKey) ?? 0 };
@@ -886,7 +895,7 @@ export async function readProviderAccountUsage(
     const run = async (): Promise<ProviderAccountUsageResult> => {
       if (previous) await previous.result.catch(() => undefined);
       if (!readCurrent()) return { status: 'unavailable', error: 'updating' };
-      return readResolvedAccountUsage(request, resolution, ownerStamp, readCurrent, readActivity, afterGoLimit, accountQuotaKey);
+      return readResolvedAccountUsage(request, resolution, cacheKey, readCurrent, readActivity, afterGoLimit, shareRead);
     };
     pending = accountQuotaKey ? Promise.resolve().then(run) : run();
     if (accountQuotaKey) {
@@ -906,17 +915,31 @@ export async function readProviderAccountUsage(
   };
 }
 
+function providerUsageCacheKey(
+  providerId: string, resolution: ProviderAccountUsageResolution, owner: ReturnType<OwnerStampReader>, credentialId: string,
+): string {
+  return JSON.stringify([owner.dataOwnerId, owner.generation, providerId, resolution.integrationId,
+    resolution.endpoint, resolution.agent, credentialId]);
+}
+
+export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageRequest) {
+  const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
+  if (resolution?.integrationId !== 'deepseek-balance-v1') return null;
+  const credentialId = usageIdentities.get(`credential:${resolution.key}`);
+  if (credentialId === undefined) return null;
+  const snapshot = cache.get(providerUsageCacheKey(request.providerId, resolution, ownerStampReader(), credentialId))?.snapshot;
+  return snapshot?.kind === 'deepseek-balance' ? snapshot : null;
+}
+
 async function readResolvedAccountUsage(
   request: ProviderAccountUsageRequest,
   resolution: ProviderAccountUsageResolution,
-  ownerStamp: ReturnType<OwnerStampReader>,
+  cacheKey: string,
   current: () => boolean,
   currentActivitySeq: () => number,
   afterGoLimit: boolean,
-  accountQuotaKey?: string,
+  shareRead: boolean,
 ): Promise<ProviderAccountUsageResult> {
-  const keyFingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
-  const cacheKey = accountQuotaKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}`;
   const now = accountUsageNow();
   const record = cache.get(cacheKey);
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
@@ -950,7 +973,7 @@ async function readResolvedAccountUsage(
     }
     return { status: 'unavailable', error: 'throttled', retryAt: record.retryAt };
   }
-  const activitySeqBefore = accountQuotaKey ? activitySequence : currentActivitySeq();
+  const activitySeqBefore = shareRead ? activitySequence : currentActivitySeq();
   if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
   }
@@ -1072,6 +1095,8 @@ async function readResolvedAccountUsage(
 
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
+  usageIdentities.clear();
+  codingBindingIdentities.clear();
   providerActivitySeq.clear();
   activitySequence = 0;
   deepSeekReadOrder = 0;

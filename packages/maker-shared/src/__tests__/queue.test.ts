@@ -8,10 +8,13 @@ import {
   isExecutionPausedLocks,
   isHiddenPendingQueueClientId,
   isOrcaQueueItem,
+  isQueueMoveAnchorStaleError,
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
   queueItemVisibleText,
+  queueMoveAnchor,
   queueMoveTargetIndex,
+  readQueueMoveAnchor,
   stopOptionsForProjection,
 } from '../queue.js';
 import {
@@ -518,6 +521,41 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(applyVisibleMove(full, 'c', 0)).toEqual(['c', 'a', 'b']);
     expect(applyVisibleMove(full, 'c', 1)).toEqual(['a', 'c', 'b']);
     expect(applyVisibleMoveRaw([a, b, h3], 'a', 2)).toEqual(['b', 'a', h3.clientId]);
+  });
+
+  it('names the row a move jumps over so the host can place it against its current queue', () => {
+    const full = ['a', 'b', 'c', 'd'].map(queued);
+
+    expect(queueMoveAnchor(full, 'c', 1)).toEqual({ beforeClientId: 'b' });
+    expect(queueMoveAnchor(full, 'c', -3)).toEqual({ beforeClientId: 'a' });
+    expect(queueMoveAnchor(full, 'a', 2)).toEqual({ afterClientId: 'b' });
+    expect(queueMoveAnchor(full, 'a', 99)).toEqual({ afterClientId: 'd' });
+    expect(queueMoveAnchor(full, 'b', 1)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'b', 2)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'gone', 0)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'a', Number.NaN)).toBeUndefined();
+    expect(queueMoveAnchor(['legacy item', 'b'].map(queued), 'b', 0)).toBeUndefined();
+    expect(queueMoveAnchor(['a', 'x'.repeat(257)].map(queued), 'a', 2)).toBeUndefined();
+  });
+
+  it('reads a move anchor from options and flags malformed ones', () => {
+    expect(readQueueMoveAnchor(undefined)).toBeUndefined();
+    expect(readQueueMoveAnchor({ expectedClearBoundaryMs: 1 })).toBeUndefined();
+    expect(readQueueMoveAnchor({ beforeClientId: 'b', expectedClearBoundaryMs: 1 })).toEqual({ beforeClientId: 'b' });
+    expect(readQueueMoveAnchor({ afterClientId: 'b' })).toEqual({ afterClientId: 'b' });
+    expect(readQueueMoveAnchor({ beforeClientId: 'a', afterClientId: 'b' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: '' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: ' b' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: 'x'.repeat(257) })).toBe('invalid');
+    expect(readQueueMoveAnchor(Object.create({ beforeClientId: 'b' }))).toBeUndefined();
+    expect(readQueueMoveAnchor({ beforeClientId: undefined })).toBeUndefined();
+    expect(readQueueMoveAnchor({ afterClientId: 3 })).toBe('invalid');
+  });
+
+  it('recognises the host rejection for a vanished move anchor through Device Link error text', () => {
+    expect(isQueueMoveAnchorStaleError(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: b is no longer queued'))).toBe(true);
+    expect(isQueueMoveAnchorStaleError('[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_CLEARED')).toBe(false);
+    expect(isQueueMoveAnchorStaleError(null)).toBe(false);
   });
 
   it('excludes hidden entries from buildQueuePanelSummary counts', () => {

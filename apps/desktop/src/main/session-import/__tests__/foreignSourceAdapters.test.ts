@@ -7,7 +7,11 @@ import { zstdCompressSync } from 'node:zlib';
 import { utilityProcess } from 'electron';
 import { decodeDashedPath } from '../importDirectoryProcess';
 import Database from 'better-sqlite3';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { installImportRuntime } from '../sessionImportOwnership';
+import * as desktopRuntime from '../sessionImportRuntime.desktop';
+
+installImportRuntime(desktopRuntime);
 
 import * as codexSessions from '../../maker-host/codex-local-sessions';
 import { defaultClassifyEnv, groupFor } from '../classify';
@@ -223,6 +227,9 @@ describe('foreign source adapters', () => {
   });
 
   it('OpenCode reads its SQLite store, counts subtask sessions and drops reverted messages', async () => {
+    vi.stubEnv('XDG_DATA_HOME', undefined);
+    vi.stubEnv('OPENCODE_DB', undefined);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     await mkdir(path.join(home, '.local/share/opencode'), { recursive: true });
     const db = new Database(path.join(home, '.local/share/opencode/opencode.db'));
     db.exec(`
