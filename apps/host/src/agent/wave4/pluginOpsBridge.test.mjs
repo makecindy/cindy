@@ -209,13 +209,13 @@ async function answers(t, release) {
     ports.gateway = () => gateway;
     await assert.rejects(invoke());
     await assert.rejects(runDeviceLinkInvokeContext({ ...context, sharedTask: {} }, invoke));
-    const action = runDeviceLinkInvokeContext(context, invoke);
+    const settled = await runDeviceLinkInvokeContext(context, invoke).then(value => ({ value }), error => ({ error }));
     if (success.includes(phase)) {
-      assert.deepEqual(await action, { ok: true, result: 'once' }, phase);
+      assert.deepEqual(settled, { value: { ok: true, result: 'once' } }, phase);
       assert.equal(request.permits(), true, phase);
       epoch++;
       assert.equal(request.permits(), false, phase);
-    } else await assert.rejects(action, phase);
+    } else assert.ok('error' in settled, phase);
     assert.equal(written, zero.includes(phase) ? 0 : 1, phase);
     assert.equal(accepted, written === 1, phase);
     assert.equal(fs.existsSync(file), written === 1, phase);
