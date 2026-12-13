@@ -156,8 +156,13 @@ it('publishes lease retirement before pending cleanup can overlap a new lease', 
     finish = resolve;
   });
   const stopping = h.controller.request('phone', { op: 'stop', lease: first.lease });
-  const next = await h.start();
+  const nextStart = h.start();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(observed).toEqual([first.lease, null]);
+  expect(h.controller.leaseId).toBeNull();
   finish();
+  const next = await nextStart;
   await stopping;
   expect(observed).toEqual([first.lease, null, next.lease]);
   expect(h.controller.leaseId).toBe(next.lease);
@@ -1866,8 +1871,19 @@ it.each(['control', 'failure', 'stop'] as const)(
     expect(h.deps.stopInput).toHaveBeenCalledOnce();
     expect(h.deps.stopPrivacyScreen).toHaveBeenCalledOnce();
     expect(h.controller.state?.controlling ?? false).toBe(false);
-    const next = kind === 'stop' ? (await h.start()).lease : lease;
-    await h.controller.request('phone', { op: 'control', lease: next, enabled: true });
+    if (kind === 'stop') {
+      const nextStart = h.start();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(h.controller.state).toBeNull();
+      rejectRestore(new Error('restore failed'));
+      const next = await nextStart;
+      await h.controller.request('phone', { op: 'control', lease: next.lease, enabled: true });
+      expect(h.deps.stopInput).toHaveBeenCalledOnce();
+      expect(h.controller.state?.controlling).toBe(true);
+      return;
+    }
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
     const rejection = result ? expect(result).rejects.toThrow('restore failed') : Promise.resolve();
     rejectRestore(new Error('restore failed'));
     await rejection;
@@ -2607,6 +2623,132 @@ describe('multi-device takeover and input recovery races', () => {
         expect(h.controller.state).toEqual({ peer: 'phone', controlling: false });
         expect(h.deps.startInput).toHaveBeenCalledTimes(waitBeforeRelease ? 2 : 1);
       }
+    },
+  );
+  it.each(['desktop', 'screen'] as const)(
+    'waits for in-flight old-peer safety cleanup on a plain new connection (%s)',
+    async (kind) => {
+      const h = harness();
+      let finishMuteRestore!: () => void;
+      h.deps.stopHostMute = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishMuteRestore = resolve;
+          }),
+      );
+      if (kind === 'screen') {
+        h.deps.liveScreens = {
+          list: async () => [],
+          open: vi.fn(async () => ({
+            screen: {
+              plugin: 'plugin',
+              id: 'screen-1',
+              name: 'Device',
+              platform: 'ios' as const,
+              cornerRadius: 0,
+              maxTouches: 5,
+              keyboard: false,
+              buttons: [],
+            },
+            width: 390,
+            height: 844,
+          })),
+          close: vi.fn(),
+        };
+      }
+      const first = await h.start();
+      await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+      const oldStopping = h.controller.request('phone', { op: 'stop', lease: first.lease });
+      expect(h.controller.state).toBeNull();
+      let resolved = false;
+      const nextStart = (
+        kind === 'desktop'
+          ? (h.controller.request('other', {
+              op: 'start',
+              displayId: '1',
+              control: true,
+            }) as Promise<{ lease: string; controlling: boolean }>)
+          : (h.controller.request('other', {
+              op: 'start',
+              displayId: 'live-screen:screen-1',
+              screen: { plugin: 'plugin', id: 'screen-1' },
+            }) as Promise<{ lease: string; controlling: boolean }>)
+      ).then((lease) => {
+        resolved = true;
+        return lease;
+      });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(h.deps.stopHostMute).toHaveBeenCalledOnce();
+      expect(resolved).toBe(false);
+      expect(h.controller.state).toBeNull();
+      expect(h.deps.startInput).toHaveBeenCalledTimes(1);
+      if (kind === 'screen') expect(h.deps.liveScreens!.open).not.toHaveBeenCalled();
+
+      finishMuteRestore();
+      const next = await nextStart;
+      await oldStopping;
+      expect(resolved).toBe(true);
+      expect(h.controller.hasLease(next.lease)).toBe(true);
+      if (kind === 'desktop') {
+        expect(next.controlling).toBe(true);
+        expect(h.deps.startInput).toHaveBeenCalledTimes(2);
+      } else {
+        expect(h.deps.liveScreens!.open).toHaveBeenCalledOnce();
+      }
+    },
+  );
+  it.each(['desktop', 'screen'] as const)(
+    'rechecks cancellation while a plain new connection waits for old safety cleanup (%s)',
+    async (kind) => {
+      const h = harness();
+      let finishMuteRestore!: () => void;
+      h.deps.stopHostMute = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishMuteRestore = resolve;
+          }),
+      );
+      if (kind === 'screen') {
+        h.deps.liveScreens = {
+          list: async () => [],
+          open: vi.fn(async () => ({
+            screen: {
+              plugin: 'plugin',
+              id: 'screen-1',
+              name: 'Device',
+              platform: 'ios' as const,
+              cornerRadius: 0,
+              maxTouches: 5,
+              keyboard: false,
+              buttons: [],
+            },
+            width: 390,
+            height: 844,
+          })),
+          close: vi.fn(),
+        };
+      }
+      const first = await h.start();
+      await h.controller.request('phone', { op: 'control', lease: first.lease, enabled: true });
+      const oldStopping = h.controller.request('phone', { op: 'stop', lease: first.lease });
+      const nextStart =
+        kind === 'desktop'
+          ? h.controller.request('other', { op: 'start', displayId: '1', control: true })
+          : h.controller.request('other', {
+              op: 'start',
+              displayId: 'live-screen:screen-1',
+              screen: { plugin: 'plugin', id: 'screen-1' },
+            });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      await h.controller.stop('other', false, 'peer-offline');
+      finishMuteRestore();
+      await expect(nextStart).rejects.toThrow(
+        kind === 'desktop' ? 'DESKTOP_DISABLED' : 'DESKTOP_LEASE_EXPIRED',
+      );
+      await oldStopping;
+      expect(h.controller.state).toBeNull();
+      expect(h.deps.startInput).toHaveBeenCalledTimes(1);
+      if (kind === 'screen') expect(h.deps.liveScreens!.open).not.toHaveBeenCalled();
     },
   );
 });

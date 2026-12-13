@@ -318,6 +318,13 @@ export class RemoteDesktopController {
     this.deps.changed();
     return restoring;
   }
+  private async waitForSafetyRestoration(): Promise<void> {
+    while (true) {
+      const pending = this.safetyRestoring;
+      await pending;
+      if (this.safetyRestoring === pending) return;
+    }
+  }
   private settleInputRecovery(outcome: 'completed' | 'cancelled'): void {
     const recovery = this.inputRecovery;
     if (!recovery) return;
@@ -1015,7 +1022,6 @@ export class RemoteDesktopController {
       (this.active && !request.takeover && !resumesActive)
     )
       throw new Error('DESKTOP_BUSY');
-    const hadActive = Boolean(this.active);
     const lastInputAt = resumesActive ? this.active!.lastInputAt : this.idleNow();
     this.starting = true;
     this.startingPeer = peer;
@@ -1064,9 +1070,7 @@ export class RemoteDesktopController {
       } else if (resumesActive && this.active) {
         await this.stop(peer, false, 'resume-replaced');
       }
-      if (hadActive || request.takeover || resumesActive) {
-        await this.safetyRestoring;
-      }
+      await this.waitForSafetyRestoration();
       if (
         this.startingPeer !== peer ||
         generation !== this.startGeneration ||
@@ -1076,6 +1080,8 @@ export class RemoteDesktopController {
       if (!this.authenticationCurrent(peer, authenticationSession))
         throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
       if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
+      if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
+        throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
       if (this.viewerDisplay || this.originalResolution) {
         const restorationGeneration = this.startGeneration;
         await this.restoreStoppedDisplay();
@@ -1151,7 +1157,6 @@ export class RemoteDesktopController {
       (this.active && !request.takeover && !resumesActive)
     )
       throw new Error('DESKTOP_BUSY');
-    const hadActive = Boolean(this.active);
     this.starting = true;
     this.startingPeer = peer;
     const generation = this.startGeneration;
@@ -1171,11 +1176,11 @@ export class RemoteDesktopController {
       } else if (resumesActive && this.active) {
         await this.stop(peer, false, 'resume-replaced');
       }
-      if (hadActive || request.takeover || resumesActive) {
-        await this.safetyRestoring;
-      }
+      await this.waitForSafetyRestoration();
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
+      if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
+        throw new Error('DESKTOP_STOPPED');
       const leaseId = randomUUID();
       const opened = await this.deps.liveScreens.open(target.plugin, target.id, () => {
         if (this.active?.lease === leaseId) void this.stop(undefined, false, 'screen-ended');
