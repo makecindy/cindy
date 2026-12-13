@@ -104,6 +104,36 @@ it('rejects a profile snapshot when the workspace changes during cloud-sync sett
   expect(t.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
 });
 
+it("rechecks the workspace after the uploader's post-read cloud-sync settling", async () => {
+  const postReadSettling = Promise.withResolvers<void>();
+  const postReadSettlingStarted = Promise.withResolvers<void>();
+  let settlingCalls = 0;
+  let postReadSettlingPending = false;
+  let isWorkspaceCurrent = true;
+  const t = setup({ home: 'desk',
+    cloudSync: { read: () => ({ off: false }), set: () => {}, offIds: () => [], settling: () => {
+      settlingCalls += 1;
+      if (settlingCalls === 3) {
+        postReadSettlingPending = true;
+        postReadSettlingStarted.resolve();
+      }
+      return postReadSettlingPending ? postReadSettling.promise : undefined;
+    } },
+    readValues: async () => Object.assign([{ key: 'companion.profile.v1', value: MIA }], { assertWorkspaceCurrent: () => {
+      if (!isWorkspaceCurrent) throw new Error('Directory changed');
+    } }),
+  });
+
+  const syncing = t.runtime.syncNow();
+  await postReadSettlingStarted.promise;
+  isWorkspaceCurrent = false;
+  postReadSettlingPending = false;
+  postReadSettling.resolve();
+  await syncing;
+
+  expect(t.calls.some(call => call.route === '/preferences' && call.method === 'POST')).toBe(false);
+});
+
 it.each(['empty', 'stale'])('keeps restored memory when an upload with %s local data resumes after a failed manual takeover', async localData => {
   const key = 'companion.memory.v1:user_restored.md';
   const memory = { filename: 'user_restored.md', content: 'cloud memory' };

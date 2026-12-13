@@ -296,7 +296,7 @@ export function startCompanionCloud(input: {
         ...(input.log ? { log: input.log } : {}),
       });
       assertFilesCurrent();
-      return resolved;
+      return Object.assign(resolved, { assertWorkspaceCurrent: localValues.assertWorkspaceCurrent });
     },
     confirmHome: async (_botId, actorId) => {
       const actors = await input.api<CompanionRuntimeActor[]>('/actors');

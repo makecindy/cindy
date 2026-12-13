@@ -64,7 +64,7 @@ export class CompanionLostHomeError extends Error {
 export function createCompanionUploader(deps: {
   api: CompanionApi;
   state: CompanionCloudState;
-  readValues: (botId: string, actorId: string, assertCurrent: () => void) => Promise<CompanionPreferenceValue[]>;
+  readValues: (botId: string, actorId: string, assertCurrent: () => void) => Promise<CompanionPreferenceValues>;
   canUpload?: (botId: string, actorId: string) => boolean;
   settle?: () => Promise<void> | undefined;
   confirmHome?: (botId: string, actorId: string) => Promise<boolean>;
@@ -204,13 +204,16 @@ export function createCompanionUploader(deps: {
         throw new Error('COMPANION_CHANGED');
       }
     };
+    let assertWorkspaceCurrent: (() => void) | undefined;
     const guard: UploadGuard = async () => {
       const waiting = deps.settle?.();
       if (waiting) await waiting;
       assertCurrent();
+      assertWorkspaceCurrent?.();
     };
     await guard();
     const localValues = await deps.readValues(botId, actorId, assertCurrent);
+    assertWorkspaceCurrent = localValues.assertWorkspaceCurrent;
     await guard();
     const entry = deps.state.bot(botId);
     const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
