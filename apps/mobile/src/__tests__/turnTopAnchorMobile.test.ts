@@ -1882,6 +1882,35 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it.each(['layout', 'scroll', 'drag-end'])('preserves selected-message ownership through viewport expansion via %s', (path) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeMessageItem('selected', 'assistant', 'Selected earlier message'), makeWorkGroupItem('wg1')];
+      h.scrollMetricsRef.current = { contentHeight: 1200, viewportHeight: 800, offsetY: 400 };
+      h.nearBottomRef.current = false;
+      h.userScrollForOlderRef.current = true;
+      h.focusedItemKeyRef.current = 'selected';
+      h.callbacks.releaseTurnTopAnchor(false, 'wg1');
+      h.callbacks.handleContentSize(400, 700);
+      h.scrollMetricsRef.current.offsetY = 0;
+      if (path === 'scroll') {
+        h.callbacks.handleScroll({ nativeEvent: {
+          contentSize: { height: 700 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 900 },
+        } });
+      } else {
+        h.isDraggingRef.current = path === 'drag-end';
+        h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 900 } } });
+        h.isDraggingRef.current = false;
+        if (path === 'drag-end') h.callbacks.repinAfterViewportExpand();
+      }
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.userScrollForOlderRef.current).toBe(true);
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      h.callbacks.getTailFollower().reset();
+    });
+
     it('keeps short-session bottom follow intact when releaseTurnTopAnchor runs', () => {
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
       const longQuestion = Array.from({ length: 20 }, (_, i) => `Placeholder line ${i + 1}`).join('\n');

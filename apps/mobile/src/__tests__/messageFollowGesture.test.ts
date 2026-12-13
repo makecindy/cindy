@@ -61,6 +61,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
+    focusedItemKeyRef: ref<string | null>(null),
     disclosureResizePendingRef: ref(new Map<string, boolean>()),
     inlineEditorCountRef: ref(0),
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false),

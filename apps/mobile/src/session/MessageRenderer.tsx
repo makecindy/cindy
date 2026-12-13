@@ -2588,6 +2588,7 @@ export function MessageRenderer({
     pendingViewportExpandPreviousHeightRef.current = 0;
     if (!previousViewportHeight || !historyActiveRef.current || nearBottomRef.current
       || readingOlderRef.current
+      || focusedItemKeyRef.current
       || programmaticScrollInFlightRef.current || processViewport.inspecting.current
       || inlineEditorCountRef.current > 0) {
       return;
@@ -2729,6 +2730,7 @@ export function MessageRenderer({
       setIsAwayFromBottom(true);
     } else {
       const repinnedByViewportExpand = !nearBottomRef.current
+        && !focusedItemKeyRef.current
         && !isDragSample
         && !isMomentumScrollingRef.current
         && historyTouchStartYRef.current === null
@@ -3038,6 +3040,7 @@ export function MessageRenderer({
     if (
       !nearBottomRef.current
       && !readingOlderRef.current
+      && !focusedItemKeyRef.current
       && !isUserControllingScroll()
       && !programmaticScrollInFlightRef.current
       && !processViewport.inspecting.current
