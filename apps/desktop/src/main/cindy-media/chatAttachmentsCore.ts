@@ -1,13 +1,17 @@
+import type Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { realpathSync } from 'node:fs';
 import { createMediaPublicationLock } from './mediaPublicationLock.js';
 import { openMaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import path from 'node:path';
 
 import type * as blobStore from './blobStore';
 import type { createBlobStore } from './blobStore';
 import * as ledger from './ledger';
 import type { LedgerDb } from './ledger';
+import * as schema from '../localDb/schema.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { createLogger } from '../logger';
 
@@ -111,6 +115,38 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     )];
   }
 
+  function messageMediaOriginKind(role: string): 'user' | 'tool' {
+    return role === 'user' || role === 'ask_user' ? 'user' : 'tool';
+  }
+
+  function commitMessageMediaRefsSync(
+    params: { sessionId: string; role: string; content: unknown; assertStillValid?: () => void },
+    handle: Database.Database,
+  ): void {
+    const db = drizzle(handle, { schema });
+    const originKind = messageMediaOriginKind(params.role);
+    for (const url of collectCindyMediaUrls(params.content)) {
+      params.assertStillValid?.();
+      const blob = blobStore.parseBlobUrl(url);
+      if (!blob || !blobStore.hasContainedBlobSync(blob.hash, blob.ext)) {
+        throwIpcError('NOT_FOUND', 'Attachment unavailable');
+      }
+      if (
+        !ledger.commitSessionAttachmentBlobSync(
+          {
+            hash: blob.hash,
+            ext: blob.ext,
+            sessionId: params.sessionId,
+            originKind,
+          },
+          db,
+        )
+      ) {
+        throwIpcError('NOT_FOUND', 'Unknown attachment');
+      }
+    }
+  }
+
   async function commitMessageMediaRefs(
     params: { sessionId: string; role: string; content: unknown },
     db?: LedgerDb,
@@ -121,7 +157,7 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
       {
         sessionId: params.sessionId,
         urls,
-        originKind: params.role === 'user' || params.role === 'ask_user' ? 'user' : 'tool',
+        originKind: messageMediaOriginKind(params.role),
       },
       db,
     );
@@ -188,5 +224,5 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     }
     return { committed, skipped, failed };
   }
-  return { ingestChatImageBuffer, ingestChatImageFromPath, collectCindyMediaUrls, collectCindyMediaHashes, commitMessageMediaRefs, commitChatImageUrls };
+  return { ingestChatImageBuffer, ingestChatImageFromPath, collectCindyMediaUrls, collectCindyMediaHashes, commitMessageMediaRefs, commitMessageMediaRefsSync, commitChatImageUrls };
 }
