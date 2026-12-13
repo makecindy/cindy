@@ -564,11 +564,16 @@ export interface ProviderGroupUsageLimit {
   resetAtMs: number | null;
 }
 
+export interface ProviderGroupCoolingInfo {
+  model: string;
+  resetAtMs: number;
+}
+
 export type ProviderGroupRemotePick =
   | { kind: 'none' }
   | { kind: 'member'; member: Pick<ProviderGroupMember, 'key' | 'kind' | 'agentDeviceId' | 'providerId'>; label: string;
       continuity?: { id: string; remainingMs: number; config: ProviderGroupConfig } }
-  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; full?: true };
+  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo; full?: true };
 
 export const PROVIDER_GROUP_REMOTE_MAX_LEASES = 512;
 const REMOTE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -753,7 +758,18 @@ export function parseProviderGroupRemotePick(raw: unknown, groupProviderId: stri
     const reset = limit?.resetAtMs;
     const valid = limit && (reset === null || (typeof reset === 'number' && Number.isSafeInteger(reset) && reset > 0));
     if (value.full === true) return { kind: 'unavailable', full: true };
-    return { kind: 'unavailable', ...(valid ? { usageLimit: { resetAtMs: reset } as ProviderGroupUsageLimit } : {}) };
+    if (valid) return { kind: 'unavailable', usageLimit: { resetAtMs: reset } as ProviderGroupUsageLimit };
+    const rawCooling = value.cooling as Partial<ProviderGroupCoolingInfo> | null | undefined;
+    const coolingModel = normalizeLabel(rawCooling?.model, 512);
+    const coolingReset = rawCooling?.resetAtMs;
+    const coolingValid = Boolean(coolingModel)
+      && typeof coolingReset === 'number'
+      && Number.isSafeInteger(coolingReset)
+      && coolingReset > 0;
+    return {
+      kind: 'unavailable',
+      ...(coolingValid ? { cooling: { model: coolingModel!, resetAtMs: coolingReset as number } } : {}),
+    };
   }
   if (value.kind !== 'member') return { kind: 'none' };
   const member = normalizeMember(value.member, groupProviderId);

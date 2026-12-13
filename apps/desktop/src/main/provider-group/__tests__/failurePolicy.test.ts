@@ -11,6 +11,8 @@ import {
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
+  ProviderGroupCoolingError,
+  ProviderGroupUsageLimitError,
   providerGroupFailureSignals,
   providerGroupUnavailableError,
   type ProviderGroupFailurePhase,
@@ -242,6 +244,17 @@ describe('decideProviderGroupFailure — not that computer’s problem (stay)', 
     const error = providerGroupUnavailableError({ usageLimit: { resetAtMs: 5_000_000 } });
     for (const phase of PHASES) {
       expect(decideProviderGroupFailure({ message: error.message }, phase)).toEqual(stay('group-unavailable'));
+    }
+    const coolingError = providerGroupUnavailableError({
+      cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 },
+    });
+    expect(coolingError).toBeInstanceOf(ProviderGroupCoolingError);
+    expect(coolingError).not.toBeInstanceOf(ProviderGroupUsageLimitError);
+    expect(coolingError.message).toContain('[REMOTE_AGENT_GROUP_COOLING]');
+    expect(coolingError.message).toContain('\nmodel=claude-fable-5-2\nresetAtMs=1900000000000');
+    expect(coolingError.message).not.toContain('usage_limit_reached');
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure({ message: coolingError.message }, phase)).toEqual(stay('group-unavailable'));
     }
   });
 
