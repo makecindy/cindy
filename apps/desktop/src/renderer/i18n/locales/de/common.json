@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Beende die ältere Version von Cindy vollständig. Falls die Übergabe weiterhin nicht gelingt, starte den Computer neu und versuche es erneut.",
+    "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
+    "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
+    "WRITER_STILL_RUNNING": "Ein anderer Cindy-Prozess verwendet dieses Profil. Beende ihn vollständig und versuche es erneut.",
+    "HANDOVER_UNVERIFIED": "Cindy konnte die Übergabe nicht bestätigen. Schließe die ältere App und prüfe den Profilordner, bevor du es erneut versuchst."
+  },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",
     "note": "Scanne den QR-Code oder öffne die Google-Seite. Sobald Antigravity den Zugriff bestätigt, wird die Aufgabe fortgesetzt.",
@@ -2536,6 +2543,19 @@
       },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
+      "limitedAppearance": {
+        "label": "Oberflächeneffekte",
+        "mascot": "Festtagskatze",
+        "options": {
+          "off": "Keine",
+          "christmas": "Weiße Weihnacht"
+        },
+        "menu": {
+          "hideMascot": "Katze ausblenden",
+          "closeAll": "Alles ausschalten",
+          "openSettings": "Zu den Darstellungseinstellungen"
+        }
+      },
       "appIcon": {
         "label": "Dock-Symbol",
         "description": "Wähle das Symbol, das die App im Dock verwendet",
@@ -11055,10 +11075,12 @@
         "stars_one": "{{count}} Stern",
         "stars_other": "{{count}} Sterne",
         "textOptional": "Rezensionstext (optional)",
+        "howWasIt": "Wie lief es?",
+        "experiencePrompt": "Wofür hast du das Plugin genutzt? Was lief gut oder war schwierig? (optional)",
         "submit": "Rezension senden",
         "update": "Rezension aktualisieren",
         "cancel": "Abbrechen",
-        "action": "Bewerten",
+        "action": "Rezension schreiben",
         "distribution": "Bewertungsverteilung",
         "open": "Plugin bewerten",
         "collapse": "Rezension schließen",
@@ -14007,6 +14029,7 @@
       "mask": {
         "toolAccess": "Tool-Zugriff",
         "catchup": {
+          "mentionedYou": "Du wurdest erwähnt",
           "title": "Erwähnungen von mir",
           "me": "Ich",
           "markAll": "Alle als gelesen markieren",
@@ -15811,6 +15834,7 @@
     }
   },
   "common": {
+    "save": "Speichern",
     "dismiss": "Schließen"
   },
   "commonUi": {
@@ -17624,6 +17648,13 @@
       "editCancelAria": "Bearbeitung abbrechen (Esc)",
       "syntheticContinueLabel": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
       "syntheticTriggerLabel": "Systemanweisung",
+      "mergePrevious": "Mit vorheriger Nachricht zusammenführen",
+      "mergedMentionEdit": "Sende Datei- oder Ordnerverweise in einer separaten Nachricht. Deine Bearbeitung bleibt geöffnet.",
+      "confirmAttachmentEdit": "Zuordnung der Anhänge prüfen",
+      "checkAttachmentGroups": "Mit diesen Anhängen bei den angegebenen Textstellen speichern?",
+      "attachToWholeEdit": "Die ursprünglichen Gruppen lassen sich nicht mehr zuordnen. Mit den verbleibenden Anhängen für die gesamte bearbeitete Nachricht speichern? Zum Weiterbearbeiten abbrechen.",
+      "mergePreviousGroup": "{{count}} aufeinanderfolgende Nachrichten zusammenführen",
+      "mergeUnavailable": "Diese Nachrichten können nicht mehr zusammengeführt werden.",
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",
@@ -18641,6 +18672,7 @@
       "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
+      "turnPolicyUnsupported": "Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.",
       "chooseAnotherModel": "Anderes Modell wählen",
       "replyFailed": "Antwort konnte nicht abgeschlossen werden",
       "queuedSendRecovery": "Deine Nachricht wurde nicht gesendet. Wähle „Erneut versuchen“, um sie unverändert zu senden. Eine neue Nachricht ersetzt sie.",
@@ -20145,7 +20177,10 @@
       "waitingWorkflowProgress": "Warten auf Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Wird verarbeitet, {{name}}…",
       "issueTip": "{{name}}, nutze /issue, um uns Feedback oder Vorschläge zu senden",
-      "runningTool": "{{tool}} läuft…"
+      "runningTool": "{{tool}} läuft…",
+      "waitingBackgroundTool": "Warten auf Hintergrund-Tool: {{tool}}",
+      "waitingBackgroundTools": "Warten auf {{count}} Hintergrund-Tools: {{tool}}",
+      "waitingBackgroundToolGeneric": "Warten auf Hintergrund-Tool…"
     },
     "remoteSession": {
       "reconnecting": "Verbindung zum entfernten Gerät verloren — Verbindung wird wiederhergestellt…",
@@ -20757,6 +20792,7 @@
         "delete": "Löschen",
         "pin": "Anheften",
         "unpin": "Lösen",
+        "markAsUnread": "Als ungelesen markieren",
         "muteNotifications": "Benachrichtigungen stummschalten",
         "unmuteNotifications": "Benachrichtigungen erlauben",
         "archived": "Archiviert",
@@ -24240,37 +24276,37 @@
       "closeAddMember": "Mitglieder hinzufügen schließen",
       "addMemberHint": "Wähle eine Rolle und passe die Einstellungen des Mitglieds rechts an.",
       "favorites": {
-        "title": "Favoriten",
-        "navigation": "Favoriten und Vorlagen",
-        "new": "Neuer Favorit",
-        "saveNew": "Als neuen Favoriten speichern",
-        "empty": "Noch keine Favoriten.",
-        "unavailable": "Auf diesem Computer lassen sich keine Teamfavoriten speichern.",
+        "title": "Gespeicherte Teams",
+        "navigation": "Gespeicherte Teams und Vorlagen",
+        "new": "Neues gespeichertes Team",
+        "saveNew": "Als neues Team speichern",
+        "empty": "Noch keine gespeicherten Teams.",
+        "unavailable": "Auf diesem Computer lassen sich keine Teams speichern.",
         "customized": "Angepasst",
-        "save": "Team als Favorit speichern",
-        "saved": "Als Favorit gespeichert",
-        "remove": "Team aus den Favoriten entfernen",
-        "removeNamed": "{{name}} aus den Favoriten entfernen",
+        "save": "Team speichern",
+        "saved": "Team gespeichert",
+        "remove": "Aus gespeicherten Teams entfernen",
+        "removeNamed": "{{name}} aus gespeicherten Teams entfernen",
         "rename": "Umbenennen",
         "renameNamed": "{{name}} umbenennen",
-        "name": "Name des Favoriten",
-        "limit": "Bis zu 50 Favoriten sind möglich. Entferne einen, um einen neuen zu speichern.",
+        "name": "Name des gespeicherten Teams",
+        "limit": "Du kannst bis zu 50 Teams speichern. Entferne eines, um ein neues zu speichern.",
         "invalid": "Einige Einstellungen müssen geprüft werden.",
         "conflict": "Dieses gespeicherte Team wurde an anderer Stelle aktualisiert.",
-        "writeFailed": "Änderungen an den Favoriten konnten nicht gespeichert werden.",
+        "writeFailed": "Die Änderungen am Team konnten nicht gespeichert werden.",
         "fix": {
           "executionDevice": "Prüfe den Computer für dieses Mitglied.",
           "companion": "Prüfe den gewählten Freund.",
           "model": "Prüfe Modell und Berechtigungen.",
           "project": "Wähle einen verfügbaren Projektordner.",
-          "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende den Favoriten erneut an, sobald der Computer online ist.",
+          "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende das gespeicherte Team erneut an, sobald der Computer online ist.",
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
         "blank": "Leere Zusammenstellung",
-        "modified": "Geändert",
-        "saveChanges": "Änderungen speichern",
-        "restore": "Gespeicherte Version wiederherstellen",
-        "removeModifiedWarning": "Dieser Favorit enthält ungespeicherte Änderungen. Beim Entfernen gehen die Änderungen verloren.",
+        "modified": "Ungespeichert",
+        "saveChanges": "Teamänderungen speichern",
+        "restore": "Gespeichertes Team wiederherstellen",
+        "removeModifiedWarning": "Dieses Team enthält ungespeicherte Änderungen. Wenn du es aus den gespeicherten Teams entfernst, gehen die Änderungen verloren.",
         "keepFavorite": "Behalten"
       },
       "templates": "Vorlagen",
