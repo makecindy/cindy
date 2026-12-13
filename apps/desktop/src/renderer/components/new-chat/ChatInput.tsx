@@ -1,5 +1,6 @@
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
+import { WinterCap } from '@/components/xmas/WinterDecor';
 import {
   useCallback,
   useEffect,
@@ -423,6 +424,8 @@ import {
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
 import {
+  getCachedCapabilities,
+  prefetchDeviceCapabilities,
   useAgentCapabilities,
   type AgentKind,
   type PermissionModeDescriptor,
@@ -765,6 +768,7 @@ interface ChatInputProps {
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void;
   selectedFavoriteUid?: string | null;
+  awaitingCreation?: boolean;
 }
 
 const LOCAL_MODEL_MEMORY: ModelMemoryAccessors = {
@@ -976,6 +980,7 @@ export function ChatInput({
   draftModelUnavailable,
   preserveDraftModel = false,
   settingsLocked: settingsLockedProp = false,
+  awaitingCreation = false,
   manualCompacting = false,
   isStreaming = false,
   isAgentBusy,
@@ -1523,13 +1528,38 @@ export function ChatInput({
   }, [initialModel, initialEffort, initialProviderId, fastMode, pendingRemoteSwitch]);
 
   const agentKind = vendorKeyToAgentKind(vendorKey);
-  const ccCaps = useAgentCapabilities('claude-code', catalogDeviceId);
-  const codexCaps = useAgentCapabilities('codex', catalogDeviceId);
-  const piCaps = useAgentCapabilities('pi', catalogDeviceId);
+  const knownCatalogAgentKind: AgentKind | null =
+    pluginEngineActive && !agentSwitchIntent
+      ? null
+      : (runtimeEffective || composerSelection.pending)
+        ? composerSelection.display.agentKind
+        : agentKind;
+  const needRemoteCatalogCaps = !catalogDeviceId || !(pluginEngineActive && !agentSwitchIntent);
+  const ccCaps = useAgentCapabilities(
+    !catalogDeviceId || (needRemoteCatalogCaps && (!knownCatalogAgentKind || knownCatalogAgentKind === 'claude-code'))
+      ? 'claude-code'
+      : null,
+    catalogDeviceId,
+  );
+  const codexCaps = useAgentCapabilities(
+    !catalogDeviceId || (needRemoteCatalogCaps && (!knownCatalogAgentKind || knownCatalogAgentKind === 'codex'))
+      ? 'codex'
+      : null,
+    catalogDeviceId,
+  );
+  const piCaps = useAgentCapabilities(
+    !catalogDeviceId ||
+      (needRemoteCatalogCaps &&
+        (!knownCatalogAgentKind || knownCatalogAgentKind === 'pi' || runtimeAgentKind === 'pi'))
+      ? 'pi'
+      : null,
+    catalogDeviceId,
+  );
+  const effectiveActiveAgentKind = knownCatalogAgentKind ?? agentKind;
   const activeAgentCapabilities =
-    agentKind === 'codex'
+    effectiveActiveAgentKind === 'codex'
       ? codexCaps.capabilities
-      : agentKind === 'pi'
+      : effectiveActiveAgentKind === 'pi'
         ? piCaps.capabilities
         : ccCaps.capabilities;
 
@@ -1575,7 +1605,7 @@ export function ChatInput({
 
   const remoteConnStatus = useRemoteSessionConnection(deviceLinkDeviceId ?? undefined);
   const [remoteReconnectEpoch, setRemoteReconnectEpoch] = useState(0);
-  const remoteWasConnectedRef = useRef(false);
+  const remoteWasConnectedRef = useRef(remoteConnStatus === 'connected');
   useEffect(() => {
     const connected = remoteConnStatus === 'connected';
     if (connected && !remoteWasConnectedRef.current) setRemoteReconnectEpoch((n) => n + 1);
@@ -1583,7 +1613,7 @@ export function ChatInput({
   }, [remoteConnStatus]);
 
   useEffect(() => {
-    if (!sessionId || remoteHostId) return;
+    if (!sessionId || remoteHostId || awaitingCreation) return;
     let cancelled = false;
     const writeSeq = getAgentSwitchWriteSeq(sessionId);
     const intentRev = makerChatStore.getAgentSwitchIntentRev(sessionId);
@@ -1608,7 +1638,7 @@ export function ChatInput({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, deviceLinkDeviceId, remoteHostId, remoteReconnectEpoch]);
+  }, [sessionId, deviceLinkDeviceId, remoteHostId, remoteReconnectEpoch, awaitingCreation]);
 
   const permissionCycleOptions = useMemo(
     () =>
@@ -4035,7 +4065,7 @@ export function ChatInput({
   );
 
   const paletteAgentKind = runtimeAgentKind ?? agentKind ?? 'claude-code';
-  const slashContextReady = !sessionId || runtimeAgentKind != null || !!pluginEngineSession;
+  const slashContextReady = !awaitingCreation && (!sessionId || runtimeAgentKind != null || !!pluginEngineSession);
   const slashWorkingDir = sessionId ? initialWorkingDir : workingDir;
   const isRemoteSession = !!remoteHostId;
   const slashCommandContextKey = JSON.stringify([
@@ -4138,18 +4168,18 @@ export function ChatInput({
   }, [reloadSlashCommands]);
 
   useEffect(() => {
+    if (deviceLinkDeviceId) return;
     return window.electronAPI.skillhub?.onLocalStateChanged?.(() => {
       void reloadSlashCommands({ forceReload: true });
     });
-  }, [reloadSlashCommands]);
+  }, [deviceLinkDeviceId, reloadSlashCommands]);
 
-  useEffect(
-    () =>
-      window.electronAPI.maker.onPiPackagesChanged(() => {
-        reloadSlashCommands({ forceReload: true });
-      }),
-    [reloadSlashCommands],
-  );
+  useEffect(() => {
+    if (deviceLinkDeviceId) return;
+    return window.electronAPI.maker.onPiPackagesChanged(() => {
+      reloadSlashCommands({ forceReload: true });
+    });
+  }, [deviceLinkDeviceId, reloadSlashCommands]);
   useEffect(() => {
     const roster = buddy
       ? composerSlashCommands.map((command) => {
@@ -6143,11 +6173,12 @@ export function ChatInput({
         deviceProviders: remoteProviders.providers,
         localProviders: providers,
         capabilities:
-          currentModelAgentKind === 'codex'
+          (currentModelAgentKind === 'codex'
             ? codexCaps.capabilities
             : currentModelAgentKind === 'pi'
               ? piCaps.capabilities
-              : ccCaps.capabilities,
+              : ccCaps.capabilities) ??
+          (currentModelAgentKind ? getCachedCapabilities?.(currentModelAgentKind, catalogDeviceId) ?? null : null),
         providerId,
         modelId: targetModelId,
         agentKind: currentModelAgentKind,
@@ -6682,6 +6713,28 @@ export function ChatInput({
                 providerEffort,
                 rememberedEffort: getRememberedEffort(newModelId),
               });
+        const wantsFastMode = overrides?.fastMode ?? (
+          providerId && modelMemory
+            ? modelMemory.getFast(targetAgentKind, providerId, newModelId) ?? false
+            : false
+        );
+        const existingTargetCaps =
+          (targetAgentKind === 'codex'
+            ? codexCaps.capabilities
+            : targetAgentKind === 'pi'
+              ? piCaps.capabilities
+              : ccCaps.capabilities) ??
+          getCachedCapabilities?.(targetAgentKind, catalogDeviceId) ??
+          null;
+        if (!existingTargetCaps && wantsFastMode && !fromOtherCatalog && catalogDeviceId) {
+          await prefetchDeviceCapabilities?.(catalogDeviceId, [targetAgentKind]);
+          if (
+            !isSessionScopeCurrent(sourceSessionId, currentSessionIdRef.current) ||
+            writeSeq !== getAgentSwitchWriteSeq(sourceSessionId)
+          ) {
+            return false;
+          }
+        }
         const requestedFast = overrides?.fastMode ?? (
           providerId && modelMemory
             ? modelMemory.getFast(targetAgentKind, providerId, newModelId) ?? false
@@ -6692,11 +6745,13 @@ export function ChatInput({
           deviceProviders: remoteProviders.providers,
           localProviders: providers,
           capabilities:
-            targetAgentKind === 'codex'
+            (targetAgentKind === 'codex'
               ? codexCaps.capabilities
               : targetAgentKind === 'pi'
                 ? piCaps.capabilities
-                : ccCaps.capabilities,
+                : ccCaps.capabilities) ??
+            getCachedCapabilities?.(targetAgentKind, catalogDeviceId) ??
+            null,
           providerId,
           modelId: newModelId,
           agentKind: targetAgentKind,
@@ -8501,6 +8556,7 @@ export function ChatInput({
       {composerHeaderTarget === undefined ? pluginHeader : composerRegionVisible && pluginHeader &&
         composerHeaderTarget && createPortal(pluginHeader, composerHeaderTarget)}
       <div ref={paletteAnchorRef} className="relative w-full">
+        {composerRegionVisible && <WinterCap editor={editor} mascot={Boolean(sessionId)} busy={showStopButton} />}
         <ComposerCard
           ref={mergedCardRef}
           framed={showFusedWrapper}

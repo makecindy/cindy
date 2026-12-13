@@ -852,11 +852,19 @@ export function clearDraft(
 ): void {
   const key = draftKey(sessionId);
   clearNewTaskWorkerTeamDraftMemory(sessionId);
+  clearComposerDraftEntry(sessionId, key, opts?.reason);
+}
+
+function clearComposerDraftEntry(
+  sessionId: string,
+  key: string,
+  reason?: ComposerDraftClearReason,
+): void {
   cancelPendingDraftAttachments(sessionId);
   drafts.delete(key);
   voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
-  dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
+  dropPersistedDraft(sessionId, key, reason);
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
 }
@@ -1015,9 +1023,11 @@ export function moveDraftToSession(
   const sourceHostIsRemote =
     parseRemoteNewMakerDraftKey(fromSessionId) !== null ||
     remoteSessionDeviceResolver?.(fromSessionId) != null;
-  clearDraft(fromSessionId, {
-    reason: movedAttachments.length > 0 && !sourceHostIsRemote ? 'sent' : 'manual',
-  });
+  clearComposerDraftEntry(
+    fromSessionId,
+    fromKey,
+    movedAttachments.length > 0 && !sourceHostIsRemote ? 'sent' : 'manual',
+  );
   if (source?.permissionModeOverride !== undefined) {
     setDraftPermissionOverride(fromSessionId, source.permissionModeOverride);
   }
@@ -1289,7 +1299,7 @@ export function setBotGroupThreadAttachmentUrls(urls: readonly string[]): void {
   syncDraftUrlsToMain();
 }
 
-let lastReportedDraftUrlsKey = '';
+let lastReportedDraftUrlsKey: string | null = null;
 function syncDraftUrlsToMain(): void {
   try {
     const urls = getAllDraftAttachmentUrls();
@@ -1388,3 +1398,5 @@ export function subscribeDraft(sessionId: string, handler: DraftChangeListener):
     if (s.size === 0) listeners.delete(key);
   };
 }
+
+if (typeof window !== 'undefined') syncDraftUrlsToMain();

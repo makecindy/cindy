@@ -154,6 +154,64 @@ test('a remote smart routing save without the revision it was read at is refused
   assert.equal(calls[0][1].expectedRevision, 'r1');
 });
 
+test('remote smart routing save rechecks profile hold, hold generation, owner stamp, and caller guard before commit', async () => {
+  let held = null;
+  let holdGeneration = 1;
+  let ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let ownerReady = true;
+  let callerAllowed = true;
+  let commitAction = null;
+
+  const invoke = createHostService({
+    profileHold: () => held,
+    profileHoldGeneration: () => holdGeneration,
+    readOwnerStamp: () => ownerStamp,
+    isOwnerReady: () => ownerReady,
+    modelGroups: {
+      saveForSettings: async (_update, options) => {
+        commitAction?.();
+        options.assertCurrent();
+        return { revision: 'r2', config: { routes: [] } };
+      },
+    },
+  });
+
+  const runSave = () => invoke(
+    '/api/model-groups/settings-save',
+    { update: { routes: [] }, revision: 'r1' },
+    {
+      assertCurrent: () => {
+        if (!callerAllowed) throw new Error('[OWNER_CHANGED] caller lost ownership');
+      },
+    },
+  );
+
+  commitAction = () => { held = HELD; };
+  await assert.rejects(runSave(), isHeldRefusal);
+
+  held = null;
+  commitAction = () => { holdGeneration += 1; };
+  await assert.rejects(runSave(), /\[PRECONDITION_FAILED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: 'owner-b', ownerGeneration: 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: ownerStamp.dataOwnerId, ownerGeneration: ownerStamp.ownerGeneration + 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerReady = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  ownerReady = true;
+  commitAction = () => { callerAllowed = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  callerAllowed = true;
+  commitAction = null;
+  const ok = await runSave();
+  assert.equal(ok.status, 200);
+});
+
 test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {
   const calls = [];
   const invoke = createHostService({ input: { move: async (...args) => { calls.push(args); return { ok: true }; } } });

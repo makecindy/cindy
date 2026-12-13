@@ -1,3 +1,5 @@
+import { createSessionGoalControls } from '../../../desktop/src/main/maker-ipc/sessionGoalControlCore.js';
+import { captureSessionControlLease, type SessionControlAdmission } from './session-control-admission.js';
 import { OFF_SLEEP_WORK_GATE } from '../../../desktop/src/main/sleepAware.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -50,6 +52,7 @@ interface GoalInput {
 
 export function createHostGoalRuntime(deps: {
   input: GoalInput;
+  admission?: SessionControlAdmission;
   getOwner(): CurrentDbClientSnapshot | null;
   ownerStamp(): HostIpcOwnerStamp;
   isReady(): boolean;
@@ -73,9 +76,12 @@ export function createHostGoalRuntime(deps: {
   }
 
   function createScope(owner: CurrentDbClientSnapshot, stamp: HostIpcOwnerStamp) {
+    const lease = deps.admission?.current();
+    const assertLease = deps.admission && captureSessionControlLease(deps.admission, lease);
     const holdGeneration = input.profileHoldGeneration();
     let retired = false;
     const assertWrite = () => {
+      assertLease?.();
       if (retired || deps.getOwner() !== owner || !deps.isReady() ||
           !matchesHostIpcOwnerStamp(stamp, deps.ownerStamp())) {
         throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
@@ -152,7 +158,7 @@ export function createHostGoalRuntime(deps: {
       persistGoalNotice: (id, goalNotice) => persist(id, 'assistant', '', { goalNotice }),
     });
     return {
-      owner, stamp, holdGeneration, controller, assertWrite,
+      owner, stamp, holdGeneration, lease, controller, assertWrite,
       inputIdle: (id: string) => finish(id, () => controller.maybeContinueActiveGoal(id)),
       retire() {
         retired = true;
@@ -165,7 +171,26 @@ export function createHostGoalRuntime(deps: {
     current = undefined;
   }
 
+  function scopeFor(ingress: HostIpcOwnerStamp) {
+    const owner = readOwner(ingress);
+    if (!current || current.owner !== owner || !matchesHostIpcOwnerStamp(current.stamp, ingress)
+        || current.holdGeneration !== input.profileHoldGeneration() || current.lease !== deps.admission?.current()) {
+      retire();
+      current = createScope(owner, ingress);
+    }
+    return current;
+  }
+
   return {
+    controls(ingress: HostIpcOwnerStamp) {
+      if (!deps.admission) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
+      const scope = scopeFor(ingress);
+      scope.assertWrite();
+      return createSessionGoalControls(async () => {
+        scope.assertWrite();
+        return scope.controller;
+      }, assertTaskAcceptsInput);
+    },
     async ownsAutomaticRecovery(id: string) {
       const owner = deps.getOwner();
       return owner ? goalOwnsAutomaticRecovery(() => owner.client.drizzle, id) : false;
@@ -177,13 +202,8 @@ export function createHostGoalRuntime(deps: {
       return state ? toPayload(state) : null;
     },
     async set(inputGoal: SetGoalInput, ingress: HostIpcOwnerStamp, signal: AbortSignal) {
-      const owner = readOwner(ingress);
-      if (!current || current.owner !== owner || !matchesHostIpcOwnerStamp(current.stamp, ingress)
-          || current.holdGeneration !== input.profileHoldGeneration()) {
-        retire();
-        current = createScope(owner, ingress);
-      }
-      const scope = current;
+      const scope = scopeFor(ingress);
+      const { owner } = scope;
       const row = owner.client.drizzle.select({ agentKind: sessions.agentKind })
         .from(sessions).where(eq(sessions.id, inputGoal.sessionId)).get();
       if (!row) throwIpcError('NOT_FOUND', 'Goal task does not exist');

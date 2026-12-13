@@ -1,3 +1,4 @@
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isRemoteSessionDeletionUnknown, isSharedTaskPeer } from '@cindy/device-link';
 import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
@@ -687,10 +688,42 @@ export function useSessionListActions(options?: {
     runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin');
   }, [runSwipeAction]);
 
+  const recordInboxHandled = useCallback(async (session: RemoteSession, reopen = false): Promise<boolean> => {
+    if (session.inboxHandledAt === undefined) return true;
+    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    if (!devices) {
+      Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
+      return false;
+    }
+    const inboxHandled = reopen && session.inboxHandledAt
+      ? { reopen: session.inboxHandledAt }
+      : session.lastActivityAt ?? session.userSendAt ?? null;
+    try {
+      const updated = await withTransientRemoteRetry(() => invoke<RemoteSession>(
+        devices.rpcDeviceId,
+        'local-db:sessions:patch-meta',
+        [session.id, { inboxHandled }],
+      ));
+      if (reopen ? updated?.inboxHandledAt !== null : typeof updated?.inboxHandledAt !== 'string') {
+        Alert.alert(t('devices.list.alert.actionFailed'));
+        return false;
+      }
+      remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
+      return true;
+    } catch (err) {
+      Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
+      return false;
+    }
+  }, [invoke, preferredRpcDeviceId, t]);
+
   const archiveSession = useCallback((session: RemoteSession) => {
+    if (isInboxModeRef.current() && isHandledImTask(session)) {
+      void recordInboxHandled(session, true);
+      return;
+    }
     const { action } = statusToggleAction(session.status);
     runSwipeAction(session, action, { hapticOnSuccess: 'commit' });
-  }, [runSwipeAction]);
+  }, [recordInboxHandled, runSwipeAction]);
 
   const showSessionOptions = useCallback((session: RemoteSession, context?: SessionOptionsContext) => {
     const device = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
@@ -888,32 +921,6 @@ export function useSessionListActions(options?: {
     });
   }, [createSwipeHapticReceipt, executeMarkSessionRead]);
 
-  const recordInboxHandled = useCallback(async (session: RemoteSession): Promise<boolean> => {
-    if (session.inboxHandledAt === undefined) return true;
-    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
-    if (!devices) {
-      Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
-      return false;
-    }
-    const inboxHandled = session.lastActivityAt ?? session.userSendAt ?? null;
-    try {
-      const updated = await withTransientRemoteRetry(() => invoke<RemoteSession>(
-        devices.rpcDeviceId,
-        'local-db:sessions:patch-meta',
-        [session.id, { inboxHandled }],
-      ));
-      if (typeof updated?.inboxHandledAt !== 'string') {
-        Alert.alert(t('devices.list.alert.actionFailed'));
-        return false;
-      }
-      remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
-      return true;
-    } catch (err) {
-      Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
-      return false;
-    }
-  }, [invoke, preferredRpcDeviceId, t]);
-
   const completeSession = useCallback((session: RemoteSession) => {
     const closeRow = swipeRegistry.captureSessionRowClose(session.id);
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
@@ -962,7 +969,7 @@ export function useSessionListActions(options?: {
       }
       return;
     }
-    if (session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
+    if (session.imInboxBound || session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
       const endPreview = beginInboxPreview();
       void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
         .then(async (read) => read && recordInboxHandled(session))

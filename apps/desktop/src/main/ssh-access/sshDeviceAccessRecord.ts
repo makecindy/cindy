@@ -16,12 +16,15 @@ const BLOCKS: ReadonlySet<string> = new Set([
 ]);
 
 export type SshDeviceTargetStatus = 'pending' | 'ready' | 'off' | 'blocked' | 'revoked' | 'removed' | 'error';
+export type SshDeviceTransport = 'direct' | 'tunnel';
+export const SSH_DEVICE_TUNNEL_HOSTNAME = '127.0.0.1';
 
 export interface SshDeviceEndpointRecord {
   user: string;
   port: number;
   hostname: string;
   hostKeys: string[];
+  transport: SshDeviceTransport;
 }
 
 export interface SshDeviceTargetRecord {
@@ -88,7 +91,9 @@ function normalizeEndpoint(raw: unknown): SshDeviceEndpointRecord | null {
     .filter((key): key is string => typeof key === 'string' && HOST_KEY.test(key))
     .filter((key, index, all) => all.indexOf(key) === index)
     .slice(0, 6);
-  return hostKeys.length ? { user: root.user, port, hostname: root.hostname, hostKeys } : null;
+  const transport: SshDeviceTransport = root.transport === 'tunnel' ? 'tunnel' : 'direct';
+  if (transport === 'tunnel' && root.hostname !== SSH_DEVICE_TUNNEL_HOSTNAME) return null;
+  return hostKeys.length ? { user: root.user, port, hostname: root.hostname, hostKeys, transport } : null;
 }
 
 function normalizeTarget(raw: unknown): SshDeviceTargetRecord | null {

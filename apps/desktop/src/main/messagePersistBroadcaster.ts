@@ -219,29 +219,33 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     queueSamplingSettlement(assistantSamplingSettlements.put({ sessionId, persistId, patch }));
   }
 
-  function queueSamplingSettlement(entry: PendingSamplingSettlement): void {
+  function queueSamplingSettlement(entry: PendingSamplingSettlement, guard?: () => void): void {
     enqueueWrite(
       entry.sessionId,
       `assistant_sampling_meta:${entry.sessionId}:${entry.persistId}`,
       async (ownerScope) => {
-        const patched = await patchMessageAgentMetaWithResult(
-          entry.sessionId,
-          entry.persistId,
-          entry.patch,
-        );
+        guard?.();
+        const patched = guard
+          ? await patchMessageAgentMetaWithResult(entry.sessionId, entry.persistId, entry.patch, guard)
+          : await patchMessageAgentMetaWithResult(entry.sessionId, entry.persistId, entry.patch);
+        guard?.();
         assistantSamplingSettlements.acknowledge(entry);
         if (patched)
           await broadcastMessageAgentMetaUpdate(entry.sessionId, entry.persistId, ownerScope);
       },
+      !guard,
     );
   }
 
-  async function flushAssistantSamplingMetadata(sessionId: string): Promise<boolean> {
+  async function flushAssistantSamplingMetadata(sessionId: string, guard?: () => void): Promise<boolean> {
+    guard?.();
     await drainSessionWrites(sessionId);
+    guard?.();
     const unsettled = assistantSamplingSettlements.list(sessionId);
     if (!unsettled.length) return true;
-    for (const entry of unsettled) queueSamplingSettlement(entry);
+    for (const entry of unsettled) queueSamplingSettlement(entry, guard);
     await drainSessionWrites(sessionId);
+    guard?.();
     return assistantSamplingSettlements.list(sessionId).length === 0;
   }
 
@@ -734,6 +738,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     label: string,
     fn: (ownerScope: OwnerScope) => Promise<unknown>,
+    retryOnFailure = true,
   ): void {
     const ownerScope = captureOwnerScope();
     writeChain = writeChain
@@ -743,13 +748,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           return;
         }
         if (deps.onPersistenceError && failedWrites.length) {
+          if (!retryOnFailure) return;
           pushFailedWrite({ label, ownerScope, perform: fn });
           return;
         }
         return fn(ownerScope);
       })
       .catch((err) => {
-        if (deps.onPersistenceError && isOwnerScopeCurrent(ownerScope)) {
+        if (retryOnFailure && deps.onPersistenceError && isOwnerScopeCurrent(ownerScope)) {
           pushFailedWrite({ label, ownerScope, perform: fn });
           deps.onPersistenceError(err);
         }

@@ -9,6 +9,7 @@ import { PassThrough, Writable } from 'node:stream';
 import test, { mock } from 'node:test';
 import { promisify } from 'node:util';
 import ts from 'typescript';
+import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.ts';
 import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 
@@ -293,7 +294,13 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
   const ports = {
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
     migrationProgress: { finish() {} },
-    process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} } },
+    process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} }, memoryUsage: process.memoryUsage },
+    createLogger: () => ({ info() {}, warn }),
+    startMemoryLog(options) {
+      const stop = startMemoryLog(options);
+      t.after(stop);
+      return stop;
+    },
     console: { log() {}, warn, error() {} }, resolveHostRegion() {}, publishHostEndpoint() {}, resolveHostDataDir: () => profileDir,
     cleanExpiredSessionImageTransfers: async () => undefined,
     resolveHostAppDataDir: () => profileDir,

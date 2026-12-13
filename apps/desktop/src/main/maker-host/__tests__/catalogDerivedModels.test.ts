@@ -244,7 +244,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     });
     expect(flatModels.find((m) => m.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -275,7 +275,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     ).toMatchObject({ efforts: [], defaultEffort: null });
     expect(resolvePiRuntimeModelDescriptor(catalog, 'xai', 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 

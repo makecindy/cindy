@@ -15,7 +15,7 @@ import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBasel
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
 import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
-import { runDirectSendProviderGroupBeforeSend } from '../imSessionBootstrap';
+import { runProviderGroupBeforeSend } from '../imSessionBootstrap';
 
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
@@ -124,7 +124,7 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     isProviderShareAgentDeviceId: () => false,
     getSessionRowSnapshotStrict: async () => null,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
-    runDirectSendProviderGroupBeforeSend,
+    runProviderGroupBeforeSend,
     providerGroupService: null,
     dbToMakerEngineKind,
     log: { warn: vi.fn() },

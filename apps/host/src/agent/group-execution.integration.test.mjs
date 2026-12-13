@@ -13,6 +13,7 @@ import {
 import { REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import { CONTEXT_OVERFLOW_REASON } from '@cindy/maker-core';
+import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -650,6 +651,38 @@ test('standalone Host edits a thread reply, reruns its active execution once, an
   } finally {
     f.hold(false);
   }
+});
+
+test('revoking the profile lease during the group snapshot prevents the subsequent message edit', { timeout: 15_000 }, async t => {
+  let retire;
+  const f = await fixture(t, { loopback: true, beforeRequest(route, method) {
+    if (method === 'GET' && route.endsWith('/snapshot')) retire?.();
+  } });
+  const profileDir = path.dirname(f.sqlite.name);
+  const occupancy = await acquireHostAdmission(profileDir, {
+    verifyRetirement: async () => {}, fenceDatabases: async () => {},
+  }, true);
+  t.after(occupancy.release);
+  const ctx = testAssemblyContext({
+    admission: occupancy.admission, profileDir, groupMessageEditor: f.groupEntry,
+    assertWritable: f.assertWritable, profileHoldGeneration: f.profileHoldGeneration,
+    localDbAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false },
+  });
+  assert.equal(ctx.admission.profile, realpathSync(profileDir));
+  const entry = findHostIpcEntry('maker:chat-server:editMessage');
+  const proxy = await groupIpcProxy(t, f, [entry], groupMessageEditFamily.bind(ctx));
+  const source = f.say(f.human, 'Original content');
+  let retired = false;
+  retire = () => {
+    retired = true;
+    occupancy.release();
+  };
+  const result = await proxy.invoke(entry, [{ groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+    clientId: randomUUID(), text: 'Updated' }], { id: 'edit-window', signal: new AbortController().signal }).catch(error => error);
+  assert.equal(retired, true);
+  assert.ok(result instanceof Error || result.ok === false, JSON.stringify(result));
+  assert.equal(source.content[0].text, 'Original content');
+  assert.ok(!f.requests.some(r => r.method === 'PATCH'));
 });
 
 test('a committed stop-only edit retires its Host planner after the PATCH receipt is lost', { timeout: 15_000 }, async t => {

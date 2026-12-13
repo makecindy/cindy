@@ -2,7 +2,7 @@ import { acceptSharedTurnValue } from '../../remote-agent/sharedTurnValue.js';
 import { createGuestProviderRouteBinder } from '../../remote-agent/host/providerAccess.js';
 import { bindPoolExecutionRoute, registerSessionSubscriptionAccount } from '../../subscription-accounts/session.js';
 import { providerShareGuestPeer } from '@cindy/device-link';
-import type { ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
@@ -1988,6 +1988,59 @@ describe('production Session event pipeline', () => {
     },
   );
 
+  it.each([
+    {
+      label: 'ACP cancelled done without assistant text',
+      source: undefined,
+      data: { type: 'acp/prompt_end', status: 'cancelled', result: '', stopReason: 'cancelled' },
+      expectedDiagnostic: 'Turn ended with status: cancelled',
+    },
+    {
+      label: 'Claude is_error done',
+      source: 'claude-code' as const,
+      data: { is_error: true, result: '', message: 'Approval timed out' },
+      expectedDiagnostic: 'Approval timed out',
+    },
+    {
+      label: 'Codex interrupted raw status done',
+      source: 'codex' as const,
+      data: { raw: { id: 'turn-1', status: 'interrupted' } },
+      expectedDiagnostic: 'Turn ended with status: interrupted',
+    },
+  ])('settles Orca Worker terminal as error on $label', async ({ source, data, expectedDiagnostic }) => {
+    const h = harness();
+    h.emit(event('done', data, source ? { source } : {}));
+    await microtasks();
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'task',
+        status: 'error',
+        diagnostic: expectedDiagnostic,
+      }),
+    );
+    await h.dispose();
+  });
+
+  it('stashes unsuccessful done with error status when a provider group switch holds the Worker terminal', async () => {
+    const h = harness();
+    const stashWorker = vi.fn();
+    (h.deps as { stashProviderGroupHeldWorkerTerminal?: unknown }).stashProviderGroupHeldWorkerTerminal = stashWorker;
+    h.deps.agentInputCoordinatorHolder.getProviderGroupSwitchHoldId.mockReturnValue(7);
+    h.emit(event('done', { type: 'acp/prompt_end', status: 'cancelled', result: '', stopReason: 'cancelled' }));
+    await microtasks();
+    expect(stashWorker).toHaveBeenCalledWith(
+      'task',
+      7,
+      expect.objectContaining({
+        status: 'error',
+        diagnostic: 'Turn ended with status: cancelled',
+      }),
+      null,
+    );
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
   it.each(['claude-code', 'pi'] as const)(
     'keeps a normal %s reply eligible for the successful assistant seal',
     async (source) => {
@@ -2833,6 +2886,73 @@ describe('usage through the production event pipeline', () => {
     } finally {
       await h.dispose();
     }
+  });
+
+  it('records maxRequestInputTokens for reliable Codex segments', async () => {
+    const h = harness();
+    pricing(false);
+    h.emit(event('done', {
+      usage: {
+        promptTokens: 300_000,
+        completionTokens: 20_000,
+        cachedTokens: 0,
+        segments: [
+          { id: 'c1', model: 'test-model', inputTokens: 140_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          { id: 'c2', model: 'test-model', inputTokens: 160_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+        ],
+      },
+    }));
+    await microtasks();
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+      turnUsageDetails: expect.objectContaining({ maxRequestInputTokens: 160_000 }),
+    }));
+    await h.dispose();
+  });
+
+  it('prices complete-segment Claude subscription turns when a flat subagent model has no observed segments', async () => {
+    const h = harness();
+    effects.fn('getSessionProvider').mockReturnValue('anthropic');
+    effects.fn('consumeLastAssistantPersistId').mockReturnValue('assistant-row');
+    effects.fn('getActiveCatalog').mockReturnValue(BUNDLED_CATALOG);
+    effects.fn('getReferenceModelPricing').mockReturnValue({
+      anthropic: {
+        'claude-opus-5-5\u0000claude-code': {
+          providerId: 'anthropic', modelId: 'claude-opus-5-5', currency: 'USD', source: 'subscription-reference', approximate: true,
+          inputPerMtok: 4, outputPerMtok: 20, cacheReadPerMtok: 0.2, cacheCreatePerMtok: 5,
+        },
+        'claude-sonnet-5-5\u0000claude-code': {
+          providerId: 'anthropic', modelId: 'claude-sonnet-5-5', currency: 'USD', source: 'subscription-reference', approximate: true,
+          inputPerMtok: 2, outputPerMtok: 10, cacheReadPerMtok: 0.1, cacheCreatePerMtok: 2.5,
+        },
+      },
+    });
+    effects.fn('getCodexProviderSubscriptionValuePrice').mockImplementation(
+      (_provider: string, model: string, catalog: Record<string, Record<string, unknown>> | undefined) =>
+        catalog?.anthropic?.[`${model}\u0000claude-code`],
+    );
+    h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+    h.emit(event('done', {
+      modelUsageCumulativeStartsAtZero: true,
+      modelUsage: {
+        'claude-opus-5-5': { inputTokens: 100_000, outputTokens: 0, costUSD: 0.4 },
+        'claude-sonnet-5-5': { inputTokens: 50_000, outputTokens: 0, costUSD: 0.1 },
+      },
+      usageSegmentsComplete: true,
+      usageSegments: [{
+        id: 'claude:req-1:__main__',
+        model: 'claude-opus-5-5',
+        inputTokens: 100_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+    }, { source: 'claude-code' }));
+    await microtasks();
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+      money: expect.objectContaining({ currency: 'USD', kind: 'value-estimate', amount: expect.closeTo(0.5, 6) }),
+    }));
+    await h.dispose();
   });
 
   it('records incremental Codex usage receipts (root + subagent + terminal error) without double-counting on done or corrupting quota snapshots', async () => {

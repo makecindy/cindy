@@ -16,6 +16,7 @@ import {
   createOrcaTeamService,
   evaluateOrcaDeliveryScope,
   findFocusTargetWorker,
+  ORCA_AUTO_BRIDGE_FAILURE_HEADER,
   type DispatchWorkerMessageResult,
   type OrcaTeamServiceDeps,
   type OrcaWorkerRecordSnapshot,
@@ -5070,5 +5071,61 @@ describe('dispatch claim ledger wiring through the production entry', () => {
     expect(dispatchFactsForTurn('lead-1', 0)).toHaveLength(1);
     service.forgetSessionMemoryState('lead-1');
     expect(dispatchFactsForTurn('lead-1', 0)).toEqual([]);
+  });
+
+  it('marks an idle worker error and auto-bridges a blocked-head failure notice to Lead on rejected input', async () => {
+    const sendAutoBridgeToLead = vi.fn<OrcaTeamServiceDeps['sendAutoBridgeToLead']>(async () => ({ accepted: true }));
+    const broadcastOrcaWorkerChanged = vi.fn<OrcaTeamServiceDeps['broadcastOrcaWorkerChanged']>();
+    const { getWorker, service, setWorker } = createDeps({
+      sendAutoBridgeToLead,
+      broadcastOrcaWorkerChanged,
+    });
+    setWorker(createWorker({ status: 'idle' }));
+
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-initial',
+      error: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+    });
+
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    expect(sendAutoBridgeToLead).toHaveBeenCalledExactlyOnceWith(
+      'lead-1',
+      expect.stringContaining(ORCA_AUTO_BRIDGE_FAILURE_HEADER),
+      'worker-1',
+      undefined,
+      'orca-blocked:qm-initial',
+    );
+    const body = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(body).toContain('subscription account is unavailable');
+    expect(body).toContain('qm-initial');
+    expect(body).toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'idle' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-persisted',
+      error: 'LAZY_CREATE_FAILED: startup failed after persistence',
+      location: 'active-turn',
+    });
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    const persistedBody = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(persistedBody).toContain('was saved in Worker worker-session-1\'s history');
+    expect(persistedBody).not.toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'running' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-running',
+      error: 'LAZY_CREATE_FAILED: boom',
+    });
+    expect(getWorker().status).toBe('running');
+    expect(sendAutoBridgeToLead).not.toHaveBeenCalled();
   });
 });

@@ -4,8 +4,9 @@ import path from 'node:path';
 import { makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta, type SessionStorage, type StartSessionOptions } from '@cindy/maker-core';
 import { createRehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression';
+import { defaultIdleResidentWatermarks } from '../../remote-agent/host/idleReclaimPolicy';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
+import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
 import { AgentInputCoordinator } from '../agent-input-coordinator';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput, hasScheduledIdleReleaseAutoResume } from '../idleReleaseInputGates';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
@@ -27,7 +28,7 @@ function fixture(agentKind: IdleReleaseAgentKind = 'claude-code') {
   };
   let live: IdleClaudeSession[] = [session];
   const deps = {
-    agentKind,
+    agentKind, memoryPressure: vi.fn(() => false),
     listSessions: () => live, getSession: (id: string) => live.find(s => s.id === id),
     readMinutes: vi.fn(() => 30), isOrdinaryTask: vi.fn(async (_id: string, _nativeId: string) => true),
     hasPendingInput: vi.fn(async () => false), isHostBusy: vi.fn(() => false),
@@ -50,6 +51,127 @@ async function aged(f: ReturnType<typeof fixture>) {
 afterEach(() => vi.useRealTimers());
 
 describe('ordinary Claude idle runtime release', () => {
+  it.each([
+    { kind: 'codex', pressure: false, extra: 4, firstBatch: 4 },
+    { kind: 'acp', pressure: true, extra: 1, firstBatch: 2 },
+  ] as const)('drains $kind to the idle target across sweeps and stops there', async ({ kind, pressure, extra, firstBatch }) => {
+    const f = fixture(kind);
+    const { maxIdleResident, targetIdleResident } = defaultIdleResidentWatermarks();
+    const sessions = f.deps.listSessions;
+    const initial = maxIdleResident + extra;
+    for (let i = 1; i < initial; i++) sessions().push({ ...f.session, id: 'idle-' + i });
+    await f.watcher.scanNow();
+    f.advance(10);
+    f.deps.memoryPressure.mockReturnValue(pressure);
+    await f.watcher.scanNow();
+    expect(sessions()).toHaveLength(initial - firstBatch);
+
+    f.deps.memoryPressure.mockReturnValue(false);
+    const freshCount = maxIdleResident - sessions().length;
+    for (let i = 0; i < freshCount; i++) sessions().push({ ...f.session, id: 'new-' + i });
+    await f.watcher.scanNow();
+    expect(sessions()).toHaveLength(targetIdleResident + freshCount);
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(sessions()).toHaveLength(targetIdleResident + freshCount);
+    f.watcher.stop();
+  });
+
+  it.each(['pending', 'answer_in_flight', 'unavailable'] as const)('does not count %s questions toward the idle limit', async status => {
+    const f = fixture('codex');
+    const { maxIdleResident } = defaultIdleResidentWatermarks();
+    for (let i = 0; i < maxIdleResident; i++) f.deps.listSessions().push({ ...f.session, id: 'idle-' + i });
+    f.session.manageAsyncUserQuestions = () => {
+      if (status === 'unavailable') throw Error('unavailable');
+      return { questions: [{ request_id: 'q', question: 'Continue?', status }] };
+    };
+    await f.watcher.scanNow();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.deps.memoryPressure.mockReturnValue(true);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenCalledTimes(2);
+    expect(f.deps.listSessions()).toContain(f.session);
+    f.watcher.stop();
+  });
+
+  it('ends an active drain when the remaining ACP sessions acquire questions and keeps their original deadlines', async () => {
+    const f = fixture('acp');
+    const { maxIdleResident } = defaultIdleResidentWatermarks();
+    for (let i = 0; i < maxIdleResident; i++) f.deps.listSessions().push({ ...f.session, id: 'idle-' + i });
+    await f.watcher.scanNow();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenCalledTimes(4);
+    for (const session of f.deps.listSessions()) {
+      session.manageAsyncUserQuestions = () => ({ questions: [{ request_id: 'q', question: 'Continue?', status: 'pending' }] });
+    }
+    f.deps.listSessions().push({ ...f.session, id: 'fresh' });
+    await f.watcher.scanNow();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenCalledTimes(4);
+    f.advance(20);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenLastCalledWith('fresh', 30 * 60_000);
+    f.advance(80);
+    await f.watcher.scanNow();
+    expect(f.deps.listSessions()).toHaveLength(0);
+    f.watcher.stop();
+  });
+
+  it('keeps the pressure batch for eligible sessions when one question expires and another arrives during a lookup', async () => {
+    const f = fixture('codex');
+    const pending = () => ({ questions: [{ request_id: 'q', question: 'Continue?', status: 'pending' as const }] });
+    const late = { ...f.session, id: 'late' };
+    f.session.manageAsyncUserQuestions = pending;
+    await f.watcher.scanNow();
+    f.advance(115);
+    f.deps.listSessions().push(late, { ...late, id: 'first' }, { ...late, id: 'second' });
+    await f.watcher.scanNow();
+    f.deps.isOrdinaryTask.mockImplementation(async id => {
+      if (id === late.id) late.manageAsyncUserQuestions = pending;
+      return true;
+    });
+    f.advance(5);
+    f.deps.memoryPressure.mockReturnValue(true);
+    await f.watcher.scanNow();
+    expect(f.deps.released.mock.calls.map(([id]) => id)).toEqual(['task', 'first', 'second']);
+    expect(f.deps.listSessions()).toEqual([late]);
+    f.watcher.stop();
+  });
+
+  it('excludes running sessions from the idle limit and releases the oldest idle batch first', async () => {
+    const f = fixture('acp');
+    let running = true;
+    for (let i = 0; i < 20; i++) {
+      f.deps.listSessions().push({ ...f.session, id: 'busy-' + i, isTurnRunning: () => running });
+    }
+    await f.watcher.scanNow();
+    f.advance(12);
+    await f.watcher.scanNow();
+    running = false;
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledTimes(4);
+    expect(f.deps.close.mock.calls[0]?.[0]).toBe(f.session);
+  });
+
+  it('ignores quota broadcasts and reclaims a resumable Codex runtime under pressure', async () => {
+    const f = fixture('codex');
+    f.deps.memoryPressure.mockReturnValue(true);
+    await f.watcher.scanNow();
+    f.advance(4);
+    vi.mocked(f.session.onEvent).mock.calls[0]![0]({ type: 'account_usage', source: 'codex', data: null });
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(1);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+  });
   it('closes once only after the threshold, and observes a replacement for a fresh full period', async () => {
     const f = fixture(); await f.watcher.scanNow(); f.advance(29);
     await f.watcher.scanNow(); expect(f.deps.close).not.toHaveBeenCalled();
@@ -277,8 +399,8 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(eligible.get('task', 'native-history')).toBeUndefined();
     } finally { db.close(); }
   });
-  it('keeps ACP tasks warm for 90 minutes by default and while bound to active frequent or event-triggered schedules', () => {
-    expect(DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES).toBe(90);
+  it('allows idle ACP release after 30 minutes even with a schedule', () => {
+    expect(DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES).toBe(30);
     const db = database();
     try {
       db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('acp')}'`);
@@ -286,7 +408,7 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
       db.exec(`INSERT INTO schedules VALUES ('s-short', 'task', 'active', 0, 300000, NULL, NULL)`);
-      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
       db.exec(`UPDATE schedules SET status = 'paused' WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
@@ -294,13 +416,13 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
       db.exec(`UPDATE schedules SET status = 'active', manual = 1 WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
-      db.exec(`UPDATE schedules SET manual = 0, interval_ms = ${PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS + 1} WHERE id = 's-short'`);
+      db.exec(`UPDATE schedules SET manual = 0, interval_ms = 3600001 WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
       db.exec(`UPDATE schedules SET interval_ms = NULL, pr_trigger = '{"repo":"o/r","pr":1}' WHERE id = 's-short'`);
-      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
       db.exec(`UPDATE schedules SET pr_trigger = NULL, webhook_trigger = '{"enabled":true}' WHERE id = 's-short'`);
-      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
     } finally { db.close(); }
   });
   it.each([
