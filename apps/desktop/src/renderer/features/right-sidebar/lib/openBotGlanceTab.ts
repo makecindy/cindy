@@ -1,14 +1,22 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
-import { getSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
+import { getSidebarTabWindowsState, isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { setActiveGlobalTabId } from '../globalTabs';
 import { buildTabAvailabilities, projectAvailableTabs } from '../tabAvailability';
-import { DEFAULT_TAB_GROUP, getTabGroupAssignments, tabGroupOf } from '../tabGroups';
+import {
+  DEFAULT_TAB_GROUP,
+  getTabGroup,
+  getTabGroupAssignments,
+  setGroupActiveTabId,
+  setTabGroup,
+  tabGroupOf,
+} from '../tabGroups';
 import type { TabState } from '../types';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import {
   addOrFocusSingletonTab,
+  closeTab,
   ensureHydrated,
   getBucket,
   patchTabState,
@@ -214,17 +222,41 @@ export async function ensureBotGlanceOverviewTab(
   if (!bucketBefore.hydrated) {
     await ensureHydrated(sessionId);
   }
-  const bucket = getBucket(sessionId);
-  if (
-    hasRenderableAttachedSessionTab(bucket.tabs, bucket.activeTabId, {
-      remoteHostId: availabilityInput?.remoteHostId ?? null,
-      deviceLinkDeviceId:
-        availabilityInput !== undefined ? availabilityInput.deviceLinkDeviceId : (bot.deviceId ?? null),
-      subagentsAvailable: availabilityInput?.subagentsAvailable,
-    })
-  ) {
+  const availabilityOpts = {
+    remoteHostId: availabilityInput?.remoteHostId ?? null,
+    deviceLinkDeviceId:
+      availabilityInput !== undefined ? availabilityInput.deviceLinkDeviceId : (bot.deviceId ?? null),
+    subagentsAvailable: availabilityInput?.subagentsAvailable,
+  };
+  let bucket = getBucket(sessionId);
+  if (hasRenderableAttachedSessionTab(bucket.tabs, bucket.activeTabId, availabilityOpts)) {
     return null;
   }
+
+  let existing = bucket.tabs.find((tab) => tab.kind === 'bot-glance');
+  if (existing && isTabPoppedOut(existing.id)) {
+    await closeTab(sessionId, existing.id);
+    bucket = getBucket(sessionId);
+    if (hasRenderableAttachedSessionTab(bucket.tabs, bucket.activeTabId, availabilityOpts)) {
+      return null;
+    }
+    existing = bucket.tabs.find((tab) => tab.kind === 'bot-glance');
+    if (existing && isTabPoppedOut(existing.id)) {
+      return null;
+    }
+  }
+
+  if (existing) {
+    if (getTabGroup(existing.id) !== DEFAULT_TAB_GROUP) {
+      setTabGroup(existing.id, DEFAULT_TAB_GROUP);
+    }
+    setGroupActiveTabId(DEFAULT_TAB_GROUP, sessionId, existing.id);
+    if (bucket.activeTabId !== existing.id) {
+      await setActiveTab(sessionId, existing.id);
+    }
+    return existing.id;
+  }
+
   const initialState: BotGlanceTabState = {
     botId: bot.id,
     botName: bot.name,

@@ -4,151 +4,253 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const repoRoot = path.resolve(root, '../..');
-const desktopNativeDir = path.join(repoRoot, 'apps', 'desktop', 'native', 'remote-desktop');
-const nativeMediaDir = path.join(root, 'native-media');
-const outNativeDir = path.join(root, 'dist', 'native');
-fs.mkdirSync(outNativeDir, { recursive: true });
+export function resolveNativeMediaCargoTarget(
+  platform = process.platform,
+  arch = process.arch,
+) {
+  if (platform !== 'win32') return null;
+  if (arch === 'arm64') return 'aarch64-pc-windows-msvc';
+  if (arch === 'x64') return 'x86_64-pc-windows-msvc';
+  throw new Error(`Unsupported Windows native-media architecture: ${arch}`);
+}
 
-const cargoEnv = {
-  ...process.env,
-  PATH: `${path.join(os.homedir(), '.cargo', 'bin')}${path.delimiter}${process.env.PATH || ''}`,
-  ...(process.platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
-};
-
-execFileSync('cargo', ['build', '--release'], {
-  cwd: nativeMediaDir,
-  env: cargoEnv,
-  stdio: 'inherit',
-});
-
-const exe = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
-const built = path.join(nativeMediaDir, 'target', 'release', exe);
-const dest = path.join(outNativeDir, exe);
-fs.copyFileSync(built, dest);
-if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);
-
-if (process.platform === 'darwin') {
-  const macSrc = path.join(root, 'native-macos', 'cindy-macos-h264-capture.m');
-  const macDest = path.join(outNativeDir, 'cindy-macos-h264-capture');
-  execFileSync(
-    'xcrun',
-    [
-      'clang',
-      macSrc,
-      '-fobjc-arc',
-      '-fblocks',
-      '-O2',
-      '-framework',
-      'Foundation',
-      '-framework',
-      'AppKit',
-      '-framework',
-      'CoreGraphics',
-      '-framework',
-      'CoreImage',
-      '-framework',
-      'ImageIO',
-      '-framework',
-      'CoreMedia',
-      '-framework',
-      'CoreVideo',
-      '-framework',
-      'IOKit',
-      '-framework',
-      'VideoToolbox',
-      '-weak_framework',
-      'ScreenCaptureKit',
-      '-o',
-      macDest,
-    ],
-    { stdio: 'inherit' },
-  );
-  fs.chmodSync(macDest, 0o755);
-
-  const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-input-build-'));
-  try {
-    const caller = path.join(
-      repoRoot,
-      'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
+export function resolveCargoExecutable(
+  platform = process.platform,
+  homeDir = os.homedir(),
+  env = process.env,
+  fileExists = fs.existsSync,
+) {
+  if (platform === 'win32') {
+    const roots = [env.USERPROFILE, homeDir].filter(
+      (value, index, array) => Boolean(value) && array.indexOf(value) === index,
     );
-    const input = path.join(desktopNativeDir, 'macos-input.swift');
-    const main = path.join(inputBuild, 'main.swift');
-    const inputDest = path.join(outNativeDir, 'cindy-macos-desktop-input');
-    fs.writeFileSync(main, [caller, input].map((file) => fs.readFileSync(file, 'utf8')).join('\n'));
-    execFileSync('xcrun', [
-      'swiftc',
-      main,
-      '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist',
-      '-Xlinker', path.join(desktopNativeDir, 'macos-input-Info.plist'),
-      '-o', inputDest,
-    ], { stdio: 'inherit' });
-    fs.chmodSync(inputDest, 0o755);
-  } finally {
-    fs.rmSync(inputBuild, { recursive: true, force: true });
+    for (const root of roots) {
+      const candidate = path.join(root, '.cargo', 'bin', 'cargo.exe');
+      if (fileExists(candidate)) return candidate;
+    }
+  }
+  return 'cargo';
+}
+
+export function buildNativeMediaCargoPlan({
+  nativeMediaDir,
+  desktopNativeDir,
+  platform = process.platform,
+  arch = process.arch,
+  hasCargoConfig = false,
+}) {
+  const cargoTarget = resolveNativeMediaCargoTarget(platform, arch);
+  const exe = platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
+  const mediaArgs = ['build', '--release', ...(cargoTarget ? ['--target', cargoTarget] : [])];
+  const mediaBuiltPath = path.join(
+    nativeMediaDir,
+    'target',
+    ...(cargoTarget ? [cargoTarget] : []),
+    'release',
+    exe,
+  );
+  const winInputDir = path.join(desktopNativeDir, 'windows-input');
+  const winInputManifest = path.join(winInputDir, 'Cargo.toml');
+  const winInputTargetDir = path.join(nativeMediaDir, 'target', 'windows-input');
+  const cargoConfig = path.join(desktopNativeDir, '.cargo', 'config.toml');
+  const winInputArgs = [
+    'build',
+    '--release',
+    '--locked',
+    ...(cargoTarget ? ['--target', cargoTarget] : []),
+    ...(hasCargoConfig ? ['--config', cargoConfig] : []),
+    '--manifest-path',
+    winInputManifest,
+    '--target-dir',
+    winInputTargetDir,
+  ];
+  const winInputBuiltPath = path.join(
+    winInputTargetDir,
+    ...(cargoTarget ? [cargoTarget] : []),
+    'release',
+    'cindy-windows-desktop-input.exe',
+  );
+  return {
+    cargoTarget,
+    exe,
+    mediaArgs,
+    mediaBuiltPath,
+    winInputDir,
+    winInputManifest,
+    winInputArgs,
+    winInputBuiltPath,
+  };
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const entry = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(entry);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(entry);
   }
 }
 
-if (process.platform === 'win32') {
-  const winInputDir = path.join(desktopNativeDir, 'windows-input');
-  const winInputManifest = path.join(winInputDir, 'Cargo.toml');
-  if (fs.existsSync(winInputManifest)) {
-    const winInputTarget = path.join(nativeMediaDir, 'target', 'windows-input');
-    const cargoConfig = path.join(desktopNativeDir, '.cargo', 'config.toml');
-    const cargoArgs = [
-      'build',
-      '--release',
-      '--locked',
-      ...(fs.existsSync(cargoConfig) ? ['--config', cargoConfig] : []),
-      '--manifest-path',
-      winInputManifest,
-      '--target-dir',
-      winInputTarget,
-    ];
-    execFileSync('cargo', cargoArgs, {
-      cwd: winInputDir,
+function main() {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const repoRoot = path.resolve(root, '../..');
+  const desktopNativeDir = path.join(repoRoot, 'apps', 'desktop', 'native', 'remote-desktop');
+  const nativeMediaDir = path.join(root, 'native-media');
+  const outNativeDir = path.join(root, 'dist', 'native');
+  fs.mkdirSync(outNativeDir, { recursive: true });
+
+  const cargoConfig = path.join(desktopNativeDir, '.cargo', 'config.toml');
+  const plan = buildNativeMediaCargoPlan({
+    nativeMediaDir,
+    desktopNativeDir,
+    hasCargoConfig: fs.existsSync(cargoConfig),
+  });
+  const cargoExecutable = resolveCargoExecutable();
+  const existingPath = process.env.PATH ?? process.env.Path ?? '';
+  const cargoEnv = {
+    ...process.env,
+    ...(process.platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
+  };
+  if (process.platform === 'win32') {
+    for (const key of Object.keys(cargoEnv)) {
+      if (key !== 'PATH' && key.toLowerCase() === 'path') delete cargoEnv[key];
+    }
+  }
+  cargoEnv.PATH = `${path.join(os.homedir(), '.cargo', 'bin')}${path.delimiter}${existingPath}`;
+
+  execFileSync(cargoExecutable, plan.mediaArgs, {
+    cwd: nativeMediaDir,
+    env: cargoEnv,
+    stdio: 'inherit',
+  });
+
+  const dest = path.join(outNativeDir, plan.exe);
+  fs.copyFileSync(plan.mediaBuiltPath, dest);
+  if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);
+
+  if (process.platform === 'darwin') {
+    const macSrc = path.join(root, 'native-macos', 'cindy-macos-h264-capture.m');
+    const macDest = path.join(outNativeDir, 'cindy-macos-h264-capture');
+    execFileSync(
+      'xcrun',
+      [
+        'clang',
+        macSrc,
+        '-fobjc-arc',
+        '-fblocks',
+        '-O2',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'AppKit',
+        '-framework',
+        'CoreGraphics',
+        '-framework',
+        'CoreImage',
+        '-framework',
+        'ImageIO',
+        '-framework',
+        'CoreMedia',
+        '-framework',
+        'CoreVideo',
+        '-framework',
+        'IOKit',
+        '-framework',
+        'VideoToolbox',
+        '-weak_framework',
+        'ScreenCaptureKit',
+        '-o',
+        macDest,
+      ],
+      { stdio: 'inherit' },
+    );
+    fs.chmodSync(macDest, 0o755);
+
+    const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-input-build-'));
+    try {
+      const caller = path.join(
+        repoRoot,
+        'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
+      );
+      const input = path.join(desktopNativeDir, 'macos-input.swift');
+      const mainSwift = path.join(inputBuild, 'main.swift');
+      const inputDest = path.join(outNativeDir, 'cindy-macos-desktop-input');
+      fs.writeFileSync(
+        mainSwift,
+        [caller, input].map((file) => fs.readFileSync(file, 'utf8')).join('\n'),
+      );
+      execFileSync(
+        'xcrun',
+        [
+          'swiftc',
+          mainSwift,
+          '-Xlinker',
+          '-sectcreate',
+          '-Xlinker',
+          '__TEXT',
+          '-Xlinker',
+          '__info_plist',
+          '-Xlinker',
+          path.join(desktopNativeDir, 'macos-input-Info.plist'),
+          '-o',
+          inputDest,
+        ],
+        { stdio: 'inherit' },
+      );
+      fs.chmodSync(inputDest, 0o755);
+    } finally {
+      fs.rmSync(inputBuild, { recursive: true, force: true });
+    }
+  }
+
+  if (process.platform === 'win32' && fs.existsSync(plan.winInputManifest)) {
+    execFileSync(cargoExecutable, plan.winInputArgs, {
+      cwd: plan.winInputDir,
       env: cargoEnv,
       stdio: 'inherit',
     });
-    const winInputBuilt = path.join(winInputTarget, 'release', 'cindy-windows-desktop-input.exe');
-    fs.copyFileSync(winInputBuilt, path.join(outNativeDir, 'cindy-windows-desktop-input.exe'));
+    fs.copyFileSync(plan.winInputBuiltPath, path.join(outNativeDir, 'cindy-windows-desktop-input.exe'));
   }
-}
 
-if (process.platform === 'linux') {
-  const linuxBuildDir = path.join(nativeMediaDir, 'target', 'linux-helpers');
-  const captureBuildScript = path.join(desktopNativeDir, 'linux-capture', 'build.mjs');
-  if (fs.existsSync(captureBuildScript)) {
-    const captureStage = path.join(linuxBuildDir, 'capture');
-    execFileSync(process.execPath, [captureBuildScript, captureStage], {
-      cwd: repoRoot,
-      stdio: 'inherit',
-    });
-    for (const name of ['cindy-linux-desktop-capture', 'cindy-linux-gnome-capture']) {
-      const builtBin = path.join(captureStage, name);
-      if (fs.existsSync(builtBin)) {
-        const stagedBin = path.join(outNativeDir, name);
-        fs.copyFileSync(builtBin, stagedBin);
-        fs.chmodSync(stagedBin, 0o755);
+  if (process.platform === 'linux') {
+    const linuxBuildDir = path.join(nativeMediaDir, 'target', 'linux-helpers');
+    const captureBuildScript = path.join(desktopNativeDir, 'linux-capture', 'build.mjs');
+    if (fs.existsSync(captureBuildScript)) {
+      const captureStage = path.join(linuxBuildDir, 'capture');
+      execFileSync(process.execPath, [captureBuildScript, captureStage], {
+        cwd: repoRoot,
+        stdio: 'inherit',
+      });
+      for (const name of ['cindy-linux-desktop-capture', 'cindy-linux-gnome-capture']) {
+        const builtBin = path.join(captureStage, name);
+        if (fs.existsSync(builtBin)) {
+          const stagedBin = path.join(outNativeDir, name);
+          fs.copyFileSync(builtBin, stagedBin);
+          fs.chmodSync(stagedBin, 0o755);
+        }
+      }
+    }
+
+    const inputBuildScript = path.join(desktopNativeDir, 'linux-input', 'build.mjs');
+    if (fs.existsSync(inputBuildScript)) {
+      const inputStage = path.join(linuxBuildDir, 'input');
+      execFileSync(process.execPath, [inputBuildScript, inputStage], {
+        cwd: repoRoot,
+        stdio: 'inherit',
+      });
+      const builtInput = path.join(inputStage, 'cindy-linux-desktop-input');
+      if (fs.existsSync(builtInput)) {
+        const stagedInput = path.join(outNativeDir, 'cindy-linux-desktop-input');
+        fs.copyFileSync(builtInput, stagedInput);
+        fs.chmodSync(stagedInput, 0o755);
       }
     }
   }
 
-  const inputBuildScript = path.join(desktopNativeDir, 'linux-input', 'build.mjs');
-  if (fs.existsSync(inputBuildScript)) {
-    const inputStage = path.join(linuxBuildDir, 'input');
-    execFileSync(process.execPath, [inputBuildScript, inputStage], {
-      cwd: repoRoot,
-      stdio: 'inherit',
-    });
-    const builtInput = path.join(inputStage, 'cindy-linux-desktop-input');
-    if (fs.existsSync(builtInput)) {
-      const stagedInput = path.join(outNativeDir, 'cindy-linux-desktop-input');
-      fs.copyFileSync(builtInput, stagedInput);
-      fs.chmodSync(stagedInput, 0o755);
-    }
-  }
+  console.log(`[remote-daemon] native binaries staged to ${outNativeDir}`);
 }
 
-console.log(`[remote-daemon] native binaries staged to ${outNativeDir}`);
+if (isMainModule()) {
+  main();
+}

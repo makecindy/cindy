@@ -378,6 +378,8 @@
     "allowMemberMentionAllHint": "When on, all members can @everyone; when off, only the group owner and admins can. Only the group owner and admins can change this.",
     "allowMentionAllBots": "Allow @all buddies",
     "allowMentionAllBotsHint": "Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent.",
+    "botReplyInThread": "Bot replies in threads",
+    "botReplyInThreadHint": "Group Cindy and buddies reply in a thread under the original message. Existing threads stay as they are.",
     "topicModeSection": "Topic Mode",
     "topicMode": "Topic Mode",
     "topicModeHint": "Organizes the group feed into topics. Replies stay inside each topic and cannot be shared back to the main feed.",
@@ -557,6 +559,7 @@
   "mask": {
     "toolAccess": "Tool access",
     "catchup": {
+      "mentionedYou": "Mentioned you",
       "title": "Mentions of me",
       "me": "Me",
       "markAll": "Mark all as read",

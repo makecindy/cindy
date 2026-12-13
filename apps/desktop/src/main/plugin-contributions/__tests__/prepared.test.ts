@@ -41,7 +41,7 @@ vi.mock('../../cindy-brain/exportGhostPackage', () => ({
 }));
 vi.mock('../../plugin-market/ledger', () => ({
   PluginMarketLedger: class {
-    installationForAuthorization() {
+    installationForAuthorizationReadOnly() {
       return harness.ledger;
     }
   },
@@ -241,4 +241,17 @@ it('prepares the selected local instance while leaving a same-ID market copy int
   expect(entry.installationDir).toBe(local.dir);
   expect(() => prepared.assertPreparedInstallation(entry)).not.toThrow();
   expect(harness.ghosts[0]).toBe(root);
+});
+
+it('creates no artifact when the requesting document goes away during the installed snapshot', async () => {
+  let allowed = true;
+  harness.snapshot.mockImplementationOnce(async () => {
+    allowed = false;
+    return { status: 'prepared', bytes, contentSha256: 'fixed-content' };
+  });
+  await expect(prepared.prepareInstalledContribution('hello', 'manual', undefined, () => {
+    if (!allowed) throw Error('original document expired');
+  })).rejects.toThrow('original document expired');
+  expect(await fsp.readdir(harness.root)).toEqual([]);
+  expect(harness.inspect).not.toHaveBeenCalled();
 });

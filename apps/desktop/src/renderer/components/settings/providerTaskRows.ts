@@ -7,8 +7,8 @@ import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
-import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind, type ModelGroupCandidate } from '../../../shared/modelGroups';
-import { modelGroupRouteFor } from '../../../shared/modelGroupRouteFor';
+import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind } from '../../../shared/modelGroups';
+import { disabledModelGroupNextTurn } from '../../../shared/modelGroupNextTurn';
 import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
@@ -232,14 +232,16 @@ export function resolveProviderTaskNextTurn(
       : binding.routeName);
     return modelName ? { kind: 'pendingRoute', modelName, ...(selection ? { routeId: selection.id } : {}) } : undefined;
   }
+  const alignmentTarget = !pendingProfile && (!intent || intent.preparation === 'failed') ? binding?.alignmentTarget : undefined;
   const pending = intent?.preparation !== 'failed' && intent
     ? { agentKind: intent.target, model: intent.model, providerId: intent.providerId,
       deviceId: intent.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(intent.agentDeviceId, index) }
     : pendingProfile ? { ...pendingProfile,
-      deviceId: pendingProfile.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(pendingProfile.agentDeviceId, index) } : null;
+      deviceId: pendingProfile.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(pendingProfile.agentDeviceId, index) }
+    : alignmentTarget ? { ...alignmentTarget, deviceId: null } : null;
   if (pending && (
     pending.model !== current.model || pending.providerId !== (current.providerId ?? null) ||
-    normalizeDbEngineKind(pending.agentKind) !== normalizeDbEngineKind(current.agentKind) || pending.deviceId !== currentDeviceId
+    normalizeDbEngineKind(pending.agentKind) !== normalizeDbEngineKind(current.agentKind) || pending.deviceId !== currentDeviceId || !!alignmentTarget?.accountId
   )) {
     const catalog = pending.deviceId ? index.remote.get(pending.deviceId)?.providers ?? [] : index.local;
     const share = index.shares.find(item => item.shareId === providerShareIdOfAgentDeviceId(pending.deviceId));
@@ -249,7 +251,7 @@ export function resolveProviderTaskNextTurn(
     const { modelName, provider, engine } = describeProviderTaskTarget(index, catalog, pending.deviceId, { ...pending, providerId });
     const currentCatalog = currentDeviceId ? index.remote.get(currentDeviceId)?.providers ?? [] : index.local;
     const currentProviderId = current.providerId ?? sessionProviderSource(current, currentCatalog);
-    const sourceChanged = currentDeviceId !== pending.deviceId || currentProviderId !== providerId;
+    const sourceChanged = currentDeviceId !== pending.deviceId || currentProviderId !== providerId || !!alignmentTarget?.accountId;
     const sameModel = unifiedModelKeyId(pending.model) === unifiedModelKeyId(current.model);
     const source = sameModel && sourceChanged
       ? share?.providerLabel ?? provider ?? engine?.name ?? providerId ?? undefined
@@ -258,20 +260,10 @@ export function resolveProviderTaskNextTurn(
   }
 
   const selection = providerTaskAutoRouteSelection(session, index.selfDeviceId);
-  const route = findModelGroupRoute(config, selection);
-  if (!selection || !route?.parent || !isAutoModelGroupId(route.parent.id)) return undefined;
-  const target = modelGroupRouteFor(config, selection, now);
-  if (target.outcome !== 'found') return undefined;
-  const currentAccountId = binding?.currentAccountId;
-  const matchesCurrent = (candidate: ModelGroupCandidate) => candidate.providerId === current.providerId
-    && (!currentAccountId || candidate.accountId === currentAccountId)
-    && candidate.model === current.model && candidate.agentKind === normalizeDbEngineKind(current.agentKind)
-    && providerTaskDeviceId(candidate.agentDeviceId, index) === currentDeviceId;
-  const effectiveMatches = target.route.candidates.filter(matchesCurrent);
-  const currentCandidates = effectiveMatches.length ? effectiveMatches : route.candidates.filter(matchesCurrent);
-  if (effectiveMatches.length && !isAutoModelGroupId(target.route.parent?.id ?? '')) return undefined;
-  if (!currentCandidates.length || currentCandidates.some(candidate => !candidate.off)) return undefined;
-  const alternatives = target.route.candidates.filter(candidate => !candidate.off && !matchesCurrent(candidate));
+  const nextTurn = disabledModelGroupNextTurn(config, selection, { ...current, agentDeviceId: currentDeviceId,
+    accountId: binding?.currentAccountId }, now, index.selfDeviceId);
+  if (!nextTurn) return undefined;
+  const { route, target, alternatives } = nextTurn;
   const next = alternatives[0];
   if (!next) return undefined;
   const routeId = target.route.id;

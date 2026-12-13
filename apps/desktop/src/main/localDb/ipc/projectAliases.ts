@@ -4,9 +4,23 @@ import { readProjectDirectories } from '../../projectDirectoryStore.js';
 import { resolveAutomaticProjectIcon } from '../../projectAutomaticIcon.desktop.js';
 import type { ProjectIconCache } from '../../projectIconCache.js';
 import { readProjectIconImage, updateProjectInfo as updateProjectInfoCore } from '../../projectInfoCore.js';
+import {
+  cancelProjectImport,
+  dismissProjectImport,
+  listProjectImports,
+  subscribeProjectImportRegistered,
+  subscribeProjectImportsChanged,
+} from '../../projectImportCore.js';
 import { readProjectIcons } from '../../projectIconStore.js';
 import { readMutedProjects } from '../../projectNotificationMuteStore.js';
-import { PROJECT_SETTINGS_SET_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import {
+  PROJECT_SETTINGS_SET_CHANNEL,
+  PROJECT_ICON_IMAGE_CHANNEL,
+  PROJECT_IMPORTS_LIST_CHANNEL,
+  PROJECT_IMPORTS_CANCEL_CHANNEL,
+  PROJECT_IMPORTS_DISMISS_CHANNEL,
+  PROJECT_IMPORTS_CHANGED_CHANNEL,
+} from '@cindy/maker-shared/project-alias-sync';
 import { BrowserWindow, ipcMain } from 'electron';
 import * as core from './projectAliasesCore.js';
 import {
@@ -108,19 +122,61 @@ export async function updateProjectInfo(
 ): Promise<HostProjectAliasesSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   const result = await updateProjectInfoCore(input, authorization);
-  broadcastProjectAliasesChanged(scope);
-  const body = requireObject(input, 'input');
-  if (body.create === true && isDataOwnerBroadcastScopeCurrent(scope)) {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (isTrustedAppRendererWindow(window))
-        window.webContents.send('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
+  if (!result.importJob) {
+    broadcastProjectAliasesChanged(scope);
+    const body = requireObject(input, 'input');
+    if (body.create === true && isDataOwnerBroadcastScopeCurrent(scope)) {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (isTrustedAppRendererWindow(window))
+          window.webContents.send('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
+      }
+      tapWindowBroadcast('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
     }
-    tapWindowBroadcast('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
   }
   return result;
 }
 
+let projectImportSubscriptionsRegistered = false;
+
 export function registerProjectAliasesIpc(): void {
+  if (!projectImportSubscriptionsRegistered) {
+    projectImportSubscriptionsRegistered = true;
+    subscribeProjectImportsChanged(({ ownerStamp, jobs }) => {
+      const scope = captureDataOwnerBroadcastScope();
+      if (
+        !scope.ownerStamp ||
+        scope.ownerStamp.dataOwnerId !== ownerStamp.dataOwnerId ||
+        scope.ownerStamp.ownerGeneration !== ownerStamp.ownerGeneration
+      ) {
+        return;
+      }
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (isTrustedAppRendererWindow(window)) {
+          window.webContents.send(PROJECT_IMPORTS_CHANGED_CHANNEL, { jobs }, ownerStamp);
+        }
+      }
+      tapWindowBroadcast(PROJECT_IMPORTS_CHANGED_CHANNEL, { jobs }, ownerStamp);
+    });
+    subscribeProjectImportRegistered(({ ownerStamp }) => {
+      const scope = captureDataOwnerBroadcastScope();
+      if (
+        !scope.ownerStamp ||
+        scope.ownerStamp.dataOwnerId !== ownerStamp.dataOwnerId ||
+        scope.ownerStamp.ownerGeneration !== ownerStamp.ownerGeneration
+      ) {
+        return;
+      }
+      broadcastProjectAliasesChanged(scope);
+      if (isDataOwnerBroadcastScopeCurrent(scope)) {
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (isTrustedAppRendererWindow(window)) {
+            window.webContents.send('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
+          }
+        }
+        tapWindowBroadcast('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
+      }
+    });
+  }
   ipcMain.handle('sidebar-settings:get-project-auto-icon', (event, input: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     return resolveAutomaticProjectIcon(input);
@@ -172,6 +228,18 @@ export function registerProjectAliasesIpc(): void {
   ipcMain.handle(PROJECT_SETTINGS_SET_CHANNEL, (event, input: unknown) => {
     if (isDeviceLinkInvoke()) return updateProjectInfo(input, { kind: 'host' });
     return updateProjectInfo(input, rendererProjectRequest(event, input));
+  });
+  ipcMain.handle(PROJECT_IMPORTS_LIST_CHANNEL, (event) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return listProjectImports();
+  });
+  ipcMain.handle(PROJECT_IMPORTS_CANCEL_CHANNEL, (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return cancelProjectImport(input);
+  });
+  ipcMain.handle(PROJECT_IMPORTS_DISMISS_CHANNEL, (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return dismissProjectImport(input);
   });
   ipcMain.handle(PROJECT_ALIASES_GET_CHANNEL, async (event, input?: { previewName?: unknown }) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);

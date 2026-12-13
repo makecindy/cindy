@@ -28,7 +28,7 @@ import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
 import { acceptModelGroupRouteNote, type ModelGroupRouteNotePorts } from './routeNote.js';
 import type { ModelGroupRuntime } from './runtimeCore.js';
 import {
-  bindModelGroupSession,
+  persistAppliedModelGroupBinding,
   projectModelGroupSessionBinding,
   readModelGroupSessionBinding,
   sanitizeModelGroupDeferredChoice,
@@ -48,6 +48,7 @@ import {
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
+  isProfileHeld?(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readTaskAccount(sessionId: string, providerId: string): string | undefined;
@@ -124,6 +125,25 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true });
     return { ok: true, unbound: unbound || canceled === true };
   });
+
+  function alignmentRequest(raw: unknown, assertLocal?: () => void) {
+    assertLocalOnly(assertLocal);
+    const request = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+    if (typeof request.routeId !== 'string' || !request.routeId || request.routeId.length > MODEL_GROUP_LIMITS.id) {
+      throwIpcError('INVALID_PARAMS', 'routeId is required');
+    }
+    return { routeId: request.routeId, planId: request.planId };
+  }
+
+  function alignmentPlanId(value: unknown): string {
+    if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throwIpcError('INVALID_PARAMS', 'planId is required');
+    return value;
+  }
+
+  const alignment = () => ports.runtime().alignment(
+    sessionId => ports.readPendingSessionTarget?.(sessionId) ?? null,
+    () => ports.isProfileHeld?.() === true,
+  );
 
   return {
     async get(rawOptions?: unknown, assertLocal?: () => void) {
@@ -273,18 +293,17 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 ? { taskEffortLevel: value.taskEffortLevel }
                 : {}),
             }
-          : {};
+          : undefined;
         const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
-        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, bindOptions)) {
-          if (current?.status === 'active' && current.model === model &&
-              isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
-            await ports.cancelDeferredRouteChoice?.(sessionId);
-            assertCurrent();
-          }
-          ports.markPendingModelGroupPick?.(sessionId, pickedKey);
+        persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
+        if (current?.status === 'active' && current.model === model &&
+            isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
+          await ports.cancelDeferredRouteChoice?.(sessionId);
+          assertCurrent();
         }
+        ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
         }
@@ -318,7 +337,28 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         current,
         readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
         pending,
+        includeAlignment: !ports.isDeviceLink(),
       });
+    },
+
+    alignmentPlan(raw: unknown, assertLocal?: () => void) {
+      const { routeId } = alignmentRequest(raw, assertLocal);
+      return alignment().plan(routeId);
+    },
+
+    alignmentApply(raw: unknown, assertLocal?: () => void) {
+      const { routeId, planId } = alignmentRequest(raw, assertLocal);
+      return alignment().apply(routeId, alignmentPlanId(planId));
+    },
+
+    alignmentUndo(raw: unknown, assertLocal?: () => void) {
+      const { routeId, planId } = alignmentRequest(raw, assertLocal);
+      return alignment().undo(routeId, alignmentPlanId(planId));
+    },
+
+    alignmentPending(raw: unknown, assertLocal?: () => void) {
+      const { routeId } = alignmentRequest(raw, assertLocal);
+      return alignment().pending(routeId);
     },
 
     async switchOffer(raw: unknown, assertLocal?: () => void) {

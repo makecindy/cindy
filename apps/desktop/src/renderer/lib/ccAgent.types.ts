@@ -55,6 +55,7 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   orcaAutoBridgeBatchCount?: number;
   orcaAutoBridge?: true;
+  orcaFollowUpEvent?: true;
   orca?: true;
 }
 
@@ -277,6 +278,7 @@ export interface Session {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   status: SessionStatus;

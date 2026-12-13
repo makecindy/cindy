@@ -17,6 +17,7 @@ import type { AutomationSessionGroup } from '../../lib/automationSidebarGrouping
 import { SessionAttentionUrgencyProvider } from '../../contexts/SessionAttentionUrgencyContext';
 
 const stats = vi.hoisted(() => ({
+  projectHeaders: vi.fn(),
   statusIconRenders: new Map<string, number>(),
   vendorIconRenders: 0,
   moveSubmenuRenders: 0,
@@ -139,6 +140,10 @@ vi.mock('@/cindy-brain/PluginUiContributions', () => ({
 }));
 
 vi.mock('../../hooks/useProjectInfo', () => ({
+  useProjectInfo: (deviceId: string | null) => {
+    stats.projectHeaders(deviceId);
+    return undefined;
+  },
   useAllProjectInfo: () => ({ local: undefined, remote: new Map() }),
 }));
 
@@ -158,6 +163,9 @@ vi.mock('../AutomationTimerIcon', () => ({
 import { AutomationSessionGroupItem } from '../AutomationSessionGroupItem';
 import { SessionCard } from '../SessionCard';
 import { SessionItem } from '../SessionItem';
+import { ProjectNode } from '../sections/ProjectNode';
+import { createProjectGroupsSelector } from '../../lib/projectGroupsSelector';
+import { aggregateSessionLamps } from '../../lib/sessionLampAggregation';
 
 const noop = () => {};
 
@@ -210,6 +218,49 @@ describe('sidebar rerender storm regressions', () => {
     cleanup();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
     vi.restoreAllMocks();
+  });
+
+  it('updates only the affected project header while preserving running, waiting and toggle behavior', () => {
+    const select = createProjectGroupsSelector();
+    const onToggle = vi.fn();
+    const props = {
+      onToggle, onSettings: noop, onRenameProject: async () => {}, onSessionClick: noop,
+      onAction: noop, onRename: noop, onTogglePin: noop, onScheduleAction: noop,
+      onCreateInProject: noop, onOpenConversationSearch: noop, onOpenInExplorer: noop,
+      onBrowseFiles: noop, onArchiveAll: noop,
+    };
+    const other = makeSession('other', { deviceLinkDeviceId: 'B', workingDir: '/other' });
+    const local = makeSession('local');
+    const tree = (row: Session, running: boolean, waiting: boolean) => {
+      const runningSessionIds = new Set(running ? ['local'] : []);
+      const notifications = new Set(waiting ? ['local'] : []);
+      return select([row, other]).projects.map(project => (
+        <ProjectNode key={project.projectKey} project={project} {...props} isCollapsed
+          statusFilter="active" hideRemoteMachineLabel parentSectionCollapsed={false}
+          runningSessionIds={runningSessionIds} notifications={notifications}
+          scheduleSessionIndex={new Map()} attachedSessionIds={new Set()} disableSessionCollapse={false}
+          lamp={aggregateSessionLamps(project.sessions, {
+            runningSessionIds, notifications, urgentSessionIds: new Set(),
+            attentionKinds: new Map([['local', 'awaiting']]),
+          })}
+        />
+      ));
+    };
+    stats.projectHeaders.mockClear();
+    const { container, rerender } = render(<>{tree(local, false, false)}</>);
+    expect(stats.projectHeaders).toHaveBeenCalledTimes(2);
+    stats.projectHeaders.mockClear();
+    rerender(<>{tree(local, false, false)}</>);
+    expect(stats.projectHeaders).not.toHaveBeenCalled();
+    const changed = { ...local, userSendAt: '2026-09-01T00:00:00Z' };
+    rerender(<>{tree(changed, true, false)}</>);
+    expect(container.querySelectorAll('.session-status-breathing')).toHaveLength(1);
+    rerender(<>{tree(changed, false, true)}</>);
+    expect(container.querySelector('.session-status-breathing')).toBeNull();
+    expect(container.querySelectorAll('[data-sidebar-right-status="awaiting"]')).toHaveLength(1);
+    expect(stats.projectHeaders.mock.calls).toEqual([[null], [null]]);
+    fireEvent.click(screen.getByText('other'));
+    expect(onToggle).toHaveBeenCalledWith('device:B:/other');
   });
 
   it('mounts 100 SessionItems with 100 mount commits, 0 post-mount effect updates, and 0 closed menus', () => {
