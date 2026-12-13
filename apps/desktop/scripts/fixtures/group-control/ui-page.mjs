@@ -138,7 +138,7 @@ export default {
     'long-human': {
       about: 'A 24-line human message shows ten lines with an inline expand control; the bot reply after it keeps its layout',
       viewport: { width: 800, height: 800 },
-      data: { ...base, sidebar: false, longHuman: true },
+      data: { ...controlledGroup, sidebar: false, longHuman: true },
     },
     bubbles: {
       about: 'Teammate bubbles: quote, corner reactions, thread entry, task card, long text at the width cap; hover shows the toolbar beside the bubble',
