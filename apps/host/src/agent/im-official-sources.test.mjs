@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { admitHostProfile } from './handover-admission.js';
+import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import {
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_FEISHU, HOOK_FEATURE_PROVIDER_PREFS,
@@ -16,15 +17,29 @@ import { createSlackHookStore } from '../../../desktop/src/main/hook-control/sto
 import { createImTeammateStage5 } from '../assembly/im-teammate-stage5.ts';
 
 test('Host delivers the confirmed Feishu selection across a hold only to the original owner, manager and lease', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-im-selection-'));
+  const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'host-im-selection-'));
+  const profileDir = path.join(appData, 'CindyHost', resolveHostRegion());
+  const importSource = path.join(appData, 'legacy-source');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.mkdirSync(importSource);
+  const root = fs.realpathSync(profileDir);
+  const previousAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  if (process.platform === 'linux') process.env.CINDY_HOST_APP_DATA_DIR = appData;
   configureUserDataDir(root);
   commitVolatileAppSession('cloud', 'fixture-A');
   let occupancy, manager;
-  t.after(() => { manager?.dispose(); occupancy?.release(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => {
+    manager?.dispose();
+    occupancy?.release();
+    if (process.platform === 'linux') {
+      if (previousAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = previousAppData;
+    }
+    fs.rmSync(appData, { recursive: true, force: true });
+  });
   let held = false;
-  const profile = fs.realpathSync(root);
-  occupancy = await admitHostProfile(profile, hostRuntimeLayout().drizzleDir, {
-    target: profile, assertCurrent() {},
+  occupancy = await admitHostProfile(root, hostRuntimeLayout().drizzleDir, {
+    target: root, ...(process.platform === 'linux' ? { importSource } : {}), assertCurrent() {},
     verifyRetirement: async dir => ({ profile: dir, inventory: 'complete', writerPids: [], telegram: 'unused', feishu: 'unused', discord: 'unused' }),
   }, () => held);
   let ownerId = 'A:1', holdGeneration = 1, transport;

@@ -1,5 +1,6 @@
 import { setImProjectPorts } from '../../../desktop/src/main/im/shared/imProjectPorts.js';
 import { admitHostProfile } from './handover-admission.js';
+import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,19 +23,25 @@ import { bindImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimeP
 import { pluginEngineProviderId } from '../../../desktop/src/shared/pluginEngines.ts';
 import { IM_DEFAULT_SETTINGS } from '../../../desktop/src/shared/imDefaultSettings.ts';
 import { setControlProjectCatalogSource } from '../../../desktop/src/main/im/shared/controlProjects.ts';
-import { addBotImConnectionRecord, updateBotImConnectionRecord, secretKeyPrefixFor } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
+import { addBotImConnectionRecord, updateBotImConnectionRecord, secretKeyPrefixFor, setBotImConnectionFeishuReplySetting } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../assembly/im-personal.ts';
 import { IM_TEAMMATE_STAGE5_CHANNELS } from '../assembly/im-teammate-stage5.ts';
 import { createHostFeishuRegistrationSource } from './im-personal-sources.ts';
 import { createHostImSources } from './im-host-sources.ts';
 
 async function setup(t, physicalHold) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-host-source-'));
+  const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'im-host-source-'));
+  const root = path.join(appData, 'CindyHost', resolveHostRegion());
+  const importSource = path.join(appData, 'legacy-source');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(importSource);
+  const previousAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  if (physicalHold && process.platform === 'linux') process.env.CINDY_HOST_APP_DATA_DIR = appData;
   configureUserDataDir(root);
   commitVolatileAppSession('cloud', 'fixture-A', true);
   const profile = fs.realpathSync(root);
   const occupancy = physicalHold ? await admitHostProfile(profile, hostRuntimeLayout().drizzleDir, {
-    target: profile, assertCurrent() {},
+    target: profile, ...(process.platform === 'linux' ? { importSource } : {}), assertCurrent() {},
     verifyRetirement: async dir => ({ profile: dir, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' }),
   }, () => physicalHold.held) : await acquireHostAdmission(root, { verifyRetirement: async () => {}, fenceDatabases: async () => {} }, true);
   const db = new Database(path.join(root, 'fixture.sqlite'));
@@ -45,7 +52,11 @@ async function setup(t, physicalHold) {
     clearCurrentDbClient(client);
     db.close();
     occupancy.release();
-    fs.rmSync(root, { recursive: true, force: true });
+    if (physicalHold && process.platform === 'linux') {
+      if (previousAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = previousAppData;
+    }
+    fs.rmSync(appData, { recursive: true, force: true });
   });
   for (const table of [sessions, botProfiles, botSessionLinks, hookGroupMessages])
     db.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(c => `"${c.name}" ${c.getSQLType()}`).join(',')})`);
@@ -377,3 +388,15 @@ for (const cut of ['valid', 'after ledger commit', 'before SQLite send']) {
     assert.equal(attempts, cut === 'after ledger commit' ? 0 : 1);
   });
 }
+
+test('teammate connection list and mutation payloads preserve personal Feishu reply overrides', async t => {
+  const f = await setup(t);
+  f.runtime.release = async id => { f.live.delete(id); };
+  assert.equal(f.call('botImConnection:list').personalFeishuReply, undefined);
+  assert.equal(await setBotImConnectionFeishuReplySetting({ id: 'personal', setting: 'progressCard', enabled: false }), true);
+  assert.deepEqual(f.call('botImConnection:list').personalFeishuReply, { progressCard: false });
+  const added = await f.call('botImConnection:add', { botId: 'bot', channel: 'telegram', token: '123456:fixture_token_for_test_only', ownerUserId: '42' });
+  assert.deepEqual(added.personalFeishuReply, { progressCard: false });
+  const removed = await f.call('botImConnection:remove', { id: added.connection.id });
+  assert.deepEqual(removed.personalFeishuReply, { progressCard: false });
+});

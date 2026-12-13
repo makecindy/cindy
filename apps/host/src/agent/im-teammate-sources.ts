@@ -1,5 +1,5 @@
 import {
-  listBotImConnections, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
+  listBotImConnections, personalFeishuReply, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
   addBotImConnectionRecord,
   removeBotImConnectionRecord,
   updateBotImConnectionRecord,
@@ -70,7 +70,11 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
   const ledger = createTeammateAddLedger(write, assertWriter);
   const listPayload = () => {
     check();
-    return { connections: listBotImConnections().map(record => connectionViewOf(record, runtime.live(record.id))) };
+    const reply = personalFeishuReply();
+    return {
+      connections: listBotImConnections().map(record => connectionViewOf(record, runtime.live(record.id))),
+      ...(reply ? { personalFeishuReply: reply } : {}),
+    };
   };
   const broadcast = () => { if (valid(check)) runtime.broadcast(); };
   const purgeSecrets: ConnectionRemovalDeps['purgeSecrets'] = record => {

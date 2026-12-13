@@ -1,4 +1,5 @@
 import { admitHostProfile } from './handover-admission.js';
+import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,13 +21,28 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/m
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { HOOK_CONTROL_INVOKE as keys } from '../../../desktop/src/shared/hookControlIpc.js';
+import { normalizeRecentWorkdirPath } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { normalizeProjectKey } from '../../../desktop/src/shared/projectKeys.js';
 import { IM_OFFICIAL_CHANNELS } from '../assembly/im-official.js';
 
 async function fixture(t: TestContext, productionLease = false) {
-  const profile = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'm1b-official-')));
+  const appData = await fsp.mkdtemp(path.join(os.tmpdir(), 'm1b-official-'));
+  const profileDir = path.join(appData, 'CindyHost', resolveHostRegion());
+  const importSource = path.join(appData, 'legacy-source');
+  await fsp.mkdir(profileDir, { recursive: true });
+  await fsp.mkdir(importSource);
+  const profile = fs.realpathSync(profileDir);
   const cleanup: Array<() => void> = [];
+  if (productionLease && process.platform === 'linux') {
+    const previousAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+    process.env.CINDY_HOST_APP_DATA_DIR = appData;
+    cleanup.push(() => {
+      if (previousAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = previousAppData;
+    });
+  }
   t.after(async () => {
-    try { for (const close of cleanup.reverse()) close(); } finally { await fsp.rm(profile, { recursive: true, force: true }); }
+    try { for (const close of cleanup.reverse()) close(); } finally { await fsp.rm(appData, { recursive: true, force: true }); }
   });
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', 'fixture-owner', true);
@@ -41,7 +57,7 @@ async function fixture(t: TestContext, productionLease = false) {
   const log = { info() {}, warn() {} };
   const assertRetained = () => { if (!flags.admitted) throw Error('lease retired'); };
   const occupancy = productionLease && await admitHostProfile(profile, hostRuntimeLayout().drizzleDir, {
-    target: profile, assertCurrent: assertRetained,
+    target: profile, ...(process.platform === 'linux' ? { importSource } : {}), assertCurrent: assertRetained,
     verifyRetirement: async root => ({ profile: root, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' }),
   }, () => flags.held);
   if (occupancy) cleanup.push(occupancy.release);
@@ -100,10 +116,11 @@ test('ten official actions update the live manager, account file and project dat
   await f.call(keys.SET_PROVIDER_COMPANION, { provider: 'telegram', botId: 'bot', expectedBotId: null });
   assert.equal(f.store.get().companionBotIds?.telegram, 'bot');
   const project = path.join(f.profile, 'project');
+  const normalizedProject = normalizeRecentWorkdirPath(project)!;
   await fsp.mkdir(project);
   await f.call(keys.ADD_PROJECT, { directory: project });
-  assert.equal(f.raw.prepare('SELECT path FROM recent_workdirs').pluck().get(), project);
-  assert.equal(f.store.get().workspaces.project, project);
+  assert.equal(f.raw.prepare('SELECT path FROM recent_workdirs').pluck().get(), normalizedProject);
+  assert.equal(f.store.get().workspaces.project, normalizedProject);
   await f.call(keys.SET_PROVIDER_DEFAULT_WORKSPACE, { provider: 'telegram', alias: 'project' });
   assert.equal(f.store.get().telegramDefaultWorkspace, 'project');
   assert.ok(f.notifications.includes('project') && f.notifications.includes('companion'));
@@ -193,10 +210,11 @@ for (const hidden of [false, true]) {
     const { readAtResourceRootIdentities } = await import('../../../desktop/src/main/projectDirectoryStore.js');
     const { onProjectCatalogChanged } = await import('../../../desktop/src/main/projectCatalogEvents.js');
     const project = path.join(f.profile, 'work');
-    const projectKey = 'local:' + project;
+    const normalizedProject = normalizeRecentWorkdirPath(project)!;
+    const projectKey = normalizeProjectKey(normalizedProject)!;
     await fsp.mkdir(project);
     if (hidden) {
-      f.raw.prepare('INSERT INTO recent_workdirs VALUES (?, ?)').run(project, 31);
+      f.raw.prepare('INSERT INTO recent_workdirs VALUES (?, ?)').run(normalizedProject, 31);
       await setProjectHidden({ ...getActiveDataOwnerPushStamp(), projectKey, hidden: true });
     }
     const rows = () => f.raw.prepare('SELECT path,last_used_at FROM recent_workdirs').all();
@@ -217,7 +235,7 @@ for (const hidden of [false, true]) {
     assert.equal(fs.existsSync(f.file), false);
     mock.mock.restore();
     await f.call(keys.ADD_PROJECT, { directory: project });
-    assert.equal(f.store.get().workspaces.work, project);
+    assert.equal(f.store.get().workspaces.work, normalizedProject);
     assert.equal(f.store.get().projectCatalogMigrated, true);
     assert.equal(loadSidebarSettingsSnapshot().hiddenProjectKeys.includes(projectKey), false);
     assert.equal(rows().length, 1);
@@ -229,6 +247,7 @@ test('SQLite commit failure restores the previous official settings inode and wo
   await f.call(keys.SET_PROVIDER_ENABLED, { provider: 'telegram', enabled: true });
   const { readAtResourceRootIdentities } = await import('../../../desktop/src/main/projectDirectoryStore.js');
   const prior = path.join(f.profile, 'prior');
+  const normalizedPrior = normalizeRecentWorkdirPath(prior)!;
   await fsp.mkdir(prior);
   await f.call(keys.ADD_PROJECT, { directory: prior });
   const roots = readAtResourceRootIdentities([prior]);
@@ -242,7 +261,7 @@ test('SQLite commit failure restores the previous official settings inode and wo
   await assert.rejects(f.call(keys.ADD_PROJECT, { directory: project }));
   assert.deepEqual(fs.readFileSync(f.file), before);
   assert.equal(fs.lstatSync(f.file, { bigint: true }).ino, identity.ino);
-  assert.deepEqual(f.raw.prepare('SELECT path FROM recent_workdirs').all(), [{ path: prior }]);
+  assert.deepEqual(f.raw.prepare('SELECT path FROM recent_workdirs').all(), [{ path: normalizedPrior }]);
   assert.deepEqual(readAtResourceRootIdentities([prior, project]), roots);
   assert.deepEqual(f.notifications, []);
   assert.equal(fs.readdirSync(f.profile).some(s => s.endsWith('.previous')), false);
@@ -320,7 +339,8 @@ for (const key of [keys.REVOKE_TEAM, keys.ADD_PROJECT]) {
     const { setProjectHidden, loadSidebarSettingsSnapshot } = await import('../../../desktop/src/main/sidebarSettingsStoreCore.js');
     const { readAtResourceRootIdentities } = await import('../../../desktop/src/main/projectDirectoryStore.js');
     const project = path.join(f.profile, 'committed');
-    const projectKey = 'local:' + project;
+    const normalizedProject = normalizeRecentWorkdirPath(project)!;
+    const projectKey = normalizeProjectKey(normalizedProject)!;
     if (key === keys.REVOKE_TEAM) {
       await f.call(keys.SET_ENABLED, { enabled: true });
       f.team();
@@ -346,8 +366,8 @@ for (const key of [keys.REVOKE_TEAM, keys.ADD_PROJECT]) {
       assert.deepEqual(f.store.get().bindingsCache, []);
       assert.ok(f.notifications.includes('status'));
     } else {
-      assert.equal(f.store.get().workspaces.committed, project);
-      assert.equal(f.raw.prepare('SELECT path FROM recent_workdirs').pluck().get(), project);
+      assert.equal(f.store.get().workspaces.committed, normalizedProject);
+      assert.equal(f.raw.prepare('SELECT path FROM recent_workdirs').pluck().get(), normalizedProject);
       assert.equal(readAtResourceRootIdentities([project]).length, 1);
       assert.equal(loadSidebarSettingsSnapshot().hiddenProjectKeys.includes(projectKey), false);
       assert.ok(events > 0);
@@ -375,4 +395,32 @@ test('protected settings reject malformed or inaccessible documents without repl
   await assert.rejects(f.call(keys.SET_PROVIDER_ENABLED, { provider: 'telegram', enabled: true }));
   assert.equal(fs.readFileSync(f.file, 'utf8'), '{"version":2,"accounts":{}}');
   assert.deepEqual(f.notifications, []);
+});
+
+test('unmigrated legacy workspace paths are normalized during official project registration', async t => {
+  const f = await fixture(t);
+  const { setProjectHidden, loadSidebarSettingsSnapshot } = await import('../../../desktop/src/main/sidebarSettingsStoreCore.js');
+  const legacy = path.join(f.profile, 'legacy');
+  const added = path.join(f.profile, 'added');
+  await fsp.mkdir(legacy);
+  await fsp.mkdir(added);
+  const normalizedLegacy = normalizeRecentWorkdirPath(legacy)!;
+  const normalizedAdded = normalizeRecentWorkdirPath(added)!;
+  const legacyKey = normalizeProjectKey(normalizedLegacy)!;
+  await setProjectHidden({ ...getActiveDataOwnerPushStamp(), projectKey: legacyKey, hidden: true });
+  fs.writeFileSync(f.file, JSON.stringify({
+    version: 2,
+    urlOverride: null,
+    workspaces: { legacy: `${legacy}${path.sep}` },
+    accounts: {},
+  }));
+  await f.call(keys.ADD_PROJECT, { directory: added });
+  assert.equal(f.store.get().projectCatalogMigrated, true);
+  assert.equal(f.store.get().workspaces.legacy, normalizedLegacy);
+  assert.equal(f.store.get().workspaces.added, normalizedAdded);
+  assert.deepEqual(
+    f.raw.prepare('SELECT path FROM recent_workdirs ORDER BY path').pluck().all(),
+    [normalizedAdded, normalizedLegacy].sort(),
+  );
+  assert.equal(loadSidebarSettingsSnapshot().hiddenProjectKeys.includes(legacyKey), false);
 });

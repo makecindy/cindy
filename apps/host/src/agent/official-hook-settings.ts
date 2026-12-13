@@ -85,11 +85,14 @@ export function createOfficialHookSettingsAdapter(ports: OfficialHookSettingsPor
       const directory = projectDirectory;
       if (!directory) throw unavailable();
       const initial = withWriter(() => store.get());
-      const directories = initial.projectCatalogMigrated ? [] : Object.values(initial.workspaces);
-      for (const dir of directories) {
-        const prior = await validateExistingLocalProjectDirectory(dir);
+      const directories: string[] = [];
+      for (const dir of initial.projectCatalogMigrated ? [] : Object.values(initial.workspaces)) {
+        const lexical = validateLocalProjectDirectory(dir);
+        if (!lexical.ok) throw createIpcError('INVALID_PARAMS', lexical.message);
+        const prior = await validateExistingLocalProjectDirectory(lexical.workingDir);
         check();
         if (!prior.ok) throw createIpcError('INVALID_PARAMS', prior.message);
+        directories.push(lexical.workingDir);
       }
       let change: Parameters<Connection['projectsChanged']>[0] | undefined;
       const registered = await upsertRecentWorkdir(directory, Date.now(), process.platform, db!.client, check, undefined, {
