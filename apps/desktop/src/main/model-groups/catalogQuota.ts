@@ -1,4 +1,5 @@
 import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import type { ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
@@ -8,7 +9,7 @@ import type { SubscriptionAccountUsage } from '../../shared/subscriptionAccounts
 import { listPluginEnginePoolSources } from '../plugin-engine-accounts/runtime.js';
 import { claudeSource, pluginEngineUsageWindows, codexCreditReading, codexSource, subscriptionAccountUsageWindows, type MenubarBalanceReading } from '../menubar/collect.js';
 import { DAILY_SOFT_LIMIT_FACTOR, type CodexCreditReading, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolSummary } from '../menubar/snapshot.js';
-import { peekClaudeSubscriptionUsageSnapshot, peekCodexAccountUsageSnapshot } from '../usageBroadcasterCore.js';
+import type { CodexAccountUsagePayload } from '../usageBroadcaster.js';
 import type { ClaudeAccountUsageSnapshot } from '../usage/organizationAccountUsageCore.js';
 import { catalogRef, type CatalogContext, type Facts, type Source } from './modelCatalog.js';
 import { filterAcpQuotaWindowsForModel, scopedWindowApplies } from './resolver.js';
@@ -83,6 +84,10 @@ export interface QuotaCache {
   now: number;
   enterprise?: ClaudeAccountUsageSnapshot | null;
   wallet?: MenubarBalanceReading | null;
+  nativeUsage?: {
+    claude(): ClaudeSubscriptionUsageSnapshot | null;
+    codex(providerId: string): CodexAccountUsagePayload | null;
+  };
   accounts(source: Source, view?: ProviderView): AccountReading[] | null;
   remote?(source: Source): AccountReading[] | null;
   subscription?(source: Source, view?: ProviderView): MenubarSubscriptionInput | undefined;
@@ -223,8 +228,8 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
     if (!local) return result('unknown', 'remote_incomplete');
     if (s.account && s.account !== 'default') return result('unknown', 'account_unavailable');
     let source = cache.subscription?.(s, view);
-    if (view?.id === 'anthropic' && !source) source = claudeSource(view, peekClaudeSubscriptionUsageSnapshot(), now);
-    if (view?.id === 'openai' && !source) source = codexSource(view, peekCodexAccountUsageSnapshot(view.id), now, s.model);
+    if (view?.id === 'anthropic' && !source) source = claudeSource(view, cache.nativeUsage?.claude() ?? null, now);
+    if (view?.id === 'openai' && !source) source = codexSource(view, cache.nativeUsage?.codex(view.id) ?? null, now, s.model);
     if (source) {
       windows(catalogStandaloneAccount(source, s.model, now));
       return result('subscription');

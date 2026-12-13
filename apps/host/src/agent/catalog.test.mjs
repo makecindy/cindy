@@ -108,6 +108,30 @@ test('separates server quota, daily guidance, personal money and missing balance
   assert.doesNotMatch(JSON.stringify([...wallet.pools.values()]), /token/i);
 });
 
+test('native usage fallback reads only the current local default account through the host adapter', () => {
+  const views = ['openai', 'anthropic'].map(id => ({ id, connected: true, auth: { method: 'oauth' } }));
+  const calls = [];
+  const resetsAt = (now + 18_000_000) / 1000;
+  const read = catalogQuota(views, { now, accounts: () => null, nativeUsage: {
+    codex(id) {
+      calls.push(id);
+      return { primary: { usedPercent: 30, resetsAt, windowMinutes: 300 }, updatedAt: now };
+    },
+    claude() {
+      calls.push('anthropic');
+      return { fiveHour: { utilization: 20, resetsAt }, updatedAt: now };
+    },
+  } });
+  const source = { provider: 'openai', device: 'local', agent: 'codex', model: 'Astra', label: 'Astra' };
+  assert.equal(read({ ...source, device: 'other' }).reason, 'remote_incomplete');
+  assert.equal(read({ ...source, device: 'share:other' }).pools.size, 0);
+  assert.equal(read({ ...source, account: 'alternate' }).reason, 'account_unavailable');
+  assert.deepEqual(calls, []);
+  assert.deepEqual([...read(source).pools.values()].map(p => p.remaining), [70]);
+  assert.deepEqual([...read({ ...source, provider: 'anthropic', agent: 'claude-code' }).pools.values()].map(p => p.remaining), [80]);
+  assert.deepEqual(calls, ['openai', 'anthropic']);
+});
+
 test('remote quota preserves balances and windows only for eligible accounts', () => {
   const pos = { provider: 'acp-plugin:fixture', device: 'remote', agent: 'acp', model: 'Neon', label: 'Neon' };
   const balances = [{ currency: 'USD', amount: 8 }];

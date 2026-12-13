@@ -2,7 +2,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getModelVisibilityOverride } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { catalogActivity, catalogDefaults } from '../../../desktop/src/main/model-groups/catalogActivity.js';
-import { catalogQuota, pluginAccounts, type AccountReading } from '../../../desktop/src/main/model-groups/catalogQuota.js';
+import { catalogQuota, pluginAccounts, type AccountReading, type QuotaCache } from '../../../desktop/src/main/model-groups/catalogQuota.js';
 import type { CatalogContext, CatalogQuery } from '../../../desktop/src/main/model-groups/modelCatalog.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
@@ -10,7 +10,7 @@ import type { ClaudeAccountUsageSnapshot } from '../../../desktop/src/main/usage
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
 export async function hostCatalogContext(query: CatalogQuery, sessionId: string, providers: ProviderView[],
-  enterprise?: ClaudeAccountUsageSnapshot | null): Promise<CatalogContext> {
+  enterprise?: ClaudeAccountUsageSnapshot | null, nativeUsage?: QuotaCache['nativeUsage']): Promise<CatalogContext> {
   const now = Date.now();
   const pools = new Map<string, AccountReading[]>();
   const activity = catalogActivity(query, now).catch(() => ({ reason: 'usage_unavailable' }));
@@ -26,5 +26,6 @@ export async function hostCatalogContext(query: CatalogQuery, sessionId: string,
   }));
   return { providers, visibility: getModelVisibilityOverride, config: readModelGroupsConfig(), pluginEngines: listPluginEngineViews(),
     activity: await activity, defaults: await catalogDefaults(sessionId).catch(() => ({ reason: 'default_unavailable' })),
-    quota: catalogQuota(providers, { now, enterprise, accounts: s => s.agent === 'acp' ? pluginAccounts(s, now) : pools.get(s.provider) ?? null }) };
+    quota: catalogQuota(providers, { now, enterprise, nativeUsage,
+      accounts: s => s.agent === 'acp' ? pluginAccounts(s, now) : pools.get(s.provider) ?? null }) };
 }

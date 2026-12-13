@@ -189,6 +189,8 @@ import {
   broadcastSubscriptionAccountUsage,
   clearClaudeSubscriptionUsageSnapshot,
   clearXaiSubscriptionUsageSnapshot,
+  peekClaudeSubscriptionUsageSnapshot,
+  peekCodexAccountUsageSnapshot,
   readClaudeSubscriptionUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordClaudeSubscriptionUsageSnapshot,
@@ -1631,7 +1633,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       const selfDeviceId = currentDeviceId ?? undefined;
       const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === selfDeviceId;
       const context = local ? await hostCatalogContext(params.overview, id,
-        await providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? [], hostUsageService?.cachedEnterpriseQuota()) : undefined;
+        await providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? [], hostUsageService?.cachedEnterpriseQuota(),
+        { claude: peekClaudeSubscriptionUsageSnapshot, codex: peekCodexAccountUsageSnapshot }) : undefined;
       if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
       return { ok: true, overview: describeModelCatalog(params, result, context, selfDeviceId) };
     },

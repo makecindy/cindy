@@ -7,6 +7,7 @@ import { isAccessRevokedByPeer } from '../device-link/index.js';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { listSubscriptionPoolSources, readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtime.js';
 import { readClaudeAccountUsageSnapshot } from '../usage/claudeAccountUsage.js';
+import { peekClaudeSubscriptionUsageSnapshot, peekCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { catalogActivity, catalogDefaults } from './catalogActivity.js';
 import { catalogPoolAccounts, catalogQuota, catalogStandaloneAccount, findLocalCatalogSubscription, pluginAccounts } from './catalogQuota.js';
 import type { CatalogContext, CatalogQuery } from './modelCatalog.js';
@@ -24,6 +25,7 @@ export async function desktopCatalogContext(query: CatalogQuery, sessionId: stri
   return { providers, activity, visibility: getModelVisibilityOverride, defaults: await catalogDefaults(sessionId).catch(() => ({ reason: 'default_unavailable' })), config: readModelGroupsConfig(), pluginEngines: listPluginEngineViews(),
     quota: catalogQuota(providers, {
       now, enterprise: readClaudeAccountUsageSnapshot(), wallet: overview.cachedBalance(),
+      nativeUsage: { claude: peekClaudeSubscriptionUsageSnapshot, codex: peekCodexAccountUsageSnapshot },
       sharedOut: provider => owned?.some(item => item.providerId === provider && item.members.some(m => m.status === 'active')),
       received(device, provider) {
         const id = parseProviderShareAgentDeviceId(device);
