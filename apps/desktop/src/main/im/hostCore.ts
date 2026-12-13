@@ -1,8 +1,8 @@
 import {
   BlueBubblesIM, LocalWebhookReceiver, createDiscordIM, createDingTalkIM, createFeishuIM,
   createTelegramIM, createWecomIM, type BlueBubblesOptions, type DiscordChannelAccessStore,
-  type DiscordIMOptions, type DingTalkIMOptions, type IMHost, type TelegramBehaviorConfig,
-  type TelegramIMOptions, type WecomIMOptions,
+  type DiscordIMOptions, type DingTalkIMOptions, type FeishuIMOptions, type IMHost,
+  type TelegramBehaviorConfig, type TelegramIMOptions, type WecomIMOptions,
 } from '@cindy/im';
 import { authorizedIMessageRoute, readBotImConnection } from './shared/botImConnectionStore.js';
 import { buildPersonalBotCommandMenu } from './shared/botCommands.js';
@@ -26,6 +26,7 @@ interface BotTransportPorts {
   discordExpired(): string;
   resolveImageUrl(url: string): string;
   shouldAnnounceFeishuLifecycle(): boolean;
+  feishuRequestGuard?: FeishuIMOptions['requestGuard'];
   discordGatewayOptions: NonNullable<DiscordIMOptions['gatewayOptions']>;
   requestAttachment: NonNullable<DiscordIMOptions['requestAttachment']>;
   finalTextStorage(prefix: string): ReturnType<NonNullable<DiscordIMOptions['finalTextStorage']>>;
@@ -50,6 +51,7 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
       return createFeishuIM(host, {
         secretKeyPrefix, ipc: false, guests: true,
         shouldAnnounceLifecycle: ports.shouldAnnounceFeishuLifecycle,
+        requestGuard: ports.feishuRequestGuard,
         resultOnlyReplies: () => read(connectionId)?.feishuReply?.progressCard === false,
         reactionsEnabled: () => read(connectionId)?.feishuReply?.reactions !== false,
       });

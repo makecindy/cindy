@@ -176,6 +176,7 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
       telegramExpired: () => imText('imBot.text.telegram.expiredCardNotice'),
       discordExpired: () => imText('imBot.text.discord.expiredCardNotice'),
       shouldAnnounceFeishuLifecycle: () => false,
+      feishuRequestGuard: { signal: lifetime, assertCurrent: check },
       telegramApi: token => createTelegramApiClient(token, fetcher),
       dingTalkFetch: fetcher, dingTalkClient: ports.stream, wecomClient: ports.socket,
       captureOwnership: () => { check(); return { signal: lifetime, assertCurrent: check }; },
@@ -193,7 +194,9 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
           }) as ReturnType<typeof sdkRequest>;
         },
       },
-      requestAttachment: (url, signal) => hostOutbound.guardedOutboundFetch(url, { signal, redirect: 'error' }, check),
+      requestAttachment: (url, signal) => hostOutbound.guardedOutboundFetch(url, {
+        signal: signal ? AbortSignal.any([lifetime, signal]) : lifetime, redirect: 'error',
+      }, check),
       finalTextStorage: prefix => createDiscordFinalTextStorage({
         root: path.join(root, 'discord-final-text'), connectionKey: prefix, secretPrefix: prefix,
         assertCurrent: check, secretRevision: store.revision,

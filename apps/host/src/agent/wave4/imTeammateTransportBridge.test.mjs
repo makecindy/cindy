@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -18,6 +19,12 @@ import { addBotImConnectionRecord, secretKeyPrefixFor } from '../../../../deskto
 import { WechatIM } from '../../../../desktop/src/main/im/wechat/WechatIMCore.ts';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../../../../desktop/src/main/im/wechat/channelSettings.ts';
 import { captureDomesticImOwnership } from '../../../../desktop/src/main/im/domesticImOwnershipCore.ts';
+import { runInScope } from '../../../../../packages/lizi-im/src/feishu/moduleScope.ts';
+import { bindClient } from '../../../../../packages/lizi-im/src/feishu/outbound.ts';
+
+const { defaultHttpInstance: larkDefaultHttp } = createRequire(
+  new URL('../../../../../packages/lizi-im/package.json', import.meta.url),
+)('@larksuiteoapi/node-sdk');
 
 async function fixture(t, legacy = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-transports-'));
@@ -270,6 +277,96 @@ test('only a completed WeChat change can cross a hold under the original deliver
       else await assert.rejects(receipt);
       assert.equal(writes, 1);
       assert.equal(readWechatChannelSettings(f.dir).companionBotId ?? null, null);
+    });
+  }
+});
+
+const feishuCreds = { appId: 'cli_teammate_guard', appSecret: 'synthetic-feishu', service: 'feishu' };
+
+test('connected Feishu instance rejects late sendText once expired before dispose', async t => {
+  for (const mode of ['retirement', 'hold', 'generation', 'account', 'cutover', 'release', 'abort', 'unregister']) {
+    await t.test(mode, async t => {
+      const f = await fixture(t);
+      const { im, orchestrator } = await f.open('feishu');
+      const originalAdapter = larkDefaultHttp.defaults.adapter;
+      t.after(() => { larkDefaultHttp.defaults.adapter = originalAdapter; });
+      let sent = 0;
+      larkDefaultHttp.defaults.adapter = async config => {
+        const ok = data => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+        if (config.url?.endsWith('/tenant_access_token/internal')) {
+          return ok({ code: 0, tenant_access_token: 'synthetic-feishu-token', expire: 3600 });
+        }
+        sent++;
+        return ok({ code: 0, data: { message_id: 'om_' + sent } });
+      };
+      runInScope(im.scope, () => bindClient(feishuCreds));
+      await im.sendText('ou_target', 'before-expiry');
+      assert.equal(sent, 1);
+      if (mode === 'unregister') orchestrator.unregister();
+      else f.expire(mode);
+      await assert.rejects(im.sendText('ou_target', 'late-after-expiry'));
+      assert.equal(sent, 1);
+    });
+  }
+});
+
+test('connected Feishu instance rechecks guard between token exchange and message dispatch', async t => {
+  for (const mode of ['hold', 'account']) {
+    await t.test(mode, async t => {
+      const f = await fixture(t);
+      const { im } = await f.open('feishu');
+      const originalAdapter = larkDefaultHttp.defaults.adapter;
+      t.after(() => { larkDefaultHttp.defaults.adapter = originalAdapter; });
+      let tokenExchanges = 0;
+      let sent = 0;
+      larkDefaultHttp.defaults.adapter = async config => {
+        const ok = data => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+        if (config.url?.endsWith('/tenant_access_token/internal')) {
+          tokenExchanges++;
+          f.expire(mode);
+          return ok({ code: 0, tenant_access_token: 'synthetic-feishu-token', expire: 3600 });
+        }
+        sent++;
+        return ok({ code: 0, data: { message_id: 'om_unexpected' } });
+      };
+      runInScope(im.scope, () => bindClient(feishuCreds));
+      await assert.rejects(im.sendText('ou_target', 'blocked-after-token'));
+      assert.equal(tokenExchanges, 1);
+      assert.equal(sent, 0);
+    });
+  }
+});
+
+test('connected Feishu instance cancels in-flight sendText on lifetime abort or unregister', async t => {
+  for (const mode of ['abort', 'unregister']) {
+    await t.test(mode, async t => {
+      const f = await fixture(t);
+      const { im, orchestrator } = await f.open('feishu');
+      const originalAdapter = larkDefaultHttp.defaults.adapter;
+      t.after(() => { larkDefaultHttp.defaults.adapter = originalAdapter; });
+      const reached = Promise.withResolvers();
+      let observedSignal;
+      larkDefaultHttp.defaults.adapter = async config => {
+        if (config.url?.endsWith('/tenant_access_token/internal')) {
+          return { config, data: { code: 0, tenant_access_token: 'synthetic-feishu-token', expire: 3600 }, status: 200, statusText: 'OK', headers: {} };
+        }
+        observedSignal = config.signal;
+        reached.resolve();
+        return new Promise((_resolve, reject) => {
+          config.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('canceled'), { name: 'CanceledError', code: 'ERR_CANCELED', config }));
+          }, { once: true });
+        });
+      };
+      runInScope(im.scope, () => bindClient(feishuCreds));
+      const pending = im.sendText('ou_target', 'inflight');
+      await reached.promise;
+      assert.ok(observedSignal);
+      assert.equal(observedSignal.aborted, false);
+      if (mode === 'unregister') orchestrator.unregister();
+      else f.expire('abort');
+      await assert.rejects(pending);
+      assert.equal(observedSignal.aborted, true);
     });
   }
 });
