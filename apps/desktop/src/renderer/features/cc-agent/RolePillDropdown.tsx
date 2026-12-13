@@ -542,7 +542,7 @@ function WorkerMenuRow({
   const { t } = useTranslation();
   const displayName = getWorkerDisplayName(worker, t);
   const builtinRole = BUILTIN_WORKER_ROLES.includes(worker.role);
-  const label = builtinRole ? getCustomBuiltinWorkerLabel(worker) : duplicateLabel;
+  const label = getCustomBuiltinWorkerLabel(worker) ?? (builtinRole && !worker.bot?.name ? null : duplicateLabel);
   const identifier = builtinRole ? worker.label : label;
   const { project, deviceName, modelLine, model, effort } = useWorkerMetadata(worker);
   const offline = worker.executionDevice?.reachable === false;

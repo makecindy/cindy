@@ -144,6 +144,31 @@ describe('RolePillDropdown worker on another computer', () => {
     })));
   });
 
+  it('shows distinct dropdown labels for the same Bot, model and execution computer', async () => {
+    const bot = { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' };
+    const executionDevice = {
+      deviceId: 'studio', remoteSessionId: 'task-a', deviceName: 'Mac Studio', reachable: true, workingDir: null,
+    };
+    const first = worker({ role: 'developer', label: 'developer', bot, executionDevice });
+    const second = worker({
+      workerId: 'worker-b', sessionId: 'proxy-b', role: 'developer', label: 'developer-2', bot,
+      executionDevice: { ...executionDevice, remoteSessionId: 'task-b' }, focused: false,
+    });
+    render(<RolePillDropdown
+      worker={first}
+      workers={[first, second]}
+      selectedWorkerId={first.workerId}
+      activeWorkerCount={2}
+      onSwitchFocus={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: bot.name })); });
+    const firstRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer\s*Mac Studio\s*claude-opus-5-5/ });
+    const secondRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer-2\s*Mac Studio\s*claude-opus-5-5/ });
+    expect(within(firstRow).getByText('#developer', { selector: '[aria-hidden="true"]' })).toBeTruthy();
+    expect(within(secondRow).getByText('-2', { selector: '[aria-hidden="true"]' })).toBeTruthy();
+  });
+
   it.each([
     {
       computer: 'the local computer',
