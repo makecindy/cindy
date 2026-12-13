@@ -201,6 +201,7 @@ for (const [kind, binaryPath] of cases) {
         getSdkSessionId: async () => nativeId,
         steerToAgent: async () => { throw new Error('Unexpected steer'); },
         abortSession: async () => {},
+        closeSessionForRebuild: async () => {},
         createUserMessage: async () => { throw new Error('Unexpected direct persistence'); },
         touchUserSend: async () => {},
         emitProjection: () => {},
